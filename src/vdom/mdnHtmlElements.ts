@@ -571,6 +571,9 @@ function splitUniqueTokensFallback(raw: string): string[] {
 }
 
 export class VirtualAttributeTokenList implements Iterable<string> {
+	get [Symbol.toStringTag](): string {
+		return 'DOMTokenList';
+	}
 	constructor(
 		private readonly element: VirtualElement,
 		private readonly attributeName: string,
@@ -805,6 +808,9 @@ export interface ValidityFlags {
 }
 
 export class VirtualValidityState {
+	get [Symbol.toStringTag](): string {
+		return 'ValidityState';
+	}
 	constructor(private readonly evaluate: () => ValidityFlags) {}
 
 	get badInput(): boolean {
@@ -904,6 +910,9 @@ export interface VirtualFileLike {
 }
 
 export class VirtualFileList implements Iterable<VirtualFileLike> {
+	get [Symbol.toStringTag](): string {
+		return 'FileList';
+	}
 	private readonly items: VirtualFileLike[];
 
 	constructor(files: Iterable<VirtualFileLike> = []) {
@@ -1055,6 +1064,9 @@ function isValidDirValue(raw: string): boolean {
 }
 
 export class VirtualHTMLElement extends VirtualElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLElement';
+	}
 	get title(): string {
 		return this.getAttribute('title') ?? '';
 	}
@@ -1479,6 +1491,9 @@ export class VirtualHTMLElement extends VirtualElement {
 }
 
 export class VirtualHTMLAnchorElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLAnchorElement';
+	}
 	private _relList: VirtualAttributeTokenList | null = null;
 
 	get href(): string {
@@ -1727,6 +1742,9 @@ const KNOWN_INPUT_TYPES = new Set([
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export class VirtualHTMLInputElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLInputElement';
+	}
 	private _dirtyValue = false;
 	private _value = '';
 	private _dirtyChecked = false;
@@ -2392,6 +2410,9 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLButtonElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLButtonElement';
+	}
 	private _customValidity = '';
 	private _validity: VirtualValidityState | null = null;
 
@@ -2605,6 +2626,9 @@ function isValidatableControl(el: VirtualElement): el is ValidatableControl {
 }
 
 export class VirtualHTMLFormElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLFormElement';
+	}
 	private _relList: VirtualAttributeTokenList | null = null;
 	private _submitCount = 0;
 
@@ -2898,6 +2922,9 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLImageElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLImageElement';
+	}
 	private _naturalWidth = 0;
 	private _naturalHeight = 0;
 
@@ -3047,6 +3074,9 @@ function isSupportedScriptType(type: string): boolean {
 }
 
 export class VirtualHTMLScriptElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLScriptElement';
+	}
 	private _forceAsync = true;
 
 	static supports(type: string): boolean {
@@ -3133,6 +3163,9 @@ export class VirtualHTMLScriptElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLLinkElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLLinkElement';
+	}
 	private _relList: VirtualAttributeTokenList | null = null;
 	private _sheet: VirtualStyleSheet | null = null;
 
@@ -3272,6 +3305,9 @@ export class VirtualHTMLLinkElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLStyleElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLStyleElement';
+	}
 	private _disabled = false;
 	private _sheet: VirtualStyleSheet | null = null;
 
@@ -3303,6 +3339,9 @@ export class VirtualHTMLStyleElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLTemplateElement';
+	}
 	readonly content: VirtualDocumentFragment;
 
 	constructor(ownerDocument: VirtualDocument, nodeId: number, tagName: string) {
@@ -3427,6 +3466,9 @@ export function setDocumentIFrameResolver(
 }
 
 export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLIFrameElement';
+	}
 	private _sandbox: VirtualAttributeTokenList | null = null;
 
 	get src(): string {
@@ -3550,6 +3592,9 @@ export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLOptionElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLOptionElement';
+	}
 	private _dirtySelected = false;
 	private _selected = false;
 
@@ -3694,6 +3739,9 @@ export class VirtualHTMLOptionElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLSelectElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLSelectElement';
+	}
 	private _customValidity = '';
 	private _validity: VirtualValidityState | null = null;
 	private _explicitNoneSelected = false;
@@ -3971,6 +4019,9 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLTextAreaElement';
+	}
 	private _dirtyValue = false;
 	private _value = '';
 	private _customValidity = '';
@@ -4323,6 +4374,9 @@ function isSupportedMediaCodec(essence: string, codec: string): boolean {
 }
 
 export class VirtualHTMLMediaElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLMediaElement';
+	}
 	static readonly NETWORK_EMPTY = 0;
 	static readonly NETWORK_IDLE = 1;
 	static readonly NETWORK_LOADING = 2;
@@ -4635,6 +4689,9 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLVideoElement extends VirtualHTMLMediaElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLVideoElement';
+	}
 	get width(): number {
 		return parseNonNegativeInt(this.getAttribute('width'), 0);
 	}
@@ -4693,9 +4750,16 @@ export class VirtualHTMLVideoElement extends VirtualHTMLMediaElement {
 	}
 }
 
-export class VirtualHTMLAudioElement extends VirtualHTMLMediaElement {}
+export class VirtualHTMLAudioElement extends VirtualHTMLMediaElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLAudioElement';
+	}
+}
 
 export class VirtualHTMLTableElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLTableElement';
+	}
 	private firstChildByTag(tag: string): VirtualHTMLElement | null {
 		for (const child of this.children) {
 			if (child.localName === tag) return child as VirtualHTMLElement;
@@ -4897,6 +4961,9 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLDialogElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLDialogElement';
+	}
 	private _isModal = false;
 	returnValue = '';
 
@@ -4985,6 +5052,9 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLDetailsElement';
+	}
 	private _handleOpenTransition(prev: boolean, next: boolean): void {
 		if (prev === next) return;
 		if (next) {
@@ -5067,6 +5137,9 @@ export interface VirtualAssignedNodesOptions {
 }
 
 export class VirtualHTMLSlotElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLSlotElement';
+	}
 	get name(): string {
 		return this.getAttribute('name') ?? '';
 	}
@@ -5201,6 +5274,9 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 }
 
 export class VirtualSVGElement extends VirtualElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGElement';
+	}
 	constructor(
 		ownerDocument: VirtualDocument,
 		nodeId: number,
@@ -5379,6 +5455,9 @@ export const SVG_TAGS = new Set([
 ]);
 
 export class VirtualHTMLMetaElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLMetaElement';
+	}
 	get name(): string {
 		return this.getAttribute('name') ?? '';
 	}
