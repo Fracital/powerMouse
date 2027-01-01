@@ -2462,10 +2462,70 @@ const ZERO_MARGIN_QUAD: [MarginSpec, MarginSpec, MarginSpec, MarginSpec] = [
 	ZERO_MARGIN_SPEC,
 ];
 
+function parseMarginTokenFast(tok: string): MarginSpec | null {
+	const len = tok.length;
+	if (len === 0 || len > 18) return null;
+	let i = 0;
+	let sign = 1;
+	const c0 = tok.charCodeAt(0);
+	if (c0 === 43 || c0 === 45) {
+		if (c0 === 45) sign = -1;
+		i = 1;
+		if (i >= len) return null;
+	}
+	const intStart = i;
+	let intVal = 0;
+	while (i < len) {
+		const c = tok.charCodeAt(i);
+		if (c >= 48 && c <= 57) {
+			intVal = intVal * 10 + (c - 48);
+			i++;
+		} else {
+			break;
+		}
+	}
+	const hasInt = i > intStart;
+	let fracVal = 0;
+	let fracScale = 1;
+	if (i < len && tok.charCodeAt(i) === 46) {
+		i++;
+		const fracStart = i;
+		while (i < len) {
+			const c = tok.charCodeAt(i);
+			if (c >= 48 && c <= 57) {
+				fracVal = fracVal * 10 + (c - 48);
+				fracScale *= 10;
+				i++;
+			} else {
+				break;
+			}
+		}
+		if (i === fracStart) return null;
+	} else if (!hasInt) {
+		return null;
+	}
+	const rem = len - i;
+	let unit: 'px' | '%';
+	if (rem === 1 && tok.charCodeAt(i) === 37) {
+		unit = '%';
+	} else if (
+		rem === 2 &&
+		tok.charCodeAt(i) === 112 &&
+		tok.charCodeAt(i + 1) === 120
+	) {
+		unit = 'px';
+	} else {
+		return null;
+	}
+	const value =
+		i > 15 ? Number(tok.slice(0, i)) : sign * (intVal + fracVal / fracScale);
+	return { value: value === 0 ? 0 : value, unit };
+}
+
 function parseRootMargin(
 	raw = '0px',
 ): [MarginSpec, MarginSpec, MarginSpec, MarginSpec] {
-	if (raw === '0px') {
+	if (raw === '0px' || raw === '0px 0px 0px 0px') {
 		return ZERO_MARGIN_QUAD.slice() as [
 			MarginSpec,
 			MarginSpec,
@@ -2485,16 +2545,23 @@ function parseRootMargin(
 	if (tokens.length > 4) {
 		throw new DOMException(`Invalid rootMargin: "${raw}"`, 'SyntaxError');
 	}
-	const parsed: MarginSpec[] = tokens.map((tok) => {
-		const m = ROOT_MARGIN_TOKEN_RE.exec(tok);
-		if (!m) {
-			throw new DOMException(
-				`Invalid rootMargin token: "${tok}"`,
-				'SyntaxError',
-			);
+	const parsed: MarginSpec[] = new Array(tokens.length);
+	for (let i = 0; i < tokens.length; i++) {
+		const tok = tokens[i];
+		const fast = parseMarginTokenFast(tok);
+		if (fast !== null) {
+			parsed[i] = fast;
+		} else {
+			const m = ROOT_MARGIN_TOKEN_RE.exec(tok);
+			if (!m) {
+				throw new DOMException(
+					`Invalid rootMargin token: "${tok}"`,
+					'SyntaxError',
+				);
+			}
+			parsed[i] = { value: Number(m[1]), unit: m[2] as 'px' | '%' };
 		}
-		return { value: Number(m[1]), unit: m[2] as 'px' | '%' };
-	});
+	}
 	if (parsed.length === 1) {
 		return [parsed[0], parsed[0], parsed[0], parsed[0]];
 	}

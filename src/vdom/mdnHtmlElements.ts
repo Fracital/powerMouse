@@ -4122,7 +4122,7 @@ export class VirtualHTMLLinkElement extends VirtualHTMLElement {
 		const rel = this.rel;
 		if (rel === 'stylesheet') {
 			isStylesheet = true;
-		} else if (rel) {
+		} else if (rel && rel.length >= 10) {
 			const lower = rel.toLowerCase();
 			const len = lower.length;
 			let i = 0;
@@ -6986,16 +6986,18 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 
 	assignedNodes(options?: VirtualAssignedNodesOptions): VirtualNode[] {
 		if (!options?.flatten) return this.findMatchingSlottables(false);
-		return this.assignedNodesInternal(true, new Set(), false);
+		return this.assignedNodesInternal(true, null, false);
 	}
 
 	private assignedNodesInternal(
 		flatten: boolean,
-		visited: Set<VirtualNode>,
+		visited: Set<VirtualNode> | null,
 		elementsOnly = false,
 	): VirtualNode[] {
-		if (visited.has(this)) return [];
-		visited.add(this);
+		if (visited !== null) {
+			if (visited.has(this)) return [];
+			visited.add(this);
+		}
 		const direct = this.findMatchingSlottables(flatten ? false : elementsOnly);
 		if (!flatten) return direct;
 
@@ -7006,6 +7008,10 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 				node instanceof VirtualHTMLSlotElement ||
 				(node instanceof VirtualElement && node.localName === 'slot')
 			) {
+				if (visited === null) {
+					visited = new Set<VirtualNode>();
+					visited.add(this);
+				}
 				if (visited.has(node)) continue;
 				const sub =
 					node instanceof VirtualHTMLSlotElement
@@ -7032,11 +7038,7 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 		if (!options?.flatten) {
 			return this.findMatchingSlottables(true) as VirtualElement[];
 		}
-		return this.assignedNodesInternal(
-			true,
-			new Set(),
-			true,
-		) as VirtualElement[];
+		return this.assignedNodesInternal(true, null, true) as VirtualElement[];
 	}
 }
 

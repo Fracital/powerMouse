@@ -5026,38 +5026,54 @@ function parseMediaLengthPx(raw: string): number | null {
 		}
 	}
 	let i = 0;
+	let sign = 1;
 	if (s.charCodeAt(0) === 45) {
+		sign = -1;
 		i = 1;
 		if (i >= len) return null;
 	}
 	const intStart = i;
+	let intVal = 0;
 	while (i < len) {
 		const c = s.charCodeAt(i);
-		if (c >= 48 && c <= 57) i++;
-		else break;
+		if (c >= 48 && c <= 57) {
+			intVal = intVal * 10 + (c - 48);
+			i++;
+		} else {
+			break;
+		}
 	}
 	const hasInt = i > intStart;
+	let fracVal = 0;
+	let fracScale = 1;
 	if (i < len && s.charCodeAt(i) === 46) {
 		i++;
 		const fracStart = i;
 		while (i < len) {
 			const c = s.charCodeAt(i);
-			if (c >= 48 && c <= 57) i++;
-			else break;
+			if (c >= 48 && c <= 57) {
+				fracVal = fracVal * 10 + (c - 48);
+				fracScale *= 10;
+				i++;
+			} else {
+				break;
+			}
 		}
 		if (i === fracStart) return null;
 	} else if (!hasInt) {
 		return null;
 	}
+	const num =
+		i > 15
+			? Number.parseFloat(s.slice(0, i))
+			: sign * (intVal + fracVal / fracScale);
 	const rem = len - i;
 	if (rem === 0) {
-		const num = Number.parseFloat(s.slice(0, i));
 		return Number.isFinite(num) ? num : null;
 	}
 	if (rem === 2) {
 		const u0 = s.charCodeAt(i) | 32;
 		const u1 = s.charCodeAt(i + 1) | 32;
-		const num = Number.parseFloat(s.slice(0, i));
 		if (!Number.isFinite(num)) return null;
 		if (u0 === 112 && u1 === 120) return num;
 		if (u0 === 101 && u1 === 109) return num * 16;
@@ -5075,7 +5091,6 @@ function parseMediaLengthPx(raw: string): number | null {
 		(s.charCodeAt(i + 1) | 32) === 101 &&
 		(s.charCodeAt(i + 2) | 32) === 109
 	) {
-		const num = Number.parseFloat(s.slice(0, i));
 		return Number.isFinite(num) ? num * 16 : null;
 	}
 	return null;
@@ -5159,32 +5174,44 @@ function parseMediaResolutionDppx(
 	const len = s.length;
 	if (len === 0) return null;
 	let i = 0;
+	let intVal = 0;
 	while (i < len) {
 		const c = s.charCodeAt(i);
-		if (c >= 48 && c <= 57) i++;
-		else break;
+		if (c >= 48 && c <= 57) {
+			intVal = intVal * 10 + (c - 48);
+			i++;
+		} else {
+			break;
+		}
 	}
 	const hasInt = i > 0;
+	let fracVal = 0;
+	let fracScale = 1;
 	if (i < len && s.charCodeAt(i) === 46) {
 		i++;
 		const fracStart = i;
 		while (i < len) {
 			const c = s.charCodeAt(i);
-			if (c >= 48 && c <= 57) i++;
-			else break;
+			if (c >= 48 && c <= 57) {
+				fracVal = fracVal * 10 + (c - 48);
+				fracScale *= 10;
+				i++;
+			} else {
+				break;
+			}
 		}
 		if (i === fracStart) return null;
 	} else if (!hasInt) {
 		return null;
 	}
+	const num =
+		i > 15 ? Number.parseFloat(s.slice(0, i)) : intVal + fracVal / fracScale;
 	const rem = len - i;
 	if (rem === 0) {
 		if (!allowUnitless) return null;
-		const num = Number.parseFloat(s.slice(0, i));
 		return Number.isFinite(num) && num >= 0 ? num : null;
 	}
 	if (rem === 1 && (s.charCodeAt(i) | 32) === 120) {
-		const num = Number.parseFloat(s.slice(0, i));
 		return Number.isFinite(num) && num >= 0 ? num : null;
 	}
 	if (
@@ -5193,7 +5220,6 @@ function parseMediaResolutionDppx(
 		(s.charCodeAt(i + 1) | 32) === 112 &&
 		(s.charCodeAt(i + 2) | 32) === 105
 	) {
-		const num = Number.parseFloat(s.slice(0, i));
 		return Number.isFinite(num) && num >= 0 ? num / 96 : null;
 	}
 	if (
@@ -5204,7 +5230,6 @@ function parseMediaResolutionDppx(
 		const u2 = s.charCodeAt(i + 2) | 32;
 		const u3 = s.charCodeAt(i + 3) | 32;
 		if (u2 === 112 && u3 === 120) {
-			const num = Number.parseFloat(s.slice(0, i));
 			return Number.isFinite(num) && num >= 0 ? num : null;
 		}
 		if (u2 === 99 && u3 === 109) {
@@ -6934,50 +6959,121 @@ function parseComputedLengthPx(
 	raw: string,
 	ctx: ComputedLengthContext,
 ): number | null {
-	const s = raw.trim().toLowerCase();
-	if (!s) return null;
-	if (s === '0') return 0;
-	const len = s.length;
+	let start = 0;
+	let end = raw.length;
+	while (start < end) {
+		const c = raw.charCodeAt(start);
+		if (c === 32 || (c >= 9 && c <= 13)) start++;
+		else if (c > 127) {
+			raw = raw.trim();
+			start = 0;
+			end = raw.length;
+			break;
+		} else break;
+	}
+	while (end > start) {
+		const c = raw.charCodeAt(end - 1);
+		if (c === 32 || (c >= 9 && c <= 13)) end--;
+		else if (c > 127) {
+			raw = raw.trim();
+			start = 0;
+			end = raw.length;
+			break;
+		} else break;
+	}
+	const len = end - start;
 	if (len === 0) return null;
-	if (len >= 5 && s.charCodeAt(len - 1) === 41) {
-		const f0 = s.charCodeAt(0);
-		if (
-			(f0 === 99 && (s.startsWith('calc(') || s.startsWith('clamp('))) ||
-			(f0 === 109 && (s.startsWith('min(') || s.startsWith('max(')))
-		) {
-			return parseComputedCalcPx(s, ctx);
+	if (len === 1 && raw.charCodeAt(start) === 48) return 0;
+	if (len >= 5 && raw.charCodeAt(end - 1) === 41) {
+		const f0 = raw.charCodeAt(start) | 32;
+		if (f0 === 99 || f0 === 109) {
+			const s = raw.slice(start, end).toLowerCase();
+			if (
+				s.startsWith('calc(') ||
+				s.startsWith('clamp(') ||
+				s.startsWith('min(') ||
+				s.startsWith('max(')
+			) {
+				return parseComputedCalcPx(s, ctx);
+			}
 		}
 	}
-	let i = 0;
-	const c0 = s.charCodeAt(0);
+	let i = start;
+	let sign = 1;
+	const c0 = raw.charCodeAt(i);
 	if (c0 === 43 || c0 === 45) {
-		i = 1;
-		if (i >= len) return null;
+		if (c0 === 45) sign = -1;
+		i++;
+		if (i >= end) return null;
 	}
 	const intStart = i;
-	while (i < len) {
-		const c = s.charCodeAt(i);
-		if (c >= 48 && c <= 57) i++;
-		else break;
+	let intVal = 0;
+	while (i < end) {
+		const c = raw.charCodeAt(i);
+		if (c >= 48 && c <= 57) {
+			intVal = intVal * 10 + (c - 48);
+			i++;
+		} else {
+			break;
+		}
 	}
 	const hasInt = i > intStart;
-	if (i < len && s.charCodeAt(i) === 46) {
+	let fracVal = 0;
+	let fracScale = 1;
+	if (i < end && raw.charCodeAt(i) === 46) {
 		i++;
 		const fracStart = i;
-		while (i < len) {
-			const c = s.charCodeAt(i);
-			if (c >= 48 && c <= 57) i++;
-			else break;
+		while (i < end) {
+			const c = raw.charCodeAt(i);
+			if (c >= 48 && c <= 57) {
+				fracVal = fracVal * 10 + (c - 48);
+				fracScale *= 10;
+				i++;
+			} else {
+				break;
+			}
 		}
 		if (i === fracStart) return null;
 	} else if (!hasInt) {
 		return null;
 	}
-	if (i === len) return null;
-	const unit = s.slice(i);
-	if (!COMPUTED_LENGTH_UNITS.has(unit)) return null;
-	const num = Number.parseFloat(s.slice(0, i));
+	if (i === end) return null;
+	const numLen = i - start;
+	const num =
+		numLen > 15
+			? Number.parseFloat(raw.slice(start, i))
+			: sign * (intVal + fracVal / fracScale);
 	if (!Number.isFinite(num)) return null;
+	const uLen = end - i;
+	if (uLen === 2) {
+		const u0 = raw.charCodeAt(i) | 32;
+		const u1 = raw.charCodeAt(i + 1) | 32;
+		if (u0 === 112 && u1 === 120) return num;
+		if (u0 === 101 && u1 === 109) {
+			const val = num * ctx.emPx;
+			return Number.isFinite(val) ? val : null;
+		}
+		if (u0 === 118 && u1 === 119) {
+			if (ctx.vwPx === null) return null;
+			const val = num * (ctx.vwPx / 100);
+			return Number.isFinite(val) ? val : null;
+		}
+		if (u0 === 118 && u1 === 104) {
+			if (ctx.vhPx === null) return null;
+			const val = num * (ctx.vhPx / 100);
+			return Number.isFinite(val) ? val : null;
+		}
+	} else if (
+		uLen === 3 &&
+		(raw.charCodeAt(i) | 32) === 114 &&
+		(raw.charCodeAt(i + 1) | 32) === 101 &&
+		(raw.charCodeAt(i + 2) | 32) === 109
+	) {
+		const val = num * ctx.rootPx;
+		return Number.isFinite(val) ? val : null;
+	}
+	const unit = raw.slice(i, end).toLowerCase();
+	if (!COMPUTED_LENGTH_UNITS.has(unit)) return null;
 	const factor = resolveComputedUnitFactor(unit, ctx);
 	if (factor === null) return null;
 	const val = num * factor;
