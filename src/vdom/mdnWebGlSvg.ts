@@ -2968,7 +2968,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		this._genericVertexAttribs[index].set([x, 0, 0, 1]);
+		const attr = this._genericVertexAttribs[index];
+		attr[0] = x;
+		attr[1] = 0;
+		attr[2] = 0;
+		attr[3] = 1;
 	}
 
 	vertexAttrib1fv(index: number, v: Float32Array | number[]): void {
@@ -2984,7 +2988,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		this._genericVertexAttribs[index].set([x, y, 0, 1]);
+		const attr = this._genericVertexAttribs[index];
+		attr[0] = x;
+		attr[1] = y;
+		attr[2] = 0;
+		attr[3] = 1;
 	}
 
 	vertexAttrib2fv(index: number, v: Float32Array | number[]): void {
@@ -3000,7 +3008,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		this._genericVertexAttribs[index].set([x, y, z, 1]);
+		const attr = this._genericVertexAttribs[index];
+		attr[0] = x;
+		attr[1] = y;
+		attr[2] = z;
+		attr[3] = 1;
 	}
 
 	vertexAttrib3fv(index: number, v: Float32Array | number[]): void {
@@ -3022,7 +3034,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		this._genericVertexAttribs[index].set([x, y, z, w]);
+		const attr = this._genericVertexAttribs[index];
+		attr[0] = x;
+		attr[1] = y;
+		attr[2] = z;
+		attr[3] = w;
 	}
 
 	vertexAttrib4fv(index: number, v: Float32Array | number[]): void {
