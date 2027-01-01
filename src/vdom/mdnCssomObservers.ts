@@ -25,10 +25,15 @@ import {
 // ---------------------------------------------------------------------------
 
 const VENDOR_PREFIX_RE = /^(webkit|moz|ms|o)-/;
+const MAX_CSS_NAME_CACHE_SIZE = 512;
+const camelToKebabCache = new Map<string, string>();
+const kebabToCamelCache = new Map<string, string>();
 
 export function camelToKebabCSS(name: string): string {
 	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
 	if (name === 'cssFloat') return 'float';
+	const cached = camelToKebabCache.get(name);
+	if (cached !== undefined) return cached;
 	const len = name.length;
 	let out = '';
 	let start = 0;
@@ -41,19 +46,26 @@ export function camelToKebabCSS(name: string): string {
 	}
 	const kebab =
 		start === 0 ? name : start < len ? out + name.slice(start) : out;
-	if (
+	const result =
 		name.charCodeAt(0) !== 45 &&
 		name.indexOf('-') === -1 &&
 		VENDOR_PREFIX_RE.test(kebab)
-	) {
-		return `-${kebab}`;
+			? `-${kebab}`
+			: kebab;
+	if (name.length <= 128) {
+		if (camelToKebabCache.size >= MAX_CSS_NAME_CACHE_SIZE) {
+			camelToKebabCache.clear();
+		}
+		camelToKebabCache.set(name, result);
 	}
-	return kebab;
+	return result;
 }
 
 export function kebabToCamelCSS(name: string): string {
 	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
 	if (name === 'float') return 'cssFloat';
+	const cached = kebabToCamelCache.get(name);
+	if (cached !== undefined) return cached;
 	const trimmed = name.startsWith('-ms-') ? name.slice(1) : name;
 	const len = trimmed.length;
 	let out = '';
@@ -69,7 +81,15 @@ export function kebabToCamelCSS(name: string): string {
 			}
 		}
 	}
-	return start === 0 ? trimmed : start < len ? out + trimmed.slice(start) : out;
+	const result =
+		start === 0 ? trimmed : start < len ? out + trimmed.slice(start) : out;
+	if (name.length <= 128) {
+		if (kebabToCamelCache.size >= MAX_CSS_NAME_CACHE_SIZE) {
+			kebabToCamelCache.clear();
+		}
+		kebabToCamelCache.set(name, result);
+	}
+	return result;
 }
 
 function makeRect(
