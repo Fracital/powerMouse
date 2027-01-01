@@ -9,6 +9,9 @@ import {
 	type SelectorElement,
 } from './SelectorEngine';
 
+const TITLE_TRIM_RE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+const TITLE_WS_RUN_RE = /[\t\n\f\r ]+/g;
+
 const BLOCK_GEOM_FALLBACK_TAGS = new Set([
 	'div',
 	'section',
@@ -11075,9 +11078,18 @@ export class VirtualDocument extends VirtualNode {
 		const titleEl = this.querySelector('title');
 		if (!titleEl) return '';
 		// WHATWG HTML 3.1.2: strip leading/trailing ASCII whitespace and collapse runs to a single space.
-		return titleEl.textContent
-			.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '')
-			.replace(/[\t\n\f\r ]+/g, ' ');
+		const raw = titleEl.textContent;
+		if (
+			!raw ||
+			(!raw.includes(' ') &&
+				!raw.includes('\n') &&
+				!raw.includes('\t') &&
+				!raw.includes('\r') &&
+				!raw.includes('\f'))
+		) {
+			return raw;
+		}
+		return raw.replace(TITLE_TRIM_RE, '').replace(TITLE_WS_RUN_RE, ' ');
 	}
 
 	set title(value: string) {
