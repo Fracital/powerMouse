@@ -1903,6 +1903,7 @@ function parseXMLDocument(
 				? 'http://www.w3.org/1999/xhtml'
 				: null;
 	const doc = new VirtualDocument();
+	doc._isXML = true;
 	const stack: VirtualNode[] = [doc];
 	const len = xml.length;
 	let pos = 0;

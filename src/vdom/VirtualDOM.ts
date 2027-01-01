@@ -9337,6 +9337,8 @@ export class VirtualDocument extends VirtualNode {
 	readyState: 'loading' | 'interactive' | 'complete' = 'complete';
 	readonly characterSet = 'UTF-8';
 	readonly compatMode: 'CSS1Compat' | 'BackCompat' = 'CSS1Compat';
+	/** @internal */
+	_isXML = false;
 	private _adoptedStyleSheets: unknown[] = [];
 
 	get adoptedStyleSheets(): unknown[] {
@@ -11501,10 +11503,11 @@ const simpleSelectorOut: { kind: 1 | 2 | 3 | 4; value: string } = {
 const queryScratchStack: VirtualElement[] = [];
 let queryScratchInUse = false;
 
-// Fast classifier: 1 = #id, 2 = .class, 3 = tag (lowercased), 4 = '*'.
+// Fast classifier: 1 = #id, 2 = .class, 3 = tag (lowercased unless preserveCase), 4 = '*'.
 // Callers must read kind and value before invoking classifySimpleSelector again.
 function classifySimpleSelector(
 	selector: string,
+	preserveCase = false,
 ): { kind: 1 | 2 | 3 | 4; value: string } | null {
 	const len = selector.length;
 	if (len === 0) return null;
@@ -11536,7 +11539,8 @@ function classifySimpleSelector(
 			}
 		}
 		simpleSelectorOut.kind = 3;
-		simpleSelectorOut.value = hasUpper ? selector.toLowerCase() : selector;
+		simpleSelectorOut.value =
+			hasUpper && !preserveCase ? selector.toLowerCase() : selector;
 		return simpleSelectorOut;
 	}
 	return null;
@@ -11678,7 +11682,11 @@ function querySelectorIn(
 	selector: string,
 ): VirtualElement | null {
 	const sel = String(selector);
-	const simple = classifySimpleSelector(sel);
+	const isXmlDoc =
+		(root.nodeType === NODE_TYPE.DOCUMENT_NODE
+			? (root as VirtualDocument)
+			: root._ownerDocument)?._isXML === true;
+	const simple = classifySimpleSelector(sel, isXmlDoc);
 	if (simple !== null) {
 		const kind = simple.kind;
 		const val = simple.value;
@@ -11729,7 +11737,8 @@ function querySelectorIn(
 					(kind === 2 && el.hasClass(val)) ||
 					(kind === 3 &&
 						(el.localName === val ||
-							(el.localName.length === val.length &&
+							(!isXmlDoc &&
+								el.localName.length === val.length &&
 								el.localName.toLowerCase() === val)))
 				) {
 					return el;
@@ -12226,7 +12235,11 @@ function querySelectorAllIn(
 	selector: string,
 ): VirtualElement[] {
 	const sel = String(selector);
-	const simple = classifySimpleSelector(sel);
+	const isXmlDoc =
+		(root.nodeType === NODE_TYPE.DOCUMENT_NODE
+			? (root as VirtualDocument)
+			: root._ownerDocument)?._isXML === true;
+	const simple = classifySimpleSelector(sel, isXmlDoc);
 	if (simple !== null) {
 		const kind = simple.kind;
 		const val = simple.value;
@@ -13189,11 +13202,13 @@ function getElementsByTagNameIn(
 	noCopy = false,
 ): VirtualElement[] {
 	const isDoc = root.nodeType === NODE_TYPE.DOCUMENT_NODE;
+	const isXmlDoc =
+		(isDoc ? (root as VirtualDocument) : root._ownerDocument)?._isXML === true;
 	if (isDoc) {
 		const rawCached = (root as VirtualDocument)._tagQueryCache.get(tagName);
 		if (rawCached !== undefined) return rawCached.slice();
 	}
-	const wanted = tagName.toLowerCase();
+	const wanted = isXmlDoc ? tagName : tagName.toLowerCase();
 	if (isDoc && wanted !== tagName) {
 		const cached = (root as VirtualDocument)._tagQueryCache.get(wanted);
 		if (cached !== undefined) return cached.slice();
@@ -13260,7 +13275,8 @@ function getElementsByTagNameIn(
 			if (
 				wildcard ||
 				el.localName === wanted ||
-				(el.localName.length === wanted.length &&
+				(!isXmlDoc &&
+					el.localName.length === wanted.length &&
 					el.localName.toLowerCase() === wanted)
 			)
 				out.push(el);
