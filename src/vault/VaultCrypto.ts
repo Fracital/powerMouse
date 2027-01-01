@@ -41,13 +41,34 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 	return copy.buffer;
 }
 
+const B64_TABLE =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
 export function bytesToBase64(bytes: Uint8Array): string {
-	let binary = '';
-	const chunk = 0x8000;
-	for (let i = 0; i < bytes.length; i += chunk) {
-		binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+	const len = bytes.length;
+	let out = '';
+	const rem = len % 3;
+	const end = len - rem;
+	for (let i = 0; i < end; i += 3) {
+		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+		out +=
+			B64_TABLE[(n >> 18) & 63] +
+			B64_TABLE[(n >> 12) & 63] +
+			B64_TABLE[(n >> 6) & 63] +
+			B64_TABLE[n & 63];
 	}
-	return btoa(binary);
+	if (rem === 1) {
+		const n = bytes[end] << 16;
+		out += B64_TABLE[(n >> 18) & 63] + B64_TABLE[(n >> 12) & 63] + '==';
+	} else if (rem === 2) {
+		const n = (bytes[end] << 16) | (bytes[end + 1] << 8);
+		out +=
+			B64_TABLE[(n >> 18) & 63] +
+			B64_TABLE[(n >> 12) & 63] +
+			B64_TABLE[(n >> 6) & 63] +
+			'=';
+	}
+	return out;
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
@@ -775,13 +796,20 @@ export async function generateTotp(
 
 // ---- Cryptographically Secure Password & Passphrase Generator ---------------------------------
 
-function randomInt(maxExclusive: number): number {
+function nextRandomInt(
+	buf: Uint32Array,
+	cursor: { i: number },
+	maxExclusive: number,
+): number {
 	if (maxExclusive <= 1) return 0;
 	const limit = Math.floor(0x100000000 / maxExclusive) * maxExclusive;
-	const buf = new Uint32Array(1);
-	while (true) {
-		globalThis.crypto.getRandomValues(buf);
-		if (buf[0] < limit) return buf[0] % maxExclusive;
+	for (;;) {
+		if (cursor.i >= buf.length) {
+			globalThis.crypto.getRandomValues(buf);
+			cursor.i = 0;
+		}
+		const val = buf[cursor.i++];
+		if (val < limit) return val % maxExclusive;
 	}
 }
 
@@ -815,20 +843,23 @@ export function generatePassword(opts: PasswordGeneratorOptions = {}): string {
 
 	const combined = pools.join('');
 	const chars: string[] = [];
+	const rngBuf = new Uint32Array(length * 2);
+	globalThis.crypto.getRandomValues(rngBuf);
+	const rngCursor = { i: 0 };
 
 	// Guarantee at least one character from each enabled pool
 	for (const pool of pools) {
 		if (chars.length < length) {
-			chars.push(pool[randomInt(pool.length)]);
+			chars.push(pool[nextRandomInt(rngBuf, rngCursor, pool.length)]);
 		}
 	}
 	while (chars.length < length) {
-		chars.push(combined[randomInt(combined.length)]);
+		chars.push(combined[nextRandomInt(rngBuf, rngCursor, combined.length)]);
 	}
 
 	// Unbiased Fisher-Yates shuffle
 	for (let i = chars.length - 1; i > 0; i--) {
-		const j = randomInt(i + 1);
+		const j = nextRandomInt(rngBuf, rngCursor, i + 1);
 		const tmp = chars[i];
 		chars[i] = chars[j];
 		chars[j] = tmp;
@@ -1769,17 +1800,20 @@ export function generatePassphrase(
 	const capitalize = opts.capitalize ?? true;
 	const includeNumber = opts.includeNumber ?? true;
 
+	const rngBuf = new Uint32Array(count + 4);
+	globalThis.crypto.getRandomValues(rngBuf);
+	const rngCursor = { i: 0 };
 	const chosen: string[] = [];
 	for (let i = 0; i < count; i++) {
-		let word = WORDLIST[randomInt(WORDLIST.length)];
+		let word = WORDLIST[nextRandomInt(rngBuf, rngCursor, WORDLIST.length)];
 		if (capitalize) {
 			word = word[0].toUpperCase() + word.slice(1);
 		}
 		chosen.push(word);
 	}
 	if (includeNumber) {
-		const idx = randomInt(chosen.length);
-		chosen[idx] = `${chosen[idx]}${randomInt(10)}`;
+		const idx = nextRandomInt(rngBuf, rngCursor, chosen.length);
+		chosen[idx] = `${chosen[idx]}${nextRandomInt(rngBuf, rngCursor, 10)}`;
 	}
 	return chosen.join(separator);
 }
