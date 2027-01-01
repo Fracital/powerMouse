@@ -13707,6 +13707,22 @@ export class VirtualCanvasRenderingContext2D {
 				);
 				return true;
 			}
+			if (op === 'multiply' && multiLut && style.kind === 'radial') {
+				this._fillRectGradRadialMultiLutMultiply(
+					style,
+					multiLut,
+					allOpaque,
+					dstU32,
+					cw,
+					xStart,
+					xEndRaw,
+					yStart,
+					yEndRaw,
+					ga,
+					clipMask,
+				);
+				return true;
+			}
 			const firstOff = first.offset;
 			const lastOff = last.offset;
 			const kind = style.kind;
@@ -14047,6 +14063,78 @@ export class VirtualCanvasRenderingContext2D {
 					const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) * invOutA);
 					const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) * invOutA);
 					const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) * invOutA);
+					dstU32[pIdx] =
+						((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			}
+		}
+	}
+
+	private _fillRectGradRadialMultiLutMultiply(
+		grad: VirtualCanvasGradient,
+		lut: Uint32Array,
+		allOpaque: boolean,
+		dstU32: Uint32Array,
+		cw: number,
+		xStart: number,
+		xEnd: number,
+		yStart: number,
+		yEnd: number,
+		ga: number,
+		clipMask: Uint8Array | null,
+	): void {
+		const [, , r0, rx1, ry1, r1] = grad.params;
+		const drRad = r1 - r0;
+		const tiScale = drRad !== 0 ? 255 / drRad : 0;
+		const inv255 = 1 / 255;
+		const gaScale = ga * inv255;
+		const fullGa = ga === 1;
+		for (let py = yStart; py <= yEnd; py++) {
+			const dstRow = py * cw;
+			const dy = py + 0.5 - ry1;
+			const dySq = dy * dy;
+			for (let px = xStart; px <= xEnd; px++) {
+				const pIdx = dstRow + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const dx = px + 0.5 - rx1;
+				const dist = Math.sqrt(dx * dx + dySq);
+				const ti = tiScale !== 0 ? (dist - r0) * tiScale : dist <= r1 ? 0 : 255;
+				const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+				const saByte = allOpaque ? 255 : sp >>> 24;
+				const srcA = allOpaque ? ga : saByte * gaScale;
+				if (srcA <= 0) continue;
+				const dp = dstU32[pIdx];
+				const da = dp >>> 24;
+				const sr = sp & 255;
+				const sg = (sp >>> 8) & 255;
+				const sb = (sp >>> 16) & 255;
+				if (allOpaque && fullGa && da === 255) {
+					const r = (sr * (dp & 255) * inv255 + 0.5) | 0;
+					const g = (sg * ((dp >>> 8) & 255) * inv255 + 0.5) | 0;
+					const b = (sb * ((dp >>> 16) & 255) * inv255 + 0.5) | 0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				} else if (da === 0) {
+					dstU32[pIdx] =
+						((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+				} else {
+					const dstA = da * inv255;
+					const outA = srcA + dstA - srcA * dstA;
+					const invOutA = 1 / outA;
+					const kSrc = srcA * (1 - dstA);
+					const kDst = dstA * (1 - srcA);
+					const kBoth = srcA * dstA;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = clampByte(
+						(kSrc * sr + kDst * dr + kBoth * (sr * dr * inv255)) * invOutA,
+					);
+					const g = clampByte(
+						(kSrc * sg + kDst * dg + kBoth * (sg * dg * inv255)) * invOutA,
+					);
+					const b = clampByte(
+						(kSrc * sb + kDst * db + kBoth * (sb * db * inv255)) * invOutA,
+					);
 					dstU32[pIdx] =
 						((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
 				}
