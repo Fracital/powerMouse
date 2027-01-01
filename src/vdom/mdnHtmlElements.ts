@@ -5033,6 +5033,25 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 		if (this._selectionEnd > len) this._selectionEnd = len;
 		this._selectionDirection = 'none';
 	}
+
+	override cloneNode(deep = false): VirtualElement {
+		const clone = super.cloneNode(deep) as VirtualHTMLTextAreaElement;
+		clone._dirtyValue = this._dirtyValue;
+		clone._value = this._value;
+		const srcLive = this as unknown as {
+			_liveValue?: string;
+			_liveValueDirty?: boolean;
+		};
+		const dstLive = clone as unknown as {
+			_liveValue?: string;
+			_liveValueDirty?: boolean;
+		};
+		if (srcLive._liveValueDirty) {
+			dstLive._liveValue = srcLive._liveValue;
+			dstLive._liveValueDirty = true;
+		}
+		return clone;
+	}
 }
 
 function isPlayableVideoMime(mime: string): boolean {
