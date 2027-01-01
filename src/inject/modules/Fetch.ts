@@ -38,9 +38,14 @@ import { unrouteURL } from './Unroute';
  */
 export const isStompHeader = (name: string) =>
 	name.length > 8 &&
-	(name.charCodeAt(0) === 120 || name.charCodeAt(0) === 88) &&
+	(name.charCodeAt(0) | 32) === 120 &&
 	name.charCodeAt(1) === 45 &&
-	name.slice(0, 8).toLowerCase() === 'x-stomp-';
+	(name.charCodeAt(2) | 32) === 115 &&
+	(name.charCodeAt(3) | 32) === 116 &&
+	(name.charCodeAt(4) | 32) === 111 &&
+	(name.charCodeAt(5) | 32) === 109 &&
+	(name.charCodeAt(6) | 32) === 112 &&
+	name.charCodeAt(7) === 45;
 
 const EMPTY: unknown[] = [];
 const SERVER_TIMING_ARG: unknown[] = ['server-timing'];
