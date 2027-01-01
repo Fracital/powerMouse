@@ -84,9 +84,15 @@ export class VirtualAudioRtcEventTarget {
 	addEventListener(
 		type: string,
 		callback: VirtualEventListenerCallback | null | undefined,
-		options?: boolean | { once?: boolean; capture?: boolean },
+		options?:
+			boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal },
 	): void {
 		if (!callback) return;
+		const signal =
+			typeof options === 'object' && options !== null
+				? options.signal
+				: undefined;
+		if (signal?.aborted) return;
 		const key = String(type);
 		const once =
 			typeof options === 'object' && options !== null
@@ -101,6 +107,15 @@ export class VirtualAudioRtcEventTarget {
 			return;
 		}
 		list.push({ callback, once });
+		if (signal) {
+			signal.addEventListener(
+				'abort',
+				() => {
+					this.removeEventListener(key, callback);
+				},
+				{ once: true },
+			);
+		}
 	}
 
 	removeEventListener(

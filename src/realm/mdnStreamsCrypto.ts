@@ -1838,10 +1838,15 @@ class VirtualChannelEventTarget {
 	addEventListener(
 		type: string,
 		listener: VirtualChannelEventListener | null,
-		options?: boolean | { once?: boolean },
+		options?: boolean | { once?: boolean; signal?: AbortSignal },
 	): void {
 		if (!listener) return;
 		const key = String(type);
+		const signal =
+			typeof options === 'object' && options !== null
+				? options.signal
+				: undefined;
+		if (signal?.aborted) return;
 		const once = typeof options === 'object' && Boolean(options?.once);
 		let list = this._listeners.get(key);
 		if (!list) {
@@ -1850,6 +1855,15 @@ class VirtualChannelEventTarget {
 		}
 		if (list.some((e) => e.listener === listener)) return;
 		list.push({ listener, once });
+		if (signal) {
+			signal.addEventListener(
+				'abort',
+				() => {
+					this.removeEventListener(type, listener);
+				},
+				{ once: true },
+			);
+		}
 	}
 
 	removeEventListener(

@@ -265,9 +265,15 @@ export class VirtualEventTarget {
 	addEventListener(
 		type: string,
 		listener: VirtualEventListener | null,
-		options?: boolean | { once?: boolean; capture?: boolean },
+		options?:
+			boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal },
 	): void {
 		if (!listener) return;
+		const signal =
+			typeof options === 'object' && options !== null
+				? options.signal
+				: undefined;
+		if (signal?.aborted) return;
 		const key = String(type);
 		const listeners = getVirtualEventListeners(this);
 		const list = listeners.get(key) ?? [];
@@ -278,6 +284,15 @@ export class VirtualEventTarget {
 				: false;
 		list.push({ listener, once });
 		listeners.set(key, list);
+		if (signal) {
+			signal.addEventListener(
+				'abort',
+				() => {
+					this.removeEventListener(key, listener);
+				},
+				{ once: true },
+			);
+		}
 	}
 
 	removeEventListener(
@@ -330,10 +345,19 @@ export class VirtualEventTarget {
 }
 
 export class VirtualDOMStringList implements Iterable<string> {
+	readonly [index: number]: string;
 	readonly #items: string[];
 
 	constructor(items: Iterable<string>) {
 		this.#items = Array.from(items).sort();
+		for (let i = 0; i < this.#items.length; i++) {
+			Object.defineProperty(this, i, {
+				value: this.#items[i],
+				enumerable: true,
+				configurable: false,
+				writable: false,
+			});
+		}
 	}
 
 	get length(): number {
