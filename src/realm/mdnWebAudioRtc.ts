@@ -600,6 +600,11 @@ export class VirtualAudioParam {
 	}
 
 	/** @internal */
+	_hasEvents(): boolean {
+		return this.#events.length > 0;
+	}
+
+	/** @internal */
 	_getValueAtTime(time: number): number {
 		if (this.#events.length === 0) {
 			return this.#value;
@@ -1206,6 +1211,23 @@ export class VirtualGainNode extends VirtualAudioNode {
 			cache,
 			visiting,
 		);
+		if (!this.gain._hasEvents()) {
+			const g = this.gain.value;
+			if (g === 1) return inputs;
+			if (g === 0) {
+				for (let ch = 0; ch < numChannels; ch++) {
+					inputs[ch].fill(0);
+				}
+				return inputs;
+			}
+			for (let ch = 0; ch < numChannels; ch++) {
+				const buf = inputs[ch];
+				for (let i = 0; i < length; i++) {
+					buf[i] *= g;
+				}
+			}
+			return inputs;
+		}
 		for (let i = 0; i < length; i++) {
 			const g = this.gain._getValueAtTime(startTime + i / sampleRate);
 			for (let ch = 0; ch < numChannels; ch++) {
