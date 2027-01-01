@@ -11095,7 +11095,7 @@ function querySelectorIn(
 				if (!list || list.length === 0) return null;
 				for (let i = 0; i < list.length; i++) {
 					const el = list[i];
-					if (el !== root && root.contains(el)) return el;
+					if (isStrictDescendant(root, el)) return el;
 				}
 				return null;
 			}
@@ -11201,8 +11201,7 @@ function querySelectorIn(
 							const el = cached[i];
 							if (
 								(tag === null || el.localName === tag) &&
-								el !== root &&
-								root.contains(el)
+								isStrictDescendant(root, el)
 							)
 								return el;
 						}
@@ -11301,7 +11300,7 @@ function querySelectorAllIn(
 				const out: VirtualElement[] = [];
 				for (let i = 0; i < list.length; i++) {
 					const el = list[i];
-					if (el !== root && root.contains(el)) out.push(el);
+					if (isStrictDescendant(root, el)) out.push(el);
 				}
 				return out;
 			}
@@ -11408,8 +11407,7 @@ function querySelectorAllIn(
 							const el = cached[i];
 							if (
 								(tag === null || el.localName === tag) &&
-								el !== root &&
-								root.contains(el)
+								isStrictDescendant(root, el)
 							)
 								out.push(el);
 						}
@@ -11574,7 +11572,7 @@ function querySelectorAllIn(
 						}
 					}
 					if (
-						(!checkSubtree || (el !== root && root.contains(el))) &&
+						(!checkSubtree || isStrictDescendant(root, el)) &&
 						matchesParsedList(el, parsed, scopeRoot)
 					) {
 						out.push(el);
