@@ -36,6 +36,8 @@ const UIR_DIRECTIVE_RE = /(?:^|[,;])\s*upgrade-insecure-requests(?:\s|[,;]|$)/i;
 const UIR_QUICK_RE = /upgrade-insecure-requests/i;
 const BODY_TAG_RE = /<body[\s>]/i;
 const META_TAG_RE = /<meta\b[^>]*>/gi;
+const SKIP_HEAD_RE =
+	/<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|xmp|noembed|noframes|iframe)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
 const CSP_EQUIV_RE =
 	/(?:^|[\s"'/])http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
 const CONTENT_ATTR_RE =
@@ -237,8 +239,15 @@ export function upgradesInsecureRequests(policy: string | null): boolean {
  */
 export function metaUpgradesInsecureRequests(markup: string): boolean {
 	if (!UIR_QUICK_RE.test(markup)) return false;
-	const body = markup.search(BODY_TAG_RE);
-	const head = body === -1 ? markup : markup.slice(0, body);
+	const source =
+		markup.includes('<!--') ||
+		/<(?:script|style|title|textarea|xmp|noembed|noframes|iframe)\b/i.test(
+			markup,
+		)
+			? markup.replace(SKIP_HEAD_RE, '')
+			: markup;
+	const body = source.search(BODY_TAG_RE);
+	const head = body === -1 ? source : source.slice(0, body);
 	META_TAG_RE.lastIndex = 0;
 	for (const [tag] of head.matchAll(META_TAG_RE)) {
 		if (!CSP_EQUIV_RE.test(tag)) continue;
