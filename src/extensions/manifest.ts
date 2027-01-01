@@ -139,9 +139,14 @@ export function localeChain(
 	const ui =
 		language.indexOf('-') === -1 ? language : language.replace(/-/g, '_');
 	const sep = ui.indexOf('_');
-	const chain = sep === -1 ? [ui] : [ui, ui.slice(0, sep)];
-	if (defaultLocale) chain.push(defaultLocale);
-	return [...new Set(chain)];
+	if (sep === -1) {
+		return defaultLocale && defaultLocale !== ui ? [ui, defaultLocale] : [ui];
+	}
+	const base = ui.slice(0, sep);
+	if (defaultLocale && defaultLocale !== ui && defaultLocale !== base) {
+		return [ui, base, defaultLocale];
+	}
+	return [ui, base];
 }
 
 /** the `@@` messages Chrome predefines */

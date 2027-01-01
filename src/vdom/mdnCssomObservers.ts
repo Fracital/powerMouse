@@ -2311,8 +2311,19 @@ export class VirtualFontFaceSet extends VirtualEventTarget {
 		matches: VirtualFontFace[];
 	} {
 		const families = extractFontFamiliesFromShorthand(font);
-		const familySet = new Set(families);
+		const count = families.length;
+		if (count === 0) return { families, matches: [] };
 		const matches: VirtualFontFace[] = [];
+		if (count === 1) {
+			const target = families[0];
+			for (const face of this._faces) {
+				if (normalizeFontFamily(face.family) === target) {
+					matches.push(face);
+				}
+			}
+			return { families, matches };
+		}
+		const familySet = new Set(families);
 		for (const face of this._faces) {
 			if (familySet.has(normalizeFontFamily(face.family))) {
 				matches.push(face);

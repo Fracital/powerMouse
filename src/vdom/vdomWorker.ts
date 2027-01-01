@@ -18,6 +18,22 @@ import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
 import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
 
+const AD_TRACKER_DOMAINS = new Set([
+	'doubleclick.net',
+	'googlesyndication.com',
+	'googleadservices.com',
+	'cookielaw.org',
+	'onetrust.com',
+	'btloader.com',
+	'amazon-adsystem.com',
+	'adnxs.com',
+	'pubmatic.com',
+	'rubiconproject.com',
+	'openx.net',
+	'id5-sync.com',
+	'ad.gt',
+]);
+
 function toStringArray(arr: readonly unknown[]): string[] {
 	const n = arr.length;
 	if (n === 0) return [];
@@ -10340,17 +10356,18 @@ export class VdomWorkerRuntime {
 		// Remove stale server-injected dynamic <script>/<link> chunk tags when
 		// booting a clean non-resumable heap (otherwise Rspack/Webpack finds the
 		// existing nodes and waits forever for onload events that never fire).
-		const dynamicScriptEls = [...this.doc.getElementsByTagName('script')];
-		for (let i = 0; i < dynamicScriptEls.length; i++) {
-			const el = dynamicScriptEls[i];
-			if (!el.hasAttribute('data-vdom-dyn-script')) continue;
-			if (!heapResumable) {
-				el.parentNode?.removeChild(el);
+		if (!heapResumable) {
+			const dynamicScriptEls = this.doc.getElementsByTagName('script');
+			for (let i = dynamicScriptEls.length - 1; i >= 0; i--) {
+				const el = dynamicScriptEls[i];
+				if (el.hasAttribute('data-vdom-dyn-script')) {
+					el.parentNode?.removeChild(el);
+				}
 			}
 		}
-		const dynamicLinkEls = [...this.doc.getElementsByTagName('link')];
-		for (let i = 0; i < dynamicLinkEls.length; i++) {
-			const el = dynamicLinkEls[i];
+		const rawLinkEls = this.doc.getElementsByTagName('link');
+		for (let i = rawLinkEls.length - 1; i >= 0; i--) {
+			const el = rawLinkEls[i];
 			if (!el.hasAttribute('data-vdom-dyn-link')) continue;
 			if (!heapResumable) {
 				el.parentNode?.removeChild(el);
@@ -10358,8 +10375,9 @@ export class VdomWorkerRuntime {
 				el.removeAttribute('data-vdom-dyn-link');
 			}
 		}
-		if (this.doc.title) {
-			this.emitTitleChange(this.doc.title);
+		const docTitle = this.doc.title;
+		if (docTitle) {
+			this.emitTitleChange(docTitle);
 		}
 		this.emitPageMeta();
 		const metaRefreshTarget = this.findZeroDelayMetaRefresh();
@@ -10373,7 +10391,11 @@ export class VdomWorkerRuntime {
 		// Preload scanner pass: kick off parallel fetches for <link rel="stylesheet">,
 		// <link rel="preload" as="script"|"style">, <link rel="modulepreload">, and
 		// inline <style> @import rules before executing any scripts.
-		const links = [...this.doc.getElementsByTagName('link')];
+		const links: VirtualElement[] = [];
+		const docLinkEls = this.doc.getElementsByTagName('link');
+		for (let i = 0; i < docLinkEls.length; i++) {
+			links.push(docLinkEls[i]);
+		}
 		for (const sr of this.doc._shadowRoots) {
 			const srLinks = sr.querySelectorAll('link');
 			for (let i = 0; i < srLinks.length; i++) {
@@ -10381,41 +10403,65 @@ export class VdomWorkerRuntime {
 			}
 		}
 		const blockingSheetPromises: Promise<void>[] = [];
-		const isNonBlockingAdTrackerSheet = (href: string): boolean => {
-			try {
-				const parsed = new URL(href, this.url);
-				const host = parsed.hostname.toLowerCase();
-				return (
-					host === 'doubleclick.net' ||
-					host.endsWith('.doubleclick.net') ||
-					host === 'googlesyndication.com' ||
-					host.endsWith('.googlesyndication.com') ||
-					host === 'googleadservices.com' ||
-					host.endsWith('.googleadservices.com') ||
-					host === 'cookielaw.org' ||
-					host.endsWith('.cookielaw.org') ||
-					host === 'onetrust.com' ||
-					host.endsWith('.onetrust.com') ||
-					host === 'btloader.com' ||
-					host.endsWith('.btloader.com') ||
-					host === 'amazon-adsystem.com' ||
-					host.endsWith('.amazon-adsystem.com') ||
-					host === 'adnxs.com' ||
-					host.endsWith('.adnxs.com') ||
-					host === 'pubmatic.com' ||
-					host.endsWith('.pubmatic.com') ||
-					host === 'rubiconproject.com' ||
-					host.endsWith('.rubiconproject.com') ||
-					host === 'openx.net' ||
-					host.endsWith('.openx.net') ||
-					host === 'id5-sync.com' ||
-					host.endsWith('.id5-sync.com') ||
-					host === 'ad.gt' ||
-					host.endsWith('.ad.gt')
-				);
-			} catch {
-				return false;
+		let cachedBaseHost: string | undefined;
+		const adTrackerHostOf = (href: string): string => {
+			if (href.length > 0 && href.charCodeAt(0) === 47 && href.charCodeAt(1) !== 47) {
+				if (cachedBaseHost === undefined) {
+					try {
+						cachedBaseHost = new URL(this.url).hostname.toLowerCase();
+					} catch {
+						cachedBaseHost = '';
+					}
+				}
+				return cachedBaseHost;
 			}
+			const hostStart = href.startsWith('https://')
+				? 8
+				: href.startsWith('http://')
+					? 7
+					: 0;
+			if (hostStart !== 0) {
+				let end = hostStart;
+				let hasUpper = false;
+				let valid = true;
+				const len = href.length;
+				while (end < len) {
+					const c = href.charCodeAt(end);
+					if (c === 47 || c === 63 || c === 35 || c === 58) break;
+					if (c >= 65 && c <= 90) {
+						hasUpper = true;
+					} else if (
+						!(
+							(c >= 97 && c <= 122) ||
+							(c >= 48 && c <= 57) ||
+							c === 45 ||
+							c === 46
+						)
+					) {
+						valid = false;
+						break;
+					}
+					end++;
+				}
+				if (valid && end > hostStart) {
+					const raw = href.slice(hostStart, end);
+					return hasUpper ? raw.toLowerCase() : raw;
+				}
+			}
+			try {
+				return new URL(href, this.url).hostname.toLowerCase();
+			} catch {
+				return '';
+			}
+		};
+		const isNonBlockingAdTrackerSheet = (href: string): boolean => {
+			const host = adTrackerHostOf(href);
+			if (!host) return false;
+			if (AD_TRACKER_DOMAINS.has(host)) return true;
+			const lastDot = host.lastIndexOf('.');
+			if (lastDot <= 0) return false;
+			const prevDot = host.lastIndexOf('.', lastDot - 1);
+			return prevDot !== -1 && AD_TRACKER_DOMAINS.has(host.slice(prevDot + 1));
 		};
 		const preloadHints: Array<{
 			el: VirtualElement;
