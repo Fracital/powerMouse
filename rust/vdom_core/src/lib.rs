@@ -9432,6 +9432,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1718_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1718_1718;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><figure><template shadowrootmode=\"closed\" shadowrootserializable shadowrootslotassignment=\"named\"><slot name=\"s218\"></slot></template></figure></section>",
+			"<span data-v127=\"&#xD83D;&#xDE26;&#xDFFE;&#x110010;&amp;&lt;&gt;&quot;&apos;\" data-w127=\"\u{00f2}\u{2618}\u{1f626}\"></span>",
+			"<hr/><meter value=\"0.55\">55%</meter><link rel=\"stylesheet\" href=\"s218.css\"/><input type=\"color\"/><wbr/>",
+			"<svg><defs><ellipse cx=\"6\" cy=\"5\" rx=\"5\" ry=\"3\" stroke=\"orange\" fill=\"none\"/></defs></svg>",
+			"<script>const g118=\"</script><noframes></noframes>\";</script><style>tbody{content:\"</style>\"}</style>",
+			"<textarea><samp>raw118</samp></textarea><title>t218</title><xmp><samp>g118</samp></xmp>",
+			"<a href=\"open&#x218",
+			"</figure",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
