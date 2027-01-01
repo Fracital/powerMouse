@@ -3354,7 +3354,14 @@ export function installWorkerBrowserParityApis(
 			() => getBase('DOMMatrix') ?? getBase('DOMMatrixReadOnly'),
 		);
 	}
-	if (Object.keys(lazyBatch).length > 0) {
+	let hasLazyBatch = false;
+	for (const k in lazyBatch) {
+		if (Object.prototype.hasOwnProperty.call(lazyBatch, k)) {
+			hasLazyBatch = true;
+			break;
+		}
+	}
+	if (hasLazyBatch) {
 		try {
 			Object.defineProperties(target, lazyBatch);
 		} catch {

@@ -899,7 +899,14 @@ function cloneUserAgentData(
 		out.uaFullVersion = rec.uaFullVersion;
 	}
 	if (typeof rec.wow64 === 'boolean') out.wow64 = rec.wow64;
-	return Object.keys(out).length > 0 ? out : undefined;
+	return hasOwnKey(out) ? out : undefined;
+}
+
+function hasOwnKey(obj: object): boolean {
+	for (const k in obj) {
+		if (Object.prototype.hasOwnProperty.call(obj, k)) return true;
+	}
+	return false;
 }
 
 function hostMatchMediaQuery(query: string): boolean {
@@ -2265,7 +2272,7 @@ export class ShadowFrame {
 			prefs.height > 0;
 		if (!changed && !hasSize) return;
 
-		if (Object.keys(viewportPrefs).length > 0) {
+		if (hasOwnKey(viewportPrefs)) {
 			this.viewport.setMediaPreferences(viewportPrefs);
 		}
 		const workerMsg: Record<string, unknown> = {

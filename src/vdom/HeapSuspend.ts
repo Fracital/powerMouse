@@ -862,9 +862,14 @@ export function suspendHeap(
 
 	// 3b. Link closure `.prototype` objects when referenced by instances or populated.
 	for (const { rec, proto } of pendingFnProtos) {
-		let hasOwnKeys: boolean;
+		let hasOwnKeys = false;
 		try {
-			hasOwnKeys = Object.keys(proto).length > 0;
+			for (const k in proto) {
+				if (Object.prototype.hasOwnProperty.call(proto, k)) {
+					hasOwnKeys = true;
+					break;
+				}
+			}
 		} catch {
 			hasOwnKeys = false;
 		}

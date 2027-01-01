@@ -5271,6 +5271,13 @@ function buildTrustedDomEvent(
 	return markVirtualEventTrusted(event);
 }
 
+function hasOwnKey(obj: object): boolean {
+	for (const k in obj) {
+		if (Object.prototype.hasOwnProperty.call(obj, k)) return true;
+	}
+	return false;
+}
+
 function hasResumableHeapState(heap: unknown): boolean {
 	if (!heap || typeof heap !== 'object') return false;
 	const rec = heap as Record<string, unknown>;
@@ -5281,7 +5288,7 @@ function hasResumableHeapState(heap: unknown): boolean {
 	if (
 		rec.fnSources &&
 		typeof rec.fnSources === 'object' &&
-		Object.keys(rec.fnSources as Record<string, unknown>).length > 0
+		hasOwnKey(rec.fnSources)
 	) {
 		return true;
 	}
@@ -5306,9 +5313,7 @@ function getSkipScriptKeysFromState(
 		return state.executedScripts;
 	}
 	if (heap && typeof heap === 'object' && Array.isArray(heap.pureDataScripts)) {
-		const hasGlobals = Boolean(
-			state.globals && Object.keys(state.globals).length > 0,
-		);
+		const hasGlobals = Boolean(state.globals && hasOwnKey(state.globals));
 		const allowed = new Set(
 			heap.pureDataScripts.filter((k): k is string => typeof k === 'string'),
 		);
@@ -5940,7 +5945,7 @@ export class VdomWorkerRuntime {
 				Array.isArray(rawHeap.objects) &&
 				rawHeap.globals &&
 				typeof rawHeap.globals === 'object' &&
-				Object.keys(rawHeap.globals).length > 0,
+				hasOwnKey(rawHeap.globals),
 			);
 		let resumeResult: ResumeHeapResult | null = null;
 		if (

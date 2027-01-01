@@ -5872,7 +5872,14 @@ export function installWorkerDomGlobals(
 					stream?: boolean;
 				} = { stream: true };
 				if (method !== undefined) reqInit.method = method;
-				if (Object.keys(mergedHeaders).length > 0) {
+				let hasMergedHeaders = false;
+				for (const k in mergedHeaders) {
+					if (Object.prototype.hasOwnProperty.call(mergedHeaders, k)) {
+						hasMergedHeaders = true;
+						break;
+					}
+				}
+				if (hasMergedHeaders) {
 					reqInit.headers = mergedHeaders;
 				}
 				if (bodyPayload !== undefined) reqInit.body = bodyPayload;

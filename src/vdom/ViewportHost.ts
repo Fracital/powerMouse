@@ -12483,10 +12483,14 @@ export class ViewportHost {
 					opts.latencyHint = cmd.latencyHint as AudioContextLatencyCategory;
 				}
 				try {
-					ctx =
-						Object.keys(opts).length > 0
-							? new AudioCtxCtor(opts)
-							: new AudioCtxCtor();
+					let hasOpts = false;
+					for (const k in opts) {
+						if (Object.prototype.hasOwnProperty.call(opts, k)) {
+							hasOpts = true;
+							break;
+						}
+					}
+					ctx = hasOpts ? new AudioCtxCtor(opts) : new AudioCtxCtor();
 				} catch {
 					try {
 						ctx = new AudioCtxCtor();
