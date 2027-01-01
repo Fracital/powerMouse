@@ -233,7 +233,7 @@ export function parseProxyConfig(
 ): UpstreamProxyConfig {
 	if (typeof input !== 'string') {
 		if (input.type === 'wireguard') return validateWireGuard({ ...input });
-		const host = stripBrackets(input.host).trim();
+		const host = stripBrackets(input.host.trim());
 		if (!host) throw new TypeError('Proxy host is required');
 		const rawPort = input.port as unknown;
 		const port =
