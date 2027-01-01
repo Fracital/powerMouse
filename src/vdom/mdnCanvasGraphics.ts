@@ -3210,6 +3210,10 @@ export class VirtualCanvasGradient {
 	readonly params: number[];
 	private _stops: Array<{ offset: number; color: RGBA }> = [];
 
+	_getStops(): Array<{ offset: number; color: RGBA }> {
+		return this._stops;
+	}
+
 	constructor(kind: 'linear' | 'radial' | 'conic', params: number[]) {
 		this.kind = kind;
 		this.params = params;
@@ -4407,6 +4411,103 @@ export class VirtualCanvasRenderingContext2D {
 				}
 			}
 			return;
+		}
+		if (
+			!this._state.clipMask &&
+			this._state.globalCompositeOperation === 'source-over' &&
+			this._state.globalAlpha === 1 &&
+			isIdentity2D(m) &&
+			IS_LITTLE_ENDIAN &&
+			this._state.fillStyle instanceof VirtualCanvasGradient &&
+			this._state.fillStyle.kind === 'linear'
+		) {
+			const stops = this._state.fillStyle._getStops();
+			const stopCount = stops.length;
+			let allOpaque = stopCount > 0;
+			for (let s = 0; s < stopCount; s++) {
+				if (stops[s].color.a !== 1) {
+					allOpaque = false;
+					break;
+				}
+			}
+			const cw = this.canvas.width;
+			const ch = this.canvas.height;
+			const buf = this.canvas.getPixelBuffer();
+			if (
+				allOpaque &&
+				cw > 0 &&
+				ch > 0 &&
+				(buf.byteOffset & 3) === 0 &&
+				(buf.byteLength & 3) === 0
+			) {
+				const left = w < 0 ? x + w : x;
+				const right = w < 0 ? x : x + w;
+				const top = h < 0 ? y + h : y;
+				const bottom = h < 0 ? y : y + h;
+				const xStart = Math.max(0, Math.ceil(left - 0.5));
+				const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+				const yStart = Math.max(0, Math.ceil(top - 0.5));
+				const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				if (xStart > xEnd || yStart > yEnd) return;
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const [gx0, gy0, gx1, gy1] = this._state.fillStyle.params;
+				const gdx = gx1 - gx0;
+				const gdy = gy1 - gy0;
+				const lenSq = gdx * gdx + gdy * gdy;
+				const firstStop = stops[0];
+				const lastStop = stops[stopCount - 1];
+				const firstPacked =
+					((255 << 24) |
+						((firstStop.color.b & 255) << 16) |
+						((firstStop.color.g & 255) << 8) |
+						(firstStop.color.r & 255)) >>>
+					0;
+				const lastPacked =
+					((255 << 24) |
+						((lastStop.color.b & 255) << 16) |
+						((lastStop.color.g & 255) << 8) |
+						(lastStop.color.r & 255)) >>>
+					0;
+				for (let py = yStart; py <= yEnd; py++) {
+					const baseT = (py + 0.5 - gy0) * gdy;
+					const rowOff = py * cw;
+					for (let px = xStart; px <= xEnd; px++) {
+						const rawT =
+							lenSq > 0 ? ((px + 0.5 - gx0) * gdx + baseT) / lenSq : 0;
+						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+						let packed = lastPacked;
+						if (t <= firstStop.offset) {
+							packed = firstPacked;
+						} else if (t < lastStop.offset) {
+							for (let s = 0; s < stopCount - 1; s++) {
+								const a = stops[s];
+								const b = stops[s + 1];
+								if (t >= a.offset && t <= b.offset) {
+									const span = b.offset - a.offset;
+									const f = span > 0 ? (t - a.offset) / span : 0;
+									const r = (a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
+									const g = (a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
+									const bl =
+										(a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
+									packed =
+										((255 << 24) |
+											((bl & 255) << 16) |
+											((g & 255) << 8) |
+											(r & 255)) >>>
+										0;
+									break;
+								}
+							}
+						}
+						u32[rowOff + px] = packed;
+					}
+				}
+				return;
+			}
 		}
 		const p = new VirtualPath2D();
 		p.rect(x, y, w, h);
