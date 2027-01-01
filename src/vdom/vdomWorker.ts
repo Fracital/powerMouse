@@ -17,6 +17,7 @@ import {
 } from '../realm/compartmentLowerer';
 import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
+import { fastCanonicalOrigin } from '../urlShape';
 import {
 	buildSsrNodeMap,
 	installHeapSuspendRuntime,
@@ -499,6 +500,41 @@ function fnv1a64NormalizedInlineHash(inlineCode: string): bigint {
  * and client-side resumable hydration so already-executed boot scripts are
  * skipped on the client without double execution.
  */
+function fastRootRelativeWorkerUrl(
+	raw: string,
+	base: string | undefined,
+): string | null {
+	if (!base) return null;
+	const len = raw.length;
+	if (len === 0 || raw.charCodeAt(0) !== 47) return null;
+	if (len > 1 && raw.charCodeAt(1) === 47) return null;
+	let prevSlash = true;
+	for (let i = 1; i < len; i++) {
+		const c = raw.charCodeAt(i);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 35 ||
+			c === 37 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 94 ||
+			c === 96 ||
+			c === 123 ||
+			c === 124 ||
+			c === 125
+		)
+			return null;
+		if (c === 46 && prevSlash) return null;
+		prevSlash = c === 47;
+	}
+	const origin = fastCanonicalOrigin(base);
+	return origin === null ? null : origin + raw;
+}
+
 export function computeSsrScriptKey(
 	srcAttr: string,
 	inlineCode: string,
@@ -506,6 +542,8 @@ export function computeSsrScriptKey(
 ): string {
 	const trimmedSrc = srcAttr.trim();
 	if (trimmedSrc) {
+		const fast = fastRootRelativeWorkerUrl(trimmedSrc, baseUrl);
+		if (fast !== null) return `url:${fast}`;
 		try {
 			const resolved = new URL(trimmedSrc, baseUrl).href;
 			return `url:${resolved}`;
@@ -4366,6 +4404,8 @@ function rewriteRelativeCssUrls(cssText: string, baseUrl: string): string {
 }
 
 function resolveUrlAgainst(raw: string, baseUrl: string): string {
+	const fast = fastRootRelativeWorkerUrl(raw, baseUrl);
+	if (fast !== null) return fast;
 	try {
 		return new URL(raw, baseUrl).href;
 	} catch {
