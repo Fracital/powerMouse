@@ -18584,6 +18584,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3434_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3434_3434;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<footer><figure><template shadowrootmode=\"open\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s934\"></slot></template></figure></footer>",
+			"<strong data-m1168=\"&#xD8D9;&#xE2EA;&#xE30A;&amp;&lt;&gt;&quot;&apos;\" data-n1168=\"\u{034a}\u{28b6}\u{1f8df}\"></strong>",
+			"<area shape=\"rect\" coords=\"19,19,25,25\"/><label for=\"g\">v934</label><link rel=\"manifest\" href=\"//v.example/app.webmanifest\"/><input type=\"button\"/><meta name=\"og:site_name\"/>",
+			"<svg><g><rect x=\"4\" y=\"5\" width=\"12\" height=\"9\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r1834=\"</script><style></style>\";</script><style>dd{content:\"</style>\"}</style>",
+			"<textarea><b>raw1834</b></textarea><title>t934</title><iframe srcdoc=\"<s>s1834</s>\"></iframe>",
+			"<area shape=\"open&#x934",
+			"</figure",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
