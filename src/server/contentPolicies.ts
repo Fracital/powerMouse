@@ -38,7 +38,7 @@ interface Served {
 
 const served = new Map<string, Served>();
 const KEPT = 512;
-const BLOCKED_DEST_RE = /(?:^|,)\s*blocked-destinations=\(([^)]*)\)/;
+const BLOCKED_DEST_KEY = 'blocked-destinations=(';
 const WS_CHAR_RE = /\s/;
 const isWsAt = (str: string, i: number): boolean => {
 	const c = str.charCodeAt(i);
@@ -266,22 +266,36 @@ function policiesOf(
  * (integrityRefuses).
  */
 export function integrityPolicyDestinations(header: string | null): string[] {
-	if (!header || !header.includes('blocked-destinations=')) return [];
-	const match = BLOCKED_DEST_RE.exec(header);
-	if (!match) return [];
-	const trimmed = match[1].trim();
-	if (!trimmed) return [];
-	const destinations: string[] = [];
-	const len = trimmed.length;
-	let pos = 0;
+	if (!header) return [];
+	let searchFrom = 0;
+	let start: number;
 	for (;;) {
-		const idx = trimmed.indexOf('script', pos);
-		if (idx === -1) break;
-		const beforeOk = idx === 0 || isWsAt(trimmed, idx - 1);
-		const end = idx + 6;
-		const afterOk = end === len || isWsAt(trimmed, end);
+		const at = header.indexOf(BLOCKED_DEST_KEY, searchFrom);
+		if (at === -1) return [];
+		let p = at - 1;
+		while (p >= 0 && isWsAt(header, p)) p--;
+		if (p < 0 || header.charCodeAt(p) === 44) {
+			start = at + BLOCKED_DEST_KEY.length;
+			break;
+		}
+		searchFrom = at + BLOCKED_DEST_KEY.length;
+	}
+	const close = header.indexOf(')', start);
+	if (close === -1) return [];
+	while (start < close && isWsAt(header, start)) start++;
+	let end = close;
+	while (end > start && isWsAt(header, end - 1)) end--;
+	if (start >= end) return [];
+	const destinations: string[] = [];
+	let pos = start;
+	for (;;) {
+		const idx = header.indexOf('script', pos);
+		if (idx === -1 || idx + 6 > end) break;
+		const beforeOk = idx === start || isWsAt(header, idx - 1);
+		const tokEnd = idx + 6;
+		const afterOk = tokEnd === end || isWsAt(header, tokEnd);
 		if (beforeOk && afterOk) destinations.push('script');
-		pos = end;
+		pos = tokEnd;
 	}
 	return destinations;
 }
