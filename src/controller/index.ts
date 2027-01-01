@@ -7445,9 +7445,13 @@ export class StompController extends EventTarget {
 							? `[${mappedIp}]`
 							: mappedIp;
 					nativeUrl = rewritten;
-					const hasHost = Object.keys(nativeHeaders).some(
-						(k) => k.toLowerCase() === 'host',
-					);
+					let hasHost = false;
+					for (const k in nativeHeaders) {
+						if (k.length === 4 && k.toLowerCase() === 'host') {
+							hasHost = true;
+							break;
+						}
+					}
 					if (!hasHost) {
 						nativeHeaders.Host = currentUrl.host;
 					}
@@ -7813,10 +7817,13 @@ export class StompController extends EventTarget {
 				rawBytes.byteLength <= 4 * 1024 * 1024
 			) {
 				const cc = String(responseHeaders['cache-control'] ?? '').toLowerCase();
-				const hasSetCookie =
-					Object.keys(responseHeaders).some(
-						(k) => k.toLowerCase() === 'set-cookie',
-					) || false;
+				let hasSetCookie = false;
+				for (const k in responseHeaders) {
+					if (k.length === 10 && k.toLowerCase() === 'set-cookie') {
+						hasSetCookie = true;
+						break;
+					}
+				}
 				if (
 					!hasSetCookie &&
 					!cc.includes('no-store') &&

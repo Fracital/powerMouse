@@ -461,9 +461,38 @@ const callPageHTML = (
 			// does not get from its headers: first in the shell, before any of
 			// its scripts (a meta's policy applies from where it is)
 			// and its referrer policy, before the page's own metas (a later one wins)
-			const policies = (body.headers.get('content-security-policy') || '').split(',').map((policy) => policy.split(';').map((d) => d.trim()).filter((d) => d && !/^(sandbox|frame-ancestors|report-uri)(\\s|$)/i.test(d)).join('; ')).filter(Boolean);
-			const referrer = (body.headers.get('referrer-policy') || '').split(',').map((policy) => policy.trim()).filter(Boolean).pop();
-			const metas = policies.map((policy) => '<meta http-equiv="Content-Security-Policy" content="' + quote(policy) + '">').join('') + (referrer ? '<meta name="referrer" content="' + quote(referrer) + '">' : '');
+			const cspHeader = body.headers.get('content-security-policy');
+			const refHeader = body.headers.get('referrer-policy');
+			let metas = '';
+			if (cspHeader) {
+				const rawPolicies = cspHeader.split(',');
+				for (let pi = 0; pi < rawPolicies.length; pi++) {
+					const parts = rawPolicies[pi].split(';');
+					let kept = '';
+					for (let di = 0; di < parts.length; di++) {
+						const d = parts[di].trim();
+						if (d && !/^(sandbox|frame-ancestors|report-uri)(\\s|$)/i.test(d)) {
+							kept = kept ? kept + '; ' + d : d;
+						}
+					}
+					if (kept) metas += '<meta http-equiv="Content-Security-Policy" content="' + quote(kept) + '">';
+				}
+			}
+			let referrer = '';
+			if (refHeader) {
+				let end = refHeader.length;
+				while (end > 0) {
+					const comma = refHeader.lastIndexOf(',', end - 1);
+					const seg = refHeader.slice(comma + 1, end).trim();
+					if (seg) {
+						referrer = seg;
+						break;
+					}
+					if (comma < 0) break;
+					end = comma;
+				}
+			}
+			if (referrer) metas += '<meta name="referrer" content="' + quote(referrer) + '">';
 			if (metas) markup = markup.replace(/<head>(<meta charset="utf-8" \\/>)?/i, (head) => head + metas);
 			release();
 			Object.defineProperty(window, ${JSON.stringify(CALLED_KEY)}, { value: { port, session: write.session, policy: referrer || ''${at === null ? '' : ', page: here'} }, configurable: true });

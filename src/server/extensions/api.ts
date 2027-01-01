@@ -112,14 +112,18 @@ export async function extensionCommand(
 			}
 			case 'errors':
 				return await registry.errors(command.id);
-			case 'clearErrors':
-				await registry.clearErrors(
-					command.id,
-					Array.isArray(command.ids)
-						? command.ids.map(Number).filter(Number.isInteger)
-						: undefined,
-				);
+			case 'clearErrors': {
+				let ids: number[] | undefined;
+				if (Array.isArray(command.ids)) {
+					ids = [];
+					for (let i = 0; i < command.ids.length; i++) {
+						const n = Number(command.ids[i]);
+						if (Number.isInteger(n)) ids.push(n);
+					}
+				}
+				await registry.clearErrors(command.id, ids);
 				return undefined;
+			}
 			case 'collectErrors':
 				return await registry.setCollectErrors(command.id, !!command.on);
 			case 'developerMode':

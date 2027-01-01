@@ -1109,24 +1109,25 @@ export class ExtensionRegistry {
 		// rest stay as written)
 		const commands = raw.commands;
 		const omnibox = raw.omnibox as { keyword?: string } | undefined;
+		const localizedCommands: NonNullable<Manifest['commands']> | undefined =
+			commands ? {} : undefined;
+		if (commands && localizedCommands) {
+			for (const name in commands) {
+				if (!Object.prototype.hasOwnProperty.call(commands, name)) continue;
+				const command = commands[name];
+				localizedCommands[name] =
+					typeof command?.description === 'string'
+						? { ...command, description: text(command.description) }
+						: command;
+			}
+		}
 		const manifest: Manifest = {
 			...raw,
 			name: text(raw.name) ?? raw.name,
 			...(raw.short_name ? { short_name: text(raw.short_name) } : {}),
 			...(raw.description ? { description: text(raw.description) } : {}),
 			...(raw.default_locale ? { current_locale: uiLocale } : {}),
-			...(commands
-				? {
-						commands: Object.fromEntries(
-							Object.entries(commands).map(([name, command]) => [
-								name,
-								typeof command?.description === 'string'
-									? { ...command, description: text(command.description) }
-									: command,
-							]),
-						),
-					}
-				: {}),
+			...(localizedCommands ? { commands: localizedCommands } : {}),
 			...(typeof omnibox?.keyword === 'string'
 				? { omnibox: { ...omnibox, keyword: text(omnibox.keyword) } }
 				: {}),
@@ -1254,6 +1255,15 @@ export class ExtensionRegistry {
 		const raw = record.manifest;
 		const store = record.source === 'webstore';
 		const storePage = `https://${STORE_HOST}/detail/${record.webStoreId ?? record.id}`;
+		let size = 0;
+		const index = record.index;
+		if (index) {
+			for (const name in index) {
+				if (Object.prototype.hasOwnProperty.call(index, name)) {
+					size += index[name][2] ?? 0;
+				}
+			}
+		}
 		return {
 			id: record.id,
 			type: loaded.theme ? 'theme' : 'extension',
@@ -1287,10 +1297,7 @@ export class ExtensionRegistry {
 					: 'none',
 			manifest: copy(manifest),
 			warnings: [...loaded.warnings],
-			size: Object.values(record.index ?? {}).reduce(
-				(sum, file) => sum + (file[2] ?? 0),
-				0,
-			),
+			size,
 			path:
 				record.source === 'webstore'
 					? null
@@ -1446,6 +1453,15 @@ export class ExtensionRegistry {
 
 	/** what a context is told of its extension */
 	shipped(loaded: Loaded): ShippedExtension {
+		const shortcuts: Record<string, string> = {};
+		const keptShortcuts = loaded.record.shortcuts;
+		if (keptShortcuts) {
+			for (const name in keptShortcuts) {
+				if (Object.prototype.hasOwnProperty.call(keptShortcuts, name)) {
+					shortcuts[name] = keptShortcuts[name].shortcut;
+				}
+			}
+		}
 		return {
 			id: loaded.record.id,
 			name: loaded.manifest.name,
@@ -1461,12 +1477,7 @@ export class ExtensionRegistry {
 			...(loaded.worlds.some((world) => !world.worldId && world.messaging)
 				? { userScriptMessaging: true }
 				: {}),
-			shortcuts: Object.fromEntries(
-				Object.entries(loaded.record.shortcuts ?? {}).map(([name, kept]) => [
-					name,
-					kept.shortcut,
-				]),
-			),
+			shortcuts,
 			...(this.#developerMode && this.#collecting(loaded)
 				? { collect: true }
 				: {}),

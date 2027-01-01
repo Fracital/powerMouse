@@ -1143,9 +1143,13 @@ export class LoopbackRouter {
 
 		// Always preserve the original Host header.
 		const headers: Record<string, string> = { ...req.headers };
-		const hasHost = Object.keys(headers).some(
-			(k) => k.toLowerCase() === 'host',
-		);
+		let hasHost = false;
+		for (const k in headers) {
+			if (k.length === 4 && k.toLowerCase() === 'host') {
+				hasHost = true;
+				break;
+			}
+		}
 		if (!hasHost) {
 			headers.Host = parsed.host;
 		}
