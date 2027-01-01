@@ -3513,11 +3513,17 @@ export class VirtualWebGLRenderingContext {
 		tex._params.set(pname, value);
 	}
 
-	getTexParameter(target: number, pname: number): number | null {
+	getTexParameter(target: number, pname: number): number | boolean | null {
 		const tex = this._getBoundTexture(target);
 		if (!tex) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return null;
+		}
+		if (pname === GL2_CONSTANTS.TEXTURE_IMMUTABLE_FORMAT) {
+			return tex._immutable;
+		}
+		if (pname === GL2_CONSTANTS.TEXTURE_IMMUTABLE_LEVELS) {
+			return tex._immutableLevels;
 		}
 		return tex._params.get(pname) ?? null;
 	}
