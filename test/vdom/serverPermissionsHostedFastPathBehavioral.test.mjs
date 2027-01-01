@@ -3,6 +3,21 @@ import { readFileSync } from 'node:fs';
 import { it } from 'node:test';
 import ts from 'typescript';
 
+function loadFastCanonicalHost() {
+	const src = readFileSync('src/urlShape.ts', 'utf8');
+	const js = ts.transpileModule(src, {
+		compilerOptions: {
+			module: ts.ModuleKind.CommonJS,
+			target: ts.ScriptTarget.ES2022,
+		},
+	}).outputText;
+	const exports = {};
+	new Function('exports', js)(exports);
+	return exports.fastCanonicalHost;
+}
+
+const fastCanonicalHost = loadFastCanonicalHost();
+
 function loadHosted(host) {
 	const src = readFileSync('src/server/permissions.ts', 'utf8');
 	const marker = 'const hosted = (origin: string) => {';
@@ -17,7 +32,10 @@ function loadHosted(host) {
 			target: ts.ScriptTarget.ES2022,
 		},
 	}).outputText;
-	return new Function('host', `${js}\nreturn hosted;`)(host);
+	return new Function('host', 'fastCanonicalHost', `${js}\nreturn hosted;`)(
+		host,
+		fastCanonicalHost,
+	);
 }
 
 it('forgetDeviceIds hosted() matches new URL(origin).hostname === host across canonical and fallback origins', () => {
