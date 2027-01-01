@@ -24,7 +24,7 @@ function isEnumNumericLiteral(value: string): boolean {
 	if (
 		value.charCodeAt(i) === 48 &&
 		i + 1 < len &&
-		value.charCodeAt(i + 1) === 120
+		(value.charCodeAt(i + 1) | 32) === 120
 	) {
 		i += 2;
 		if (i >= len) return false;
