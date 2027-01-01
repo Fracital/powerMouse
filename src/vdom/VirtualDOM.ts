@@ -11452,7 +11452,7 @@ export class VirtualDocument extends VirtualNode {
 				'InvalidCharacterError',
 			);
 		}
-		const lower = rawName.toLowerCase();
+		const lower = this._isXML ? rawName : asciiLower(rawName);
 		const attr = {
 			nodeType: 2 as const,
 			name: lower,
