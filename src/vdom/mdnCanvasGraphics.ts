@@ -16801,7 +16801,13 @@ export class VirtualCanvasRenderingContext2D {
 			const stops = style._getStops();
 			const stopCount = stops.length;
 			if (stopCount === 0) return false;
-			if (op === 'multiply' && stopCount === 2) {
+			if (
+				op === 'multiply' &&
+				stopCount === 2 &&
+				(stops[0].color.a !== 1 ||
+					stops[1].color.a !== 1 ||
+					stops[1].offset - stops[0].offset < 0.5)
+			) {
 				this._fillRectGrad2StopMultiply(
 					style,
 					stops,
