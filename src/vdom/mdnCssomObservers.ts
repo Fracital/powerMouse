@@ -24,18 +24,6 @@ import {
 // Helpers: CSS property name normalization and rect math
 // ---------------------------------------------------------------------------
 
-const UPPER_ASCII_RE = /[A-Z]/;
-
-/**
- * Normalizes a CSS property name for CSSOM string methods (sections 6.6.3-6.6.6):
- * custom properties (`--*`) keep their case, while standard properties are
- * ASCII-lowercased instead of camel-to-kebab converted.
- */
-function normalizeCssPropertyName(name: string): string {
-	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
-	return UPPER_ASCII_RE.test(name) ? name.toLowerCase() : name;
-}
-
 const VENDOR_PREFIX_RE = /^(webkit|moz|ms|o)-/;
 const MAX_CSS_NAME_CACHE_SIZE = 512;
 const camelToKebabCache = new Map<string, string>();
@@ -338,17 +326,17 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	getPropertyValue(property: string): string {
-		const key = normalizeCssPropertyName(String(property));
+		const key = camelToKebabCSS(String(property));
 		return this._props.get(key)?.value ?? '';
 	}
 
 	getPropertyPriority(property: string): string {
-		const key = normalizeCssPropertyName(String(property));
+		const key = camelToKebabCSS(String(property));
 		return this._props.get(key)?.priority ?? '';
 	}
 
 	setProperty(property: string, value: string | null, priority = ''): void {
-		const key = normalizeCssPropertyName(String(property));
+		const key = camelToKebabCSS(String(property));
 		if (!key) return;
 		const trimmed =
 			value === null || value === undefined ? '' : String(value).trim();
@@ -368,7 +356,7 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	removeProperty(property: string): string {
-		const key = normalizeCssPropertyName(String(property));
+		const key = camelToKebabCSS(String(property));
 		const existing = this._props.get(key);
 		if (!existing) return '';
 		this._props.delete(key);
@@ -1332,14 +1320,69 @@ const DEFAULT_MQ_ENV: MediaQueryEnv = {
 	hover: 'hover',
 };
 
+const mergedMqEnvCache = new Map<string, MediaQueryEnv>();
+const MERGED_MQ_ENV_CACHE_MAX = 64;
+let lastMergedMqEnv: MediaQueryEnv = DEFAULT_MQ_ENV;
+
+function matchesMqEnv(
+	viewport: Partial<MediaQueryEnv>,
+	env: MediaQueryEnv,
+): boolean {
+	return (
+		(viewport.width ?? DEFAULT_MQ_ENV.width) === env.width &&
+		(viewport.height ?? DEFAULT_MQ_ENV.height) === env.height &&
+		(viewport.colorScheme ?? DEFAULT_MQ_ENV.colorScheme) === env.colorScheme &&
+		(viewport.mediaType ?? DEFAULT_MQ_ENV.mediaType) === env.mediaType &&
+		(viewport.dpr ?? DEFAULT_MQ_ENV.dpr) === env.dpr &&
+		(viewport.devicePixelRatio ?? DEFAULT_MQ_ENV.devicePixelRatio) ===
+			env.devicePixelRatio &&
+		(viewport.reducedMotion ?? DEFAULT_MQ_ENV.reducedMotion) ===
+			env.reducedMotion &&
+		(viewport.forcedColors ?? DEFAULT_MQ_ENV.forcedColors) ===
+			env.forcedColors &&
+		(viewport.prefersContrast ?? DEFAULT_MQ_ENV.prefersContrast) ===
+			env.prefersContrast &&
+		(viewport.prefersReducedTransparency ??
+			DEFAULT_MQ_ENV.prefersReducedTransparency) ===
+			env.prefersReducedTransparency &&
+		(viewport.invertedColors ?? DEFAULT_MQ_ENV.invertedColors) ===
+			env.invertedColors &&
+		(viewport.colorGamut ?? DEFAULT_MQ_ENV.colorGamut) === env.colorGamut &&
+		(viewport.hover ?? DEFAULT_MQ_ENV.hover) === env.hover &&
+		(viewport.anyHover ?? DEFAULT_MQ_ENV.anyHover) === env.anyHover &&
+		(viewport.pointer ?? DEFAULT_MQ_ENV.pointer) === env.pointer &&
+		(viewport.anyPointer ?? DEFAULT_MQ_ENV.anyPointer) === env.anyPointer
+	);
+}
+
+function resolveMediaQueryEnv(
+	viewport: Partial<VirtualViewportMediaEnv> | undefined,
+): MediaQueryEnv {
+	if (!viewport) return DEFAULT_MQ_ENV;
+	if (matchesMqEnv(viewport, DEFAULT_MQ_ENV)) return DEFAULT_MQ_ENV;
+	if (matchesMqEnv(viewport, lastMergedMqEnv)) return lastMergedMqEnv;
+	const merged: MediaQueryEnv = {
+		...DEFAULT_MQ_ENV,
+		...viewport,
+	};
+	const key = `${merged.width}\0${merged.height}\0${merged.colorScheme ?? ''}\0${merged.mediaType ?? ''}\0${merged.dpr ?? ''}\0${merged.devicePixelRatio ?? ''}\0${merged.reducedMotion ?? ''}\0${merged.forcedColors ?? ''}\0${merged.prefersContrast ?? ''}\0${merged.prefersReducedTransparency ?? ''}\0${merged.invertedColors ?? ''}\0${merged.colorGamut ?? ''}\0${merged.hover ?? ''}\0${merged.anyHover ?? ''}\0${merged.pointer ?? ''}\0${merged.anyPointer ?? ''}`;
+	let cached = mergedMqEnvCache.get(key);
+	if (!cached) {
+		if (mergedMqEnvCache.size >= MERGED_MQ_ENV_CACHE_MAX) {
+			mergedMqEnvCache.delete(mergedMqEnvCache.keys().next().value!);
+		}
+		mergedMqEnvCache.set(key, merged);
+		cached = merged;
+	}
+	lastMergedMqEnv = cached;
+	return cached;
+}
+
 export function evaluateMediaQueryString(
 	query: string,
 	viewport?: Partial<VirtualViewportMediaEnv>,
 ): boolean {
-	return evaluateMediaQuery(
-		String(query ?? ''),
-		viewport === undefined ? DEFAULT_MQ_ENV : { ...DEFAULT_MQ_ENV, ...viewport },
-	);
+	return evaluateMediaQuery(String(query ?? ''), resolveMediaQueryEnv(viewport));
 }
 
 export class VirtualMediaQueryListEvent extends VirtualEvent {
