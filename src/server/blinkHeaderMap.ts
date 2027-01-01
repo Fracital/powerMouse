@@ -30,7 +30,31 @@ function mix(a: bigint, b: bigint): bigint {
 	return low ^ high;
 }
 
-function read(bytes: number[], offset: number, length: number): bigint {
+function read(bytes: Uint8Array, offset: number, length: number): bigint {
+	if (length === 4) {
+		return BigInt(
+			(bytes[offset] |
+				(bytes[offset + 1] << 8) |
+				(bytes[offset + 2] << 16) |
+				(bytes[offset + 3] << 24)) >>>
+				0,
+		);
+	}
+	if (length === 8) {
+		const lo =
+			(bytes[offset] |
+				(bytes[offset + 1] << 8) |
+				(bytes[offset + 2] << 16) |
+				(bytes[offset + 3] << 24)) >>>
+			0;
+		const hi =
+			(bytes[offset + 4] |
+				(bytes[offset + 5] << 8) |
+				(bytes[offset + 6] << 16) |
+				(bytes[offset + 7] << 24)) >>>
+			0;
+		return (BigInt(hi) << 32n) | BigInt(lo);
+	}
 	let value = 0n;
 	for (let i = length - 1; i >= 0; i--)
 		value = (value << 8n) | BigInt(bytes[offset + i]);
@@ -38,8 +62,7 @@ function read(bytes: number[], offset: number, length: number): bigint {
 }
 
 /** rapidhash (third_party/rapidhash/rapidhash.h) of `bytes` */
-function rapidhash(bytes: number[]): bigint {
-	const length = bytes.length;
+function rapidhash(bytes: Uint8Array, length: number): bigint {
 	const len = BigInt(length);
 	let seed = SEED;
 	seed ^= mix(seed ^ SECRET[0], SECRET[1]) ^ len;
@@ -102,6 +125,7 @@ function rapidhash(bytes: number[]): bigint {
 const MAX_HASH_CACHE = 1024;
 const HASH_CACHE_EVICT_BATCH = Math.max(1, MAX_HASH_CACHE >> 3);
 const hashes = new Map<string, number>();
+const HASH_SCRATCH = new Uint8Array(256);
 
 /** DeprecatedCaseFoldingHash of a field name (ASCII), as WTF keeps it */
 export function blinkHeaderHash(name: string): number {
@@ -118,13 +142,15 @@ export function blinkHeaderHash(name: string): number {
 		result = rapidhashSmall(lower.charCodeAt(0));
 	} else {
 		// the case-folding reader always hashes UTF-16 code units
-		const bytes = new Array<number>(lower.length * 2);
+		const byteLen = lower.length * 2;
+		const bytes =
+			byteLen <= HASH_SCRATCH.length ? HASH_SCRATCH : new Uint8Array(byteLen);
 		for (let i = 0; i < lower.length; i++) {
 			const unit = lower.charCodeAt(i);
 			bytes[i * 2] = unit & 0xff;
 			bytes[i * 2 + 1] = unit >> 8;
 		}
-		result = Number(rapidhash(bytes) & 0xffffffn);
+		result = Number(rapidhash(bytes, byteLen) & 0xffffffn);
 	}
 	const hash = result || 0x800000;
 	if (hashes.size >= MAX_HASH_CACHE) {
