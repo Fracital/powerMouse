@@ -1217,7 +1217,6 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 		return trimmed;
 	}
 	if (!baseUrl) return trimmed;
-	const c0 = trimmed.charCodeAt(0);
 	if (c0 === 47) {
 		if (isSimpleRootRelative(trimmed)) {
 			const origin = fastCanonicalOrigin(baseUrl);
