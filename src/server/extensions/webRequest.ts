@@ -16,6 +16,7 @@ import type {
 	WebRequestVerdict,
 } from '../../extensions/types';
 import { EXTENSION_BUS_PREFIX } from '../../transport/messages';
+import { fastCanonicalOrigin } from '../../urlShape';
 import { webStoreRequest } from '../dnr';
 import { extensionState } from './store';
 
@@ -223,14 +224,17 @@ export class WebRequests {
 	): Promise<WebRequestVerdict | null> {
 		if (!this.any) return null;
 		// (the Web Store's requests no extension sees, as no rule acts on them)
-		try {
-			if (
-				details.initiator === 'https://chromewebstore.google.com' ||
-				webStoreRequest(new URL(details.url))
-			)
+		if (details.initiator === 'https://chromewebstore.google.com') return null;
+		const url = details.url;
+		const maybeStore =
+			url.includes('chromewebstore.google.com') ||
+			url.includes('chrome.google.com');
+		if (maybeStore || fastCanonicalOrigin(url) === null) {
+			try {
+				if (webStoreRequest(new URL(url))) return null;
+			} catch (error) {
 				return null;
-		} catch (error) {
-			return null;
+			}
 		}
 		let waits: Promise<WebRequestVerdict | null>[] | null = null;
 		for (const registration of this.#registrations.values()) {
