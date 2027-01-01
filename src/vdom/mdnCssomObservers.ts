@@ -1334,12 +1334,12 @@ const DEFAULT_MQ_ENV: MediaQueryEnv = {
 
 export function evaluateMediaQueryString(
 	query: string,
-	viewport: Partial<VirtualViewportMediaEnv> = {},
+	viewport?: Partial<VirtualViewportMediaEnv>,
 ): boolean {
-	return evaluateMediaQuery(String(query ?? ''), {
-		...DEFAULT_MQ_ENV,
-		...viewport,
-	});
+	return evaluateMediaQuery(
+		String(query ?? ''),
+		viewport === undefined ? DEFAULT_MQ_ENV : { ...DEFAULT_MQ_ENV, ...viewport },
+	);
 }
 
 export class VirtualMediaQueryListEvent extends VirtualEvent {
