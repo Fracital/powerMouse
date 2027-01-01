@@ -6,6 +6,7 @@
 // where every context lived in the host page; here each is in its own
 // document and they meet on a BroadcastChannel.
 import { EXTENSION_BUS_PREFIX } from '../../transport/messages';
+import { canonicalHttpSpan } from '../../urlShape';
 import { displayExtensionURL } from '../origin';
 import {
 	EXTENSION_API_ROUTE,
@@ -64,21 +65,94 @@ export const copy = <T>(value: T): T =>
  */
 export function urlFiltersMatch(filters: unknown, href: string): boolean {
 	if (!Array.isArray(filters) || !filters.length) return true;
-	let url: URL;
-	try {
-		url = new URL(href);
-	} catch (error) {
-		return false;
-	}
-	const host = url.hostname;
-	// the URL without its fragment, its port spelled out only when not the scheme's own
-	const hash = href.indexOf('#');
-	const whole = hash < 0 ? href : href.slice(0, hash);
-	const path = url.pathname;
-	const query = url.search ? url.search.slice(1) : '';
-	const port = Number(url.port) || DEFAULT_PORTS[url.protocol] || 0;
-	let dotted: string | null = null;
+	let host: string;
+	let whole: string;
+	let path: string;
+	let query: string;
+	let port: number;
 	let scheme: string | null = null;
+	let url: URL | null = null;
+	let originBase: string | null = null;
+
+	const span = canonicalHttpSpan(href);
+	let fastOk = false;
+	let hostStart = 0;
+	let end = 0;
+	let qIdx = -1;
+	let hashIdx = -1;
+	if (span) {
+		hostStart = (span / 0x100000) | 0;
+		end = span & 0xfffff;
+		const len = href.length;
+		if (end < len && href.charCodeAt(end) === 47) {
+			fastOk = true;
+			for (let j = end; j < len; j++) {
+				const c = href.charCodeAt(j);
+				if (c === 35) {
+					hashIdx = j;
+					break;
+				}
+				if (c === 63) {
+					if (qIdx < 0) qIdx = j;
+					continue;
+				}
+				if (
+					c <= 32 ||
+					c >= 127 ||
+					c === 34 ||
+					c === 37 ||
+					c === 39 ||
+					c === 60 ||
+					c === 62 ||
+					c === 92 ||
+					c === 96 ||
+					c === 123 ||
+					c === 125
+				) {
+					fastOk = false;
+					break;
+				}
+				if (qIdx < 0 && c === 46 && href.charCodeAt(j - 1) === 47) {
+					const next = j + 1 < len ? href.charCodeAt(j + 1) : 0;
+					if (next === 0 || next === 47 || next === 63 || next === 35) {
+						fastOk = false;
+						break;
+					}
+					if (next === 46) {
+						const after = j + 2 < len ? href.charCodeAt(j + 2) : 0;
+						if (after === 0 || after === 47 || after === 63 || after === 35) {
+							fastOk = false;
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if (fastOk) {
+		host = href.slice(hostStart, end);
+		whole = hashIdx < 0 ? href : href.slice(0, hashIdx);
+		path = qIdx < 0 ? whole.slice(end) : whole.slice(end, qIdx);
+		query = qIdx < 0 ? '' : whole.slice(qIdx + 1);
+		port = hostStart === 8 ? 443 : 80;
+		scheme = hostStart === 8 ? 'https' : 'http';
+		originBase = href.slice(0, end);
+	} else {
+		try {
+			url = new URL(href);
+		} catch (error) {
+			return false;
+		}
+		host = url.hostname;
+		// the URL without its fragment, its port spelled out only when not the scheme's own
+		const hash = href.indexOf('#');
+		whole = hash < 0 ? href : href.slice(0, hash);
+		path = url.pathname;
+		query = url.search ? url.search.slice(1) : '';
+		port = Number(url.port) || DEFAULT_PORTS[url.protocol] || 0;
+	}
+	let dotted: string | null = null;
 	let originAndPath: string | null = null;
 	for (let i = 0; i < filters.length; i++) {
 		const raw = filters[i];
@@ -150,7 +224,8 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 		)
 			continue;
 		if (typeof filter.originAndPathMatches === 'string') {
-			if (originAndPath === null) originAndPath = url.origin + path;
+			if (originAndPath === null)
+				originAndPath = (originBase ?? url!.origin) + path;
 			if (!regexMatches(filter.originAndPathMatches, originAndPath)) continue;
 		}
 		if (
@@ -164,7 +239,7 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 		)
 			continue;
 		if (Array.isArray(filter.schemes)) {
-			if (scheme === null) scheme = url.protocol.slice(0, -1);
+			if (scheme === null) scheme = url!.protocol.slice(0, -1);
 			if (!filter.schemes.includes(scheme)) continue;
 		}
 		if (Array.isArray(filter.ports)) {
