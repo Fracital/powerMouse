@@ -5020,12 +5020,12 @@ export class VirtualCanvasRenderingContext2D {
 			return;
 		}
 		const fontSize = parseFontSize(this._state.font);
-		const metrics = this.measureText(text);
+		const rawWidth = text.length * fontSize * 0.6;
 		const scaleX =
-			maxWidth !== undefined && maxWidth > 0 && metrics.width > maxWidth
-				? maxWidth / metrics.width
+			maxWidth !== undefined && maxWidth > 0 && rawWidth > maxWidth
+				? maxWidth / rawWidth
 				: 1;
-		const totalWidth = metrics.width * scaleX;
+		const totalWidth = rawWidth * scaleX;
 
 		let offsetX = 0;
 		if (this._state.textAlign === 'center') {
@@ -5062,6 +5062,76 @@ export class VirtualCanvasRenderingContext2D {
 		const w = this.canvas.width;
 		const h = this.canvas.height;
 		const clipMask = this._state.clipMask;
+		const m = this._state.matrix;
+
+		if (
+			typeof style === 'string' &&
+			this._state.globalCompositeOperation === 'source-over' &&
+			fallbackColor.a * this._state.globalAlpha >= 1 &&
+			!clipMask &&
+			m[0] === 1 &&
+			m[1] === 0 &&
+			m[2] === 0 &&
+			m[3] === 1 &&
+			IS_LITTLE_ENDIAN &&
+			w > 0 &&
+			h > 0
+		) {
+			const buf = this.canvas.getPixelBuffer();
+			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const packed =
+					((255 << 24) |
+						((clampByte(fallbackColor.b) & 255) << 16) |
+						((clampByte(fallbackColor.g) & 255) << 8) |
+						(clampByte(fallbackColor.r) & 255)) >>>
+					0;
+				const tx = m[4];
+				const ty = m[5];
+				const gy0 = y + offsetY;
+				for (let ci = 0; ci < text.length; ci++) {
+					const ch = text[ci].toUpperCase();
+					const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+					const gx0 = x + offsetX + ci * fontSize * 0.6 * scaleX;
+					for (let row = 0; row < 7; row++) {
+						const bits = glyph[row];
+						if (bits === 0) continue;
+						const ly = gy0 + row * cellH;
+						const p0y = ly + ty;
+						const p1y = ly + cellH + ty;
+						const minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+						const maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+						if (minPy > maxPy) continue;
+						for (let col = 0; col < 5; col++) {
+							if ((bits & (1 << (4 - col))) === 0) continue;
+							if (strokeOnly) {
+								const up = row > 0 && (glyph[row - 1] & (1 << (4 - col))) !== 0;
+								const dn = row < 6 && (glyph[row + 1] & (1 << (4 - col))) !== 0;
+								const lf = col > 0 && (bits & (1 << (5 - col))) !== 0;
+								const rt = col < 4 && (bits & (1 << (3 - col))) !== 0;
+								if (up && dn && lf && rt) continue;
+							}
+							const lx = gx0 + col * cellW;
+							const p0x = lx + tx;
+							const p1x = lx + cellW + tx;
+							const minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
+							const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
+							if (minPx > maxPx) continue;
+							const endPx = maxPx + 1;
+							for (let py = minPy; py <= maxPy; py++) {
+								const rowBase = py * w;
+								u32.fill(packed, rowBase + minPx, rowBase + endPx);
+							}
+						}
+					}
+				}
+				return;
+			}
+		}
 
 		for (let ci = 0; ci < text.length; ci++) {
 			const ch = text[ci].toUpperCase();
