@@ -291,12 +291,17 @@ export class VirtualCookieJar {
 			while (e > s && isCspWs(raw.charCodeAt(e - 1))) e--;
 			pos = semi + 1;
 			if (s >= e) continue;
-			const attr = raw.slice(s, e);
-			const aEq = attr.indexOf('=');
-			const attrName = (aEq === -1 ? attr : attr.slice(0, aEq))
-				.trim()
-				.toLowerCase();
-			const attrVal = aEq === -1 ? '' : attr.slice(aEq + 1).trim();
+			const aEq = raw.indexOf('=', s);
+			const hasEq = aEq !== -1 && aEq < e;
+			let nEnd = hasEq ? aEq : e;
+			while (nEnd > s && isCspWs(raw.charCodeAt(nEnd - 1))) nEnd--;
+			const attrName = raw.slice(s, nEnd).toLowerCase();
+			let attrVal = '';
+			if (hasEq) {
+				let vStart = aEq + 1;
+				while (vStart < e && isCspWs(raw.charCodeAt(vStart))) vStart++;
+				attrVal = raw.slice(vStart, e);
+			}
 
 			if (attrName === 'domain' && attrVal) {
 				hasDomainAttr = true;
