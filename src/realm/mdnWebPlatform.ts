@@ -397,9 +397,9 @@ export class VirtualTextDecoder {
 
 	decode(
 		input?: ArrayBuffer | ArrayBufferView,
-		options: VirtualTextDecodeOptions | null = {},
+		options?: VirtualTextDecodeOptions | null,
 	): string {
-		const stream = Boolean((options ?? {}).stream);
+		const stream = Boolean(options?.stream);
 		let bytes: Uint8Array;
 		if (input === undefined) {
 			bytes = new Uint8Array(0);
