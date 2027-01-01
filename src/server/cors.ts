@@ -152,27 +152,56 @@ function list(value: string | null): string[] {
  * those Access-Control-Expose-Headers names (`*`, without credentials,
  * exposes all). Set-Cookie never reaches a page
  */
+const WS_CHAR_RE = /\s/;
+const isWsAt = (s: string, i: number): boolean => {
+	const c = s.charCodeAt(i);
+	return c === 32 || (c >= 9 && c <= 13) || (c >= 127 && WS_CHAR_RE.test(s[i]));
+};
+
 export function exposedHeaders(
 	headers: Headers,
 	credentials: boolean,
 ): Headers {
 	const raw = headers.get('access-control-expose-headers');
 	let all = false;
+	let e0 = '';
+	let e1 = '';
+	let e2 = '';
+	let eCount = 0;
 	let expose: Set<string> | null = null;
 	if (raw) {
+		const rLen = raw.length;
 		let start = 0;
-		for (;;) {
+		while (start < rLen) {
 			const comma = raw.indexOf(',', start);
-			const item = (
-				comma === -1 ? raw.slice(start) : raw.slice(start, comma)
-			).trim();
-			if (item !== '') {
-				const lower = item.toLowerCase();
-				if (!credentials && lower === '*') {
+			let a = start;
+			let b = comma === -1 ? rLen : comma;
+			while (a < b && isWsAt(raw, a)) a++;
+			while (b > a && isWsAt(raw, b - 1)) b--;
+			if (a < b) {
+				if (!credentials && b - a === 1 && raw.charCodeAt(a) === 42) {
 					all = true;
 					break;
 				}
-				(expose ??= new Set()).add(lower);
+				const lower = raw.slice(a, b).toLowerCase();
+				if (expose !== null) {
+					expose.add(lower);
+				} else if (eCount === 0) {
+					e0 = lower;
+					eCount = 1;
+				} else if (eCount === 1) {
+					if (lower !== e0) {
+						e1 = lower;
+						eCount = 2;
+					}
+				} else if (eCount === 2) {
+					if (lower !== e0 && lower !== e1) {
+						e2 = lower;
+						eCount = 3;
+					}
+				} else if (lower !== e0 && lower !== e1 && lower !== e2) {
+					expose = new Set([e0, e1, e2, lower]);
+				}
 			}
 			if (comma === -1) break;
 			start = comma + 1;
@@ -181,7 +210,15 @@ export function exposedHeaders(
 	const result = new Headers();
 	for (const [name, value] of headers) {
 		if (name === 'set-cookie' || name === 'set-cookie2') continue;
-		if (all || isSafelistedResponse(name) || expose?.has(name))
+		if (
+			all ||
+			isSafelistedResponse(name) ||
+			(expose !== null
+				? expose.has(name)
+				: eCount > 0 &&
+					(name === e0 ||
+						(eCount > 1 && (name === e1 || (eCount > 2 && name === e2)))))
+		)
 			result.append(name, value);
 	}
 	return result;
