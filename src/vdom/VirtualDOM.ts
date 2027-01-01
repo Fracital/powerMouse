@@ -2758,8 +2758,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		}
 		const children = this._ensureChildNodes();
 		const idx = children.length;
+		const prev = idx > 0 ? children[idx - 1] : null;
 		child._parentNode = this;
 		child._childIndex = idx;
+		child._prevSibling = prev;
+		child._nextSibling = null;
+		if (prev !== null) prev._nextSibling = child;
 		children.push(child);
 		if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
 			doc._fragmentIdCacheVer++;
