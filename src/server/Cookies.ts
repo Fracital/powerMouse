@@ -166,7 +166,6 @@ export interface CookieRequestContext {
 }
 
 const SAME_SITES: SameSite[] = ['lax', 'strict', 'none'];
-const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS', 'TRACE'];
 /** RFC 6265bis 5.6 step 3: name plus value */
 const MAX_COOKIE_BYTES = 4096;
 /** RFC 6265bis 5.6: a longer attribute value is ignored, not the cookie */
@@ -348,7 +347,13 @@ function sameSiteAllows(
 					: rawMethod === 'POST' || rawMethod === 'HEAD'
 						? rawMethod
 						: rawMethod.toUpperCase();
-			if (SAFE_METHODS.includes(method)) return true;
+			if (
+				method === 'GET' ||
+				method === 'HEAD' ||
+				method === 'OPTIONS' ||
+				method === 'TRACE'
+			)
+				return true;
 			// Lax+POST 2-minute grace (Chromium/Firefox): cookies defaulted to
 			// Lax (no explicit SameSite attribute) still accompany top-level
 			// cross-site POST navigations (Apple Sign In, Microsoft form_post)

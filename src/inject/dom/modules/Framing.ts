@@ -1,4 +1,4 @@
-import { parseRoutedURL, ROUTE_PROTOCOLS } from '../../../routeURL';
+import { parseRoutedURL } from '../../../routeURL';
 import { fastCanonicalOrigin } from '../../../urlShape';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
@@ -225,9 +225,10 @@ export default class FramingModule extends Module<DocumentClient> {
 							return '';
 						}
 						const url = new URL(referrer);
+						const p = url.protocol;
 						if (
 							url.origin + moduleClient.directory === prefix &&
-							ROUTE_PROTOCOLS.includes(url.protocol) &&
+							(p === 'https:' || p === 'http:' || p === 'file:') &&
 							url.pathname.startsWith(`${moduleClient.directory}html`)
 						) {
 							return parseRoutedURL(
