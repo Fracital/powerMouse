@@ -651,6 +651,7 @@ function extractCspScriptNonce(
 	for (const [k, v] of headers) {
 		if (k.length !== 23 || !v || k.toLowerCase() !== 'content-security-policy')
 			continue;
+		if (!v.includes("'") || !CSP_NONCE_RE.test(v)) continue;
 		const policies = v.split(',');
 		for (const policy of policies) {
 			const nonce =
