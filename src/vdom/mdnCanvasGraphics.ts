@@ -4736,18 +4736,21 @@ export class VirtualCanvasRenderingContext2D {
 		const cw = this.canvas.width;
 		const ch = this.canvas.height;
 
-		for (let row = 0; row < h; row++) {
-			const syPos = y + row;
-			if (syPos < 0 || syPos >= ch) continue;
-			for (let col = 0; col < w; col++) {
-				const sxPos = x + col;
-				if (sxPos < 0 || sxPos >= cw) continue;
-				const sIdx = (syPos * cw + sxPos) * 4;
-				const dIdx = (row * w + col) * 4;
-				out.data[dIdx] = src[sIdx];
-				out.data[dIdx + 1] = src[sIdx + 1];
-				out.data[dIdx + 2] = src[sIdx + 2];
-				out.data[dIdx + 3] = src[sIdx + 3];
+		const srcX0 = Math.max(0, x);
+		const srcY0 = Math.max(0, y);
+		const srcX1 = Math.min(cw, x + w);
+		const srcY1 = Math.min(ch, y + h);
+		if (srcX0 < srcX1 && srcY0 < srcY1) {
+			const dst = out.data;
+			const copyBytes = (srcX1 - srcX0) * 4;
+			const srcStride = cw * 4;
+			const dstStride = w * 4;
+			let srcRowOff = srcY0 * srcStride + srcX0 * 4;
+			let dstRowOff = (srcY0 - y) * dstStride + (srcX0 - x) * 4;
+			for (let syPos = srcY0; syPos < srcY1; syPos++) {
+				dst.set(src.subarray(srcRowOff, srcRowOff + copyBytes), dstRowOff);
+				srcRowOff += srcStride;
+				dstRowOff += dstStride;
 			}
 		}
 		return out;
@@ -4788,18 +4791,22 @@ export class VirtualCanvasRenderingContext2D {
 		sx0 = Math.max(0, sx0);
 		sy0 = Math.max(0, sy0);
 
-		for (let sy = sy0; sy < sy1; sy++) {
-			const ty = iy + sy;
-			if (ty < 0 || ty >= ch) continue;
-			for (let sx = sx0; sx < sx1; sx++) {
-				const tx = ix + sx;
-				if (tx < 0 || tx >= cw) continue;
-				const sIdx = (sy * imageData.width + sx) * 4;
-				const dIdx = (ty * cw + tx) * 4;
-				dst[dIdx] = imageData.data[sIdx];
-				dst[dIdx + 1] = imageData.data[sIdx + 1];
-				dst[dIdx + 2] = imageData.data[sIdx + 2];
-				dst[dIdx + 3] = imageData.data[sIdx + 3];
+		const clipX0 = Math.max(sx0, -ix);
+		const clipY0 = Math.max(sy0, -iy);
+		const clipX1 = Math.min(sx1, cw - ix);
+		const clipY1 = Math.min(sy1, ch - iy);
+		if (clipX0 < clipX1 && clipY0 < clipY1) {
+			const src = imageData.data;
+			const imgW = imageData.width;
+			const copyBytes = (clipX1 - clipX0) * 4;
+			const srcStride = imgW * 4;
+			const dstStride = cw * 4;
+			let srcRowOff = clipY0 * srcStride + clipX0 * 4;
+			let dstRowOff = (iy + clipY0) * dstStride + (ix + clipX0) * 4;
+			for (let sy = clipY0; sy < clipY1; sy++) {
+				dst.set(src.subarray(srcRowOff, srcRowOff + copyBytes), dstRowOff);
+				srcRowOff += srcStride;
+				dstRowOff += dstStride;
 			}
 		}
 	}
