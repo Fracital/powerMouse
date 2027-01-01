@@ -413,6 +413,45 @@ const HINT_META_RE = /accept-ch|delegate-ch/i;
 const HEAD_END_RE = /<\/head\s*>/i;
 const BODY_START_RE = /<body[\s>]/i;
 
+/**
+ * Strip HTML comments while scanning only up to the first real `</head>` or
+ * `<body>` tag so large commented documents avoid a full-markup regex pass.
+ */
+function scanHeadScope(markup: string): string {
+	let out = '';
+	let pos = 0;
+	const len = markup.length;
+	while (pos < len) {
+		const cmt = markup.indexOf('<!--', pos);
+		const chunk = cmt === -1 ? markup.slice(pos) : markup.slice(pos, cmt);
+		const hIdx = chunk.search(HEAD_END_RE);
+		const bIdx = chunk.search(BODY_START_RE);
+		if (hIdx !== -1 || bIdx !== -1) {
+			const stop =
+				hIdx !== -1 && (bIdx === -1 || hIdx < bIdx) ? hIdx : bIdx;
+			return out + chunk.slice(0, stop);
+		}
+		out += chunk;
+		if (cmt === -1) break;
+		// Match <!--> and <!---> abrupt closures before searching for --> / --!>.
+		if (markup.charCodeAt(cmt + 4) === 62) {
+			pos = cmt + 5;
+		} else if (
+			markup.charCodeAt(cmt + 4) === 45 &&
+			markup.charCodeAt(cmt + 5) === 62
+		) {
+			pos = cmt + 6;
+		} else {
+			const end1 = markup.indexOf('-->', cmt + 4);
+			const end2 = markup.indexOf('--!>', cmt + 4);
+			if (end1 === -1 && end2 === -1) break;
+			pos =
+				end1 !== -1 && (end2 === -1 || end1 < end2) ? end1 + 3 : end2 + 4;
+		}
+	}
+	return out;
+}
+
 /** the hints-relevant `<meta http-equiv>` of a document's markup */
 export function metaHints(markup: string): {
 	accept: string[];
@@ -422,23 +461,15 @@ export function metaHints(markup: string): {
 	let scope: string;
 	if (headEnd !== -1) {
 		const rawHead = markup.slice(0, headEnd);
-		if (!rawHead.includes('<!--')) {
-			scope = rawHead;
-		} else {
-			// A comment before </head> may contain a commented-out </head> or <meta>.
-			const source = markup.replace(/<!--(?:>|->|[\s\S]*?(?:--!?>|$))/g, '');
-			const cleanHeadEnd = source.search(HEAD_END_RE);
-			const scopeEnd =
-				cleanHeadEnd !== -1 ? cleanHeadEnd : source.search(BODY_START_RE);
-			scope = scopeEnd === -1 ? source : source.slice(0, scopeEnd);
-		}
+		scope = rawHead.includes('<!--') ? scanHeadScope(markup) : rawHead;
 	} else {
 		if (!HINT_META_RE.test(markup)) return { accept: [], delegate: new Map() };
-		const source = markup.includes('<!--')
-			? markup.replace(/<!--(?:>|->|[\s\S]*?(?:--!?>|$))/g, '')
-			: markup;
-		const scopeEnd = source.search(BODY_START_RE);
-		scope = scopeEnd === -1 ? source : source.slice(0, scopeEnd);
+		if (!markup.includes('<!--')) {
+			const bodyStart = markup.search(BODY_START_RE);
+			scope = bodyStart === -1 ? markup : markup.slice(0, bodyStart);
+		} else {
+			scope = scanHeadScope(markup);
+		}
 	}
 	if (!HINT_META_RE.test(scope)) return { accept: [], delegate: new Map() };
 	const accept: string[] = [];
