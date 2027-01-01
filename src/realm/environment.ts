@@ -363,7 +363,7 @@ export class VirtualCookieJar {
 			return;
 		}
 
-		this.#cookies.set(key, {
+		const entry: StoredCookie = {
 			name,
 			value,
 			domain,
@@ -372,7 +372,30 @@ export class VirtualCookieJar {
 			secure,
 			httpOnly,
 			sameSite,
-		});
+		};
+		this.#cookies.set(key, entry);
+		if (!existing) {
+			// Keep cookies sorted by descending path length on insert so
+			// getCookieHeader() emits RFC 6265bis order without sorting per read.
+			let prevLen = Number.POSITIVE_INFINITY;
+			let ordered = true;
+			for (const c of this.#cookies.values()) {
+				if (c.path.length > prevLen) {
+					ordered = false;
+					break;
+				}
+				prevLen = c.path.length;
+			}
+			if (!ordered) {
+				const sorted = Array.from(this.#cookies.entries()).sort(
+					(a, b) => b[1].path.length - a[1].path.length,
+				);
+				this.#cookies.clear();
+				for (let i = 0; i < sorted.length; i++) {
+					this.#cookies.set(sorted[i][0], sorted[i][1]);
+				}
+			}
+		}
 	}
 
 	getCookieHeader(targetUrl: URL, includeHttpOnly = true): string {
