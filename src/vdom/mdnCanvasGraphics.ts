@@ -2719,21 +2719,40 @@ function setSat(
 	b: number,
 	s: number,
 ): [number, number, number] {
-	const arr: [number, number, number] = [r, g, b];
-	const idx: [number, number, number] = [0, 1, 2];
-	idx.sort((a, bIdx) => arr[a] - arr[bIdx]);
-	const lo = idx[0];
-	const mid = idx[1];
-	const hi = idx[2];
-	if (arr[hi] > arr[lo]) {
-		arr[mid] = ((arr[mid] - arr[lo]) * s) / (arr[hi] - arr[lo]);
-		arr[hi] = s;
-	} else {
-		arr[mid] = 0;
-		arr[hi] = 0;
+	let lo = 0;
+	let mid = 1;
+	let hi = 2;
+	let vLo = r;
+	let vMid = g;
+	let vHi = b;
+	if (vMid < vLo) {
+		const ti = lo;
+		lo = mid;
+		mid = ti;
+		const tv = vLo;
+		vLo = vMid;
+		vMid = tv;
 	}
-	arr[lo] = 0;
-	return arr;
+	if (vHi < vMid) {
+		const ti = mid;
+		mid = hi;
+		hi = ti;
+		const tv = vMid;
+		vMid = vHi;
+		vHi = tv;
+		if (vMid < vLo) {
+			mid = lo;
+			const tv2 = vLo;
+			vLo = vMid;
+			vMid = tv2;
+		}
+	}
+	const out: [number, number, number] = [0, 0, 0];
+	if (vHi > vLo) {
+		out[mid] = ((vMid - vLo) * s) / (vHi - vLo);
+		out[hi] = s;
+	}
+	return out;
 }
 
 function blendRgb(
