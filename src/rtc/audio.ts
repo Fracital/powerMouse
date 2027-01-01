@@ -978,6 +978,21 @@ export interface ReceiverStats extends PlayoutStats {
 	fecPacketsDiscarded: number;
 }
 
+/** Split planar `samples` into per-channel subarrays without Array.from overhead. */
+function splitPlanes(
+	samples: Float32Array,
+	frames: number,
+	channels: number,
+): Float32Array[] {
+	if (channels === 1) return [samples.subarray(0, frames)];
+	if (channels === 2)
+		return [samples.subarray(0, frames), samples.subarray(frames, frames * 2)];
+	const out: Float32Array[] = new Array(channels);
+	for (let channel = 0; channel < channels; channel++)
+		out[channel] = samples.subarray(channel * frames, (channel + 1) * frames);
+	return out;
+}
+
 /**
  * What the wire's frames become on a track: decoded as they arrive, held
  * as long as the arrivals vary (playout.ts), and written a frame at a time
@@ -1659,14 +1674,10 @@ export class AudioReceiver {
 					const done = this.#stretch(EMPTY_F32, 0, channels, op);
 					if (done) {
 						// (what a preemptive expand puts in plays after it)
-						const views: Float32Array<ArrayBuffer>[] = new Array(channels);
-						for (let channel = 0; channel < channels; channel++) {
-							views[channel] = done.samples.subarray(
-								channel * done.frames,
-								(channel + 1) * done.frames,
-							);
-						}
-						this.#append(views, done.frames);
+						this.#append(
+							splitPlanes(done.samples, done.frames, channels),
+							done.frames,
+						);
 						this.#mode = op;
 						this.#playout.stretched(done.change / 48, now);
 					}
@@ -1736,9 +1747,7 @@ export class AudioReceiver {
 		// (to when it is taken out of the buffer, on NetEq's 10 ms ticks,
 		// as Chrome counts it)
 		const waited = Math.max(0, now - (sound.arrived ?? now));
-		const planes = Array.from({ length: channels }, (_, channel) =>
-			samples.subarray(channel * frames, (channel + 1) * frames),
-		);
+		const planes = splitPlanes(samples, frames, channels);
 		const toned = this.#toned;
 		this.#toned = !!sound.tone;
 		if (sound.tone && !toned) {
@@ -1783,7 +1792,7 @@ export class AudioReceiver {
 	} | null {
 		const borrowed = Math.max(0, STRETCH_INPUT - frames);
 		if (borrowed > HISTORY) return null;
-		const planes = Array.from({ length: channels }, (_, channel) => {
+		const makePlane = (channel: number) => {
 			const plane = new Float32Array(borrowed + frames);
 			plane.set(
 				this.#history[Math.min(channel, 1)].subarray(HISTORY - borrowed),
@@ -1793,7 +1802,15 @@ export class AudioReceiver {
 				borrowed,
 			);
 			return plane;
-		});
+		};
+		let planes: Float32Array[];
+		if (channels === 1) planes = [makePlane(0)];
+		else if (channels === 2) planes = [makePlane(0), makePlane(1)];
+		else {
+			planes = new Array(channels);
+			for (let channel = 0; channel < channels; channel++)
+				planes[channel] = makePlane(channel);
+		}
 		const old = Math.max(0, borrowed - this.#futureFrames);
 		const done = stretch(
 			planes,
@@ -1869,10 +1886,15 @@ export class AudioReceiver {
 		// a twentieth each 20 ms for a sound that repeats, nearly half for
 		// one that does not
 		const step = fadeOf(expansion.alike) / 960;
-		const out = Array.from(
-			{ length: channels },
-			() => new Float32Array(frames),
-		);
+		let out: Float32Array[];
+		if (channels === 1) out = [new Float32Array(frames)];
+		else if (channels === 2)
+			out = [new Float32Array(frames), new Float32Array(frames)];
+		else {
+			out = new Array(channels);
+			for (let channel = 0; channel < channels; channel++)
+				out[channel] = new Float32Array(frames);
+		}
 		for (let at = 0; at < frames; at++) {
 			const gain = Math.max(0, 1 - step * (expansion.made + at));
 			const from = (expansion.at + at) % lag;
@@ -1933,12 +1955,20 @@ export class AudioReceiver {
 			Math.max(0, MERGE_LENGTH - old),
 			channels,
 		);
-		const made = Array.from({ length: channels }, (_, channel) => {
+		const makeMade = (channel: number) => {
 			const out = new Float32Array(old + more[0].length);
 			out.set(this.#future[Math.min(channel, this.#future.length - 1)] ?? []);
 			out.set(more[channel], old);
 			return out;
-		});
+		};
+		let made: Float32Array[];
+		if (channels === 1) made = [makeMade(0)];
+		else if (channels === 2) made = [makeMade(0), makeMade(1)];
+		else {
+			made = new Array(channels);
+			for (let channel = 0; channel < channels; channel++)
+				made[channel] = makeMade(channel);
+		}
 		const length = made[0].length;
 		const input = planes[0];
 		const reference = made[0];
@@ -2020,11 +2050,10 @@ export class AudioReceiver {
 		const rate = NOISE_RATES[this.#speech];
 		const made = this.#noise.make(Math.round((frames * rate) / 48000));
 		const plane = rate === 48000 ? made : this.#widen(made, 48000 / rate);
-		this.#append(
-			Array.from({ length: this.#stereo ? 2 : 1 }, () => plane),
-			plane.length,
-			{ concealed: true, waited: 0 },
-		);
+		this.#append(this.#stereo ? [plane, plane] : [plane], plane.length, {
+			concealed: true,
+			waited: 0,
+		});
 	}
 
 	/** sound into the sync buffer (NetEq counts it as it is made; not what a stretch put in) */
@@ -2035,13 +2064,22 @@ export class AudioReceiver {
 	) {
 		const channels = planes.length;
 		const old = this.#future;
-		this.#future = Array.from({ length: channels }, (_, channel) => {
+		const makeFuture = (channel: number) => {
 			const out = new Float32Array(this.#futureFrames + frames);
 			// (a stream that turns stereo: its one channel twice)
 			if (old.length) out.set(old[Math.min(channel, old.length - 1)]);
 			out.set(planes[channel].subarray(0, frames), this.#futureFrames);
 			return out;
-		});
+		};
+		let nextFuture: Float32Array[];
+		if (channels === 1) nextFuture = [makeFuture(0)];
+		else if (channels === 2) nextFuture = [makeFuture(0), makeFuture(1)];
+		else {
+			nextFuture = new Array(channels);
+			for (let channel = 0; channel < channels; channel++)
+				nextFuture[channel] = makeFuture(channel);
+		}
+		this.#future = nextFuture;
 		this.#futureFrames += frames;
 		this.#remember(planes, frames);
 		if (made)
@@ -2077,9 +2115,7 @@ export class AudioReceiver {
 		}
 		this.#futureFrames = Math.max(0, this.#futureFrames - OUT);
 		this.#played.played(
-			Array.from({ length: channels }, (_, channel) =>
-				data.subarray(channel * OUT, (channel + 1) * OUT),
-			),
+			splitPlanes(data, OUT, channels),
 			OUT,
 			NOISE_RATES[this.#speech],
 		);
