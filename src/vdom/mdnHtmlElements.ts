@@ -4622,9 +4622,14 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		if ((this._customValidity ?? '').length > 0) flags.customError = true;
 		if (this.required) {
 			const selected = this.selectedOptions;
-			if (
-				selected.length === 0 ||
-				(!this.multiple && selected[0].value === '')
+			if (selected.length === 0) {
+				flags.valueMissing = true;
+			} else if (
+				!this.multiple &&
+				this.size <= 1 &&
+				selected[0].value === '' &&
+				selected[0].parentNode === this &&
+				this.options[0] === selected[0]
 			) {
 				flags.valueMissing = true;
 			}
