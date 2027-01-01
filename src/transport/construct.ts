@@ -83,15 +83,24 @@ const ignore = () => {};
  * are `epoxy`)
  */
 export function transportName(module: string): string {
-	let parts: string[];
-	try {
-		parts = new URL(module).pathname.split('/').filter(Boolean);
-	} catch {
-		parts = module.split('/').filter(Boolean);
+	let pathname = module;
+	if (module.includes('://')) {
+		try {
+			pathname = new URL(module).pathname;
+		} catch {
+			pathname = module;
+		}
 	}
-	let name = (parts.pop() ?? '').replace(EXT_RE, '');
-	while ((name === 'index' || isBuildDirectory(name)) && parts.length)
-		name = parts.pop()!;
+	const parts = pathname.split('/');
+	let i = parts.length - 1;
+	while (i >= 0 && !parts[i]) i--;
+	let name = (i >= 0 ? parts[i]! : '').replace(EXT_RE, '');
+	i--;
+	while ((name === 'index' || isBuildDirectory(name)) && i >= 0) {
+		while (i >= 0 && !parts[i]) i--;
+		if (i < 0) break;
+		name = parts[i--]!;
+	}
 	return name.replace(TRANSPORT_SUFFIX_RE, '') || 'transport';
 }
 

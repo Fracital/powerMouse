@@ -112,9 +112,29 @@ function downloadName(disposition: string | null, url: string): string {
 			return named.includes('\\') ? named.replace(UNESCAPE_RE, '$1') : named;
 	}
 	try {
-		const { pathname } = new URL(url);
-		const last = pathname.slice(pathname.lastIndexOf('/') + 1);
-		if (last) return decodeURIComponent(last);
+		let last: string;
+		const scheme =
+			url.startsWith('https://') || url.startsWith('http://')
+				? url.indexOf('://')
+				: -1;
+		if (scheme !== -1 && !url.includes('\\')) {
+			const pathStart = url.indexOf('/', scheme + 3);
+			if (pathStart === -1) {
+				last = '';
+			} else {
+				let end = url.length;
+				const q = url.indexOf('?', pathStart);
+				if (q !== -1 && q < end) end = q;
+				const h = url.indexOf('#', pathStart);
+				if (h !== -1 && h < end) end = h;
+				const slash = url.lastIndexOf('/', end - 1);
+				last = slash >= pathStart ? url.slice(slash + 1, end) : '';
+			}
+		} else {
+			const { pathname } = new URL(url);
+			last = pathname.slice(pathname.lastIndexOf('/') + 1);
+		}
+		if (last) return last.includes('%') ? decodeURIComponent(last) : last;
 	} catch (error) {
 		// no name to be had from it
 	}

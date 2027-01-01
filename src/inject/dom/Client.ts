@@ -1269,8 +1269,10 @@ export default class DocumentClient extends Client {
 			Reflect.apply(nativeGetAttribute, element, ['csp']);
 		if (
 			typeof value !== 'string' ||
-			value.trim() === '' ||
+			value.length === 0 ||
 			value.length > 4096 ||
+			((value.charCodeAt(0) <= 32 || value.charCodeAt(0) >= 127) &&
+				value.trim() === '') ||
 			value.includes(',') ||
 			/(?:^|;)\s*report-(?:uri|to)\b/i.test(value)
 		)
