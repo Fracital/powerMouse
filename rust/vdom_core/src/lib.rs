@@ -21592,6 +21592,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3998_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3998_3998;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><template shadowrootmode=\"closed\" shadowrootdelegatesfocus><slot name=\"s3998\"></slot></template></section></main>",
+			"<strong data-m3998=\"&#xD83D;&#xDE00;&#xE123;&amp;&lt;&gt;&quot;&apos;\" data-n3998=\"\u{03e8}\u{27c4}\u{1f680}\"></strong>",
+			"<img src=\"//cdn3998.example/a.webp\" srcset=\"//a 1x, //b 2x\" loading=\"lazy\" decoding=\"async\"/><meter min=\"0\" max=\"10\" value=\"7\"></meter>",
+			"<svg><defs><filter id=\"f3998\"><feGaussianBlur stdDeviation=\"2\"/></filter></defs></svg>",
+			"<script>const r3998=\"</script><textarea></textarea>\";</script><style>main{content:\"</style>\"}</style>",
+			"<noscript><img src=\"x\"></noscript><title>t3998</title><iframe srcdoc=\"<b>s3998</b>\"></iframe>",
+			"<img src=\"open&#x3998",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
