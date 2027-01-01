@@ -9048,6 +9048,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1646_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1646_1646;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><section><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s146\"></slot></template></section></article>",
+			"<span data-v55=\"&#xD83D;&#xDE00;&#xDFFE;&#x110004;&amp;&lt;&gt;&quot;&apos;\" data-w55=\"\u{00fc}\u{2665}\u{1f600}\"></span>",
+			"<embed/><dialog open><p>d146</p></dialog><link rel=\"stylesheet\" href=\"s146.css\"/><input type=\"color\"/><col/>",
+			"<svg><defs><radialGradient id=\"rg55\"><stop offset=\"0%\"/><stop offset=\"100%\"/></radialGradient></defs></svg>",
+			"<script>const u46=\"</script><title></title>\";</script><style>em{content:\"</style>\"}</style>",
+			"<textarea><code>raw46</code></textarea><title>t146</title><xmp><code>u46</code></xmp>",
+			"<video poster=\"open&#x146",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
