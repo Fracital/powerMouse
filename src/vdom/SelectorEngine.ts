@@ -801,8 +801,12 @@ function parseSelectorListInternal(
 		new SelectorParser(key, depth, allowRelative).parseList();
 	if (depth === 0 && selectorCache) {
 		if (selectorCache.size >= MAX_CACHE_SIZE) {
-			const firstKey = selectorCache.keys().next().value;
-			if (firstKey !== undefined) selectorCache.delete(firstKey);
+			const evictCount = Math.max(1, MAX_CACHE_SIZE >> 3);
+			let removed = 0;
+			for (const oldKey of selectorCache.keys()) {
+				selectorCache.delete(oldKey);
+				if (++removed >= evictCount) break;
+			}
 		}
 		selectorCache.set(key, parsed);
 	}
