@@ -787,12 +787,20 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	}
 
 	private setTokens(tokens: string[]): void {
-		if (tokens.length === 0) {
+		const len = tokens.length;
+		if (len === 0) {
 			if (this.element.hasAttribute(this.attributeName)) {
 				this.element.setAttribute(this.attributeName, '');
 			}
 		} else {
-			this.element.setAttribute(this.attributeName, tokens.join(' '));
+			this.element.setAttribute(
+				this.attributeName,
+				len === 1
+					? tokens[0]
+					: len === 2
+						? `${tokens[0]} ${tokens[1]}`
+						: tokens.join(' '),
+			);
 		}
 	}
 

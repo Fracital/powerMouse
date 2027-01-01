@@ -4498,7 +4498,7 @@ function genericForward(
 				if (unsafe.length)
 					preflightHeaders.set(
 						'access-control-request-headers',
-						unsafe.join(','),
+						unsafe.length === 1 ? unsafe[0] : unsafe.join(','),
 					);
 				for (const name of ['accept-language', 'referer'])
 					if (requestHeaders.has(name))

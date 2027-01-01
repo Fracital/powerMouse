@@ -859,9 +859,13 @@ export function parseDataURI(pathname: string): DataURI {
 }
 
 export function createDataURI(data: DataURI) {
-	const header = data.attributes.length
-		? `${data.mime};${data.attributes.join(';')}`
-		: data.mime;
+	const attrs = data.attributes;
+	const header =
+		attrs.length === 0
+			? data.mime
+			: attrs.length === 1
+				? `${data.mime};${attrs[0]}`
+				: `${data.mime};${attrs.join(';')}`;
 	if (isBase64DataUri(data.attributes)) {
 		if (!sharedDataEncoder) sharedDataEncoder = new TextEncoder();
 		return `data:${header},${bytesToBase64(sharedDataEncoder.encode(data.data))}`;

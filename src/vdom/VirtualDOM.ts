@@ -4750,12 +4750,20 @@ export class VirtualTokenList implements Iterable<string> {
 	}
 
 	private setTokens(tokens: string[]): void {
-		if (tokens.length === 0) {
+		const len = tokens.length;
+		if (len === 0) {
 			if (this.element.hasAttribute('class')) {
 				this.element.setAttribute('class', '');
 			}
 		} else {
-			this.element.setAttribute('class', tokens.join(' '));
+			this.element.setAttribute(
+				'class',
+				len === 1
+					? tokens[0]
+					: len === 2
+						? `${tokens[0]} ${tokens[1]}`
+						: tokens.join(' '),
+			);
 		}
 	}
 
