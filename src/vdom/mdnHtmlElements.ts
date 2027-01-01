@@ -2085,6 +2085,77 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		}
 	}
 
+	private _stepBy(direction: 1 | -1, method: 'stepUp' | 'stepDown', n: number): void {
+		const t = this.type;
+		if (t !== 'number' && t !== 'range') {
+			throw new DOMException(
+				`Failed to execute '${method}' on 'HTMLInputElement': This input element does not support stepping.`,
+				'InvalidStateError',
+			);
+		}
+		const stepAttr = this.step.trim().toLowerCase();
+		if (stepAttr === 'any') {
+			throw new DOMException(
+				`Failed to execute '${method}' on 'HTMLInputElement': This form element does not have an allowed value step.`,
+				'InvalidStateError',
+			);
+		}
+		const parsedStep = stepAttr ? Number(stepAttr) : Number.NaN;
+		const step = Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1;
+		const count = Math.trunc(Number(n)) || 0;
+		const minVal = this.min.trim() !== '' ? Number(this.min) : Number.NaN;
+		const maxVal = this.max.trim() !== '' ? Number(this.max) : Number.NaN;
+		const hasMin = Number.isFinite(minVal);
+		const hasMax = Number.isFinite(maxVal);
+		if (hasMin && hasMax && minVal > maxVal) return;
+
+		const stepBase = hasMin ? minVal : 0;
+		const raw = this.value.trim();
+		const parsed = raw !== '' ? Number(raw) : Number.NaN;
+		let value = Number.isFinite(parsed) ? parsed : 0;
+		const delta = direction * step * count;
+
+		if (delta > 0 && hasMax && value > maxVal) return;
+		if (delta < 0 && hasMin && value < minVal) return;
+
+		const eps = 1e-9;
+		const rawDiff = value - stepBase;
+		const k = rawDiff / step;
+		const rem = Math.abs(rawDiff - Math.round(k) * step);
+		if (delta !== 0 && rem > eps) {
+			value =
+				delta > 0
+					? stepBase + Math.ceil(k) * step
+					: stepBase + Math.floor(k) * step;
+		} else {
+			value += delta;
+		}
+
+		if (hasMin && value < minVal) {
+			value = minVal;
+		}
+		if (hasMax && value > maxVal) {
+			const maxSteps = Math.floor((maxVal - stepBase + eps) / step);
+			value = stepBase + maxSteps * step;
+			if (hasMin && value < minVal) {
+				value = minVal;
+			}
+		}
+
+		const normalized = Number.isInteger(step)
+			? value
+			: Number(value.toPrecision(12));
+		this.value = String(normalized === 0 ? 0 : normalized);
+	}
+
+	stepUp(n = 1): void {
+		this._stepBy(1, 'stepUp', n);
+	}
+
+	stepDown(n = 1): void {
+		this._stepBy(-1, 'stepDown', n);
+	}
+
 	get defaultChecked(): boolean {
 		return this.hasAttribute('checked');
 	}
