@@ -311,30 +311,39 @@ export class G722Encoder {
 export class G722Decoder {
 	#low = new Band(32);
 	#high = new Band(8);
-	#x = new Int32Array(24);
+	#x = new Int32Array(48);
+	#head = 0;
 	reset() {
 		this.#low.reset();
 		this.#high.reset();
 		this.#x.fill(0);
+		this.#head = 0;
 	}
 	decode(bytes: Uint8Array): Int16Array {
 		const out = new Int16Array(bytes.length * 2);
 		const x = this.#x;
+		let head = this.#head;
 		for (let at = 0; at < bytes.length; at++) {
 			const rl = lowerDecode(this.#low, bytes[at] & 0x3f);
 			const rh = higherDecode(this.#high, bytes[at] >> 6);
-			x[1] = sat(rl + rh);
-			x[0] = sat(rl - rh);
+			head -= 2;
+			if (head < 0) head = 22;
+			const s0 = sat(rl - rh);
+			const s1 = sat(rl + rh);
+			x[head] = s0;
+			x[head + 24] = s0;
+			x[head + 1] = s1;
+			x[head + 25] = s1;
 			let even = 0;
 			let odd = 0;
 			for (let tap = 0; tap < 24; tap += 2) {
-				even += QMF[tap] * x[tap];
-				odd += QMF[tap + 1] * x[tap + 1];
+				even += QMF[tap] * x[head + tap];
+				odd += QMF[tap + 1] * x[head + tap + 1];
 			}
-			x.copyWithin(2, 0, 22);
 			out[at * 2] = sat(even >> 11);
 			out[at * 2 + 1] = sat(odd >> 11);
 		}
+		this.#head = head;
 		return out;
 	}
 	/** the two sub-band reconstructions of one code, bypassing the QMF */
