@@ -768,7 +768,14 @@ function capCookieList(
 	cookies: JarCookie[],
 	maxBytes = MAX_COOKIE_HEADER_BYTES,
 ): JarCookie[] {
-	if (cookies.length === 0) return cookies;
+	const count = cookies.length;
+	if (count === 0) return cookies;
+	let upper = (count - 1) * 2;
+	for (let i = 0; i < count; i++) {
+		const c = cookies[i];
+		upper += (c.name.length + c.value.length + (c.name === '' ? 0 : 1)) * 3;
+	}
+	if (upper <= maxBytes) return cookies;
 	const encoded = cookies.map(serializeCookieBytes);
 	let total = 0;
 	for (let i = 0; i < encoded.length; i++) {
