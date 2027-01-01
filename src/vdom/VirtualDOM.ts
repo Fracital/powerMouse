@@ -7306,22 +7306,30 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		nodeValue: string;
 		textContent: string;
 		specified: true;
-		ownerElement: VirtualElement;
+		ownerElement: VirtualElement | null;
 		ownerDocument: VirtualDocument | null;
 	} | null {
 		const key = this._attrKey(name);
 		const value = this._getAttributeInternal(key);
 		if (value === null) return null;
+		let detachedValue = value;
 		return {
 			nodeType: 2 as const,
 			name: key,
 			nodeName: key,
 			localName: key,
 			get value(): string {
-				return this.ownerElement._getAttributeInternal(key) ?? '';
+				if (this.ownerElement) {
+					detachedValue = this.ownerElement._getAttributeInternal(key) ?? '';
+				}
+				return detachedValue;
 			},
 			set value(v: string) {
-				this.ownerElement.setAttribute(key, String(v));
+				const s = String(v);
+				detachedValue = s;
+				if (this.ownerElement) {
+					this.ownerElement.setAttribute(key, s);
+				}
 			},
 			get nodeValue(): string {
 				return this.value;
@@ -7758,6 +7766,29 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	setAttributeNodeNS(attr: { name?: unknown; value?: unknown } | null): null {
 		return this.setAttributeNode(attr);
+	}
+
+	removeAttributeNode<
+		T extends { name?: unknown; value?: unknown; ownerElement?: unknown },
+	>(attr: T | null): T {
+		if (!attr || typeof attr !== 'object') {
+			throw new TypeError(
+				"Failed to execute 'removeAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.",
+			);
+		}
+		if (attr.ownerElement !== this) {
+			throw createDOMException(
+				"Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.",
+				'NotFoundError',
+			);
+		}
+		// Read value once before detaching so a live Attr caches its last value.
+		void attr.value;
+		if (typeof attr.name === 'string') {
+			this.removeAttribute(attr.name);
+		}
+		attr.ownerElement = null;
+		return attr;
 	}
 
 	private _childrenCache: VirtualElement[] | null = null;
