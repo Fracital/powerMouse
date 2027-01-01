@@ -9272,6 +9272,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1688_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1688_1688;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s188\"></slot></template></section></main>",
+			"<div data-k97=\"&#xD83D;&#xDE09;&#xDFFE;&#x11000B;&amp;&lt;&gt;&quot;&apos;\" data-l97=\"\u{00ed}\u{260f}\u{1f609}\"></div>",
+			"<hr/><output>77</output><meta name=\"description\" content=\"d188\"/><input type=\"tel\"/><wbr/>",
+			"<svg><defs><polyline points=\"0,5 5,0 10,5\" stroke=\"black\"/></defs></svg>",
+			"<script>const b88=\"</script><noembed></noembed>\";</script><style>ul{content:\"</style>\"}</style>",
+			"<textarea><abbr>raw88</abbr></textarea><title>t188</title><xmp><abbr>b88</abbr></xmp>",
+			"<source type=\"video/mp4\" src=\"open&#x188",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
