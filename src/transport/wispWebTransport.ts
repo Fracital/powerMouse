@@ -67,6 +67,7 @@ import type {
 	RawHeaders,
 	TransferrableResponse,
 } from '@mercuryworkshop/proxy-transports';
+import { decodeBase64 } from '../base64';
 import { closeOnDelete, storeName } from '../profile';
 import { askCarrierHost, type CarrierGiven } from './carrierClient';
 import { promptSink } from './promptSink';
@@ -659,10 +660,7 @@ function timeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
 }
 
 function fromBase64(value: string): Uint8Array<ArrayBuffer> {
-	const text = atob(value);
-	const out = new Uint8Array(text.length);
-	for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
-	return out;
+	return decodeBase64(value);
 }
 
 const short = (error: unknown) =>

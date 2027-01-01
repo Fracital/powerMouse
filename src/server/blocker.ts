@@ -18,6 +18,7 @@
 // The crate never discards a compiled regex on wasm (it has no clock), so a
 // long-lived worker's instance only grows: past a ceiling it is replaced by
 // a fresh one loading the same serialized engine.
+import { decodeBase64 } from '../base64';
 import type { EngineList } from '../blocker/build';
 import { carriedCsp, withWorkerSource } from '../blocker/csp';
 import {
@@ -295,11 +296,14 @@ function dataResource(
 	if (!match) return null;
 	let result: { body: Uint8Array<ArrayBuffer>; type: string } | null;
 	try {
-		const text = hasBase64Suffix(match[1])
-			? atob(match[2])
-			: decodeURIComponent(match[2]);
-		const body = new Uint8Array(text.length);
-		for (let i = 0; i < text.length; i++) body[i] = text.charCodeAt(i);
+		let body: Uint8Array<ArrayBuffer>;
+		if (hasBase64Suffix(match[1])) {
+			body = decodeBase64(match[2]);
+		} else {
+			const text = decodeURIComponent(match[2]);
+			body = new Uint8Array(text.length);
+			for (let i = 0; i < text.length; i++) body[i] = text.charCodeAt(i);
+		}
 		result = {
 			body,
 			type: match[0] || 'text/plain',

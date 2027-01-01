@@ -4,6 +4,7 @@
 // else the CRX3 header's, else the CRX2 key's; an extension that carries
 // none gets one from its name and file name, stable across reinstalls.
 // Ported from STicks (Sticks.install).
+import { decodeBase64 } from '../../base64';
 import { idFromKey, idFromText, parseCrx } from '../../extensions/crx';
 import { parseManifest } from '../../extensions/manifest';
 import { cleanPath } from '../../extensions/origin';
@@ -28,10 +29,9 @@ const decode = (bytes: Uint8Array | undefined) =>
 	bytes ? decoder.decode(bytes) : '';
 
 function base64Bytes(text: string): Uint8Array {
-	const binary = atob(text.replace(WS_RE, ''));
-	const bytes = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-	return bytes;
+	const clean = WS_RE.test(text) ? text.replace(WS_RE, '') : text;
+	WS_RE.lastIndex = 0;
+	return decodeBase64(clean);
 }
 
 async function idOf(
