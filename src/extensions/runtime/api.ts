@@ -853,9 +853,13 @@ export function actionApi(ctx: Context, kind: string) {
 			v,
 		),
 		setPopup: m((details: Details & { popup: string }) => {
-			const popup = String(details.popup ?? '')
-				.replace(/^chrome-extension:\/\/[a-p]{32}\//, '')
-				.replace(/^https:\/\/[a-p]{32}\.invalid\//, '');
+			let popup = String(details.popup ?? '');
+			if (popup.startsWith('chrome-extension://')) {
+				popup = popup.replace(/^chrome-extension:\/\/[a-p]{32}\//, '');
+			}
+			if (popup.startsWith('https://')) {
+				popup = popup.replace(/^https:\/\/[a-p]{32}\.invalid\//, '');
+			}
 			// (an empty one is no popup on the tab, whatever the manifest says)
 			return set(details, { popup: popup ? cleanPath(popup) : '' });
 		}, v),

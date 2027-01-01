@@ -289,18 +289,46 @@ function cleanHostname(rawHost: string): {
 } {
 	const lower = rawHost.toLowerCase();
 	let h = lower;
+	let needsPunctFix = false;
+	let prevDot = false;
+	const lowerLen = lower.length;
+	for (let i = 0; i < lowerLen; i++) {
+		const c = lower.charCodeAt(i);
+		if (c === 46) {
+			if (i === 0 || i === lowerLen - 1 || prevDot) {
+				needsPunctFix = true;
+				break;
+			}
+			prevDot = true;
+			continue;
+		}
+		prevDot = false;
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 45 ||
+			c === 95 ||
+			c >= 128
+		) {
+			continue;
+		}
+		needsPunctFix = true;
+		break;
+	}
 
-	// Strip accidental punctuation adjacent to dots first (e.g. `krunk.;io`, `google,.com`)
-	h = h.replace(/\.+[,;:'"`\\]+|[,;:'"`\\]+\.+/g, '.');
+	if (needsPunctFix) {
+		// Strip accidental punctuation adjacent to dots first (e.g. `krunk.;io`, `google,.com`)
+		h = h.replace(/\.+[,;:'"`\\]+|[,;:'"`\\]+\.+/g, '.');
 
-	// Replace separator typos between domain labels: `,`, `;`, `:` (non-port) -> `.`
-	h = h.replace(/[,;:]+/g, '.');
+		// Replace separator typos between domain labels: `,`, `;`, `:` (non-port) -> `.`
+		h = h.replace(/[,;:]+/g, '.');
 
-	// Strip other stray punctuation inside hostname (quotes, brackets, etc.)
-	h = h.replace(/['"`\\~!$%^&*()+=[\]{}|<>?]/g, '');
+		// Strip other stray punctuation inside hostname (quotes, brackets, etc.)
+		h = h.replace(/['"`\\~!$%^&*()+=[\]{}|<>?]/g, '');
 
-	// Collapse repeated dots and strip leading/trailing dots
-	h = h.replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '');
+		// Collapse repeated dots and strip leading/trailing dots
+		h = h.replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '');
+	}
 
 	const fixedPunctuation = h !== lower;
 
