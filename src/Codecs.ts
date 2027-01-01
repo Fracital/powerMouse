@@ -7,6 +7,7 @@ import Utf8 from 'crypto-js/enc-utf8';
 import EvpKDF from 'crypto-js/evpkdf';
 import OpenSSL from 'crypto-js/format-openssl';
 import MD5 from 'crypto-js/md5';
+import { encodeBase64 } from './base64';
 import { openText, sealText } from './wasm/codec';
 import { generateKey, keyHalves, validKey } from './xorWire';
 
@@ -224,14 +225,6 @@ function isAscii(s: string): boolean {
 	return true;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-	let bin = '';
-	for (let i = 0; i < bytes.length; i++) {
-		bin += String.fromCharCode(bytes[i]);
-	}
-	return btoa(bin);
-}
-
 function base64ToUtf8(b64: string): string {
 	const bin = atob(b64);
 	if (isAscii(bin)) return bin;
@@ -251,7 +244,7 @@ export class Base64Codec {
 	encode(input: string): string {
 		const b64 = isAscii(input)
 			? btoa(input)
-			: bytesToBase64((b64Encoder ??= new TextEncoder()).encode(input));
+			: encodeBase64((b64Encoder ??= new TextEncoder()).encode(input));
 		return encodeCodecURI(b64);
 	}
 	encodeStable(input: string): string {

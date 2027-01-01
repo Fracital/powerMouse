@@ -32,6 +32,8 @@ function constants(): Uint32Array {
 	return (K512 = made);
 }
 
+import { encodeBase64 } from './base64';
+
 // made on first use: this module is in every bundle that reads an integrity
 // mark (routeURL), and a realm can load it before it has a TextEncoder
 let encoder: TextEncoder | undefined;
@@ -72,12 +74,16 @@ function padded(bytes: Uint8Array, block: number): Uint8Array {
 	return buffer;
 }
 
+let B64_BUF: Uint8Array | null = null;
+
 function base64(words: Uint32Array, count: number): string {
-	let binary = '';
-	for (let i = 0; i < count; i++)
-		for (let shift = 24; shift >= 0; shift -= 8)
-			binary += String.fromCharCode((words[i] >>> shift) & 0xff);
-	return btoa(binary);
+	const len = count * 4;
+	const buf =
+		len <= 64
+			? (B64_BUF ??= new Uint8Array(64)).subarray(0, len)
+			: new Uint8Array(len);
+	for (let i = 0; i < count; i++) writeU32BE(buf, i * 4, words[i]);
+	return encodeBase64(buf);
 }
 
 /** the SHA-256 of `bytes`: its eight words (pooled, valid until next call) */
