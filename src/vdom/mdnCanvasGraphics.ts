@@ -7827,7 +7827,11 @@ export class VirtualCanvasRenderingContext2D {
 					drawOp === 'hard-light' ||
 					drawOp === 'soft-light' ||
 					drawOp === 'difference' ||
-					drawOp === 'exclusion') &&
+					drawOp === 'exclusion' ||
+					drawOp === 'hue' ||
+					drawOp === 'saturation' ||
+					drawOp === 'color' ||
+					drawOp === 'luminosity') &&
 					globalAlpha > 0 &&
 					globalAlpha <= 1)) &&
 			m[1] === 0 &&
@@ -7871,6 +7875,161 @@ export class VirtualCanvasRenderingContext2D {
 					dstBufScaled.byteOffset,
 					dstBufScaled.byteLength >>> 2,
 				);
+				if (
+					drawOp === 'hue' ||
+					drawOp === 'saturation' ||
+					drawOp === 'color' ||
+					drawOp === 'luminosity'
+				) {
+					for (let py = minY; py <= maxY; py++) {
+						const v = (py + 0.5 - tdy) / tdh;
+						if (v < 0 || v >= 1) continue;
+						const iy = Math.floor(sy + v * sh);
+						if (iy < 0 || iy >= imgH) continue;
+						const srcRowPx = iy * imgW;
+						const dstRowPx = py * cw + minX;
+						for (let col = 0; col < spanW; col++) {
+							const di = dstRowPx + col;
+							if (clipMask && clipMask[di] === 0) continue;
+							const ix = ixLut[col];
+							if (ix < 0) continue;
+							const dp = dstU32[di];
+							const da = dp >>> 24;
+							const sp = srcU32[srcRowPx + ix];
+							const sa = sp >>> 24;
+							if (sa === 0) {
+								if (da === 0) dstU32[di] = 0;
+								continue;
+							}
+							const srcA = (sa / 255) * globalAlpha;
+							if (da === 0) {
+								dstU32[di] =
+									((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+								continue;
+							}
+							const sr = sp & 255;
+							const sg = (sp >>> 8) & 255;
+							const sb = (sp >>> 16) & 255;
+							const dr = dp & 255;
+							const dg = (dp >>> 8) & 255;
+							const db = (dp >>> 16) & 255;
+							const srN = sr / 255;
+							const sgN = sg / 255;
+							const sbN = sb / 255;
+							const drN = dr / 255;
+							const dgN = dg / 255;
+							const dbN = db / 255;
+							let r0 = 0;
+							let g0 = 0;
+							let b0 = 0;
+							let targetLum = 0.3 * drN + 0.59 * dgN + 0.11 * dbN;
+							if (drawOp === 'hue' || drawOp === 'saturation') {
+								const isHue = drawOp === 'hue';
+								const cR = isHue ? srN : drN;
+								const cG = isHue ? sgN : dgN;
+								const cB = isHue ? sbN : dbN;
+								const sat = isHue
+									? Math.max(drN, dgN, dbN) - Math.min(drN, dgN, dbN)
+									: Math.max(srN, sgN, sbN) - Math.min(srN, sgN, sbN);
+								let lo = 0;
+								let mid = 1;
+								let hi = 2;
+								let vLo = cR;
+								let vMid = cG;
+								let vHi = cB;
+								if (vMid < vLo) {
+									const ti = lo;
+									lo = mid;
+									mid = ti;
+									const tv = vLo;
+									vLo = vMid;
+									vMid = tv;
+								}
+								if (vHi < vMid) {
+									const ti = mid;
+									mid = hi;
+									hi = ti;
+									const tv = vMid;
+									vMid = vHi;
+									vHi = tv;
+									if (vMid < vLo) {
+										mid = lo;
+										const tv2 = vLo;
+										vLo = vMid;
+										vMid = tv2;
+									}
+								}
+								if (vHi > vLo) {
+									const midVal = ((vMid - vLo) * sat) / (vHi - vLo);
+									if (mid === 0) r0 = midVal;
+									else if (mid === 1) g0 = midVal;
+									else b0 = midVal;
+									if (hi === 0) r0 = sat;
+									else if (hi === 1) g0 = sat;
+									else b0 = sat;
+								}
+							} else if (drawOp === 'color') {
+								r0 = srN;
+								g0 = sgN;
+								b0 = sbN;
+							} else {
+								r0 = drN;
+								g0 = dgN;
+								b0 = dbN;
+								targetLum = 0.3 * srN + 0.59 * sgN + 0.11 * sbN;
+							}
+							const d = targetLum - (0.3 * r0 + 0.59 * g0 + 0.11 * b0);
+							let cr = r0 + d;
+							let cg = g0 + d;
+							let cb = b0 + d;
+							const l = 0.3 * cr + 0.59 * cg + 0.11 * cb;
+							const n = Math.min(cr, cg, cb);
+							const xMax = Math.max(cr, cg, cb);
+							if (n < 0) {
+								const denom = l - n;
+								cr = l + ((cr - l) * l) / denom;
+								cg = l + ((cg - l) * l) / denom;
+								cb = l + ((cb - l) * l) / denom;
+							}
+							if (xMax > 1) {
+								const denom = xMax - l;
+								cr = l + ((cr - l) * (1 - l)) / denom;
+								cg = l + ((cg - l) * (1 - l)) / denom;
+								cb = l + ((cb - l) * (1 - l)) / denom;
+							}
+							const br = clampUnit(cr) * 255;
+							const bg = clampUnit(cg) * 255;
+							const bb = clampUnit(cb) * 255;
+							const invSrcA = 1 - srcA;
+							if (da === 255) {
+								const r = clampByte(invSrcA * dr + srcA * br);
+								const g = clampByte(invSrcA * dg + srcA * bg);
+								const b = clampByte(invSrcA * db + srcA * bb);
+								dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+							} else {
+								const dstA = da / 255;
+								const kBoth = srcA * dstA;
+								const outA = srcA + dstA - kBoth;
+								if (outA <= 0) {
+									dstU32[di] = 0;
+									continue;
+								}
+								const kSrc = srcA * (1 - dstA);
+								const kDst = dstA * invSrcA;
+								const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) / outA);
+								const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) / outA);
+								const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) / outA);
+								dstU32[di] =
+									((clampByte(outA * 255) << 24) |
+										(b << 16) |
+										(g << 8) |
+										r) >>>
+									0;
+							}
+						}
+					}
+					return;
+				}
 				if (
 					drawOp === 'multiply' ||
 					drawOp === 'screen' ||
