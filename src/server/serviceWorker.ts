@@ -4034,8 +4034,6 @@ function dispatch(event: FetchEvent) {
 		return;
 	}
 	const scope = scopePathname();
-	const isDefaultCallPage = pathname === `${scope}${DEFAULT_ASSETS.callPage}`;
-	const isSeenCallPage = seenCallPages.has(pathname);
 	// hold call page navigations while no controller has handshaked yet so
 	// they do not fall through to a host 404 during SW activation/revive
 	if (
@@ -4043,21 +4041,26 @@ function dispatch(event: FetchEvent) {
 		event.request.mode === 'navigate' &&
 		event.request.method === 'GET' &&
 		pathname.startsWith(scope) &&
-		pathname.endsWith('.html') &&
-		(Date.now() - reviveFrom < REVIVE_HOLD_MS ||
-			isDefaultCallPage ||
-			isSeenCallPage)
+		pathname.endsWith('.html')
 	) {
-		event.respondWith(
-			heldCallPage(
-				event,
-				pathname,
-				isDefaultCallPage || isSeenCallPage
-					? Date.now() + REVIVE_HOLD_MS
-					: undefined,
-			),
-		);
-		return;
+		const isDefaultCallPage = pathname === `${scope}${DEFAULT_ASSETS.callPage}`;
+		const isSeenCallPage = seenCallPages.has(pathname);
+		if (
+			Date.now() - reviveFrom < REVIVE_HOLD_MS ||
+			isDefaultCallPage ||
+			isSeenCallPage
+		) {
+			event.respondWith(
+				heldCallPage(
+					event,
+					pathname,
+					isDefaultCallPage || isSeenCallPage
+						? Date.now() + REVIVE_HOLD_MS
+						: undefined,
+				),
+			);
+			return;
+		}
 	}
 	// the host's own (SYNC_RELAY_ROUTE), which no controller's address is
 	if (pathname.startsWith(`${scope}${SYNC_RELAY_ROUTE}/`)) return;

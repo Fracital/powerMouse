@@ -740,7 +740,10 @@ function neutralizeExecutedScripts(
 	baseUrl?: string,
 ): string {
 	if (!executedScripts || executedScripts.length === 0) return html;
-	const executedSet = new Set(executedScripts);
+	const single = executedScripts.length === 1 ? executedScripts[0] : null;
+	const executedSet = single === null ? new Set(executedScripts) : null;
+	const hasExecuted = (key: string): boolean =>
+		single !== null ? single === key : executedSet!.has(key);
 	return html.replace(
 		HTML_SCRIPT_SCAN_RE,
 		(full, attrs: string | undefined, body: string | undefined) => {
@@ -758,16 +761,16 @@ function neutralizeExecutedScripts(
 			const srcAttr = readScriptAttr(attrs, 'src')?.trim() ?? '';
 			let matched = false;
 			if (srcAttr) {
-				if (executedSet.has(`url:${srcAttr}`)) {
+				if (hasExecuted(`url:${srcAttr}`)) {
 					matched = true;
 				} else if (baseUrl) {
 					const fastAbs = fastRootRelativeScriptUrl(srcAttr, baseUrl);
 					if (fastAbs !== null) {
-						if (executedSet.has(`url:${fastAbs}`)) matched = true;
+						if (hasExecuted(`url:${fastAbs}`)) matched = true;
 					} else {
 						try {
 							const abs = new URL(srcAttr, baseUrl).href;
-							if (executedSet.has(`url:${abs}`)) matched = true;
+							if (hasExecuted(`url:${abs}`)) matched = true;
 						} catch {
 							// ignore invalid URL
 						}
@@ -781,7 +784,7 @@ function neutralizeExecutedScripts(
 					body.includes('\r') ? body.replace(CRLF_RE, '\n') : body
 				).trim();
 				const inlineKey = `inline:${fnv1a64UrlHash(normalized).toString(16)}`;
-				if (executedSet.has(inlineKey)) {
+				if (hasExecuted(inlineKey)) {
 					matched = true;
 				}
 			}
