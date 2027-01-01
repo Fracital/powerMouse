@@ -59,34 +59,48 @@ function stripBrackets(s: string): string {
 	return start === 0 && end === s.length ? s : s.slice(start, end);
 }
 
-/** split on `sep` outside double quotes */
-function splitOutsideQuotes(value: string, sep: string): string[] {
-	const parts: string[] = [];
-	let start = 0;
+const WS_CHAR_RE = /\s/;
+function isWsAt(s: string, i: number): boolean {
+	const c = s.charCodeAt(i);
+	return c === 32 || (c >= 9 && c <= 13) || (c >= 127 && WS_CHAR_RE.test(s[i]));
+}
+
+function isAllDigits(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
+function findOutsideQuotes(
+	value: string,
+	sepCode: number,
+	start: number,
+	end: number,
+): number {
 	let quoted = false;
-	for (let i = 0; i < value.length; i++) {
-		const c = value[i];
-		if (c === '\\' && quoted && i + 1 < value.length) {
+	for (let i = start; i < end; i++) {
+		const c = value.charCodeAt(i);
+		if (c === 92 && quoted && i + 1 < end) {
 			i++;
 			continue;
 		}
-		if (c === '"') quoted = !quoted;
-		else if (c === sep && !quoted) {
-			parts.push(value.slice(start, i));
-			start = i + 1;
-		}
+		if (c === 34) quoted = !quoted;
+		else if (c === sepCode && !quoted) return i;
 	}
-	parts.push(value.slice(start));
-	return parts;
+	return end;
 }
 
-function unquote(value: string): string {
-	value = value.trim();
-	if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-		const inner = value.slice(1, -1);
-		return unescapeBackslash(inner);
+function unquoteRange(s: string, a: number, b: number): string {
+	while (a < b && isWsAt(s, a)) a++;
+	while (b > a && isWsAt(s, b - 1)) b--;
+	if (b - a >= 2 && s.charCodeAt(a) === 34 && s.charCodeAt(b - 1) === 34) {
+		return unescapeBackslash(s.slice(a + 1, b - 1));
 	}
-	return value;
+	return s.slice(a, b);
 }
 
 /**
@@ -101,46 +115,97 @@ export function parseAltSvc(
 	value: string,
 	originHost: string,
 ): AltSvcValue | null {
-	if (value.trim().toLowerCase() === 'clear') return 'clear';
-	const originHostNorm = stripBrackets(originHost).toLowerCase();
+	const vLen = value.length;
+	let ta = 0;
+	let tb = vLen;
+	while (ta < tb && isWsAt(value, ta)) ta++;
+	while (tb > ta && isWsAt(value, tb - 1)) tb--;
+	if (
+		tb - ta === 5 &&
+		(value.charCodeAt(ta) | 32) === 99 &&
+		value.slice(ta, tb).toLowerCase() === 'clear'
+	) {
+		return 'clear';
+	}
+	if (value.indexOf('h3') === -1 && value.indexOf('%') === -1) return null;
+	let originHostNorm: string | null = null;
 	const found: { port: number; maxAge: number }[] = [];
-	for (const alternative of splitOutsideQuotes(value, ',')) {
-		const segments = splitOutsideQuotes(alternative, ';');
-		const first = segments[0];
-		const eq = first.indexOf('=');
-		if (eq < 0) continue;
-		const rawProto = first.slice(0, eq).trim();
-		let protocol = rawProto;
-		if (rawProto !== 'h3' && rawProto.includes('%')) {
-			try {
-				protocol = decodeURIComponent(rawProto);
-			} catch {
-				continue;
+	let altStart = ta;
+	while (altStart < tb) {
+		const altEnd = findOutsideQuotes(value, 44, altStart, tb);
+		const firstEnd = findOutsideQuotes(value, 59, altStart, altEnd);
+		const eq = value.indexOf('=', altStart);
+		if (eq !== -1 && eq < firstEnd) {
+			let pa = altStart;
+			let pb = eq;
+			while (pa < pb && isWsAt(value, pa)) pa++;
+			while (pb > pa && isWsAt(value, pb - 1)) pb--;
+			let isH3 =
+				pb - pa === 2 &&
+				value.charCodeAt(pa) === 104 &&
+				value.charCodeAt(pa + 1) === 51;
+			if (!isH3) {
+				const rawProto = value.slice(pa, pb);
+				if (rawProto.indexOf('%') !== -1) {
+					try {
+						isH3 = decodeURIComponent(rawProto) === 'h3';
+					} catch {
+						altStart = altEnd + 1;
+						continue;
+					}
+				}
+			}
+			if (isH3) {
+				const authority = unquoteRange(value, eq + 1, firstEnd);
+				const colon = authority.lastIndexOf(':');
+				if (colon >= 0) {
+					const portStr = authority.slice(colon + 1);
+					if (isDigits1to5(portStr)) {
+						const port = Number(portStr);
+						if (port >= 1 && port <= 65535) {
+							let hostOk = true;
+							if (colon > 0) {
+								const host = stripBrackets(authority.slice(0, colon));
+								if (host) {
+									if (originHostNorm === null) {
+										originHostNorm = stripBrackets(originHost).toLowerCase();
+									}
+									hostOk = host.toLowerCase() === originHostNorm;
+								}
+							}
+							if (hostOk) {
+								let maxAge = DEFAULT_MAX_AGE_S;
+								let pStart = firstEnd + 1;
+								while (pStart < altEnd) {
+									const pEnd = findOutsideQuotes(value, 59, pStart, altEnd);
+									const peq = value.indexOf('=', pStart);
+									if (peq !== -1 && peq < pEnd) {
+										let ka = pStart;
+										let kb = peq;
+										while (ka < kb && isWsAt(value, ka)) ka++;
+										while (kb > ka && isWsAt(value, kb - 1)) kb--;
+										if (
+											kb - ka === 2 &&
+											(value.charCodeAt(ka) | 32) === 109 &&
+											(value.charCodeAt(ka + 1) | 32) === 97
+										) {
+											const rawMa = unquoteRange(value, peq + 1, pEnd);
+											if (isAllDigits(rawMa)) {
+												const ma = Number(rawMa);
+												if (Number.isFinite(ma)) maxAge = ma;
+											}
+										}
+									}
+									pStart = pEnd + 1;
+								}
+								found.push({ port, maxAge });
+							}
+						}
+					}
+				}
 			}
 		}
-		if (protocol !== 'h3') continue;
-		const authority = unquote(first.slice(eq + 1));
-		const colon = authority.lastIndexOf(':');
-		if (colon < 0) continue;
-		const host = stripBrackets(authority.slice(0, colon));
-		const portStr = authority.slice(colon + 1);
-		if (!isDigits1to5(portStr)) continue;
-		const port = Number(portStr);
-		if (port < 1 || port > 65535) continue;
-		if (host && host.toLowerCase() !== originHostNorm) continue;
-		let maxAge = DEFAULT_MAX_AGE_S;
-		for (let j = 1; j < segments.length; j++) {
-			const param = segments[j];
-			const at = param.indexOf('=');
-			if (at < 0) continue;
-			if (param.slice(0, at).trim().toLowerCase() !== 'ma') continue;
-			const rawMa = unquote(param.slice(at + 1));
-			if (/^\d+$/.test(rawMa)) {
-				const ma = Number(rawMa);
-				if (Number.isFinite(ma)) maxAge = ma;
-			}
-		}
-		found.push({ port, maxAge });
+		altStart = altEnd + 1;
 	}
 	return found.length ? found : null;
 }
