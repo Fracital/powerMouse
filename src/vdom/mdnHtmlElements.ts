@@ -3134,8 +3134,14 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 								break;
 							}
 						} else if (ctrl.localName === 'input') {
-							const it = (ctrl.getAttribute('type') ?? 'text').toLowerCase();
-							if (it === 'submit' || it === 'image') {
+							const rawIt = ctrl.getAttribute('type');
+							if (
+								rawIt !== null &&
+								((rawIt.length === 6 &&
+									(rawIt === 'submit' || rawIt.toLowerCase() === 'submit')) ||
+									(rawIt.length === 5 &&
+										(rawIt === 'image' || rawIt.toLowerCase() === 'image')))
+							) {
 								submitter = ctrl as VirtualHTMLElement;
 								break;
 							}
@@ -7386,13 +7392,18 @@ const LABELABLE_TAGS = new Set([
 function isLabelableElement(node: VirtualNode): node is VirtualHTMLElement {
 	if (node.nodeType !== 1) return false;
 	const el = node as VirtualHTMLElement;
-	const tag = el.localName.toLowerCase();
+	const rawTag = el.localName;
+	const tag = LABELABLE_TAGS.has(rawTag) ? rawTag : rawTag.toLowerCase();
 	if (!LABELABLE_TAGS.has(tag)) return false;
-	if (
-		tag === 'input' &&
-		(el.getAttribute('type') ?? '').toLowerCase() === 'hidden'
-	) {
-		return false;
+	if (tag === 'input') {
+		const typeAttr = el.getAttribute('type');
+		if (
+			typeAttr !== null &&
+			typeAttr.length === 6 &&
+			(typeAttr === 'hidden' || typeAttr.toLowerCase() === 'hidden')
+		) {
+			return false;
+		}
 	}
 	return true;
 }
