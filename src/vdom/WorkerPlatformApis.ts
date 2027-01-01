@@ -90,6 +90,8 @@ interface InstalledProperty {
 	previous: PropertyDescriptor | undefined;
 }
 
+const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
 function resolveSafeUrlAndOrigin(
 	rawUrl: string,
 	rawOrigin: string,
@@ -99,15 +101,23 @@ function resolveSafeUrlAndOrigin(
 
 	let parsedUrl: URL | null = null;
 	if (trimmedUrl) {
-		try {
-			parsedUrl = new URL(trimmedUrl);
-		} catch {
-			if (trimmedOrigin) {
-				try {
-					parsedUrl = new URL(trimmedUrl, trimmedOrigin);
-				} catch {
-					parsedUrl = null;
+		if (HAS_SCHEME_RE.test(trimmedUrl)) {
+			try {
+				parsedUrl = new URL(trimmedUrl);
+			} catch {
+				if (trimmedOrigin) {
+					try {
+						parsedUrl = new URL(trimmedUrl, trimmedOrigin);
+					} catch {
+						parsedUrl = null;
+					}
 				}
+			}
+		} else if (trimmedOrigin) {
+			try {
+				parsedUrl = new URL(trimmedUrl, trimmedOrigin);
+			} catch {
+				parsedUrl = null;
 			}
 		}
 	}
