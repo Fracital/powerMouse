@@ -34,6 +34,12 @@ it('forgetDeviceIds hosted() matches new URL(origin).hostname === host across ca
 		['not-a-url', 'example.com', false],
 		['https://example.com', 'EXAMPLE.com', false],
 		['https://example.com.', 'example.com.', true],
+		['https://xn--/a', 'xn--', false],
+		[
+			'https://xn--9999999999999999999999999.com/',
+			'xn--9999999999999999999999999.com',
+			false,
+		],
 	];
 
 	for (const [origin, host, expected] of cases) {

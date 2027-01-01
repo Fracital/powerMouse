@@ -52,6 +52,9 @@ export function canonicalOriginEnd(url: string): number {
 	if (i === start || prevDot) return -1;
 	const firstOfLast = url.charCodeAt(lastLabelStart);
 	if (firstOfLast < 97 || firstOfLast > 122) return -1;
+	// Punycode/IDNA labels require URL() ToASCII validation (e.g. `https://xn--/a`).
+	const puny = url.indexOf('xn--', start);
+	if (puny !== -1 && puny < i) return -1;
 	return i;
 }
 

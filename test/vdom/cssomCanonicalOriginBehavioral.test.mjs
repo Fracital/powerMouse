@@ -40,6 +40,13 @@ it('canonicalOriginEnd and matchesCanonicalOrigin match new URL().origin on cano
 		['https://a..example.com/a.css', 'https://a..example.com', null],
 		['https://example.com./a.css', 'https://example.com.', null],
 		['https://123/a.css', 'https://123', null],
+		['https://xn--/a.css', 'https://xn--', null],
+		[
+			'https://xn--9999999999999999999999999.com/a.css',
+			'https://xn--9999999999999999999999999.com',
+			null,
+		],
+		['https://example.com/xn--path.css', 'https://example.com', true],
 		['data:text/css,a{}', 'https://example.com', null],
 		['not a url', 'https://example.com', null],
 	];

@@ -37,4 +37,7 @@ it('serviceWorker originOf matches new URL().origin across canonical and fallbac
 		assert.equal(originOf(u), new URL(u).origin, u);
 	}
 	assert.throws(() => originOf('not a url'));
+	assert.throws(() => originOf('https://xn--/a'));
+	assert.throws(() => originOf('https://xn--9999999999999999999999999.com/'));
+	assert.equal(originOf('https://example.com/xn--ok'), 'https://example.com');
 });

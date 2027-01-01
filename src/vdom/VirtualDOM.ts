@@ -10273,7 +10273,10 @@ function parseOrigin(url: string): string {
 		if (ok && i > start && !prevDot) {
 			const lastFirst = url.charCodeAt(lastLabelStart);
 			if (lastFirst >= 97 && lastFirst <= 122) {
-				return i === len ? url : url.slice(0, i);
+				const puny = url.indexOf('xn--', start);
+				if (puny === -1 || puny >= i) {
+					return i === len ? url : url.slice(0, i);
+				}
 			}
 		}
 	}

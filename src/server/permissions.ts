@@ -422,7 +422,12 @@ export async function forgetDeviceIds(host?: string) {
 						break;
 					}
 				}
-				if (eq && !host.includes('..') && host.charCodeAt(0) !== 46) {
+				if (
+					eq &&
+					!host.includes('..') &&
+					!host.includes('xn--') &&
+					host.charCodeAt(0) !== 46
+				) {
 					const lastDot = host.lastIndexOf('.');
 					const lastFirst = host.charCodeAt(lastDot + 1);
 					if (lastFirst >= 97 && lastFirst <= 122) return true;

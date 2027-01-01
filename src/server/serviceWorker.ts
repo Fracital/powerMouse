@@ -409,6 +409,9 @@ function parseCanonicalHost(url: string): [number, number, number] | null {
 	if (i === start || prevDot) return null;
 	const firstOfLast = url.charCodeAt(lastLabelStart);
 	if (firstOfLast < 97 || firstOfLast > 122) return null;
+	// Punycode/IDNA labels require URL() ToASCII validation (e.g. `https://xn--/a`).
+	const puny = url.indexOf('xn--', start);
+	if (puny !== -1 && puny < i) return null;
 	return [scheme, start, i];
 }
 
