@@ -8,6 +8,7 @@ import {
 	VirtualSubmitEvent,
 } from './mdnEvents';
 import {
+	asciiLower,
 	isElementUnfocusable,
 	markVirtualEventTrusted,
 	parseHTMLFragment,
@@ -196,9 +197,7 @@ const REFERRER_POLICIES = new Set([
 
 function getReferrerPolicy(raw: string | null): string {
 	if (!raw) return '';
-	const lower = raw.replace(/[A-Z]/g, (ch) =>
-		String.fromCharCode(ch.charCodeAt(0) + 32),
-	);
+	const lower = asciiLower(raw);
 	return REFERRER_POLICIES.has(lower) ? lower : '';
 }
 

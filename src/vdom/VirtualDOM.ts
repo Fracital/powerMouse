@@ -1873,6 +1873,38 @@ const XML_NAME_RE =
 	// eslint-disable-next-line no-misleading-character-class
 	/^[A-Za-z_\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/;
 
+function equalsAsciiLower(a: string, lowerB: string): boolean {
+	const len = a.length;
+	if (len !== lowerB.length) return false;
+	for (let i = 0; i < len; i++) {
+		let ca = a.charCodeAt(i);
+		if (ca >= 65 && ca <= 90) ca += 32;
+		if (ca !== lowerB.charCodeAt(i)) return false;
+	}
+	return true;
+}
+
+export function asciiLower(s: string): string {
+	const len = s.length;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c >= 65 && c <= 90) {
+			let out = s.slice(0, i) + String.fromCharCode(c + 32);
+			let start = i + 1;
+			for (let j = start; j < len; j++) {
+				const cj = s.charCodeAt(j);
+				if (cj >= 65 && cj <= 90) {
+					if (j > start) out += s.slice(start, j);
+					out += String.fromCharCode(cj + 32);
+					start = j + 1;
+				}
+			}
+			return start < len ? out + s.slice(start) : out;
+		}
+	}
+	return s;
+}
+
 function isSimpleHtmlTagName(s: string): boolean {
 	const len = s.length;
 	if (len === 0) return false;
@@ -10916,11 +10948,7 @@ export class VirtualDocument extends VirtualNode {
 
 	createElement(tagName: string): VirtualElement {
 		const rawName = typeof tagName === 'string' ? tagName : String(tagName);
-		const normalized = this._isXML
-			? rawName
-			: rawName.replace(/[A-Z]/g, (ch) =>
-					String.fromCharCode(ch.charCodeAt(0) + 32),
-				);
+		const normalized = this._isXML ? rawName : asciiLower(rawName);
 		if (isSimpleHtmlTagName(rawName)) {
 			return this._createElementTrusted(normalized, HTML_NS);
 		}
@@ -14158,11 +14186,7 @@ function getElementsByTagNameIn(
 		const rawCached = (root as VirtualDocument)._tagQueryCache.get(rawTag);
 		if (rawCached !== undefined) return rawCached.slice();
 	}
-	const htmlWanted = isXmlDoc
-		? rawTag
-		: rawTag.replace(/[A-Z]/g, (ch) =>
-				String.fromCharCode(ch.charCodeAt(0) + 32),
-			);
+	const htmlWanted = isXmlDoc ? rawTag : asciiLower(rawTag);
 	const wildcard = rawTag === '*';
 	let wildcardDoc: VirtualDocument | null = null;
 	let wildcardVer = -1;
@@ -14226,10 +14250,7 @@ function getElementsByTagNameIn(
 				wildcard ||
 				(!isXmlDoc && el.namespaceURI === 'http://www.w3.org/1999/xhtml'
 					? el.localName === htmlWanted ||
-						(el.localName.length === htmlWanted.length &&
-							el.localName.replace(/[A-Z]/g, (ch) =>
-								String.fromCharCode(ch.charCodeAt(0) + 32),
-							) === htmlWanted)
+						equalsAsciiLower(el.localName, htmlWanted)
 					: el.localName === rawTag)
 			)
 				out.push(el);
