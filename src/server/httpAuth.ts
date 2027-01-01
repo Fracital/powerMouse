@@ -29,6 +29,7 @@
 // NTLM and Negotiate are not answered: their handshakes are bound to one
 // connection, which the transport's requests do not hold. The entries live
 // as long as the worker, like the browser's for a session.
+import { encodeBase64 } from '../base64';
 import { md5 } from '../rtc/md5';
 import { sha256Hex } from '../sha';
 
@@ -146,19 +147,7 @@ const utf8 = (text: string) => encoder.encode(text);
 
 /** the Basic Authorization value for `identity`, as UTF-8 */
 function basic({ user, password }: Identity): string {
-	const bytes = utf8(`${user}:${password}`);
-	let binary: string;
-	if (bytes.length <= 0x4000) {
-		binary = String.fromCharCode.apply(null, bytes as unknown as number[]);
-	} else {
-		binary = '';
-		for (let i = 0; i < bytes.length; i += 0x4000)
-			binary += String.fromCharCode.apply(
-				null,
-				bytes.subarray(i, i + 0x4000) as unknown as number[],
-			);
-	}
-	return `Basic ${btoa(binary)}`;
+	return `Basic ${encodeBase64(utf8(`${user}:${password}`))}`;
 }
 
 /** the Digest algorithms Chrome answers, by their lowercase name */

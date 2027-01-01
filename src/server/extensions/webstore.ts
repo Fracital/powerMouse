@@ -12,6 +12,7 @@
 // uninstall dialog are the host's (Controllerbound.extensionPrompt), shown
 // only when the page's click activated the controller's document as the
 // page called (Controllerbound.extensionGesture).
+import { encodeBase64 } from '../../base64';
 import { cleanPath } from '../../extensions/origin';
 import { permissionMessages } from '../../extensions/permissionMessages';
 import type {
@@ -311,18 +312,7 @@ async function iconOf(directory: string, url: string): Promise<string> {
 	} catch (error) {
 		throw new StoreError(IMAGE_DECODE, 'icon_error');
 	}
-	const chunk = 0x4000;
-	let binary = '';
-	if (bytes.length <= chunk) {
-		binary = String.fromCharCode.apply(null, bytes as unknown as number[]);
-	} else {
-		for (let at = 0; at < bytes.length; at += chunk)
-			binary += String.fromCharCode.apply(
-				null,
-				bytes.subarray(at, at + chunk) as unknown as number[],
-			);
-	}
-	return `data:${type.startsWith('image/') ? type : 'image/png'};base64,${btoa(binary)}`;
+	return `data:${type.startsWith('image/') ? type : 'image/png'};base64,${encodeBase64(bytes)}`;
 }
 
 function isExtensionId(id: string): boolean {
