@@ -2995,8 +2995,11 @@ function matchesFilterRegex(pattern: string, target: string): boolean {
 			re = null;
 		}
 		if (filterRegexCache.size >= FILTER_REGEX_CACHE_MAX) {
-			const oldest = filterRegexCache.keys().next().value;
-			if (oldest !== undefined) filterRegexCache.delete(oldest);
+			let drop = Math.max(1, FILTER_REGEX_CACHE_MAX >> 3);
+			for (const oldest of filterRegexCache.keys()) {
+				filterRegexCache.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		filterRegexCache.set(pattern, re);
 	}
@@ -3024,8 +3027,11 @@ function getCompiledUrlMatch(pattern: string): RegExp | null {
 			re = new RegExp(`^${scheme}:\\/\\/${host}(?::\\d+)?${path}$`);
 		}
 		if (urlMatchRegexCache.size >= URL_MATCH_CACHE_MAX) {
-			const oldest = urlMatchRegexCache.keys().next().value;
-			if (oldest !== undefined) urlMatchRegexCache.delete(oldest);
+			let drop = Math.max(1, URL_MATCH_CACHE_MAX >> 3);
+			for (const oldest of urlMatchRegexCache.keys()) {
+				urlMatchRegexCache.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		urlMatchRegexCache.set(pattern, re);
 	}

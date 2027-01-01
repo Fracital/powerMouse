@@ -6899,20 +6899,28 @@ export class StompController extends EventTarget {
 		const entryBytes = result.body.byteLength;
 		const maxEntries = 256;
 		const maxBytes = 48 * 1024 * 1024;
-		while (
+		if (
 			this.#shadowMemCache.size >= maxEntries ||
-			this.#shadowMemCacheBytes + entryBytes > maxBytes
+			(this.#shadowMemCache.size > 0 &&
+				this.#shadowMemCacheBytes + entryBytes > maxBytes)
 		) {
-			const oldestKey = this.#shadowMemCache.keys().next().value;
-			if (oldestKey === undefined) break;
-			const oldest = this.#shadowMemCache.get(oldestKey);
-			if (oldest) {
+			const targetSize =
+				this.#shadowMemCache.size >= maxEntries
+					? maxEntries - Math.max(1, maxEntries >> 3)
+					: maxEntries - 1;
+			for (const [oldestKey, oldest] of this.#shadowMemCache) {
+				this.#shadowMemCache.delete(oldestKey);
 				this.#shadowMemCacheBytes = Math.max(
 					0,
 					this.#shadowMemCacheBytes - oldest.bytes,
 				);
+				if (
+					this.#shadowMemCache.size <= targetSize &&
+					this.#shadowMemCacheBytes + entryBytes <= maxBytes
+				) {
+					break;
+				}
 			}
-			this.#shadowMemCache.delete(oldestKey);
 		}
 		this.#shadowMemCache.set(key, {
 			res: { ...result, body: result.body.slice() },
