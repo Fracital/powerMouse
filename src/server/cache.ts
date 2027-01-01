@@ -224,15 +224,23 @@ export function freshnessLifetime(
 
 /** a digest of the credentials a request carries, '' for none (not the credentials: an entry says only whether they were the same) */
 export function credentialsKey(headers: Headers): string {
-	const text = `${headers.get('cookie') || ''}\n${headers.get('authorization') || ''}`;
-	if (text === '\n') return '';
+	const cookie = headers.get('cookie') || '';
+	const auth = headers.get('authorization') || '';
+	if (cookie === '' && auth === '') return '';
 	// two FNV-1a passes with different offsets: 64 bits between them
 	let a = 0x811c9dc5;
 	let b = 0x01000193;
-	for (let i = 0; i < text.length; i++) {
-		const code = text.charCodeAt(i);
+	for (let i = 0; i < cookie.length; i++) {
+		const code = cookie.charCodeAt(i);
 		a = Math.imul(a ^ code, 0x01000193);
-		b = Math.imul(b ^ code, 0x811c9dc5) + 0x9e3779b9;
+		b = (Math.imul(b ^ code, 0x811c9dc5) + 0x9e3779b9) | 0;
+	}
+	a = Math.imul(a ^ 10, 0x01000193);
+	b = (Math.imul(b ^ 10, 0x811c9dc5) + 0x9e3779b9) | 0;
+	for (let i = 0; i < auth.length; i++) {
+		const code = auth.charCodeAt(i);
+		a = Math.imul(a ^ code, 0x01000193);
+		b = (Math.imul(b ^ code, 0x811c9dc5) + 0x9e3779b9) | 0;
 	}
 	return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
 }
