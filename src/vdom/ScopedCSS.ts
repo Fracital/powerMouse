@@ -1125,6 +1125,79 @@ function isCanonicalHttpUrl(url: string): boolean {
 	return true;
 }
 
+function isSafeRelativeTail(s: string, start: number): boolean {
+	for (let i = start; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 37 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function fastHttpBaseDir(base: string, origin: string): string | null {
+	const oLen = origin.length;
+	const bLen = base.length;
+	if (oLen === bLen) return `${origin}/`;
+	const c0 = base.charCodeAt(oLen);
+	if (c0 === 63 || c0 === 35) return `${origin}/`;
+	if (c0 !== 47) return null;
+	let lastSlash = oLen;
+	for (let i = oLen + 1; i < bLen; i++) {
+		const c = base.charCodeAt(i);
+		if (c === 63 || c === 35) break;
+		if (c <= 32 || c >= 127 || c === 92 || c === 37) return null;
+		if (c === 47) {
+			if (i + 1 < bLen && base.charCodeAt(i + 1) === 46) return null;
+			lastSlash = i;
+		}
+	}
+	return base.slice(0, lastSlash + 1);
+}
+
+function isSimpleRelativeCssUrl(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	const c0 = s.charCodeAt(0);
+	if (c0 === 47 || c0 === 46 || c0 === 63 || c0 === 35) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 58 ||
+			c === 92 ||
+			c === 37 ||
+			c === 34 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		) {
+			return false;
+		}
+		if (c === 63 || c === 35) {
+			return isSafeRelativeTail(s, i + 1);
+		}
+		if (c === 47 && i + 1 < len && s.charCodeAt(i + 1) === 46) return false;
+	}
+	return true;
+}
+
 function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	const trimmed =
 		rawUrl.indexOf('\\') >= 0
@@ -1144,13 +1217,20 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 		return trimmed;
 	}
 	if (!baseUrl) return trimmed;
-	if (trimmed.charCodeAt(0) === 47) {
+	const c0 = trimmed.charCodeAt(0);
+	if (c0 === 47) {
 		if (isSimpleRootRelative(trimmed)) {
 			const origin = fastCanonicalOrigin(baseUrl);
 			if (origin !== null) return origin + trimmed;
 		}
-	} else if (trimmed.charCodeAt(0) === 104 && isCanonicalHttpUrl(trimmed)) {
+	} else if (c0 === 104 && isCanonicalHttpUrl(trimmed)) {
 		return trimmed;
+	} else if (isSimpleRelativeCssUrl(trimmed)) {
+		const origin = fastCanonicalOrigin(baseUrl);
+		if (origin !== null) {
+			const baseDir = fastHttpBaseDir(baseUrl, origin);
+			if (baseDir !== null) return baseDir + trimmed;
+		}
 	}
 	try {
 		const resolved = new URL(trimmed, baseUrl).href;
