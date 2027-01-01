@@ -14754,18 +14754,23 @@ function parseHTMLInto(
 
 			const tagName = html.slice(pos + 1, p).toLowerCase();
 			if (
-				tagName !== 'svg' &&
 				SVG_BREAKOUT_TAGS.has(tagName) &&
 				current instanceof VirtualElement &&
-				current.namespaceURI === SVG_NS &&
-				!SVG_HTML_INTEGRATION_POINTS.has(current.localName)
+				((tagName !== 'svg' &&
+					current.namespaceURI === SVG_NS &&
+					!SVG_HTML_INTEGRATION_POINTS.has(current.localName)) ||
+					(tagName !== 'math' &&
+						current.namespaceURI === MATHML_NS &&
+						!MATHML_TEXT_INTEGRATION_POINTS.has(current.localName)))
 			) {
 				while (stack.length > 1) {
 					const top = stack[stack.length - 1];
 					if (
 						top instanceof VirtualElement &&
-						top.namespaceURI === SVG_NS &&
-						!SVG_HTML_INTEGRATION_POINTS.has(top.localName)
+						((top.namespaceURI === SVG_NS &&
+							!SVG_HTML_INTEGRATION_POINTS.has(top.localName)) ||
+							(top.namespaceURI === MATHML_NS &&
+								!MATHML_TEXT_INTEGRATION_POINTS.has(top.localName)))
 					) {
 						stack.pop();
 					} else {
