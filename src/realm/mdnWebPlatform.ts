@@ -1115,9 +1115,10 @@ function decodeFormUrlEncodedComponent(raw: string): string {
 				bytes[outLen++] = c;
 			}
 		}
-		return (formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(
-			outLen === bytes.length ? bytes : bytes.subarray(0, outLen),
-		);
+		const slice = outLen === bytes.length ? bytes : bytes.subarray(0, outLen);
+		return HOST_TEXT_DECODER_UTF8
+			? HOST_TEXT_DECODER_UTF8.decode(slice)
+			: (formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(slice);
 	}
 	const bytes: number[] = [];
 	for (let i = 0; i < len; i++) {
@@ -1298,8 +1299,9 @@ export class VirtualURLSearchParams {
 
 	get(name: string): string | null {
 		const targetName = String(name);
-		for (const [k, v] of this.#entries) {
-			if (k === targetName) return v;
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			if (entries[i][0] === targetName) return entries[i][1];
 		}
 		return null;
 	}
@@ -1307,8 +1309,9 @@ export class VirtualURLSearchParams {
 	getAll(name: string): string[] {
 		const targetName = String(name);
 		const result: string[] = [];
-		for (const [k, v] of this.#entries) {
-			if (k === targetName) result.push(v);
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			if (entries[i][0] === targetName) result.push(entries[i][1]);
 		}
 		return result;
 	}
@@ -1317,8 +1320,10 @@ export class VirtualURLSearchParams {
 		const targetName = String(name);
 		const hasValue = value !== undefined;
 		const targetValue = hasValue ? String(value) : '';
-		for (const [k, v] of this.#entries) {
-			if (k === targetName && (!hasValue || v === targetValue)) {
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			if (entry[0] === targetName && (!hasValue || entry[1] === targetValue)) {
 				return true;
 			}
 		}
@@ -1328,22 +1333,27 @@ export class VirtualURLSearchParams {
 	set(name: string, value: string): void {
 		const targetName = String(name);
 		const targetValue = String(value);
+		const entries = this.#entries;
+		let writeIdx = 0;
 		let found = false;
-		const next: Array<[string, string]> = [];
-		for (const [k, v] of this.#entries) {
-			if (k === targetName) {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			if (entry[0] === targetName) {
 				if (!found) {
-					next.push([targetName, targetValue]);
+					entry[1] = targetValue;
+					entries[writeIdx++] = entry;
 					found = true;
 				}
 			} else {
-				next.push([k, v]);
+				if (writeIdx !== i) entries[writeIdx] = entry;
+				writeIdx++;
 			}
 		}
 		if (!found) {
-			next.push([targetName, targetValue]);
+			entries.push([targetName, targetValue]);
+		} else {
+			entries.length = writeIdx;
 		}
-		this.#entries = next;
 		this.#notify();
 	}
 
