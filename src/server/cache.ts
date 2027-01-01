@@ -341,9 +341,12 @@ export interface Part {
 
 /** the bytes a 206's Content-Range says it holds, null when it says no size */
 export function contentRange(value: string | null): Part | null {
-	const said = CONTENT_RANGE_RE.exec(value ?? '');
+	if (!value) return null;
+	const said = CONTENT_RANGE_RE.exec(value);
 	if (!said) return null;
-	const [from, to, size] = said.slice(1).map(Number);
+	const from = Number(said[1]);
+	const to = Number(said[2]);
+	const size = Number(said[3]);
 	return Number.isSafeInteger(from) &&
 		Number.isSafeInteger(to) &&
 		Number.isSafeInteger(size) &&
@@ -1353,14 +1356,20 @@ export async function byteRange(
 	if (!asked) return null;
 	const { from, to } = asked;
 	await response.body?.cancel().catch(() => {});
+	const partLen = to - from + 1;
 	const headers = new Headers(fieldList(response.headers));
 	headers.set('content-range', `bytes ${from}-${to}/${size}`);
-	headers.set('content-length', String(to - from + 1));
-	return new Response(body.slice(from, to + 1), {
-		status: 206,
-		statusText: 'Partial Content',
-		headers,
-	});
+	headers.set('content-length', String(partLen));
+	return new Response(
+		partLen * 4 >= size
+			? body.subarray(from, to + 1)
+			: body.slice(from, to + 1),
+		{
+			status: 206,
+			statusText: 'Partial Content',
+			headers,
+		},
+	);
 }
 
 /**
