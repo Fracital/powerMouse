@@ -2085,10 +2085,11 @@ export class ExtensionHub {
 					});
 				return had;
 			}
-			case 'notify.all':
-				return Object.fromEntries(
-					[...ext.notifications.keys()].map((id) => [id, true]),
-				);
+			case 'notify.all': {
+				const out: Record<string, boolean> = {};
+				for (const id of ext.notifications.keys()) out[id] = true;
+				return out;
+			}
 			case 'menus.set': {
 				const [id, properties] = args as [string, Record<string, unknown>];
 				ext.menus.set(id, { ...ext.menus.get(id), ...properties, id });

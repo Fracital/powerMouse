@@ -7824,14 +7824,25 @@ export class VdomWorkerRuntime {
 						: input.url;
 			const resolved = resolveUrlAgainst(rawUrl, this.url);
 			const rawHeaders = init?.headers;
-			const headers: Record<string, string> | undefined =
-				rawHeaders && !(rawHeaders instanceof Headers)
-					? Array.isArray(rawHeaders)
-						? Object.fromEntries(rawHeaders)
-						: (rawHeaders as Record<string, string>)
-					: rawHeaders instanceof Headers
-						? Object.fromEntries(rawHeaders.entries())
-						: undefined;
+			let headers: Record<string, string> | undefined;
+			if (rawHeaders) {
+				if (rawHeaders instanceof Headers) {
+					const h: Record<string, string> = {};
+					rawHeaders.forEach((v, k) => {
+						h[k] = v;
+					});
+					headers = h;
+				} else if (Array.isArray(rawHeaders)) {
+					const h: Record<string, string> = {};
+					for (let i = 0; i < rawHeaders.length; i++) {
+						const pair = rawHeaders[i];
+						h[pair[0]] = pair[1];
+					}
+					headers = h;
+				} else {
+					headers = rawHeaders as Record<string, string>;
+				}
+			}
 			const rawBody = init?.body;
 			const bodyText = await this.loadResource(resolved, {
 				kind: 'fetch',

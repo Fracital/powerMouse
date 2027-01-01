@@ -5251,9 +5251,12 @@ function genericForward(
 			!fromWorker && !cached && !revalidated && potentiallyTrustworthy(url.url);
 		// the rest of Clear-Site-Data, for the site alone (clearSiteData.ts),
 		// done before the page has the answer, as natively
-		if (fromOrigin && response.headers.has('clear-site-data'))
+		const clearSiteDataHeader = fromOrigin
+			? response.headers.get('clear-site-data')
+			: null;
+		if (clearSiteDataHeader !== null)
 			await clearSiteData(
-				siteDataTypes(response.headers.get('clear-site-data')),
+				siteDataTypes(clearSiteDataHeader),
 				url.url,
 				contextPartition,
 				partitionKey,
@@ -6915,31 +6918,20 @@ function recentOutputKey(
 		(request.cache !== undefined && request.cache !== 'default')
 	)
 		return null;
-	return [
-		context.clientId,
-		// an image's or a font's without its fragment, which never reaches
-		// the network: a stylesheet's url() is routed with one (`#url(...)`,
-		// for its readback), and what it names is the same request as the
-		// page's preload of it. A script's or a stylesheet's is kept: its
-		// rewrite carries the URL it was asked for (a module's
-		// import.meta.url, `m.js#` as well as `m.js`)
-		isRepeatDestination(request.destination)
-			? (() => {
-					const hash = request.url.indexOf('#');
-					return hash === -1 ? request.url : request.url.slice(0, hash);
-				})()
-			: request.url,
-		request.destination,
-		request.mode,
-		request.credentials,
-		// what the same-origin policy decides by, past the client's origin
-		// (the client id) and the mode and credentials above: whether it is
-		// of an opaque origin, and the page's headers that would need a
-		// preflight (a request that names a load grant is never answered
-		// from here: its grant is taken once)
-		request.headers.has(OPAQUE_HEADER) ? 'opaque' : '',
-		unsafeHeaderNames(request.headers, notPagesHeader).join(','),
-	].join('\u0000');
+	let targetUrl = request.url;
+	if (isRepeatDestination(request.destination)) {
+		const hash = targetUrl.indexOf('#');
+		if (hash !== -1) targetUrl = targetUrl.slice(0, hash);
+	}
+	const opaque = request.headers.has(OPAQUE_HEADER) ? 'opaque' : '';
+	const unsafe = unsafeHeaderNames(request.headers, notPagesHeader);
+	const unsafeKey =
+		unsafe.length === 0
+			? ''
+			: unsafe.length === 1
+				? unsafe[0]
+				: unsafe.join(',');
+	return `${context.clientId}\u0000${targetUrl}\u0000${request.destination}\u0000${request.mode}\u0000${request.credentials}\u0000${opaque}\u0000${unsafeKey}`;
 }
 
 function takeRecentOutput(key: string): RecentOutput | null {
@@ -10440,20 +10432,38 @@ export function registerRewrites(
 				// page and by documents of the other slots)
 				if (rewriter.config.frameAncestors?.length) {
 					const sites = rewriter.config.sites;
-					const ancestors = new Set([
-						...rewriter.config.frameAncestors,
-						...(sites ? [sites.hub, ...(sites.origins ?? [])] : []),
-					]);
-					filteredHeaders.set(
-						'content-security-policy',
-						`frame-ancestors 'self' ${[...ancestors].join(' ')}`,
-					);
+					const seen = new Set<string>();
+					let fa = "frame-ancestors 'self'";
+					for (let i = 0; i < rewriter.config.frameAncestors.length; i++) {
+						const origin = rewriter.config.frameAncestors[i];
+						if (!seen.has(origin)) {
+							seen.add(origin);
+							fa += ` ${origin}`;
+						}
+					}
+					if (sites) {
+						if (!seen.has(sites.hub)) {
+							seen.add(sites.hub);
+							fa += ` ${sites.hub}`;
+						}
+						if (sites.origins) {
+							for (let i = 0; i < sites.origins.length; i++) {
+								const origin = sites.origins[i];
+								if (!seen.has(origin)) {
+									seen.add(origin);
+									fa += ` ${origin}`;
+								}
+							}
+						}
+					}
+					filteredHeaders.set('content-security-policy', fa);
 				}
 
-				if (headers.has('refresh')) {
+				const refreshHeader = headers.get('refresh');
+				if (refreshHeader !== null) {
 					filteredHeaders.set(
 						'refresh',
-						modifyRefresh(headers.get('refresh')!, url, rewriter.config),
+						modifyRefresh(refreshHeader, url, rewriter.config),
 					);
 				}
 

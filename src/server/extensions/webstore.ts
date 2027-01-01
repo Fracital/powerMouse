@@ -178,11 +178,13 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 				: 'normal',
 	};
 	// in Chrome's order: the dictionary the bindings convert is sorted
-	return Object.fromEntries(
-		Object.keys(info)
-			.sort()
-			.map((key) => [key, info[key]]),
-	);
+	const keys = Object.keys(info).sort();
+	const sorted: Record<string, unknown> = {};
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		sorted[key] = info[key];
+	}
+	return sorted;
 }
 
 /** every extension, enabled ones first (getAll's order) */
@@ -415,19 +417,24 @@ function manifestMatches(
 	approved: Record<string, unknown>,
 	downloaded: Record<string, unknown>,
 ): boolean {
-	const canonical = (value: unknown): unknown =>
-		Array.isArray(value)
-			? value.map(canonical)
-			: value && typeof value === 'object'
-				? Object.fromEntries(
-						Object.keys(value as object)
-							.sort()
-							.map((key) => [
-								key,
-								canonical((value as Record<string, unknown>)[key]),
-							]),
-					)
-				: value;
+	const canonical = (value: unknown): unknown => {
+		if (Array.isArray(value)) {
+			const out = new Array(value.length);
+			for (let i = 0; i < value.length; i++) out[i] = canonical(value[i]);
+			return out;
+		}
+		if (value && typeof value === 'object') {
+			const rec = value as Record<string, unknown>;
+			const keys = Object.keys(rec).sort();
+			const out: Record<string, unknown> = {};
+			for (let i = 0; i < keys.length; i++) {
+				const key = keys[i];
+				out[key] = canonical(rec[key]);
+			}
+			return out;
+		}
+		return value;
+	};
 	return (
 		JSON.stringify(canonical(approved)) ===
 		JSON.stringify(canonical(downloaded))

@@ -319,13 +319,11 @@ function graph(client: DocumentClient) {
 			const doc = client.global.document;
 			const map = doc.createElement('script');
 			nativeElement.setAttribute.call(map, 'type', 'importmap');
+			const imports: Record<string, string | undefined> = {};
+			for (const route of closing) imports[route] = copies.get(route);
 			Reflect.getOwnPropertyDescriptor(nativeNode, 'textContent')!.set!.call(
 				map,
-				JSON.stringify({
-					imports: Object.fromEntries(
-						[...closing].map((route) => [route, copies.get(route)]),
-					),
-				}),
+				JSON.stringify({ imports }),
 			);
 			hiddenMutation(() => {
 				nativeNode.appendChild.call(doc.documentElement!, map);
