@@ -10373,21 +10373,33 @@ export class VirtualDocument extends VirtualNode {
 
 	createTextNode(data: string): VirtualText {
 		const id = this.allocateId();
-		const text = new VirtualText(this, id, String(data));
+		const text = new VirtualText(
+			this,
+			id,
+			typeof data === 'string' ? data : String(data),
+		);
 		this.registerDetachedNode(text);
 		if (!this._suppressTextMutations) {
-			this._emitMutation({
-				kind: 'createText',
-				nodeId: id,
-				data: text.data,
-			});
+			if (this._hasLiveMutationSink()) {
+				this._emitMutation({
+					kind: 'createText',
+					nodeId: id,
+					data: text.data,
+				});
+			} else {
+				this._layoutMutationVersion++;
+			}
 		}
 		return text;
 	}
 
 	createComment(data: string): VirtualComment {
 		const id = this.allocateId();
-		const comment = new VirtualComment(this, id, String(data));
+		const comment = new VirtualComment(
+			this,
+			id,
+			typeof data === 'string' ? data : String(data),
+		);
 		this.registerDetachedNode(comment);
 		return comment;
 	}
