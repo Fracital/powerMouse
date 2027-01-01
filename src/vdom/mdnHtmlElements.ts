@@ -1910,7 +1910,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set value(val: string) {
-		const raw = String(val);
+		const raw = val === null ? '' : String(val);
 		if (this.type === 'file') {
 			if (raw !== '') {
 				throw new DOMException(
@@ -4305,7 +4305,7 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	set value(val: string) {
-		const raw = String(val);
+		const raw = val === null ? '' : String(val);
 		const next = raw.indexOf('\r') >= 0 ? raw.replace(/\r\n?/g, '\n') : raw;
 		this._dirtyValue = true;
 		this._value = next;
