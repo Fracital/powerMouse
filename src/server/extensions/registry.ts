@@ -468,11 +468,45 @@ function navigationKey(url: string): string {
 const copy = <T>(value: T): T =>
 	value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
 
+const B64_CHARS =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_CODES = new Uint8Array(64);
+for (let i = 0; i < 64; i++) B64_CODES[i] = B64_CHARS.charCodeAt(i);
+let b64Latin1Decoder: TextDecoder | undefined;
+
 function bytesToBase64(bytes: Uint8Array): string {
-	let binary = '';
-	for (let at = 0; at < bytes.length; at += 0x8000)
-		binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-	return btoa(binary);
+	const len = bytes.byteLength;
+	if (len === 0) return '';
+	const outLen = Math.ceil(len / 3) * 4;
+	const codes = new Uint8Array(outLen);
+	const mainEnd = len - (len % 3);
+	let i = 0;
+	let o = 0;
+	while (i < mainEnd) {
+		const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
+		codes[o] = B64_CODES[(n >>> 18) & 63]!;
+		codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
+		codes[o + 2] = B64_CODES[(n >>> 6) & 63]!;
+		codes[o + 3] = B64_CODES[n & 63]!;
+		i += 3;
+		o += 4;
+	}
+	const rem = len - mainEnd;
+	if (rem === 1) {
+		const n = bytes[i]! << 16;
+		codes[o] = B64_CODES[(n >>> 18) & 63]!;
+		codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
+		codes[o + 2] = 61;
+		codes[o + 3] = 61;
+	} else if (rem === 2) {
+		const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8);
+		codes[o] = B64_CODES[(n >>> 18) & 63]!;
+		codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
+		codes[o + 2] = B64_CODES[(n >>> 6) & 63]!;
+		codes[o + 3] = 61;
+	}
+	b64Latin1Decoder ??= new globalThis.TextDecoder('latin1');
+	return b64Latin1Decoder.decode(codes);
 }
 
 const CHROME_EXT_URL_RE = /chrome-extension:\/\/([a-p]{32})\//g;
