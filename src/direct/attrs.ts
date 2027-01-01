@@ -89,13 +89,24 @@ export const JS_MIME_TYPES = new Set([
 
 export function isJsScriptType(type: string | null | undefined): boolean {
 	if (!type) return true;
-	return JS_MIME_TYPES.has(type.split(';')[0]!.trim().toLowerCase());
+	if (JS_MIME_TYPES.has(type)) return true;
+	const semi = type.indexOf(';');
+	const head = (semi >= 0 ? type.slice(0, semi) : type).trim().toLowerCase();
+	return JS_MIME_TYPES.has(head);
 }
 
 export function isObfuscatedNameTag(tag: string | undefined): boolean {
 	if (!tag) return false;
-	const upper = tag.toUpperCase();
-	return upper === 'IFRAME' || upper === 'FRAME';
+	const len = tag.length;
+	if (len === 6) {
+		return (
+			tag === 'IFRAME' || tag === 'iframe' || tag.toUpperCase() === 'IFRAME'
+		);
+	}
+	if (len === 5) {
+		return tag === 'FRAME' || tag === 'frame' || tag.toUpperCase() === 'FRAME';
+	}
+	return false;
 }
 
 export function isSafeFramePayload(val: string): boolean {
@@ -190,6 +201,25 @@ export function httpOriginOf(url: string): string {
 
 export function isExternalUrl(raw: string): boolean {
 	if (!raw) return false;
+	const c0 = raw.charCodeAt(0);
+	if (c0 === 47) return true; // '/' root-relative or scheme-relative
+	if (c0 === 35) return false; // '#' fragment
+	if (
+		(c0 === 104 || c0 === 72) &&
+		raw.length > 7 &&
+		(raw.charCodeAt(4) === 58 || raw.charCodeAt(5) === 58)
+	) {
+		// http: / https: is always external (avoid trim + toLowerCase)
+		const c1 = raw.charCodeAt(1) | 32;
+		const c2 = raw.charCodeAt(2) | 32;
+		const c3 = raw.charCodeAt(3) | 32;
+		if (c1 === 116 && c2 === 116 && c3 === 112) {
+			if (raw.charCodeAt(4) === 58) return true;
+			if ((raw.charCodeAt(4) | 32) === 115 && raw.charCodeAt(5) === 58) {
+				return true;
+			}
+		}
+	}
 	const trimmed = raw.trim();
 	if (!trimmed) return false;
 	const lower = trimmed.toLowerCase();
