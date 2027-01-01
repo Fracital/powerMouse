@@ -59,8 +59,16 @@ const isLoopbackHost = (host: string): boolean => {
 	}
 	return i === len;
 };
-const ENDPOINT_RE =
-	/(?:^|,)\s*([a-z*][a-z0-9_\-.*]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:;[^,]*)?(?=,|$)/g;
+const isEpWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+const isEpKeyStart = (c: number): boolean => (c >= 97 && c <= 122) || c === 42;
+const isEpKeyChar = (c: number): boolean =>
+	(c >= 97 && c <= 122) ||
+	(c >= 48 && c <= 57) ||
+	c === 95 ||
+	c === 45 ||
+	c === 46 ||
+	c === 42;
 
 function unescapeBackslash(s: string): string {
 	let i = s.indexOf('\\');
@@ -384,23 +392,92 @@ export function reportingEndpoints(
 	url: URL,
 ): Record<string, string> | undefined {
 	if (!value || url.protocol !== 'https:') return undefined;
-	const endpoints: Record<string, string> = Object.create(null);
-	let any = false;
+	let endpoints: Record<string, string> | undefined;
 	// a structured dictionary of strings: name="url", name2="url"
-	ENDPOINT_RE.lastIndex = 0;
-	let match: RegExpExecArray | null;
-	while ((match = ENDPOINT_RE.exec(value))) {
-		const [, name, raw] = match;
-		let endpoint: URL;
-		try {
-			endpoint = new URL(unescapeBackslash(raw), url);
-		} catch (error) {
+	const len = value.length;
+	let i = 0;
+	while (i < len) {
+		while (i < len && isEpWs(value.charCodeAt(i))) i++;
+		if (i >= len || !isEpKeyStart(value.charCodeAt(i))) {
+			const nextComma = value.indexOf(',', i);
+			if (nextComma === -1) break;
+			i = nextComma + 1;
 			continue;
 		}
-		if (!trustworthy(endpoint)) continue;
-		// (a name given twice is its last: a structured dictionary's rule)
-		endpoints[name] = endpoint.href;
-		any = true;
+		const nameStart = i;
+		i++;
+		while (i < len && isEpKeyChar(value.charCodeAt(i))) i++;
+		const nameEnd = i;
+		while (i < len && isEpWs(value.charCodeAt(i))) i++;
+		if (i >= len || value.charCodeAt(i) !== 61) {
+			const nextComma = value.indexOf(',', i);
+			if (nextComma === -1) break;
+			i = nextComma + 1;
+			continue;
+		}
+		i++;
+		while (i < len && isEpWs(value.charCodeAt(i))) i++;
+		if (i >= len || value.charCodeAt(i) !== 34) {
+			const nextComma = value.indexOf(',', i);
+			if (nextComma === -1) break;
+			i = nextComma + 1;
+			continue;
+		}
+		const valStart = ++i;
+		let closed = false;
+		let hasEscape = false;
+		while (i < len) {
+			const c = value.charCodeAt(i);
+			if (c === 92) {
+				if (i + 1 >= len) break;
+				const next = value.charCodeAt(i + 1);
+				if (next === 10 || next === 13 || next === 0x2028 || next === 0x2029) {
+					break;
+				}
+				hasEscape = true;
+				i += 2;
+				continue;
+			}
+			if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) break;
+			if (c === 34) {
+				closed = true;
+				break;
+			}
+			i++;
+		}
+		if (!closed) {
+			const nextComma = value.indexOf(',', valStart);
+			if (nextComma === -1) break;
+			i = nextComma + 1;
+			continue;
+		}
+		const valEnd = i;
+		i++;
+		while (i < len && isEpWs(value.charCodeAt(i))) i++;
+		if (i < len && value.charCodeAt(i) === 59) {
+			const nextComma = value.indexOf(',', i + 1);
+			i = nextComma === -1 ? len : nextComma;
+		}
+		if (i < len && value.charCodeAt(i) !== 44) {
+			const nextComma = value.indexOf(',', valStart);
+			if (nextComma === -1) break;
+			i = nextComma + 1;
+			continue;
+		}
+		const raw = value.slice(valStart, valEnd);
+		let endpoint: URL;
+		try {
+			endpoint = new URL(hasEscape ? unescapeBackslash(raw) : raw, url);
+		} catch (error) {
+			if (i < len) i++;
+			continue;
+		}
+		if (trustworthy(endpoint)) {
+			// (a name given twice is its last: a structured dictionary's rule)
+			endpoints ??= Object.create(null) as Record<string, string>;
+			endpoints[value.slice(nameStart, nameEnd)] = endpoint.href;
+		}
+		if (i < len) i++;
 	}
-	return any ? endpoints : undefined;
+	return endpoints;
 }
