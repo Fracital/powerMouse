@@ -10799,4 +10799,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave1567_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x1567_1567;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (video-dynamic-range: high) { @supports (field-sizing: content) { .j\\:8[data-m=\"\u{00f6}\u{263a}\"] { text-indent: calc(var(--ti, calc(33px + 7px)) * 1); background: url(\"o\\27 p.svg\"); } } }",
+            "@container drawer32 (min-width: 352rem) { @layer skin32 { :is(.a32, .b32\\:32):where(.c32):has(> .d32) { border-spacing: var(--bs, 21rem); } } }",
+            "@font-face { font-family: 'U1567'; src: url('u1567.woff2') format('woff2'); unicode-range: U+004E-0084, U+261E-2703; }",
+            ".bad\\:46[title=\"</style>\" i][data-s= { tab-size: var(--ts, calc(44vh + 32px)); }",
+            "/* unclosed </style> .skip44 { resize: none; }",
+            ".eof[data-a=\"open { background: url('eof44",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w1567-{i} {{ tab-size: calc(var(--ts, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w1567-{i} {{ font-kerning: normal; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
