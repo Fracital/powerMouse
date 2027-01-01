@@ -12161,10 +12161,16 @@ function decodeEntities(text: string, isAttr = false): string {
 }
 
 function escapeText(text: string): string {
-	let out = '';
-	let last = 0;
 	const len = text.length;
-	for (let i = 0; i < len; i++) {
+	let i = 0;
+	for (; i < len; i++) {
+		const code = text.charCodeAt(i);
+		if (code <= 62 && (code === 38 || code === 60 || code === 62)) break;
+	}
+	if (i === len) return text;
+	let out = text.slice(0, i);
+	let last = i;
+	for (; i < len; i++) {
 		const code = text.charCodeAt(i);
 		if (code > 62) continue;
 		let esc: string;
@@ -12175,14 +12181,20 @@ function escapeText(text: string): string {
 		out += text.slice(last, i) + esc;
 		last = i + 1;
 	}
-	return last === 0 ? text : out + text.slice(last);
+	return out + text.slice(last);
 }
 
 function escapeAttr(value: string): string {
-	let out = '';
-	let last = 0;
 	const len = value.length;
-	for (let i = 0; i < len; i++) {
+	let i = 0;
+	for (; i < len; i++) {
+		const code = value.charCodeAt(i);
+		if (code <= 62 && (code === 38 || code === 34 || code === 60 || code === 62)) break;
+	}
+	if (i === len) return value;
+	let out = value.slice(0, i);
+	let last = i;
+	for (; i < len; i++) {
 		const code = value.charCodeAt(i);
 		if (code > 62) continue;
 		let esc: string;
@@ -12194,7 +12206,7 @@ function escapeAttr(value: string): string {
 		out += value.slice(last, i) + esc;
 		last = i + 1;
 	}
-	return last === 0 ? value : out + value.slice(last);
+	return out + value.slice(last);
 }
 
 const CLOSING_SCRIPT_RE = /<\/script/gi;
