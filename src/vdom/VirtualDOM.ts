@@ -7467,7 +7467,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	insertAdjacentHTML(position: string, html: string): void {
 		const rawPos = String(position);
 		const pos = rawPos.toLowerCase();
-		if (html === '') {
+		const markup = String(html);
+		if (markup === '') {
 			if (
 				pos === 'beforebegin' ||
 				pos === 'afterbegin' ||
@@ -7487,19 +7488,19 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					? HTML_NS
 					: ctxEl.namespaceURI
 				: null;
-			this.parentNode.insertBefore(parseHTMLFragment(html, doc, ctxNs), this);
+			this.parentNode.insertBefore(parseHTMLFragment(markup, doc, ctxNs), this);
 			return;
 		}
 		if (pos === 'afterbegin') {
 			const ctxNs =
 				this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-			this.insertBefore(parseHTMLFragment(html, doc, ctxNs), this.firstChild);
+			this.insertBefore(parseHTMLFragment(markup, doc, ctxNs), this.firstChild);
 			return;
 		}
 		if (pos === 'beforeend') {
 			const ctxNs =
 				this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-			this.appendChild(parseHTMLFragment(html, doc, ctxNs));
+			this.appendChild(parseHTMLFragment(markup, doc, ctxNs));
 			return;
 		}
 		if (pos === 'afterend') {
@@ -7512,7 +7513,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					: ctxEl.namespaceURI
 				: null;
 			this.parentNode.insertBefore(
-				parseHTMLFragment(html, doc, ctxNs),
+				parseHTMLFragment(markup, doc, ctxNs),
 				this.nextSibling,
 			);
 			return;
