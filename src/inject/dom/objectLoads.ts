@@ -57,7 +57,7 @@ const HTML_BLOB_TYPE = { type: 'text/html' } as const;
 const B64_CHARS =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 let b64Codes: Uint8Array | undefined;
-let b64Latin1Decoder: TextDecoder | undefined;
+let b64Utf8Decoder: TextDecoder | undefined;
 
 function encodeBase64(
 	bytes: Uint8Array,
@@ -104,8 +104,8 @@ function encodeBase64(
 		codes[o + 2] = b64Codes[(n >>> 6) & 63]!;
 		codes[o + 3] = 61;
 	}
-	b64Latin1Decoder ??= new Decoder('latin1');
-	return b64Latin1Decoder.decode(codes);
+	b64Utf8Decoder ??= new Decoder('utf-8');
+	return b64Utf8Decoder.decode(codes);
 }
 
 /**

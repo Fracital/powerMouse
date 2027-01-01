@@ -67,7 +67,7 @@ export function responseParser({
 	const B64_CHARS =
 		'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 	let b64Codes: Uint8Array | undefined;
-	let b64Latin1Decoder: TextDecoder | undefined;
+	let b64Utf8Decoder: TextDecoder | undefined;
 	const base64 = (bytes: ArrayBuffer): string => {
 		const view = new Uint8Array(bytes);
 		if (typeof toBase64 === 'function')
@@ -108,8 +108,8 @@ export function responseParser({
 				codes[o + 2] = b64Codes[(n >>> 6) & 63]!;
 				codes[o + 3] = 61;
 			}
-			b64Latin1Decoder ??= new Decoder('latin1');
-			return b64Latin1Decoder.decode(codes);
+			b64Utf8Decoder ??= new Decoder('utf-8');
+			return b64Utf8Decoder.decode(codes);
 		}
 		let binary = '';
 		for (let i = 0; i < len; i += 0x8000)
