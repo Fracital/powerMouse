@@ -28,7 +28,7 @@ function getAlphabetPairs(): string[] {
 	return pairs;
 }
 
-const NODE_BUFFER_MIN_LEN = 128;
+const NODE_BUFFER_MIN_LEN = 48;
 type NodeBufferLike = {
 	new (...args: never[]): unknown;
 	from(
