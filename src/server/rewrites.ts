@@ -790,6 +790,24 @@ const OWN_CONDITIONALS = [
 	'if-unmodified-since',
 	'if-range',
 ];
+function evictMapBatch<K, V>(map: Map<K, V>, cap: number): void {
+	const count = Math.max(1, cap >> 3);
+	let evicted = 0;
+	for (const key of map.keys()) {
+		map.delete(key);
+		if (++evicted >= count) break;
+	}
+}
+
+function evictSetBatch<T>(set: Set<T>, cap: number): void {
+	const count = Math.max(1, cap >> 3);
+	let evicted = 0;
+	for (const value of set.values()) {
+		set.delete(value);
+		if (++evicted >= count) break;
+	}
+}
+
 const RENDERER_HAS = 8192;
 const CLIENT_URLS_KEPT = 256;
 
@@ -1038,8 +1056,7 @@ function rememberRedirect(
 		const key = `${client}\n${referrer}\n${target.href}`;
 		redirectHops.delete(key);
 		if (redirectHops.size >= REDIRECT_HOPS_KEPT) {
-			const oldest = redirectHops.keys().next().value;
-			if (oldest !== undefined) redirectHops.delete(oldest);
+			evictMapBatch(redirectHops, REDIRECT_HOPS_KEPT);
 		}
 		redirectHops.set(key, { ...hop, at: now });
 	} catch (error) {
@@ -1109,8 +1126,7 @@ function rememberReturn(
 		else break;
 	returns.delete(to);
 	if (returns.size >= REDIRECT_HOPS_KEPT) {
-		const oldest = returns.keys().next().value;
-		if (oldest !== undefined) returns.delete(oldest);
+		evictMapBatch(returns, REDIRECT_HOPS_KEPT);
 	}
 	returns.set(to, { ...navigation, at: now });
 }
@@ -1316,8 +1332,7 @@ export function siteArrived(
 				: undefined;
 		if (chain.judged === true) {
 			judgedArrivals.add(request.url);
-			if (judgedArrivals.size > 256)
-				judgedArrivals.delete(judgedArrivals.values().next().value!);
+			if (judgedArrivals.size > 256) evictSetBatch(judgedArrivals, 256);
 		}
 		for (const parent of [false, true]) {
 			const policies = told
@@ -1639,8 +1654,7 @@ function hardLoad(client: string, url: string, now: number) {
 		if (load.until <= now) hardLoads.delete(kept);
 	hardLoads.delete(client);
 	if (hardLoads.size >= HARD_LOADS_KEPT) {
-		const oldest = hardLoads.keys().next().value;
-		if (oldest !== undefined) hardLoads.delete(oldest);
+		evictMapBatch(hardLoads, HARD_LOADS_KEPT);
 	}
 	hardLoads.set(client, { url: stripHash(url), until: now + HARD_LOAD_MS });
 }
@@ -1804,10 +1818,14 @@ async function clientFacts(
 		}
 	if (client && !clientURLs.has(id)) {
 		if (clientURLs.size >= CLIENT_URLS_KEPT) {
-			const oldest = clientURLs.keys().next().value!;
-			clientURLs.delete(oldest);
-			clientRoutes.delete(oldest);
-			clientTopSites.delete(oldest);
+			const count = Math.max(1, CLIENT_URLS_KEPT >> 3);
+			let evicted = 0;
+			for (const oldest of clientURLs.keys()) {
+				clientURLs.delete(oldest);
+				clientRoutes.delete(oldest);
+				clientTopSites.delete(oldest);
+				if (++evicted >= count) break;
+			}
 		}
 		clientURLs.set(id, client);
 		if (clientRoute) clientRoutes.set(id, clientRoute);
@@ -1894,7 +1912,7 @@ function recordShieldsTop(id: string, host: string) {
 	if (!id || !host) return;
 	shieldsTops.delete(id);
 	if (shieldsTops.size >= CLIENT_URLS_KEPT)
-		shieldsTops.delete(shieldsTops.keys().next().value!);
+		evictMapBatch(shieldsTops, CLIENT_URLS_KEPT);
 	shieldsTops.set(id, host);
 }
 
@@ -2026,8 +2044,7 @@ export function stopNavigation(routed: unknown, early = false) {
 			if (until <= now) earlyStops.delete(kept);
 		earlyStops.delete(url);
 		if (earlyStops.size >= EARLY_STOPS_KEPT) {
-			const oldest = earlyStops.keys().next().value;
-			if (oldest !== undefined) earlyStops.delete(oldest);
+			evictMapBatch(earlyStops, EARLY_STOPS_KEPT);
 		}
 		earlyStops.set(url, now + EARLY_STOP_MS);
 	}
@@ -2093,8 +2110,7 @@ function firstImage(client: string | undefined): boolean {
 	const made = imagesMade.get(client) ?? 0;
 	if (made >= FIRST_IMAGES) return false;
 	imagesMade.delete(client);
-	if (imagesMade.size >= CLIENTS_KEPT)
-		imagesMade.delete(imagesMade.keys().next().value!);
+	if (imagesMade.size >= CLIENTS_KEPT) evictMapBatch(imagesMade, CLIENTS_KEPT);
 	imagesMade.set(client, made + 1);
 	return true;
 }
@@ -2156,8 +2172,7 @@ export function imagesSeen(urls: unknown) {
 		const hash = url.indexOf('#');
 		if (hash !== -1) url = url.slice(0, hash);
 		seenImages.delete(url);
-		if (seenImages.size >= SEEN_KEPT)
-			seenImages.delete(seenImages.keys().next().value!);
+		if (seenImages.size >= SEEN_KEPT) evictMapBatch(seenImages, SEEN_KEPT);
 		seenImages.set(url, now);
 		for (const raise of unansweredImages.get(url) ?? []) raise();
 	}
@@ -5223,7 +5238,7 @@ function genericForward(
 			rendererHas.delete(memoryKey);
 			rendererHas.add(memoryKey);
 			if (rendererHas.size > RENDERER_HAS)
-				rendererHas.delete(rendererHas.values().next().value!);
+				evictSetBatch(rendererHas, RENDERER_HAS);
 		}
 		// what the renderer would keep, from the network or the HTTP cache
 		if (
@@ -5975,7 +5990,7 @@ function genericForward(
 			) {
 				opaqueSheets.add(sheetKey(context?.clientId, serverRequest.url));
 				if (opaqueSheets.size > OPAQUE_SHEETS)
-					opaqueSheets.delete(opaqueSheets.values().next().value!);
+					evictSetBatch(opaqueSheets, OPAQUE_SHEETS);
 			}
 			// the script of a dedicated worker (WORKER_SCRIPT_MARKER)
 			if (serverRequest.destination === 'worker')
@@ -10669,8 +10684,7 @@ export function registerRewrites(
 			const key = stripHash(url);
 			reloads.delete(key);
 			if (reloads.size >= HARD_LOADS_KEPT) {
-				const oldest = reloads.keys().next().value;
-				if (oldest !== undefined) reloads.delete(oldest);
+				evictMapBatch(reloads, HARD_LOADS_KEPT);
 			}
 			reloads.set(key, now + HISTORY_STEP_MS);
 		},
@@ -10681,8 +10695,7 @@ export function registerRewrites(
 			const key = stripHash(url);
 			steps.delete(key);
 			if (steps.size >= HARD_LOADS_KEPT) {
-				const oldest = steps.keys().next().value;
-				if (oldest !== undefined) steps.delete(oldest);
+				evictMapBatch(steps, HARD_LOADS_KEPT);
 			}
 			steps.set(key, now + HISTORY_STEP_MS);
 		},
