@@ -194,14 +194,22 @@ function resolveFormOwner(el: VirtualElement): VirtualHTMLFormElement | null {
 			return target as VirtualHTMLFormElement;
 		}
 		// Fallback tree search when disconnected from the document ID index.
-		const all = walkElements(getTreeRoot(el));
-		for (const candidate of all) {
+		const stack: VirtualNode[] = [getTreeRoot(el)];
+		while (stack.length > 0) {
+			const node = stack.pop()!;
+			const children = node._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const child = children[i];
+				if (child instanceof VirtualElement) {
+					stack.push(child);
+				}
+			}
 			if (
-				(candidate instanceof VirtualHTMLFormElement ||
-					candidate.localName === 'form') &&
-				candidate.id === formId
+				node instanceof VirtualElement &&
+				(node instanceof VirtualHTMLFormElement || node.localName === 'form') &&
+				node.id === formId
 			) {
-				return candidate as VirtualHTMLFormElement;
+				return node as VirtualHTMLFormElement;
 			}
 		}
 		return null;
@@ -3070,16 +3078,28 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 		}
 		const root = getTreeRoot(this);
 		const result: VirtualElement[] = [];
-		for (const el of walkElements(root)) {
-			if (!isFormListedTag(el.localName)) continue;
-			if (
-				el.localName === 'input' &&
-				(el.getAttribute('type') ?? 'text').toLowerCase() === 'image'
-			) {
-				continue;
+		const stack: VirtualNode[] = [root];
+		while (stack.length > 0) {
+			const node = stack.pop()!;
+			if (node !== root && node instanceof VirtualElement) {
+				const tag = node.localName;
+				if (isFormListedTag(tag)) {
+					if (
+						tag !== 'input' ||
+						(node.getAttribute('type') ?? 'text').toLowerCase() !== 'image'
+					) {
+						if (resolveFormOwner(node) === this) {
+							result.push(node);
+						}
+					}
+				}
 			}
-			if (resolveFormOwner(el) === this) {
-				result.push(el);
+			const children = node._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const child = children[i];
+				if (child instanceof VirtualElement) {
+					stack.push(child);
+				}
 			}
 		}
 		if (this.isConnected && doc) {
