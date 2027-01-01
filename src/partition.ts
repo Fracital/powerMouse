@@ -77,6 +77,14 @@ export function partitionOf(
 ): string {
 	if (crossAncestor) return `^${siteOf(topOrigin, publicSuffix)}`;
 	if (origin === topOrigin) return '';
+	const mTop = SIMPLE_ORIGIN.exec(topOrigin);
+	const mOwn = SIMPLE_ORIGIN.exec(origin);
+	if (mTop && mOwn) {
+		if (mTop[1] === mOwn[1] && mTop[2] === mOwn[2]) return '';
+		const topSite = `${mTop[1]}//${registrableDomain(mTop[2], publicSuffix)}`;
+		const ownSite = `${mOwn[1]}//${registrableDomain(mOwn[2], publicSuffix)}`;
+		return topSite === ownSite ? '' : `^${topSite}`;
+	}
 	const top = new URL(topOrigin);
 	const own = new URL(origin);
 	// one host and scheme is one site without asking the suffix list
@@ -264,8 +272,23 @@ export function parseNestedMark(mark: string): {
 		const restStart = fastTop.length;
 		const len = mark.length;
 		if (restStart >= len) {
-			pathname = '/';
-			search = '';
+			return {
+				top: fastTop,
+				crossAncestor: false,
+				topOpenerSameOrigin: false,
+				nonce: null,
+				sandbox: null,
+				embedder: {
+					origin: fastTop,
+					coep: false,
+					group: false,
+					delegates: 'none',
+					origins: [],
+					credentialless: false,
+					later: false,
+					apart: false,
+				},
+			};
 		} else {
 			const h = mark.indexOf('#', restStart);
 			const end = h === -1 ? len : h;
