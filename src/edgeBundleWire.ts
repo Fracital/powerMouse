@@ -544,13 +544,45 @@ export function encodeManifestPayload(urls: ReadonlyArray<string>): Uint8Array {
  */
 export function decodeManifestPayload(bytes: Uint8Array): string[] {
 	const text = textDecoder.decode(bytes);
+	const len = text.length;
+	if (len === 0) return [];
 	const out: string[] = [];
-	for (const line of text.split('\n')) {
-		const trimmed = line.trim();
-		if (!trimmed) continue;
-		const hashIdx = trimmed.indexOf('#');
-		const norm = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
-		if (norm) out.push(norm);
+	let pos = 0;
+	while (pos <= len) {
+		const nl = text.indexOf('\n', pos);
+		const lineEnd = nl === -1 ? len : nl;
+		let a = pos;
+		let b = lineEnd;
+		while (a < b) {
+			const c = text.charCodeAt(a);
+			if (c > 32 || (c !== 32 && c !== 9 && c !== 13 && c !== 11 && c !== 12))
+				break;
+			a++;
+		}
+		while (b > a) {
+			const c = text.charCodeAt(b - 1);
+			if (c > 32 || (c !== 32 && c !== 9 && c !== 13 && c !== 11 && c !== 12))
+				break;
+			b--;
+		}
+		if (a < b) {
+			if (text.charCodeAt(a) >= 0x80 || text.charCodeAt(b - 1) >= 0x80) {
+				const trimmed = text.slice(a, b).trim();
+				if (trimmed) {
+					const hashIdx = trimmed.indexOf('#');
+					const norm = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+					if (norm) out.push(norm);
+				}
+			} else {
+				const hashIdx = text.indexOf('#', a);
+				const end = hashIdx !== -1 && hashIdx < b ? hashIdx : b;
+				if (end > a) {
+					out.push(text.slice(a, end));
+				}
+			}
+		}
+		if (nl === -1) break;
+		pos = nl + 1;
 	}
 	return out;
 }
