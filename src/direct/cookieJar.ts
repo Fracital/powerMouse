@@ -32,12 +32,6 @@ function pathMatches(reqPath: string, cookiePath: string): boolean {
 	return cookiePath.endsWith('/') || reqPath[cookiePath.length] === '/';
 }
 
-function domainMatches(host: string, cookie: StoredCookie): boolean {
-	if (cookie.hostOnly) return host === cookie.domain;
-	if (host === cookie.domain) return true;
-	return host.endsWith('.' + cookie.domain);
-}
-
 export class DirectCookieJar {
 	// Keyed by normalized domain -> Map<`${name}\0${path}`, StoredCookie>
 	private domains = new Map<string, Map<string, StoredCookie>>();
@@ -186,15 +180,16 @@ export class DirectCookieJar {
 		for (;;) {
 			const bucket = this.domains.get(candidate);
 			if (bucket) {
+				const isExactHost = candidate === host;
 				let hitInBucket = false;
-				for (const [k, c] of bucket) {
+				for (const c of bucket.values()) {
 					if (c.expires <= now) {
-						bucket.delete(k);
+						bucket.delete(`${c.name}\0${c.path}`);
 						continue;
 					}
 					if (forScript && c.httpOnly) continue;
 					if (c.secure && !isSecure) continue;
-					if (!domainMatches(host, c)) continue;
+					if (!isExactHost && c.hostOnly) continue;
 					if (!pathMatches(reqPath, c.path)) continue;
 					if (!hitInBucket) {
 						hitInBucket = true;
@@ -212,17 +207,17 @@ export class DirectCookieJar {
 						if (!matched) {
 							matched = [];
 							// Backfill matches from the first bucket when a second domain bucket matches.
-							const firstHost = host;
-							let c2 = firstHost;
+							let c2 = host;
 							while (c2 !== candidate) {
 								const b2 = this.domains.get(c2);
 								if (b2) {
+									const isExact2 = c2 === host;
 									for (const item of b2.values()) {
 										if (
 											item.expires > now &&
 											!(forScript && item.httpOnly) &&
 											!(item.secure && !isSecure) &&
-											domainMatches(host, item) &&
+											(isExact2 || !item.hostOnly) &&
 											pathMatches(reqPath, item.path)
 										) {
 											matched.push(item);
@@ -247,7 +242,12 @@ export class DirectCookieJar {
 		if (needsSort) {
 			matched.sort((a, b) => b.path.length - a.path.length);
 		}
-		return matched.map((c) => `${c.name}=${c.value}`).join('; ');
+		if (matched.length === 0) return '';
+		let out = `${matched[0].name}=${matched[0].value}`;
+		for (let i = 1; i < matched.length; i++) {
+			out += `; ${matched[i].name}=${matched[i].value}`;
+		}
+		return out;
 	}
 
 	clear(): void {
