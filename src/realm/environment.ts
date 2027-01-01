@@ -345,8 +345,9 @@ export class VirtualCookieJar {
 			} else if (attrName === 'secure') {
 				secure = true;
 			} else if (attrName === 'httponly') {
-				// Scripts cannot set HttpOnly via document.cookie.
-				if (fromHttp) httpOnly = true;
+				// RFC 6265 section 5.3: non-HTTP APIs must ignore HttpOnly cookies.
+				if (!fromHttp) return;
+				httpOnly = true;
 			} else if (attrName === 'samesite') {
 				const lower = attrVal.toLowerCase();
 				if (lower === 'strict') sameSite = 'Strict';
@@ -358,6 +359,10 @@ export class VirtualCookieJar {
 		const isSecureOrigin = currentUrl.protocol === 'https:';
 		// Non-HTTPS origins cannot set Secure cookies.
 		if (secure && !isSecureOrigin) {
+			return;
+		}
+		// RFC 6265bis: SameSite=None cookies require the Secure attribute.
+		if (sameSite === 'None' && !secure) {
 			return;
 		}
 		// RFC 6265bis cookie name prefixes (case-sensitive).
