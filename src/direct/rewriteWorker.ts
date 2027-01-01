@@ -48,8 +48,19 @@ function buildImportScanCfg(apiName: string): string {
 function parseAskedSpecifier(raw: string): string {
 	const colon = raw.indexOf(':');
 	if (colon === -1) return raw;
-	const kindLen = Number.parseInt(raw.slice(0, colon), 10);
-	if (!Number.isFinite(kindLen) || kindLen < 0) return raw;
+	let kindLen = 0;
+	let i = 0;
+	while (i < colon && raw.charCodeAt(i) <= 32) i++;
+	if (i >= colon) return raw;
+	const start = i;
+	for (; i < colon; i++) {
+		const d = raw.charCodeAt(i) - 48;
+		if (d < 0 || d > 9) {
+			if (i === start) return raw;
+			break;
+		}
+		kindLen = kindLen * 10 + d;
+	}
 	return raw.slice(colon + 1 + kindLen);
 }
 

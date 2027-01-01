@@ -589,21 +589,52 @@ function toArray(css: string | null): number[] {
 	}
 	const body = RGB_RE.exec(css)?.[1];
 	if (!body) return [0, 0, 0, 255];
-	const raw = body.split(RGB_SEP_RE);
 	let p0 = 0;
 	let p1 = 0;
 	let p2 = 0;
 	let p3: number | undefined;
 	let count = 0;
-	for (let i = 0; i < raw.length; i++) {
-		const tok = raw[i];
-		if (!tok) continue;
-		const n = Number(tok);
-		if (count === 0) p0 = n;
-		else if (count === 1) p1 = n;
-		else if (count === 2) p2 = n;
-		else if (count === 3) p3 = n;
-		count++;
+	let tokStart = -1;
+	let useFallback = false;
+	const blen = body.length;
+	for (let i = 0; i <= blen; i++) {
+		const c = i < blen ? body.charCodeAt(i) : 32;
+		if (c >= 127) {
+			useFallback = true;
+			break;
+		}
+		const isSep = c === 44 || c === 47 || c === 32 || (c >= 9 && c <= 13);
+		if (isSep) {
+			if (tokStart !== -1) {
+				const n = Number(body.slice(tokStart, i));
+				if (count === 0) p0 = n;
+				else if (count === 1) p1 = n;
+				else if (count === 2) p2 = n;
+				else if (count === 3) p3 = n;
+				count++;
+				tokStart = -1;
+			}
+		} else if (tokStart === -1) {
+			tokStart = i;
+		}
+	}
+	if (useFallback) {
+		const raw = body.split(RGB_SEP_RE);
+		p0 = 0;
+		p1 = 0;
+		p2 = 0;
+		p3 = undefined;
+		count = 0;
+		for (let i = 0; i < raw.length; i++) {
+			const tok = raw[i];
+			if (!tok) continue;
+			const n = Number(tok);
+			if (count === 0) p0 = n;
+			else if (count === 1) p1 = n;
+			else if (count === 2) p2 = n;
+			else if (count === 3) p3 = n;
+			count++;
+		}
 	}
 	return [p0, p1, p2, p3 === undefined ? 255 : Math.round(p3 * 255)];
 }

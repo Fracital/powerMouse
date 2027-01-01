@@ -413,7 +413,24 @@ const callPageHTML = (
 				mime === 'text/xml' || mime === 'application/xml' || mime.endsWith('+xml');
 			// Only HTML (or the worker's XML shell) is markup. A text file
 			// may contain arbitrary HTML and must not run it on this origin.
-			const quote = (value) => !/[&"<>]/.test(value) ? value : value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+			const quote = (value) => {
+				if (!/[&"<>]/.test(value)) return value;
+				let out = '';
+				let last = 0;
+				for (let i = 0; i < value.length; i++) {
+					const c = value.charCodeAt(i);
+					let rep = null;
+					if (c === 38) rep = '&amp;';
+					else if (c === 34) rep = '&quot;';
+					else if (c === 60) rep = '&lt;';
+					else if (c === 62) rep = '&gt;';
+					if (rep !== null) {
+						out += value.slice(last, i) + rep;
+						last = i + 1;
+					}
+				}
+				return out + value.slice(last);
+			};
 			const head = '<!doctype html><html><head><meta charset="utf-8" /><meta name="color-scheme" content="light dark">';
 			try {
 				if (media || pdf) {

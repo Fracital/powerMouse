@@ -177,6 +177,18 @@ function ccEqual(a: CC, b: CC) {
 
 // ---- groups: Perl, POSIX and Unicode (Latin-1 part of each, as hex ranges)
 type Group = [sign: number, ranges: number[]];
+const parseHexRange = (s: string, start: number, end: number): number => {
+	let n = 0;
+	for (let i = start; i < end; i++) {
+		const c = s.charCodeAt(i);
+		let d: number;
+		if (c >= 48 && c <= 57) d = c - 48;
+		else if ((c | 32) >= 97 && (c | 32) <= 102) d = (c | 32) - 87;
+		else return parseInt(s.slice(start, end), 16);
+		n = n * 16 + d;
+	}
+	return start === end ? NaN : n;
+};
 const hexRanges = (s: string): number[] => {
 	if (!s) return [];
 	const out: number[] = [];
@@ -186,10 +198,10 @@ const hexRanges = (s: string): number[] => {
 		const end = comma === -1 ? s.length : comma;
 		const dash = s.indexOf('-', start);
 		if (dash !== -1 && dash < end) {
-			out.push(parseInt(s.slice(start, dash), 16));
-			out.push(parseInt(s.slice(dash + 1, end), 16));
+			out.push(parseHexRange(s, start, dash));
+			out.push(parseHexRange(s, dash + 1, end));
 		} else {
-			out.push(parseInt(s.slice(start, end), 16));
+			out.push(parseHexRange(s, start, end));
 		}
 		if (comma === -1) break;
 		start = comma + 1;
