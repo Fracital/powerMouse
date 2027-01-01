@@ -1,3 +1,4 @@
+import { decodeBase64 } from './base64';
 import GenericCodec from './Codecs';
 import { assetName, type Assets, type Config } from './config';
 import {
@@ -771,6 +772,7 @@ export declare interface DataURI {
 
 let sharedDataEncoder: TextEncoder | null = null;
 let sharedDataDecoder: TextDecoder | null = null;
+const B64_CLEAN_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const B64_CODES = new Uint8Array(64);
 for (let i = 0; i < 64; i++) {
@@ -861,9 +863,18 @@ export function parseDataURI(pathname: string): DataURI {
 		// atob alone gives one character per byte and mangles anything beyond
 		// Latin-1
 		try {
-			const binary = atob(data);
-			const bytes = new Uint8Array(binary.length);
-			for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+			let bytes: Uint8Array;
+			if (B64_CLEAN_RE.test(data)) {
+				const rem = data.length % 4;
+				if (rem === 1 || (rem !== 0 && data.endsWith('='))) {
+					throw new Error('Invalid base64');
+				}
+				bytes = decodeBase64(data);
+			} else {
+				const binary = atob(data);
+				bytes = new Uint8Array(binary.length);
+				for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+			}
 			if (!sharedDataDecoder) sharedDataDecoder = new TextDecoder();
 			data = sharedDataDecoder.decode(bytes);
 		} catch {
