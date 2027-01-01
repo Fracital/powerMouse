@@ -2369,6 +2369,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	declare _hostChildSynced: boolean;
 	/** @internal True when this node is connected to a document (O(1) isConnected). */
 	declare _connected: boolean;
+	/** @internal True when this node has an entry in detachedStrongFallback or detachedNodesById. */
+	declare _detachedTracked: boolean;
 
 	protected constructor(ownerDocument: VirtualDocument | null, nodeId: number) {
 		super();
@@ -9252,6 +9254,7 @@ Object.assign(VirtualNode.prototype, {
 	_needsHostRecreate: false,
 	_hostChildSynced: false,
 	_connected: false,
+	_detachedTracked: false,
 });
 
 Object.assign(VirtualElement.prototype, {
@@ -9718,6 +9721,7 @@ export class VirtualDocument extends VirtualNode {
 		// WeakRef + FinalizationRegistry register/unregister churn on
 		// create/append/remove cycles. Batch-flush once bounded to avoid
 		// per-node iterator/tuple allocations from Map.entries().next().
+		node._detachedTracked = true;
 		this.detachedStrongFallback.set(node.nodeId, node);
 		if (
 			USE_NATIVE_WEAK_REF &&
@@ -9732,14 +9736,11 @@ export class VirtualDocument extends VirtualNode {
 	private promoteNodeToConnected(node: VirtualNode): void {
 		node._connected = true;
 		const id = node.nodeId;
-		if (
-			this._skipDetachedRegister &&
-			this.detachedStrongFallback.size === 0 &&
-			this.detachedNodesById.size === 0
-		) {
+		if (!node._detachedTracked) {
 			this.nodesById.set(id, node);
 			return;
 		}
+		node._detachedTracked = false;
 		if (
 			this.detachedStrongFallback.size > 0 &&
 			this.detachedStrongFallback.delete(id)
@@ -9751,6 +9752,16 @@ export class VirtualDocument extends VirtualNode {
 			// Pruned lazily in _flushPendingDetachedNodes; no FinalizationRegistry unregister.
 		}
 		this.nodesById.set(id, node);
+	}
+
+	/** @internal */
+	_flushPendingDetachedNodesIfFull(): void {
+		if (
+			this.detachedStrongFallback.size >
+			VirtualDocument.DETACHED_STRONG_CACHE_LIMIT
+		) {
+			this._flushPendingDetachedNodes();
+		}
 	}
 
 	/** @internal */
@@ -15006,7 +15017,11 @@ function parseHTMLInto(
 		doc._inertTemplateDepth = startInertDepth;
 		doc._inHtmlParseDepth--;
 		if (doc._inHtmlParseDepth === 0) {
-			doc._flushPendingDetachedNodes();
+			if (skipDetached) {
+				doc._flushPendingDetachedNodesIfFull();
+			} else {
+				doc._flushPendingDetachedNodes();
+			}
 		}
 		if (
 			doc._inHtmlParseDepth === 0 &&
