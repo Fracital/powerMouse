@@ -31,6 +31,8 @@ const seen = new Map<string, URL | null>();
 const SEEN_LIMIT = 2048;
 
 export function windowURL(url: string): URL | null {
+	const known = seen.get(url);
+	if (known !== undefined) return known;
 	if (
 		!url ||
 		readerList.length === 0 ||
@@ -38,8 +40,6 @@ export function windowURL(url: string): URL | null {
 		url.startsWith('blob:')
 	)
 		return null;
-	const known = seen.get(url);
-	if (known !== undefined) return known;
 	let real: URL | null = null;
 	for (let i = 0; i < readerList.length; i++) {
 		const found = readerList[i](url);
