@@ -7783,6 +7783,35 @@ export class VirtualCanvasRenderingContext2D {
 			}
 		}
 
+		if (
+			style instanceof VirtualCanvasGradient &&
+			style.kind === 'linear' &&
+			!strokeOnly &&
+			this._state.globalCompositeOperation === 'source-over' &&
+			this._state.globalAlpha === 1 &&
+			m[1] === 0 &&
+			m[2] === 0 &&
+			IS_LITTLE_ENDIAN
+		) {
+			if (
+				this._renderTextGradSourceOver(
+					style,
+					text,
+					x + offsetX,
+					y + offsetY,
+					fontSize * 0.6 * scaleX,
+					cellW,
+					cellH,
+					w,
+					h,
+					m,
+					clipMask,
+				)
+			) {
+				return;
+			}
+		}
+
 		for (let ci = 0; ci < text.length; ci++) {
 			const ch = text[ci].toUpperCase();
 			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
@@ -7825,6 +7854,114 @@ export class VirtualCanvasRenderingContext2D {
 				}
 			}
 		}
+	}
+
+	private _renderTextGradSourceOver(
+		grad: VirtualCanvasGradient,
+		text: string,
+		baseX: number,
+		baseY: number,
+		charAdvance: number,
+		cellW: number,
+		cellH: number,
+		w: number,
+		h: number,
+		m: Float64Array,
+		clipMask: Uint8Array | null,
+	): boolean {
+		const stops = grad._getStops();
+		const stopCount = stops.length;
+		if (stopCount < 2) return false;
+		for (let s = 0; s < stopCount; s++) {
+			if (stops[s].color.a !== 1) return false;
+		}
+		const buf = this.canvas.getPixelBuffer();
+		if ((buf.byteOffset & 3) !== 0 || (buf.byteLength & 3) !== 0) return false;
+		const first = stops[0];
+		const last = stops[stopCount - 1];
+		const firstPacked =
+			(0xff000000 |
+				((first.color.b & 255) << 16) |
+				((first.color.g & 255) << 8) |
+				(first.color.r & 255)) >>>
+			0;
+		const lastPacked =
+			(0xff000000 |
+				((last.color.b & 255) << 16) |
+				((last.color.g & 255) << 8) |
+				(last.color.r & 255)) >>>
+			0;
+		const lut = buildGradLut256(stops, firstPacked, lastPacked);
+		const [gx0, gy0, gx1, gy1] = grad.params;
+		const gdx = gx1 - gx0;
+		const gdy = gy1 - gy0;
+		const lenSq = gdx * gdx + gdy * gdy;
+		const linScale = lenSq > 0 ? 255 / lenSq : 0;
+		const dtX = gdx * linScale;
+		const u32 = new Uint32Array(
+			buf.buffer,
+			buf.byteOffset,
+			buf.byteLength >>> 2,
+		);
+		const sxM = m[0];
+		const syM = m[3];
+		const tx = m[4];
+		const ty = m[5];
+		for (let ci = 0; ci < text.length; ci++) {
+			const ch = text[ci].toUpperCase();
+			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const charX = baseX + ci * charAdvance;
+			for (let row = 0; row < 7; row++) {
+				const bits = glyph[row];
+				if (bits === 0) continue;
+				const ly = baseY + row * cellH;
+				const p0y = ly * syM + ty;
+				const p1y = (ly + cellH) * syM + ty;
+				const minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+				const maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+				if (minPy > maxPy) continue;
+				for (let col = 0; col < 5; col++) {
+					if ((bits & (1 << (4 - col))) === 0) continue;
+					const lx = charX + col * cellW;
+					const p0x = lx * sxM + tx;
+					const p1x = (lx + cellW) * sxM + tx;
+					const minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
+					const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
+					if (minPx > maxPx) continue;
+					const startX = minPx + 0.5 - gx0;
+					for (let py = minPy; py <= maxPy; py++) {
+						const rowOff = py * w;
+						if (lenSq <= 0) {
+							if (!clipMask) {
+								u32.fill(firstPacked, rowOff + minPx, rowOff + maxPx + 1);
+							} else {
+								for (let px = minPx; px <= maxPx; px++) {
+									const pIdx = rowOff + px;
+									if (clipMask[pIdx] !== 0) u32[pIdx] = firstPacked;
+								}
+							}
+							continue;
+						}
+						let ti = (startX * gdx + (py + 0.5 - gy0) * gdy) * linScale;
+						if (!clipMask) {
+							for (let px = minPx; px <= maxPx; px++, ti += dtX) {
+								u32[rowOff + px] =
+									lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+							}
+						} else {
+							for (let px = minPx; px <= maxPx; px++, ti += dtX) {
+								const pIdx = rowOff + px;
+								if (clipMask[pIdx] !== 0) {
+									u32[pIdx] =
+										lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return true;
 	}
 
 	// -- ImageData --
