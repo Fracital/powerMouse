@@ -2904,6 +2904,67 @@ function blendPackedOpU32(
 		);
 		return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
 	}
+	if (srcA >= 1 && dstA >= 1) {
+		if (op === 'darken') {
+			return (
+				(0xff000000 |
+					((sb < db ? sb : db) << 16) |
+					((sg < dg ? sg : dg) << 8) |
+					(sr < dr ? sr : dr)) >>>
+				0
+			);
+		}
+		if (op === 'lighten') {
+			return (
+				(0xff000000 |
+					((sb > db ? sb : db) << 16) |
+					((sg > dg ? sg : dg) << 8) |
+					(sr > dr ? sr : dr)) >>>
+				0
+			);
+		}
+		if (op === 'difference') {
+			return (
+				(0xff000000 |
+					((sb > db ? sb - db : db - sb) << 16) |
+					((sg > dg ? sg - dg : dg - sg) << 8) |
+					(sr > dr ? sr - dr : dr - sr)) >>>
+				0
+			);
+		}
+		if (op === 'exclusion') {
+			const inv255 = 1 / 255;
+			return (
+				(0xff000000 |
+					(((sb + db - 2 * sb * db * inv255 + 0.5) | 0) << 16) |
+					(((sg + dg - 2 * sg * dg * inv255 + 0.5) | 0) << 8) |
+					((sr + dr - 2 * sr * dr * inv255 + 0.5) | 0)) >>>
+				0
+			);
+		}
+		if (op === 'overlay') {
+			const inv255 = 1 / 255;
+			const br =
+				dr <= 127
+					? 2 * sr * dr * inv255
+					: 255 - 2 * (255 - sr) * (255 - dr) * inv255;
+			const bg =
+				dg <= 127
+					? 2 * sg * dg * inv255
+					: 255 - 2 * (255 - sg) * (255 - dg) * inv255;
+			const bb =
+				db <= 127
+					? 2 * sb * db * inv255
+					: 255 - 2 * (255 - sb) * (255 - db) * inv255;
+			return (
+				(0xff000000 |
+					(((bb + 0.5) | 0) << 16) |
+					(((bg + 0.5) | 0) << 8) |
+					((br + 0.5) | 0)) >>>
+				0
+			);
+		}
+	}
 	let fa: number;
 	let fb: number;
 	switch (op) {
