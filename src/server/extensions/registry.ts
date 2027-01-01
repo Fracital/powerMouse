@@ -2643,7 +2643,7 @@ export class ExtensionRegistry {
 					if (
 						(previous === next &&
 							(typeof next !== 'object' || next === null)) ||
-						JSON.stringify(previous) === JSON.stringify(next)
+						jsonEqual(previous, next)
 					)
 						continue;
 					changes[key] =
@@ -3173,6 +3173,39 @@ export class ExtensionRegistry {
 				);
 		}
 	}
+}
+
+/** Exact JSON.stringify equality without serializing (preserves key order). */
+function jsonEqual(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (
+		typeof a !== 'object' ||
+		a === null ||
+		typeof b !== 'object' ||
+		b === null
+	) {
+		return false;
+	}
+	const aArr = Array.isArray(a);
+	if (aArr !== Array.isArray(b)) return false;
+	if (aArr) {
+		const ba = b as unknown[];
+		if (a.length !== ba.length) return false;
+		for (let i = 0; i < a.length; i++) {
+			if (!jsonEqual(a[i], ba[i])) return false;
+		}
+		return true;
+	}
+	const aKeys = Object.keys(a as Record<string, unknown>);
+	const bKeys = Object.keys(b as Record<string, unknown>);
+	if (aKeys.length !== bKeys.length) return false;
+	const ar = a as Record<string, unknown>;
+	const br = b as Record<string, unknown>;
+	for (let i = 0; i < aKeys.length; i++) {
+		const k = aKeys[i];
+		if (k !== bKeys[i] || !jsonEqual(ar[k], br[k])) return false;
+	}
+	return true;
 }
 
 /** the scope's one extension backend */

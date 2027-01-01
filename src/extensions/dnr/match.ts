@@ -298,10 +298,23 @@ class StageIndex {
 		};
 		if (rule.regex !== undefined) {
 			// a literal every match holds: the rarest n-gram of any of them
-			const required = (rule.regexRequired ?? []).flatMap((atom) =>
-				patternNgrams(atom),
-			);
-			if (ngram(this.rarest(required))) return;
+			const reqAtoms = rule.regexRequired;
+			let rarestGram: number | null = null;
+			if (reqAtoms && reqAtoms.length) {
+				let bestCount = Infinity;
+				for (let i = 0; i < reqAtoms.length; i++) {
+					const grams = patternNgrams(reqAtoms[i]);
+					for (let j = 0; j < grams.length; j++) {
+						const gram = grams[j];
+						const count = this.frequency.get(gram) ?? 0;
+						if (count < bestCount) {
+							bestCount = count;
+							rarestGram = gram;
+						}
+					}
+				}
+			}
+			if (ngram(rarestGram)) return;
 			// one of several literals: filed under each
 			const atoms = rule.regexAtoms;
 			if (
