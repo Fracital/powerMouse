@@ -5796,10 +5796,10 @@ export class VirtualCanvasRenderingContext2D {
 						for (let px = xStart; px <= xEnd; px++) {
 							const di = rowOff + px;
 							if (clipMask && clipMask[di] === 0) continue;
-							const rawAngle =
-								(Math.atan2(dyC, px + 0.5 - cx) - startAngle) % twoPi;
-							const rawT =
-								(rawAngle < 0 ? rawAngle + twoPi : rawAngle) * invTwoPi;
+							let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+							while (rawAngle < 0) rawAngle += twoPi;
+							while (rawAngle >= twoPi) rawAngle -= twoPi;
+							const rawT = rawAngle * invTwoPi;
 							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
 							let packed = lastPacked;
 							if (t <= firstStop.offset) {
@@ -5966,9 +5966,10 @@ export class VirtualCanvasRenderingContext2D {
 								const dist = Math.sqrt(dxR * dxR + dySq);
 								rawT = dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
 							} else {
-								const rawAngle =
-									(Math.atan2(dyC, px + 0.5 - cx) - startAngle) % twoPi;
-								rawT = (rawAngle < 0 ? rawAngle + twoPi : rawAngle) * invTwoPi;
+								let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+								while (rawAngle < 0) rawAngle += twoPi;
+								while (rawAngle >= twoPi) rawAngle -= twoPi;
+								rawT = rawAngle * invTwoPi;
 							}
 							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
 							let r: number;
@@ -6055,9 +6056,10 @@ export class VirtualCanvasRenderingContext2D {
 							const dist = Math.sqrt(dxR * dxR + dySq);
 							rawT = dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
 						} else {
-							const rawAngle =
-								(Math.atan2(dyC, px + 0.5 - cx) - startAngle) % twoPi;
-							rawT = (rawAngle < 0 ? rawAngle + twoPi : rawAngle) * invTwoPi;
+							let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+							while (rawAngle < 0) rawAngle += twoPi;
+							while (rawAngle >= twoPi) rawAngle -= twoPi;
+							rawT = rawAngle * invTwoPi;
 						}
 						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
 						let r: number;
@@ -11512,9 +11514,10 @@ export class VirtualCanvasRenderingContext2D {
 							const dist = Math.sqrt(dxR * dxR + dyRSq);
 							rawT = gdr !== 0 ? (dist - gr0) * gInvDr : dist <= gr1 ? 0 : 1;
 						} else {
-							const rawAngle =
-								(Math.atan2(dyC, px - gcx) - gStartAngle) % gTwoPi;
-							rawT = (rawAngle < 0 ? rawAngle + gTwoPi : rawAngle) * gInvTwoPi;
+							let rawAngle = Math.atan2(dyC, px - gcx) - gStartAngle;
+							while (rawAngle < 0) rawAngle += gTwoPi;
+							while (rawAngle >= gTwoPi) rawAngle -= gTwoPi;
+							rawT = rawAngle * gInvTwoPi;
 						}
 						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
 						let r: number;
@@ -11596,8 +11599,10 @@ export class VirtualCanvasRenderingContext2D {
 							const dist = Math.sqrt(dxR * dxR + dyRSq);
 							rawT = gdr !== 0 ? (dist - gr0) * gInvDr : dist <= gr1 ? 0 : 1;
 						} else {
-							const rawAngle = (Math.atan2(dyC, px - gcx) - gStartAngle) % gTwoPi;
-							rawT = (rawAngle < 0 ? rawAngle + gTwoPi : rawAngle) * gInvTwoPi;
+							let rawAngle = Math.atan2(dyC, px - gcx) - gStartAngle;
+							while (rawAngle < 0) rawAngle += gTwoPi;
+							while (rawAngle >= gTwoPi) rawAngle -= gTwoPi;
+							rawT = rawAngle * gInvTwoPi;
 						}
 						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
 						let packed = gLastPacked;
