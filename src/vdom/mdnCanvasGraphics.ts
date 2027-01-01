@@ -3209,6 +3209,88 @@ function blendPackedOpU32(
 	return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
 }
 
+let _strokeSpanLo = 0;
+let _strokeSpanHi = 0;
+
+function computeStrokeRectRowSpan(
+	p0x: number,
+	ryUy: number,
+	ryUx: number,
+	ux: number,
+	uy: number,
+	invUx: number,
+	invUy: number,
+	alongMin: number,
+	alongMax: number,
+	halfW: number,
+	minX: number,
+	maxX: number,
+): boolean {
+	let rxLo = -Infinity;
+	let rxHi = Infinity;
+	if (ux > 0) {
+		const a0 = (alongMin - ryUy) * invUx;
+		const a1 = (alongMax - ryUy) * invUx;
+		if (a0 > rxLo) rxLo = a0;
+		if (a1 < rxHi) rxHi = a1;
+	} else if (ux < 0) {
+		const a0 = (alongMax - ryUy) * invUx;
+		const a1 = (alongMin - ryUy) * invUx;
+		if (a0 > rxLo) rxLo = a0;
+		if (a1 < rxHi) rxHi = a1;
+	} else if (ryUy < alongMin || ryUy > alongMax) {
+		return false;
+	}
+	if (uy > 0) {
+		const pLo = (ryUx - halfW) * invUy;
+		const pHi = (ryUx + halfW) * invUy;
+		if (pLo > rxLo) rxLo = pLo;
+		if (pHi < rxHi) rxHi = pHi;
+	} else if (uy < 0) {
+		const pLo = (ryUx + halfW) * invUy;
+		const pHi = (ryUx - halfW) * invUy;
+		if (pLo > rxLo) rxLo = pLo;
+		if (pHi < rxHi) rxHi = pHi;
+	} else if (ryUx < -halfW || ryUx > halfW) {
+		return false;
+	}
+	if (rxLo > rxHi) return false;
+	let lo = Math.max(minX, Math.floor(rxLo + p0x - 0.5) - 1);
+	let hi = Math.min(maxX, Math.ceil(rxHi + p0x - 0.5) + 1);
+	while (lo <= hi) {
+		const rx = lo + 0.5 - p0x;
+		const along = rx * ux + ryUy;
+		const perp = -rx * uy + ryUx;
+		if (
+			along >= alongMin &&
+			along <= alongMax &&
+			perp >= -halfW &&
+			perp <= halfW
+		) {
+			break;
+		}
+		lo++;
+	}
+	while (hi >= lo) {
+		const rx = hi + 0.5 - p0x;
+		const along = rx * ux + ryUy;
+		const perp = -rx * uy + ryUx;
+		if (
+			along >= alongMin &&
+			along <= alongMax &&
+			perp >= -halfW &&
+			perp <= halfW
+		) {
+			break;
+		}
+		hi--;
+	}
+	if (lo > hi) return false;
+	_strokeSpanLo = lo;
+	_strokeSpanHi = hi;
+	return true;
+}
+
 function buildGradLut256(
 	stops: ReadonlyArray<{ offset: number; color: RGBA }>,
 	firstPacked: number,
@@ -17699,35 +17781,56 @@ export class VirtualCanvasRenderingContext2D {
 		const segDy = p1.y - p0.y;
 		const segLenSq = segDx * segDx + segDy * segDy;
 		const invSegLenSq = segLenSq > 0 ? 1 / segLenSq : 0;
+		const invUx = ux !== 0 ? 1 / ux : 0;
+		const invUy = uy !== 0 ? 1 / uy : 0;
+		const p0x = p0.x;
+		const p0y = p0.y;
 
 		for (let py = minY; py <= maxY; py++) {
 			const cy = py + 0.5;
-			const ry = cy - p0.y;
+			const ry = cy - p0y;
 			const dstRow = py * w;
 			const linRow = (cy - gy0) * gdy;
 			const radDy = cy - gry1;
 			const radDySq = radDy * radDy;
 			const conicDy = cy - gcy;
-			for (let px = minX; px <= maxX; px++) {
+			let pxStart = minX;
+			let pxEnd = maxX;
+			if (!isRound) {
+				if (
+					!computeStrokeRectRowSpan(
+						p0x,
+						ry * uy,
+						ry * ux,
+						ux,
+						uy,
+						invUx,
+						invUy,
+						alongMin,
+						alongMax,
+						halfW,
+						minX,
+						maxX,
+					)
+				) {
+					continue;
+				}
+				pxStart = _strokeSpanLo;
+				pxEnd = _strokeSpanHi;
+			}
+			for (let px = pxStart; px <= pxEnd; px++) {
 				const pIdx = dstRow + px;
 				if (clipMask && clipMask[pIdx] === 0) continue;
 				const cx = px + 0.5;
-				let hit: boolean;
 				if (isRound) {
-					const rx = cx - p0.x;
+					const rx = cx - p0x;
 					let tSeg = (rx * segDx + ry * segDy) * invSegLenSq;
 					if (tSeg < 0) tSeg = 0;
 					else if (tSeg > 1) tSeg = 1;
 					const ddx = rx - tSeg * segDx;
 					const ddy = ry - tSeg * segDy;
-					hit = ddx * ddx + ddy * ddy <= halfWSq;
-				} else {
-					const rx = cx - p0.x;
-					const along = rx * ux + ry * uy;
-					const perp = Math.abs(-rx * uy + ry * ux);
-					hit = along >= alongMin && along <= alongMax && perp <= halfW;
+					if (ddx * ddx + ddy * ddy > halfWSq) continue;
 				}
-				if (!hit) continue;
 				let t: number;
 				if (kind === 'linear') {
 					t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
