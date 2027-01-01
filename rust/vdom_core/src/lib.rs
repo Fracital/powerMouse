@@ -16248,6 +16248,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2996_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2996_2996;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<header><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s496\"></slot></template></dialog></header>",
+			"<span data-m770=\"&#xD83D;&#xE03C;&#xE0B9;&amp;&lt;&gt;&quot;&apos;\" data-n770=\"\u{0301}\u{2813}\u{1f83c}\"></span>",
+			"<hr/><meter value=\"0.5\" min=\"0\" max=\"1\">v496</meter><link rel=\"preconnect\" href=\"https://e.example\"/><input type=\"range\"/><meta name=\"viewport\"/>",
+			"<svg><g><rect x=\"1\" y=\"3\" width=\"8\" height=\"2\" stroke=\"plum\" fill=\"none\"/></g></svg>",
+			"<script>const r1396=\"</script><noscript></noscript>\";</script><style>th{content:\"</style>\"}</style>",
+			"<textarea><bdo dir=\"ltr\">raw1396</bdo></textarea><title>t496</title><iframe srcdoc=\"<sub>s1396</sub>\"></iframe>",
+			"<img src=\"open&#x496",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
