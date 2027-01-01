@@ -6,6 +6,7 @@
 // response headers coming in, and the frames that commit. All of it in the
 // service worker; nothing of it in a page.
 
+import { fastCanonicalOrigin } from '../../urlShape';
 import {
 	applyRequestHeaders,
 	applyResponseHeaders,
@@ -1166,6 +1167,8 @@ const actionGreaterTuple = (a: DnrAction, b: DnrAction) =>
 
 /** url::Origin::Create(GURL(url)).Serialize() */
 function originOf(url: string): string {
+	const fast = fastCanonicalOrigin(url);
+	if (fast !== null) return fast;
 	try {
 		return new URL(url).origin;
 	} catch {

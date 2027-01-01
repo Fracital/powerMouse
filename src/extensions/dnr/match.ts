@@ -26,6 +26,7 @@
 // allow.
 
 import { getDomain } from '../../suffix';
+import { fastCanonicalHost } from '../../urlShape';
 import { transformUrl, upgradeUrl, type HeaderLines } from './actions';
 import {
 	bucketKey,
@@ -470,6 +471,8 @@ export class Params {
 /** an origin's host, or null for an opaque or absent one */
 export function parseOrigin(origin: string | null | undefined): string | null {
 	if (!origin || origin === 'null') return null;
+	const fast = fastCanonicalHost(origin);
+	if (fast !== null) return fast;
 	try {
 		const url = new URL(origin);
 		// chrome-extension is a standard scheme to Chrome, its origin the extension id;
@@ -1113,6 +1116,8 @@ export class ExtensionMatcher {
 /** the top-level frame or initiator host of a request (RequestParams' WebRequestInfo constructor) */
 export function topHostOf(request: DnrRequest): string {
 	if (request.type === 'main_frame') {
+		const fast = fastCanonicalHost(request.url);
+		if (fast !== null) return fast;
 		try {
 			return new URL(request.url).hostname;
 		} catch {
