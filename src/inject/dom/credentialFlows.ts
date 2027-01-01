@@ -1028,7 +1028,10 @@ export function relyingPartyGuard({
 			// a suffix of the host (a public suffix too: one the proxy's own
 			// name has, never a page's choice; a lone label is a top-level
 			// domain, which Chrome asks about)
-			(id.includes('.') && documentHost.endsWith(`.${id}`))
+			(id.includes('.') &&
+				documentHost.length > id.length &&
+				documentHost.charCodeAt(documentHost.length - id.length - 1) === 46 &&
+				documentHost.endsWith(id))
 		)
 			return false;
 		try {
@@ -1055,12 +1058,22 @@ export function relyingPartyGuard({
 	const validRpId = (id: string): boolean => {
 		const low = id.toLowerCase();
 		if (low === documentHost) return true;
-		if (low.includes('.') && documentHost.endsWith(`.${low}`)) return true;
+		if (
+			low.includes('.') &&
+			documentHost.length > low.length &&
+			documentHost.charCodeAt(documentHost.length - low.length - 1) === 46 &&
+			documentHost.endsWith(low)
+		)
+			return true;
 		if (
 			siteLow &&
 			!siteLow.startsWith('[') &&
 			!/^\d+\.\d+\.\d+\.\d+$/.test(siteLow) &&
-			(low === siteLow || (low.includes('.') && siteLow.endsWith(`.${low}`)))
+			(low === siteLow ||
+				(low.includes('.') &&
+					siteLow.length > low.length &&
+					siteLow.charCodeAt(siteLow.length - low.length - 1) === 46 &&
+					siteLow.endsWith(low)))
 		)
 			return true;
 		return false;

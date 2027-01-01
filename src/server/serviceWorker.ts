@@ -1566,10 +1566,12 @@ function handleMessage(event: ExtendableMessageEvent) {
 		const message = data[INLINE_DOCUMENT] as InlineDocumentMessage;
 		const source =
 			event.source instanceof Client ? event.source.url : undefined;
+		const ref =
+			message && typeof message.directory === 'string'
+				? controllers.get(message.directory)
+				: undefined;
 		if (
-			!message ||
-			typeof message.directory !== 'string' ||
-			!controllers.has(message.directory) ||
+			!ref ||
 			!source?.startsWith(`${location.origin}${message.directory}`) ||
 			typeof message.token !== 'string' ||
 			!isInlineToken(message.token) ||
@@ -1590,7 +1592,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 		// its partition is its creator's, read from the creator's route
 		// (never from the message, but for a first-party creator's `^`,
 		// LoadGrantMessage)
-		const route = controllers.get(message.directory)?.ready?.routeOf(source);
+		const route = ref.ready?.routeOf(source);
 		let partition = '';
 		try {
 			if (route) {

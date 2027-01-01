@@ -306,7 +306,12 @@ export async function forgetPasskeysOf(host: string): Promise<void> {
 	const drops: Promise<void>[] = [];
 	for (let i = 0; i < all.length; i++) {
 		const held = all[i];
-		if (held.rpId === host || host.endsWith(`.${held.rpId}`)) {
+		if (
+			held.rpId === host ||
+			(host.length > held.rpId.length &&
+				host.charCodeAt(host.length - held.rpId.length - 1) === 46 &&
+				host.endsWith(held.rpId))
+		) {
 			drops.push(drop(held.id));
 		}
 	}

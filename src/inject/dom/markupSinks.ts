@@ -571,7 +571,9 @@ export function markupSinks(context: SinkContext) {
 					parsed === null ||
 					isIP(host) ||
 					isIP(parsed) ||
-					!host.endsWith(`.${parsed}`)
+					host.length <= parsed.length ||
+					host.charCodeAt(host.length - parsed.length - 1) !== 46 ||
+					!host.endsWith(parsed)
 				)
 					throw refuse(`'${shown}' is not a suffix of '${host}'.`);
 				// with the list's private section, as Chrome refuses it:

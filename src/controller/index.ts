@@ -6123,7 +6123,13 @@ export class StompController extends EventTarget {
 		const now = Date.now();
 		const hostMatches = (host: string, rec: CookieRecord): boolean => {
 			if (rec.hostOnly) return host === rec.domain;
-			return host === rec.domain || host.endsWith(`.${rec.domain}`);
+			const d = rec.domain;
+			return (
+				host === d ||
+				(host.length > d.length &&
+					host.charCodeAt(host.length - d.length - 1) === 46 &&
+					host.endsWith(d))
+			);
 		};
 		const pathMatches = (reqPath: string, cookiePath: string): boolean => {
 			if (reqPath === cookiePath) return true;
@@ -6202,7 +6208,12 @@ export class StompController extends EventTarget {
 						const d = (
 							aVal.charCodeAt(0) === 46 ? aVal.slice(1) : aVal
 						).toLowerCase();
-						if (host === d || host.endsWith(`.${d}`)) {
+						if (
+							host === d ||
+							(host.length > d.length &&
+								host.charCodeAt(host.length - d.length - 1) === 46 &&
+								host.endsWith(d))
+						) {
 							domain = d;
 							hostOnly = false;
 						}

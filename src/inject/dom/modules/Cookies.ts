@@ -729,7 +729,10 @@ export class CookiesModule extends Module<DocumentClient> {
 			if (
 				change.domain === '' ||
 				hostname === change.domain ||
-				hostname.endsWith(`.${change.domain}`)
+				(hostname.length > change.domain.length &&
+					hostname.charCodeAt(hostname.length - change.domain.length - 1) ===
+						46 &&
+					hostname.endsWith(change.domain))
 			) {
 				// this document reads the jar again; the stamp stays: every
 				// other document the change is for hears the worker too, and

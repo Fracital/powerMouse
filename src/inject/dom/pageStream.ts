@@ -678,8 +678,16 @@ function endTags(markup: string, before: string): string {
 }
 
 /** an element's markup without its end tag */
-const startTag = (markup: string, name: string) =>
-	markup.endsWith(`</${name}>`) ? markup.slice(0, -name.length - 3) : markup;
+const startTag = (markup: string, name: string) => {
+	const start = markup.length - name.length - 3;
+	return start >= 0 &&
+		charCodeAt(markup, start) === 60 &&
+		charCodeAt(markup, start + 1) === 47 &&
+		charCodeAt(markup, markup.length - 1) === 62 &&
+		markup.startsWith(name, start + 2)
+		? markup.slice(0, start)
+		: markup;
+};
 
 const isNamed = (node: Node, name: string) =>
 	Reflect.apply(namespaceURI, node, []) === HTML &&

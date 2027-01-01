@@ -58,7 +58,14 @@ export function mayUsePasskeys(origin: URL): boolean {
 function labelOf(host: string, lookups: RpIdLookups): string | null {
 	const domain = lookups.domainOf(host);
 	const suffix = lookups.suffixOf(host);
-	if (!domain || !suffix || !domain.endsWith(`.${suffix}`)) return null;
+	if (
+		!domain ||
+		!suffix ||
+		domain.length <= suffix.length ||
+		domain.charCodeAt(domain.length - suffix.length - 1) !== 46 ||
+		!domain.endsWith(suffix)
+	)
+		return null;
 	return domain.slice(0, -suffix.length - 1);
 }
 
@@ -150,7 +157,9 @@ export async function relyingPartyOf(
 	// a registrable suffix: a parent domain that is not itself a public suffix
 	if (
 		claimed !== '' &&
-		host.endsWith(`.${claimed}`) &&
+		host.length > claimed.length &&
+		host.charCodeAt(host.length - claimed.length - 1) === 46 &&
+		host.endsWith(claimed) &&
 		lookups.domainOf(claimed) !== null
 	)
 		return { rpId: claimed };
