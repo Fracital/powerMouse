@@ -2972,11 +2972,27 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	prepend(...nodes: (VirtualNode | string)[]): void {
-		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		const len = nodes.length;
+		if (len === 0) return;
+		const doc = this._getOwningDocument();
+		if (len === 1) {
+			const single = nodes[0];
+			this.insertBefore(
+				typeof single === 'string' ? doc.createTextNode(single) : single,
+				this.firstChild,
+			);
+			return;
+		}
+		const payload = nodesToFragment(nodes, doc);
 		if (payload) this.insertBefore(payload, this.firstChild);
 	}
 
 	replaceChildren(...nodes: (VirtualNode | string)[]): void {
+		const len = nodes.length;
+		if (len === 0) {
+			this._removeAllChildren();
+			return;
+		}
 		const payload = nodesToFragment(nodes, this._getOwningDocument());
 		this._removeAllChildren();
 		if (payload) this.appendChild(payload);
@@ -2984,14 +3000,34 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	before(...nodes: (VirtualNode | string)[]): void {
 		const parent = this._parentNode;
-		if (!parent) return;
-		const excluded = new Set<VirtualNode>();
-		for (const n of nodes) {
-			if (n instanceof VirtualNode) excluded.add(n);
+		const len = nodes.length;
+		if (!parent || len === 0) return;
+		if (len === 1) {
+			const single = nodes[0];
+			const doc = this._getOwningDocument();
+			const payload =
+				typeof single === 'string' ? doc.createTextNode(single) : single;
+			const viablePrev =
+				this._prevSibling === payload
+					? this._prevSibling._prevSibling
+					: this._prevSibling;
+			const ref = viablePrev ? viablePrev._nextSibling : parent.firstChild;
+			parent.insertBefore(payload, ref);
+			return;
+		}
+		let excluded: Set<VirtualNode> | null = null;
+		for (let i = 0; i < len; i++) {
+			const n = nodes[i];
+			if (n instanceof VirtualNode) {
+				if (excluded === null) excluded = new Set<VirtualNode>();
+				excluded.add(n);
+			}
 		}
 		let viablePrev: VirtualNode | null = this._prevSibling;
-		while (viablePrev && excluded.has(viablePrev)) {
-			viablePrev = viablePrev._prevSibling;
+		if (excluded !== null) {
+			while (viablePrev && excluded.has(viablePrev)) {
+				viablePrev = viablePrev._prevSibling;
+			}
 		}
 		const payload = nodesToFragment(nodes, this._getOwningDocument());
 		if (!payload) return;
@@ -3001,14 +3037,33 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	after(...nodes: (VirtualNode | string)[]): void {
 		const parent = this._parentNode;
-		if (!parent) return;
-		const excluded = new Set<VirtualNode>();
-		for (const n of nodes) {
-			if (n instanceof VirtualNode) excluded.add(n);
+		const len = nodes.length;
+		if (!parent || len === 0) return;
+		if (len === 1) {
+			const single = nodes[0];
+			const doc = this._getOwningDocument();
+			const payload =
+				typeof single === 'string' ? doc.createTextNode(single) : single;
+			const viableNext =
+				this._nextSibling === payload
+					? this._nextSibling._nextSibling
+					: this._nextSibling;
+			parent.insertBefore(payload, viableNext);
+			return;
+		}
+		let excluded: Set<VirtualNode> | null = null;
+		for (let i = 0; i < len; i++) {
+			const n = nodes[i];
+			if (n instanceof VirtualNode) {
+				if (excluded === null) excluded = new Set<VirtualNode>();
+				excluded.add(n);
+			}
 		}
 		let viableNext: VirtualNode | null = this._nextSibling;
-		while (viableNext && excluded.has(viableNext)) {
-			viableNext = viableNext._nextSibling;
+		if (excluded !== null) {
+			while (viableNext && excluded.has(viableNext)) {
+				viableNext = viableNext._nextSibling;
+			}
 		}
 		const payload = nodesToFragment(nodes, this._getOwningDocument());
 		if (!payload) return;
@@ -3018,13 +3073,33 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	replaceWith(...nodes: (VirtualNode | string)[]): void {
 		const parent = this._parentNode;
 		if (!parent) return;
-		const excluded = new Set<VirtualNode>();
-		for (const n of nodes) {
-			if (n instanceof VirtualNode) excluded.add(n);
+		const len = nodes.length;
+		if (len === 0) {
+			parent.removeChild(this);
+			return;
+		}
+		if (len === 1) {
+			const single = nodes[0];
+			if (single === this) return;
+			const doc = this._getOwningDocument();
+			const payload =
+				typeof single === 'string' ? doc.createTextNode(single) : single;
+			parent.replaceChild(payload, this);
+			return;
+		}
+		let excluded: Set<VirtualNode> | null = null;
+		for (let i = 0; i < len; i++) {
+			const n = nodes[i];
+			if (n instanceof VirtualNode) {
+				if (excluded === null) excluded = new Set<VirtualNode>();
+				excluded.add(n);
+			}
 		}
 		let viableNext: VirtualNode | null = this._nextSibling;
-		while (viableNext && excluded.has(viableNext)) {
-			viableNext = viableNext._nextSibling;
+		if (excluded !== null) {
+			while (viableNext && excluded.has(viableNext)) {
+				viableNext = viableNext._nextSibling;
+			}
 		}
 		const payload = nodesToFragment(nodes, this._getOwningDocument());
 		if (this._parentNode === parent) {
