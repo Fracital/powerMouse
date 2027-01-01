@@ -1420,7 +1420,9 @@ export class VirtualWebGLRenderingContext {
 
 		this._genericVertexAttribs = [];
 		for (let i = 0; i < this._maxVertexAttribs; i++) {
-			this._genericVertexAttribs.push(new Float32Array([0, 0, 0, 1]));
+			const attrib = new Float32Array(4);
+			attrib[3] = 1;
+			this._genericVertexAttribs.push(attrib);
 		}
 
 		for (let i = 0; i < this._maxTextureUnits; i++) {
