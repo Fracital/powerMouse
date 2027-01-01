@@ -142,7 +142,14 @@ function print(
 	} catch (error) {
 		// no library to print with: the caller's fallback
 	}
-	if (cache.size > ATTEMPTS) cache.clear();
+	if (cache.size > ATTEMPTS) {
+		const batch = Math.max(1, ATTEMPTS >> 3);
+		let evicted = 0;
+		for (const oldKey of cache.keys()) {
+			cache.delete(oldKey);
+			if (++evicted >= batch) break;
+		}
+	}
 	cache.set(key, printed);
 	return printed;
 }

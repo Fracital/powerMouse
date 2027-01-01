@@ -1662,7 +1662,14 @@ class KeptJar implements JarDB {
 			written === this.#written.get(key) &&
 			keepsJar
 		) {
-			if (this.#kept.size >= KEPT_DOMAINS) this.#kept.clear();
+			if (this.#kept.size >= KEPT_DOMAINS) {
+				const batch = Math.max(1, KEPT_DOMAINS >> 3);
+				let evicted = 0;
+				for (const oldKey of this.#kept.keys()) {
+					this.#kept.delete(oldKey);
+					if (++evicted >= batch) break;
+				}
+			}
 			this.#kept.set(key, found);
 		}
 		return found;

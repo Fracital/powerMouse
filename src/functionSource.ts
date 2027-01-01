@@ -504,7 +504,14 @@ export function originalSource(native: string, fn?: Function): string | null {
 					if (cached !== undefined) return cached;
 					const loaded = sourceLoader(key, start, end);
 					if (loaded !== null) {
-						if (lazySlices.size >= MAX_LAZY_SLICES) lazySlices.clear();
+						if (lazySlices.size >= MAX_LAZY_SLICES) {
+							const batch = Math.max(1, MAX_LAZY_SLICES >> 3);
+							let evicted = 0;
+							for (const oldKey of lazySlices.keys()) {
+								lazySlices.delete(oldKey);
+								if (++evicted >= batch) break;
+							}
+						}
 						lazySlices.set(sliceKey, loaded);
 						return loaded;
 					}

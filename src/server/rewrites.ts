@@ -2153,7 +2153,8 @@ RemoteTransport.waiting = (id) => {
 	const client = imageClients.get(id);
 	if (client === undefined || toldClients.has(client)) return;
 	if (!tellLoadClient(client, IMAGES_WAITING)) return;
-	if (toldClients.size >= CLIENTS_KEPT) toldClients.clear();
+	if (toldClients.size >= CLIENTS_KEPT)
+		evictSetBatch(toldClients, CLIENTS_KEPT);
 	toldClients.add(client);
 };
 

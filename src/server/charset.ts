@@ -71,6 +71,15 @@ export const utf8Encoder = new TextEncoder();
 const labelCache = new Map<string, string | null>();
 const decoders = new Map<string, TextDecoder>();
 
+function evictMapBatch<K, V>(map: Map<K, V>, cap: number): void {
+	const batch = Math.max(1, cap >> 3);
+	let evicted = 0;
+	for (const key of map.keys()) {
+		map.delete(key);
+		if (++evicted >= batch) break;
+	}
+}
+
 /**
  * Decode bytes with a pooled stateless TextDecoder (stream: false).
  */
@@ -87,7 +96,7 @@ export function decodeText(
 			decoder = decoders.get('utf-8') ?? new TextDecoder('utf-8');
 			encoding = 'utf-8';
 		}
-		if (decoders.size >= 64) decoders.clear();
+		if (decoders.size >= 64) evictMapBatch(decoders, 64);
 		decoders.set(encoding, decoder);
 	}
 	return decoder.decode(bytes);
@@ -407,13 +416,13 @@ function labelEncoding(label: string | undefined): string | null {
 		const decoder = new TextDecoder(trimmed);
 		encoding = decoder.encoding;
 		if (!decoders.has(encoding)) {
-			if (decoders.size >= 64) decoders.clear();
+			if (decoders.size >= 64) evictMapBatch(decoders, 64);
 			decoders.set(encoding, decoder);
 		}
 	} catch {
 		encoding = null;
 	}
-	if (labelCache.size >= 128) labelCache.clear();
+	if (labelCache.size >= 128) evictMapBatch(labelCache, 128);
 	labelCache.set(trimmed, encoding);
 	return encoding;
 }

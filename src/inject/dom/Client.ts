@@ -3167,7 +3167,13 @@ export default class DocumentClient extends Client {
 		const key = `${context} ${target.href}`;
 		let route = this.#linkRoutes.get(key);
 		if (route === undefined) {
-			if (this.#linkRoutes.size >= 1024) this.#linkRoutes.clear();
+			if (this.#linkRoutes.size >= 1024) {
+				let evicted = 0;
+				for (const oldKey of this.#linkRoutes.keys()) {
+					this.#linkRoutes.delete(oldKey);
+					if (++evicted >= 128) break;
+				}
+			}
 			route = linkRoute(this.scope, this.codec, context, target);
 			this.#linkRoutes.set(key, route);
 		}

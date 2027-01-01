@@ -183,7 +183,14 @@ export function parseAcceptCH(value: string): string[] | null {
 					: trimmed.slice(itemStart, itemEnd).trim();
 			const item = rawItem.toLowerCase();
 			if (!ACCEPT_CH_ITEM_RE.test(item)) {
-				if (acceptChCache.size >= ACCEPT_CH_CACHE_MAX) acceptChCache.clear();
+				if (acceptChCache.size >= ACCEPT_CH_CACHE_MAX) {
+					const batch = Math.max(1, ACCEPT_CH_CACHE_MAX >> 3);
+					let evicted = 0;
+					for (const oldKey of acceptChCache.keys()) {
+						acceptChCache.delete(oldKey);
+						if (++evicted >= batch) break;
+					}
+				}
 				acceptChCache.set(value, null);
 				return null;
 			}
@@ -192,7 +199,14 @@ export function parseAcceptCH(value: string): string[] | null {
 			at = comma + 1;
 		}
 	}
-	if (acceptChCache.size >= ACCEPT_CH_CACHE_MAX) acceptChCache.clear();
+	if (acceptChCache.size >= ACCEPT_CH_CACHE_MAX) {
+		const batch = Math.max(1, ACCEPT_CH_CACHE_MAX >> 3);
+		let evicted = 0;
+		for (const oldKey of acceptChCache.keys()) {
+			acceptChCache.delete(oldKey);
+			if (++evicted >= batch) break;
+		}
+	}
 	acceptChCache.set(value, hints);
 	return hints.slice();
 }
