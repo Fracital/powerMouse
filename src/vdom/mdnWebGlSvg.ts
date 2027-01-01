@@ -4676,6 +4676,69 @@ export class VirtualWebGLRenderingContext {
 			return;
 		}
 
+		if (outBytes && format === GL_CONSTANTS.RGB) {
+			const src = surface.pixels;
+			const sw = surface.width;
+			const sh = surface.height;
+			const rowBytes = width * 3;
+			const sxStart = Math.max(0, x);
+			const sxEnd = Math.min(sw, x + width);
+			const syStart = Math.max(0, y);
+			const syEnd = Math.min(sh, y + height);
+			const copyW = sxEnd - sxStart;
+			const hasFullCoverage =
+				copyW === width && syStart === y && syEnd === y + height;
+			if (!hasFullCoverage) {
+				outBytes.fill(0, 0, Math.min(outBytes.length, height * rowBytes));
+			}
+			if (copyW > 0 && syEnd > syStart) {
+				const copyBytes = copyW * 3;
+				const dstXOff = (sxStart - x) * 3;
+				for (let sy = syStart; sy < syEnd; sy++) {
+					let d = (sy - y) * rowBytes + dstXOff;
+					if (d + copyBytes > outBytes.length) break;
+					let s = (sy * sw + sxStart) * 4;
+					for (let i = 0; i < copyW; i++) {
+						outBytes[d] = src[s];
+						outBytes[d + 1] = src[s + 1];
+						outBytes[d + 2] = src[s + 2];
+						s += 4;
+						d += 3;
+					}
+				}
+			}
+			return;
+		}
+
+		if (outBytes && format === GL_CONSTANTS.ALPHA) {
+			const src = surface.pixels;
+			const sw = surface.width;
+			const sh = surface.height;
+			const sxStart = Math.max(0, x);
+			const sxEnd = Math.min(sw, x + width);
+			const syStart = Math.max(0, y);
+			const syEnd = Math.min(sh, y + height);
+			const copyW = sxEnd - sxStart;
+			const hasFullCoverage =
+				copyW === width && syStart === y && syEnd === y + height;
+			if (!hasFullCoverage) {
+				outBytes.fill(0, 0, Math.min(outBytes.length, height * width));
+			}
+			if (copyW > 0 && syEnd > syStart) {
+				const dstXOff = sxStart - x;
+				for (let sy = syStart; sy < syEnd; sy++) {
+					let d = (sy - y) * width + dstXOff;
+					if (d + copyW > outBytes.length) break;
+					let s = (sy * sw + sxStart) * 4 + 3;
+					for (let i = 0; i < copyW; i++) {
+						outBytes[d++] = src[s];
+						s += 4;
+					}
+				}
+			}
+			return;
+		}
+
 		for (let row = 0; row < height; row++) {
 			const sy = y + row;
 			for (let col = 0; col < width; col++) {

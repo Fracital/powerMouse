@@ -59,4 +59,16 @@ test('WebGL clear and readPixels fast paths preserve scissor, colorMask, and OOB
 	assert.deepEqual([...oob.slice(0, 4)], [0, 0, 0, 0]);
 	const px11 = (1 * 4 + 1) * 4;
 	assert.deepEqual([...oob.slice(px11, px11 + 4)], [0, 128, 0, 255]);
+
+	// RGB and ALPHA fast paths preserve OOB zero-fill and in-bounds values.
+	const rgb = new Uint8Array(4 * 3 * 3).fill(99);
+	gl.readPixels(-1, -1, 4, 3, gl.RGB, gl.UNSIGNED_BYTE, rgb);
+	assert.deepEqual([...rgb.slice(0, 3)], [0, 0, 0]);
+	const rgb11 = (1 * 4 + 1) * 3;
+	assert.deepEqual([...rgb.slice(rgb11, rgb11 + 3)], [0, 128, 0]);
+
+	const alpha = new Uint8Array(4 * 3).fill(99);
+	gl.readPixels(-1, -1, 4, 3, gl.ALPHA, gl.UNSIGNED_BYTE, alpha);
+	assert.equal(alpha[0], 0);
+	assert.equal(alpha[1 * 4 + 1], 255);
 });
