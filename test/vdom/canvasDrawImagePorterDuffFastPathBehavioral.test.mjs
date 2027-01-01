@@ -309,6 +309,14 @@ test('drawImage rotated copy, destination-out, and lighter u32 fast paths match 
 		{ op: 'difference', ga: 0.5, clip: true },
 		{ op: 'exclusion', ga: 1, clip: false },
 		{ op: 'exclusion', ga: 0.5, clip: true },
+		{ op: 'hue', ga: 1, clip: false },
+		{ op: 'hue', ga: 0.5, clip: true },
+		{ op: 'saturation', ga: 1, clip: false },
+		{ op: 'saturation', ga: 0.5, clip: true },
+		{ op: 'color', ga: 1, clip: false },
+		{ op: 'color', ga: 0.5, clip: true },
+		{ op: 'luminosity', ga: 1, clip: false },
+		{ op: 'luminosity', ga: 0.5, clip: true },
 	];
 
 	for (const tc of cases) {
