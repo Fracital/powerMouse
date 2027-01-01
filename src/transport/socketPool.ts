@@ -453,8 +453,14 @@ export class SocketPool {
 		if (at < 0) {
 			// it may not have reached the line yet
 			if (this.#early.has(id)) this.#early.delete(id);
-			else if (this.#early.size >= EARLY_KEPT)
-				this.#early.delete(this.#early.values().next().value!);
+			else if (this.#early.size >= EARLY_KEPT) {
+				let evicted = 0;
+				const batch = Math.max(1, EARLY_KEPT >> 3);
+				for (const oldest of this.#early.values()) {
+					this.#early.delete(oldest);
+					if (++evicted >= batch) break;
+				}
+			}
 			this.#early.add(id);
 			return;
 		}
@@ -745,10 +751,14 @@ class HostedPool {
 				if (version) {
 					if (isMultiplexed(version)) {
 						if (this.#multiplexed.has(origin)) this.#multiplexed.delete(origin);
-						else if (this.#multiplexed.size >= GROUPS_KEPT)
-							this.#multiplexed.delete(
-								this.#multiplexed.values().next().value!,
-							);
+						else if (this.#multiplexed.size >= GROUPS_KEPT) {
+							let evicted = 0;
+							const batch = Math.max(1, GROUPS_KEPT >> 3);
+							for (const oldest of this.#multiplexed.values()) {
+								this.#multiplexed.delete(oldest);
+								if (++evicted >= batch) break;
+							}
+						}
 						this.#multiplexed.add(origin);
 					} else {
 						this.#multiplexed.delete(origin);
@@ -765,8 +775,14 @@ class HostedPool {
 	cancel(id: string) {
 		if (this.#multiplexed.size) {
 			if (this.#early.has(id)) this.#early.delete(id);
-			else if (this.#early.size >= EARLY_KEPT)
-				this.#early.delete(this.#early.values().next().value!);
+			else if (this.#early.size >= EARLY_KEPT) {
+				let evicted = 0;
+				const batch = Math.max(1, EARLY_KEPT >> 3);
+				for (const oldest of this.#early.values()) {
+					this.#early.delete(oldest);
+					if (++evicted >= batch) break;
+				}
+			}
 			this.#early.add(id);
 		}
 		poolHost()?.requeue(id, null);
