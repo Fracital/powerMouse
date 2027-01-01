@@ -1999,6 +1999,15 @@ const INPUT_PATTERN_CACHE_EVICT_BATCH = Math.max(
 );
 const inputPatternRegexCache = new Map<string, RegExp | null>();
 
+const TEXT_CONSTRAINT_TYPES = new Set([
+	'text',
+	'search',
+	'url',
+	'tel',
+	'email',
+	'password',
+]);
+
 function getCompiledInputPattern(pattern: string): RegExp | null {
 	let re = inputPatternRegexCache.get(pattern);
 	if (re === undefined) {
@@ -2683,19 +2692,21 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 			}
 		}
 
-		if (this.pattern && val.length > 0) {
-			const re = getCompiledInputPattern(this.pattern);
-			if (re !== null && !re.test(val)) flags.patternMismatch = true;
-		}
+		if (TEXT_CONSTRAINT_TYPES.has(t)) {
+			if (this.pattern && val.length > 0) {
+				const re = getCompiledInputPattern(this.pattern);
+				if (re !== null && !re.test(val)) flags.patternMismatch = true;
+			}
 
-		const minLen = this.minLength;
-		if (minLen >= 0 && val.length > 0 && val.length < minLen) {
-			flags.tooShort = true;
-		}
+			const minLen = this.minLength;
+			if (minLen >= 0 && val.length > 0 && val.length < minLen) {
+				flags.tooShort = true;
+			}
 
-		const maxLen = this.maxLength;
-		if (maxLen >= 0 && val.length > maxLen) {
-			flags.tooLong = true;
+			const maxLen = this.maxLength;
+			if (maxLen >= 0 && val.length > maxLen) {
+				flags.tooLong = true;
+			}
 		}
 
 		if (t === 'number' || t === 'range') {

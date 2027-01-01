@@ -885,19 +885,32 @@ export default function serveTransport(
 				}
 				const transport = await readyTransport();
 				// (the URL HSTS makes of it is the hook's word alone)
-				const given = requestHeaders.filter(([name]) => {
-					const lower = name.toLowerCase();
-					return lower !== 'cookie' && lower !== SOCKET_UPGRADE;
-				});
+				const given: RawHeaders = [];
+				const initial: RawHeaders = [];
+				for (let i = 0; i < requestHeaders.length; i++) {
+					const header = requestHeaders[i];
+					const lower = header[0].toLowerCase();
+					if (lower === 'cookie' || lower === SOCKET_UPGRADE) continue;
+					given.push(header);
+					if (lower !== SOCKET_PARTITION) initial.push(header);
+				}
 				// the inject's word for the hook, never the server's
-				const outgoing = (headers: RawHeaders) =>
-					headers.flatMap(([name, value]): RawHeaders => {
+				const outgoing = (headers: RawHeaders) => {
+					const out: RawHeaders = [];
+					for (let i = 0; i < headers.length; i++) {
+						const header = headers[i];
+						const name = header[0];
 						const lower = name.toLowerCase();
 						if (lower === SOCKET_PARTITION || lower === SOCKET_UPGRADE)
-							return [];
-						return [[name, lower === 'cookie' ? cookieText(value) : value]];
-					});
-				requestHeaders = outgoing(given);
+							continue;
+						out.push([
+							name,
+							lower === 'cookie' ? cookieText(header[1]) : header[1],
+						]);
+					}
+					return out;
+				};
+				requestHeaders = initial;
 				if (decorate)
 					try {
 						let decorateTimer: ReturnType<typeof setTimeout> | undefined;
