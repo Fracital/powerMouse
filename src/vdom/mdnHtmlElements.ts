@@ -1930,6 +1930,13 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set valueAsNumber(val: number) {
+		const t = this.type;
+		if (t !== 'number' && t !== 'range') {
+			throw new DOMException(
+				"Failed to set the 'valueAsNumber' property on 'HTMLInputElement': This input element does not support Number values.",
+				'InvalidStateError',
+			);
+		}
 		const n = Number(val);
 		if (!Number.isFinite(n)) {
 			this.value = '';
