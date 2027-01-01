@@ -1760,13 +1760,20 @@ export default class DocumentClient extends Client {
 		url: URL,
 		redirected = false,
 	): { policy: Policy; browser: string; self: URL }[] {
-		return this.pagePolicies().filter(({ policy, self }) => {
-			const governed = governing(policy, directive);
-			return (
+		const page = this.pagePolicies();
+		let out: { policy: Policy; browser: string; self: URL }[] | null = null;
+		for (let i = 0; i < page.length; i++) {
+			const entry = page[i];
+			const governed = governing(entry.policy, directive);
+			if (
 				governed !== null &&
-				!this.#sourcesMatch(governed.sources, url, self, redirected)
-			);
-		});
+				!this.#sourcesMatch(governed.sources, url, entry.self, redirected)
+			) {
+				if (!out) out = [];
+				out.push(entry);
+			}
+		}
+		return out ?? (EMPTY as { policy: Policy; browser: string; self: URL }[]);
 	}
 	/**
 	 * Where a load of this document that no worker sees (a frame, an

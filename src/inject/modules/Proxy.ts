@@ -899,14 +899,20 @@ export default class ProxyModule extends Module<Client> {
 			}
 		}
 		if (same) return;
-		const descriptors = wanted.map(
-			(key) => [key, Reflect.getOwnPropertyDescriptor(target, key)!] as const,
-		);
+		const wantedLen = wanted.length;
+		const descriptors: (readonly [string | symbol, PropertyDescriptor])[] =
+			new Array(wantedLen);
 		// only what can be put back is taken out
-		if (descriptors.some(([, descriptor]) => !descriptor.configurable)) return;
-		for (const [key] of descriptors) Reflect.deleteProperty(target, key);
-		for (const [key, descriptor] of descriptors)
-			Reflect.defineProperty(target, key, descriptor);
+		for (let i = 0; i < wantedLen; i++) {
+			const key = wanted[i];
+			const descriptor = Reflect.getOwnPropertyDescriptor(target, key)!;
+			if (!descriptor.configurable) return;
+			descriptors[i] = [key, descriptor];
+		}
+		for (let i = 0; i < wantedLen; i++)
+			Reflect.deleteProperty(target, descriptors[i][0]);
+		for (let i = 0; i < wantedLen; i++)
+			Reflect.defineProperty(target, descriptors[i][0], descriptors[i][1]);
 	}
 	mirrorAttributes<F extends Function, T extends Function>(from: F, to: T): T {
 		this.mirrorSource(from, to);
