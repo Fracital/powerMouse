@@ -52,6 +52,10 @@ export type PseudoSelector =
 	| { kind: 'disabled' }
 	| { kind: 'enabled' }
 	| { kind: 'checked' }
+	| { kind: 'required' }
+	| { kind: 'optional' }
+	| { kind: 'link' }
+	| { kind: 'any-link' }
 	| { kind: 'scope' }
 	| { kind: 'popover-open' }
 	| { kind: 'modal' }
@@ -119,7 +123,6 @@ const MAX_SELECTOR_NESTING_DEPTH = 32;
 
 const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'active',
-	'any-link',
 	'autofill',
 	'blank',
 	'buffering',
@@ -135,10 +138,8 @@ const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'indeterminate',
 	'invalid',
 	'left',
-	'link',
 	'local-link',
 	'muted',
-	'optional',
 	'out-of-range',
 	'past',
 	'paused',
@@ -147,7 +148,6 @@ const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'playing',
 	'read-only',
 	'read-write',
-	'required',
 	'right',
 	'seeking',
 	'stalled',
@@ -473,6 +473,10 @@ class SelectorParser {
 			case 'disabled':
 			case 'enabled':
 			case 'checked':
+			case 'required':
+			case 'optional':
+			case 'link':
+			case 'any-link':
 			case 'scope':
 			case 'popover-open':
 			case 'modal':
@@ -1418,6 +1422,25 @@ function matchPseudo(
 			if (typeof live.checked === 'boolean') return live.checked;
 			if (typeof live.selected === 'boolean') return live.selected;
 			return el.hasAttribute('checked');
+		}
+		case 'required': {
+			const tag = el.localName;
+			return (
+				(tag === 'input' || tag === 'select' || tag === 'textarea') &&
+				el.hasAttribute('required')
+			);
+		}
+		case 'optional': {
+			const tag = el.localName;
+			return (
+				(tag === 'input' || tag === 'select' || tag === 'textarea') &&
+				!el.hasAttribute('required')
+			);
+		}
+		case 'link':
+		case 'any-link': {
+			const tag = el.localName;
+			return (tag === 'a' || tag === 'area') && el.hasAttribute('href');
 		}
 		case 'scope':
 			if (scopeRoot === undefined) {
