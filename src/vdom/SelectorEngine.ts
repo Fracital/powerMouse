@@ -27,6 +27,7 @@ export type AttrOperator = '=' | '~=' | '|=' | '^=' | '$=' | '*=';
 
 export interface AttrSelector {
 	name: string;
+	rawName?: string;
 	operator: AttrOperator | null;
 	value: string | null;
 	caseInsensitive: boolean;
@@ -350,7 +351,8 @@ class SelectorParser {
 	private readAttr(): AttrSelector {
 		this.pos++; // consume '['
 		this.skipWs();
-		const name = this.readIdent().toLowerCase();
+		const rawName = this.readIdent();
+		const name = rawName.toLowerCase();
 		if (!name) {
 			throw new SyntaxError(
 				`Expected attribute name in selector: ${this.input}`,
@@ -362,6 +364,7 @@ class SelectorParser {
 			this.pos++;
 			return {
 				name,
+				rawName,
 				operator: null,
 				value: null,
 				caseInsensitive: false,
@@ -435,6 +438,7 @@ class SelectorParser {
 		const matchValue = caseInsensitive ? value.toLowerCase() : value;
 		return {
 			name,
+			rawName,
 			operator,
 			value,
 			caseInsensitive,
@@ -1156,10 +1160,22 @@ function hasWhitespaceToken(haystack: string, needle: string): boolean {
 }
 
 function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
+	const isXmlDoc =
+		(el as { _ownerDocument?: { _isXML?: boolean } })._ownerDocument
+			?._isXML === true;
+	const ns = (el as { namespaceURI?: string | null }).namespaceURI;
+	const attrName =
+		(isXmlDoc ||
+			(ns !== null &&
+				ns !== undefined &&
+				ns !== 'http://www.w3.org/1999/xhtml')) &&
+		attr.rawName
+			? attr.rawName
+			: attr.name;
 	if (attr.operator === null) {
-		return el.hasAttribute(attr.name);
+		return el.hasAttribute(attrName);
 	}
-	const raw = el.getAttribute(attr.name);
+	const raw = el.getAttribute(attrName);
 	if (raw === null) return false;
 
 	const actual = attr.caseInsensitive ? raw.toLowerCase() : raw;
@@ -2511,7 +2527,13 @@ export function matchCompound(
 		const isXmlDoc =
 			(el as { _ownerDocument?: { _isXML?: boolean } })._ownerDocument
 				?._isXML === true;
-		if (isXmlDoc) {
+		const ns = (el as { namespaceURI?: string | null }).namespaceURI;
+		if (
+			isXmlDoc ||
+			(ns !== null &&
+				ns !== undefined &&
+				ns !== 'http://www.w3.org/1999/xhtml')
+		) {
 			if (el.localName !== (compound.rawTag ?? compound.tag)) return false;
 		} else if (
 			el.localName !== compound.tag &&

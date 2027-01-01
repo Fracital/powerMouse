@@ -12311,6 +12311,7 @@ function getDetachedAttrMatches(
 	const attr = subject.attrs[0];
 	if (
 		attr.caseInsensitive ||
+		(attr.rawName !== undefined && attr.rawName !== attr.name) ||
 		attr.name === 'style' ||
 		(attr.operator !== null && (attr.operator !== '=' || attr.value === null))
 	) {
@@ -12434,7 +12435,7 @@ function querySelectorIn(
 		(root.nodeType === NODE_TYPE.DOCUMENT_NODE
 			? (root as VirtualDocument)
 			: root._ownerDocument)?._isXML === true;
-	const simple = classifySimpleSelector(sel, isXmlDoc);
+	const simple = classifySimpleSelector(sel, true);
 	if (simple !== null) {
 		const kind = simple.kind;
 		const val = simple.value;
@@ -12662,6 +12663,7 @@ function querySelectorIn(
 				const attr = subject.attrs[0];
 				if (
 					!attr.caseInsensitive &&
+					(attr.rawName === undefined || attr.rawName === attr.name) &&
 					attr.name !== 'style' &&
 					(attr.operator === null ||
 						(attr.operator === '=' && attr.value !== null))
@@ -13081,7 +13083,7 @@ function querySelectorAllIn(
 		(root.nodeType === NODE_TYPE.DOCUMENT_NODE
 			? (root as VirtualDocument)
 			: root._ownerDocument)?._isXML === true;
-	const simple = classifySimpleSelector(sel, isXmlDoc);
+	const simple = classifySimpleSelector(sel, true);
 	if (simple !== null) {
 		const kind = simple.kind;
 		const val = simple.value;
@@ -13332,6 +13334,7 @@ function querySelectorAllIn(
 				const attr = subject.attrs[0];
 				if (
 					!attr.caseInsensitive &&
+					(attr.rawName === undefined || attr.rawName === attr.name) &&
 					attr.name !== 'style' &&
 					(attr.operator === null ||
 						(attr.operator === '=' && attr.value !== null))
@@ -13474,6 +13477,7 @@ function querySelectorAllIn(
 						const attr = attrs[i];
 						if (
 							!attr.caseInsensitive &&
+							(attr.rawName === undefined || attr.rawName === attr.name) &&
 							attr.name !== 'style' &&
 							(attr.operator === null ||
 								(attr.operator === '=' && attr.value !== null))
@@ -13501,7 +13505,10 @@ function querySelectorAllIn(
 				if (subject.classes.length > 0 && doc._classQueryCache.size < 256) {
 					candidates = getElementsByClassNameIn(doc, subject.classes[0]);
 				} else if (subject.tag !== null && doc._tagQueryCache.size < 256) {
-					tagCached = getElementsByTagNameIn(doc, subject.tag);
+					tagCached = getElementsByTagNameIn(
+						doc,
+						subject.rawTag ?? subject.tag,
+					);
 					candidates = tagCached;
 				}
 			}
