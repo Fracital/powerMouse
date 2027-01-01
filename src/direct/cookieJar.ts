@@ -131,7 +131,7 @@ export class DirectCookieJar {
 			bucket = new Map();
 			this.domains.set(domain, bucket);
 		}
-		bucket.set(key, {
+		const entry: StoredCookie = {
 			name,
 			value,
 			domain,
@@ -140,7 +140,31 @@ export class DirectCookieJar {
 			secure,
 			httpOnly,
 			expires,
-		});
+		};
+		if (existing) {
+			bucket.set(key, entry);
+			return;
+		}
+		bucket.set(key, entry);
+		// Keep each domain bucket sorted by descending path length on insert.
+		let prevLen = Number.POSITIVE_INFINITY;
+		let ordered = true;
+		for (const c of bucket.values()) {
+			if (c.path.length > prevLen) {
+				ordered = false;
+				break;
+			}
+			prevLen = c.path.length;
+		}
+		if (!ordered) {
+			const sorted = Array.from(bucket.entries()).sort(
+				(a, b) => b[1].path.length - a[1].path.length,
+			);
+			bucket.clear();
+			for (let i = 0; i < sorted.length; i++) {
+				bucket.set(sorted[i][0], sorted[i][1]);
+			}
+		}
 	}
 
 	getHeader(url: URL, forScript = false): string {
@@ -148,13 +172,19 @@ export class DirectCookieJar {
 		const reqPath = url.pathname || '/';
 		const isSecure = url.protocol === 'https:';
 		const now = Date.now();
-		const matched: StoredCookie[] = [];
+		let matched: StoredCookie[] | null = null;
+		let firstBucketOut = '';
+		let firstBucketCount = 0;
+		let lastPathLen = Number.POSITIVE_INFINITY;
+		let needsSort = false;
+		let bucketsHit = 0;
 
 		// Walk host and its parent domain suffixes
 		let candidate = host;
 		for (;;) {
 			const bucket = this.domains.get(candidate);
 			if (bucket) {
+				let hitInBucket = false;
 				for (const [k, c] of bucket) {
 					if (c.expires <= now) {
 						bucket.delete(k);
@@ -164,7 +194,46 @@ export class DirectCookieJar {
 					if (c.secure && !isSecure) continue;
 					if (!domainMatches(host, c)) continue;
 					if (!pathMatches(reqPath, c.path)) continue;
-					matched.push(c);
+					if (!hitInBucket) {
+						hitInBucket = true;
+						bucketsHit++;
+					}
+					if (c.path.length > lastPathLen) needsSort = true;
+					lastPathLen = c.path.length;
+					if (bucketsHit === 1 && !matched) {
+						firstBucketOut =
+							firstBucketCount === 0
+								? `${c.name}=${c.value}`
+								: `${firstBucketOut}; ${c.name}=${c.value}`;
+						firstBucketCount++;
+					} else {
+						if (!matched) {
+							matched = [];
+							// Backfill matches from the first bucket when a second domain bucket matches.
+							const firstHost = host;
+							let c2 = firstHost;
+							while (c2 !== candidate) {
+								const b2 = this.domains.get(c2);
+								if (b2) {
+									for (const item of b2.values()) {
+										if (
+											item.expires > now &&
+											!(forScript && item.httpOnly) &&
+											!(item.secure && !isSecure) &&
+											domainMatches(host, item) &&
+											pathMatches(reqPath, item.path)
+										) {
+											matched.push(item);
+										}
+									}
+								}
+								const d2 = c2.indexOf('.');
+								if (d2 < 0) break;
+								c2 = c2.slice(d2 + 1);
+							}
+						}
+						matched.push(c);
+					}
 				}
 			}
 			const dot = candidate.indexOf('.');
@@ -172,7 +241,8 @@ export class DirectCookieJar {
 			candidate = candidate.slice(dot + 1);
 		}
 
-		if (matched.length > 1) {
+		if (!matched) return firstBucketOut;
+		if (needsSort) {
 			matched.sort((a, b) => b.path.length - a.path.length);
 		}
 		return matched.map((c) => `${c.name}=${c.value}`).join('; ');
