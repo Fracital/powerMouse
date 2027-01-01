@@ -2782,7 +2782,14 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 		user?: string | null,
 		password?: string | null,
 	): void {
-		const normalized = normalizeHttpMethod(method);
+		const methodStr = String(method);
+		if (!HEADER_NAME_RE.test(methodStr)) {
+			throw new VirtualDOMException(
+				`Failed to execute 'open' on 'XMLHttpRequest': '${methodStr}' is not a valid HTTP method.`,
+				'SyntaxError',
+			);
+		}
+		const normalized = normalizeHttpMethod(methodStr);
 		if (FORBIDDEN_XHR_METHODS.has(normalized.toUpperCase())) {
 			throw new VirtualDOMException(
 				`Failed to execute 'open' on 'XMLHttpRequest': '${normalized}' HTTP method is unsupported.`,
