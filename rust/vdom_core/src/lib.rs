@@ -17848,6 +17848,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3296_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3296_3296;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s796\"></slot></template></section></main>",
+			"<em data-m1030=\"&#xD868;&#xE260;&#xE280;&amp;&lt;&gt;&quot;&apos;\" data-n1030=\"\u{0333}\u{2845}\u{1f86e}\"></em>",
+			"<area shape=\"circle\" coords=\"4,4,2\"/><label for=\"g\">v796</label><link rel=\"preload\" href=\"//y.example\"/><input type=\"email\"/><meta name=\"generator\"/>",
+			"<svg><g><ellipse cx=\"4\" cy=\"5\" rx=\"7\" ry=\"3\" stroke=\"navy\" fill=\"none\"/></g></svg>",
+			"<script>const r1696=\"</script><noscript></noscript>\";</script><style>dt{content:\"</style>\"}</style>",
+			"<textarea><b>raw1696</b></textarea><title>t796</title><iframe srcdoc=\"<i>s1696</i>\"></iframe>",
+			"<link href=\"open&#x796",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
