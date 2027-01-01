@@ -105,6 +105,8 @@ export function levelOf(squares: number, count: number): number {
  * (the first two; one channel twice), one plane after the other
  */
 const MAX_PLANE_SCRATCH = 16_384;
+const EMPTY_U8 = new Uint8Array(0);
+const EMPTY_F32 = new Float32Array(0);
 let planeScratch = new Float32Array(0);
 
 export function planes(
@@ -545,7 +547,7 @@ export class AudioSender {
 					orientation: ABSENT,
 					time: BigInt(time + this.#shift + this.#offset),
 					rid: '',
-					payload: new Uint8Array(0),
+					payload: EMPTY_U8,
 				},
 				Math.max(0, age),
 			);
@@ -1183,7 +1185,7 @@ export class AudioReceiver {
 			this.#playout.push(
 				time * this.#scale(),
 				frames,
-				{ samples: new Float32Array(0), frames, channels: 1, noise },
+				{ samples: EMPTY_F32, frames, channels: 1, noise },
 				now,
 				// (NetEq's delay manager leaves comfort noise and events out)
 				true,
@@ -1489,11 +1491,19 @@ export class AudioReceiver {
 	/** a G.711 packet's samples at six times their rate, drawn in straight lines */
 	#widen(samples: Float32Array, by: number): Float32Array<ArrayBuffer> {
 		const out = new Float32Array(samples.length * by);
+		const inv = 1 / by;
 		let previous = this.#previous;
+		let base = 0;
 		for (let at = 0; at < samples.length; at++) {
-			const step = (samples[at] - previous) / by;
-			for (let k = 0; k < by; k++) out[at * by + k] = previous + step * (k + 1);
-			previous = samples[at];
+			const target = samples[at];
+			const step = (target - previous) * inv;
+			let v = previous;
+			for (let k = 0; k < by; k++) {
+				v += step;
+				out[base + k] = v;
+			}
+			base += by;
+			previous = target;
 		}
 		this.#previous = previous;
 		return out;
@@ -1646,18 +1656,17 @@ export class AudioReceiver {
 			if (left >= 3 * OUT || (left >= OUT && long)) {
 				if (!this.#toned && (op === 'preemptive' || left >= 3 * OUT)) {
 					const channels = this.#future.length;
-					const done = this.#stretch(new Float32Array(0), 0, channels, op);
+					const done = this.#stretch(EMPTY_F32, 0, channels, op);
 					if (done) {
 						// (what a preemptive expand puts in plays after it)
-						this.#append(
-							Array.from({ length: channels }, (_, channel) =>
-								done.samples.subarray(
-									channel * done.frames,
-									(channel + 1) * done.frames,
-								),
-							),
-							done.frames,
-						);
+						const views: Float32Array<ArrayBuffer>[] = new Array(channels);
+						for (let channel = 0; channel < channels; channel++) {
+							views[channel] = done.samples.subarray(
+								channel * done.frames,
+								(channel + 1) * done.frames,
+							);
+						}
+						this.#append(views, done.frames);
 						this.#mode = op;
 						this.#playout.stretched(done.change / 48, now);
 					}
