@@ -204,3 +204,81 @@ test('radial/conic gradient and repeat-x/repeat-y/no-repeat pattern fill() u32 f
 		}
 	}
 });
+
+test('translucent linear/radial/conic gradient fill() u32 fast paths match _sampleStyle + _blendPixel', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 150;
+	const h = 100;
+
+	const kinds = [
+		{
+			name: 'linear',
+			make: (ctx) => {
+				const g = ctx.createLinearGradient(10, 10, 140, 90);
+				g.addColorStop(0, '#ee4422');
+				g.addColorStop(0.5, '#44cc66');
+				g.addColorStop(1, '#2266ee');
+				return g;
+			},
+		},
+		{
+			name: 'radial',
+			make: (ctx) => {
+				const g = ctx.createRadialGradient(75, 50, 5, 75, 50, 60);
+				g.addColorStop(0, '#ffaa00');
+				g.addColorStop(1, '#2244dd');
+				return g;
+			},
+		},
+		{
+			name: 'conic',
+			make: (ctx) => {
+				const g = ctx.createConicGradient(0.4, 75, 50);
+				g.addColorStop(0, '#ee2288');
+				g.addColorStop(0.5, '#22eecc');
+				g.addColorStop(1, '#2222ee');
+				return g;
+			},
+		},
+	];
+
+	for (const kind of kinds) {
+		for (const clip of [false, true]) {
+			const run = (useRef) => {
+				const c = new VirtualOffscreenCanvas(w, h);
+				const ctx = c.getContext('2d');
+				ctx.fillStyle = '#142434';
+				ctx.fillRect(50, 0, 50, h);
+				ctx.fillStyle = 'rgba(200, 90, 40, 0.45)';
+				ctx.fillRect(100, 0, 50, h);
+				if (clip) {
+					ctx.beginPath();
+					ctx.rect(12, 10, 120, 74);
+					ctx.clip();
+				}
+				const g = kind.make(ctx);
+				ctx.fillStyle = g;
+				ctx.globalAlpha = 0.5;
+				ctx.beginPath();
+				ctx.roundRect(6, 6, 136, 86, 14);
+				ctx.rect(45, 30, 60, 40);
+				if (useRef) {
+					ctx._rasterizeFillSubpaths(
+						ctx._path.getSubpaths(),
+						'evenodd',
+						(idx, px, py) => {
+							const col = ctx._sampleStyle(g, ctx._state.fillColor, px, py);
+							ctx._blendPixel(idx, col.r, col.g, col.b, col.a * 0.5);
+						},
+						false,
+						null,
+					);
+				} else {
+					ctx.fill('evenodd');
+				}
+				return c.getPixelBuffer();
+			};
+			assert.deepEqual(run(false), run(true), `${kind.name} a05 clip=${clip}`);
+		}
+	}
+});

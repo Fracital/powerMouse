@@ -6003,7 +6003,8 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		if (
 			this._state.globalCompositeOperation === 'source-over' &&
-			this._state.globalAlpha === 1 &&
+			this._state.globalAlpha > 0 &&
+			this._state.globalAlpha <= 1 &&
 			IS_LITTLE_ENDIAN &&
 			fillStyle instanceof VirtualCanvasGradient
 		) {
@@ -6029,6 +6030,8 @@ export class VirtualCanvasRenderingContext2D {
 					false,
 					transform,
 					fillStyle,
+					null,
+					this._state.globalAlpha,
 				);
 				return;
 			}
@@ -8640,6 +8643,7 @@ export class VirtualCanvasRenderingContext2D {
 		transform: Float64Array | null = null,
 		linearGrad: VirtualCanvasGradient | null = null,
 		repeatPat: VirtualCanvasPattern | null = null,
+		gradAlpha = 1,
 	): void {
 		const w = this.canvas.width;
 		const h = this.canvas.height;
@@ -8721,6 +8725,9 @@ export class VirtualCanvasRenderingContext2D {
 		let gcy = 0;
 		const gTwoPi = Math.PI * 2;
 		const gInvTwoPi = 1 / gTwoPi;
+		const gFullAlpha = gradAlpha === 1;
+		const gInvGa = 1 - gradAlpha;
+		const gGaByte = clampByte(gradAlpha * 255);
 		if (linearGrad) {
 			const buf = this.canvas.getPixelBuffer();
 			dstU32 = new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2);
@@ -8731,13 +8738,13 @@ export class VirtualCanvasRenderingContext2D {
 			gFirstOff = fs.offset;
 			gLastOff = ls.offset;
 			gFirstPacked =
-				((255 << 24) |
+				((gGaByte << 24) |
 					((fs.color.b & 255) << 16) |
 					((fs.color.g & 255) << 8) |
 					(fs.color.r & 255)) >>>
 				0;
 			gLastPacked =
-				((255 << 24) |
+				((gGaByte << 24) |
 					((ls.color.b & 255) << 16) |
 					((ls.color.g & 255) << 8) |
 					(ls.color.r & 255)) >>>
@@ -8856,7 +8863,7 @@ export class VirtualCanvasRenderingContext2D {
 									const bl =
 										(a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
 									packed =
-										((255 << 24) |
+										((gGaByte << 24) |
 											((bl & 255) << 16) |
 											((g & 255) << 8) |
 											(r & 255)) >>>
@@ -8865,7 +8872,50 @@ export class VirtualCanvasRenderingContext2D {
 								}
 							}
 						}
-						dstU32[pIdx] = packed;
+						if (gFullAlpha) {
+							dstU32[pIdx] = packed;
+						} else {
+							const dp = dstU32[pIdx];
+							const da = dp >>> 24;
+							if (da === 0) {
+								dstU32[pIdx] = packed;
+							} else if (da === 255) {
+								const r = clampByte(
+									(packed & 255) * gradAlpha + (dp & 255) * gInvGa,
+								);
+								const g = clampByte(
+									((packed >>> 8) & 255) * gradAlpha +
+										((dp >>> 8) & 255) * gInvGa,
+								);
+								const bl = clampByte(
+									((packed >>> 16) & 255) * gradAlpha +
+										((dp >>> 16) & 255) * gInvGa,
+								);
+								dstU32[pIdx] = (0xff000000 | (bl << 16) | (g << 8) | r) >>> 0;
+							} else {
+								const dstW = (da / 255) * gInvGa;
+								const outA = gradAlpha + dstW;
+								const r = clampByte(
+									((packed & 255) * gradAlpha + (dp & 255) * dstW) / outA,
+								);
+								const g = clampByte(
+									(((packed >>> 8) & 255) * gradAlpha +
+										((dp >>> 8) & 255) * dstW) /
+										outA,
+								);
+								const bl = clampByte(
+									(((packed >>> 16) & 255) * gradAlpha +
+										((dp >>> 16) & 255) * dstW) /
+										outA,
+								);
+								dstU32[pIdx] =
+									((clampByte(outA * 255) << 24) |
+										(bl << 16) |
+										(g << 8) |
+										r) >>>
+									0;
+							}
+						}
 					}
 				} else if (dstU32 && patSrcU32) {
 					if (!patRepeatY && (y < 0 || y >= patH)) continue;
