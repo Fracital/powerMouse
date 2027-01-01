@@ -236,8 +236,8 @@ export function upgradesInsecureRequests(policy: string | null): boolean {
  * with upgrade-insecure-requests (a meta policy counts in the head only)
  */
 export function metaUpgradesInsecureRequests(markup: string): boolean {
-	if (!UIR_QUICK_RE.test(markup)) return false;
 	for (const tag of collectMetaTags(markup, true)) {
+		if (!UIR_QUICK_RE.test(tag)) continue;
 		if (!CSP_EQUIV_RE.test(tag)) continue;
 		const content = CONTENT_ATTR_RE.exec(tag);
 		if (

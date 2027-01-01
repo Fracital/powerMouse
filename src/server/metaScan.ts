@@ -80,13 +80,16 @@ export function collectMetaTags(markup: string, stopAtBody = false): string[] {
 	const tags: string[] = [];
 	const len = markup.length;
 	if (len === 0) return tags;
-	let lastMeta = -1;
-	HAS_META_G.lastIndex = 0;
-	let m: RegExpExecArray | null;
-	while ((m = HAS_META_G.exec(markup)) !== null) {
-		lastMeta = m.index;
+	let lastMeta = len - 1;
+	if (!stopAtBody) {
+		lastMeta = -1;
+		HAS_META_G.lastIndex = 0;
+		let m: RegExpExecArray | null;
+		while ((m = HAS_META_G.exec(markup)) !== null) {
+			lastMeta = m.index;
+		}
+		if (lastMeta === -1) return tags;
 	}
-	if (lastMeta === -1) return tags;
 	let i = 0;
 	let templateDepth = 0;
 	while (i <= lastMeta) {
