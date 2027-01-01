@@ -11224,6 +11224,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2054_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2054_2054;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dialog open><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s554\"></slot></template></dialog></section>",
+			"<span data-r323=\"&#xD83D;&#xDE72;&#xDFDF;&#x110048;&amp;&lt;&gt;&quot;&apos;\" data-s323=\"\u{010a}\u{2650}\u{1f672}\"></span>",
+			"<br/><time datetime=\"2027-01-02\">t554</time><link rel=\"preconnect\" href=\"https://u.test\"/><input type=\"date\"/><param/>",
+			"<svg><defs><circle cx=\"5\" cy=\"5\" r=\"3\" stroke=\"gold\" fill=\"none\"/></defs></svg>",
+			"<script>const t454=\"</script><xmp></xmp>\";</script><style>tbody{content:\"</style>\"}</style>",
+			"<textarea><pre>raw454</pre></textarea><title>t554</title><iframe srcdoc=\"<var>v454</var>\"></iframe>",
+			"<picture><img src=\"open&#x554",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
