@@ -11809,6 +11809,239 @@ export class VirtualCanvasRenderingContext2D {
 		}
 	}
 
+	private _fillRectPatternMultiply(
+		style: VirtualCanvasPattern,
+		dstBuf: Uint8ClampedArray,
+		dstU32: Uint32Array,
+		cw: number,
+		xStart: number,
+		xEndRaw: number,
+		yStart: number,
+		yEndRaw: number,
+		ga: number,
+		clipMask: Uint8Array | null,
+	): boolean {
+		const src = style.source;
+		const sw = src.width;
+		const sh = src.height;
+		const srcBuf = src.getPixelBuffer();
+		if (
+			sw <= 0 ||
+			sh <= 0 ||
+			srcBuf === dstBuf ||
+			(srcBuf.byteOffset & 3) !== 0 ||
+			(srcBuf.byteLength & 3) !== 0
+		) {
+			return false;
+		}
+		const rep = style.repetition;
+		const repeatX = rep === 'repeat' || rep === 'repeat-x';
+		const repeatY = rep === 'repeat' || rep === 'repeat-y';
+		const xEnd = repeatX ? xEndRaw : Math.min(xEndRaw, sw - 1);
+		const yEnd = repeatY ? yEndRaw : Math.min(yEndRaw, sh - 1);
+		if (xStart > xEnd || yStart > yEnd) return true;
+		const srcU32 = new Uint32Array(
+			srcBuf.buffer,
+			srcBuf.byteOffset,
+			srcBuf.byteLength >>> 2,
+		);
+		const sxStart = repeatX ? ((xStart % sw) + sw) % sw : xStart;
+		const gaScale = ga / 255;
+		const inv255 = 1 / 255;
+		for (let py = yStart; py <= yEnd; py++) {
+			const sy = repeatY ? ((py % sh) + sh) % sh : py;
+			const srcRow = sy * sw;
+			const dstRow = py * cw;
+			let sx = sxStart;
+			for (let px = xStart; px <= xEnd; px++) {
+				const pIdx = dstRow + px;
+				if (!clipMask || clipMask[pIdx] !== 0) {
+					const sp = srcU32[srcRow + sx];
+					const saByte = sp >>> 24;
+					if (saByte !== 0) {
+						const dp = dstU32[pIdx];
+						const daByte = dp >>> 24;
+						const sr = sp & 255;
+						const sg = (sp >>> 8) & 255;
+						const sb = (sp >>> 16) & 255;
+						if (saByte === 255 && ga === 1 && daByte === 255) {
+							const r = ((sr * (dp & 255)) * inv255 + 0.5) | 0;
+							const g = ((sg * ((dp >>> 8) & 255)) * inv255 + 0.5) | 0;
+							const b = ((sb * ((dp >>> 16) & 255)) * inv255 + 0.5) | 0;
+							dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+						} else if (daByte === 0) {
+							const outAByte = clampByte(saByte * ga);
+							dstU32[pIdx] = ((outAByte << 24) | (sp & 0x00ffffff)) >>> 0;
+						} else {
+							const srcA = saByte * gaScale;
+							const dstA = daByte * inv255;
+							const outA = srcA + dstA - srcA * dstA;
+							const invOutA = 1 / outA;
+							const kSrc = srcA * (1 - dstA);
+							const kDst = dstA * (1 - srcA);
+							const kBoth = srcA * dstA;
+							const dr = dp & 255;
+							const dg = (dp >>> 8) & 255;
+							const db = (dp >>> 16) & 255;
+							const r = clampByte(
+								(kSrc * sr + kDst * dr + kBoth * ((sr * dr) * inv255)) *
+									invOutA,
+							);
+							const g = clampByte(
+								(kSrc * sg + kDst * dg + kBoth * ((sg * dg) * inv255)) *
+									invOutA,
+							);
+							const b = clampByte(
+								(kSrc * sb + kDst * db + kBoth * ((sb * db) * inv255)) *
+									invOutA,
+							);
+							dstU32[pIdx] =
+								((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>>
+								0;
+						}
+					}
+				}
+				sx++;
+				if (sx === sw) sx = 0;
+			}
+		}
+		return true;
+	}
+
+	private _fillRectGrad2StopMultiply(
+		style: VirtualCanvasGradient,
+		stops: ReadonlyArray<{ offset: number; color: RGBA }>,
+		dstU32: Uint32Array,
+		cw: number,
+		xStart: number,
+		xEnd: number,
+		yStart: number,
+		yEnd: number,
+		ga: number,
+		clipMask: Uint8Array | null,
+	): void {
+		const s0 = stops[0];
+		const s1 = stops[1];
+		const o0 = s0.offset;
+		const o1 = s1.offset;
+		const span = o1 - o0;
+		const invSpan = span > 0 ? 1 / span : 0;
+		const r0 = s0.color.r;
+		const g0 = s0.color.g;
+		const b0 = s0.color.b;
+		const a0 = s0.color.a * ga;
+		const r1 = s1.color.r;
+		const g1 = s1.color.g;
+		const b1 = s1.color.b;
+		const a1 = s1.color.a * ga;
+		const drS = r1 - r0;
+		const dgS = g1 - g0;
+		const dbS = b1 - b0;
+		const daS = a1 - a0;
+		const kind = style.kind;
+		const inv255 = 1 / 255;
+		const twoPi = Math.PI * 2;
+		const invTwoPi = 1 / twoPi;
+		const gx0 = kind === 'linear' ? style.params[0] : 0;
+		const gy0 = kind === 'linear' ? style.params[1] : 0;
+		const gdx = kind === 'linear' ? style.params[2] - gx0 : 0;
+		const gdy = kind === 'linear' ? style.params[3] - gy0 : 0;
+		const gLenSq = gdx * gdx + gdy * gdy;
+		const invLenSq = gLenSq > 0 ? 1 / gLenSq : 0;
+		const gr0 = kind === 'radial' ? style.params[2] : 0;
+		const grx1 = kind === 'radial' ? style.params[3] : 0;
+		const gry1 = kind === 'radial' ? style.params[4] : 0;
+		const gr1 = kind === 'radial' ? style.params[5] : 0;
+		const gdr = gr1 - gr0;
+		const invDr = gdr !== 0 ? 1 / gdr : 0;
+		const startAngle = kind === 'conic' ? style.params[0] : 0;
+		const gcx = kind === 'conic' ? style.params[1] : 0;
+		const gcy = kind === 'conic' ? style.params[2] : 0;
+		for (let py = yStart; py <= yEnd; py++) {
+			const cy = py + 0.5;
+			const dstRow = py * cw;
+			const linRow = (cy - gy0) * gdy;
+			const radDy = cy - gry1;
+			const conicDy = cy - gcy;
+			for (let px = xStart; px <= xEnd; px++) {
+				const pIdx = dstRow + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const cx = px + 0.5;
+				let t: number;
+				if (kind === 'linear') {
+					t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
+				} else if (kind === 'radial') {
+					const dist = Math.hypot(cx - grx1, radDy);
+					t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
+				} else {
+					let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
+					while (raw < 0) raw += twoPi;
+					while (raw >= twoPi) raw -= twoPi;
+					t = raw * invTwoPi;
+				}
+				let sr: number;
+				let sg: number;
+				let sb: number;
+				let sa: number;
+				if (t <= o0) {
+					sr = r0;
+					sg = g0;
+					sb = b0;
+					sa = a0;
+				} else if (t >= o1) {
+					sr = r1;
+					sg = g1;
+					sb = b1;
+					sa = a1;
+				} else {
+					const f = (t - o0) * invSpan;
+					sr = (r0 + drS * f + 0.5) | 0;
+					sg = (g0 + dgS * f + 0.5) | 0;
+					sb = (b0 + dbS * f + 0.5) | 0;
+					sa = a0 + daS * f;
+				}
+				const srcA = sa <= 0 ? 0 : sa >= 1 ? 1 : sa;
+				if (srcA === 0) continue;
+				const dp = dstU32[pIdx];
+				const daByte = dp >>> 24;
+				if (srcA === 1 && daByte === 255) {
+					const r = ((sr * (dp & 255)) * inv255 + 0.5) | 0;
+					const g = ((sg * ((dp >>> 8) & 255)) * inv255 + 0.5) | 0;
+					const b = ((sb * ((dp >>> 16) & 255)) * inv255 + 0.5) | 0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				} else if (daByte === 0) {
+					dstU32[pIdx] =
+						((clampByte(srcA * 255) << 24) |
+							((sb & 255) << 16) |
+							((sg & 255) << 8) |
+							(sr & 255)) >>>
+						0;
+				} else {
+					const dstA = daByte * inv255;
+					const outA = srcA + dstA - srcA * dstA;
+					const invOutA = 1 / outA;
+					const kSrc = srcA * (1 - dstA);
+					const kDst = dstA * (1 - srcA);
+					const kBoth = srcA * dstA;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = clampByte(
+						(kSrc * sr + kDst * dr + kBoth * ((sr * dr) * inv255)) * invOutA,
+					);
+					const g = clampByte(
+						(kSrc * sg + kDst * dg + kBoth * ((sg * dg) * inv255)) * invOutA,
+					);
+					const b = clampByte(
+						(kSrc * sb + kDst * db + kBoth * ((sb * db) * inv255)) * invOutA,
+					);
+					dstU32[pIdx] =
+						((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			}
+		}
+	}
+
 	private _fillRectGradPatOp(
 		x: number,
 		y: number,
@@ -11841,6 +12074,20 @@ export class VirtualCanvasRenderingContext2D {
 			dstBuf.byteLength >>> 2,
 		);
 		if (style instanceof VirtualCanvasPattern) {
+			if (op === 'multiply') {
+				return this._fillRectPatternMultiply(
+					style,
+					dstBuf,
+					dstU32,
+					cw,
+					xStart,
+					xEndRaw,
+					yStart,
+					yEndRaw,
+					ga,
+					clipMask,
+				);
+			}
 			const src = style.source;
 			const sw = src.width;
 			const sh = src.height;
@@ -11891,6 +12138,21 @@ export class VirtualCanvasRenderingContext2D {
 			const stops = style._getStops();
 			const stopCount = stops.length;
 			if (stopCount === 0) return false;
+			if (op === 'multiply' && stopCount === 2) {
+				this._fillRectGrad2StopMultiply(
+					style,
+					stops,
+					dstU32,
+					cw,
+					xStart,
+					xEndRaw,
+					yStart,
+					yEndRaw,
+					ga,
+					clipMask,
+				);
+				return true;
+			}
 			const first = stops[0];
 			const last = stops[stopCount - 1];
 			const firstOff = first.offset;
