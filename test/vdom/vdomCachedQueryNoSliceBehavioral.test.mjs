@@ -26,11 +26,11 @@ describe('src/vdom/VirtualDOM cached query noCopy fast path', () => {
 		const a = doc.getElementById('a');
 		const b = doc.getElementById('b');
 
-		// Cold document-level querySelector seeds cache without mutating it.
+		// Cold document-level querySelector returns early without seeding caches.
 		assert.equal(doc.querySelector('.k').textContent, '1');
 		assert.equal(doc.querySelector('p').textContent, '1');
-		assert.equal(doc._classQueryCache.get('k').length, 3);
-		assert.equal(doc._tagQueryCache.get('p').length, 2);
+		assert.equal(doc._classQueryCache.has('k'), false);
+		assert.equal(doc._tagQueryCache.has('p'), false);
 
 		// Cold element-scoped cached reads (fresh caches).
 		doc._classQueryCache.clear();

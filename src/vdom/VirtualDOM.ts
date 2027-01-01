@@ -10637,15 +10637,13 @@ function querySelectorIn(
 				const cache = kind === 2 ? root._classQueryCache : root._tagQueryCache;
 				const cached = cache.get(val);
 				if (cached !== undefined) return cached.length > 0 ? cached[0] : null;
-				const list =
-					kind === 2
-						? getElementsByClassNameIn(root, val, true)
-						: getElementsByTagNameIn(root, val, true);
-				return list.length > 0 ? list[0] : null;
+				// Fall through to early-return DFS on cold cache hit instead of
+				// scanning the whole document via getElementsBy*In().
+			} else {
+				if (root._childNodes.length === 0) return null;
+				const found = getElementDocCachedFirst(root, kind, val);
+				if (found !== undefined) return found;
 			}
-			if (root._childNodes.length === 0) return null;
-			const found = getElementDocCachedFirst(root, kind, val);
-			if (found !== undefined) return found;
 		}
 		const kids = root._childNodes;
 		if (kids.length === 0) return null;
@@ -10675,6 +10673,10 @@ function querySelectorIn(
 						stack.push(c as VirtualElement);
 					}
 				}
+			}
+			if ((kind === 2 || kind === 3) && root instanceof VirtualDocument) {
+				const cache = kind === 2 ? root._classQueryCache : root._tagQueryCache;
+				if (cache.size < 256) cache.set(val, []);
 			}
 			return null;
 		} finally {
