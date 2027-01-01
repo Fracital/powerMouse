@@ -682,32 +682,14 @@ const LINK_REL_SUPPORTED_TOKENS = new Set([
 	'stylesheet',
 ]);
 
-const TOKEN_WS_RE = /\s/;
-const TOKEN_WS_SPLIT_RE = /\s+/;
+const TOKEN_WS_SPLIT_RE = /[\t\n\f\r ]+/;
 
 function hasTokenWhitespace(s: string): boolean {
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
-		if (c === 32 || (c >= 9 && c <= 13)) return true;
-		if (c > 127) return TOKEN_WS_RE.test(s);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) return true;
 	}
 	return false;
-}
-
-function splitUniqueTokensFallback(raw: string): string[] {
-	const trimmed = raw.trim();
-	if (!trimmed) return [];
-	const parts = trimmed.split(TOKEN_WS_SPLIT_RE);
-	if (parts.length <= 1) return parts;
-	const seen = new Set<string>();
-	const out: string[] = [];
-	for (const part of parts) {
-		if (!seen.has(part)) {
-			seen.add(part);
-			out.push(part);
-		}
-	}
-	return out;
 }
 
 export class VirtualAttributeTokenList implements Iterable<string> {
@@ -730,17 +712,14 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 		let seen: Set<string> | null = null;
 		while (i < len) {
 			let c = raw.charCodeAt(i);
-			if (c === 32 || (c >= 9 && c <= 13)) {
+			if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
 				i++;
 				continue;
 			}
-			// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
-			if (c > 127) return splitUniqueTokensFallback(raw);
 			const start = i++;
 			while (i < len) {
 				c = raw.charCodeAt(i);
-				if (c === 32 || (c >= 9 && c <= 13)) break;
-				if (c > 127) return splitUniqueTokensFallback(raw);
+				if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) break;
 				i++;
 			}
 			const tok = raw.slice(start, i);
@@ -763,7 +742,9 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 
 	private setTokens(tokens: string[]): void {
 		if (tokens.length === 0) {
-			this.element.removeAttribute(this.attributeName);
+			if (this.element.hasAttribute(this.attributeName)) {
+				this.element.setAttribute(this.attributeName, '');
+			}
 		} else {
 			this.element.setAttribute(this.attributeName, tokens.join(' '));
 		}
