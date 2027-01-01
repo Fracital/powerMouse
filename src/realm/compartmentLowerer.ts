@@ -1799,7 +1799,10 @@ export function lowerCompartmentScript(
 	const wasm = getLowererWasmExports();
 	if (wasm !== null) {
 		const wasmRes = lowerWithWasm(wasm, code, allowSloppy);
-		if (wasmRes !== null) {
+		if (
+			wasmRes !== null &&
+			(!wasmRes.prelowered || !wasmRes.code.includes('__vdom_lex__.'))
+		) {
 			return finish(wasmRes);
 		}
 	}
@@ -1969,6 +1972,8 @@ export function lowerCompartmentScript(
 	}
 	const directiveEndOffset =
 		topPrologue.endIdx > 0 ? tokens[topPrologue.endIdx - 1].end : 0;
+	const topLexDeclEnd = new Map<string, number>();
+	let currentTopLexNames: string[] | null = null;
 
 	const parseBindingPattern = (
 		targetScope: Scope,
@@ -1981,6 +1986,9 @@ export function lowerCompartmentScript(
 		if (t.kind === TokKind.Ident) {
 			bindName(targetScope, t.value, storage);
 			if (topTargetRole) {
+				if (topTargetRole === 'top-lex' && currentTopLexNames) {
+					currentTopLexNames.push(t.value);
+				}
 				recordIdent(
 					t,
 					targetScope,
@@ -2064,6 +2072,9 @@ export function lowerCompartmentScript(
 					} else {
 						bindName(targetScope, k.value, storage);
 						if (topTargetRole) {
+							if (topTargetRole === 'top-lex' && currentTopLexNames) {
+								currentTopLexNames.push(k.value);
+							}
 							recordIdent(
 								k,
 								targetScope,
@@ -2302,6 +2313,9 @@ export function lowerCompartmentScript(
 		const classEnd = tokens[Math.max(0, pos - 1)].end;
 
 		if (isDecl && isTopLevel && classNameTok) {
+			if (!topLexDeclEnd.has(classNameTok.value)) {
+				topLexDeclEnd.set(classNameTok.value, classEnd);
+			}
 			structuralEdits.push({
 				start: classStartTok.start,
 				end: classStartTok.start,
@@ -2968,7 +2982,14 @@ export function lowerCompartmentScript(
 			const isPattern =
 				startsWithBrace ||
 				(patStartTok.kind === TokKind.Punct && patStartTok.value === '[');
+			const prevTopLexNames = currentTopLexNames;
+			if (topTargetRole === 'top-lex') {
+				currentTopLexNames = [];
+			}
 			parseBindingPattern(targetScope, storage, scope, topTargetRole);
+			const declLexNames =
+				topTargetRole === 'top-lex' ? currentTopLexNames : null;
+			currentTopLexNames = prevTopLexNames;
 			const patEnd = tokens[Math.max(0, pos - 1)].end;
 
 			let hasInit = false;
@@ -2979,6 +3000,14 @@ export function lowerCompartmentScript(
 				parseAssignExpr(scope, inForHeader);
 			}
 			const pieceEnd = tokens[Math.max(0, pos - 1)].end;
+			if (declLexNames) {
+				for (let li = 0; li < declLexNames.length; li++) {
+					const name = declLexNames[li];
+					if (!topLexDeclEnd.has(name)) {
+						topLexDeclEnd.set(name, pieceEnd);
+					}
+				}
+			}
 			pieces.push({
 				start: patStartTok.start,
 				end: pieceEnd,
@@ -3575,6 +3604,13 @@ export function lowerCompartmentScript(
 
 		const target = resolveNameTarget(token.value, scope);
 		if (target === null) continue;
+
+		if (topLexDeclEnd.size > 0 && target === `__vdom_lex__.${token.value}`) {
+			const declEnd = topLexDeclEnd.get(token.value);
+			if (declEnd !== undefined && token.start < declEnd) {
+				return finish({ code, prelowered: false, reason: 'top-lex-tdz' });
+			}
+		}
 
 		if (role === 'delete-target' && (!allowSloppy || scope.isStrict)) {
 			// When strict, bail so strict SyntaxError triggers.
