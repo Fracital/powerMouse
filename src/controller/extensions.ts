@@ -3112,12 +3112,24 @@ function pickIconSize(
 	icons: Record<string, string>,
 	size: number,
 ): string | null {
-	const sizes = Object.keys(icons)
-		.map(Number)
-		.filter(Number.isFinite)
-		.sort((a, b) => a - b);
-	const best = sizes.find((candidate) => candidate >= size) ?? sizes.at(-1);
-	return best === undefined ? null : icons[String(best)];
+	let bestUp = Infinity;
+	let bestUpVal: string | null = null;
+	let bestMax = -Infinity;
+	let bestMaxVal: string | null = null;
+	for (const k in icons) {
+		if (!Object.prototype.hasOwnProperty.call(icons, k)) continue;
+		const n = Number(k);
+		if (!Number.isFinite(n)) continue;
+		if (n >= size && n < bestUp) {
+			bestUp = n;
+			bestUpVal = icons[k];
+		}
+		if (n > bestMax) {
+			bestMax = n;
+			bestMaxVal = icons[k];
+		}
+	}
+	return bestUpVal !== null ? bestUpVal : bestMaxVal;
 }
 
 /** a CSS color's [r, g, b, a] (a 0-255), as the runtime wrote it (#hex or rgba()) */

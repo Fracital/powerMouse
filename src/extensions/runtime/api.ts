@@ -629,18 +629,36 @@ function imageDataUrl(data: {
 function pickSizes<T>(value: T | Record<string, T>): Record<string, T> {
 	if (!value || typeof value !== 'object' || 'width' in (value as object))
 		return { 16: value as T, 32: value as T };
-	const entries = Object.entries(value as Record<string, T>)
-		.filter(([k]) => {
-			const n = Number(k);
-			return Number.isFinite(n) && n > 0;
-		})
-		.sort((a, b) => Number(a[0]) - Number(b[0]));
-	const out: Record<string, T> = {};
-	for (const size of [16, 32]) {
-		const found = (entries.find(([given]) => Number(given) >= size) ??
-			entries[entries.length - 1])?.[1];
-		if (found !== undefined) out[size] = found;
+	const map = value as Record<string, T>;
+	let up16 = Infinity;
+	let val16: T | undefined;
+	let up32 = Infinity;
+	let val32: T | undefined;
+	let maxN = -Infinity;
+	let maxVal: T | undefined;
+	for (const k in map) {
+		if (!Object.prototype.hasOwnProperty.call(map, k)) continue;
+		const n = Number(k);
+		if (!Number.isFinite(n) || n <= 0) continue;
+		const v = map[k];
+		if (n >= 16 && n < up16) {
+			up16 = n;
+			val16 = v;
+		}
+		if (n >= 32 && n < up32) {
+			up32 = n;
+			val32 = v;
+		}
+		if (n > maxN) {
+			maxN = n;
+			maxVal = v;
+		}
 	}
+	const out: Record<string, T> = {};
+	const f16 = val16 !== undefined ? val16 : maxVal;
+	if (f16 !== undefined) out[16] = f16;
+	const f32 = val32 !== undefined ? val32 : maxVal;
+	if (f32 !== undefined) out[32] = f32;
 	return out;
 }
 

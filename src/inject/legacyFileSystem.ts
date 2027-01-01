@@ -430,13 +430,16 @@ export function partitionLegacyFileSystem(
 		}
 		if (!match || !origin) return url;
 		if (origin !== page.origin) return UNSAFE_URL;
-		const [, type = '', ...rest] = match[2].split('/');
+		const segments = match[2].split('/');
+		const type = segments[1] ?? '';
 		let path: string;
 		try {
-			path = resolvePath(
-				'/',
-				rest.map((part) => decodeURIComponent(part)).join('/'),
-			);
+			let decoded = '';
+			for (let i = 2; i < segments.length; i++) {
+				if (i > 2) decoded += '/';
+				decoded += decodeURIComponent(segments[i]);
+			}
+			path = resolvePath('/', decoded);
 		} catch (error) {
 			return url;
 		}

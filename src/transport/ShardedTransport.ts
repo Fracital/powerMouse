@@ -769,9 +769,11 @@ class ShardedTransport implements ProxyTransport {
 			) {
 				const to = this.#best(now, held.shard);
 				const busy = this.#busy(now);
-				const relays =
-					held.shard === 0 &&
-					this.#relaying(this.#remotes.filter(Boolean).length + 1);
+				let remoteCount = 1;
+				for (let i = 0; i < this.#remotes.length; i++) {
+					if (this.#remotes[i]) remoteCount++;
+				}
+				const relays = held.shard === 0 && this.#relaying(remoteCount);
 				if (
 					to !== held.shard &&
 					!this.#saturated(to) &&

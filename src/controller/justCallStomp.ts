@@ -422,15 +422,21 @@ async function encoded(
 		const body = await new Response(data).blob();
 		return { body, contentType: body.type };
 	}
-	const pairs = entries.map(([name, value]): [string, string] => [
-		name,
-		typeof value === 'string' ? value : value.name,
-	]);
-	if (enctype === 'text/plain')
-		return {
-			body: pairs.map(([name, value]) => `${name}=${value}\r\n`).join(''),
-			contentType: 'text/plain',
-		};
+	if (enctype === 'text/plain') {
+		let body = '';
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			const value = entry[1];
+			body += `${entry[0]}=${typeof value === 'string' ? value : value.name}\r\n`;
+		}
+		return { body, contentType: 'text/plain' };
+	}
+	const pairs = new Array<[string, string]>(entries.length);
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		const value = entry[1];
+		pairs[i] = [entry[0], typeof value === 'string' ? value : value.name];
+	}
 	return {
 		body: new URLSearchParams(pairs).toString(),
 		contentType: 'application/x-www-form-urlencoded',

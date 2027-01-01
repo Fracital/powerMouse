@@ -328,6 +328,15 @@ export class DnrEngine {
 			warnings.push(LIMIT_MESSAGES.enabledRegexRuleCountExceeded);
 		const base = info.extensionBase ?? `chrome-extension://${info.id}/`;
 		const state = info.state ?? {};
+		const disabled = new Map<string, Set<number>>();
+		const rawDisabled = state.disabledRuleIds;
+		if (rawDisabled) {
+			for (const id in rawDisabled) {
+				if (Object.prototype.hasOwnProperty.call(rawDisabled, id)) {
+					disabled.set(id, new Set(rawDisabled[id]));
+				}
+			}
+		}
 		const installed: Installed = {
 			info,
 			matcher: new ExtensionMatcher(info.id, info.installTime ?? 0, {
@@ -342,12 +351,7 @@ export class DnrEngine {
 						.filter((ruleset) => ruleset.enabled)
 						.map((ruleset) => ruleset.id),
 			),
-			disabled: new Map(
-				Object.entries(state.disabledRuleIds ?? {}).map(([id, ids]) => [
-					id,
-					new Set(ids),
-				]),
-			),
+			disabled,
 			dynamic: { source: [], ruleset: null },
 			session: { source: [], ruleset: null },
 			badge: !!state.useActionCountAsBadgeText,

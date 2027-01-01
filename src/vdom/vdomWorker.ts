@@ -3430,7 +3430,12 @@ function transformEsmToAsyncBody(
 					declEnd,
 					winChunkIdx,
 				);
-				const assigns = names.map((n) => `exports.${n} = ${n};`).join(' ');
+				let assigns = '';
+				for (let i = 0; i < names.length; i++) {
+					const n = names[i];
+					if (i > 0) assigns += ' ';
+					assigns += `exports.${n} = ${n};`;
+				}
 				const importPos = viewIndexOf(view, 'import', afterWs, winChunkIdx);
 				const hasImportInDecl = importPos !== -1 && importPos < declEnd;
 				if (!hasImportInDecl) {
@@ -10714,20 +10719,28 @@ export class VdomWorkerRuntime {
 		referrerUrl: string,
 	): string {
 		// Check matching scopes from most specific (longest prefix) to least.
-		const scopeKeys = Object.keys(this.importMap.scopes)
-			.filter(
-				(prefix) =>
-					referrerUrl === prefix ||
-					(prefix.endsWith('/') && referrerUrl.startsWith(prefix)),
-			)
-			.sort((a, b) => b.length - a.length);
-
-		for (let i = 0; i < scopeKeys.length; i++) {
-			const matched = this.matchSpecifierInMap(
-				specifier,
-				this.importMap.scopes[scopeKeys[i]],
-			);
-			if (matched !== null) return matched;
+		const scopes = this.importMap.scopes;
+		let matchedScopes: string[] | null = null;
+		for (const prefix in scopes) {
+			if (!Object.prototype.hasOwnProperty.call(scopes, prefix)) continue;
+			if (
+				referrerUrl === prefix ||
+				(prefix.endsWith('/') && referrerUrl.startsWith(prefix))
+			) {
+				if (matchedScopes === null) matchedScopes = [prefix];
+				else matchedScopes.push(prefix);
+			}
+		}
+		if (matchedScopes !== null) {
+			if (matchedScopes.length > 1)
+				matchedScopes.sort((a, b) => b.length - a.length);
+			for (let i = 0; i < matchedScopes.length; i++) {
+				const matched = this.matchSpecifierInMap(
+					specifier,
+					scopes[matchedScopes[i]],
+				);
+				if (matched !== null) return matched;
+			}
 		}
 
 		const topMatched = this.matchSpecifierInMap(
