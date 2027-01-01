@@ -1,9 +1,78 @@
 // Scans HTML markup for real `<meta>` start tags while skipping comments,
 // quoted attribute values, and `<script>` / `<style>` raw text elements.
+const asciiLower = (c: number): number => (c >= 65 && c <= 90 ? c | 32 : c);
+
+const matchTagName = (
+	markup: string,
+	start: number,
+	end: number,
+): 0 | 1 | 2 | 3 => {
+	const nameLen = end - start;
+	if (nameLen === 4) {
+		if (
+			asciiLower(markup.charCodeAt(start)) === 109 && // m
+			asciiLower(markup.charCodeAt(start + 1)) === 101 && // e
+			asciiLower(markup.charCodeAt(start + 2)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 3)) === 97 // a
+		) {
+			return 1;
+		}
+		return 0;
+	}
+	if (nameLen === 5) {
+		if (
+			asciiLower(markup.charCodeAt(start)) === 115 && // s
+			asciiLower(markup.charCodeAt(start + 1)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 2)) === 121 && // y
+			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
+			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
+		) {
+			return 2;
+		}
+		return 0;
+	}
+	if (nameLen === 6) {
+		if (
+			asciiLower(markup.charCodeAt(start)) === 115 && // s
+			asciiLower(markup.charCodeAt(start + 1)) === 99 && // c
+			asciiLower(markup.charCodeAt(start + 2)) === 114 && // r
+			asciiLower(markup.charCodeAt(start + 3)) === 105 && // i
+			asciiLower(markup.charCodeAt(start + 4)) === 112 && // p
+			asciiLower(markup.charCodeAt(start + 5)) === 116 // t
+		) {
+			return 3;
+		}
+	}
+	return 0;
+};
+
+const matchesCloseTag = (
+	markup: string,
+	start: number,
+	kind: 2 | 3,
+): boolean => {
+	if (kind === 2) {
+		return (
+			asciiLower(markup.charCodeAt(start)) === 115 && // s
+			asciiLower(markup.charCodeAt(start + 1)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 2)) === 121 && // y
+			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
+			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
+		);
+	}
+	return (
+		asciiLower(markup.charCodeAt(start)) === 115 && // s
+		asciiLower(markup.charCodeAt(start + 1)) === 99 && // c
+		asciiLower(markup.charCodeAt(start + 2)) === 114 && // r
+		asciiLower(markup.charCodeAt(start + 3)) === 105 && // i
+		asciiLower(markup.charCodeAt(start + 4)) === 112 && // p
+		asciiLower(markup.charCodeAt(start + 5)) === 116 // t
+	);
+};
+
 export function collectMetaTags(markup: string): string[] {
 	const tags: string[] = [];
 	const len = markup.length;
-	let lower: string | null = null;
 	let i = 0;
 	while (i < len) {
 		const lt = markup.indexOf('<', i);
@@ -33,7 +102,7 @@ export function collectMetaTags(markup: string): string[] {
 				break;
 			}
 		}
-		const tagName = markup.slice(lt + 1, nameEnd).toLowerCase();
+		const tagKind = matchTagName(markup, lt + 1, nameEnd);
 		let j = nameEnd;
 		let quote = 0;
 		while (j < len) {
@@ -48,34 +117,37 @@ export function collectMetaTags(markup: string): string[] {
 			j++;
 		}
 		if (j >= len) break;
-		if (tagName === 'meta') {
+		if (tagKind === 1) {
 			tags.push(markup.slice(lt, j + 1));
 			i = j + 1;
 			continue;
 		}
-		if (tagName === 'script' || tagName === 'style') {
-			if (lower === null) lower = markup.toLowerCase();
-			const closeTag = `</${tagName}`;
+		if (tagKind === 2 || tagKind === 3) {
+			const closeLen = tagKind === 2 ? 5 : 6;
 			let search = j + 1;
 			let next = len;
 			while (search < len) {
-				const idx = lower.indexOf(closeTag, search);
+				const idx = markup.indexOf('</', search);
 				if (idx === -1) break;
-				const after = markup.charCodeAt(idx + closeTag.length);
-				if (
-					after === 62 ||
-					after === 32 ||
-					after === 9 ||
-					after === 10 ||
-					after === 12 ||
-					after === 13 ||
-					after === 47
-				) {
-					const closeEnd = markup.indexOf('>', idx + closeTag.length);
-					next = closeEnd === -1 ? len : closeEnd + 1;
-					break;
+				const nameStart = idx + 2;
+				const afterPos = nameStart + closeLen;
+				if (afterPos <= len && matchesCloseTag(markup, nameStart, tagKind)) {
+					const after = markup.charCodeAt(afterPos);
+					if (
+						after === 62 ||
+						after === 32 ||
+						after === 9 ||
+						after === 10 ||
+						after === 12 ||
+						after === 13 ||
+						after === 47
+					) {
+						const closeEnd = markup.indexOf('>', afterPos);
+						next = closeEnd === -1 ? len : closeEnd + 1;
+						break;
+					}
 				}
-				search = idx + closeTag.length;
+				search = nameStart;
 			}
 			i = next;
 			continue;
