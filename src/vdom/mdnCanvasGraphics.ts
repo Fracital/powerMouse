@@ -6660,9 +6660,11 @@ export class VirtualCanvasRenderingContext2D {
 			cap !== 'round' &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			typeof this._state.strokeStyle === 'string' &&
-			this._state.strokeColor.a * alpha >= 1 &&
 			IS_LITTLE_ENDIAN
 		) {
+			const sc = this._state.strokeColor;
+			const effAlpha = clampUnit(sc.a * alpha);
+			if (effAlpha === 0) return;
 			const buf = this.canvas.getPixelBuffer();
 			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
 				const u32 = new Uint32Array(
@@ -6670,31 +6672,85 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const sc = this._state.strokeColor;
+				const sr = sc.r;
+				const sg = sc.g;
+				const sb = sc.b;
+				const opaque = effAlpha >= 1;
 				const packed =
-					((255 << 24) |
-						((clampByte(sc.b) & 255) << 16) |
-						((clampByte(sc.g) & 255) << 8) |
-						(clampByte(sc.r) & 255)) >>>
+					((clampByte(effAlpha * 255) << 24) |
+						((clampByte(sb) & 255) << 16) |
+						((clampByte(sg) & 255) << 8) |
+						(clampByte(sr) & 255)) >>>
 					0;
 				const p0x = p0.x;
 				const p0y = p0.y;
 				const alongMin = cap === 'square' ? -halfW : 0;
 				const alongMax = cap === 'square' ? len + halfW : len;
-				for (let py = minY; py <= maxY; py++) {
-					const ry = py + 0.5 - p0y;
-					const ryUy = ry * uy;
-					const ryUx = ry * ux;
-					const rowBase = py * w;
-					for (let px = minX; px <= maxX; px++) {
-						const pIdx = rowBase + px;
-						if (clipMask && clipMask[pIdx] === 0) continue;
-						const rx = px + 0.5 - p0x;
-						const along = rx * ux + ryUy;
-						if (along < alongMin || along > alongMax) continue;
-						const perp = -rx * uy + ryUx;
-						if (perp >= -halfW && perp <= halfW) {
-							u32[pIdx] = packed;
+				if (opaque) {
+					for (let py = minY; py <= maxY; py++) {
+						const ry = py + 0.5 - p0y;
+						const ryUy = ry * uy;
+						const ryUx = ry * ux;
+						const rowBase = py * w;
+						for (let px = minX; px <= maxX; px++) {
+							const pIdx = rowBase + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const rx = px + 0.5 - p0x;
+							const along = rx * ux + ryUy;
+							if (along < alongMin || along > alongMax) continue;
+							const perp = -rx * uy + ryUx;
+							if (perp >= -halfW && perp <= halfW) {
+								u32[pIdx] = packed;
+							}
+						}
+					}
+				} else {
+					const invSrcA = 1 - effAlpha;
+					const srA = sr * effAlpha;
+					const sgA = sg * effAlpha;
+					const sbA = sb * effAlpha;
+					for (let py = minY; py <= maxY; py++) {
+						const ry = py + 0.5 - p0y;
+						const ryUy = ry * uy;
+						const ryUx = ry * ux;
+						const rowBase = py * w;
+						for (let px = minX; px <= maxX; px++) {
+							const pIdx = rowBase + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const rx = px + 0.5 - p0x;
+							const along = rx * ux + ryUy;
+							if (along < alongMin || along > alongMax) continue;
+							const perp = -rx * uy + ryUx;
+							if (perp >= -halfW && perp <= halfW) {
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									u32[pIdx] = packed;
+								} else if (da === 255) {
+									const r = clampByte(srA + (dp & 255) * invSrcA);
+									const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+									const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+									u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const dstA = da / 255;
+									const dstFactor = dstA * invSrcA;
+									const outA = effAlpha + dstFactor;
+									const invA = 1 / outA;
+									const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
+									const g = clampByte(
+										(sgA + ((dp >>> 8) & 255) * dstFactor) * invA,
+									);
+									const b = clampByte(
+										(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
+									);
+									u32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(b << 16) |
+											(g << 8) |
+											r) >>>
+										0;
+								}
+							}
 						}
 					}
 				}

@@ -112,3 +112,70 @@ test('_rasterizeStrokeSegment opaque u32 fast path honors partial clipMask for b
 		}
 	}
 });
+
+test('_rasterizeStrokeSegment translucent u32 fast path matches _blendPixel across empty, opaque, partial dst, and clip', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 160;
+	const h = 120;
+
+	for (const { cap, clip } of [
+		{ cap: 'butt', clip: false },
+		{ cap: 'square', clip: false },
+		{ cap: 'butt', clip: true },
+		{ cap: 'square', clip: true },
+	]) {
+		const run = (useRef) => {
+			const c = new VirtualOffscreenCanvas(w, h);
+			const ctx = c.getContext('2d');
+			// Left third: empty (alpha 0)
+			// Middle third: opaque (#224466)
+			ctx.fillStyle = '#224466';
+			ctx.fillRect(50, 0, 55, h);
+			// Right third: partial alpha
+			ctx.fillStyle = 'rgba(20, 120, 80, 0.4)';
+			ctx.fillRect(105, 0, 55, h);
+
+			if (clip) {
+				ctx.beginPath();
+				ctx.rect(25, 18, 110, 82);
+				ctx.clip();
+			}
+			ctx.strokeStyle = 'rgba(51, 153, 238, 0.5)';
+			ctx.globalAlpha = 0.8;
+			ctx.lineWidth = 6;
+			ctx.lineCap = cap;
+			ctx.beginPath();
+			ctx.moveTo(15, 25);
+			ctx.lineTo(145, 35);
+			ctx.lineTo(135, 105);
+			ctx.lineTo(20, 95);
+			ctx.closePath();
+
+			if (useRef) {
+				const origStyle = ctx._state.strokeStyle;
+				const color = ctx._state.strokeColor;
+				const origSample = ctx._sampleStyle.bind(ctx);
+				ctx._sampleStyle = () => color;
+				ctx._state.strokeStyle = { __ref: origStyle };
+				ctx.stroke();
+				ctx._sampleStyle = origSample;
+			} else {
+				ctx.stroke();
+			}
+			return c.getPixelBuffer();
+		};
+		assert.deepEqual(run(false), run(true), `${cap} clip=${clip}`);
+	}
+
+	// Zero alpha is a no-op.
+	const base = new VirtualOffscreenCanvas(w, h);
+	const bCtx = base.getContext('2d');
+	bCtx.fillStyle = '#224466';
+	bCtx.fillRect(0, 0, w, h);
+	const beforeZero = bCtx.getImageData(0, 0, w, h).data;
+	bCtx.globalAlpha = 0;
+	bCtx.strokeStyle = '#ff0000';
+	bCtx.lineWidth = 6;
+	bCtx.strokeRect(20, 20, 80, 60);
+	assert.deepEqual(base.getPixelBuffer(), beforeZero);
+});
