@@ -20696,6 +20696,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3830_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3830_3830;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><template shadowrootmode=\"open\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s1330\"></slot></template></header></article>",
+			"<em data-m1564=\"&#xDA65;&#xE476;&#xE495;&amp;&lt;&gt;&quot;&apos;\" data-n1564=\"\u{03fa}\u{298e}\u{1f9b7}\"></em>",
+			"<area shape=\"rect\" coords=\"113,113,119,119\"/><label for=\"q\">v1330</label><link rel=\"manifest\" href=\"//f32.example/app.webmanifest\"/><input type=\"date\"/><meta name=\"robots\"/>",
+			"<svg><g><ellipse cx=\"93\" cy=\"91\" rx=\"90\" ry=\"89\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r2230=\"</script><style></style>\";</script><style>nav{content:\"</style>\"}</style>",
+			"<textarea><u>raw2230</u></textarea><title>t1330</title><iframe srcdoc=\"<i>s2230</i>\"></iframe>",
+			"<area shape=\"open&#x1330",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
