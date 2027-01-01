@@ -531,6 +531,27 @@ function assertRuleIndex(
 	return idx;
 }
 
+export interface VirtualCSSRuleList extends Array<VirtualCSSRule> {
+	item(index: number): VirtualCSSRule | null;
+}
+
+function createRuleList(): VirtualCSSRuleList {
+	const list = [] as unknown as VirtualCSSRuleList;
+	Object.defineProperty(list, 'item', {
+		value(index: number): VirtualCSSRule | null {
+			const idx = Math.trunc(Number(index));
+			if (!Number.isFinite(idx) || idx < 0 || idx >= list.length) {
+				return null;
+			}
+			return list[idx];
+		},
+		writable: true,
+		configurable: true,
+		enumerable: false,
+	});
+	return list;
+}
+
 export abstract class VirtualCSSRule {
 	get [Symbol.toStringTag](): string {
 		return 'CSSRule';
@@ -560,7 +581,7 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 	readonly type = VirtualCSSRule.STYLE_RULE;
 	selectorText: string;
 	readonly style: VirtualCSSStyleDeclaration;
-	readonly cssRules: VirtualCSSRule[] = [];
+	readonly cssRules: VirtualCSSRuleList = createRuleList();
 
 	constructor(
 		selectorText = '',
@@ -623,7 +644,7 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 	}
 	readonly type = VirtualCSSRule.MEDIA_RULE;
 	readonly media: VirtualMediaList;
-	readonly cssRules: VirtualCSSRule[] = [];
+	readonly cssRules: VirtualCSSRuleList = createRuleList();
 
 	constructor(conditionText = '', rules: VirtualCSSRule[] = []) {
 		super();
@@ -659,6 +680,12 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 	insertRule(rule: string, index = 0): number {
 		const idx = assertRuleIndex(index, this.cssRules.length, true);
 		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
+		if (parsed.type === VirtualCSSRule.IMPORT_RULE) {
+			throw new DOMException(
+				"Failed to execute 'insertRule' on 'CSSMediaRule': Failed to insert the rule.",
+				'HierarchyRequestError',
+			);
+		}
 		this.cssRules.splice(idx, 0, parsed);
 		this.parentStyleSheet?._notifyMutated();
 		return idx;
@@ -679,7 +706,7 @@ export class VirtualCSSSupportsRule extends VirtualCSSRule {
 	}
 	readonly type = VirtualCSSRule.SUPPORTS_RULE;
 	readonly conditionText: string;
-	readonly cssRules: VirtualCSSRule[] = [];
+	readonly cssRules: VirtualCSSRuleList = createRuleList();
 
 	constructor(conditionText = '', rules: VirtualCSSRule[] = []) {
 		super();
@@ -725,7 +752,7 @@ export class VirtualCSSLayerBlockRule extends VirtualCSSRule {
 	}
 	readonly type = 0;
 	readonly name: string;
-	readonly cssRules: VirtualCSSRule[] = [];
+	readonly cssRules: VirtualCSSRuleList = createRuleList();
 
 	constructor(name = '', rules: VirtualCSSRule[] = []) {
 		super();
@@ -796,7 +823,7 @@ export class VirtualCSSContainerRule extends VirtualCSSRule {
 	readonly conditionText: string;
 	readonly containerName: string;
 	readonly containerQuery: string;
-	readonly cssRules: VirtualCSSRule[] = [];
+	readonly cssRules: VirtualCSSRuleList = createRuleList();
 
 	constructor(conditionText = '', rules: VirtualCSSRule[] = []) {
 		super();
@@ -901,7 +928,7 @@ export class VirtualCSSKeyframesRule extends VirtualCSSRule {
 	}
 	readonly type = VirtualCSSRule.KEYFRAMES_RULE;
 	name: string;
-	readonly cssRules: VirtualCSSRule[] = [];
+	readonly cssRules: VirtualCSSRuleList = createRuleList();
 
 	constructor(name = '', rules: VirtualCSSRule[] = []) {
 		super();
@@ -1196,7 +1223,7 @@ export class VirtualCSSStyleSheet {
 		return 'CSSStyleSheet';
 	}
 	readonly type = 'text/css';
-	readonly cssRules: VirtualCSSRule[] = [];
+	readonly cssRules: VirtualCSSRuleList = createRuleList();
 	disabled: boolean;
 	readonly href: string | null;
 	readonly media: VirtualMediaList;
