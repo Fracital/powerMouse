@@ -333,19 +333,41 @@ export function createDirectAccess(
 		set1(
 			current: unknown,
 			name: string,
-			operate: ((cur: unknown, val: unknown) => unknown) | null | undefined,
+			operate:
+				| ((target: unknown, property: unknown, val: unknown) => unknown)
+				| null
+				| undefined,
 			write: (v: unknown) => unknown,
 			value: unknown,
 		): unknown {
-			const resolved =
-				name === 'location' && current === nativeLoc ? vLoc : current;
-			const next =
-				typeof operate === 'function' ? operate(resolved, value) : value;
-			if (name === 'location' && current === nativeLoc) {
-				vLoc.href = String(next);
-				return next;
+			const isLocation = name === 'location' && current === nativeLoc;
+			let val = isLocation ? vLoc : current;
+			if (typeof operate !== 'function') {
+				if (isLocation) {
+					vLoc.href = String(value);
+					return value;
+				}
+				return write(value);
 			}
-			return write(next);
+			const property = Symbol();
+			let assigned = false;
+			const wrapper = {
+				get [property]() {
+					return val;
+				},
+				set [property](v: unknown) {
+					val = v;
+					assigned = true;
+				},
+			};
+			const result = operate(wrapper, property, value);
+			if (!assigned) return result;
+			if (isLocation) {
+				vLoc.href = String(val);
+				return result;
+			}
+			write(val);
+			return result;
 		},
 		set2(
 			target: unknown,
@@ -356,8 +378,22 @@ export function createDirectAccess(
 			if (key === 'location') {
 				const targetLoc = locationForTarget(target);
 				if (targetLoc) {
-					targetLoc.href = String(value);
-					return value;
+					const property = Symbol();
+					let assigned = false;
+					let next: unknown = targetLoc;
+					const wrapper = {
+						get [property]() {
+							return targetLoc;
+						},
+						set [property](v: unknown) {
+							next = v;
+							assigned = true;
+						},
+					};
+					const result = assign(wrapper, property, value);
+					if (!assigned) return result;
+					targetLoc.href = String(next);
+					return result;
 				}
 			}
 			return assign(target, key, value);
@@ -542,12 +578,25 @@ export function createDirectAccess(
 		sset(
 			key: unknown,
 			_thisArg: unknown,
-			_read: unknown,
+			read: (k: unknown) => unknown,
 			write: (k: unknown, v: unknown) => unknown,
-			_op: unknown,
+			operate:
+				| ((target: unknown, property: unknown, value: unknown) => unknown)
+				| null
+				| undefined,
 			value: unknown,
 		) {
-			return write(key, value);
+			if (typeof operate !== 'function') return write(key, value);
+			const property = Symbol();
+			const wrapper = {
+				get [property]() {
+					return read(key);
+				},
+				set [property](v: unknown) {
+					write(key, v);
+				},
+			};
+			return operate(wrapper, property, value);
 		},
 		sref(
 			key: unknown,
