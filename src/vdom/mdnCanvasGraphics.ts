@@ -6183,7 +6183,8 @@ export class VirtualCanvasRenderingContext2D {
 			IS_LITTLE_ENDIAN &&
 			this._state.fillStyle instanceof VirtualCanvasGradient
 		) {
-			const clipMask = this._ensureClipMask();
+			const clipMask = this._state.clipMask;
+			const clipRect = this._state.clipRect;
 			const grad = this._state.fillStyle;
 			const stops = grad._getStops();
 			const stopCount = stops.length;
@@ -6208,10 +6209,16 @@ export class VirtualCanvasRenderingContext2D {
 				const right = w < 0 ? x : x + w;
 				const top = h < 0 ? y + h : y;
 				const bottom = h < 0 ? y : y + h;
-				const xStart = Math.max(0, Math.ceil(left - 0.5));
-				const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
-				const yStart = Math.max(0, Math.ceil(top - 0.5));
-				const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				let xStart = Math.max(0, Math.ceil(left - 0.5));
+				let xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+				let yStart = Math.max(0, Math.ceil(top - 0.5));
+				let yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				if (clipRect) {
+					if (clipRect[0] > xStart) xStart = clipRect[0];
+					if (clipRect[1] > yStart) yStart = clipRect[1];
+					if (clipRect[2] < xEnd) xEnd = clipRect[2];
+					if (clipRect[3] < yEnd) yEnd = clipRect[3];
+				}
 				if (xStart > xEnd || yStart > yEnd) return;
 				const u32 = new Uint32Array(
 					buf.buffer,
@@ -6536,10 +6543,16 @@ export class VirtualCanvasRenderingContext2D {
 				const right = w < 0 ? x : x + w;
 				const top = h < 0 ? y + h : y;
 				const bottom = h < 0 ? y : y + h;
-				const xStart = Math.max(0, Math.ceil(left - 0.5));
-				const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
-				const yStart = Math.max(0, Math.ceil(top - 0.5));
-				const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				let xStart = Math.max(0, Math.ceil(left - 0.5));
+				let xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+				let yStart = Math.max(0, Math.ceil(top - 0.5));
+				let yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				if (clipRect) {
+					if (clipRect[0] > xStart) xStart = clipRect[0];
+					if (clipRect[1] > yStart) yStart = clipRect[1];
+					if (clipRect[2] < xEnd) xEnd = clipRect[2];
+					if (clipRect[3] < yEnd) yEnd = clipRect[3];
+				}
 				if (xStart > xEnd || yStart > yEnd) return;
 				const u32 = new Uint32Array(
 					buf.buffer,
@@ -6819,7 +6832,7 @@ export class VirtualCanvasRenderingContext2D {
 					w,
 					h,
 					this._state.globalAlpha,
-					this._ensureClipMask(),
+					this._state.clipMask,
 				)
 			) {
 				return;
@@ -6835,7 +6848,8 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.fillStyle._isIdentityTransform() &&
 			this._state.fillStyle.source !== this.canvas
 		) {
-			const clipMask = this._ensureClipMask();
+			const clipMask = this._state.clipMask;
+			const clipRect = this._state.clipRect;
 			const pat = this._state.fillStyle;
 			const src = pat.source;
 			const sw = src.width;
@@ -6862,11 +6876,17 @@ export class VirtualCanvasRenderingContext2D {
 				const rep = pat.repetition;
 				const repeatX = rep === 'repeat' || rep === 'repeat-x';
 				const repeatY = rep === 'repeat' || rep === 'repeat-y';
-				const xStart = Math.max(0, Math.ceil(left - 0.5));
-				const xEndRaw = Math.min(cw - 1, Math.floor(right - 0.5));
+				let xStart = Math.max(0, Math.ceil(left - 0.5));
+				let xEndRaw = Math.min(cw - 1, Math.floor(right - 0.5));
+				let yStart = Math.max(0, Math.ceil(top - 0.5));
+				let yEndRaw = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				if (clipRect) {
+					if (clipRect[0] > xStart) xStart = clipRect[0];
+					if (clipRect[1] > yStart) yStart = clipRect[1];
+					if (clipRect[2] < xEndRaw) xEndRaw = clipRect[2];
+					if (clipRect[3] < yEndRaw) yEndRaw = clipRect[3];
+				}
 				const xEnd = repeatX ? xEndRaw : Math.min(xEndRaw, sw - 1);
-				const yStart = Math.max(0, Math.ceil(top - 0.5));
-				const yEndRaw = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
 				const yEnd = repeatY ? yEndRaw : Math.min(yEndRaw, sh - 1);
 				if (xStart > xEnd || yStart > yEnd) return;
 				const srcU32 = new Uint32Array(
@@ -13613,10 +13633,17 @@ export class VirtualCanvasRenderingContext2D {
 		const right = w < 0 ? x : x + w;
 		const top = h < 0 ? y + h : y;
 		const bottom = h < 0 ? y : y + h;
-		const xStart = Math.max(0, Math.ceil(left - 0.5));
-		const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
-		const yStart = Math.max(0, Math.ceil(top - 0.5));
-		const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+		let xStart = Math.max(0, Math.ceil(left - 0.5));
+		let xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+		let yStart = Math.max(0, Math.ceil(top - 0.5));
+		let yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+		const clipRect = this._state.clipRect;
+		if (clipRect) {
+			if (clipRect[0] > xStart) xStart = clipRect[0];
+			if (clipRect[1] > yStart) yStart = clipRect[1];
+			if (clipRect[2] < xEnd) xEnd = clipRect[2];
+			if (clipRect[3] < yEnd) yEnd = clipRect[3];
+		}
 		if (xStart > xEnd || yStart > yEnd) return true;
 		const srcU32 = new Uint32Array(
 			srcBuf.buffer,
@@ -14232,15 +14259,22 @@ export class VirtualCanvasRenderingContext2D {
 		const style = this._state.fillStyle;
 		const op = this._state.globalCompositeOperation;
 		const ga = this._state.globalAlpha;
-		const clipMask = this._ensureClipMask();
+		const clipMask = this._state.clipMask;
+		const clipRect = this._state.clipRect;
 		const left = w < 0 ? x + w : x;
 		const right = w < 0 ? x : x + w;
 		const top = h < 0 ? y + h : y;
 		const bottom = h < 0 ? y : y + h;
-		const xStart = Math.max(0, Math.ceil(left - 0.5));
-		const xEndRaw = Math.min(cw - 1, Math.floor(right - 0.5));
-		const yStart = Math.max(0, Math.ceil(top - 0.5));
-		const yEndRaw = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+		let xStart = Math.max(0, Math.ceil(left - 0.5));
+		let xEndRaw = Math.min(cw - 1, Math.floor(right - 0.5));
+		let yStart = Math.max(0, Math.ceil(top - 0.5));
+		let yEndRaw = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+		if (clipRect) {
+			if (clipRect[0] > xStart) xStart = clipRect[0];
+			if (clipRect[1] > yStart) yStart = clipRect[1];
+			if (clipRect[2] < xEndRaw) xEndRaw = clipRect[2];
+			if (clipRect[3] < yEndRaw) yEndRaw = clipRect[3];
+		}
 		if (xStart > xEndRaw || yStart > yEndRaw) return true;
 		const dstU32 = new Uint32Array(
 			dstBuf.buffer,
