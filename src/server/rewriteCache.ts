@@ -39,6 +39,7 @@ const LIMIT = 3000;
 const ENTRY_LIMIT = 48 * 1024 * 1024;
 const TOTAL_LIMIT = 512 * 1024 * 1024;
 const RECENT_EVICT_THRESHOLD = 32 * 1024 * 1024;
+const INLINE_KEY_BODY_LIMIT = 128 * 1024;
 /** the header an entry's size is kept in */
 const SIZE = 'x-stomp-size';
 /**
@@ -94,7 +95,7 @@ export class RewriteCache {
 	async key(parts: string[], body: Uint8Array<ArrayBuffer>): Promise<string> {
 		const head = ENCODER.encode(`${parts.join('\u0000')}\u0000`);
 		let bytes: Uint8Array<ArrayBuffer>;
-		if (body.byteLength <= 32768) {
+		if (body.byteLength <= INLINE_KEY_BODY_LIMIT) {
 			bytes = new Uint8Array(head.length + body.byteLength);
 			bytes.set(head);
 			bytes.set(body, head.length);
