@@ -2008,8 +2008,14 @@ function sanitizeColorSchemeValue(
 }
 
 function isTransparentCssBg(color: string, image: string): boolean {
-	const img = image.trim().toLowerCase();
-	if (img && img !== 'none') return false;
+	if (image.length > 0 && image !== 'none') {
+		const img = image.trim().toLowerCase();
+		if (img && img !== 'none') return false;
+	}
+	if (!color || color === 'transparent' || color === 'rgba(0, 0, 0, 0)') {
+		return true;
+	}
+	if (color.startsWith('rgb(') && color.indexOf('/') === -1) return false;
 	const c = color.trim().toLowerCase();
 	if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return true;
 	const slashIdx = c.indexOf('/');

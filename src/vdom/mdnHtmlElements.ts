@@ -325,7 +325,9 @@ function isInsideDatalist(el: VirtualElement): boolean {
 }
 
 function isButtonSubmitType(el: VirtualElement): boolean {
-	const t = (el.getAttribute('type') ?? 'submit').trim().toLowerCase();
+	const raw = el.getAttribute('type');
+	if (raw === null || raw === 'submit' || raw.length < 5) return true;
+	const t = raw.trim().toLowerCase();
 	return t !== 'button' && t !== 'reset';
 }
 
@@ -1486,13 +1488,30 @@ export class VirtualHTMLElement extends VirtualElement {
 			const cs = win?.getComputedStyle?.(el);
 			const computedPos = cs?.getPropertyValue?.('position') ?? cs?.position;
 			if (typeof computedPos === 'string') {
-				pos = computedPos.trim().toLowerCase();
+				pos =
+					computedPos === '' ||
+					computedPos === 'static' ||
+					computedPos === 'relative' ||
+					computedPos === 'absolute' ||
+					computedPos === 'fixed' ||
+					computedPos === 'sticky'
+						? computedPos
+						: computedPos.trim().toLowerCase();
 			}
 		} catch {
 			// Fall back to inline style below.
 		}
 		if (!pos) {
-			pos = el.style.getPropertyValue('position').trim().toLowerCase();
+			const rawPos = el.style.getPropertyValue('position');
+			pos =
+				rawPos === '' ||
+				rawPos === 'static' ||
+				rawPos === 'relative' ||
+				rawPos === 'absolute' ||
+				rawPos === 'fixed' ||
+				rawPos === 'sticky'
+					? rawPos
+					: rawPos.trim().toLowerCase();
 		}
 		return pos;
 	}
@@ -1595,16 +1614,23 @@ export class VirtualHTMLElement extends VirtualElement {
 		if (selfTag === 'html' || selfTag === 'body') return null;
 		const selfPos = this._getComputedPosition(this, doc);
 		if (selfPos === 'fixed') return null;
-		const selfDisp = this.style
-			.getPropertyValue('display')
-			.trim()
-			.toLowerCase();
-		if (selfDisp === 'none') return null;
+		const selfDisp = this.style.getPropertyValue('display');
+		if (
+			selfDisp.length >= 4 &&
+			(selfDisp === 'none' || selfDisp.trim().toLowerCase() === 'none')
+		) {
+			return null;
+		}
 		let cur: VirtualElement | null = this.parentElement;
 		while (cur) {
 			if (cur.hidden) return null;
-			const disp = cur.style.getPropertyValue('display').trim().toLowerCase();
-			if (disp === 'none') return null;
+			const disp = cur.style.getPropertyValue('display');
+			if (
+				disp.length >= 4 &&
+				(disp === 'none' || disp.trim().toLowerCase() === 'none')
+			) {
+				return null;
+			}
 			cur = cur.parentElement;
 		}
 		let ancestor: VirtualElement | null = this.parentElement;

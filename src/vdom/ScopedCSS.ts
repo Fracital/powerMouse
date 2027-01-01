@@ -9090,6 +9090,13 @@ export class ScopedStyleEngine {
 					const resolved = hasVarFunction(raw)
 						? resolveVarFunctions(raw, propLookup)
 						: raw;
+					if (
+						resolved === '0' ||
+						resolved === 'none' ||
+						resolved === 'hidden'
+					) {
+						return 0;
+					}
 					const lower = resolved.trim().toLowerCase();
 					if (lower === 'none' || lower === 'hidden' || lower === '0') return 0;
 					const isAbsLengthToken = (s: string): boolean => {
@@ -9212,7 +9219,8 @@ export class ScopedStyleEngine {
 					: raw;
 				if (
 					(key === 'width' || key === 'height') &&
-					resolved.trim().toLowerCase() === 'auto'
+					resolved.length >= 4 &&
+					(resolved === 'auto' || resolved.trim().toLowerCase() === 'auto')
 				) {
 					const used = resolveUsedBoxDimension(key);
 					if (used !== null) return used;
