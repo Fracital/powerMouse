@@ -242,7 +242,9 @@ function getTreeRoot(node: VirtualNode): VirtualNode {
 
 function resolveFormOwner(el: VirtualElement): VirtualHTMLFormElement | null {
 	const formId = el.getAttribute('form');
-	if (formId && el.ownerDocument) {
+	if (formId !== null) {
+		if (!formId) return null;
+		if (!el.ownerDocument) return null;
 		const target = el.ownerDocument.getElementById(formId);
 		if (
 			target instanceof VirtualHTMLFormElement ||
