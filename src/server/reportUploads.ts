@@ -31,7 +31,8 @@ const MAX_GROUP_REPORTS = 100;
 const MAX_SORT_DEPTH = 16;
 const RESOLVED = Promise.resolve();
 const isLoopbackHost = (host: string): boolean => {
-	if (host === 'localhost' || host === '[::1]') return true;
+	if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]')
+		return true;
 	const len = host.length;
 	if (
 		len < 9 ||
