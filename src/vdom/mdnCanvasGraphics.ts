@@ -13386,7 +13386,10 @@ export class VirtualCanvasRenderingContext2D {
 							(last.color.r & 255)) >>>
 							0,
 					)
-				: null;
+				: stopCount >= 3
+					? buildGradLut256Alpha(stops)
+					: null;
+			const gaScale = ga / 255;
 			const firstOff = first.offset;
 			const lastOff = last.offset;
 			const kind = style.kind;
@@ -13442,7 +13445,7 @@ export class VirtualCanvasRenderingContext2D {
 							sp & 255,
 							(sp >>> 8) & 255,
 							(sp >>> 16) & 255,
-							ga,
+							allOpaque ? ga : (sp >>> 24) * gaScale,
 						);
 						continue;
 					}
@@ -13605,20 +13608,22 @@ export class VirtualCanvasRenderingContext2D {
 			}
 		}
 		const gradMultiLut =
-			gradAllOpaque && stops && first && last
-				? buildGradLut256(
-						stops,
-						(0xff000000 |
-							((first.color.b & 255) << 16) |
-							((first.color.g & 255) << 8) |
-							(first.color.r & 255)) >>>
-							0,
-						(0xff000000 |
-							((last.color.b & 255) << 16) |
-							((last.color.g & 255) << 8) |
-							(last.color.r & 255)) >>>
-							0,
-					)
+			stops && first && last && stopCount >= 3
+				? gradAllOpaque
+					? buildGradLut256(
+							stops,
+							(0xff000000 |
+								((first.color.b & 255) << 16) |
+								((first.color.g & 255) << 8) |
+								(first.color.r & 255)) >>>
+								0,
+							(0xff000000 |
+								((last.color.b & 255) << 16) |
+								((last.color.g & 255) << 8) |
+								(last.color.r & 255)) >>>
+								0,
+						)
+					: buildGradLut256Alpha(stops)
 				: null;
 		const kind = grad ? grad.kind : '';
 		const twoPi = Math.PI * 2;
@@ -13737,7 +13742,7 @@ export class VirtualCanvasRenderingContext2D {
 								sp & 255,
 								(sp >>> 8) & 255,
 								(sp >>> 16) & 255,
-								ga,
+								gradAllOpaque ? ga : (sp >>> 24) * patGaScale,
 							);
 							continue;
 						}
@@ -14876,7 +14881,8 @@ export class VirtualCanvasRenderingContext2D {
 		const last = stops[stopCount - 1];
 		const isTwoStop = stopCount === 2;
 		let multiLut: Uint32Array | null = null;
-		if (!isTwoStop) {
+		let multiLutOpaque = false;
+		if (!isTwoStop && stopCount >= 3) {
 			let allOpaque = true;
 			for (let s = 0; s < stopCount; s++) {
 				if (stops[s].color.a !== 1) {
@@ -14884,6 +14890,7 @@ export class VirtualCanvasRenderingContext2D {
 					break;
 				}
 			}
+			multiLutOpaque = allOpaque;
 			if (allOpaque) {
 				multiLut = buildGradLut256(
 					stops,
@@ -14898,6 +14905,8 @@ export class VirtualCanvasRenderingContext2D {
 						(last.color.r & 255)) >>>
 						0,
 				);
+			} else {
+				multiLut = buildGradLut256Alpha(stops);
 			}
 		}
 		const o0 = first.offset;
@@ -14996,7 +15005,7 @@ export class VirtualCanvasRenderingContext2D {
 					sr = sp & 255;
 					sg = (sp >>> 8) & 255;
 					sb = (sp >>> 16) & 255;
-					sa = alpha;
+					sa = multiLutOpaque ? alpha : (sp >>> 24) * inv255 * alpha;
 				} else {
 					sr = r1;
 					sg = g1;
