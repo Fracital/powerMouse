@@ -764,6 +764,197 @@ export class VirtualCSSLayerBlockRule extends VirtualCSSRule {
 	}
 }
 
+export class VirtualCSSLayerStatementRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSLayerStatementRule';
+	}
+	readonly type = 0;
+	readonly nameList: string[];
+
+	constructor(prelude = '') {
+		super();
+		const names: string[] = [];
+		for (const part of String(prelude).split(',')) {
+			const trimmed = part.trim();
+			if (trimmed) names.push(trimmed);
+		}
+		this.nameList = names;
+	}
+
+	get cssText(): string {
+		return this.nameList.length > 0
+			? `@layer ${this.nameList.join(', ')};`
+			: '@layer;';
+	}
+}
+
+export class VirtualCSSContainerRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSContainerRule';
+	}
+	readonly type = 0;
+	readonly conditionText: string;
+	readonly containerName: string;
+	readonly containerQuery: string;
+	readonly cssRules: VirtualCSSRule[] = [];
+
+	constructor(conditionText = '', rules: VirtualCSSRule[] = []) {
+		super();
+		const trimmed = String(conditionText).trim();
+		this.conditionText = trimmed;
+		const parenIdx = trimmed.indexOf('(');
+		if (parenIdx > 0) {
+			this.containerName = trimmed.slice(0, parenIdx).trim();
+			this.containerQuery = trimmed.slice(parenIdx).trim();
+		} else {
+			this.containerName = '';
+			this.containerQuery = trimmed;
+		}
+		for (const r of rules) {
+			r.parentRule = this;
+			this.cssRules.push(r);
+		}
+	}
+
+	get cssText(): string {
+		const rules = this.cssRules;
+		let inner = '';
+		for (let i = 0; i < rules.length; i++) {
+			if (i > 0) inner += ' ';
+			inner += rules[i].cssText;
+		}
+		return inner
+			? `@container ${this.conditionText} { ${inner} }`
+			: `@container ${this.conditionText} {}`;
+	}
+
+	insertRule(rule: string, index = 0): number {
+		const idx = assertRuleIndex(index, this.cssRules.length, true);
+		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
+		this.cssRules.splice(idx, 0, parsed);
+		this.parentStyleSheet?._notifyMutated();
+		return idx;
+	}
+
+	deleteRule(index: number): void {
+		const idx = assertRuleIndex(index, this.cssRules.length, false);
+		const [removed] = this.cssRules.splice(idx, 1);
+		removed.parentRule = null;
+		removed.parentStyleSheet = null;
+		this.parentStyleSheet?._notifyMutated();
+	}
+}
+
+export class VirtualCSSKeyframesRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSKeyframesRule';
+	}
+	readonly type = VirtualCSSRule.KEYFRAMES_RULE;
+	name: string;
+	readonly cssRules: VirtualCSSRule[] = [];
+
+	constructor(name = '', rules: VirtualCSSRule[] = []) {
+		super();
+		this.name = String(name).trim();
+		for (const r of rules) {
+			r.parentRule = this;
+			this.cssRules.push(r);
+		}
+	}
+
+	get cssText(): string {
+		const rules = this.cssRules;
+		let inner = '';
+		for (let i = 0; i < rules.length; i++) {
+			if (i > 0) inner += ' ';
+			inner += rules[i].cssText;
+		}
+		return inner
+			? `@keyframes ${this.name} { ${inner} }`
+			: `@keyframes ${this.name} {}`;
+	}
+
+	appendRule(rule: string): void {
+		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
+		this.cssRules.push(parsed);
+		this.parentStyleSheet?._notifyMutated();
+	}
+
+	deleteRule(select: string): void {
+		const key = String(select).trim();
+		for (let i = this.cssRules.length - 1; i >= 0; i--) {
+			const r = this.cssRules[i] as VirtualCSSStyleRule;
+			if (r.selectorText === key) {
+				this.cssRules.splice(i, 1);
+				r.parentRule = null;
+				r.parentStyleSheet = null;
+				this.parentStyleSheet?._notifyMutated();
+				return;
+			}
+		}
+	}
+
+	findRule(select: string): VirtualCSSRule | null {
+		const key = String(select).trim();
+		for (let i = this.cssRules.length - 1; i >= 0; i--) {
+			const r = this.cssRules[i] as VirtualCSSStyleRule;
+			if (r.selectorText === key) return r;
+		}
+		return null;
+	}
+}
+
+const IMPORT_PRELUDE_RE =
+	/^(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)|"([^"]*)"|'([^']*)')([\s\S]*)$/i;
+
+export class VirtualCSSImportRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSImportRule';
+	}
+	readonly type = VirtualCSSRule.IMPORT_RULE;
+	readonly href: string;
+	readonly media: VirtualMediaList;
+	readonly layerName: string | null;
+	readonly supportsText: string | null;
+	styleSheet: VirtualCSSStyleSheet | null = null;
+
+	constructor(prelude = '') {
+		super();
+		const trimmed = String(prelude).trim();
+		const m = IMPORT_PRELUDE_RE.exec(trimmed);
+		this.href = m ? (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '') : '';
+		let rest = m ? m[6].trim() : '';
+		let layerName: string | null = null;
+		let supportsText: string | null = null;
+		const layerMatch = /^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i.exec(rest);
+		if (layerMatch) {
+			layerName = (layerMatch[1] ?? '').trim();
+			rest = rest.slice(layerMatch[0].length).trim();
+		}
+		const supportsMatch = /^supports\(\s*([\s\S]*?)\s*\)(?:\s+|$)/i.exec(rest);
+		if (supportsMatch) {
+			supportsText = supportsMatch[1].trim();
+			rest = rest.slice(supportsMatch[0].length).trim();
+		}
+		this.layerName = layerName;
+		this.supportsText = supportsText;
+		this.media = new VirtualMediaList(rest);
+	}
+
+	get cssText(): string {
+		let out = `@import url("${this.href}")`;
+		if (this.layerName !== null) {
+			out += this.layerName ? ` layer(${this.layerName})` : ' layer';
+		}
+		if (this.supportsText !== null) {
+			out += ` supports(${this.supportsText})`;
+		}
+		const mt = this.media.mediaText;
+		if (mt) out += ` ${mt}`;
+		return `${out};`;
+	}
+}
+
 export class VirtualCSSGenericRule extends VirtualCSSRule {
 	override get [Symbol.toStringTag](): string {
 		return 'CSSRule';
@@ -840,6 +1031,48 @@ function astNodeToVirtualRule(
 			layerRule.cssRules.push(astNodeToVirtualRule(child, sheet, layerRule));
 		}
 		return layerRule;
+	}
+
+	if (lowerName === 'layer') {
+		const layerStmt = new VirtualCSSLayerStatementRule(atNode.prelude);
+		layerStmt.parentStyleSheet = sheet;
+		layerStmt.parentRule = parentRule;
+		return layerStmt;
+	}
+
+	if (lowerName === 'container') {
+		const containerRule = new VirtualCSSContainerRule(atNode.prelude);
+		containerRule.parentStyleSheet = sheet;
+		containerRule.parentRule = parentRule;
+		if (atNode.block) {
+			for (const child of atNode.block) {
+				containerRule.cssRules.push(
+					astNodeToVirtualRule(child, sheet, containerRule),
+				);
+			}
+		}
+		return containerRule;
+	}
+
+	if (lowerName === 'keyframes') {
+		const keyframesRule = new VirtualCSSKeyframesRule(atNode.prelude);
+		keyframesRule.parentStyleSheet = sheet;
+		keyframesRule.parentRule = parentRule;
+		const kfNodes =
+			atNode.block ?? (atNode.rawBlock ? parseStylesheet(atNode.rawBlock) : []);
+		for (const child of kfNodes) {
+			keyframesRule.cssRules.push(
+				astNodeToVirtualRule(child, sheet, keyframesRule),
+			);
+		}
+		return keyframesRule;
+	}
+
+	if (lowerName === 'import') {
+		const importRule = new VirtualCSSImportRule(atNode.prelude);
+		importRule.parentStyleSheet = sheet;
+		importRule.parentRule = parentRule;
+		return importRule;
 	}
 
 	let typeCode: number = 0;
