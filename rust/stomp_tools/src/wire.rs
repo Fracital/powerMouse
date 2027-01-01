@@ -21660,4 +21660,47 @@ mod tests {
 			assert_eq!(p.payload, s.as_bytes());
 		}
 	}
+
+	#[test]
+	fn wire_200_wave3009_manifest_path_json_headers_lz4_ws_fuzz() {
+		let mut state: u32 = 0x3009_3009;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let payloads = [
+			"{\"manifest_version\":3,\"name\":\"w3009\",\"paths\":[\"../a387\",\"/b380//c382\",\"\\0\"]}",
+			"/srv/zone/../../etc/hash?q=%2f&r=%2e%2e%2f",
+			"X-Wave-3009: ok\r\nSet-Cookie: tk=3009; Path=/v718; SameSite=Lax; Secure; HttpOnly",
+			"https://xn--mglt4a4j.example/%C5%95?json=%7B%22prototype%22%3A718%7D",
+			"lz4-manifest-3009-3009-3009-3009-3009-3009-\u{0303}\u{2815}",
+		];
+		for i in 0..200u32 {
+			let n = next();
+			let s = payloads[(n as usize) % payloads.len()];
+			let mut m = BTreeMap::new();
+			m.insert("h".to_string(), WireValue::String(s.to_string()));
+			m.insert("n".to_string(), WireValue::Int32(n as i32));
+			m.insert("raw".to_string(), WireValue::Bytes(s.as_bytes().to_vec()));
+			let v = WireValue::Object(m);
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &v, i as u16, (i & 1) == 0).expect("enc ok");
+			let dec = decode_wire_message(&frame).expect("dec ok");
+			assert_eq!(dec.payload, v);
+			if frame.len() > 1 {
+				let cut = 1 + ((n as usize) % (frame.len() - 1));
+				assert!(decode_wire_message(&frame[..cut]).is_err());
+			}
+			let mask = if (i & 2) == 0 { Some([n as u8; 4]) } else { None };
+			let fin = (i & 4) != 0;
+			let opcode = if (i & 8) == 0 { 1 } else { 2 };
+			let ws = ws_encode_frame(fin, opcode, s.as_bytes(), mask);
+			let (p, c) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(c, ws.len());
+			assert_eq!(p.fin, fin);
+			assert_eq!(p.opcode, opcode);
+			assert_eq!(p.payload, s.as_bytes());
+		}
+	}
 }
