@@ -4053,70 +4053,73 @@ function isSupportedMseMime(mimeType: string): boolean {
 		return !requiresCodecs;
 	}
 
-	const rawParams = trimmed.slice(semiIdx + 1).trim();
-
 	let sawCodecs = false;
-	const parsedCodecs: string[] = [];
-	if (rawParams) {
-		const parts = rawParams.split(';');
-		for (const rawPart of parts) {
-			const part = rawPart.trim();
-			if (!part) continue;
+	const trackParsed = Boolean(hostMseCodecsMap && hostMseFamilySupport);
+	let parsedCodecs: string[] | null = null;
+	const tLen = trimmed.length;
+	let pStart = semiIdx + 1;
+	while (pStart < tLen) {
+		const pEnd = trimmed.indexOf(';', pStart);
+		const partEnd = pEnd === -1 ? tLen : pEnd;
+		const part = trimmed.slice(pStart, partEnd).trim();
+		if (part) {
 			const eqIdx = part.indexOf('=');
 			if (eqIdx === -1) return false;
 			const key = part.slice(0, eqIdx).trim().toLowerCase();
-			let val = part.slice(eqIdx + 1).trim();
-			if (
-				(val.startsWith('"') && val.endsWith('"')) ||
-				(val.startsWith("'") && val.endsWith("'"))
-			) {
-				val = val.slice(1, -1).trim();
-			}
-			if (key !== 'codecs') continue;
-			sawCodecs = true;
-			if (!val) return false;
-			const codecs: string[] = [];
-			let cStart = 0;
-			for (;;) {
-				const comma = val.indexOf(',', cStart);
-				const part = (
-					comma === -1 ? val.slice(cStart) : val.slice(cStart, comma)
-				).trim();
-				if (!part) return false;
-				codecs.push(part);
-				if (comma === -1) break;
-				cStart = comma + 1;
-			}
-			for (const codec of codecs) {
-				parsedCodecs.push(codec);
-				if (subtype === 'mp4' || subtype === 'mp2t') {
-					const ok =
-						kind === 'video'
-							? MSE_VIDEO_CODECS_MP4_RE.test(codec) ||
-								MSE_AUDIO_CODECS_MP4_RE.test(codec)
-							: MSE_AUDIO_CODECS_MP4_RE.test(codec);
-					if (!ok) return false;
-				} else if (subtype === 'webm') {
-					const ok =
-						kind === 'video'
-							? MSE_VIDEO_CODECS_WEBM_RE.test(codec) ||
-								MSE_AUDIO_CODECS_WEBM_RE.test(codec)
-							: MSE_AUDIO_CODECS_WEBM_RE.test(codec);
-					if (!ok) return false;
-				} else if (subtype === 'ogg') {
-					const ok =
-						kind === 'video'
-							? MSE_VIDEO_CODECS_OGG_RE.test(codec) ||
-								MSE_AUDIO_CODECS_OGG_RE.test(codec)
-							: MSE_AUDIO_CODECS_OGG_RE.test(codec);
-					if (!ok) return false;
-				} else {
-					if (kind !== 'audio' || !MSE_AUDIO_CODECS_STANDALONE_RE.test(codec)) {
-						return false;
+			if (key === 'codecs') {
+				let val = part.slice(eqIdx + 1).trim();
+				if (
+					(val.startsWith('"') && val.endsWith('"')) ||
+					(val.startsWith("'") && val.endsWith("'"))
+				) {
+					val = val.slice(1, -1).trim();
+				}
+				sawCodecs = true;
+				if (!val) return false;
+				let cStart = 0;
+				for (;;) {
+					const comma = val.indexOf(',', cStart);
+					const codec = (
+						comma === -1 ? val.slice(cStart) : val.slice(cStart, comma)
+					).trim();
+					if (!codec) return false;
+					if (subtype === 'mp4' || subtype === 'mp2t') {
+						const ok =
+							kind === 'video'
+								? MSE_VIDEO_CODECS_MP4_RE.test(codec) ||
+									MSE_AUDIO_CODECS_MP4_RE.test(codec)
+								: MSE_AUDIO_CODECS_MP4_RE.test(codec);
+						if (!ok) return false;
+					} else if (subtype === 'webm') {
+						const ok =
+							kind === 'video'
+								? MSE_VIDEO_CODECS_WEBM_RE.test(codec) ||
+									MSE_AUDIO_CODECS_WEBM_RE.test(codec)
+								: MSE_AUDIO_CODECS_WEBM_RE.test(codec);
+						if (!ok) return false;
+					} else if (subtype === 'ogg') {
+						const ok =
+							kind === 'video'
+								? MSE_VIDEO_CODECS_OGG_RE.test(codec) ||
+									MSE_AUDIO_CODECS_OGG_RE.test(codec)
+								: MSE_AUDIO_CODECS_OGG_RE.test(codec);
+						if (!ok) return false;
+					} else {
+						if (
+							kind !== 'audio' ||
+							!MSE_AUDIO_CODECS_STANDALONE_RE.test(codec)
+						) {
+							return false;
+						}
 					}
+					if (trackParsed) (parsedCodecs ??= []).push(codec);
+					if (comma === -1) break;
+					cStart = comma + 1;
 				}
 			}
 		}
+		if (pEnd === -1) break;
+		pStart = pEnd + 1;
 	}
 	if (requiresCodecs && !sawCodecs) return false;
 	const nativeMs = (
@@ -4135,7 +4138,7 @@ function isSupportedMseMime(mimeType: string): boolean {
 		const exactKey = normalizeMimeLookupKey(trimmed);
 		if (Object.prototype.hasOwnProperty.call(hostMseCodecsMap, exactKey)) {
 			if (!hostMseCodecsMap[exactKey]) return false;
-		} else if (hostMseFamilySupport) {
+		} else if (hostMseFamilySupport && parsedCodecs) {
 			const lowerEssence = essence.toLowerCase();
 			for (let i = 0; i < parsedCodecs.length; i++) {
 				const fam = mseCodecFamilyKey(lowerEssence, parsedCodecs[i]);
