@@ -31,7 +31,7 @@ const isAsciiDigits = (value: string): boolean => {
 };
 
 const LANG_VALUE_RE = /^[0-9A-Za-z *,\-.;=]*$/;
-const RANGE_VALUE_RE = /^bytes=\d+-\d*$/;
+const RANGE_VALUE_RE = /^bytes=(\d+)-(\d*)$/;
 
 // bytes no safelisted request header value may hold
 // (https://fetch.spec.whatwg.org/#cors-unsafe-request-header-byte)
@@ -62,8 +62,12 @@ function safelisted(name: string, value: string): boolean {
 				essence === 'text/plain'
 			);
 		}
-		case 'range':
-			return RANGE_VALUE_RE.test(value);
+		case 'range': {
+			const match = RANGE_VALUE_RE.exec(value);
+			if (!match) return false;
+			if (match[2] !== '' && Number(match[2]) < Number(match[1])) return false;
+			return true;
+		}
 		default:
 			return false;
 	}
