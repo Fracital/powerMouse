@@ -10392,6 +10392,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1898_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1898_1898;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><header><template shadowrootmode=\"closed\" shadowrootserializable shadowrootslotassignment=\"named\"><slot name=\"s398\"></slot></template></header></section>",
+			"<div data-j297=\"&#xD83D;&#xDE58;&#xDFEE;&#x11002E;&amp;&lt;&gt;&quot;&apos;\" data-k297=\"\u{00f0}\u{2636}\u{1f658}\"></div>",
+			"<hr/><meter value=\"0.78\" min=\"0\" max=\"1\">78%</meter><link rel=\"modulepreload\" href=\"https://u.test/m.js\"/><input type=\"email\"/><track/>",
+			"<svg><defs><line x1=\"0\" y1=\"0\" x2=\"12\" y2=\"6\" stroke=\"teal\" fill=\"none\"/></defs></svg>",
+			"<script>const q298=\"</script><listing></listing>\";</script><style>dt{content:\"</style>\"}</style>",
+			"<textarea><code>raw298</code></textarea><title>t398</title><iframe srcdoc=\"<em>e298</em>\"></iframe>",
+			"<video poster=\"open&#x398",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
