@@ -18,6 +18,17 @@ import {
 import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
 import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
+
+function toStringArray(arr: readonly unknown[]): string[] {
+	const n = arr.length;
+	if (n === 0) return [];
+	const out: string[] = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const v = arr[i];
+		out[i] = typeof v === 'string' ? v : String(v);
+	}
+	return out;
+}
 import {
 	buildSsrNodeMap,
 	installHeapSuspendRuntime,
@@ -6235,7 +6246,7 @@ export class VdomWorkerRuntime {
 					referrer:
 						typeof data.referrer === 'string' ? data.referrer : undefined,
 					ancestorOrigins: Array.isArray(data.ancestorOrigins)
-						? data.ancestorOrigins.map((o) => String(o))
+						? toStringArray(data.ancestorOrigins)
 						: undefined,
 					siblingFrames: Array.isArray(data.siblingFrames)
 						? data.siblingFrames
@@ -6254,7 +6265,7 @@ export class VdomWorkerRuntime {
 					language:
 						typeof data.language === 'string' ? data.language : undefined,
 					languages: Array.isArray(data.languages)
-						? data.languages.map((l) => String(l))
+						? toStringArray(data.languages)
 						: undefined,
 					platform:
 						typeof data.platform === 'string' ? data.platform : undefined,
@@ -9561,7 +9572,7 @@ export class VdomWorkerRuntime {
 		this.windowName = typeof msg.windowName === 'string' ? msg.windowName : '';
 		this.referrer = typeof msg.referrer === 'string' ? msg.referrer : '';
 		this.ancestorOrigins = Array.isArray(msg.ancestorOrigins)
-			? msg.ancestorOrigins.map((o) => String(o))
+			? toStringArray(msg.ancestorOrigins)
 			: [];
 		this.siblingFrames = Array.isArray(msg.siblingFrames)
 			? msg.siblingFrames.map((s) => ({

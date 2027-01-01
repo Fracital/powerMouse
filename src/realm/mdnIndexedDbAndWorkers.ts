@@ -19,6 +19,17 @@ import { StompRealm, type StompRealmOptions } from './StompRealm';
 // Shared helpers: DOMException, cloning, origin normalization, EventTarget
 // ---------------------------------------------------------------------------
 
+function toStringArray(arr: readonly unknown[]): string[] {
+	const n = arr.length;
+	if (n === 0) return [];
+	const out: string[] = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const v = arr[i];
+		out[i] = typeof v === 'string' ? v : String(v);
+	}
+	return out;
+}
+
 function createDOMException(message: string, name: string): Error {
 	if (typeof DOMException === 'function') {
 		return new DOMException(message, name);
@@ -1642,7 +1653,7 @@ export class VirtualIDBObjectStore {
 			);
 		}
 		const normalizedKeyPath = Array.isArray(keyPath)
-			? keyPath.map((k) => String(k))
+			? toStringArray(keyPath)
 			: String(keyPath);
 		if (Array.isArray(normalizedKeyPath) && normalizedKeyPath.length === 0) {
 			throw createDOMException(
@@ -2070,7 +2081,7 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 			rawKeyPath === undefined || rawKeyPath === null
 				? null
 				: Array.isArray(rawKeyPath)
-					? rawKeyPath.map((k) => String(k))
+					? toStringArray(rawKeyPath)
 					: String(rawKeyPath);
 		if (Array.isArray(keyPath) && keyPath.length === 0) {
 			throw createDOMException(

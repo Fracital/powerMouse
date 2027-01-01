@@ -422,6 +422,27 @@ export type {
 const HEX_CHARS = '0123456789abcdef';
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
+const BCP47_LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+
+function buildAcceptLanguage(): string {
+	if (typeof navigator === 'undefined') return 'en-US,en;q=0.9';
+	const langs = navigator.languages;
+	if (langs && langs.length > 0) {
+		let out = '';
+		for (let i = 0; i < langs.length; i++) {
+			const raw = langs[i];
+			let s = (typeof raw === 'string' ? raw : String(raw)).trim();
+			if (s.includes('_')) s = s.replace(/_/g, '-');
+			if (BCP47_LANG_RE.test(s)) out = out ? `${out},${s}` : s;
+		}
+		return out || 'en-US,en;q=0.9';
+	}
+	const single = navigator.language;
+	if (!single) return 'en-US,en;q=0.9';
+	let s = String(single).trim();
+	if (s.includes('_')) s = s.replace(/_/g, '-');
+	return BCP47_LANG_RE.test(s) ? s : 'en-US,en;q=0.9';
+}
 
 function bytesToHex(bytes: Uint8Array): string {
 	let out = '';
@@ -7210,21 +7231,7 @@ export class StompController extends EventTarget {
 				headers.push(['accept', reqInit.acceptDefault]);
 			}
 			if (!hasAcceptLanguage) {
-				const bcp47 = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
-				const rawLangs =
-					typeof navigator !== 'undefined'
-						? navigator.languages?.length
-							? Array.from(navigator.languages)
-							: navigator.language
-								? [navigator.language]
-								: []
-						: [];
-				const validLangs = rawLangs
-					.map((l) => String(l).trim().replace(/_/g, '-'))
-					.filter((l) => bcp47.test(l));
-				const lang =
-					validLangs.length > 0 ? validLangs.join(',') : 'en-US,en;q=0.9';
-				headers.push(['accept-language', lang]);
+				headers.push(['accept-language', buildAcceptLanguage()]);
 			}
 			const ua =
 				this.config.userAgent ||
@@ -8692,22 +8699,7 @@ export class StompController extends EventTarget {
 							reqHeaders.push(['user-agent', this.config.userAgent]);
 						}
 						if (!hasAcceptLanguage) {
-							const bcp47 = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
-							const rawLangs =
-								typeof navigator !== 'undefined'
-									? navigator.languages?.length
-										? Array.from(navigator.languages)
-										: navigator.language
-											? [navigator.language]
-											: []
-									: [];
-							const validLangs = rawLangs
-								.map((l) => String(l).trim().replace(/_/g, '-'))
-								.filter((l) => bcp47.test(l));
-							reqHeaders.push([
-								'accept-language',
-								validLangs.length > 0 ? validLangs.join(',') : 'en-US,en;q=0.9',
-							]);
+							reqHeaders.push(['accept-language', buildAcceptLanguage()]);
 						}
 						if (!hasCookie && this.isReady) {
 							const cookieVal = await this.cookies

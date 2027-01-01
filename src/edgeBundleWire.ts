@@ -536,13 +536,24 @@ export function decodeDomSnapshotPayload(
 			? { colorScheme: raw.colorScheme }
 			: {}),
 		executedScripts: Array.isArray(raw.executedScripts)
-			? raw.executedScripts.map((s) => String(s))
+			? toStringArray(raw.executedScripts)
 			: [],
 		inlineStyles: Array.isArray(raw.inlineStyles)
-			? raw.inlineStyles.map((s) => String(s))
+			? toStringArray(raw.inlineStyles)
 			: [],
 		ssrNodeCount: typeof raw.ssrNodeCount === 'number' ? raw.ssrNodeCount : 0,
 	};
+}
+
+function toStringArray(arr: readonly unknown[]): string[] {
+	const n = arr.length;
+	if (n === 0) return [];
+	const out: string[] = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const v = arr[i];
+		out[i] = typeof v === 'string' ? v : String(v);
+	}
+	return out;
 }
 
 /**
@@ -641,7 +652,7 @@ export function decodeStateHydratePayload(
 	return {
 		version: 1,
 		executedScripts: Array.isArray(raw.executedScripts)
-			? raw.executedScripts.map((s) => String(s))
+			? toStringArray(raw.executedScripts)
 			: [],
 		globals:
 			raw.globals &&
@@ -650,9 +661,7 @@ export function decodeStateHydratePayload(
 				? (raw.globals as Record<string, unknown>)
 				: {},
 		storage: { localStorage, sessionStorage },
-		cookies: Array.isArray(raw.cookies)
-			? raw.cookies.map((c) => String(c))
-			: [],
+		cookies: Array.isArray(raw.cookies) ? toStringArray(raw.cookies) : [],
 		pendingTimers: Array.isArray(raw.pendingTimers)
 			? (raw.pendingTimers as SerializedPendingTimer[])
 			: [],

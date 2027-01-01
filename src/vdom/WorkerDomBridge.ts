@@ -13559,9 +13559,21 @@ export function installWorkerDomGlobals(
 
 				let normalizedProtocols: string | string[] | undefined;
 				if (protocols !== undefined) {
-					normalizedProtocols = Array.isArray(protocols)
-						? protocols.map((p) => String(p))
-						: String(protocols);
+					if (Array.isArray(protocols)) {
+						const n = protocols.length;
+						if (n === 0) {
+							normalizedProtocols = [];
+						} else {
+							const out: string[] = new Array(n);
+							for (let i = 0; i < n; i++) {
+								const p = protocols[i];
+								out[i] = typeof p === 'string' ? p : String(p);
+							}
+							normalizedProtocols = out;
+						}
+					} else {
+						normalizedProtocols = String(protocols);
+					}
 				}
 
 				this._wsId = nextBridgeWsId++;
