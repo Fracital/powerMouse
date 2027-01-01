@@ -1,3 +1,4 @@
+import { decodeBase64, encodeBase64 } from '../base64';
 import {
 	DEFAULT_KDF_ITERATIONS,
 	type EncryptedCipherPayload,
@@ -41,44 +42,12 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 	return copy.buffer;
 }
 
-const B64_TABLE =
-	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
 export function bytesToBase64(bytes: Uint8Array): string {
-	const len = bytes.length;
-	let out = '';
-	const rem = len % 3;
-	const end = len - rem;
-	for (let i = 0; i < end; i += 3) {
-		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-		out +=
-			B64_TABLE[(n >> 18) & 63] +
-			B64_TABLE[(n >> 12) & 63] +
-			B64_TABLE[(n >> 6) & 63] +
-			B64_TABLE[n & 63];
-	}
-	if (rem === 1) {
-		const n = bytes[end] << 16;
-		out += B64_TABLE[(n >> 18) & 63] + B64_TABLE[(n >> 12) & 63] + '==';
-	} else if (rem === 2) {
-		const n = (bytes[end] << 16) | (bytes[end + 1] << 8);
-		out +=
-			B64_TABLE[(n >> 18) & 63] +
-			B64_TABLE[(n >> 12) & 63] +
-			B64_TABLE[(n >> 6) & 63] +
-			'=';
-	}
-	return out;
+	return encodeBase64(bytes);
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
-	const normalized = b64.trim();
-	const binary = atob(normalized);
-	const out = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) {
-		out[i] = binary.charCodeAt(i);
-	}
-	return out;
+	return decodeBase64(b64.trim());
 }
 
 function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {

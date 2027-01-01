@@ -1,4 +1,4 @@
-import { decodeBase64 } from './base64';
+import { decodeBase64, encodeBase64 } from './base64';
 import GenericCodec from './Codecs';
 import { assetName, type Assets, type Config } from './config';
 import {
@@ -774,53 +774,8 @@ let sharedDataEncoder: TextEncoder | null = null;
 let sharedDataDecoder: TextDecoder | null = null;
 const B64_CLEAN_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
-const B64_CODES = new Uint8Array(64);
-for (let i = 0; i < 64; i++) {
-	B64_CODES[i] =
-		i < 26
-			? 65 + i
-			: i < 52
-				? 97 + (i - 26)
-				: i < 62
-					? 48 + (i - 52)
-					: i === 62
-						? 43
-						: 47;
-}
-
 function bytesToBase64(bytes: Uint8Array): string {
-	const len = bytes.length;
-	if (len === 0) return '';
-	const outLen = Math.ceil(len / 3) * 4;
-	const out = new Uint8Array(outLen);
-	let i = 0;
-	let j = 0;
-	const full = len - (len % 3);
-	while (i < full) {
-		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-		out[j] = B64_CODES[(n >> 18) & 63];
-		out[j + 1] = B64_CODES[(n >> 12) & 63];
-		out[j + 2] = B64_CODES[(n >> 6) & 63];
-		out[j + 3] = B64_CODES[n & 63];
-		i += 3;
-		j += 4;
-	}
-	const rem = len - full;
-	if (rem === 1) {
-		const n = bytes[i] << 16;
-		out[j] = B64_CODES[(n >> 18) & 63];
-		out[j + 1] = B64_CODES[(n >> 12) & 63];
-		out[j + 2] = 61;
-		out[j + 3] = 61;
-	} else if (rem === 2) {
-		const n = (bytes[i] << 16) | (bytes[i + 1] << 8);
-		out[j] = B64_CODES[(n >> 18) & 63];
-		out[j + 1] = B64_CODES[(n >> 12) & 63];
-		out[j + 2] = B64_CODES[(n >> 6) & 63];
-		out[j + 3] = 61;
-	}
-	if (!sharedDataDecoder) sharedDataDecoder = new TextDecoder();
-	return sharedDataDecoder.decode(out);
+	return encodeBase64(bytes);
 }
 
 function isBase64DataUri(attributes: string[]): boolean {
