@@ -6820,8 +6820,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this._ownerDocument?._updateIdIndex(this, prev, next);
 			}
 		}
-		if (key === 'class' && this.isConnected) {
-			this._ownerDocument?._bumpClassCache(prev, next);
+		if (key === 'class' && this._ownerDocument) {
+			if (this.isConnected) {
+				this._ownerDocument._bumpClassCache(prev, next);
+			} else if (prev !== next) {
+				this._ownerDocument._detachedClassVersion++;
+			}
 		}
 		if (
 			this._ownerDocument &&
@@ -6987,8 +6991,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this._ownerDocument?._updateIdIndex(this, prev, null);
 			}
 		}
-		if (key === 'class' && this.isConnected) {
-			this._ownerDocument?._bumpClassCache(prev, null);
+		if (key === 'class' && this._ownerDocument) {
+			if (this.isConnected) {
+				this._ownerDocument._bumpClassCache(prev, null);
+			} else if (prev !== null) {
+				this._ownerDocument._detachedClassVersion++;
+			}
 		}
 		if (
 			this._ownerDocument &&
@@ -7407,7 +7415,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			(d) =>
 				this.isConnected
 					? d._classCacheVersion
-					: d._classCacheVersion + d._detachedChildVersion,
+					: d._classCacheVersion +
+						d._detachedChildVersion +
+						d._detachedClassVersion,
 		);
 	}
 
@@ -9146,6 +9156,8 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_classCacheVersion = 0;
 	/** @internal */
+	_detachedClassVersion = 0;
+	/** @internal */
 	_fragmentIdCacheVer = 0;
 	/** @internal Bumped on detached child-list mutations so detached live collections stay fresh without clearing doc caches. */
 	_detachedChildVersion = 0;
@@ -10398,7 +10410,7 @@ export class VirtualDocument extends VirtualNode {
 		return createLiveElementsCollection(
 			this,
 			() => getElementsByClassNameIn(this, classNames),
-			(d) => d._classCacheVersion,
+			(d) => d._classCacheVersion + d._detachedClassVersion,
 		);
 	}
 
