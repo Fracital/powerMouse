@@ -75,7 +75,9 @@ export function compileStatic(
 	json: unknown,
 	options: IndexContext & { path: string; rulesetId?: number },
 ): StaticCompileResult {
-	const file = options.path.split('/').pop() || options.path;
+	const path = options.path;
+	const slash = path.lastIndexOf('/');
+	const file = (slash === -1 ? path : path.slice(slash + 1)) || path;
 	const prefix = (message: string) => `${file}: ${message}`;
 	if (!Array.isArray(json))
 		return {

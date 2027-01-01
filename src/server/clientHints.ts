@@ -1491,9 +1491,23 @@ export async function applyClientHints(
 			case 'sec-ch-ua-wow64':
 				value = ua ? sfBoolean(ua.wow64) : null;
 				break;
-			case 'sec-ch-ua-form-factors':
-				value = ua ? (ua.formFactors ?? []).map(sfString).join(', ') : null;
+			case 'sec-ch-ua-form-factors': {
+				if (!ua) {
+					value = null;
+					break;
+				}
+				const ff = ua.formFactors;
+				if (!ff || ff.length === 0) {
+					value = '';
+				} else if (ff.length === 1) {
+					value = sfString(ff[0]);
+				} else {
+					let out = sfString(ff[0]);
+					for (let i = 1; i < ff.length; i++) out += ', ' + sfString(ff[i]);
+					value = out;
+				}
 				break;
+			}
 			case 'device-memory':
 			case 'sec-ch-device-memory':
 				value = deviceMemory ? String(deviceMemory) : null;

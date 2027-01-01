@@ -727,31 +727,90 @@ async function loadIcon(ctx: Context, given: string): Promise<string> {
 	return data;
 }
 
+function cloneRuleJson(value: unknown, skipKey?: string): unknown {
+	if (
+		value === null ||
+		typeof value === 'boolean' ||
+		typeof value === 'string'
+	) {
+		return value;
+	}
+	if (typeof value === 'number') {
+		return Number.isFinite(value) ? value : null;
+	}
+	if (Array.isArray(value)) {
+		const out = new Array(value.length);
+		for (let i = 0; i < value.length; i++) {
+			const item = value[i];
+			out[i] =
+				item === undefined ||
+				typeof item === 'function' ||
+				typeof item === 'symbol'
+					? null
+					: cloneRuleJson(item);
+		}
+		return out;
+	}
+	if (typeof value === 'object') {
+		const toJSON = (value as { toJSON?: unknown }).toJSON;
+		if (typeof toJSON === 'function') {
+			return cloneRuleJson(toJSON.call(value));
+		}
+		const out: Record<string, unknown> = {};
+		const rec = value as Record<string, unknown>;
+		for (const k in rec) {
+			if (!Object.prototype.hasOwnProperty.call(rec, k) || k === skipKey) {
+				continue;
+			}
+			const v = rec[k];
+			if (v !== undefined && typeof v !== 'function' && typeof v !== 'symbol') {
+				out[k] = cloneRuleJson(v);
+			}
+		}
+		return out;
+	}
+	return undefined;
+}
+
 /** declarativeContent's rules as they travel to the hub: SetIcon's imageData as pictures */
 function contentRulesOut(rules: unknown): Record<string, unknown>[] {
-	const list = (Array.isArray(rules) ? rules : []) as Record<string, unknown>[];
-	return list.map((rule) => ({
-		...JSON.parse(JSON.stringify({ ...rule, actions: undefined })),
-		actions: ((rule?.actions ?? []) as Record<string, unknown>[]).map(
-			(action) => {
-				const plain = JSON.parse(
-					JSON.stringify({ ...action, imageData: undefined }),
-				) as Record<string, unknown>;
-				if (action?.imageData)
-					plain.icons = Object.fromEntries(
-						Object.entries(
-							pickSizes(
-								action.imageData as Record<
-									string,
-									{ width: number; height: number; data: ArrayLike<number> }
-								>,
-							),
-						).map(([size, data]) => [size, imageDataUrl(data)]),
-					);
-				return plain;
-			},
-		),
-	}));
+	if (!Array.isArray(rules) || rules.length === 0) return [];
+	const out: Record<string, unknown>[] = new Array(rules.length);
+	for (let i = 0; i < rules.length; i++) {
+		const rule = rules[i] as Record<string, unknown>;
+		const clonedRule =
+			rule && typeof rule === 'object'
+				? (cloneRuleJson(rule, 'actions') as Record<string, unknown>)
+				: {};
+		const rawActions = Array.isArray(rule?.actions) ? rule.actions : [];
+		const actions: Record<string, unknown>[] = new Array(rawActions.length);
+		for (let j = 0; j < rawActions.length; j++) {
+			const action = rawActions[j] as Record<string, unknown>;
+			const plain =
+				action && typeof action === 'object'
+					? (cloneRuleJson(action, 'imageData') as Record<string, unknown>)
+					: {};
+			if (action?.imageData) {
+				const picked = pickSizes(
+					action.imageData as Record<
+						string,
+						{ width: number; height: number; data: ArrayLike<number> }
+					>,
+				);
+				const icons: Record<string, string> = {};
+				for (const size in picked) {
+					if (Object.prototype.hasOwnProperty.call(picked, size)) {
+						icons[size] = imageDataUrl(picked[size]);
+					}
+				}
+				plain.icons = icons;
+			}
+			actions[j] = plain;
+		}
+		clonedRule.actions = actions;
+		out[i] = clonedRule;
+	}
+	return out;
 }
 
 export function actionApi(ctx: Context, kind: string) {

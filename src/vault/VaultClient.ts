@@ -295,6 +295,13 @@ export class VaultClient {
 			: this.#symKey
 				? 'unlocked'
 				: 'locked';
+		let cipherCount = 0;
+		const cipherList = this.#symKey ? this.#ciphers : this.#envelope?.ciphers;
+		if (cipherList) {
+			for (let i = 0; i < cipherList.length; i++) {
+				if (!cipherList[i].deletedDate) cipherCount++;
+			}
+		}
 		return {
 			state,
 			mode: this.#envelope?.mode ?? 'local',
@@ -303,9 +310,7 @@ export class VaultClient {
 			serverUrl: this.#envelope?.serverUrl ?? this.#serverUrl,
 			namespace: this.#namespace,
 			lastSyncedAt: this.#envelope?.lastSyncedAt ?? null,
-			cipherCount: this.#symKey
-				? this.#ciphers.filter((c) => !c.deletedDate).length
-				: (this.#envelope?.ciphers.filter((c) => !c.deletedDate).length ?? 0),
+			cipherCount,
 			folderCount: this.#symKey
 				? this.#folders.length
 				: (this.#envelope?.folders.length ?? 0),

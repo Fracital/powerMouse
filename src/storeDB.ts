@@ -176,6 +176,12 @@ function readKeyPath(
 	if (Array.isArray(keyPath)) {
 		return keyPath.map((part) => readKeyPath(value, part));
 	}
+	if (keyPath.indexOf('.') === -1) {
+		if (value === null || value === undefined || typeof value !== 'object') {
+			return undefined;
+		}
+		return (value as Record<string, unknown>)[keyPath];
+	}
 	const parts = keyPath.split('.');
 	let cur: unknown = value;
 	for (const part of parts) {
