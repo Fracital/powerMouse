@@ -1211,11 +1211,7 @@ export class Blocker implements BlockerLike {
 		const host = fastUrlHost(url);
 		if (host) {
 			const hit = this.#cosmeticCache.get(host);
-			if (hit !== undefined) {
-				this.#cosmeticCache.delete(host);
-				this.#cosmeticCache.set(host, hit);
-				return hit;
-			}
+			if (hit !== undefined) return hit;
 		}
 		const answer = this.#call(url, OP.cosmetic);
 		if (answer === null) return null;
