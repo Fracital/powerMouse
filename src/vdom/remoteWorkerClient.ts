@@ -156,8 +156,9 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 				}
 				return;
 			}
-			while (this.pending.length > 0 && this.ws.readyState === openState) {
-				const frame = this.pending.shift()!;
+			let head = 0;
+			while (head < this.pending.length && this.ws.readyState === openState) {
+				const frame = this.pending[head++];
 				try {
 					this.ws.send(frame as ArrayBufferLike | ArrayBufferView | string);
 				} catch {
@@ -166,6 +167,11 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 						break;
 					}
 				}
+			}
+			if (head >= this.pending.length) {
+				this.pending.length = 0;
+			} else if (head > 0) {
+				this.pending.splice(0, head);
 			}
 		});
 		this.ws.addEventListener('message', (ev: MessageEvent) => {
