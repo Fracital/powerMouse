@@ -441,6 +441,7 @@ export function metaHints(markup: string): {
 	const delegate = new Map<string, string[]>();
 	const metas = collectMetaTags(scope);
 	for (const tag of metas) {
+		if (!HINT_META_RE.test(tag)) continue;
 		const equiv = metaAttr(tag, 'http-equiv')?.trim().toLowerCase();
 		if (equiv !== 'accept-ch' && equiv !== 'delegate-ch') continue;
 		const content = metaAttr(tag, 'content');
