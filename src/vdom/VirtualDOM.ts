@@ -3673,6 +3673,22 @@ export class VirtualText extends VirtualNode {
 		this.data = value;
 	}
 
+	get wholeText(): string {
+		let prev = this._prevSibling;
+		let before = '';
+		while (prev !== null && prev.nodeType === NODE_TYPE.TEXT_NODE) {
+			before = (prev as VirtualText)._data + before;
+			prev = prev._prevSibling;
+		}
+		let out = before + this._data;
+		let next = this._nextSibling;
+		while (next !== null && next.nodeType === NODE_TYPE.TEXT_NODE) {
+			out += (next as VirtualText)._data;
+			next = next._nextSibling;
+		}
+		return out;
+	}
+
 	splitText(offset: number): VirtualText {
 		const raw = Number(offset);
 		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
