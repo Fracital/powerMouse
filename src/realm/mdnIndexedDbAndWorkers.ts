@@ -346,6 +346,10 @@ export class VirtualEventTarget {
 
 export class VirtualDOMStringList implements Iterable<string> {
 	readonly [index: number]: string;
+
+	get [Symbol.toStringTag](): string {
+		return 'DOMStringList';
+	}
 	readonly #items: string[];
 
 	constructor(items: Iterable<string>) {
@@ -587,6 +591,10 @@ function normalizeIDBCount(count: number | undefined): number {
 }
 
 export class VirtualIDBKeyRange {
+	get [Symbol.toStringTag](): string {
+		return 'IDBKeyRange';
+	}
+
 	readonly lower: unknown;
 	readonly upper: unknown;
 	readonly lowerOpen: boolean;
@@ -2099,6 +2107,10 @@ export class IDBOriginRegistry {
 }
 
 export class VirtualIDBFactory {
+	get [Symbol.toStringTag](): string {
+		return 'IDBFactory';
+	}
+
 	readonly origin: string;
 	readonly #registry: IDBOriginRegistry;
 
@@ -2600,6 +2612,10 @@ export class CacheOriginRegistry {
 }
 
 export class VirtualCacheStorage {
+	get [Symbol.toStringTag](): string {
+		return 'CacheStorage';
+	}
+
 	readonly origin: string;
 	readonly #registry: CacheOriginRegistry;
 	readonly #fetchFn?: VirtualCacheFetch;
@@ -2728,6 +2744,10 @@ function cookieMatchesUrl(cookie: StoredCookie, url: URL): boolean {
 }
 
 export class VirtualCookieStore extends VirtualEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'CookieStore';
+	}
+
 	readonly #url: URL;
 	readonly #jar: VirtualCookieJar;
 	onchange: ((ev: VirtualCookieChangeEvent) => void) | null = null;
@@ -3025,6 +3045,10 @@ export class LockOriginRegistry {
 }
 
 export class VirtualLockManager {
+	get [Symbol.toStringTag](): string {
+		return 'LockManager';
+	}
+
 	readonly origin: string;
 	readonly clientId: string;
 	readonly #registry: LockOriginRegistry;
@@ -3431,6 +3455,10 @@ function nextNavUuid(): string {
 }
 
 export class VirtualNavigation extends VirtualEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'Navigation';
+	}
+
 	readonly origin: string;
 	readonly #entries: VirtualNavigationHistoryEntry[] = [];
 	readonly #onUrlChange?: (
