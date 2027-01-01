@@ -424,13 +424,23 @@ export function resolveMaybe(raw: string, base: string): string | null {
 	if (!trimmed) return null;
 	const c0 = trimmed.charCodeAt(0);
 	if (c0 === 104 && isCanonicalHttpUrl(trimmed)) return trimmed;
-	if (
-		c0 === 47 &&
-		(trimmed.length === 1 || trimmed.charCodeAt(1) !== 47) &&
-		isSafeUrlTail(trimmed, 1)
-	) {
-		const origin = fastHttpOriginOf(base);
-		if (origin !== null) return origin + trimmed;
+	if (c0 === 47) {
+		if (trimmed.length === 1 || trimmed.charCodeAt(1) !== 47) {
+			if (isSafeUrlTail(trimmed, 1)) {
+				const origin = fastHttpOriginOf(base);
+				if (origin !== null) return origin + trimmed;
+			}
+		} else if (base.length > 7 && base.charCodeAt(0) === 104) {
+			const scheme = base.startsWith('https://')
+				? 'https:'
+				: base.startsWith('http://')
+					? 'http:'
+					: null;
+			if (scheme !== null) {
+				const candidate = scheme + trimmed;
+				if (isCanonicalHttpUrl(candidate)) return candidate;
+			}
+		}
 	}
 	if (!isExternalUrl(trimmed)) return null;
 	try {
