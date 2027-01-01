@@ -198,6 +198,7 @@ function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
 export interface VirtualEventInit {
 	bubbles?: boolean;
 	cancelable?: boolean;
+	composed?: boolean;
 	isTrusted?: boolean;
 }
 
@@ -205,6 +206,7 @@ export class VirtualEvent {
 	readonly type: string;
 	readonly bubbles: boolean;
 	readonly cancelable: boolean;
+	readonly composed: boolean;
 	readonly isTrusted: boolean;
 	target: unknown = null;
 	currentTarget: unknown = null;
@@ -215,7 +217,8 @@ export class VirtualEvent {
 		this.type = String(type);
 		this.bubbles = Boolean(init?.bubbles);
 		this.cancelable = Boolean(init?.cancelable);
-		this.isTrusted = init?.isTrusted ?? true;
+		this.composed = Boolean(init?.composed);
+		this.isTrusted = Boolean(init?.isTrusted);
 		this.timeStamp = Date.now();
 	}
 
