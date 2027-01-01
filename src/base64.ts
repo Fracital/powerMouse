@@ -38,11 +38,9 @@ export function encodeBase64(bytes: Uint8Array): string {
 	const len = bytes.length;
 	if (len === 0) return '';
 	if (len >= NODE_BUFFER_MIN_LEN && NODE_BUFFER !== null) {
-		return NODE_BUFFER.from(
-			bytes.buffer,
-			bytes.byteOffset,
-			len,
-		).toString('base64');
+		return NODE_BUFFER.from(bytes.buffer, bytes.byteOffset, len).toString(
+			'base64',
+		);
 	}
 	const rem = len % 3;
 	const full = len - rem;
