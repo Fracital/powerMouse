@@ -345,7 +345,14 @@ export function renderChrome(
 		if (style?.sender && media.port !== '0')
 			for (const stream of style.sender.streams) streams.add(stream);
 	}
-	lines.push(['a=msid-semantic: WMS', ...[...streams].sort()].join(' '));
+	let msidLine = 'a=msid-semantic: WMS';
+	if (streams.size === 1) {
+		for (const stream of streams) msidLine += ` ${stream}`;
+	} else if (streams.size > 1) {
+		const sorted = Array.from(streams).sort();
+		for (let i = 0; i < sorted.length; i++) msidLine += ` ${sorted[i]}`;
+	}
+	lines.push(msidLine);
 	// How the answered offer names what it sends: Chrome answers `a=msid`
 	// lines with `a=msid` lines alone, and an offer that has the names
 	// only on its `a=ssrc` lines the same way; its own offers have both.
