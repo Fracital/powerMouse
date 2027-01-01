@@ -42,60 +42,7 @@ export function registrableDomain(
 	return dot === -1 ? host : host.slice(dot + 1);
 }
 
-/** Length of `http://` (7) or `https://` (8) prefix, or 0 otherwise. */
-function simpleOriginSchemeLen(origin: string): number {
-	const len = origin.length;
-	if (
-		len < 8 ||
-		origin.charCodeAt(0) !== 104 ||
-		origin.charCodeAt(1) !== 116 ||
-		origin.charCodeAt(2) !== 116 ||
-		origin.charCodeAt(3) !== 112
-	)
-		return 0;
-	if (
-		origin.charCodeAt(4) === 58 &&
-		origin.charCodeAt(5) === 47 &&
-		origin.charCodeAt(6) === 47
-	)
-		return 7;
-	if (
-		len >= 9 &&
-		origin.charCodeAt(4) === 115 &&
-		origin.charCodeAt(5) === 58 &&
-		origin.charCodeAt(6) === 47 &&
-		origin.charCodeAt(7) === 47
-	)
-		return 8;
-	return 0;
-}
-
-/**
- * End index of `[a-z0-9.-]+` host starting at `start` when an optional
- * trailing `:digits` covers the rest of `origin`, or -1 otherwise.
- */
-function simpleOriginHostEnd(origin: string, start: number): number {
-	const len = origin.length;
-	let i = start;
-	while (i < len) {
-		const c = origin.charCodeAt(i);
-		if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 46 || c === 45) {
-			i++;
-		} else {
-			break;
-		}
-	}
-	if (i === start) return -1;
-	if (i === len) return i;
-	if (origin.charCodeAt(i) !== 58) return -1;
-	const portStart = i + 1;
-	if (portStart >= len) return -1;
-	for (let p = portStart; p < len; p++) {
-		const c = origin.charCodeAt(p);
-		if (c < 48 || c > 57) return -1;
-	}
-	return i;
-}
+const SIMPLE_ORIGIN = /^(https?:)\/\/([a-z0-9.-]+)(?::\d+)?$/;
 
 /**
  * The site of `origin` as Chrome keys partitions by it: the scheme and the
@@ -106,14 +53,8 @@ export function siteOf(
 	publicSuffix: PublicSuffix,
 ): string {
 	if (typeof origin === 'string') {
-		const schemeLen = simpleOriginSchemeLen(origin);
-		if (schemeLen) {
-			const hostEnd = simpleOriginHostEnd(origin, schemeLen);
-			if (hostEnd !== -1) {
-				const host = origin.slice(schemeLen, hostEnd);
-				return `${origin.slice(0, schemeLen)}${registrableDomain(host, publicSuffix)}`;
-			}
-		}
+		const m = SIMPLE_ORIGIN.exec(origin);
+		if (m) return `${m[1]}//${registrableDomain(m[2], publicSuffix)}`;
 	}
 	const url = typeof origin === 'string' ? new URL(origin) : origin;
 	return `${url.protocol}//${registrableDomain(url.hostname, publicSuffix)}`;
@@ -136,19 +77,13 @@ export function partitionOf(
 ): string {
 	if (crossAncestor) return `^${siteOf(topOrigin, publicSuffix)}`;
 	if (origin === topOrigin) return '';
-	const topSchemeLen = simpleOriginSchemeLen(topOrigin);
-	const ownSchemeLen = simpleOriginSchemeLen(origin);
-	if (topSchemeLen && ownSchemeLen) {
-		const topHostEnd = simpleOriginHostEnd(topOrigin, topSchemeLen);
-		const ownHostEnd = simpleOriginHostEnd(origin, ownSchemeLen);
-		if (topHostEnd !== -1 && ownHostEnd !== -1) {
-			const topHost = topOrigin.slice(topSchemeLen, topHostEnd);
-			const ownHost = origin.slice(ownSchemeLen, ownHostEnd);
-			if (topSchemeLen === ownSchemeLen && topHost === ownHost) return '';
-			const topSite = `${topOrigin.slice(0, topSchemeLen)}${registrableDomain(topHost, publicSuffix)}`;
-			const ownSite = `${origin.slice(0, ownSchemeLen)}${registrableDomain(ownHost, publicSuffix)}`;
-			return topSite === ownSite ? '' : `^${topSite}`;
-		}
+	const mTop = SIMPLE_ORIGIN.exec(topOrigin);
+	const mOwn = SIMPLE_ORIGIN.exec(origin);
+	if (mTop && mOwn) {
+		if (mTop[1] === mOwn[1] && mTop[2] === mOwn[2]) return '';
+		const topSite = `${mTop[1]}//${registrableDomain(mTop[2], publicSuffix)}`;
+		const ownSite = `${mOwn[1]}//${registrableDomain(mOwn[2], publicSuffix)}`;
+		return topSite === ownSite ? '' : `^${topSite}`;
 	}
 	const top = new URL(topOrigin);
 	const own = new URL(origin);
