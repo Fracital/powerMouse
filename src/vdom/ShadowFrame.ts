@@ -6172,6 +6172,12 @@ export class ShadowFrame {
 	}
 
 	private isChromeWebStoreUrl(rawUrl: string): boolean {
+		if (
+			!rawUrl.includes('chromewebstore.google.com') &&
+			!rawUrl.includes('chrome.google.com')
+		) {
+			return false;
+		}
 		try {
 			const parsed = new URL(rawUrl);
 			if (parsed.origin === 'https://chromewebstore.google.com') return true;
