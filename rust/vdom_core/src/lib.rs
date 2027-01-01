@@ -9112,6 +9112,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1658_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1658_1658;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><aside><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s158\"></slot></template></aside></main>",
+			"<div data-z67=\"&#xD83D;&#xDE1C;&#xDFFE;&#x110006;&amp;&lt;&gt;&quot;&apos;\" data-a67=\"\u{00e7}\u{2601}\u{1f61c}\"></div>",
+			"<hr/><meter value=\"0.3\">30%</meter><meta name=\"viewport\" content=\"width=device-width\"/><input type=\"email\"/><br/>",
+			"<svg><defs><symbol id=\"sy67\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></symbol></defs></svg>",
+			"<script>const w58=\"</script><noframes></noframes>\";</script><style>a{content:\"</style>\"}</style>",
+			"<textarea><var>raw58</var></textarea><title>t158</title><xmp><var>w58</var></xmp>",
+			"<iframe src=\"open&#x158",
+			"</main",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
