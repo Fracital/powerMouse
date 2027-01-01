@@ -71,49 +71,66 @@ export interface VirtualWindowHierarchy {
 const PARSED_ORIGIN_CACHE_MAX = 256;
 const PARSED_ORIGIN_CACHE = new Map<string, string>();
 
-function fastCanonicalOrigin(value: string): string | null {
-	const len = value.length;
-	let hostStart = 0;
+function cacheOrigin(raw: string, normalized: string): string {
+	if (PARSED_ORIGIN_CACHE.size >= PARSED_ORIGIN_CACHE_MAX) {
+		const oldest = PARSED_ORIGIN_CACHE.keys().next().value;
+		if (oldest !== undefined) PARSED_ORIGIN_CACHE.delete(oldest);
+	}
+	PARSED_ORIGIN_CACHE.set(raw, normalized);
+	return normalized;
+}
+
+function fastCanonicalOrigin(url: string): string | null {
+	const len = url.length;
+	let i: number;
 	if (
 		len > 8 &&
-		value.charCodeAt(0) === 104 &&
-		value.charCodeAt(1) === 116 &&
-		value.charCodeAt(2) === 116 &&
-		value.charCodeAt(3) === 112
+		url.charCodeAt(0) === 104 &&
+		url.charCodeAt(1) === 116 &&
+		url.charCodeAt(2) === 116 &&
+		url.charCodeAt(3) === 112
 	) {
 		if (
-			value.charCodeAt(4) === 115 &&
-			value.charCodeAt(5) === 58 &&
-			value.charCodeAt(6) === 47 &&
-			value.charCodeAt(7) === 47
-		)
-			hostStart = 8;
-		else if (
-			value.charCodeAt(4) === 58 &&
-			value.charCodeAt(5) === 47 &&
-			value.charCodeAt(6) === 47
-		)
-			hostStart = 7;
-	}
-	if (!hostStart) return null;
-	let end = hostStart;
-	let lastDot = hostStart - 1;
-	while (end < len) {
-		const c = value.charCodeAt(end);
-		if (c === 47 || c === 63 || c === 35) break;
-		if (c === 46) {
-			lastDot = end;
-		} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45)) {
+			url.charCodeAt(4) === 115 &&
+			url.charCodeAt(5) === 58 &&
+			url.charCodeAt(6) === 47 &&
+			url.charCodeAt(7) === 47
+		) {
+			i = 8;
+		} else if (
+			url.charCodeAt(4) === 58 &&
+			url.charCodeAt(5) === 47 &&
+			url.charCodeAt(6) === 47
+		) {
+			i = 7;
+		} else {
 			return null;
 		}
-		end++;
+	} else {
+		return null;
 	}
-	// Require non-empty host whose last label starts with [a-z] so IPv4
-	// and numeric/hex host edge cases stay on the URL parser fallback.
-	if (end <= hostStart || lastDot + 1 >= end) return null;
-	const tld0 = value.charCodeAt(lastDot + 1);
-	if (tld0 < 97 || tld0 > 122) return null;
-	return end === len ? value : value.slice(0, end);
+	const hostStart = i;
+	let lastLabelStart = i;
+	let prevDot = false;
+	for (; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) {
+			if (i === hostStart || prevDot) return null;
+			prevDot = true;
+			lastLabelStart = i + 1;
+			continue;
+		}
+		prevDot = false;
+		const isLowerAlpha = c >= 97 && c <= 122;
+		const isDigit = c >= 48 && c <= 57;
+		if (!isLowerAlpha && !isDigit && c !== 45) return null;
+	}
+	if (i === hostStart || prevDot) return null;
+	// Require the last label to start with [a-z] so IPv4/numeric/hex hosts use URL.
+	const lastStart = url.charCodeAt(lastLabelStart);
+	if (lastStart < 97 || lastStart > 122) return null;
+	return i === len ? url : url.slice(0, i);
 }
 
 function normalizeOrigin(origin: string): string {
@@ -121,15 +138,11 @@ function normalizeOrigin(origin: string): string {
 	const cached = PARSED_ORIGIN_CACHE.get(origin);
 	if (cached !== undefined) return cached;
 	const fast = fastCanonicalOrigin(origin);
-	if (fast !== null) return fast;
+	if (fast !== null) return cacheOrigin(origin, fast);
 	try {
 		const normalized = new URL(origin).origin;
 		if (normalized && normalized !== 'null') {
-			if (PARSED_ORIGIN_CACHE.size >= PARSED_ORIGIN_CACHE_MAX) {
-				const oldest = PARSED_ORIGIN_CACHE.keys().next().value;
-				if (oldest !== undefined) PARSED_ORIGIN_CACHE.delete(oldest);
-			}
-			PARSED_ORIGIN_CACHE.set(origin, normalized);
+			return cacheOrigin(origin, normalized);
 		}
 		return normalized;
 	} catch {
@@ -141,7 +154,7 @@ function resolveOriginTarget(targetOrigin: string): string {
 	const cached = PARSED_ORIGIN_CACHE.get(targetOrigin);
 	if (cached !== undefined) return cached;
 	const fast = fastCanonicalOrigin(targetOrigin);
-	if (fast !== null) return fast;
+	if (fast !== null) return cacheOrigin(targetOrigin, fast);
 	let parsed: URL;
 	try {
 		parsed = new URL(targetOrigin);
@@ -155,12 +168,7 @@ function resolveOriginTarget(targetOrigin: string): string {
 			`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
 		);
 	}
-	if (PARSED_ORIGIN_CACHE.size >= PARSED_ORIGIN_CACHE_MAX) {
-		const oldest = PARSED_ORIGIN_CACHE.keys().next().value;
-		if (oldest !== undefined) PARSED_ORIGIN_CACHE.delete(oldest);
-	}
-	PARSED_ORIGIN_CACHE.set(targetOrigin, parsed.origin);
-	return parsed.origin;
+	return cacheOrigin(targetOrigin, parsed.origin);
 }
 
 export class VirtualFrameProxy {
