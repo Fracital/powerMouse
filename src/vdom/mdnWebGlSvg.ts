@@ -3149,6 +3149,21 @@ export class VirtualWebGLRenderingContext {
 				const copyLen = Math.min(rgba.length, srcBytes.length);
 				rgba.set(srcBytes.subarray(0, copyLen));
 			}
+			if (
+				h > 1 &&
+				Boolean(this._pixelStore.get(GL_CONSTANTS.UNPACK_FLIP_Y_WEBGL))
+			) {
+				const rowBytes = w * 4;
+				const tmp = new Uint8Array(rowBytes);
+				const half = h >>> 1;
+				for (let y = 0; y < half; y++) {
+					const topOff = y * rowBytes;
+					const botOff = (h - 1 - y) * rowBytes;
+					tmp.set(rgba.subarray(topOff, topOff + rowBytes));
+					rgba.copyWithin(topOff, botOff, botOff + rowBytes);
+					rgba.set(tmp, botOff);
+				}
+			}
 		}
 
 		tex._levels.set(level, {
@@ -3226,23 +3241,28 @@ export class VirtualWebGLRenderingContext {
 		if (rowEnd <= rowStart || colEnd <= colStart) return;
 		const dstPx = lvl.pixels;
 		const dstW = lvl.width;
+		const flipY = Boolean(
+			this._pixelStore.get(GL_CONSTANTS.UNPACK_FLIP_Y_WEBGL),
+		);
 		const fullNeeded = h * w * 4;
 		if (srcBytes.length >= fullNeeded) {
 			const copyBytes = (colEnd - colStart) * 4;
 			const srcColOff = colStart * 4;
 			const dstColOff = (xoffset + colStart) * 4;
 			for (let row = rowStart; row < rowEnd; row++) {
-				const srcOff = row * w * 4 + srcColOff;
+				const srcRow = flipY ? h - 1 - row : row;
+				const srcOff = srcRow * w * 4 + srcColOff;
 				const dstOff = (yoffset + row) * dstW * 4 + dstColOff;
 				dstPx.set(srcBytes.subarray(srcOff, srcOff + copyBytes), dstOff);
 			}
 			return;
 		}
 		for (let row = rowStart; row < rowEnd; row++) {
+			const srcRow = flipY ? h - 1 - row : row;
 			const dy = yoffset + row;
 			for (let col = colStart; col < colEnd; col++) {
 				const dx = xoffset + col;
-				const srcIdx = (row * w + col) * 4;
+				const srcIdx = (srcRow * w + col) * 4;
 				const dstIdx = (dy * dstW + dx) * 4;
 				dstPx[dstIdx] = srcBytes[srcIdx] ?? 0;
 				dstPx[dstIdx + 1] = srcBytes[srcIdx + 1] ?? 0;
