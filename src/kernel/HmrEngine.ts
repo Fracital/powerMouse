@@ -129,18 +129,84 @@ function tryGetNodeFs(): NodeFsLike | null {
 	return null;
 }
 
-/** Extracts static require() and import specifiers from JS source. */
+const REQUIRE_DEP_RE = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+const IMPORT_DEP_RE =
+	/\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+const DYNAMIC_IMPORT_DEP_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*(?:,|\))/g;
+
+function stripCommentsPreservingStrings(source: string): string {
+	if (source.indexOf('//') < 0 && source.indexOf('/*') < 0) {
+		return source;
+	}
+	const len = source.length;
+	let out = '';
+	let lastCopy = 0;
+	let i = 0;
+	while (i < len) {
+		const c = source.charCodeAt(i);
+		// String / template literals: keep intact so URLs like https:// are not treated as comments.
+		if (c === 34 || c === 39 || c === 96) {
+			const quote = c;
+			i++;
+			while (i < len) {
+				const qc = source.charCodeAt(i);
+				if (qc === 92 && i + 1 < len) {
+					i += 2;
+					continue;
+				}
+				if (qc === quote) {
+					i++;
+					break;
+				}
+				i++;
+			}
+			continue;
+		}
+		if (c === 47 && i + 1 < len) {
+			const next = source.charCodeAt(i + 1);
+			if (next === 47) {
+				out += source.slice(lastCopy, i) + ' ';
+				i += 2;
+				while (i < len && source.charCodeAt(i) !== 10) i++;
+				lastCopy = i;
+				continue;
+			}
+			if (next === 42) {
+				out += source.slice(lastCopy, i) + ' ';
+				i += 2;
+				while (
+					i + 1 < len &&
+					!(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)
+				) {
+					i++;
+				}
+				i = i + 1 < len ? i + 2 : len;
+				lastCopy = i;
+				continue;
+			}
+		}
+		i++;
+	}
+	if (lastCopy === 0) return source;
+	return lastCopy < len ? out + source.slice(lastCopy) : out;
+}
+
+/** Extracts static require(), import/export, and string-literal dynamic import() specifiers from JS source. */
 export function extractModuleDependencies(source: string): string[] {
+	const cleaned = stripCommentsPreservingStrings(source);
 	const found = new Set<string>();
-	const requireRe = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
-	const importRe =
-		/\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
 
 	let match: RegExpExecArray | null;
-	while ((match = requireRe.exec(source)) !== null) {
+	REQUIRE_DEP_RE.lastIndex = 0;
+	while ((match = REQUIRE_DEP_RE.exec(cleaned)) !== null) {
 		found.add(match[1]);
 	}
-	while ((match = importRe.exec(source)) !== null) {
+	IMPORT_DEP_RE.lastIndex = 0;
+	while ((match = IMPORT_DEP_RE.exec(cleaned)) !== null) {
+		found.add(match[1]);
+	}
+	DYNAMIC_IMPORT_DEP_RE.lastIndex = 0;
+	while ((match = DYNAMIC_IMPORT_DEP_RE.exec(cleaned)) !== null) {
 		found.add(match[1]);
 	}
 	return Array.from(found);
