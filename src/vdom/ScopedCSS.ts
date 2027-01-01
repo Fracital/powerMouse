@@ -306,6 +306,7 @@ const CSS_ANIMATION_KEYWORDS = new Set([
 ]);
 
 const URL_FUNC_RE = /(?:url|-webkit-image-set|image-set)\s*\(/i;
+const URL_OR_ESC_RE = /\\|url\s*\(|image-set\s*\(/i;
 const REMAP_HINT_RE = /:(?:root|defined|host-context\()|html|body/i;
 const DEFINED_PSEUDO_HINT_RE = /:defined(?![a-z0-9_-])/i;
 const VIEWPORT_UNIT_HINT_RE = /v[whm]/i;
@@ -4265,7 +4266,9 @@ export function scopeCSS(
 				}
 			}
 			if (value.indexOf('(') >= 0) {
-				value = rewriteCssUrls(value, options.baseUrl, resolver);
+				if (URL_OR_ESC_RE.test(value)) {
+					value = rewriteCssUrls(value, options.baseUrl, resolver);
+				}
 				if (namespaceCustomProps && value.indexOf('--') >= 0) {
 					value = namespaceCustomPropertiesInValue(value, prefix);
 				}
