@@ -37,6 +37,7 @@ function constants(): Uint32Array {
 let encoder: TextEncoder | undefined;
 let K256: Uint32Array | null = null;
 let W256: Uint32Array | null = null;
+let H256: Uint32Array | null = null;
 let W512: Uint32Array | null = null;
 let TAIL256: Uint8Array | null = null;
 
@@ -79,18 +80,16 @@ function base64(words: Uint32Array, count: number): string {
 	return btoa(binary);
 }
 
-/** the SHA-256 of `bytes`: its eight words */
+/** the SHA-256 of `bytes`: its eight words (pooled, valid until next call) */
 function sha256Words(bytes: Uint8Array): Uint32Array {
-	const h = Uint32Array.of(
-		0x6a09e667,
-		0xbb67ae85,
-		0x3c6ef372,
-		0xa54ff53a,
-		0x510e527f,
-		0x9b05688c,
-		0x1f83d9ab,
-		0x5be0cd19,
-	);
+	let h0 = 0x6a09e667;
+	let h1 = 0xbb67ae85;
+	let h2 = 0x3c6ef372;
+	let h3 = 0xa54ff53a;
+	let h4 = 0x510e527f;
+	let h5 = 0x9b05688c;
+	let h6 = 0x1f83d9ab;
+	let h7 = 0x5be0cd19;
 	const k512 = constants();
 	const k256 = (K256 ??= (() => {
 		const arr = new Uint32Array(64);
@@ -127,14 +126,14 @@ function sha256Words(bytes: Uint8Array): Uint32Array {
 				(rotr32(a, 7) ^ rotr32(a, 18) ^ (a >>> 3)) +
 				w[i - 16];
 		}
-		let a = h[0];
-		let b = h[1];
-		let c = h[2];
-		let d = h[3];
-		let e = h[4];
-		let f = h[5];
-		let g = h[6];
-		let k = h[7];
+		let a = h0;
+		let b = h1;
+		let c = h2;
+		let d = h3;
+		let e = h4;
+		let f = h5;
+		let g = h6;
+		let k = h7;
 		for (let i = 0; i < 64; i++) {
 			const t1 =
 				(k +
@@ -156,16 +155,25 @@ function sha256Words(bytes: Uint8Array): Uint32Array {
 			b = a;
 			a = (t1 + t2) >>> 0;
 		}
-		h[0] += a;
-		h[1] += b;
-		h[2] += c;
-		h[3] += d;
-		h[4] += e;
-		h[5] += f;
-		h[6] += g;
-		h[7] += k;
+		h0 = (h0 + a) >>> 0;
+		h1 = (h1 + b) >>> 0;
+		h2 = (h2 + c) >>> 0;
+		h3 = (h3 + d) >>> 0;
+		h4 = (h4 + e) >>> 0;
+		h5 = (h5 + f) >>> 0;
+		h6 = (h6 + g) >>> 0;
+		h7 = (h7 + k) >>> 0;
 		offset += 64;
 	}
+	const h = (H256 ??= new Uint32Array(8));
+	h[0] = h0;
+	h[1] = h1;
+	h[2] = h2;
+	h[3] = h3;
+	h[4] = h4;
+	h[5] = h5;
+	h[6] = h6;
+	h[7] = h7;
 	return h;
 }
 
