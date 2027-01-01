@@ -420,6 +420,7 @@ export type {
 } from '../transport/messages';
 
 const HEX_CHARS = '0123456789abcdef';
+const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -1035,13 +1036,7 @@ export function frameOfSource<F extends { element: HTMLIFrameElement }>(
 /** keep `client` in `clients`, the oldest dropped past 64 (NavigateInfo.isolation) */
 export function keepClient(clients: Set<string>, client: string) {
 	clients.delete(client);
-	if (clients.size >= 64) {
-		let removed = 0;
-		for (const oldest of clients.values()) {
-			clients.delete(oldest);
-			if (++removed >= 8) break;
-		}
-	}
+	if (clients.size >= 64) clients.delete(clients.values().next().value!);
 	clients.add(client);
 }
 
@@ -3881,7 +3876,7 @@ export class StompController extends EventTarget {
 		const bytes = await response.arrayBuffer();
 		// a slot's agent makes the library its slot's frames share from it
 		// (src/controller/slotLibrary.ts)
-		if (this.#init.agent) this.#libraryText = new TextDecoder().decode(bytes);
+		if (this.#init.agent) this.#libraryText = UTF8_DECODER.decode(bytes);
 	}
 	/** the light rewriter library's file as a slot's agent read it (#fetchLibrary), null elsewhere @internal */
 	get libraryText(): string | null {
@@ -6834,7 +6829,7 @@ export class StompController extends EventTarget {
 			} catch {
 				// Keep raw payload if percent-encoding is partial.
 			}
-			body = new TextEncoder().encode(decoded);
+			body = UTF8_ENCODER.encode(decoded);
 		}
 		return {
 			status: 200,
@@ -7377,7 +7372,7 @@ export class StompController extends EventTarget {
 				}
 				let bodyBytes: Uint8Array | undefined;
 				if (typeof body === 'string') {
-					bodyBytes = new TextEncoder().encode(body);
+					bodyBytes = UTF8_ENCODER.encode(body);
 				} else if (body instanceof Uint8Array) {
 					bodyBytes = body;
 				}
@@ -7792,7 +7787,7 @@ export class StompController extends EventTarget {
 					res.body.byteLength,
 				);
 			} else if (typeof res.body === 'string') {
-				rawBytes = new TextEncoder().encode(res.body);
+				rawBytes = UTF8_ENCODER.encode(res.body);
 			} else if (
 				res.body &&
 				typeof (res.body as { arrayBuffer?: unknown }).arrayBuffer ===
@@ -7927,11 +7922,8 @@ export class StompController extends EventTarget {
 		}
 		if (this.#closed || htmlRes.status !== 200 || !htmlRes.text) return;
 		if (this.#shadowPrefetchHtml.size >= 16) {
-			let evicted = 0;
-			for (const oldest of this.#shadowPrefetchHtml.keys()) {
-				this.#shadowPrefetchHtml.delete(oldest);
-				if (++evicted >= 2) break;
-			}
+			const oldest = this.#shadowPrefetchHtml.keys().next().value;
+			if (oldest !== undefined) this.#shadowPrefetchHtml.delete(oldest);
 		}
 		this.#shadowPrefetchHtml.set(targetUrl, {
 			html: htmlRes.text,
@@ -8026,15 +8018,18 @@ export class StompController extends EventTarget {
 			this.#hotWebSockets.delete(key);
 		}
 		if (this.#hotWebSockets.size >= 8) {
-			for (const [oldestKey, oldest] of this.#hotWebSockets) {
+			const oldestKey = this.#hotWebSockets.keys().next().value;
+			if (oldestKey !== undefined) {
+				const oldest = this.#hotWebSockets.get(oldestKey);
 				this.#hotWebSockets.delete(oldestKey);
-				if (oldest.timer !== null) clearTimeout(oldest.timer);
-				try {
-					oldest.closeFn(1000, 'evicted');
-				} catch {
-					// ignore
+				if (oldest) {
+					if (oldest.timer !== null) clearTimeout(oldest.timer);
+					try {
+						oldest.closeFn(1000, 'evicted');
+					} catch {
+						// ignore
+					}
 				}
-				break;
 			}
 		}
 
