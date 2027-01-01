@@ -6942,10 +6942,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._ownerDocument && this._ownerDocument._attrQueryNames.size > 0) {
 			if (this.isConnected) {
 				this._ownerDocument._bumpAttrCache(key);
-			} else if (
-				this._ownerDocument._detachedAttrCache !== null &&
-				this._ownerDocument._attrQueryNames.has(key)
-			) {
+			} else if (this._ownerDocument._attrQueryNames.has(key)) {
 				this._ownerDocument._detachedAttrVersion++;
 			}
 		}
@@ -7116,10 +7113,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._ownerDocument && this._ownerDocument._attrQueryNames.size > 0) {
 			if (this.isConnected) {
 				this._ownerDocument._bumpAttrCache(key);
-			} else if (
-				this._ownerDocument._detachedAttrCache !== null &&
-				this._ownerDocument._attrQueryNames.has(key)
-			) {
+			} else if (this._ownerDocument._attrQueryNames.has(key)) {
 				this._ownerDocument._detachedAttrVersion++;
 			}
 		}
@@ -11603,7 +11597,9 @@ function querySelectorIn(
 		cacheDoc !== null &&
 		root.nodeType !== NODE_TYPE.DOCUMENT_NODE &&
 		!(root as VirtualElement)._isInLightDocument()
-			? cacheDoc._detachedChildVersion
+			? cacheDoc._detachedChildVersion +
+				cacheDoc._detachedClassVersion * 1000003 +
+				cacheDoc._detachedAttrVersion * 1000033
 			: 0;
 	if (cacheDoc !== null && sel.length <= 256) {
 		const sCache = cacheDoc._singleSelectorResultCache;
@@ -12144,7 +12140,9 @@ function querySelectorAllIn(
 		cacheDoc !== null &&
 		root.nodeType !== NODE_TYPE.DOCUMENT_NODE &&
 		!(root as VirtualElement)._isInLightDocument()
-			? cacheDoc._detachedChildVersion
+			? cacheDoc._detachedChildVersion +
+				cacheDoc._detachedClassVersion * 1000003 +
+				cacheDoc._detachedAttrVersion * 1000033
 			: 0;
 	if (cacheDoc !== null && sel.length <= 256) {
 		const rCache = cacheDoc._selectorResultCache;
