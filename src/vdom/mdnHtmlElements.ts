@@ -788,7 +788,30 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	}
 
 	contains(token: string): boolean {
-		return this.getTokens().includes(String(token));
+		const raw = this.element.getAttribute(this.attributeName);
+		if (!raw) return false;
+		const needle = String(token);
+		if (!needle || hasTokenWhitespace(needle)) return false;
+		const rawLen = raw.length;
+		const needleLen = needle.length;
+		let pos = raw.indexOf(needle);
+		while (pos !== -1) {
+			let leftOk = pos === 0;
+			if (!leftOk) {
+				const lc = raw.charCodeAt(pos - 1);
+				leftOk = lc === 32 || lc === 9 || lc === 10 || lc === 12 || lc === 13;
+			}
+			if (leftOk) {
+				const end = pos + needleLen;
+				if (end === rawLen) return true;
+				const rc = raw.charCodeAt(end);
+				if (rc === 32 || rc === 9 || rc === 10 || rc === 12 || rc === 13) {
+					return true;
+				}
+			}
+			pos = raw.indexOf(needle, pos + 1);
+		}
+		return false;
 	}
 
 	private validateToken(raw: string): string {
