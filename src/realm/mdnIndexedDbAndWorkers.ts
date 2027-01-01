@@ -211,6 +211,9 @@ export class VirtualEvent {
 	target: unknown = null;
 	currentTarget: unknown = null;
 	defaultPrevented = false;
+	cancelBubble = false;
+	/** @internal */
+	_stopImmediatePropagation = false;
 	readonly timeStamp: number;
 
 	constructor(type: string, init?: VirtualEventInit) {
@@ -229,11 +232,12 @@ export class VirtualEvent {
 	}
 
 	stopPropagation(): void {
-		// No DOM tree propagation in standalone virtual targets.
+		this.cancelBubble = true;
 	}
 
 	stopImmediatePropagation(): void {
-		// Handled at listener level if needed.
+		this.cancelBubble = true;
+		this._stopImmediatePropagation = true;
 	}
 }
 
@@ -319,6 +323,7 @@ export class VirtualEventTarget {
 	dispatchEvent(event: VirtualEvent): boolean {
 		event.target = this;
 		event.currentTarget = this;
+		event._stopImmediatePropagation = false;
 
 		const handlerProp = `on${event.type}`;
 		const propHandler = (this as Record<string, unknown>)[handlerProp];
@@ -326,23 +331,27 @@ export class VirtualEventTarget {
 			(propHandler as (ev: VirtualEvent) => void).call(this, event);
 		}
 
-		const list = VIRTUAL_EVENT_LISTENERS.get(this)?.get(event.type);
-		if (list && list.length > 0) {
-			const snapshot = list.slice();
-			for (const entry of snapshot) {
-				const current = VIRTUAL_EVENT_LISTENERS.get(this)?.get(event.type);
-				if (!current || !current.includes(entry)) continue;
-				if (entry.once) {
-					this.removeEventListener(event.type, entry.listener);
-				}
-				if (typeof entry.listener === 'function') {
-					entry.listener.call(this, event);
-				} else if (typeof entry.listener.handleEvent === 'function') {
-					entry.listener.handleEvent(event);
+		if (!event._stopImmediatePropagation) {
+			const list = VIRTUAL_EVENT_LISTENERS.get(this)?.get(event.type);
+			if (list && list.length > 0) {
+				const snapshot = list.slice();
+				for (const entry of snapshot) {
+					const current = VIRTUAL_EVENT_LISTENERS.get(this)?.get(event.type);
+					if (!current || !current.includes(entry)) continue;
+					if (entry.once) {
+						this.removeEventListener(event.type, entry.listener);
+					}
+					if (typeof entry.listener === 'function') {
+						entry.listener.call(this, event);
+					} else if (typeof entry.listener.handleEvent === 'function') {
+						entry.listener.handleEvent(event);
+					}
+					if (event._stopImmediatePropagation) break;
 				}
 			}
 		}
 
+		event._stopImmediatePropagation = false;
 		return !event.defaultPrevented;
 	}
 }
