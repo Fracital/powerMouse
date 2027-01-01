@@ -6485,7 +6485,9 @@ export class VirtualCanvasRenderingContext2D {
 					compOp === 'destination-over' ||
 					compOp === 'source-in' ||
 					compOp === 'source-out' ||
-					compOp === 'source-atop') &&
+					compOp === 'source-atop' ||
+					compOp === 'destination-atop' ||
+					compOp === 'xor') &&
 				alpha >= 0 &&
 				alpha <= 1 &&
 				IS_LITTLE_ENDIAN
@@ -10304,6 +10306,135 @@ export class VirtualCanvasRenderingContext2D {
 		const sbA = b * srcAlpha;
 		const crossX: number[] = [];
 		const crossDir: number[] = [];
+
+		if (compOp === 'destination-atop' || compOp === 'xor') {
+			const dstU32 = u32;
+			if (dstU32) {
+				const rgb =
+					(((bByte & 255) << 16) | ((gByte & 255) << 8) | (rByte & 255)) >>> 0;
+				const isDestAtop = compOp === 'destination-atop';
+				for (let y = yStart; y <= yEnd; y++) {
+					const sy = y + 0.5;
+					crossX.length = 0;
+					crossDir.length = 0;
+					for (let e = 0; e < edgeCount; e++) {
+						const ey0 = edgeY0[e];
+						if (sy >= ey0 && sy < edgeY1[e]) {
+							crossX.push(edgeX0[e] + (sy - ey0) * edgeSlope[e]);
+							crossDir.push(edgeDir[e]);
+						}
+					}
+					const cLen = crossX.length;
+					if (cLen < 2) continue;
+					for (let i = 1; i < cLen; i++) {
+						const kx = crossX[i];
+						const kd = crossDir[i];
+						let j = i - 1;
+						while (j >= 0 && crossX[j] > kx) {
+							crossX[j + 1] = crossX[j];
+							crossDir[j + 1] = crossDir[j];
+							j--;
+						}
+						crossX[j + 1] = kx;
+						crossDir[j + 1] = kd;
+					}
+					let winding = 0;
+					let parity = 0;
+					const rowBase = y * w;
+					for (let i = 0; i < cLen - 1; i++) {
+						winding += crossDir[i];
+						parity ^= 1;
+						const inside = isEvenOdd ? parity === 1 : winding !== 0;
+						if (!inside) continue;
+						const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+						const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+						if (isDestAtop) {
+							if (srcAlpha <= 0) {
+								if (!clipMask) {
+									if (xStart <= xEnd) {
+										dstU32.fill(0, rowBase + xStart, rowBase + xEnd + 1);
+									}
+								} else {
+									for (let x = xStart; x <= xEnd; x++) {
+										const pIdx = rowBase + x;
+										if (clipMask[pIdx] !== 0) dstU32[pIdx] = 0;
+									}
+								}
+							} else {
+								for (let x = xStart; x <= xEnd; x++) {
+									const pIdx = rowBase + x;
+									if (clipMask && clipMask[pIdx] === 0) continue;
+									const dp = dstU32[pIdx];
+									const da = dp >>> 24;
+									if (da === 0) {
+										dstU32[pIdx] = packed;
+									} else if (da === 255) {
+										dstU32[pIdx] =
+											((aClamped << 24) | (dp & 0x00ffffff)) >>> 0;
+									} else {
+										const dstA = da / 255;
+										const invDstA = 1 - dstA;
+										const nr = clampByte(r * invDstA + (dp & 255) * dstA);
+										const ng = clampByte(
+											g * invDstA + ((dp >>> 8) & 255) * dstA,
+										);
+										const nb = clampByte(
+											b * invDstA + ((dp >>> 16) & 255) * dstA,
+										);
+										dstU32[pIdx] =
+											((aClamped << 24) | (nb << 16) | (ng << 8) | nr) >>> 0;
+									}
+								}
+							}
+						} else {
+							for (let x = xStart; x <= xEnd; x++) {
+								const pIdx = rowBase + x;
+								if (clipMask && clipMask[pIdx] === 0) continue;
+								const dp = dstU32[pIdx];
+								const da = dp >>> 24;
+								if (srcAlpha <= 0) {
+									if (da === 0) dstU32[pIdx] = 0;
+									continue;
+								}
+								if (da === 0) {
+									dstU32[pIdx] = ((aClamped << 24) | rgb) >>> 0;
+								} else if (da === 255) {
+									dstU32[pIdx] =
+										invSrcA <= 0
+											? 0
+											: ((clampByte(invSrcA * 255) << 24) |
+													(dp & 0x00ffffff)) >>>
+												0;
+								} else {
+									const dstA = da / 255;
+									const wSrc = srcAlpha * (1 - dstA);
+									const wDst = dstA * invSrcA;
+									const outA = clampUnit(wSrc + wDst);
+									if (outA <= 0) {
+										dstU32[pIdx] = 0;
+									} else {
+										const nr = clampByte((r * wSrc + (dp & 255) * wDst) / outA);
+										const ng = clampByte(
+											(g * wSrc + ((dp >>> 8) & 255) * wDst) / outA,
+										);
+										const nb = clampByte(
+											(b * wSrc + ((dp >>> 16) & 255) * wDst) / outA,
+										);
+										dstU32[pIdx] =
+											((clampByte(outA * 255) << 24) |
+												(nb << 16) |
+												(ng << 8) |
+												nr) >>>
+											0;
+									}
+								}
+							}
+						}
+					}
+				}
+				return;
+			}
+		}
 
 		for (let y = yStart; y <= yEnd; y++) {
 			const sy = y + 0.5;
