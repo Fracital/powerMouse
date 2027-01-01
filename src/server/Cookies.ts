@@ -21,6 +21,7 @@ import {
 	CookiesChange,
 	JAR_WRITES,
 } from '../transport/messages';
+import { fastCanonicalHost } from '../urlShape';
 import { JAR_DATABASE, JAR_STORE, type JarDB, type RemoteJar } from './jarDB';
 import Router, { json, jsonAPI } from './Router';
 import { windowURL } from './windowURLs';
@@ -49,40 +50,7 @@ async function turnJar(): Promise<void> {
 }
 
 export function fastHostnameOf(origin: string): string {
-	const len = origin.length;
-	let start: number;
-	if (origin.startsWith('https://')) start = 8;
-	else if (origin.startsWith('http://')) start = 7;
-	else return new URL(origin).hostname;
-
-	let i = start;
-	let labelStart = start;
-	let prev = 0;
-	let end = len;
-	while (i < len) {
-		const c = origin.charCodeAt(i);
-		if (c === 47 || c === 63 || c === 35) {
-			end = i;
-			break;
-		}
-		if (c === 46) {
-			// Reject empty labels and labels ending with '-'
-			if (i === labelStart || prev === 45) return new URL(origin).hostname;
-			labelStart = i + 1;
-		} else if (c === 45) {
-			// Reject labels starting with '-'
-			if (i === labelStart) return new URL(origin).hostname;
-		} else if ((c < 97 || c > 122) && (c < 48 || c > 57)) {
-			return new URL(origin).hostname;
-		}
-		prev = c;
-		i++;
-	}
-	if (end === start || end === labelStart || prev === 45)
-		return new URL(origin).hostname;
-	const lastFirst = origin.charCodeAt(labelStart);
-	if (lastFirst < 97 || lastFirst > 122) return new URL(origin).hostname;
-	return origin.slice(start, end);
+	return fastCanonicalHost(origin) ?? new URL(origin).hostname;
 }
 
 /** a cookie as the jar stores it (and hands to the page through /cookies/get) */
