@@ -46,13 +46,15 @@ export function parseMime(value: string | null): MimeType | null {
 		const next = value.indexOf(';', start);
 		const end = next < 0 ? value.length : next;
 		const eq = value.indexOf('=', start);
-		if (
-			eq >= 0 &&
-			eq < end &&
-			value.slice(start, eq).trim().toLowerCase() === 'charset'
-		) {
-			charset = stripQuotes(value.slice(eq + 1, end).trim()) || null;
-			break;
+		if (eq >= 0 && eq < end && eq - start >= 7) {
+			const key = value.slice(start, eq).trim();
+			if (
+				key.length === 7 &&
+				(key === 'charset' || key.toLowerCase() === 'charset')
+			) {
+				charset = stripQuotes(value.slice(eq + 1, end).trim()) || null;
+				break;
+			}
 		}
 		pos = next;
 	}

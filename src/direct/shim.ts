@@ -2660,12 +2660,16 @@ export function installDirectShim(
 			} else {
 				const nativeSrc = Reflect.apply(nativeGetAttr, iframeEl, ['src']) as
 					string | null;
-				if (
-					nativeSrc !== null &&
-					(!nativeSrc.trim() ||
-						nativeSrc.trim().toLowerCase() === 'about:blank')
-				) {
-					Reflect.apply(nativeRemoveAttr, iframeEl, ['src']);
+				if (nativeSrc !== null) {
+					const trimmedSrc = nativeSrc.trim();
+					if (
+						!trimmedSrc ||
+						(trimmedSrc.length === 11 &&
+							(trimmedSrc === 'about:blank' ||
+								trimmedSrc.toLowerCase() === 'about:blank'))
+					) {
+						Reflect.apply(nativeRemoveAttr, iframeEl, ['src']);
+					}
 				}
 				ensureBlankShim(iframeEl);
 			}

@@ -8584,7 +8584,10 @@ export class ViewportHost {
 				nextImage = '';
 				nextBgEl = undefined;
 				nextBgId = null;
-			} else if (nextImage.trim().toLowerCase() === 'none') {
+			} else if (
+				nextImage === 'none' ||
+				(nextImage.length >= 4 && nextImage.trim().toLowerCase() === 'none')
+			) {
 				nextImage = '';
 			} else {
 				nextPosition = picked.position;

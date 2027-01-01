@@ -11138,17 +11138,32 @@ export class VirtualDocument extends VirtualNode {
 		if (!titleEl) return '';
 		// WHATWG HTML 3.1.2: strip leading/trailing ASCII whitespace and collapse runs to a single space.
 		const raw = titleEl.textContent;
-		if (
-			!raw ||
-			(!raw.includes(' ') &&
-				!raw.includes('\n') &&
-				!raw.includes('\t') &&
-				!raw.includes('\r') &&
-				!raw.includes('\f'))
-		) {
-			return raw;
+		if (!raw) return '';
+		let lo = 0;
+		let hi = raw.length;
+		while (lo < hi && isAsciiWs(raw.charCodeAt(lo))) lo++;
+		while (hi > lo && isAsciiWs(raw.charCodeAt(hi - 1))) hi--;
+		if (lo === hi) return '';
+		let dirty = false;
+		let prevSpace = false;
+		for (let i = lo; i < hi; i++) {
+			const c = raw.charCodeAt(i);
+			if (c === 32) {
+				if (prevSpace) {
+					dirty = true;
+					break;
+				}
+				prevSpace = true;
+			} else if (c === 9 || c === 10 || c === 12 || c === 13) {
+				dirty = true;
+				break;
+			} else {
+				prevSpace = false;
+			}
 		}
-		return raw.replace(TITLE_TRIM_RE, '').replace(TITLE_WS_RUN_RE, ' ');
+		const trimmed =
+			lo === 0 && hi === raw.length ? raw : raw.slice(lo, hi);
+		return dirty ? trimmed.replace(/[\t\n\f\r ]+/g, ' ') : trimmed;
 	}
 
 	set title(value: string) {

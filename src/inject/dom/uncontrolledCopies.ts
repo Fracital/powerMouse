@@ -554,10 +554,14 @@ export function uncontrolledCopies(ctx: CopyContext) {
 					return `${parent.localName} ${mode(parent)}`;
 				return null;
 			}
-			case 'script':
-				return element.getAttribute('type')?.trim().toLowerCase() === 'module'
+			case 'script': {
+				const rawType = element.getAttribute('type');
+				return rawType !== null &&
+					rawType.length >= 6 &&
+					(rawType === 'module' || rawType.trim().toLowerCase() === 'module')
 					? 'script cors'
 					: `script ${mode(element)}`;
+			}
 			case 'link': {
 				const rawRel = element.getAttribute('rel') ?? '';
 				let relKind = 0;
@@ -914,9 +918,13 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		// does not load gets a URL that fails, as its load does natively.
 		// Check type="module" explicitly so classic <script crossorigin> is
 		// never sent through the ES module graph loader.
+		const rawScriptType =
+			element.localName === 'script' ? element.getAttribute('type') : null;
 		const module =
-			element.localName === 'script' &&
-			element.getAttribute('type')?.trim().toLowerCase() === 'module';
+			rawScriptType !== null &&
+			rawScriptType.length >= 6 &&
+			(rawScriptType === 'module' ||
+				rawScriptType.trim().toLowerCase() === 'module');
 		// markup the page writes: the element here is the clone the markup
 		// is rewritten on; the parser makes the real one, which gets its copy
 		// after the write (writtenLoads). A classic script is copied at once
@@ -1061,8 +1069,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 					() => putCopies(declaration, copied),
 				),
 		);
-	const textOf = (rule: CSSRule) =>
-		Reflect.apply(ruleText, rule, []) as string;
+	const textOf = (rule: CSSRule) => Reflect.apply(ruleText, rule, []) as string;
 	const sheetText = (sheet: CSSStyleSheet | null | undefined) => {
 		try {
 			const rules = sheet?.cssRules;
@@ -1158,9 +1165,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			changedSheets.delete(sheet);
 			let style: StyleElement | null;
 			try {
-				style = moduleClient.styleElement(
-					Reflect.apply(ownerNode, sheet, []),
-				);
+				style = moduleClient.styleElement(Reflect.apply(ownerNode, sheet, []));
 			} catch (error) {
 				return;
 			}

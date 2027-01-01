@@ -803,22 +803,6 @@ function extractCspScriptNonce(
 	headers: ReadonlyArray<readonly [string, string]> | undefined,
 ): string | null {
 	if (!headers?.length) return null;
-	const findNonceInDirectives = (
-		policy: string,
-		target: string,
-	): string | null => {
-		for (const rawDir of policy.split(';')) {
-			const dir = rawDir.trim();
-			if (!dir) continue;
-			const lower = dir.toLowerCase();
-			if (lower === target || lower.startsWith(`${target} `)) {
-				if (!dir.includes("'")) continue;
-				const match = CSP_NONCE_RE.exec(dir);
-				if (match?.[1]) return match[1].trim();
-			}
-		}
-		return null;
-	};
 	for (const [k, v] of headers) {
 		if (
 			k.length !== 23 ||
@@ -828,13 +812,55 @@ function extractCspScriptNonce(
 		)
 			continue;
 		if (!v.includes("'") || !CSP_NONCE_RE.test(v)) continue;
-		const policies = v.split(',');
-		for (const policy of policies) {
-			const nonce =
-				findNonceInDirectives(policy, 'script-src-elem') ??
-				findNonceInDirectives(policy, 'script-src') ??
-				findNonceInDirectives(policy, 'default-src');
-			if (nonce) return nonce;
+		const policies = v.indexOf(',') === -1 ? [v] : v.split(',');
+		for (let p = 0; p < policies.length; p++) {
+			const policy = policies[p];
+			let scriptDir: string | null = null;
+			let defaultDir: string | null = null;
+			const pLen = policy.length;
+			let dStart = 0;
+			while (dStart <= pLen) {
+				let dEnd = policy.indexOf(';', dStart);
+				if (dEnd === -1) dEnd = pLen;
+				const dir = policy.slice(dStart, dEnd).trim();
+				dStart = dEnd + 1;
+				if (!dir || !dir.includes("'")) continue;
+				const dLen = dir.length;
+				if (dLen > 16 && dir.charCodeAt(15) === 32) {
+					if (
+						dir.startsWith('script-src-elem') ||
+						dir.slice(0, 15).toLowerCase() === 'script-src-elem'
+					) {
+						const match = CSP_NONCE_RE.exec(dir);
+						if (match?.[1]) return match[1].trim();
+					}
+				} else if (dLen > 11 && dir.charCodeAt(10) === 32) {
+					if (scriptDir === null) {
+						const head = dir.slice(0, 10);
+						if (head === 'script-src' || head.toLowerCase() === 'script-src') {
+							scriptDir = dir;
+						}
+					}
+				} else if (dLen > 12 && dir.charCodeAt(11) === 32) {
+					if (defaultDir === null) {
+						const head = dir.slice(0, 11);
+						if (
+							head === 'default-src' ||
+							head.toLowerCase() === 'default-src'
+						) {
+							defaultDir = dir;
+						}
+					}
+				}
+			}
+			if (scriptDir !== null) {
+				const match = CSP_NONCE_RE.exec(scriptDir);
+				if (match?.[1]) return match[1].trim();
+			}
+			if (defaultDir !== null) {
+				const match = CSP_NONCE_RE.exec(defaultDir);
+				if (match?.[1]) return match[1].trim();
+			}
 		}
 	}
 	return null;
