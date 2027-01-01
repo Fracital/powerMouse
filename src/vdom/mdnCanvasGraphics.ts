@@ -14299,6 +14299,163 @@ export class VirtualCanvasRenderingContext2D {
 		}
 	}
 
+	private _fillRectPatternTransformedOp(
+		op: string,
+		opCode: number,
+		srcU32: Uint32Array,
+		dstU32: Uint32Array,
+		sw: number,
+		cw: number,
+		maskX: number,
+		maskY: number,
+		xStart: number,
+		xEndRaw: number,
+		yStart: number,
+		yEndRaw: number,
+		invA: number,
+		invB: number,
+		invC: number,
+		invD: number,
+		invE: number,
+		invF: number,
+	): void {
+		const inv255 = 1 / 255;
+		if (opCode === 0) {
+			for (let py = yStart; py <= yEndRaw; py++) {
+				const cy = py + 0.5;
+				const dstRow = py * cw;
+				const rowUx = invC * cy + invE;
+				const rowUy = invD * cy + invF;
+				for (let px = xStart; px <= xEndRaw; px++) {
+					const cx = px + 0.5;
+					const sx = Math.floor(invA * cx + rowUx) & maskX;
+					const sy = Math.floor(invB * cx + rowUy) & maskY;
+					const pIdx = dstRow + px;
+					const sp = srcU32[sy * sw + sx];
+					const dp = dstU32[pIdx];
+					if (((dp & sp) >>> 24) === 255) {
+						const r = ((sp & 255) * (dp & 255) * inv255 + 0.5) | 0;
+						const g =
+							(((sp >>> 8) & 255) * ((dp >>> 8) & 255) * inv255 + 0.5) | 0;
+						const b =
+							(((sp >>> 16) & 255) * ((dp >>> 16) & 255) * inv255 + 0.5) | 0;
+						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+					} else {
+						const saByte = sp >>> 24;
+						if (saByte === 0) continue;
+						dstU32[pIdx] = blendPackedOpU32(
+							op,
+							dp,
+							sp & 255,
+							(sp >>> 8) & 255,
+							(sp >>> 16) & 255,
+							saByte * inv255,
+						);
+					}
+				}
+			}
+		} else if (opCode === 1) {
+			for (let py = yStart; py <= yEndRaw; py++) {
+				const cy = py + 0.5;
+				const dstRow = py * cw;
+				const rowUx = invC * cy + invE;
+				const rowUy = invD * cy + invF;
+				for (let px = xStart; px <= xEndRaw; px++) {
+					const cx = px + 0.5;
+					const sx = Math.floor(invA * cx + rowUx) & maskX;
+					const sy = Math.floor(invB * cx + rowUy) & maskY;
+					const pIdx = dstRow + px;
+					const sp = srcU32[sy * sw + sx];
+					const dp = dstU32[pIdx];
+					if (((dp & sp) >>> 24) === 255) {
+						const r =
+							(255 - (255 - (sp & 255)) * (255 - (dp & 255)) * inv255 + 0.5) |
+							0;
+						const g =
+							(255 -
+								(255 - ((sp >>> 8) & 255)) *
+									(255 - ((dp >>> 8) & 255)) *
+									inv255 +
+								0.5) |
+							0;
+						const b =
+							(255 -
+								(255 - ((sp >>> 16) & 255)) *
+									(255 - ((dp >>> 16) & 255)) *
+									inv255 +
+								0.5) |
+							0;
+						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+					} else {
+						const saByte = sp >>> 24;
+						if (saByte === 0) continue;
+						dstU32[pIdx] = blendPackedOpU32(
+							op,
+							dp,
+							sp & 255,
+							(sp >>> 8) & 255,
+							(sp >>> 16) & 255,
+							saByte * inv255,
+						);
+					}
+				}
+			}
+		} else {
+			for (let py = yStart; py <= yEndRaw; py++) {
+				const cy = py + 0.5;
+				const dstRow = py * cw;
+				const rowUx = invC * cy + invE;
+				const rowUy = invD * cy + invF;
+				for (let px = xStart; px <= xEndRaw; px++) {
+					const cx = px + 0.5;
+					const sx = Math.floor(invA * cx + rowUx) & maskX;
+					const sy = Math.floor(invB * cx + rowUy) & maskY;
+					const pIdx = dstRow + px;
+					const sp = srcU32[sy * sw + sx];
+					const dp = dstU32[pIdx];
+					if (((dp & sp) >>> 24) === 255) {
+						const sr = sp & 255;
+						const sg = (sp >>> 8) & 255;
+						const sb = (sp >>> 16) & 255;
+						const dr = dp & 255;
+						const dg = (dp >>> 8) & 255;
+						const db = (dp >>> 16) & 255;
+						const r =
+							((dr <= 127
+								? 2 * sr * dr * inv255
+								: 255 - 2 * (255 - sr) * (255 - dr) * inv255) +
+								0.5) |
+							0;
+						const g =
+							((dg <= 127
+								? 2 * sg * dg * inv255
+								: 255 - 2 * (255 - sg) * (255 - dg) * inv255) +
+								0.5) |
+							0;
+						const b =
+							((db <= 127
+								? 2 * sb * db * inv255
+								: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
+								0.5) |
+							0;
+						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+					} else {
+						const saByte = sp >>> 24;
+						if (saByte === 0) continue;
+						dstU32[pIdx] = blendPackedOpU32(
+							op,
+							dp,
+							sp & 255,
+							(sp >>> 8) & 255,
+							(sp >>> 16) & 255,
+							saByte * inv255,
+						);
+					}
+				}
+			}
+		}
+	}
+
 	private _fillRectGradPatOp(
 		x: number,
 		y: number,
@@ -14394,6 +14551,45 @@ export class VirtualCanvasRenderingContext2D {
 				const maskX = sw - 1;
 				const pow2Y = (sh & (sh - 1)) === 0;
 				const maskY = sh - 1;
+				const opCode =
+					op === 'multiply'
+						? 0
+						: op === 'screen'
+							? 1
+							: op === 'overlay'
+								? 2
+								: -1;
+				if (
+					opCode >= 0 &&
+					repeatX &&
+					repeatY &&
+					pow2X &&
+					pow2Y &&
+					ga === 1 &&
+					!clipMask
+				) {
+					this._fillRectPatternTransformedOp(
+						op,
+						opCode,
+						srcU32,
+						dstU32,
+						sw,
+						cw,
+						maskX,
+						maskY,
+						xStart,
+						xEndRaw,
+						yStart,
+						yEndRaw,
+						invA,
+						invB,
+						invC,
+						invD,
+						invE,
+						invF,
+					);
+					return true;
+				}
 				for (let py = yStart; py <= yEndRaw; py++) {
 					const cy = py + 0.5;
 					const dstRow = py * cw;
