@@ -8986,22 +8986,21 @@ export class ScopedStyleEngine {
 					const ty = Math.tan(parseAngle(args[0]));
 					next = [1, ty, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 				} else if (name === 'matrix' && args.length === 6) {
-					const v = args.map((x) => parseNum(x, 0));
 					next = [
-						v[0],
-						v[1],
+						parseNum(args[0], 0),
+						parseNum(args[1], 0),
 						0,
 						0,
-						v[2],
-						v[3],
+						parseNum(args[2], 0),
+						parseNum(args[3], 0),
 						0,
 						0,
 						0,
 						0,
 						1,
 						0,
-						v[4],
-						v[5],
+						parseNum(args[4], 0),
+						parseNum(args[5], 0),
 						0,
 						1,
 					];
@@ -9060,6 +9059,25 @@ export class ScopedStyleEngine {
 				return serializeComputedTransform(value);
 			}
 			if (COMPUTED_LENGTH_PROPERTIES.has(key)) {
+				const vLen = value.length;
+				if (
+					vLen === 0 ||
+					value === '0' ||
+					value === 'auto' ||
+					value === 'none'
+				) {
+					return value;
+				}
+				const vLast = value.charCodeAt(vLen - 1);
+				if (
+					(vLast === 37 ||
+						(vLen >= 3 &&
+							value.charCodeAt(vLen - 2) === 112 &&
+							vLast === 120)) &&
+					value.indexOf('(') === -1
+				) {
+					return value;
+				}
 				const trimmed = value.trim();
 				const lower = trimmed.toLowerCase();
 				const lowerLen = lower.length;
