@@ -6657,11 +6657,10 @@ export class ViewportHost {
 			}
 			return;
 		}
-		const parts: string[] = [];
+		let rawCombined = '';
 		for (const css of this.sheetFontFaces.values()) {
-			if (css) parts.push(css);
+			if (css) rawCombined = rawCombined ? `${rawCombined}\n${css}` : css;
 		}
-		const rawCombined = parts.join('\n');
 		const combined = this.loadAssetBlobUrl
 			? filterHoistableFontFaces(rawCombined, true)
 			: rawCombined;
@@ -6730,11 +6729,10 @@ export class ViewportHost {
 			}
 			return;
 		}
-		const parts: string[] = [];
+		let combined = '';
 		for (const css of this.sheetProperties.values()) {
-			if (css) parts.push(css);
+			if (css) combined = combined ? `${combined}\n${css}` : css;
 		}
-		const combined = parts.join('\n');
 		if (!combined) {
 			this.removeHostPropertyStyleEl();
 			return;

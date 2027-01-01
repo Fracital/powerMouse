@@ -5251,7 +5251,8 @@ export class VirtualEventSource extends VirtualEventTarget {
 					eventType = 'message';
 					return;
 				}
-				const payload = dataLines.join('\n');
+				const payload =
+					dataLines.length === 1 ? dataLines[0] : dataLines.join('\n');
 				const type = eventType || 'message';
 				eventType = 'message';
 				dataLines = [];

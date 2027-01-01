@@ -4657,12 +4657,22 @@ export function scopeCSS(
 		rawCss.indexOf('</') >= 0
 			? rawCss.replace(CLOSING_STYLE_RE, '<\\/style')
 			: rawCss;
-	const rawFontFacesCss = fontFaceChunks.join('\n');
+	const rawFontFacesCss =
+		fontFaceChunks.length === 0
+			? ''
+			: fontFaceChunks.length === 1
+				? fontFaceChunks[0]
+				: fontFaceChunks.join('\n');
 	const escapedFontFacesCss =
 		rawFontFacesCss.indexOf('</') >= 0
 			? rawFontFacesCss.replace(CLOSING_STYLE_RE, '<\\/style')
 			: rawFontFacesCss;
-	const rawPropertiesCss = propertyChunks.join('\n');
+	const rawPropertiesCss =
+		propertyChunks.length === 0
+			? ''
+			: propertyChunks.length === 1
+				? propertyChunks[0]
+				: propertyChunks.join('\n');
 	const escapedPropertiesCss =
 		rawPropertiesCss.indexOf('</') >= 0
 			? rawPropertiesCss.replace(CLOSING_STYLE_RE, '<\\/style')
@@ -4710,19 +4720,17 @@ export function buildHostResetCSS(
 	const htmlClass = opts.htmlClass ?? 'vdom-html';
 	const bodyClass = opts.bodyClass ?? 'vdom-body';
 	const colorScheme = opts.colorScheme ?? 'light';
-	return [
-		`:host { all: initial; color-scheme: ${colorScheme}; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }`,
-		`.${rootClass}-container { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 0; border: 0; overflow: clip; container-type: size; }`,
-		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; isolation: isolate; }`,
-		'[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }',
-		`.${htmlClass}[data-vdom-overflow-propagated], .${bodyClass}[data-vdom-overflow-propagated] { overflow: visible !important; }`,
-		`.${htmlClass}[data-vdom-bg-propagated], .${bodyClass}[data-vdom-bg-propagated] { background: none !important; }`,
-		'@layer stomp-reset {',
-		`.${htmlClass} { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; color: CanvasText; }`,
-		`.${bodyClass} { display: block; box-sizing: border-box; width: auto; height: auto; }`,
-		':where([hidden]:not([hidden="until-found" i])) { display: none; }',
-		'}',
-	].join('\n');
+	return `:host { all: initial; color-scheme: ${colorScheme}; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }
+.${rootClass}-container { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 0; border: 0; overflow: clip; container-type: size; }
+.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; isolation: isolate; }
+[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }
+.${htmlClass}[data-vdom-overflow-propagated], .${bodyClass}[data-vdom-overflow-propagated] { overflow: visible !important; }
+.${htmlClass}[data-vdom-bg-propagated], .${bodyClass}[data-vdom-bg-propagated] { background: none !important; }
+@layer stomp-reset {
+.${htmlClass} { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; color: CanvasText; }
+.${bodyClass} { display: block; box-sizing: border-box; width: auto; height: auto; }
+:where([hidden]:not([hidden="until-found" i])) { display: none; }
+}`;
 }
 
 function splitTopLevelByComma(input: string): string[] {
