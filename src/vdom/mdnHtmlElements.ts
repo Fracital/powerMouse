@@ -5031,6 +5031,58 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 	}
 }
 
+export class VirtualHTMLTableRowElement extends VirtualHTMLElement {
+	override get [Symbol.toStringTag](): string {
+		return 'HTMLTableRowElement';
+	}
+
+	get cells(): VirtualHTMLElement[] {
+		return this.children.filter(
+			(c) => c.localName === 'td' || c.localName === 'th',
+		) as VirtualHTMLElement[];
+	}
+
+	insertCell(index = -1): VirtualHTMLElement {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		const allCells = this.cells;
+		if (!Number.isFinite(idx) || idx < -1 || idx > allCells.length) {
+			throw new DOMException(
+				`Cell index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		const td = createHtmlElementForTag(
+			this.ownerDocument!,
+			'td',
+		) as VirtualHTMLElement;
+		if (idx === -1 || idx === allCells.length) {
+			this.appendChild(td);
+			return td;
+		}
+		this.insertBefore(td, allCells[idx]);
+		return td;
+	}
+
+	deleteCell(index: number): void {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		const allCells = this.cells;
+		const resolved = idx === -1 ? allCells.length - 1 : idx;
+		if (
+			!Number.isFinite(resolved) ||
+			resolved < 0 ||
+			resolved >= allCells.length
+		) {
+			throw new DOMException(
+				`Cell index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		this.removeChild(allCells[resolved]);
+	}
+}
+
 export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 	get [Symbol.toStringTag](): string {
 		return 'HTMLDialogElement';
@@ -5627,6 +5679,8 @@ export function createHtmlElementForTag(
 			return new VirtualHTMLAudioElement(doc, id, lower);
 		case 'table':
 			return new VirtualHTMLTableElement(doc, id, lower);
+		case 'tr':
+			return new VirtualHTMLTableRowElement(doc, id, lower);
 		case 'dialog':
 			return new VirtualHTMLDialogElement(doc, id, lower);
 		case 'details':
