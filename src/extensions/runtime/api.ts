@@ -545,6 +545,9 @@ function hexNibble(code: number): number {
 	return code <= 57 ? code - 48 : (code | 32) - 87;
 }
 
+const RGB_RE = /rgba?\(([^)]+)\)/;
+const RGB_SEP_RE = /[,\s/]+/;
+
 function toArray(css: string | null): number[] {
 	if (!css) return [0, 0, 0, 0];
 	if (css.charCodeAt(0) === 35 && HEX_RE.test(css)) {
@@ -580,18 +583,25 @@ function toArray(css: string | null): number[] {
 		const value = (at: number) => parseInt(full.slice(at, at + 2), 16);
 		return [value(0), value(2), value(4), full.length === 8 ? value(6) : 255];
 	}
-	const parts =
-		/rgba?\(([^)]+)\)/
-			.exec(css)?.[1]
-			.split(/[,\s/]+/)
-			.filter(Boolean)
-			.map(Number) ?? [];
-	return [
-		parts[0] ?? 0,
-		parts[1] ?? 0,
-		parts[2] ?? 0,
-		parts[3] === undefined ? 255 : Math.round(parts[3] * 255),
-	];
+	const body = RGB_RE.exec(css)?.[1];
+	if (!body) return [0, 0, 0, 255];
+	const raw = body.split(RGB_SEP_RE);
+	let p0 = 0;
+	let p1 = 0;
+	let p2 = 0;
+	let p3: number | undefined;
+	let count = 0;
+	for (let i = 0; i < raw.length; i++) {
+		const tok = raw[i];
+		if (!tok) continue;
+		const n = Number(tok);
+		if (count === 0) p0 = n;
+		else if (count === 1) p1 = n;
+		else if (count === 2) p2 = n;
+		else if (count === 3) p3 = n;
+		count++;
+	}
+	return [p0, p1, p2, p3 === undefined ? 255 : Math.round(p3 * 255)];
 }
 
 function imageDataUrl(data: {

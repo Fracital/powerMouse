@@ -3115,6 +3115,9 @@ function hexNibble(code: number): number {
 	return code <= 57 ? code - 48 : (code | 32) - 87;
 }
 
+const RGB_RE = /rgba?\(([^)]+)\)/i;
+const RGB_SEP_RE = /[,\s/]+/;
+
 function rgbaOf(css: string | null): [number, number, number, number] | null {
 	if (!css) return null;
 	const hex = rgbaOfHex(css);
@@ -3143,19 +3146,27 @@ function rgbaOf(css: string | null): [number, number, number, number] | null {
 		const at = (index: number) => parseInt(hex.slice(index, index + 2), 16);
 		return [at(0), at(2), at(4), hlen === 8 ? at(6) : 255];
 	}
-	const parts = /rgba?\(([^)]+)\)/i
-		.exec(css)?.[1]
-		.split(/[,\s/]+/)
-		.filter(Boolean)
-		.map(Number);
-	if (!parts || parts.length < 3 || parts.some((n) => !Number.isFinite(n)))
-		return null;
-	return [
-		parts[0],
-		parts[1],
-		parts[2],
-		parts[3] === undefined ? 255 : Math.round(parts[3] * 255),
-	];
+	const body = RGB_RE.exec(css)?.[1];
+	if (!body) return null;
+	const raw = body.split(RGB_SEP_RE);
+	let p0 = 0;
+	let p1 = 0;
+	let p2 = 0;
+	let p3: number | undefined;
+	let count = 0;
+	for (let i = 0; i < raw.length; i++) {
+		const tok = raw[i];
+		if (!tok) continue;
+		const n = Number(tok);
+		if (!Number.isFinite(n)) return null;
+		if (count === 0) p0 = n;
+		else if (count === 1) p1 = n;
+		else if (count === 2) p2 = n;
+		else if (count === 3) p3 = n;
+		count++;
+	}
+	if (count < 3) return null;
+	return [p0, p1, p2, p3 === undefined ? 255 : Math.round(p3 * 255)];
 }
 
 /** white or #202124, whichever stands out more on `rgb` (color_utils::GetColorWithMaxContrast) */
