@@ -14505,6 +14505,23 @@ function parseHTMLInto(
 					.trim()
 					.toLowerCase();
 				pos = gt >= 0 ? gt + 1 : len;
+				if (
+					tagName === 'br' &&
+					!(
+						current instanceof VirtualElement &&
+						(current.namespaceURI === SVG_NS ||
+							current.namespaceURI === MATHML_NS)
+					)
+				) {
+					const elDoc =
+						templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+					const br = elDoc._createElementTrusted('br', HTML_NS);
+					target.appendChild(br);
+					if (createdElements && templateDepth === 0) {
+						createdElements.push(br);
+					}
+					continue;
+				}
 				for (let i = stack.length - 1; i >= 1; i--) {
 					const node = stack[i];
 					if (
