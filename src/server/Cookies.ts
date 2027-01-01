@@ -246,7 +246,14 @@ export function isSecureURL(url: URL): boolean {
 /** RFC 6265 5.1.3: `host` is `domain` or a subdomain of it by label */
 export function domainMatches(host: string, domain: string): boolean {
 	if (host === domain) return true;
-	return host.endsWith(`.${domain}`) && !isIP(host);
+	const hLen = host.length;
+	const dLen = domain.length;
+	return (
+		hLen > dLen &&
+		host.charCodeAt(hLen - dLen - 1) === 46 &&
+		host.endsWith(domain) &&
+		!isIP(host)
+	);
 }
 
 /** RFC 6265 5.1.4: the directory of the request path */
