@@ -40,11 +40,11 @@ function cloneToFreshArrayBuffer(
 	return out;
 }
 
-function clonePlainData<T>(value: T, seen = new WeakMap<object, unknown>()): T {
+function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	if (value === null || typeof value !== 'object') {
 		return value;
 	}
-	if (seen.has(value as object)) {
+	if (seen?.has(value as object)) {
 		return seen.get(value as object) as T;
 	}
 	if (value instanceof Date) {
@@ -67,36 +67,40 @@ function clonePlainData<T>(value: T, seen = new WeakMap<object, unknown>()): T {
 		return new Ctor(freshBuf) as unknown as T;
 	}
 	if (Array.isArray(value)) {
+		const map = seen ?? new WeakMap<object, unknown>();
 		const out: unknown[] = [];
-		seen.set(value, out);
+		map.set(value, out);
 		for (let i = 0; i < value.length; i++) {
-			out[i] = clonePlainData(value[i], seen);
+			out[i] = clonePlainData(value[i], map);
 		}
 		return out as unknown as T;
 	}
 	if (value instanceof Map) {
+		const map = seen ?? new WeakMap<object, unknown>();
 		const out = new Map();
-		seen.set(value, out);
+		map.set(value, out);
 		for (const [k, v] of value) {
-			out.set(clonePlainData(k, seen), clonePlainData(v, seen));
+			out.set(clonePlainData(k, map), clonePlainData(v, map));
 		}
 		return out as unknown as T;
 	}
 	if (value instanceof Set) {
+		const map = seen ?? new WeakMap<object, unknown>();
 		const out = new Set();
-		seen.set(value, out);
+		map.set(value, out);
 		for (const v of value) {
-			out.add(clonePlainData(v, seen));
+			out.add(clonePlainData(v, map));
 		}
 		return out as unknown as T;
 	}
 
+	const map = seen ?? new WeakMap<object, unknown>();
 	const out: Record<string, unknown> = {};
-	seen.set(value as object, out);
+	map.set(value as object, out);
 	for (const key of Object.keys(value as Record<string, unknown>)) {
 		const cloned = clonePlainData(
 			(value as Record<string, unknown>)[key],
-			seen,
+			map,
 		);
 		if (key === '__proto__') {
 			Object.defineProperty(out, key, {

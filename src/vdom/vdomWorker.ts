@@ -5751,10 +5751,7 @@ export class VdomWorkerRuntime {
 		const executedScripts = this.getExecutedScriptKeys();
 		const baseline = this.baselineGlobalKeys;
 
-		const isPureJsonData = (
-			val: unknown,
-			seen: Set<object> = new Set(),
-		): boolean => {
+		const isPureJsonData = (val: unknown, seen?: Set<object>): boolean => {
 			if (
 				val === null ||
 				val === undefined ||
@@ -5769,7 +5766,8 @@ export class VdomWorkerRuntime {
 			if (typeof val !== 'object') {
 				return false;
 			}
-			if (seen.has(val)) return false;
+			if (seen?.has(val)) return false;
+			if (!seen) seen = new Set<object>();
 			seen.add(val);
 			if (Array.isArray(val)) {
 				for (let i = 0; i < val.length; i++) {

@@ -1700,7 +1700,7 @@ export function installWorkerPlatformApis(
 				bridgedPorts: Map<VirtualMessagePort, MessagePort>,
 				nativeToVirtualPorts: Map<MessagePort, VirtualMessagePort>,
 				nativeTransfers: Transferable[],
-				seen = new WeakMap<object, unknown>(),
+				seen?: WeakMap<object, unknown>,
 			): unknown => {
 				if (isVirtualPortLike(val)) {
 					return bridgeVirtualPortToNative(
@@ -1716,8 +1716,9 @@ export function installWorkerPlatformApis(
 					return val;
 				}
 				if (!val || typeof val !== 'object') return val;
-				if (seen.has(val)) return seen.get(val);
+				if (seen?.has(val)) return seen.get(val);
 				if (Array.isArray(val)) {
+					if (!seen) seen = new WeakMap<object, unknown>();
 					const copy = new Array<unknown>(val.length);
 					seen.set(val, copy);
 					let changed = false;
@@ -1742,6 +1743,7 @@ export function installWorkerPlatformApis(
 				}
 				const proto = Object.getPrototypeOf(val);
 				if (proto === Object.prototype || proto === null) {
+					if (!seen) seen = new WeakMap<object, unknown>();
 					const copy: Record<string, unknown> =
 						proto === null ? Object.create(null) : {};
 					seen.set(val, copy);
@@ -1779,7 +1781,7 @@ export function installWorkerPlatformApis(
 				val: unknown,
 				bridgedPorts: Map<VirtualMessagePort, MessagePort>,
 				nativeToVirtualPorts: Map<MessagePort, VirtualMessagePort>,
-				seen = new WeakMap<object, unknown>(),
+				seen?: WeakMap<object, unknown>,
 			): unknown => {
 				if (isNativeMessagePort(val)) {
 					return bridgeNativePortToVirtual(
@@ -1789,8 +1791,9 @@ export function installWorkerPlatformApis(
 					);
 				}
 				if (!val || typeof val !== 'object') return val;
-				if (seen.has(val)) return seen.get(val);
+				if (seen?.has(val)) return seen.get(val);
 				if (Array.isArray(val)) {
+					if (!seen) seen = new WeakMap<object, unknown>();
 					const copy = new Array<unknown>(val.length);
 					seen.set(val, copy);
 					let changed = false;
@@ -1814,6 +1817,7 @@ export function installWorkerPlatformApis(
 				}
 				const proto = Object.getPrototypeOf(val);
 				if (proto === Object.prototype || proto === null) {
+					if (!seen) seen = new WeakMap<object, unknown>();
 					const copy: Record<string, unknown> =
 						proto === null ? Object.create(null) : {};
 					seen.set(val, copy);

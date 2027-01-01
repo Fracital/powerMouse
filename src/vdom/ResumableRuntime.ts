@@ -421,7 +421,7 @@ export function selectSrcsetCandidate(
 export function safeJsonClone(
 	value: unknown,
 	maxDepth = 8,
-	seen = new WeakSet<object>(),
+	seen?: WeakSet<object>,
 ): unknown {
 	if (value === null || value === undefined) return value;
 	const t = typeof value;
@@ -431,7 +431,7 @@ export function safeJsonClone(
 	if (maxDepth <= 0) return undefined;
 
 	const obj = value as object;
-	if (seen.has(obj)) return undefined;
+	if (seen?.has(obj)) return undefined;
 
 	// Skip VirtualDOM nodes / EventTargets / Window-like objects.
 	const rec = obj as Record<string, unknown>;
@@ -446,6 +446,7 @@ export function safeJsonClone(
 		return undefined;
 	}
 
+	if (!seen) seen = new WeakSet<object>();
 	seen.add(obj);
 	try {
 		if (Array.isArray(obj)) {

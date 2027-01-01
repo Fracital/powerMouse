@@ -65,13 +65,14 @@ function isPreservedValue(value: unknown): boolean {
 
 function containsPreservedValue(
 	value: unknown,
-	seen = new WeakSet<object>(),
+	seen?: WeakSet<object>,
 ): boolean {
 	if (value === null || value === undefined || typeof value !== 'object') {
 		return false;
 	}
 	if (isPreservedValue(value)) return true;
-	if (seen.has(value as object)) return false;
+	if (seen?.has(value as object)) return false;
+	if (!seen) seen = new WeakSet<object>();
 	seen.add(value as object);
 	if (Array.isArray(value)) {
 		for (let i = 0; i < value.length; i++) {
