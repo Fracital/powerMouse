@@ -184,8 +184,11 @@ export function parseHsts(value: string | null): HstsDirectives | null {
 	const result = parseHstsUncached(value);
 	if (cacheable) {
 		if (hstsParseCache.size >= MAX_HSTS_PARSE_CACHE) {
-			const oldest = hstsParseCache.keys().next().value;
-			if (oldest !== undefined) hstsParseCache.delete(oldest);
+			let drop = Math.max(1, MAX_HSTS_PARSE_CACHE >> 3);
+			for (const oldest of hstsParseCache.keys()) {
+				hstsParseCache.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		hstsParseCache.set(value, result);
 	}

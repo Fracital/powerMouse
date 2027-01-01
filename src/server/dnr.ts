@@ -260,8 +260,11 @@ function getParsedHostPattern(pattern: string): ParsedHostPattern | null {
 		};
 	}
 	if (hostPatternCache.size >= HOST_PATTERN_CACHE_MAX) {
-		const oldest = hostPatternCache.keys().next().value;
-		if (oldest !== undefined) hostPatternCache.delete(oldest);
+		let drop = Math.max(1, HOST_PATTERN_CACHE_MAX >> 3);
+		for (const oldest of hostPatternCache.keys()) {
+			hostPatternCache.delete(oldest);
+			if (--drop === 0) break;
+		}
 	}
 	hostPatternCache.set(pattern, entry);
 	return entry;

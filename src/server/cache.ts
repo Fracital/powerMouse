@@ -100,8 +100,11 @@ function encodeSitePart(site: string): string {
 	const encoded = encodeURIComponent(site);
 	if (site.length <= 256) {
 		if (SITE_PART_CACHE.size >= SITE_PART_CACHE_MAX) {
-			const oldest = SITE_PART_CACHE.keys().next().value;
-			if (oldest !== undefined) SITE_PART_CACHE.delete(oldest);
+			let drop = Math.max(1, SITE_PART_CACHE_MAX >> 3);
+			for (const oldest of SITE_PART_CACHE.keys()) {
+				SITE_PART_CACHE.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		SITE_PART_CACHE.set(site, encoded);
 	}
@@ -176,8 +179,11 @@ export function parseCacheControl(value: string | null): Map<string, string> {
 	}
 	if (cacheable) {
 		if (CACHE_CONTROL_CACHE.size >= CACHE_CONTROL_CACHE_MAX) {
-			const oldest = CACHE_CONTROL_CACHE.keys().next().value;
-			if (oldest !== undefined) CACHE_CONTROL_CACHE.delete(oldest);
+			let drop = Math.max(1, CACHE_CONTROL_CACHE_MAX >> 3);
+			for (const oldest of CACHE_CONTROL_CACHE.keys()) {
+				CACHE_CONTROL_CACHE.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		CACHE_CONTROL_CACHE.set(value, directives);
 	}
