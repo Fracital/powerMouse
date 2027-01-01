@@ -3561,7 +3561,8 @@ export class VirtualNavigation extends VirtualEventTarget {
 	): VirtualNavigationResult {
 		const current = this.currentEntry!;
 		const baseUrl = current.url ?? `${this.origin}/`;
-		const resolved = new URL(url, baseUrl);
+		const base = new URL(baseUrl);
+		const resolved = new URL(url, base);
 		const sameOrigin = resolved.origin === this.origin;
 		const historyMode = options?.history ?? 'auto';
 		const navType: VirtualNavigationType =
@@ -3581,10 +3582,10 @@ export class VirtualNavigation extends VirtualEventTarget {
 			info: options?.info,
 			canIntercept: sameOrigin,
 			hashChange:
-				resolved.origin === this.origin &&
-				resolved.pathname === new URL(baseUrl).pathname &&
-				resolved.search === new URL(baseUrl).search &&
-				resolved.hash !== new URL(baseUrl).hash,
+				sameOrigin &&
+				resolved.pathname === base.pathname &&
+				resolved.search === base.search &&
+				resolved.hash !== base.hash,
 		});
 
 		const allowed = this.dispatchEvent(navEvent);
