@@ -9999,4 +9999,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave1446_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x1446_1446;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (any-hover: hover) { @supports (interpolate-size: allow-keywords) { .a\\:2[data-d=\"\u{00ed}\u{2626}\"] { margin-inline: calc(var(--mi, calc(13px + 1px)) * 1); background: url(\"z\\27 a.svg\"); } } }",
+            "@container card12 (min-width: 230rem) { @layer skin12 { :is(.x12, .y12\\:12):where(.z12):has(> .a12) { row-gap: var(--rg, 3rem); } } }",
+            "@font-face { font-family: 'U1446'; src: url('u1446.woff2') format('woff2'); unicode-range: U+003A-007E, U+260A-26F5; }",
+            ".bad\\:26[title=\"</style>\" i][data-j= { padding-block: var(--pb, calc(24vh + 12px)); }",
+            "/* unclosed </style> .skip24 { tab-size: 4; }",
+            ".eof[data-r=\"open { background: url('eof24",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w1446-{i} {{ padding-block: calc(var(--pb, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w1446-{i} {{ hyphens: auto; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
