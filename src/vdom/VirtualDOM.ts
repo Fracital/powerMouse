@@ -11176,8 +11176,11 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_onSubtreeDisconnected(node: VirtualNode): void {
+		const hasSink = this._hasLiveMutationSink();
 		this.demoteNodeToDetached(node);
-		this.pendingRemovedFromHost.add(node);
+		if (hasSink) {
+			this.pendingRemovedFromHost.add(node);
+		}
 		const isEl = node.nodeType === NODE_TYPE.ELEMENT_NODE;
 		if (isEl) {
 			const el = node as VirtualElement;
@@ -11228,7 +11231,9 @@ export class VirtualDocument extends VirtualNode {
 			if (sr) {
 				this._shadowRoots.delete(sr);
 				this.demoteNodeToDetached(sr);
-				this.pendingRemovedFromHost.add(sr);
+				if (hasSink) {
+					this.pendingRemovedFromHost.add(sr);
+				}
 				const srChildren = sr._childNodes;
 				if (srChildren.length > 0) {
 					for (let i = 0; i < srChildren.length; i++) {
