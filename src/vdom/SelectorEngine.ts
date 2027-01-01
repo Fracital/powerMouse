@@ -227,6 +227,50 @@ class SelectorParser {
 		return this.pos > start;
 	}
 
+	private readEscape(): string {
+		// Caller already consumed '\' and verified this.pos < this.len.
+		const first = this.input.charCodeAt(this.pos);
+		const firstHex =
+			first >= 48 && first <= 57
+				? first - 48
+				: first >= 65 && first <= 70
+					? first - 55
+					: first >= 97 && first <= 102
+						? first - 87
+						: -1;
+		if (firstHex < 0) {
+			return this.input[this.pos++];
+		}
+		let cp = firstHex;
+		this.pos++;
+		let count = 1;
+		while (this.pos < this.len && count < 6) {
+			const c = this.input.charCodeAt(this.pos);
+			const h =
+				c >= 48 && c <= 57
+					? c - 48
+					: c >= 65 && c <= 70
+						? c - 55
+						: c >= 97 && c <= 102
+							? c - 87
+							: -1;
+			if (h < 0) break;
+			cp = cp * 16 + h;
+			this.pos++;
+			count++;
+		}
+		if (this.pos < this.len) {
+			const ws = this.input.charCodeAt(this.pos);
+			if (ws === 32 || ws === 9 || ws === 10 || ws === 12 || ws === 13) {
+				this.pos++;
+			}
+		}
+		if (cp === 0 || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) {
+			return '\ufffd';
+		}
+		return String.fromCodePoint(cp);
+	}
+
 	private readIdent(): string {
 		const start = this.pos;
 		while (this.pos < this.len) {
@@ -239,7 +283,7 @@ class SelectorParser {
 					const c = this.input.charCodeAt(this.pos);
 					if (c === 92 && this.pos + 1 < this.len) {
 						this.pos++;
-						out += this.input[this.pos++];
+						out += this.readEscape();
 					} else if (isIdentCharCode(c)) {
 						out += this.input[this.pos++];
 					} else {
@@ -261,7 +305,7 @@ class SelectorParser {
 			const ch = this.input[this.pos++];
 			if (ch === quote) return out;
 			if (ch === '\\' && this.pos < this.len) {
-				out += this.input[this.pos++];
+				out += this.readEscape();
 			} else {
 				out += ch;
 			}
