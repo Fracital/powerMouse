@@ -1007,8 +1007,7 @@ const ES2024_POLYFILL_SOURCE = `(() => {
 		return out;
 	});
 	const setProto = Set.prototype;
-	const toSet = (other) =>
-		other instanceof Set ? other : new Set(Array.from(other));
+	const toSet = (other) => (other instanceof Set ? other : new Set(other));
 	def(setProto, 'union', function union(other) {
 		const out = new Set(this);
 		for (const v of toSet(other)) out.add(v);
@@ -2866,11 +2865,18 @@ function transformClassicCompartmentScript(
 			? `${joinChunks(hoistedFunctionDecls)}\n`
 			: '';
 
-	const uniqueLex = Array.from(new Set(lexicalSyncNames));
-	const lexSuffix =
-		hasTrailer && uniqueLex.length > 0
-			? `\n${joinChunks(uniqueLex.map((nm) => `try{__vdom_lex__.${nm}=${nm};}catch{}`))}`
-			: '';
+	let lexSuffix = '';
+	if (hasTrailer && lexicalSyncNames.length > 0) {
+		const seenLex = new Set<string>();
+		let lexOut = '\n';
+		for (let i = 0; i < lexicalSyncNames.length; i++) {
+			const nm = lexicalSyncNames[i];
+			if (seenLex.has(nm)) continue;
+			seenLex.add(nm);
+			lexOut += `try{__vdom_lex__.${nm}=${nm};}catch{}`;
+		}
+		lexSuffix = lexOut;
+	}
 
 	if (hoistPrefix) {
 		const rLen = rewritten.length;
@@ -4528,50 +4534,52 @@ function parseModuleExports(source: string): {
 	const reexports: ParsedReexport[] = [];
 	let body = source;
 
-	// `export * as ns from './b.js'`
-	body = body.replace(
-		/(^|[\n;])\s*export\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(['"])([^'"]+)\3\s*;?/g,
-		(_m, lead: string, ns: string, _q: string, spec: string) => {
-			const idx = reexports.length;
-			reexports.push({ specifier: spec, kind: 'namespace', namespaceName: ns });
-			return `${lead}__stomp_exports__[${JSON.stringify(ns)}] = __stomp_reexports__[${idx}];`;
-		},
-	);
+	if (body.includes('from')) {
+		// `export * as ns from './b.js'`
+		body = body.replace(
+			/(^|[\n;])\s*export\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(['"])([^'"]+)\3\s*;?/g,
+			(_m, lead: string, ns: string, _q: string, spec: string) => {
+				const idx = reexports.length;
+				reexports.push({ specifier: spec, kind: 'namespace', namespaceName: ns });
+				return `${lead}__stomp_exports__[${JSON.stringify(ns)}] = __stomp_reexports__[${idx}];`;
+			},
+		);
 
-	// `export * from './b.js'`
-	body = body.replace(
-		/(^|[\n;])\s*export\s*\*\s*from\s*(['"])([^'"]+)\2\s*;?/g,
-		(_m, lead: string, _q: string, spec: string) => {
-			const idx = reexports.length;
-			reexports.push({ specifier: spec, kind: 'all' });
-			return `${lead}for (const __k of Object.keys(__stomp_reexports__[${idx}])) { if (__k !== 'default') __stomp_exports__[__k] = __stomp_reexports__[${idx}][__k]; }`;
-		},
-	);
+		// `export * from './b.js'`
+		body = body.replace(
+			/(^|[\n;])\s*export\s*\*\s*from\s*(['"])([^'"]+)\2\s*;?/g,
+			(_m, lead: string, _q: string, spec: string) => {
+				const idx = reexports.length;
+				reexports.push({ specifier: spec, kind: 'all' });
+				return `${lead}for (const __k of Object.keys(__stomp_reexports__[${idx}])) { if (__k !== 'default') __stomp_exports__[__k] = __stomp_reexports__[${idx}][__k]; }`;
+			},
+		);
 
-	// `export { a, b as c } from './b.js'`
-	body = body.replace(
-		/(^|[\n;])\s*export\s*\{([^}]+)\}\s*from\s*(['"])([^'"]+)\3\s*;?/g,
-		(_m, lead: string, specList: string, _q: string, spec: string) => {
-			const bindings: Array<{ imported: string; exported: string }> = [];
-			for (const item of specList.split(',')) {
-				const trimmed = item.trim();
-				if (!trimmed) continue;
-				const parts = trimmed.split(/\s+as\s+/);
-				const imported = parts[0].trim();
-				const exported = (parts[1] ?? parts[0]).trim();
-				bindings.push({ imported, exported });
-			}
-			const idx = reexports.length;
-			reexports.push({ specifier: spec, kind: 'named', bindings });
-			const stmts = bindings
-				.map(
-					(b) =>
-						`__stomp_exports__[${JSON.stringify(b.exported)}] = __stomp_reexports__[${idx}][${JSON.stringify(b.imported)}];`,
-				)
-				.join(' ');
-			return `${lead}${stmts}`;
-		},
-	);
+		// `export { a, b as c } from './b.js'`
+		body = body.replace(
+			/(^|[\n;])\s*export\s*\{([^}]+)\}\s*from\s*(['"])([^'"]+)\3\s*;?/g,
+			(_m, lead: string, specList: string, _q: string, spec: string) => {
+				const bindings: Array<{ imported: string; exported: string }> = [];
+				for (const item of specList.split(',')) {
+					const trimmed = item.trim();
+					if (!trimmed) continue;
+					const parts = trimmed.split(/\s+as\s+/);
+					const imported = parts[0].trim();
+					const exported = (parts[1] ?? parts[0]).trim();
+					bindings.push({ imported, exported });
+				}
+				const idx = reexports.length;
+				reexports.push({ specifier: spec, kind: 'named', bindings });
+				const stmts = bindings
+					.map(
+						(b) =>
+							`__stomp_exports__[${JSON.stringify(b.exported)}] = __stomp_reexports__[${idx}][${JSON.stringify(b.imported)}];`,
+					)
+					.join(' ');
+				return `${lead}${stmts}`;
+			},
+		);
+	}
 
 	// `export default ...`
 	body = body.replace(
@@ -4631,12 +4639,12 @@ function parseModuleExports(source: string): {
 		},
 	);
 
-	const assignments = exportedNames
-		.map(
-			({ local, exported }) =>
-				`__stomp_exports__[${JSON.stringify(exported)}] = ${local};`,
-		)
-		.join('\n');
+	let assignments = '';
+	for (let i = 0; i < exportedNames.length; i++) {
+		const { local, exported } = exportedNames[i];
+		if (i > 0) assignments += '\n';
+		assignments += `__stomp_exports__[${JSON.stringify(exported)}] = ${local};`;
+	}
 
 	if (reexports.length > 0) {
 		return {
