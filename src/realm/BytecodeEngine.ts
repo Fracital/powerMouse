@@ -4062,11 +4062,19 @@ class BinWriter {
 			this.pos = start + len;
 			return;
 		}
-		this.ensure(4 + len * 3);
-		const b = this.buf;
+		this.ensure(4 + len);
+		let b = this.buf;
 		const p = this.pos;
 		const start = p + 4;
-		const written = textEncoder.encodeInto(s, b.subarray(start)).written ?? 0;
+		let res = textEncoder.encodeInto(s, b.subarray(start));
+		let written = res.written ?? 0;
+		const read = res.read ?? 0;
+		if (read < len) {
+			this.ensure(4 + written + (len - read) * 3);
+			b = this.buf;
+			res = textEncoder.encodeInto(s, b.subarray(start));
+			written = res.written ?? 0;
+		}
 		b[p] = written & 0xff;
 		b[p + 1] = (written >>> 8) & 0xff;
 		b[p + 2] = (written >>> 16) & 0xff;
