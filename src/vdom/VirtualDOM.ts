@@ -6428,6 +6428,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				"Failed to execute 'attachShadow': The provided mode is not 'open' or 'closed'.",
 			);
 		}
+		const slotAssignment = init.slotAssignment;
+		if (
+			slotAssignment !== undefined &&
+			slotAssignment !== 'named' &&
+			slotAssignment !== 'manual'
+		) {
+			throw new TypeError(
+				"Failed to execute 'attachShadow': The provided slotAssignment is not 'named' or 'manual'.",
+			);
+		}
 		if (!isValidShadowHost(this._namespaceURI, this.localName)) {
 			throw createDOMException(
 				`Failed to execute 'attachShadow' on 'Element': This element ('${this.localName}') does not support attachShadow`,
