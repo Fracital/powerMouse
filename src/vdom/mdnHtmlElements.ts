@@ -1768,6 +1768,23 @@ function getCompiledInputPattern(pattern: string): RegExp | null {
 	return re;
 }
 
+const SELECTION_INPUT_TYPES = new Set([
+	'text',
+	'search',
+	'url',
+	'tel',
+	'password',
+]);
+
+function assertSelectionInputType(input: VirtualHTMLInputElement): void {
+	if (!SELECTION_INPUT_TYPES.has(input.type)) {
+		throw new DOMException(
+			`Failed to execute selection API on 'HTMLInputElement': The input element's type ('${input.type}') does not support selection.`,
+			'InvalidStateError',
+		);
+	}
+}
+
 export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	get [Symbol.toStringTag](): string {
 		return 'HTMLInputElement';
@@ -2235,10 +2252,12 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get selectionStart(): number | null {
+		if (!SELECTION_INPUT_TYPES.has(this.type)) return null;
 		return this._selectionStart ?? 0;
 	}
 
 	set selectionStart(pos: number | null) {
+		assertSelectionInputType(this);
 		const raw = Math.trunc(pos ?? 0);
 		const n = Number.isFinite(raw)
 			? Math.max(0, Math.min(this.value.length, raw))
@@ -2248,10 +2267,12 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get selectionEnd(): number | null {
+		if (!SELECTION_INPUT_TYPES.has(this.type)) return null;
 		return this._selectionEnd ?? 0;
 	}
 
 	set selectionEnd(pos: number | null) {
+		assertSelectionInputType(this);
 		const raw = Math.trunc(pos ?? 0);
 		const n = Number.isFinite(raw)
 			? Math.max(0, Math.min(this.value.length, raw))
@@ -2261,10 +2282,12 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get selectionDirection(): 'forward' | 'backward' | 'none' | null {
+		if (!SELECTION_INPUT_TYPES.has(this.type)) return null;
 		return this._selectionDirection ?? 'none';
 	}
 
 	set selectionDirection(dir: 'forward' | 'backward' | 'none' | null) {
+		assertSelectionInputType(this);
 		if (dir === 'forward' || dir === 'backward' || dir === 'none') {
 			this._selectionDirection = dir;
 		}
@@ -2284,6 +2307,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		end: number | null,
 		direction: 'forward' | 'backward' | 'none' = 'none',
 	): void {
+		assertSelectionInputType(this);
 		const len = this.value.length;
 		const rawS = Math.trunc(start ?? 0);
 		const rawE = end === null || end === undefined ? len : Math.trunc(end);
