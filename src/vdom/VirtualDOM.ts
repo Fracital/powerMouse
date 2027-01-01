@@ -12227,10 +12227,14 @@ function getElementsByClassNameIn(
 	} else {
 		if (root._childNodes.length === 0) return [];
 		const doc = root._ownerDocument;
-		if (doc && root._isInLightDocument()) {
+		let classCacheVer = -1;
+		if (doc) {
 			elementClassDoc = doc;
+			classCacheVer = root._isInLightDocument()
+				? doc._classCacheVersion
+				: doc._classCacheVersion + doc._detachedChildVersion + 1000000007;
 			const entry = elementClassCache.get(root);
-			if (entry && entry.ver === doc._classCacheVersion) {
+			if (entry && entry.ver === classCacheVer) {
 				const hit = entry.map.get(cacheKey);
 				if (hit !== undefined) return hit.slice();
 			}
@@ -12239,8 +12243,8 @@ function getElementsByClassNameIn(
 		if (found !== null) {
 			if (elementClassDoc !== null) {
 				let entry = elementClassCache.get(root);
-				if (!entry || entry.ver !== elementClassDoc._classCacheVersion) {
-					entry = { ver: elementClassDoc._classCacheVersion, map: new Map() };
+				if (!entry || entry.ver !== classCacheVer) {
+					entry = { ver: classCacheVer, map: new Map() };
 					elementClassCache.set(root, entry);
 				}
 				if (entry.map.size < 32) entry.map.set(cacheKey, found.slice());
@@ -12348,9 +12352,14 @@ function getElementsByClassNameIn(
 			return noCopy ? out : out.slice();
 		}
 	} else if (elementClassDoc !== null) {
+		const ver = root._isInLightDocument()
+			? elementClassDoc._classCacheVersion
+			: elementClassDoc._classCacheVersion +
+				elementClassDoc._detachedChildVersion +
+				1000000007;
 		let entry = elementClassCache.get(root);
-		if (!entry || entry.ver !== elementClassDoc._classCacheVersion) {
-			entry = { ver: elementClassDoc._classCacheVersion, map: new Map() };
+		if (!entry || entry.ver !== ver) {
+			entry = { ver, map: new Map() };
 			elementClassCache.set(root, entry);
 		}
 		if (entry.map.size < 32) {
