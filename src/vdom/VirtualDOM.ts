@@ -10433,31 +10433,8 @@ function querySelectorIn(
 				return list.length > 0 ? list[0] : null;
 			}
 			if (root._childNodes.length === 0) return null;
-			const doc = root.ownerDocument;
-			if (doc && root._isInLightDocument()) {
-				const cache = kind === 2 ? doc._classQueryCache : doc._tagQueryCache;
-				const cached = cache.get(val);
-				if (cached !== undefined && cached.length === 0) return null;
-				if (
-					(cached !== undefined && cached.length <= 512) ||
-					root._parentNode === doc ||
-					(root instanceof VirtualElement &&
-						root.localName === 'body' &&
-						root._parentNode?._parentNode === doc)
-				) {
-					const list =
-						cached !== undefined
-							? cached
-							: kind === 2
-								? getElementsByClassNameIn(doc, val)
-								: getElementsByTagNameIn(doc, val);
-					for (let i = 0; i < list.length; i++) {
-						const el = list[i];
-						if (el !== root && root.contains(el)) return el;
-					}
-					return null;
-				}
-			}
+			const found = getElementDocCachedFirst(root, kind, val);
+			if (found !== undefined) return found;
 		}
 		const kids = root._childNodes;
 		if (kids.length === 0) return null;
@@ -10602,33 +10579,8 @@ function querySelectorAllIn(
 					: getElementsByTagNameIn(root, val);
 			}
 			if (root._childNodes.length === 0) return [];
-			const doc = root.ownerDocument;
-			if (doc && root._isInLightDocument()) {
-				const cache = kind === 2 ? doc._classQueryCache : doc._tagQueryCache;
-				const cached = cache.get(val);
-				if (cached !== undefined && cached.length === 0) return [];
-				if (
-					(cached !== undefined && cached.length <= 512) ||
-					root._parentNode === doc ||
-					(root instanceof VirtualElement &&
-						root.localName === 'body' &&
-						root._parentNode?._parentNode === doc)
-				) {
-					const list =
-						cached !== undefined
-							? cached
-							: kind === 2
-								? getElementsByClassNameIn(doc, val)
-								: getElementsByTagNameIn(doc, val);
-					if (list.length === 0) return [];
-					const out: VirtualElement[] = [];
-					for (let i = 0; i < list.length; i++) {
-						const el = list[i];
-						if (el !== root && root.contains(el)) out.push(el);
-					}
-					return out;
-				}
-			}
+			const found = getElementDocCachedMatches(root, kind, val);
+			if (found !== null) return found;
 		}
 		const kids = root._childNodes;
 		if (kids.length === 0) return [];
@@ -10815,6 +10767,75 @@ function createLiveElementsCollection(
 	});
 }
 
+function getElementDocCachedMatches(
+	root: VirtualNode,
+	kind: 2 | 3,
+	val: string,
+): VirtualElement[] | null {
+	const doc = root.ownerDocument;
+	if (!doc || !root._isInLightDocument()) return null;
+	const cache = kind === 2 ? doc._classQueryCache : doc._tagQueryCache;
+	let list = cache.get(val);
+	if (list === undefined) {
+		list =
+			kind === 2
+				? getElementsByClassNameIn(doc, val)
+				: getElementsByTagNameIn(doc, val);
+	}
+	if (list.length === 0) return [];
+	if (
+		list.length > 512 &&
+		root._parentNode !== doc &&
+		!(
+			root instanceof VirtualElement &&
+			root.localName === 'body' &&
+			root._parentNode?._parentNode === doc
+		)
+	) {
+		return null;
+	}
+	const out: VirtualElement[] = [];
+	for (let i = 0; i < list.length; i++) {
+		const el = list[i];
+		if (el !== root && root.contains(el)) out.push(el);
+	}
+	return out;
+}
+
+function getElementDocCachedFirst(
+	root: VirtualNode,
+	kind: 2 | 3,
+	val: string,
+): VirtualElement | null | undefined {
+	const doc = root.ownerDocument;
+	if (!doc || !root._isInLightDocument()) return undefined;
+	const cache = kind === 2 ? doc._classQueryCache : doc._tagQueryCache;
+	let list = cache.get(val);
+	if (list === undefined) {
+		list =
+			kind === 2
+				? getElementsByClassNameIn(doc, val)
+				: getElementsByTagNameIn(doc, val);
+	}
+	if (list.length === 0) return null;
+	if (
+		list.length > 512 &&
+		root._parentNode !== doc &&
+		!(
+			root instanceof VirtualElement &&
+			root.localName === 'body' &&
+			root._parentNode?._parentNode === doc
+		)
+	) {
+		return undefined;
+	}
+	for (let i = 0; i < list.length; i++) {
+		const el = list[i];
+		if (el !== root && root.contains(el)) return el;
+	}
+	return null;
+}
+
 function getElementsByClassNameIn(
 	root: VirtualNode,
 	classNames: string,
@@ -10827,6 +10848,10 @@ function getElementsByClassNameIn(
 	if (isDoc) {
 		const cached = root._classQueryCache.get(cacheKey);
 		if (cached !== undefined) return cached.slice();
+	} else if (required === null) {
+		if (root._childNodes.length === 0) return [];
+		const found = getElementDocCachedMatches(root, 2, trimmed);
+		if (found !== null) return found;
 	}
 	const out: VirtualElement[] = [];
 	const stack: VirtualElement[] = [];
@@ -10890,6 +10915,11 @@ function getElementsByTagNameIn(
 		if (cached !== undefined) return cached.slice();
 	}
 	const wildcard = wanted === '*';
+	if (!isDoc && !wildcard) {
+		if (root._childNodes.length === 0) return [];
+		const found = getElementDocCachedMatches(root, 3, wanted);
+		if (found !== null) return found;
+	}
 	const out: VirtualElement[] = [];
 	const stack: VirtualElement[] = [];
 	const kids = root._childNodes;
