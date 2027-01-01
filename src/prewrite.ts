@@ -335,7 +335,10 @@ export function inlineSources(
 		if ((total += source.length) > LIMIT) break;
 		if (!styles.has(source)) styles.set(source, [source, start, end]);
 	}
-	return { scripts: [...scripts.values()], styles: [...styles.values()] };
+	return {
+		scripts: scripts.size === 0 ? [] : [...scripts.values()],
+		styles: styles.size === 0 ? [] : [...styles.values()],
+	};
 }
 
 /** a start tag: its name and attributes (src/inject/dom/markupPlaces.ts TAGS) */

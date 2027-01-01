@@ -2813,7 +2813,7 @@ export class VirtualTreeWalker {
 				sibling = node.previousSibling;
 			}
 			const parent: VirtualNode | null = node.parentNode;
-			if (node === this.root || !parent || parent === this.root) return null;
+			if (node === this.root || !parent) return null;
 			node = parent;
 			if (this._filterNode(node) === VirtualNodeFilter.FILTER_ACCEPT) {
 				this.currentNode = node;

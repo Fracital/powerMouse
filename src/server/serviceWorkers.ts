@@ -1588,15 +1588,14 @@ export class ServiceWorkers {
 			waitUntil?: (promise: Promise<unknown>) => void;
 		},
 	): Promise<unknown> {
-		let fetches = this.#backgroundFetches.get(recordKey(record));
-		if (!fetches)
-			this.#backgroundFetches.set(recordKey(record), (fetches = new Map()));
+		const key = recordKey(record);
+		let fetches = this.#backgroundFetches.get(key);
+		if (op === 'getIds') return fetches ? [...fetches.keys()] : [];
 		const id = String(args.id ?? '');
+		if (op === 'get') return fetches?.get(id)?.snapshot ?? null;
 		const failed = (message: string) =>
 			`Failed to execute '${op}' on 'BackgroundFetchManager': ${message}`;
-		if (op === 'getIds') return [...fetches.keys()];
-		if (op === 'get') return fetches.get(id)?.snapshot ?? null;
-		const entry = fetches.get(id);
+		const entry = fetches?.get(id);
 		if (op === 'abort') {
 			if (!entry || entry.snapshot.result) return false;
 			entry.aborted = true;
@@ -1619,6 +1618,7 @@ export class ServiceWorkers {
 			);
 		}
 		if (op !== 'fetch') return undefined;
+		if (!fetches) this.#backgroundFetches.set(key, (fetches = new Map()));
 		const requests =
 			(args.requests as BackgroundFetchRecordWire['request'][]) ?? [];
 		if (!id)
