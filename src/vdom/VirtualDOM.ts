@@ -7582,6 +7582,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	/** @internal */
+	_hasRawAttr(key: string): boolean {
+		return this.attrs ? this.attrs.has(key) : false;
+	}
+
+	/** @internal */
 	_hasAttributeInternal(name: string): boolean {
 		const key = this._attrKey(name);
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
@@ -15960,24 +15965,28 @@ function parseHTMLInto(
 				}
 				current = stack[stack.length - 1];
 				target =
-					current instanceof VirtualElement &&
-					current.localName === 'template' &&
-					current.content
-						? current.content
+					current.nodeType === 1 &&
+					(current as VirtualElement).localName === 'template' &&
+					(current as VirtualElement).content
+						? (current as VirtualElement).content!
 						: current;
 			}
 			const inSvg =
 				tagName === 'svg' ||
-				(current instanceof VirtualElement
-					? current.namespaceURI === SVG_NS &&
-						!SVG_HTML_INTEGRATION_POINTS.has(current.localName)
+				(current.nodeType === 1
+					? (current as VirtualElement).namespaceURI === SVG_NS &&
+						!SVG_HTML_INTEGRATION_POINTS.has(
+							(current as VirtualElement).localName,
+						)
 					: current === container && contextNamespace === SVG_NS);
 			const inMathMl =
 				!inSvg &&
 				(tagName === 'math' ||
-					(current instanceof VirtualElement
-						? current.namespaceURI === MATHML_NS &&
-							(!MATHML_TEXT_INTEGRATION_POINTS.has(current.localName) ||
+					(current.nodeType === 1
+						? (current as VirtualElement).namespaceURI === MATHML_NS &&
+							(!MATHML_TEXT_INTEGRATION_POINTS.has(
+								(current as VirtualElement).localName,
+							) ||
 								tagName === 'mglyph' ||
 								tagName === 'malignmark')
 						: current === container && contextNamespace === MATHML_NS));
@@ -16042,10 +16051,18 @@ function parseHTMLInto(
 						const valStart = p;
 						const endQ = html.indexOf(q, p);
 						if (endQ < 0) {
-							attrValue = decodeEntities(html.slice(valStart), true);
+							const rawAttr = html.slice(valStart);
+							attrValue =
+								rawAttr.indexOf('&') >= 0
+									? decodeEntities(rawAttr, true)
+									: rawAttr;
 							p = len;
 						} else {
-							attrValue = decodeEntities(html.slice(valStart, endQ), true);
+							const rawAttr = html.slice(valStart, endQ);
+							attrValue =
+								rawAttr.indexOf('&') >= 0
+									? decodeEntities(rawAttr, true)
+									: rawAttr;
 							p = endQ + 1;
 						}
 					} else {
@@ -16055,10 +16072,18 @@ function parseHTMLInto(
 							if (isAsciiSpace(vc) || vc === 62) break;
 							p++;
 						}
-						attrValue = decodeEntities(html.slice(valStart, p), true);
+						const rawAttr = html.slice(valStart, p);
+						attrValue =
+							rawAttr.indexOf('&') >= 0
+								? decodeEntities(rawAttr, true)
+								: rawAttr;
 					}
 				}
-				if (!el._hasAttributeInternal(attrName)) {
+				if (
+					!(existingHtml
+						? el._hasAttributeInternal(attrName)
+						: el._hasRawAttr(attrName))
+				) {
 					el._setAttributeInternal(attrName, attrValue);
 				}
 			}
