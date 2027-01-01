@@ -280,6 +280,8 @@ function isCanonicalHttpUrl(s: string): boolean {
 		i++;
 	}
 	if (i === pos || i >= n || s.charCodeAt(i) !== 47) return false;
+	const xn = s.indexOf('xn--', pos);
+	if (xn !== -1 && xn < i) return false;
 	const lastLabelStart = lastDot + 1;
 	if (lastLabelStart >= i) return false;
 	const lc = s.charCodeAt(lastLabelStart);
@@ -329,6 +331,8 @@ function fastHttpOriginOf(base: string): string | null {
 		i++;
 	}
 	if (i === pos || base.charCodeAt(pos) === 46) return null;
+	const xn = base.indexOf('xn--', pos);
+	if (xn !== -1 && xn < i) return null;
 	const lastLabelStart = lastDot + 1;
 	if (lastLabelStart >= i) return null;
 	const lc = base.charCodeAt(lastLabelStart);
