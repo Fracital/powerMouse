@@ -6070,17 +6070,23 @@ function zlibStore(raw: Uint8Array): Uint8Array {
 	return out;
 }
 
+const ZLIB_WINDOW_SIZE = 32768;
+const ZLIB_HASH_SIZE = 32768;
+const ZLIB_HEAD_SCRATCH = new Int32Array(ZLIB_HASH_SIZE);
+const ZLIB_PREV_SCRATCH = new Int32Array(ZLIB_WINDOW_SIZE);
+
 function zlibDeflate(raw: Uint8Array): Uint8Array {
 	const len = raw.length;
 	if (len === 0) return zlibStore(raw);
 
-	const WINDOW_SIZE = 32768;
+	const WINDOW_SIZE = ZLIB_WINDOW_SIZE;
 	const WINDOW_MASK = WINDOW_SIZE - 1;
-	const HASH_SIZE = 32768;
 	const MAX_CHAIN = 8;
 
-	const head = new Int32Array(HASH_SIZE).fill(-1);
-	const prev = new Int32Array(WINDOW_SIZE).fill(-1);
+	const head = ZLIB_HEAD_SCRATCH;
+	const prev = ZLIB_PREV_SCRATCH;
+	head.fill(-1);
+	prev.fill(-1);
 
 	let out = new Uint8Array(Math.max(256, Math.min(len + 64, (len >>> 2) + 64)));
 	let outPos = 0;
