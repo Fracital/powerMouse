@@ -11,7 +11,7 @@
 // before is lost.
 
 import type GenericCodec from './Codecs';
-import { fastCanonicalOrigin } from './urlShape';
+import { canonicalHttpSpan, fastCanonicalOrigin } from './urlShape';
 
 /**
  * tldts getPublicSuffix with the private list (github.io counts): the public
@@ -53,6 +53,12 @@ export function siteOf(
 	publicSuffix: PublicSuffix,
 ): string {
 	if (typeof origin === 'string') {
+		const span = canonicalHttpSpan(origin);
+		if (span) {
+			const hostStart = (span / 0x100000) | 0;
+			const scheme = hostStart === 8 ? 'https:' : 'http:';
+			return `${scheme}//${registrableDomain(origin.slice(hostStart, span & 0xfffff), publicSuffix)}`;
+		}
 		const m = SIMPLE_ORIGIN.exec(origin);
 		if (m) return `${m[1]}//${registrableDomain(m[2], publicSuffix)}`;
 	}
@@ -77,6 +83,18 @@ export function partitionOf(
 ): string {
 	if (crossAncestor) return `^${siteOf(topOrigin, publicSuffix)}`;
 	if (origin === topOrigin) return '';
+	const topSpan = canonicalHttpSpan(topOrigin);
+	const ownSpan = canonicalHttpSpan(origin);
+	if (topSpan && ownSpan) {
+		const topHostStart = (topSpan / 0x100000) | 0;
+		const ownHostStart = (ownSpan / 0x100000) | 0;
+		const topHost = topOrigin.slice(topHostStart, topSpan & 0xfffff);
+		const ownHost = origin.slice(ownHostStart, ownSpan & 0xfffff);
+		if (topHostStart === ownHostStart && topHost === ownHost) return '';
+		const topSite = `${topHostStart === 8 ? 'https:' : 'http:'}//${registrableDomain(topHost, publicSuffix)}`;
+		const ownSite = `${ownHostStart === 8 ? 'https:' : 'http:'}//${registrableDomain(ownHost, publicSuffix)}`;
+		return topSite === ownSite ? '' : `^${topSite}`;
+	}
 	const mTop = SIMPLE_ORIGIN.exec(topOrigin);
 	const mOwn = SIMPLE_ORIGIN.exec(origin);
 	if (mTop && mOwn) {
