@@ -780,7 +780,7 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 				}
 			} else if (out.indexOf(tok) === -1) {
 				out.push(tok);
-				if (out.length >= 8) seen = new Set(out);
+				if (out.length >= 64) seen = new Set(out);
 			}
 		}
 		return out !== null ? out : first !== null ? [first] : [];

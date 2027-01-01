@@ -3242,10 +3242,15 @@ async function answerLink(event: FetchEvent, scope: string): Promise<Response> {
 			// no referrer
 		}
 	}
-	let parsed: ReturnType<StompServer['linkOf']> = null;
-	for (const ref of [stated, referrer?.ref, ...live]) {
-		parsed = ref?.ready?.linkOf(request.url) ?? null;
-		if (parsed) break;
+	let parsed: ReturnType<StompServer['linkOf']> =
+		stated?.ready?.linkOf(request.url) ??
+		referrer?.ref?.ready?.linkOf(request.url) ??
+		null;
+	if (!parsed) {
+		for (let i = 0; i < live.length; i++) {
+			parsed = live[i].ready?.linkOf(request.url) ?? null;
+			if (parsed) break;
+		}
 	}
 	if (!parsed)
 		return new Response(
