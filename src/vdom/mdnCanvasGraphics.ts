@@ -4891,7 +4891,13 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	resetTransform(): void {
-		this._state.matrix.set([1, 0, 0, 1, 0, 0]);
+		const m = this._state.matrix;
+		m[0] = 1;
+		m[1] = 0;
+		m[2] = 0;
+		m[3] = 1;
+		m[4] = 0;
+		m[5] = 0;
 	}
 
 	// -- Line dash --
