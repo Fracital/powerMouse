@@ -11102,6 +11102,107 @@ export function parseHTMLFragment(
 	return fragment;
 }
 
+const ADJUST_SVG_TAGS: Readonly<Record<string, string>> = {
+	altglyph: 'altGlyph',
+	altglyphdef: 'altGlyphDef',
+	altglyphitem: 'altGlyphItem',
+	animatecolor: 'animateColor',
+	animatemotion: 'animateMotion',
+	animatetransform: 'animateTransform',
+	clippath: 'clipPath',
+	feblend: 'feBlend',
+	fecolormatrix: 'feColorMatrix',
+	fecomponenttransfer: 'feComponentTransfer',
+	fecomposite: 'feComposite',
+	feconvolvematrix: 'feConvolveMatrix',
+	fediffuselighting: 'feDiffuseLighting',
+	fedisplacementmap: 'feDisplacementMap',
+	fedistantlight: 'feDistantLight',
+	fedropshadow: 'feDropShadow',
+	feflood: 'feFlood',
+	fefunca: 'feFuncA',
+	fefuncb: 'feFuncB',
+	fefuncg: 'feFuncG',
+	fefuncr: 'feFuncR',
+	fegaussianblur: 'feGaussianBlur',
+	feimage: 'feImage',
+	femerge: 'feMerge',
+	femergenode: 'feMergeNode',
+	femorphology: 'feMorphology',
+	feoffset: 'feOffset',
+	fepointlight: 'fePointLight',
+	fespecularlighting: 'feSpecularLighting',
+	fespotlight: 'feSpotLight',
+	fetile: 'feTile',
+	feturbulence: 'feTurbulence',
+	foreignobject: 'foreignObject',
+	glyphref: 'glyphRef',
+	lineargradient: 'linearGradient',
+	radialgradient: 'radialGradient',
+	textpath: 'textPath',
+};
+
+const ADJUST_SVG_ATTRS: Readonly<Record<string, string>> = {
+	attributename: 'attributeName',
+	attributetype: 'attributeType',
+	basefrequency: 'baseFrequency',
+	baseprofile: 'baseProfile',
+	calcmode: 'calcMode',
+	clippathunits: 'clipPathUnits',
+	diffuseconstant: 'diffuseConstant',
+	edgemode: 'edgeMode',
+	filterunits: 'filterUnits',
+	glyphref: 'glyphRef',
+	gradienttransform: 'gradientTransform',
+	gradientunits: 'gradientUnits',
+	kernelmatrix: 'kernelMatrix',
+	kernelunitlength: 'kernelUnitLength',
+	keypoints: 'keyPoints',
+	keysplines: 'keySplines',
+	keytimes: 'keyTimes',
+	lengthadjust: 'lengthAdjust',
+	limitingconeangle: 'limitingConeAngle',
+	markerheight: 'markerHeight',
+	markerunits: 'markerUnits',
+	markerwidth: 'markerWidth',
+	maskcontentunits: 'maskContentUnits',
+	maskunits: 'maskUnits',
+	numoctaves: 'numOctaves',
+	pathlength: 'pathLength',
+	patterncontentunits: 'patternContentUnits',
+	patterntransform: 'patternTransform',
+	patternunits: 'patternUnits',
+	pointsatx: 'pointsAtX',
+	pointsaty: 'pointsAtY',
+	pointsatz: 'pointsAtZ',
+	preservealpha: 'preserveAlpha',
+	preserveaspectratio: 'preserveAspectRatio',
+	primitiveunits: 'primitiveUnits',
+	refx: 'refX',
+	refy: 'refY',
+	repeatcount: 'repeatCount',
+	repeatdur: 'repeatDur',
+	requiredextensions: 'requiredExtensions',
+	requiredfeatures: 'requiredFeatures',
+	specularconstant: 'specularConstant',
+	specularexponent: 'specularExponent',
+	spreadmethod: 'spreadMethod',
+	startoffset: 'startOffset',
+	stddeviation: 'stdDeviation',
+	stitchtiles: 'stitchTiles',
+	surfacescale: 'surfaceScale',
+	systemlanguage: 'systemLanguage',
+	tablevalues: 'tableValues',
+	targetx: 'targetX',
+	targety: 'targetY',
+	textlength: 'textLength',
+	viewbox: 'viewBox',
+	viewtarget: 'viewTarget',
+	xchannelselector: 'xChannelSelector',
+	ychannelselector: 'yChannelSelector',
+	zoomandpan: 'zoomAndPan',
+};
+
 const PARSE_HEAD_TAGS = new Set(['title', 'meta', 'link', 'style', 'base']);
 
 export function parseHTMLDocument(
@@ -11511,7 +11612,8 @@ function parseHTMLTokensInto(
 					tagName === 'svg' ||
 					(current instanceof VirtualElement
 						? current.namespaceURI === SVG_NS &&
-							current.localName !== 'foreignobject'
+							current.localName !== 'foreignobject' &&
+							current.localName !== 'foreignObject'
 						: current === container && contextNamespace === SVG_NS);
 				// HTML5 §13.2.6.4.4 / §13.2.6.4.7: a duplicate <html> start tag merges
 				// any missing attributes onto the existing open <html> element instead
@@ -11533,17 +11635,25 @@ function parseHTMLTokensInto(
 				}
 				const elDoc =
 					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+				const adjustedTag = inSvg
+					? (ADJUST_SVG_TAGS[tagName] ?? tagName)
+					: tagName;
 				const el = elDoc._createElementTrusted(
-					tagName,
+					adjustedTag,
 					inSvg ? SVG_NS : HTML_NS,
 				);
 				while (tok.nextAttr()) {
-					const attrName = tok.attrKey;
-					if (attrName && !el._hasAttributeInternal(attrName)) {
-						el._setAttributeInternal(
-							attrName,
-							decodeEntities(tok.attrVal, true),
-						);
+					const rawAttrName = tok.attrKey;
+					if (rawAttrName) {
+						const attrName = inSvg
+							? (ADJUST_SVG_ATTRS[rawAttrName] ?? rawAttrName)
+							: rawAttrName;
+						if (!el._hasAttributeInternal(attrName)) {
+							el._setAttributeInternal(
+								attrName,
+								decodeEntities(tok.attrVal, true),
+							);
+						}
 					}
 				}
 				// Declarative Shadow DOM: <template shadowrootmode="open|closed">
@@ -11841,7 +11951,8 @@ function parseHTMLInto(
 				tagName === 'svg' ||
 				(current instanceof VirtualElement
 					? current.namespaceURI === SVG_NS &&
-						current.localName !== 'foreignobject'
+						current.localName !== 'foreignobject' &&
+						current.localName !== 'foreignObject'
 					: current === container && contextNamespace === SVG_NS);
 			const elDoc =
 				templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
@@ -11852,9 +11963,12 @@ function parseHTMLInto(
 				tagName === 'html' && !inSvg
 					? findOpenHtmlElement(stack, container)
 					: null;
+			const adjustedTag = inSvg
+				? (ADJUST_SVG_TAGS[tagName] ?? tagName)
+				: tagName;
 			const el =
 				existingHtml ??
-				elDoc._createElementTrusted(tagName, inSvg ? SVG_NS : HTML_NS);
+				elDoc._createElementTrusted(adjustedTag, inSvg ? SVG_NS : HTML_NS);
 			let selfClosing = false;
 
 			while (p < len) {
@@ -11875,11 +11989,14 @@ function parseHTMLInto(
 				while (p < len && !isAttrNameStop(html.charCodeAt(p))) {
 					p++;
 				}
-				const attrName = html.slice(nameStart, p).toLowerCase();
-				if (!attrName) {
+				const rawAttrName = html.slice(nameStart, p).toLowerCase();
+				if (!rawAttrName) {
 					p++;
 					continue;
 				}
+				const attrName = inSvg
+					? (ADJUST_SVG_ATTRS[rawAttrName] ?? rawAttrName)
+					: rawAttrName;
 
 				while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
 				let attrValue = '';
