@@ -11,10 +11,48 @@
 const PRESCAN_BYTES = 1024;
 
 const HEADER_CHARSET_RE = /;\s*charset\s*=\s*"?([^";\s]+)/i;
-const headerCharset = (contentType: string | null): string | null =>
-	contentType && contentType.includes(';')
-		? (HEADER_CHARSET_RE.exec(contentType)?.[1] ?? null)
-		: null;
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+const headerCharset = (contentType: string | null): string | null => {
+	if (!contentType) return null;
+	let semi = contentType.indexOf(';');
+	if (semi === -1) return null;
+	const len = contentType.length;
+	while (semi !== -1) {
+		let i = semi + 1;
+		while (i < len && isAsciiWs(contentType.charCodeAt(i))) i++;
+		if (
+			i + 7 < len &&
+			(contentType.charCodeAt(i) | 32) === 99 &&
+			(contentType.charCodeAt(i + 1) | 32) === 104 &&
+			(contentType.charCodeAt(i + 2) | 32) === 97 &&
+			(contentType.charCodeAt(i + 3) | 32) === 114 &&
+			(contentType.charCodeAt(i + 4) | 32) === 115 &&
+			(contentType.charCodeAt(i + 5) | 32) === 101 &&
+			(contentType.charCodeAt(i + 6) | 32) === 116
+		) {
+			let j = i + 7;
+			while (j < len && isAsciiWs(contentType.charCodeAt(j))) j++;
+			if (j < len && contentType.charCodeAt(j) === 61) {
+				j++;
+				while (j < len && isAsciiWs(contentType.charCodeAt(j))) j++;
+				if (j < len && contentType.charCodeAt(j) === 34) j++;
+				const start = j;
+				while (j < len) {
+					const c = contentType.charCodeAt(j);
+					if (c === 34 || c === 59 || isAsciiWs(c)) break;
+					if (c > 127) return HEADER_CHARSET_RE.exec(contentType)?.[1] ?? null;
+					j++;
+				}
+				if (j > start) return contentType.slice(start, j);
+			}
+		} else if (i < len && contentType.charCodeAt(i) > 127) {
+			return HEADER_CHARSET_RE.exec(contentType)?.[1] ?? null;
+		}
+		semi = contentType.indexOf(';', semi + 1);
+	}
+	return null;
+};
 const META_CHARSET_RE =
 	/<meta[^>]*?\scharset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
 const META_CONTENT_RE =
