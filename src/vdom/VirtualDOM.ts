@@ -13845,6 +13845,15 @@ function serializeNodeTo(node: VirtualNode): string {
 					? data.replace(CLOSING_STYLE_RE, '<\\/style')
 					: data;
 			}
+			if (
+				pName === 'xmp' ||
+				pName === 'iframe' ||
+				pName === 'noembed' ||
+				pName === 'noframes' ||
+				pName === 'plaintext'
+			) {
+				return data;
+			}
 		}
 		return escapeText(data);
 	}
