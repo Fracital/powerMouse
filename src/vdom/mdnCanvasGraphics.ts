@@ -18478,6 +18478,8 @@ export class VirtualCanvasRenderingContext2D {
 						hSpan = vHi - vLo;
 						hMidDiff = vMid - vLo;
 					}
+					const invUx = ux !== 0 ? 1 / ux : 0;
+					const invUy = uy !== 0 ? 1 / uy : 0;
 					for (let py = minY; py <= maxY; py++) {
 						const ry = py + 0.5 - p0y;
 						const rySq = ry * ry;
@@ -18485,14 +18487,38 @@ export class VirtualCanvasRenderingContext2D {
 						const ry1Sq = ry1 * ry1;
 						const ryUy = ry * uy;
 						const ryUx = ry * ux;
+						let pxStart = minX;
+						let pxEnd = maxX;
+						if (!isRound) {
+							if (
+								!computeStrokeRectRowSpan(
+									p0x,
+									ryUy,
+									ryUx,
+									ux,
+									uy,
+									invUx,
+									invUy,
+									alongMin,
+									alongMax,
+									halfW,
+									minX,
+									maxX,
+								)
+							) {
+								continue;
+							}
+							pxStart = _strokeSpanLo;
+							pxEnd = _strokeSpanHi;
+						}
 						const rowBase = py * w;
-						for (let px = minX; px <= maxX; px++) {
+						for (let px = pxStart; px <= pxEnd; px++) {
 							const pIdx = rowBase + px;
 							if (clipMask && clipMask[pIdx] === 0) continue;
-							const cx = px + 0.5;
-							const rx = cx - p0x;
-							const along = rx * ux + ryUy;
 							if (isRound) {
+								const cx = px + 0.5;
+								const rx = cx - p0x;
+								const along = rx * ux + ryUy;
 								if (along < 0) {
 									if (rx * rx + rySq > halfWSq) continue;
 								} else if (along > len) {
@@ -18502,10 +18528,6 @@ export class VirtualCanvasRenderingContext2D {
 									const perp = -rx * uy + ryUx;
 									if (perp < -halfW || perp > halfW) continue;
 								}
-							} else {
-								if (along < alongMin || along > alongMax) continue;
-								const perp = -rx * uy + ryUx;
-								if (perp < -halfW || perp > halfW) continue;
 							}
 							const dp = u32[pIdx];
 							const da = dp >>> 24;
@@ -18676,6 +18698,8 @@ export class VirtualCanvasRenderingContext2D {
 							lutB[d] = blendChannel(strokeOp, dn, sbN) * 255;
 						}
 					}
+					const invUx = ux !== 0 ? 1 / ux : 0;
+					const invUy = uy !== 0 ? 1 / uy : 0;
 					for (let py = minY; py <= maxY; py++) {
 						const ry = py + 0.5 - p0y;
 						const rySq = ry * ry;
@@ -18683,14 +18707,38 @@ export class VirtualCanvasRenderingContext2D {
 						const ry1Sq = ry1 * ry1;
 						const ryUy = ry * uy;
 						const ryUx = ry * ux;
+						let pxStart = minX;
+						let pxEnd = maxX;
+						if (!isRound) {
+							if (
+								!computeStrokeRectRowSpan(
+									p0x,
+									ryUy,
+									ryUx,
+									ux,
+									uy,
+									invUx,
+									invUy,
+									alongMin,
+									alongMax,
+									halfW,
+									minX,
+									maxX,
+								)
+							) {
+								continue;
+							}
+							pxStart = _strokeSpanLo;
+							pxEnd = _strokeSpanHi;
+						}
 						const rowBase = py * w;
-						for (let px = minX; px <= maxX; px++) {
+						for (let px = pxStart; px <= pxEnd; px++) {
 							const pIdx = rowBase + px;
 							if (clipMask && clipMask[pIdx] === 0) continue;
-							const cx = px + 0.5;
-							const rx = cx - p0x;
-							const along = rx * ux + ryUy;
 							if (isRound) {
+								const cx = px + 0.5;
+								const rx = cx - p0x;
+								const along = rx * ux + ryUy;
 								if (along < 0) {
 									if (rx * rx + rySq > halfWSq) continue;
 								} else if (along > len) {
@@ -18700,10 +18748,6 @@ export class VirtualCanvasRenderingContext2D {
 									const perp = -rx * uy + ryUx;
 									if (perp < -halfW || perp > halfW) continue;
 								}
-							} else {
-								if (along < alongMin || along > alongMax) continue;
-								const perp = -rx * uy + ryUx;
-								if (perp < -halfW || perp > halfW) continue;
 							}
 							const dp = u32[pIdx];
 							const da = dp >>> 24;
@@ -18753,6 +18797,8 @@ export class VirtualCanvasRenderingContext2D {
 					const srA = sr * effAlpha;
 					const sgA = sg * effAlpha;
 					const sbA = sb * effAlpha;
+					const invUx = ux !== 0 ? 1 / ux : 0;
+					const invUy = uy !== 0 ? 1 / uy : 0;
 					for (let py = minY; py <= maxY; py++) {
 						const ry = py + 0.5 - p0y;
 						const rySq = ry * ry;
@@ -18760,14 +18806,38 @@ export class VirtualCanvasRenderingContext2D {
 						const ry1Sq = ry1 * ry1;
 						const ryUy = ry * uy;
 						const ryUx = ry * ux;
+						let pxStart = minX;
+						let pxEnd = maxX;
+						if (!isRound) {
+							if (
+								!computeStrokeRectRowSpan(
+									p0x,
+									ryUy,
+									ryUx,
+									ux,
+									uy,
+									invUx,
+									invUy,
+									alongMin,
+									alongMax,
+									halfW,
+									minX,
+									maxX,
+								)
+							) {
+								continue;
+							}
+							pxStart = _strokeSpanLo;
+							pxEnd = _strokeSpanHi;
+						}
 						const rowBase = py * w;
-						for (let px = minX; px <= maxX; px++) {
+						for (let px = pxStart; px <= pxEnd; px++) {
 							const pIdx = rowBase + px;
 							if (clipMask && clipMask[pIdx] === 0) continue;
-							const cx = px + 0.5;
-							const rx = cx - p0x;
-							const along = rx * ux + ryUy;
 							if (isRound) {
+								const cx = px + 0.5;
+								const rx = cx - p0x;
+								const along = rx * ux + ryUy;
 								if (along < 0) {
 									if (rx * rx + rySq > halfWSq) continue;
 								} else if (along > len) {
@@ -18777,10 +18847,6 @@ export class VirtualCanvasRenderingContext2D {
 									const perp = -rx * uy + ryUx;
 									if (perp < -halfW || perp > halfW) continue;
 								}
-							} else {
-								if (along < alongMin || along > alongMax) continue;
-								const perp = -rx * uy + ryUx;
-								if (perp < -halfW || perp > halfW) continue;
 							}
 							if (strokeOp === 'copy') {
 								u32[pIdx] = packed;
