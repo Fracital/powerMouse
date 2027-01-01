@@ -308,6 +308,10 @@ function skipJsWsAndComments(source: string, pos: number): number {
 	return i;
 }
 
+const HEX2_RE = /^[0-9a-fA-F]{2}$/;
+const HEX4_RE = /^[0-9a-fA-F]{4}$/;
+const HEX_PLUS_RE = /^[0-9a-fA-F]+$/;
+
 function readJsStringLiteral(
 	source: string,
 	start: number,
@@ -317,10 +321,12 @@ function readJsStringLiteral(
 	if (quote !== "'" && quote !== '"') return null;
 	const quoteCode = quote.charCodeAt(0);
 	let value = '';
-	let i = start + 1;
+	let chunkStart = start + 1;
+	let i = chunkStart;
 	while (i < source.length) {
 		const code = source.charCodeAt(i);
 		if (code === 92 && i + 1 < source.length) {
+			if (i > chunkStart) value += source.slice(chunkStart, i);
 			const esc = source[i + 1]!;
 			if (esc === 'n') {
 				value += '\n';
@@ -333,7 +339,7 @@ function readJsStringLiteral(
 				i += 2;
 			} else if (esc === 'x' && i + 3 < source.length) {
 				const raw = source.slice(i + 2, i + 4);
-				if (/^[0-9a-fA-F]{2}$/.test(raw)) {
+				if (HEX2_RE.test(raw)) {
 					value += String.fromCharCode(parseInt(raw, 16));
 					i += 4;
 				} else {
@@ -345,20 +351,22 @@ function readJsStringLiteral(
 					const close = source.indexOf('}', i + 3);
 					if (close !== -1) {
 						const raw = source.slice(i + 3, close);
-						if (/^[0-9a-fA-F]+$/.test(raw)) {
+						if (HEX_PLUS_RE.test(raw)) {
 							const cp = parseInt(raw, 16);
 							if (cp >= 0 && cp <= 0x10ffff) {
 								value += String.fromCodePoint(cp);
 								i = close + 1;
+								chunkStart = i;
 								continue;
 							}
 						}
 					}
 				} else if (i + 5 < source.length) {
 					const raw = source.slice(i + 2, i + 6);
-					if (/^[0-9a-fA-F]{4}$/.test(raw)) {
+					if (HEX4_RE.test(raw)) {
 						value += String.fromCharCode(parseInt(raw, 16));
 						i += 6;
+						chunkStart = i;
 						continue;
 					}
 				}
@@ -372,15 +380,21 @@ function readJsStringLiteral(
 				value += esc;
 				i += 2;
 			}
+			chunkStart = i;
 			continue;
 		}
 		if (code === quoteCode) {
-			return { end: i + 1, value, quote };
+			const finalValue =
+				chunkStart === start + 1
+					? source.slice(chunkStart, i)
+					: i > chunkStart
+						? value + source.slice(chunkStart, i)
+						: value;
+			return { end: i + 1, value: finalValue, quote };
 		}
 		if (code === 10 || code === 13) {
 			return null;
 		}
-		value += source[i]!;
 		i++;
 	}
 	return null;
