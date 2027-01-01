@@ -14141,6 +14141,8 @@ function serializeNodeTo(
 			if (sr.delegatesFocus) out += ' shadowrootdelegatesfocus=""';
 			if (sr.clonable) out += ' shadowrootclonable=""';
 			if (sr.serializable) out += ' shadowrootserializable=""';
+			if (sr.slotAssignment === 'manual')
+				out += ' shadowrootslotassignment="manual"';
 			out += '>';
 			const srChildren = sr._childNodes;
 			for (let i = 0; i < srChildren.length; i++) {
