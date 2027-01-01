@@ -14,54 +14,146 @@ export type CBORValue =
 
 const UTF8_ENCODER = new TextEncoder();
 
-function head(major: number, value: number): number[] {
-	const type = major << 5;
-	if (value < 24) return [type | value];
-	if (value < 0x100) return [type | 24, value];
-	if (value < 0x10000) return [type | 25, value >> 8, value & 0xff];
-	if (value < 0x100000000) {
-		return [
-			type | 26,
-			(value >>> 24) & 0xff,
-			(value >>> 16) & 0xff,
-			(value >>> 8) & 0xff,
-			value & 0xff,
-		];
+class CborBuf {
+	buf = new Uint8Array(512);
+	pos = 0;
+
+	ensure(extra: number): void {
+		const need = this.pos + extra;
+		if (need <= this.buf.length) return;
+		let cap = this.buf.length;
+		while (cap < need) cap <<= 1;
+		const next = new Uint8Array(cap);
+		next.set(this.buf.subarray(0, this.pos));
+		this.buf = next;
 	}
-	const hi = Math.floor(value / 0x100000000);
-	const lo = value >>> 0;
-	return [
-		type | 27,
-		(hi >>> 24) & 0xff,
-		(hi >>> 16) & 0xff,
-		(hi >>> 8) & 0xff,
-		hi & 0xff,
-		(lo >>> 24) & 0xff,
-		(lo >>> 16) & 0xff,
-		(lo >>> 8) & 0xff,
-		lo & 0xff,
-	];
+
+	writeHead(major: number, value: number): void {
+		const type = major << 5;
+		if (value < 24) {
+			this.ensure(1);
+			this.buf[this.pos++] = type | value;
+		} else if (value < 0x100) {
+			this.ensure(2);
+			this.buf[this.pos++] = type | 24;
+			this.buf[this.pos++] = value;
+		} else if (value < 0x10000) {
+			this.ensure(3);
+			this.buf[this.pos++] = type | 25;
+			this.buf[this.pos++] = value >> 8;
+			this.buf[this.pos++] = value & 0xff;
+		} else if (value < 0x100000000) {
+			this.ensure(5);
+			this.buf[this.pos++] = type | 26;
+			this.buf[this.pos++] = (value >>> 24) & 0xff;
+			this.buf[this.pos++] = (value >>> 16) & 0xff;
+			this.buf[this.pos++] = (value >>> 8) & 0xff;
+			this.buf[this.pos++] = value & 0xff;
+		} else {
+			this.ensure(9);
+			const hi = Math.floor(value / 0x100000000);
+			const lo = value >>> 0;
+			this.buf[this.pos++] = type | 27;
+			this.buf[this.pos++] = (hi >>> 24) & 0xff;
+			this.buf[this.pos++] = (hi >>> 16) & 0xff;
+			this.buf[this.pos++] = (hi >>> 8) & 0xff;
+			this.buf[this.pos++] = hi & 0xff;
+			this.buf[this.pos++] = (lo >>> 24) & 0xff;
+			this.buf[this.pos++] = (lo >>> 16) & 0xff;
+			this.buf[this.pos++] = (lo >>> 8) & 0xff;
+			this.buf[this.pos++] = lo & 0xff;
+		}
+	}
+
+	writeBytes(bytes: Uint8Array): void {
+		this.ensure(bytes.length);
+		this.buf.set(bytes, this.pos);
+		this.pos += bytes.length;
+	}
 }
 
-function withHead(major: number, bytes: Uint8Array): Uint8Array {
-	const prefix = head(major, bytes.length);
-	const out = new Uint8Array(prefix.length + bytes.length);
-	out.set(prefix, 0);
-	out.set(bytes, prefix.length);
-	return out;
-}
-
-function compare(a: Uint8Array, b: Uint8Array): number {
-	if (a.length !== b.length) return a.length - b.length;
-	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i];
-	return 0;
-}
-
-function compareEntry(
-	a: [Uint8Array, Uint8Array],
-	b: [Uint8Array, Uint8Array],
-): number {
-	return compare(a[0], b[0]);
+function writeValue(w: CborBuf, value: CBORValue): void {
+	// the simple values true and false (major type 7)
+	if (typeof value === 'boolean') {
+		w.ensure(1);
+		w.buf[w.pos++] = value ? 0xf5 : 0xf4;
+		return;
+	}
+	if (typeof value === 'number') {
+		if (!Number.isSafeInteger(value))
+			throw new RangeError('CBOR integer must be a safe integer');
+		w.writeHead(value < 0 ? 1 : 0, value < 0 ? -1 - value : value);
+		return;
+	}
+	if (typeof value === 'string') {
+		const len = value.length;
+		if (len < 128) {
+			let ascii = true;
+			for (let i = 0; i < len; i++) {
+				if (value.charCodeAt(i) >= 128) {
+					ascii = false;
+					break;
+				}
+			}
+			if (ascii) {
+				w.writeHead(3, len);
+				w.ensure(len);
+				const b = w.buf;
+				let p = w.pos;
+				for (let i = 0; i < len; i++) b[p++] = value.charCodeAt(i);
+				w.pos = p;
+				return;
+			}
+		}
+		const bytes = UTF8_ENCODER.encode(value);
+		w.writeHead(3, bytes.length);
+		w.writeBytes(bytes);
+		return;
+	}
+	if (value instanceof Uint8Array) {
+		w.writeHead(2, value.length);
+		w.writeBytes(value);
+		return;
+	}
+	if (value instanceof Map) {
+		const base = w.pos;
+		const spans: [number, number, number][] = new Array(value.size);
+		let idx = 0;
+		for (const [key, item] of value) {
+			const ks = w.pos;
+			writeValue(w, key);
+			const ke = w.pos;
+			writeValue(w, item);
+			spans[idx++] = [ks, ke, w.pos];
+		}
+		const total = w.pos - base;
+		const tmp = w.buf.slice(base, w.pos);
+		w.pos = base;
+		spans.sort((a, c) => {
+			const la = a[1] - a[0];
+			const lc = c[1] - c[0];
+			if (la !== lc) return la - lc;
+			const sa = a[0] - base;
+			const sc = c[0] - base;
+			for (let i = 0; i < la; i++) {
+				const d = tmp[sa + i] - tmp[sc + i];
+				if (d !== 0) return d;
+			}
+			return 0;
+		});
+		w.writeHead(5, spans.length);
+		w.ensure(total);
+		for (let i = 0; i < spans.length; i++) {
+			const s = spans[i];
+			const start = s[0] - base;
+			const end = s[2] - base;
+			w.buf.set(tmp.subarray(start, end), w.pos);
+			w.pos += end - start;
+		}
+		return;
+	}
+	w.writeHead(4, value.length);
+	for (let i = 0; i < value.length; i++) writeValue(w, value[i]);
 }
 
 export function concat(parts: ArrayLike<number>[]): Uint8Array {
@@ -78,32 +170,7 @@ export function concat(parts: ArrayLike<number>[]): Uint8Array {
 }
 
 export function encodeCBOR(value: CBORValue): Uint8Array {
-	// the simple values true and false (major type 7)
-	if (typeof value === 'boolean') return new Uint8Array([value ? 0xf5 : 0xf4]);
-	if (typeof value === 'number') {
-		if (!Number.isSafeInteger(value))
-			throw new RangeError('CBOR integer must be a safe integer');
-		return new Uint8Array(value < 0 ? head(1, -1 - value) : head(0, value));
-	}
-	if (typeof value === 'string') return withHead(3, UTF8_ENCODER.encode(value));
-	if (value instanceof Uint8Array) return withHead(2, value);
-	if (value instanceof Map) {
-		const entries: [Uint8Array, Uint8Array][] = new Array(value.size);
-		let idx = 0;
-		for (const [key, item] of value) {
-			entries[idx++] = [encodeCBOR(key), encodeCBOR(item)];
-		}
-		entries.sort(compareEntry);
-		const parts: ArrayLike<number>[] = new Array(1 + entries.length * 2);
-		parts[0] = head(5, entries.length);
-		for (let i = 0; i < entries.length; i++) {
-			parts[1 + i * 2] = entries[i][0];
-			parts[2 + i * 2] = entries[i][1];
-		}
-		return concat(parts);
-	}
-	const parts: ArrayLike<number>[] = new Array(1 + value.length);
-	parts[0] = head(4, value.length);
-	for (let i = 0; i < value.length; i++) parts[1 + i] = encodeCBOR(value[i]);
-	return concat(parts);
+	const w = new CborBuf();
+	writeValue(w, value);
+	return w.buf.slice(0, w.pos);
 }
