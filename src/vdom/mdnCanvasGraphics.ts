@@ -4322,9 +4322,14 @@ interface Context2DState {
 	clipRect: [number, number, number, number] | null;
 }
 
+const EMPTY_LINE_DASH: number[] = [];
+
 function createDefaultState(): Context2DState {
+	const matrix = new Float64Array(6);
+	matrix[0] = 1;
+	matrix[3] = 1;
 	return {
-		matrix: new Float64Array([1, 0, 0, 1, 0, 0]),
+		matrix,
 		fillStyle: '#000000',
 		fillStyleRaw: '#000000',
 		fillColor: { r: 0, g: 0, b: 0, a: 1 },
@@ -4335,7 +4340,7 @@ function createDefaultState(): Context2DState {
 		lineCap: 'butt',
 		lineJoin: 'miter',
 		miterLimit: 10,
-		lineDash: [],
+		lineDash: EMPTY_LINE_DASH,
 		lineDashOffset: 0,
 		globalAlpha: 1,
 		globalCompositeOperation: 'source-over',
@@ -4364,17 +4369,52 @@ function createDefaultState(): Context2DState {
 }
 
 function cloneState(s: Context2DState): Context2DState {
+	const sm = s.matrix;
+	const matrix = new Float64Array(6);
+	matrix[0] = sm[0];
+	matrix[1] = sm[1];
+	matrix[2] = sm[2];
+	matrix[3] = sm[3];
+	matrix[4] = sm[4];
+	matrix[5] = sm[5];
+	const cr = s.clipRect;
 	return {
-		...s,
-		matrix: new Float64Array(s.matrix),
-		fillColor: { ...s.fillColor },
-		strokeColor: { ...s.strokeColor },
-		shadowColorRgba: { ...s.shadowColorRgba },
-		lineDash: s.lineDash.slice(),
+		matrix,
+		fillStyle: s.fillStyle,
+		fillStyleRaw: s.fillStyleRaw,
+		fillColor: s.fillColor,
+		strokeStyle: s.strokeStyle,
+		strokeStyleRaw: s.strokeStyleRaw,
+		strokeColor: s.strokeColor,
+		lineWidth: s.lineWidth,
+		lineCap: s.lineCap,
+		lineJoin: s.lineJoin,
+		miterLimit: s.miterLimit,
+		lineDash: s.lineDash.length === 0 ? EMPTY_LINE_DASH : s.lineDash.slice(),
+		lineDashOffset: s.lineDashOffset,
+		globalAlpha: s.globalAlpha,
+		globalCompositeOperation: s.globalCompositeOperation,
+		font: s.font,
+		textAlign: s.textAlign,
+		textBaseline: s.textBaseline,
+		direction: s.direction,
+		shadowBlur: s.shadowBlur,
+		shadowColor: s.shadowColor,
+		shadowColorRgba: s.shadowColorRgba,
+		shadowOffsetX: s.shadowOffsetX,
+		shadowOffsetY: s.shadowOffsetY,
+		imageSmoothingEnabled: s.imageSmoothingEnabled,
+		imageSmoothingQuality: s.imageSmoothingQuality,
+		filter: s.filter,
+		letterSpacing: s.letterSpacing,
+		wordSpacing: s.wordSpacing,
+		fontKerning: s.fontKerning,
+		fontStretch: s.fontStretch,
+		fontVariantCaps: s.fontVariantCaps,
+		textRendering: s.textRendering,
+		lang: s.lang,
 		clipMask: s.clipMask,
-		clipRect: s.clipRect
-			? [s.clipRect[0], s.clipRect[1], s.clipRect[2], s.clipRect[3]]
-			: null,
+		clipRect: cr ? [cr[0], cr[1], cr[2], cr[3]] : null,
 	};
 }
 
@@ -4809,12 +4849,23 @@ export class VirtualCanvasRenderingContext2D {
 
 	private _ctmMatrix(): VirtualDOMMatrix {
 		const m = this._state.matrix;
-		return new VirtualDOMMatrix([m[0], m[1], m[2], m[3], m[4], m[5]]);
+		const out = new VirtualDOMMatrix();
+		out.a = m[0];
+		out.b = m[1];
+		out.c = m[2];
+		out.d = m[3];
+		out.e = m[4];
+		out.f = m[5];
+		return out;
 	}
 
 	scale(x: number, y: number): void {
 		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-		this.transform(x, 0, 0, y, 0, 0);
+		const m = this._state.matrix;
+		m[0] *= x;
+		m[1] *= x;
+		m[2] *= y;
+		m[3] *= y;
 	}
 
 	rotate(angle: number): void {
@@ -4826,7 +4877,9 @@ export class VirtualCanvasRenderingContext2D {
 
 	translate(x: number, y: number): void {
 		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-		this.transform(1, 0, 0, 1, x, y);
+		const m = this._state.matrix;
+		m[4] += m[0] * x + m[2] * y;
+		m[5] += m[1] * x + m[3] * y;
 	}
 
 	transform(
@@ -4875,15 +4928,78 @@ export class VirtualCanvasRenderingContext2D {
 			return;
 		}
 		if (typeof aOrMatrix === 'object') {
-			const mat = new VirtualDOMMatrix(aOrMatrix);
-			const vals = [mat.a, mat.b, mat.c, mat.d, mat.e, mat.f];
-			if (vals.some((v) => !Number.isFinite(v))) return;
-			this._state.matrix.set(vals);
+			let a: number, bVal: number, cVal: number, dVal: number, eVal: number, fVal: number;
+			if (aOrMatrix instanceof VirtualDOMMatrixReadOnly) {
+				a = aOrMatrix.a;
+				bVal = aOrMatrix.b;
+				cVal = aOrMatrix.c;
+				dVal = aOrMatrix.d;
+				eVal = aOrMatrix.e;
+				fVal = aOrMatrix.f;
+			} else if (
+				aOrMatrix.m11 === undefined &&
+				aOrMatrix.m12 === undefined &&
+				aOrMatrix.m21 === undefined &&
+				aOrMatrix.m22 === undefined &&
+				aOrMatrix.m41 === undefined &&
+				aOrMatrix.m42 === undefined
+			) {
+				a = aOrMatrix.a ?? 1;
+				bVal = aOrMatrix.b ?? 0;
+				cVal = aOrMatrix.c ?? 0;
+				dVal = aOrMatrix.d ?? 1;
+				eVal = aOrMatrix.e ?? 0;
+				fVal = aOrMatrix.f ?? 0;
+			} else {
+				const mat = new VirtualDOMMatrix(aOrMatrix);
+				a = mat.a;
+				bVal = mat.b;
+				cVal = mat.c;
+				dVal = mat.d;
+				eVal = mat.e;
+				fVal = mat.f;
+			}
+			if (
+				!Number.isFinite(a) ||
+				!Number.isFinite(bVal) ||
+				!Number.isFinite(cVal) ||
+				!Number.isFinite(dVal) ||
+				!Number.isFinite(eVal) ||
+				!Number.isFinite(fVal)
+			) {
+				return;
+			}
+			const m = this._state.matrix;
+			m[0] = a;
+			m[1] = bVal;
+			m[2] = cVal;
+			m[3] = dVal;
+			m[4] = eVal;
+			m[5] = fVal;
 			return;
 		}
-		const vals = [aOrMatrix, b ?? 0, c ?? 0, d ?? 1, e ?? 0, f ?? 0];
-		if (vals.some((v) => !Number.isFinite(v))) return;
-		this._state.matrix.set(vals);
+		const bVal = b ?? 0;
+		const cVal = c ?? 0;
+		const dVal = d ?? 1;
+		const eVal = e ?? 0;
+		const fVal = f ?? 0;
+		if (
+			!Number.isFinite(aOrMatrix) ||
+			!Number.isFinite(bVal) ||
+			!Number.isFinite(cVal) ||
+			!Number.isFinite(dVal) ||
+			!Number.isFinite(eVal) ||
+			!Number.isFinite(fVal)
+		) {
+			return;
+		}
+		const m = this._state.matrix;
+		m[0] = aOrMatrix;
+		m[1] = bVal;
+		m[2] = cVal;
+		m[3] = dVal;
+		m[4] = eVal;
+		m[5] = fVal;
 	}
 
 	getTransform(): VirtualDOMMatrix {
