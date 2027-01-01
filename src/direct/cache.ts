@@ -33,7 +33,7 @@ export interface DirectCacheStats {
 
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024; // 32 MiB
 const DEFAULT_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const MAX_AGE_RE = /max-age\s*=\s*(\d+)/;
+const MAX_AGE_RE = /(?:^|[\s,])max-age\s*=\s*(?:"(-?\d+)"|(-?\d+))/;
 
 function revokeSafe(url: string | undefined): void {
 	if (!url || typeof URL === 'undefined' || !URL.revokeObjectURL) return;
@@ -207,7 +207,7 @@ export function parseCacheControl(header: string | undefined): {
 	}
 	const m = MAX_AGE_RE.exec(lower);
 	if (m) {
-		const secs = Number(m[1]);
+		const secs = Number(m[1] ?? m[2]);
 		if (secs <= 0) return { cacheable: false };
 		return { cacheable: true, maxAgeMs: Math.min(secs * 1000, 30 * 60 * 1000) };
 	}
