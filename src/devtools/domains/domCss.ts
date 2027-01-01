@@ -992,9 +992,18 @@ export function registerDomCssDomains(
 				const node = getNodeById(params.nodeId);
 				if (doc.getComputedStyle) {
 					const raw = doc.getComputedStyle(node);
-					const computedStyle = Array.isArray(raw)
-						? raw
-						: Object.entries(raw).map(([name, value]) => ({ name, value }));
+					let computedStyle: { name: string; value: string }[];
+					if (Array.isArray(raw)) {
+						computedStyle = raw;
+					} else {
+						computedStyle = [];
+						const hasOwn = Object.prototype.hasOwnProperty;
+						for (const name in raw) {
+							if (hasOwn.call(raw, name)) {
+								computedStyle.push({ name, value: raw[name] });
+							}
+						}
+					}
 					return { computedStyle };
 				}
 				const merged: Record<string, string> = Object.create(null);
