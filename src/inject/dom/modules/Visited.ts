@@ -186,16 +186,31 @@ export default class VisitedModule extends Module<DocumentClient> {
 		const WINDOW_MS = 10000;
 		const SPARE = 80;
 		const recent: number[] = [];
+		let recentHead = 0;
+		const prune = (at: number) => {
+			while (
+				recentHead < recent.length &&
+				at - recent[recentHead] > WINDOW_MS
+			) {
+				recentHead++;
+			}
+			if (recentHead >= recent.length) {
+				recent.length = 0;
+				recentHead = 0;
+			} else if (recentHead >= 64 && recentHead * 2 >= recent.length) {
+				recent.splice(0, recentHead);
+				recentHead = 0;
+			}
+		};
 		const now = global.Date.now;
 		const count = () => {
 			const at = now();
 			recent.push(at);
-			while (recent.length && at - recent[0] > WINDOW_MS) recent.shift();
+			prune(at);
 		};
 		const spare = () => {
-			const at = now();
-			while (recent.length && at - recent[0] > WINDOW_MS) recent.shift();
-			return recent.length < SPARE;
+			prune(now());
+			return recent.length - recentHead < SPARE;
 		};
 
 		const history = global.history;
