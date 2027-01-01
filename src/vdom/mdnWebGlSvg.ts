@@ -8067,12 +8067,14 @@ function parseSvgPathData(d: string): Subpath[] {
 
 function subpathsTotalLength(subpaths: Subpath[]): number {
 	let total = 0;
-	for (const sp of subpaths) {
-		for (let i = 1; i < sp.points.length; i++) {
-			total += Math.hypot(
-				sp.points[i][0] - sp.points[i - 1][0],
-				sp.points[i][1] - sp.points[i - 1][1],
-			);
+	for (let s = 0; s < subpaths.length; s++) {
+		const pts = subpaths[s].points;
+		for (let i = 1; i < pts.length; i++) {
+			const p0 = pts[i - 1];
+			const p1 = pts[i];
+			const dx = p1[0] - p0[0];
+			const dy = p1[1] - p0[1];
+			total += Math.sqrt(dx * dx + dy * dy);
 		}
 	}
 	return total;
@@ -8084,24 +8086,30 @@ function subpathsPointAtLength(
 ): VirtualDOMPoint {
 	let firstPoint: [number, number] | null = null;
 	let lastPoint: [number, number] | null = null;
-	for (const sp of subpaths) {
-		if (sp.points.length > 0) {
-			if (!firstPoint) firstPoint = sp.points[0];
-			lastPoint = sp.points[sp.points.length - 1];
+	for (let s = 0; s < subpaths.length; s++) {
+		const pts = subpaths[s].points;
+		if (pts.length > 0) {
+			if (!firstPoint) firstPoint = pts[0];
+			lastPoint = pts[pts.length - 1];
 		}
 	}
 	if (!firstPoint || !lastPoint) return new VirtualDOMPoint(0, 0);
 	if (distance <= 0) return new VirtualDOMPoint(firstPoint[0], firstPoint[1]);
 
 	let remaining = distance;
-	for (const sp of subpaths) {
-		for (let i = 1; i < sp.points.length; i++) {
-			const [x0, y0] = sp.points[i - 1];
-			const [x1, y1] = sp.points[i];
-			const segLen = Math.hypot(x1 - x0, y1 - y0);
+	for (let s = 0; s < subpaths.length; s++) {
+		const pts = subpaths[s].points;
+		for (let i = 1; i < pts.length; i++) {
+			const p0 = pts[i - 1];
+			const p1 = pts[i];
+			const x0 = p0[0];
+			const y0 = p0[1];
+			const dx = p1[0] - x0;
+			const dy = p1[1] - y0;
+			const segLen = Math.sqrt(dx * dx + dy * dy);
 			if (segLen > 0 && remaining <= segLen) {
 				const t = remaining / segLen;
-				return new VirtualDOMPoint(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+				return new VirtualDOMPoint(x0 + dx * t, y0 + dy * t);
 			}
 			remaining -= segLen;
 		}
