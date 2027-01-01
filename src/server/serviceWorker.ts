@@ -3309,9 +3309,17 @@ async function slotOf(
 function pathnameOf(url: string): string {
 	const hostStart = canonicalHostStart(url);
 	if (hostStart === 7 || hostStart === 8) {
-		const slash = url.indexOf('/', hostStart);
-		if (slash !== -1) {
-			const len = url.length;
+		const len = url.length;
+		let slash = hostStart;
+		for (; slash < len; slash++) {
+			const c = url.charCodeAt(slash);
+			if (c === 47) break;
+			if (c === 63 || c === 35 || c === 92) {
+				slash = -1;
+				break;
+			}
+		}
+		if (slash !== -1 && slash < len) {
 			let end = slash;
 			let safe = true;
 			let prevSlash = false;
@@ -3326,7 +3334,9 @@ function pathnameOf(url: string): string {
 					c === 34 ||
 					c === 60 ||
 					c === 62 ||
-					c === 96
+					c === 96 ||
+					c === 123 ||
+					c === 125
 				) {
 					safe = false;
 					break;
