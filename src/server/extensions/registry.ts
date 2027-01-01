@@ -2210,17 +2210,27 @@ export class ExtensionRegistry {
 			timestamp: Date.now(),
 			...(reported?.isServiceWorker ? { isServiceWorker: true } : {}),
 		};
-		const same = loaded.errors.findIndex(
-			(error) =>
-				error.type === 'runtime' &&
-				error.message === entry.message &&
-				error.severity === entry.severity &&
-				error.source === entry.source &&
-				error.contextUrl === entry.contextUrl &&
-				error.stackTrace.length === entry.stackTrace.length &&
-				JSON.stringify(error.stackTrace[0] ?? null) ===
-					JSON.stringify(entry.stackTrace[0] ?? null),
-		);
+		const firstFrame = entry.stackTrace[0];
+		const same = loaded.errors.findIndex((error) => {
+			if (
+				error.type !== 'runtime' ||
+				error.message !== entry.message ||
+				error.severity !== entry.severity ||
+				error.source !== entry.source ||
+				error.contextUrl !== entry.contextUrl ||
+				error.stackTrace.length !== entry.stackTrace.length
+			)
+				return false;
+			const ef = error.stackTrace[0];
+			if (ef === firstFrame) return true;
+			if (!ef || !firstFrame) return false;
+			return (
+				ef.url === firstFrame.url &&
+				ef.functionName === firstFrame.functionName &&
+				ef.lineNumber === firstFrame.lineNumber &&
+				ef.columnNumber === firstFrame.columnNumber
+			);
+		});
 		if (same >= 0) {
 			entry.id = loaded.errors[same].id;
 			entry.occurrences = loaded.errors[same].occurrences + 1;

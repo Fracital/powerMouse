@@ -101,6 +101,37 @@ export interface Payload {
 	parameters: Record<string, string>;
 }
 
+/** whether two negotiated payloads have identical fields and parameters */
+export function samePayload(a: Payload, b: Payload): boolean {
+	if (a === b) return true;
+	if (
+		a.pt !== b.pt ||
+		a.name !== b.name ||
+		a.clock !== b.clock ||
+		a.channels !== b.channels
+	)
+		return false;
+	const ap = a.parameters;
+	const bp = b.parameters;
+	if (ap === bp) return true;
+	let aCount = 0;
+	for (const k in ap) {
+		if (!Object.prototype.hasOwnProperty.call(ap, k)) continue;
+		if (
+			!Object.prototype.hasOwnProperty.call(bp, k) ||
+			ap[k] !== bp[k]
+		)
+			return false;
+		aCount++;
+	}
+	let bCount = 0;
+	for (const k in bp) {
+		if (!Object.prototype.hasOwnProperty.call(bp, k)) continue;
+		bCount++;
+	}
+	return aCount === bCount;
+}
+
 /** an `a=fmtp` value's `name=value` parameters */
 export function parseParameters(fmtp: string): Record<string, string> {
 	const parameters: Record<string, string> = Object.create(null);

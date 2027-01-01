@@ -9,7 +9,7 @@
 import { ComfortNoise, parseNoise, type NoiseDescription } from './cn';
 import { CngFramer } from './cng';
 import { eventPayload, TONES, ToneSender } from './dtmf';
-import type { Payload } from './formats';
+import { samePayload, type Payload } from './formats';
 import { Downsampler, g711Decode, g711Encode } from './g711';
 import { g722Decode, G722Decoder, g722Encode, G722Encoder } from './g722';
 import {
@@ -323,11 +323,7 @@ export class AudioSender {
 					) ?? null)
 				: null;
 		if (payload === this.#payload) return;
-		if (
-			payload &&
-			this.#payload &&
-			JSON.stringify(payload) === JSON.stringify(this.#payload)
-		)
+		if (payload && this.#payload && samePayload(payload, this.#payload))
 			return;
 		this.#payload = payload;
 		this.#restart();

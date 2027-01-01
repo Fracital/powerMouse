@@ -6,7 +6,7 @@
 // packetizes and depacketizes; what crosses to it is whole encoded frames
 // with their RTP time on the 90 kHz clock.
 import type { FrameWriter, Received, SenderStats } from './audio';
-import type { Payload } from './formats';
+import { samePayload, type Payload } from './formats';
 import {
 	ABSENT,
 	FLAG_CONTIGUOUS,
@@ -344,11 +344,7 @@ export class VideoSender {
 	configure(payloads: Payload[]) {
 		const payload = payloads.find(sendable) ?? null;
 		if (payload === this.#payload) return;
-		if (
-			payload &&
-			this.#payload &&
-			JSON.stringify(payload) === JSON.stringify(this.#payload)
-		)
+		if (payload && this.#payload && samePayload(payload, this.#payload))
 			return;
 		this.#payload = payload;
 		this.#codec = payload && videoCodec(payload);
