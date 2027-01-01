@@ -12728,6 +12728,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2336_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2336_2336;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<header><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s836\"></slot></template></dialog></header>",
+			"<div data-m370=\"&#xD83D;&#xDEA1;&#xDFF9;&#x110077;&amp;&lt;&gt;&quot;&apos;\" data-n370=\"\u{0155}\u{2683}\u{1f6a1}\"></div>",
+			"<hr/><data value=\"2336\">v836</data><link rel=\"preconnect\" href=\"/j.js\"/><input type=\"tel\"/><meta name=\"description\"/>",
+			"<svg><g><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"navy\" fill=\"none\"/></g></svg>",
+			"<script>const r736=\"</script><noscript></noscript>\";</script><style>caption{content:\"</style>\"}</style>",
+			"<textarea><mark>raw736</mark></textarea><title>t836</title><iframe srcdoc=\"<time>s736</time>\"></iframe>",
+			"<embed src=\"open&#x836",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
