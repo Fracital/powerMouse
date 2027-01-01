@@ -858,8 +858,11 @@ export class RemoteController extends EventTarget {
 			if (url !== null) {
 				if (this.#slotSet.has(event.origin)) {
 					const now = performance.now();
-					for (const [key, opened] of this.#opened)
+					for (const [key, opened] of this.#opened) {
 						if (now - opened.at > OPENED_TTL_MS) this.#opened.delete(key);
+						else break;
+					}
+					this.#opened.delete(url);
 					this.#opened.set(url, { origin: event.origin, at: now });
 				}
 				// (the next tab is this one's: its openerTabId)

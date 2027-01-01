@@ -1767,18 +1767,22 @@ export class SwEdgeBundleManager {
 
 	private storeRedirectHtml(key: string, entry: SwPreloadedEntry): void {
 		const now = Date.now();
-		for (const [k, existing] of this.redirectHtml.entries()) {
+		for (const [k, existing] of this.redirectHtml) {
 			if (now - existing.storedAt > DEFAULT_HTML_TTL_MS) {
 				this.redirectHtml.delete(k);
+			} else {
+				break;
 			}
 		}
 		if (this.redirectHtml.has(key)) {
 			this.redirectHtml.delete(key);
 		}
-		while (this.redirectHtml.size >= MAX_REDIRECT_HTML_ENTRIES) {
-			const oldest = this.redirectHtml.keys().next().value;
-			if (oldest === undefined) break;
-			this.redirectHtml.delete(oldest);
+		if (this.redirectHtml.size >= MAX_REDIRECT_HTML_ENTRIES) {
+			let drop = Math.max(1, MAX_REDIRECT_HTML_ENTRIES >> 3);
+			for (const oldest of this.redirectHtml.keys()) {
+				this.redirectHtml.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		this.redirectHtml.set(key, entry);
 	}
@@ -1807,9 +1811,11 @@ export class SwEdgeBundleManager {
 
 	private sweepExpiredSubresources(now = Date.now()): void {
 		this.lastSweepAt = now;
-		for (const [key, entry] of this.subresources.entries()) {
+		for (const [key, entry] of this.subresources) {
 			if (now - entry.storedAt > this.cacheTtlMs) {
 				this.deleteSubresource(key, true);
+			} else {
+				break;
 			}
 		}
 	}
