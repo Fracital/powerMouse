@@ -464,25 +464,36 @@ export function parseCookie(
 	// and a cookie is its bytes there, which a script reads as UTF-8 text:
 	// the transport hands them over a byte a character
 	let bytes = false;
-	if (source === 'http') {
-		if (header.includes('\r') || header.includes('\n')) {
-			const cr = header.indexOf('\r');
-			const lf = header.indexOf('\n');
-			header =
-				cr === -1
-					? header.slice(0, lf)
-					: lf === -1
-						? header.slice(0, cr)
-						: header.slice(0, cr < lf ? cr : lf);
-		}
-		if (header.includes('\0')) header = header.replaceAll('\0', ' ');
-		if (/[\x80-\xff]/.test(header)) {
-			const text = utf8Text(header);
-			if (text === null) bytes = true;
-			else header = text;
+	let cleanAscii = true;
+	const headerLen = header.length;
+	for (let i = 0; i < headerLen; i++) {
+		const c = header.charCodeAt(i);
+		if ((c < 32 && c !== 9) || c >= 127) {
+			cleanAscii = false;
+			break;
 		}
 	}
-	if (hasControlCharacter(header)) return null;
+	if (!cleanAscii) {
+		if (source === 'http') {
+			if (header.includes('\r') || header.includes('\n')) {
+				const cr = header.indexOf('\r');
+				const lf = header.indexOf('\n');
+				header =
+					cr === -1
+						? header.slice(0, lf)
+						: lf === -1
+							? header.slice(0, cr)
+							: header.slice(0, cr < lf ? cr : lf);
+			}
+			if (header.includes('\0')) header = header.replaceAll('\0', ' ');
+			if (/[\x80-\xff]/.test(header)) {
+				const text = utf8Text(header);
+				if (text === null) bytes = true;
+				else header = text;
+			}
+		}
+		if (hasControlCharacter(header)) return null;
+	}
 	// the limits count bytes
 	const size = (text: string) => (bytes ? text.length : utf8ByteLength(text));
 	// an oversize attribute is skipped as if it were absent, so an earlier
