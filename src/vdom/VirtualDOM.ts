@@ -14257,6 +14257,18 @@ const P_IMPLICIT_CLOSERS = new Set([
 
 const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 
+const ANCHOR_SCOPE_BOUNDARIES = new Set([
+	'table',
+	'template',
+	'td',
+	'th',
+	'caption',
+	'object',
+	'marquee',
+	'applet',
+	'foreignobject',
+]);
+
 function applyImplicitOpenRules(
 	tagName: string,
 	stack: VirtualNode[],
@@ -14267,6 +14279,20 @@ function applyImplicitOpenRules(
 ): boolean {
 	if (inSvg || stack.length <= 1) return false;
 	let changed = false;
+	if (tagName === 'a') {
+		for (let i = stack.length - 1; i >= 1; i--) {
+			const node = stack[i];
+			if (!(node instanceof VirtualElement)) break;
+			if (node.namespaceURI !== HTML_NS) break;
+			const name = node.localName;
+			if (name === 'a') {
+				stack.length = i;
+				changed = true;
+				break;
+			}
+			if (ANCHOR_SCOPE_BOUNDARIES.has(name)) break;
+		}
+	}
 	while (stack.length > 1) {
 		const top = stack[stack.length - 1];
 		if (!(top instanceof VirtualElement)) break;
