@@ -2391,6 +2391,10 @@ function serializeCookieMap(cookieMap: Map<string, string>): string {
 	return entries.join('; ');
 }
 
+const UUID_HEX_LUT: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
+
 function createFallbackCrypto(): {
 	getRandomValues<T extends ArrayBufferView>(typedArray: T): T;
 	randomUUID(): string;
@@ -2426,8 +2430,7 @@ function createFallbackCrypto(): {
 		const bytes = getRandomValues(new Uint8Array(16));
 		bytes[6] = (bytes[6] & 0x0f) | 0x40;
 		bytes[8] = (bytes[8] & 0x3f) | 0x80;
-		const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'));
-		return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10, 16).join('')}`;
+		return `${UUID_HEX_LUT[bytes[0]]}${UUID_HEX_LUT[bytes[1]]}${UUID_HEX_LUT[bytes[2]]}${UUID_HEX_LUT[bytes[3]]}-${UUID_HEX_LUT[bytes[4]]}${UUID_HEX_LUT[bytes[5]]}-${UUID_HEX_LUT[bytes[6]]}${UUID_HEX_LUT[bytes[7]]}-${UUID_HEX_LUT[bytes[8]]}${UUID_HEX_LUT[bytes[9]]}-${UUID_HEX_LUT[bytes[10]]}${UUID_HEX_LUT[bytes[11]]}${UUID_HEX_LUT[bytes[12]]}${UUID_HEX_LUT[bytes[13]]}${UUID_HEX_LUT[bytes[14]]}${UUID_HEX_LUT[bytes[15]]}`;
 	};
 
 	return {
