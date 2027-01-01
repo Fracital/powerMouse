@@ -6,7 +6,6 @@
 // transfers. Importing this module is side-effect-free outside
 // DedicatedWorkerGlobalScope.
 
-import { decodeBase64 } from '../base64';
 import { fnv1a64UrlHash } from '../edgeBundleHash';
 import type { StateHydratePayload } from '../edgeBundleWire';
 import {
@@ -7307,11 +7306,29 @@ export class VdomWorkerRuntime {
 		}
 		if (!contentType) contentType = 'text/plain;charset=US-ASCII';
 		if (isBase64) {
-			const clean = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload;
-			if (clean.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) {
+			try {
+				const bin = atob(payload);
+				const NodeBuf = (
+					globalThis as {
+						Buffer?: {
+							from(s: string, enc: string): Uint8Array;
+						};
+					}
+				).Buffer;
+				if (NodeBuf) {
+					const buf = NodeBuf.from(bin, 'latin1');
+					return {
+						contentType,
+						bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+					};
+				}
+				const len = bin.length;
+				const bytes = new Uint8Array(len);
+				for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+				return { contentType, bytes };
+			} catch {
 				return null;
 			}
-			return { contentType, bytes: decodeBase64(clean) };
 		}
 		let decoded = payload;
 		try {

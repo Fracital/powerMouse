@@ -11269,13 +11269,25 @@ export function installWorkerDomGlobals(
 			'application/octet-stream';
 		try {
 			if (isBase64) {
-				const clean = /\s/.test(payload)
-					? payload.replace(/\s+/g, '')
-					: payload;
-				if (clean.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) {
-					return null;
+				const bin = atob(payload);
+				const NodeBuf = (
+					globalThis as {
+						Buffer?: {
+							from(s: string, enc: string): Uint8Array;
+						};
+					}
+				).Buffer;
+				if (NodeBuf) {
+					const buf = NodeBuf.from(bin, 'latin1');
+					return {
+						bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+						contentType,
+					};
 				}
-				return { bytes: decodeBase64(clean), contentType };
+				const len = bin.length;
+				const bytes = new Uint8Array(len);
+				for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+				return { bytes, contentType };
 			}
 			const decoded = decodeURIComponent(payload);
 			const bytes = sharedUtf8Encoder.encode(decoded);
