@@ -2766,7 +2766,17 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
-			loc._program._uniformValues.set(loc._name, new Int32Array([x, y]));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Int32Array && cur.length === 2) {
+				cur[0] = x;
+				cur[1] = y;
+			} else {
+				const arr = new Int32Array(2);
+				arr[0] = x;
+				arr[1] = y;
+				map.set(loc._name, arr);
+			}
 		}
 	}
 
@@ -2780,7 +2790,13 @@ export class VirtualWebGLRenderingContext {
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Int32Array(v));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Int32Array && cur.length === v.length) {
+				cur.set(v);
+			} else {
+				map.set(loc._name, new Int32Array(v));
+			}
 		}
 	}
 
@@ -2792,7 +2808,19 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
-			loc._program._uniformValues.set(loc._name, new Int32Array([x, y, z]));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Int32Array && cur.length === 3) {
+				cur[0] = x;
+				cur[1] = y;
+				cur[2] = z;
+			} else {
+				const arr = new Int32Array(3);
+				arr[0] = x;
+				arr[1] = y;
+				arr[2] = z;
+				map.set(loc._name, arr);
+			}
 		}
 	}
 
@@ -2806,7 +2834,13 @@ export class VirtualWebGLRenderingContext {
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Int32Array(v));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Int32Array && cur.length === v.length) {
+				cur.set(v);
+			} else {
+				map.set(loc._name, new Int32Array(v));
+			}
 		}
 	}
 
@@ -2819,7 +2853,21 @@ export class VirtualWebGLRenderingContext {
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
-			loc._program._uniformValues.set(loc._name, new Int32Array([x, y, z, w]));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Int32Array && cur.length === 4) {
+				cur[0] = x;
+				cur[1] = y;
+				cur[2] = z;
+				cur[3] = w;
+			} else {
+				const arr = new Int32Array(4);
+				arr[0] = x;
+				arr[1] = y;
+				arr[2] = z;
+				arr[3] = w;
+				map.set(loc._name, arr);
+			}
 		}
 	}
 
@@ -2833,7 +2881,13 @@ export class VirtualWebGLRenderingContext {
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Int32Array(v));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Int32Array && cur.length === v.length) {
+				cur.set(v);
+			} else {
+				map.set(loc._name, new Int32Array(v));
+			}
 		}
 	}
 
