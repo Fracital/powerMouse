@@ -1870,17 +1870,48 @@ export class VirtualWebGLRenderingContext {
 							}
 						}
 					}
-				} else {
+				} else if (mr || mg || mb || ma) {
 					const pixels = surface.pixels;
 					const w = surface.width;
-					for (let y = y0; y < y1; y++) {
-						let idx = (y * w + x0) * 4;
-						for (let x = x0; x < x1; x++) {
-							if (mr) pixels[idx] = r;
-							if (mg) pixels[idx + 1] = g;
-							if (mb) pixels[idx + 2] = b;
-							if (ma) pixels[idx + 3] = a;
-							idx += 4;
+					if (IS_LITTLE_ENDIAN && (pixels.byteOffset & 3) === 0) {
+						const writeMask =
+							((ma ? 0xff000000 : 0) |
+								(mb ? 0x00ff0000 : 0) |
+								(mg ? 0x0000ff00 : 0) |
+								(mr ? 0x000000ff : 0)) >>>
+							0;
+						const keepMask = ~writeMask >>> 0;
+						const fillBits =
+							((((a << 24) | (b << 16) | (g << 8) | r) >>> 0) & writeMask) >>>
+							0;
+						const u32 = new Uint32Array(
+							pixels.buffer,
+							pixels.byteOffset,
+							pixels.byteLength >>> 2,
+						);
+						if (x0 === 0 && x1 === w && y0 === 0 && y1 === surface.height) {
+							for (let i = 0; i < u32.length; i++) {
+								u32[i] = (u32[i] & keepMask) | fillBits;
+							}
+						} else if (x1 > x0 && y1 > y0) {
+							for (let y = y0; y < y1; y++) {
+								const rowStart = y * w;
+								const end = rowStart + x1;
+								for (let i = rowStart + x0; i < end; i++) {
+									u32[i] = (u32[i] & keepMask) | fillBits;
+								}
+							}
+						}
+					} else {
+						for (let y = y0; y < y1; y++) {
+							let idx = (y * w + x0) * 4;
+							for (let x = x0; x < x1; x++) {
+								if (mr) pixels[idx] = r;
+								if (mg) pixels[idx + 1] = g;
+								if (mb) pixels[idx + 2] = b;
+								if (ma) pixels[idx + 3] = a;
+								idx += 4;
+							}
 						}
 					}
 				}
