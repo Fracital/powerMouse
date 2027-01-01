@@ -280,7 +280,34 @@ function normalizeScriptType(raw: string | null): string {
 	return (semi === -1 ? raw : raw.slice(0, semi)).trim().toLowerCase();
 }
 
+function hasAsciiTokenCI(haystack: string, needleLower: string): boolean {
+	const nLen = needleLower.length;
+	const limit = haystack.length - nLen;
+	if (limit < 0) return false;
+	const first = needleLower.charCodeAt(0);
+	for (let i = 0; i <= limit; i++) {
+		let c = haystack.charCodeAt(i);
+		if (c >= 65 && c <= 90) c += 32;
+		if (c !== first) continue;
+		let j = 1;
+		for (; j < nLen; j++) {
+			let ch = haystack.charCodeAt(i + j);
+			if (ch >= 65 && ch <= 90) ch += 32;
+			if (ch !== needleLower.charCodeAt(j)) break;
+		}
+		if (j === nLen) return true;
+	}
+	return false;
+}
+
 function extractTagAttr(attrs: string, targetLower: string): string | null {
+	if (
+		attrs.length < targetLower.length + 2 ||
+		attrs.indexOf('=') === -1 ||
+		!hasAsciiTokenCI(attrs, targetLower)
+	) {
+		return null;
+	}
 	RE_ATTR.lastIndex = 0;
 	let m: RegExpExecArray | null;
 	while ((m = RE_ATTR.exec(attrs)) !== null) {
@@ -292,6 +319,13 @@ function extractTagAttr(attrs: string, targetLower: string): string | null {
 }
 
 function stripTagAttr(attrs: string, targetLower: string): string {
+	if (
+		attrs.length < targetLower.length + 2 ||
+		attrs.indexOf('=') === -1 ||
+		!hasAsciiTokenCI(attrs, targetLower)
+	) {
+		return attrs;
+	}
 	RE_ATTR.lastIndex = 0;
 	return attrs.replace(RE_ATTR, (full, name: string) =>
 		name.toLowerCase() === targetLower ? '' : full,
@@ -320,7 +354,7 @@ function escapeAttrVal(v: string): string {
 }
 
 function unescapeAttrVal(v: string): string {
-	if (!v.includes('&')) return v;
+	if (!v.includes('&') || !v.includes(';')) return v;
 	return v
 		.replace(/&quot;/g, '"')
 		.replace(/&#39;/g, "'")
@@ -1313,7 +1347,12 @@ class DirectLoaderImpl implements DirectLoader {
 				if (linkAttrs !== undefined) {
 					const rawHref = extractTagAttr(linkAttrs, 'href');
 					const rawRel = (extractTagAttr(linkAttrs, 'rel') ?? '').toLowerCase();
-					if (!/\bstylesheet\b/.test(rawRel)) {
+					const isStylesheet =
+						rawRel === 'stylesheet' ||
+						(rawRel.length >= 10 &&
+							rawRel.includes('stylesheet') &&
+							/\bstylesheet\b/.test(rawRel));
+					if (!isStylesheet) {
 						// Drop preload/prefetch/preconnect/dns-prefetch/modulepreload/compression-dictionary
 						// hints completely so the browser neither issues direct unproxied requests
 						// nor logs "<link rel=preload> has an invalid href value".
@@ -1328,9 +1367,7 @@ class DirectLoaderImpl implements DirectLoader {
 						if (rawHref !== null && resolveMaybe(rawHref, baseUrl)) {
 							cleaned = stripTagAttr(cleaned, 'href');
 						}
-						if (extractTagAttr(cleaned, 'imagesrcset') !== null) {
-							cleaned = stripTagAttr(cleaned, 'imagesrcset');
-						}
+						cleaned = stripTagAttr(cleaned, 'imagesrcset');
 						return `<link${this.obfuscateSimpleTagAttrs(cleaned, baseUrl)}>`;
 					}
 					if (rawHref === null) {
@@ -1585,7 +1622,12 @@ class DirectLoaderImpl implements DirectLoader {
 				);
 			} else if (linkAttrs !== undefined) {
 				const rawRel = (extractTagAttr(linkAttrs, 'rel') ?? '').toLowerCase();
-				if (!/\bstylesheet\b/.test(rawRel)) continue;
+				const isStylesheet =
+					rawRel === 'stylesheet' ||
+					(rawRel.length >= 10 &&
+						rawRel.includes('stylesheet') &&
+						/\bstylesheet\b/.test(rawRel));
+				if (!isStylesheet) continue;
 				const rawHref = extractTagAttr(linkAttrs, 'href');
 				if (rawHref === null) continue;
 				const resolved = resolveMaybe(rawHref, baseUrl);
@@ -2026,7 +2068,11 @@ class DirectLoaderImpl implements DirectLoader {
 						async (entry) => {
 							const entryUrl = entry.finalUrl || bundleUrl;
 							for (const [hk, hv] of entry.headers) {
-								if (hk.toLowerCase() === 'set-cookie' && hv) {
+								if (
+									hv &&
+									hk.length === 10 &&
+									(hk === 'set-cookie' || hk.toLowerCase() === 'set-cookie')
+								) {
 									try {
 										this.cookies.setFromHeader(new URL(entryUrl), hv, false);
 									} catch {
