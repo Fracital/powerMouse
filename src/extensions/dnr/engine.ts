@@ -1070,10 +1070,16 @@ export class DnrEngine {
 
 	/** RulesetManager::MergeModifyHeaderActions: by install time, extension id, then the action order */
 	private mergeModifyHeaders(a: DnrAction[], b: DnrAction[]): DnrAction[] {
-		const time = (action: DnrAction) =>
-			this.extensions.get(action.extensionId)?.info.installTime ?? 0;
-		return [...a, ...b].sort((x, y) => {
-			if (time(x) !== time(y)) return time(y) - time(x);
+		const exts = this.extensions;
+		const out = new Array<DnrAction>(a.length + b.length);
+		let k = 0;
+		for (let i = 0; i < a.length; i++) out[k++] = a[i];
+		for (let i = 0; i < b.length; i++) out[k++] = b[i];
+		if (out.length <= 1) return out;
+		return out.sort((x, y) => {
+			const tx = exts.get(x.extensionId)?.info.installTime ?? 0;
+			const ty = exts.get(y.extensionId)?.info.installTime ?? 0;
+			if (tx !== ty) return ty - tx;
 			if (x.extensionId !== y.extensionId)
 				return x.extensionId < y.extensionId ? 1 : -1;
 			return actionGreaterTuple(x, y) ? -1 : actionGreaterTuple(y, x) ? 1 : 0;
