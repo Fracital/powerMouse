@@ -9747,7 +9747,6 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	private static readonly DETACHED_STRONG_CACHE_LIMIT = 512;
-	private nextDetachedPruneAt = 1024;
 
 	/** @internal */
 	registerDetachedNode(node: VirtualNode): void {
@@ -9805,6 +9804,7 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_flushPendingDetachedNodes(): void {
 		if (!USE_NATIVE_WEAK_REF || this.detachedStrongFallback.size === 0) return;
+		const registry = this.detachedRegistry;
 		for (const node of this.detachedStrongFallback.values()) {
 			// Register only detached subtree roots in WeakRef so deep
 			// cloneNode/importNode avoids thousands of per-child allocations.
@@ -9812,20 +9812,15 @@ export class VirtualDocument extends VirtualNode {
 				this._hasUnregisteredDetachedChildren = true;
 				continue;
 			}
-			this.detachedNodesById.set(node.nodeId, new WeakRef(node));
+			const id = node.nodeId;
+			this.detachedNodesById.set(id, new WeakRef(node));
+			// No unregister token: the callback checks ref.deref() === undefined
+			// before deleting, avoiding FinalizationRegistry unregister churn on
+			// create/append/remove cycles and eliminating same-turn O(N) scans
+			// (ECMAScript keeps WeakRef targets alive until end of turn).
+			registry?.register(node, id);
 		}
 		this.detachedStrongFallback.clear();
-		if (this.detachedNodesById.size >= this.nextDetachedPruneAt) {
-			for (const [id, ref] of this.detachedNodesById) {
-				if (ref.deref() === undefined) {
-					this.detachedNodesById.delete(id);
-				}
-			}
-			this.nextDetachedPruneAt = Math.max(
-				1024,
-				this.detachedNodesById.size * 2,
-			);
-		}
 	}
 
 	/** @internal */
