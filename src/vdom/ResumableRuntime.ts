@@ -1261,14 +1261,41 @@ export async function fetchSubresourcesFast<T>(
 		if (entryType === PB_ENTRY_TYPE.JS) return 2;
 		return 3;
 	};
-	const queue = tasks
-		.map((task, idx) => ({
-			task,
-			idx,
-			prio: task.priority ?? defaultPriority(task.entryType),
-		}))
-		.sort((a, b) => a.prio - b.prio || a.idx - b.idx)
-		.map((x) => x.task);
+	let queue: FastSubresourceTask[];
+	const b0: FastSubresourceTask[] = [];
+	const b1: FastSubresourceTask[] = [];
+	const b2: FastSubresourceTask[] = [];
+	const b3: FastSubresourceTask[] = [];
+	let fallback = false;
+	for (let i = 0; i < tasks.length; i++) {
+		const task = tasks[i];
+		const prio = task.priority ?? defaultPriority(task.entryType);
+		if (prio === 0) b0.push(task);
+		else if (prio === 1) b1.push(task);
+		else if (prio === 2) b2.push(task);
+		else if (prio === 3) b3.push(task);
+		else {
+			fallback = true;
+			break;
+		}
+	}
+	if (fallback) {
+		queue = tasks
+			.map((task, idx) => ({
+				task,
+				idx,
+				prio: task.priority ?? defaultPriority(task.entryType),
+			}))
+			.sort((a, b) => a.prio - b.prio || a.idx - b.idx)
+			.map((x) => x.task);
+	} else {
+		queue = new Array(b0.length + b1.length + b2.length + b3.length);
+		let k = 0;
+		for (let i = 0; i < b0.length; i++) queue[k++] = b0[i];
+		for (let i = 0; i < b1.length; i++) queue[k++] = b1[i];
+		for (let i = 0; i < b2.length; i++) queue[k++] = b2[i];
+		for (let i = 0; i < b3.length; i++) queue[k++] = b3[i];
+	}
 
 	const completed: Array<{
 		task: FastSubresourceTask;

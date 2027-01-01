@@ -616,15 +616,19 @@ export default class StorageModule extends Module<DocumentClient> {
 			// near the quota (or not known yet): exactly, from the worker's sizes
 			// and the operations it may not have yet
 			const shadow = pending.get(directory);
-			const others = [...(shadow?.values ?? [])].filter(
-				([item]) => item !== key,
-			);
+			const reqKeys: string[] = [key];
+			const shadowValues = shadow?.values;
+			if (shadowValues) {
+				for (const item of shadowValues.keys()) {
+					if (item !== key) reqKeys.push(item);
+				}
+			}
 			let usage: [total: number, sizes: number[]];
 			try {
 				usage = syncModule.jsonAPI(
 					`${dirOf(directory)}getUsage`,
 					keyOf(directory),
-					[key, ...others.map(([item]) => item)],
+					reqKeys,
 				);
 			} catch (error) {
 				// the bridge cannot ask now; a write the page made natively
@@ -632,12 +636,19 @@ export default class StorageModule extends Module<DocumentClient> {
 				return { usage: null };
 			}
 			const [total, sizes] = usage;
-			let after =
-				shadow && shadow.cleared !== null
-					? 0
-					: total - sizes.reduce((sum, item) => sum + item, 0);
-			for (const [item, entry] of others)
-				if (entry.value !== null) after += sizeOf(item, entry.value);
+			let after = 0;
+			if (!(shadow && shadow.cleared !== null)) {
+				let replaced = 0;
+				for (let i = 0; i < sizes.length; i++) replaced += sizes[i];
+				after = total - replaced;
+			}
+			if (shadowValues) {
+				for (const [item, entry] of shadowValues) {
+					if (item !== key && entry.value !== null) {
+						after += sizeOf(item, entry.value);
+					}
+				}
+			}
 			after += size;
 			return after > QUOTA ? null : { usage: after };
 		};

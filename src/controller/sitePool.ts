@@ -390,13 +390,23 @@ async function keepLegacy(db: IDBPDatabase, storage: Storage | null) {
 				pool.sites === null
 			)
 				continue;
-			for (const [site, index] of Object.entries(pool.sites)) {
+			const poolSites = pool.sites as Record<string, unknown>;
+			for (const site in poolSites) {
+				if (!Object.prototype.hasOwnProperty.call(poolSites, site)) continue;
+				const index = poolSites[site];
 				const origin = Number.isInteger(index)
 					? pool.origins[index as number]
 					: undefined;
 				if (typeof origin !== 'string') continue;
-				const had = given.get(site) ?? [];
-				given.set(site, [origin, ...had.filter((other) => other !== origin)]);
+				const had = given.get(site);
+				if (!had) {
+					given.set(site, [origin]);
+				} else {
+					const prevIdx = had.indexOf(origin);
+					if (prevIdx === 0) continue;
+					if (prevIdx > 0) had.splice(prevIdx, 1);
+					had.unshift(origin);
+				}
 			}
 		}
 	} catch (error) {
