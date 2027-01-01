@@ -2741,6 +2741,7 @@ function unmarkHomed(request: Request): Response | null {
 
 /** `url` without the mark of a navigation a slot sent back (HOMED_SEGMENT) */
 function unhomed(url: string): string {
+	if (!url.includes(HOMED_SEGMENT)) return url;
 	const parsed = new URL(url);
 	const scope = scopePathname();
 	if (!parsed.pathname.startsWith(`${scope}${HOMED_SEGMENT}`)) return url;
@@ -2775,6 +2776,7 @@ function takeArrival(
 	directory: string,
 	nested: string | null,
 ) {
+	if (arrivals.size === 0) return;
 	const routed = new URL(request.url);
 	const path = `${routed.pathname}${routed.search}`;
 	const arrived = arrivals.get(path);
@@ -2806,9 +2808,18 @@ async function leaveSlot(
 	ref: ControllerRef,
 	server: StompServer,
 ): Promise<Response | null> {
-	const url = new URL(request.url);
-	const path = `${url.pathname}${url.search}`;
-	const routed = server.routeOf(request.url);
+	const reqUrl = request.url;
+	const path = pathnameAndSearch(reqUrl);
+	const qIdx = path.indexOf('?');
+	const reqPathname = qIdx === -1 ? path : path.slice(0, qIdx);
+	const locOrigin = location.origin;
+	const reqOrigin =
+		reqUrl.startsWith(locOrigin) &&
+		(reqUrl.length === locOrigin.length ||
+			reqUrl.charCodeAt(locOrigin.length) === 47)
+			? locOrigin
+			: new URL(reqUrl).origin;
+	const routed = server.routeOf(reqUrl);
 	if (!routed) return null;
 	let target: string;
 	try {
@@ -2818,7 +2829,7 @@ async function leaveSlot(
 	}
 	// the document the navigation makes is a frame's when its route is a
 	// nested one (its main frame's origin)
-	const nested = nestedTopOf(url.pathname, ref.directory, server.codec);
+	const nested = nestedTopOf(reqPathname, ref.directory, server.codec);
 	const here = () => {
 		takeArrival(request, routed.url, ref.directory, nested);
 		return null;
@@ -2827,7 +2838,7 @@ async function leaveSlot(
 	// gone) stays here, and the hub leaves that slot out
 	if (!ref.slot && homed.has(path)) {
 		homed.delete(path);
-		rememberSlot(ref, target, url.origin);
+		rememberSlot(ref, target, reqOrigin);
 		ref.rpc.call('siteHomed', target).catch(() => {});
 		return here();
 	}
@@ -2875,7 +2886,7 @@ async function leaveSlot(
 		if (slot === undefined) return here();
 		rememberSlot(ref, target, slot);
 	}
-	if (slot === url.origin) return here();
+	if (slot === reqOrigin) return here();
 	// (the visit a link route began goes on there: visitedHops.ts)
 	const visited = takeVisitedHop(request.url);
 	const departure = await siteDeparture(
@@ -2883,7 +2894,7 @@ async function leaveSlot(
 		routed.url,
 		ref.config.navigationHintWait ?? NAVIGATION_HINT_WAIT_MS,
 		(first) => server.routeOf(first)?.url ?? null,
-		nestedTopOf(url.pathname, ref.directory, server.codec) !== null,
+		nestedTopOf(reqPathname, ref.directory, server.codec) !== null,
 	);
 	// a later hop the policies of its chain refuse: refused here, where the
 	// documents that told them are (they hear of a report-only one)
@@ -2896,7 +2907,7 @@ async function leaveSlot(
 		return null;
 	};
 	const departingReferrer = departure.referrer
-		? `${url.origin}${departure.referrer}`
+		? `${reqOrigin}${departure.referrer}`
 		: null;
 	const mixed = departingMixedContent(request, departingReferrer, nested, {
 		directory: ref.directory,
@@ -2937,7 +2948,7 @@ async function leaveSlot(
 	} catch (error) {
 		// the controller is gone
 	}
-	if (!origin || origin === url.origin) return servedHere();
+	if (!origin || origin === reqOrigin) return servedHere();
 	return new Response(null, {
 		status: 307,
 		headers: { location: `${origin}${path}`, 'cache-control': 'no-store' },
@@ -3480,6 +3491,7 @@ export function isHttpOrHttpsUrl(raw: string): boolean {
 
 /** the URL a link route of another slot's sends the browser on to (SiteArrival `visited.back`), taken */
 function linkArrival(url: string): string | null {
+	if (arrivals.size === 0) return null;
 	const key = pathnameAndSearch(url);
 	const arrived = arrivals.get(key);
 	const back = arrived?.arrival.visited?.back;
