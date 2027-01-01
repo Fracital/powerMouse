@@ -217,9 +217,15 @@ function lowerEncode(band: Band, xl: number) {
 	const el = sat(xl - band.s);
 	// the magnitude of a negative difference is one less, as -(el + 1)
 	const wd = el < 0 ? 32767 - (el & 32767) : el;
-	let interval = 0;
-	while (mult(Q6[interval], band.det) <= wd && interval < 30) interval++;
-	const code = MISIL[el < 0 ? 0 : 1][interval];
+	const det = band.det;
+	let lo = 0;
+	let hi = 30;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (mult(Q6[mid], det) <= wd) lo = mid + 1;
+		else hi = mid;
+	}
+	const code = MISIL[el < 0 ? 0 : 1][lo];
 	lowerAdapt(band, code);
 	return code;
 }
@@ -253,14 +259,16 @@ function higherDecode(band: Band, code: number) {
 export class G722Encoder {
 	#low = new Band(32);
 	#high = new Band(8);
-	/** the QMF delay line, newest first */
-	#x = new Int32Array(24);
+	/** the QMF delay line doubled as a ring buffer, newest first */
+	#x = new Int32Array(48);
+	#xHead = 24;
 	/** an odd sample left over from the last call, waiting for its pair */
 	#pending: number | null = null;
 	reset() {
 		this.#low.reset();
 		this.#high.reset();
 		this.#x.fill(0);
+		this.#xHead = 24;
 		this.#pending = null;
 	}
 	/** a byte for every two samples; an odd one waits for the next call */
@@ -282,15 +290,19 @@ export class G722Encoder {
 	}
 	#pair(first: number, second: number) {
 		const x = this.#x;
-		x[1] = first;
-		x[0] = second;
+		let h = this.#xHead - 2;
+		if (h < 0) h = 22;
+		this.#xHead = h;
+		x[h] = second;
+		x[h + 1] = first;
+		x[h + 24] = second;
+		x[h + 25] = first;
 		let even = 0;
 		let odd = 0;
 		for (let at = 0; at < 24; at += 2) {
-			even += QMF[at] * x[at];
-			odd += QMF[at + 1] * x[at + 1];
+			even += QMF[at] * x[h + at];
+			odd += QMF[at + 1] * x[h + at + 1];
 		}
-		x.copyWithin(2, 0, 22);
 		// the reference holds the sub-bands to 15 bits here, which only
 		// full-scale input with overshoot reaches; ffmpeg's encoder does not,
 		// so on such input its codes differ from the reference's (check.mjs)
