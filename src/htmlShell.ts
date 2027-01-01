@@ -35,6 +35,7 @@ import {
 const LT_RE = /</g;
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
 const GAP_TEXT_RE = /[<\u007f-￿]/g;
+const GAP_TEXT_TEST_RE = /[<\u007f-￿]/;
 let libraryDecls = '';
 
 function safeJson(value: unknown): string {
@@ -44,10 +45,13 @@ function safeJson(value: unknown): string {
 }
 
 function escapeGapText(value: string): string {
-	return JSON.stringify(value).replace(
-		GAP_TEXT_RE,
-		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-	);
+	const json = JSON.stringify(value);
+	return GAP_TEXT_TEST_RE.test(json)
+		? json.replace(
+				GAP_TEXT_RE,
+				(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+			)
+		: json;
 }
 
 /**

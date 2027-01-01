@@ -400,11 +400,12 @@ export const WORKER_SCRIPT_MARKER = 'stomp-worker-script';
  * the name the site gave (siteMetrics: a metric's name, a header's value).
  * Only a metric's name is touched, not a quoted description's text.
  */
+const SITE_METRICS_RE = /("(?:[^"\\]|\\.)*")|((?:^|,)\s*stomp-)!/g;
+
 export const siteMetrics = (value: string) =>
-	value.replace(
-		/("(?:[^"\\]|\\.)*")|((?:^|,)\s*stomp-)!/g,
-		(all, quoted, start) => quoted ?? start,
-	);
+	value.indexOf('stomp-') === -1
+		? value
+		: value.replace(SITE_METRICS_RE, (all, quoted, start) => quoted ?? start);
 /**
  * A Server-Timing metric whose description names the header values with
  * bytes past 0x7F, each as `<name>:<the bytes, escape()d>` and the next
