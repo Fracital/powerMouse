@@ -4468,9 +4468,7 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.globalAlpha === 1 &&
 			isIdentity2D(m) &&
 			IS_LITTLE_ENDIAN &&
-			this._state.fillStyle instanceof VirtualCanvasGradient &&
-			(this._state.fillStyle.kind === 'linear' ||
-				this._state.fillStyle.kind === 'radial')
+			this._state.fillStyle instanceof VirtualCanvasGradient
 		) {
 			const grad = this._state.fillStyle;
 			const stops = grad._getStops();
@@ -4561,7 +4559,7 @@ export class VirtualCanvasRenderingContext2D {
 							u32[rowOff + px] = packed;
 						}
 					}
-				} else {
+				} else if (grad.kind === 'radial') {
 					const [, , r0, rx1, ry1, r1] = grad.params;
 					const dr = r1 - r0;
 					const invDr = dr !== 0 ? 1 / dr : 0;
@@ -4574,6 +4572,48 @@ export class VirtualCanvasRenderingContext2D {
 							const dist = Math.sqrt(dxR * dxR + dySq);
 							const rawT =
 								dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
+							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+							let packed = lastPacked;
+							if (t <= firstStop.offset) {
+								packed = firstPacked;
+							} else if (t < lastStop.offset) {
+								for (let s = 0; s < stopCount - 1; s++) {
+									const a = stops[s];
+									const b = stops[s + 1];
+									if (t >= a.offset && t <= b.offset) {
+										const span = b.offset - a.offset;
+										const f = span > 0 ? (t - a.offset) / span : 0;
+										const r =
+											(a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
+										const g =
+											(a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
+										const bl =
+											(a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
+										packed =
+											((255 << 24) |
+												((bl & 255) << 16) |
+												((g & 255) << 8) |
+												(r & 255)) >>>
+											0;
+										break;
+									}
+								}
+							}
+							u32[rowOff + px] = packed;
+						}
+					}
+				} else {
+					const [startAngle, cx, cy] = grad.params;
+					const twoPi = Math.PI * 2;
+					const invTwoPi = 1 / twoPi;
+					for (let py = yStart; py <= yEnd; py++) {
+						const dyC = py + 0.5 - cy;
+						const rowOff = py * cw;
+						for (let px = xStart; px <= xEnd; px++) {
+							const rawAngle =
+								(Math.atan2(dyC, px + 0.5 - cx) - startAngle) % twoPi;
+							const rawT =
+								(rawAngle < 0 ? rawAngle + twoPi : rawAngle) * invTwoPi;
 							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
 							let packed = lastPacked;
 							if (t <= firstStop.offset) {
