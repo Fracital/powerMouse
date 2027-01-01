@@ -249,23 +249,35 @@ export function chromeOrderedHeaders(
 		fields.set('priority', priority);
 
 	const out: RawHeaders = [];
+	const len = fields.size;
 	const take = (name: string) => {
+		if (fields.size === 0) return;
 		const value = fields.get(name);
 		if (value === undefined) return;
 		out.push([chromeCase(name), value]);
 		fields.delete(name);
 	};
 	const takeAll = (names: readonly string[]) => {
-		for (let i = 0; i < names.length; i++) take(names[i]);
+		for (let i = 0; i < names.length && fields.size > 0; i++) {
+			const name = names[i];
+			const value = fields.get(name);
+			if (value === undefined) continue;
+			out.push([chromeCase(name), value]);
+			fields.delete(name);
+		}
 	};
 	if (shape.preflight) {
 		takeAll(PREFLIGHT);
-		for (const [name, value] of fields) out.push([chromeCase(name), value]);
+		if (fields.size > 0) {
+			for (const [name, value] of fields) out.push([chromeCase(name), value]);
+		}
 		return out;
 	}
-	take('content-length');
-	if ((own & OWN_PRAGMA) === 0) take('pragma');
-	if ((own & OWN_CACHE_CONTROL) === 0) take('cache-control');
+	if (len > 0) {
+		take('content-length');
+		if ((own & OWN_PRAGMA) === 0) take('pragma');
+		if ((own & OWN_CACHE_CONTROL) === 0) take('cache-control');
+	}
 	if (shape.navigation) {
 		takeAll(NAVIGATION_FIRST);
 		// anything else, before the network stack's fields
