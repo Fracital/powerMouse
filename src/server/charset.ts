@@ -70,13 +70,15 @@ export function decodeText(
 	return decoder.decode(bytes);
 }
 
+let prescanDecoder: TextDecoder | null = null;
+
 /** Latin-1 view of the first PRESCAN_BYTES for ASCII charset prescans */
 function prescanHead(bytes: Uint8Array): string {
 	const end = Math.min(bytes.length, PRESCAN_BYTES);
 	if (!end) return '';
-	return String.fromCharCode.apply(
-		null,
-		bytes.subarray(0, end) as unknown as number[],
+	prescanDecoder ??= new TextDecoder('latin1');
+	return prescanDecoder.decode(
+		bytes.length > end ? bytes.subarray(0, end) : bytes,
 	);
 }
 
