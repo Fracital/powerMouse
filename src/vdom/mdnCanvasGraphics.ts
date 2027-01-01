@@ -4321,6 +4321,136 @@ export class VirtualCanvasRenderingContext2D {
 			m[1] === 0 &&
 			m[2] === 0 &&
 			typeof this._state.fillStyle === 'string' &&
+			(fillOp === 'multiply' ||
+				fillOp === 'screen' ||
+				fillOp === 'darken' ||
+				fillOp === 'lighten' ||
+				fillOp === 'overlay' ||
+				fillOp === 'color-dodge' ||
+				fillOp === 'color-burn' ||
+				fillOp === 'hard-light' ||
+				fillOp === 'soft-light' ||
+				fillOp === 'difference' ||
+				fillOp === 'exclusion') &&
+			IS_LITTLE_ENDIAN
+		) {
+			const cw = this.canvas.width;
+			const ch = this.canvas.height;
+			if (cw <= 0 || ch <= 0) return;
+			const x0 = x * m[0] + m[4];
+			const y0 = y * m[3] + m[5];
+			const x1 = (x + w) * m[0] + m[4];
+			const y1 = (y + h) * m[3] + m[5];
+			if (x0 === x1 || y0 === y1) return;
+			const left = x0 < x1 ? x0 : x1;
+			const right = x0 < x1 ? x1 : x0;
+			const top = y0 < y1 ? y0 : y1;
+			const bottom = y0 < y1 ? y1 : y0;
+			const xStart = Math.max(0, Math.ceil(left - 0.5));
+			const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+			const yStart = Math.max(0, Math.ceil(top - 0.5));
+			const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			if (xStart > xEnd || yStart > yEnd) return;
+			const buf = this.canvas.getPixelBuffer();
+			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
+				const fc = this._state.fillColor;
+				const srcA = clampUnit(fc.a * this._state.globalAlpha);
+				const sr = fc.r;
+				const sg = fc.g;
+				const sb = fc.b;
+				const invSrcA = 1 - srcA;
+				const saByte = clampByte(srcA * 255);
+				const packedSrc =
+					((saByte << 24) |
+						((sb & 255) << 16) |
+						((sg & 255) << 8) |
+						(sr & 255)) >>>
+					0;
+				const lutR = new Float64Array(256);
+				const lutG = new Float64Array(256);
+				const lutB = new Float64Array(256);
+				if (fillOp === 'multiply') {
+					for (let d = 0; d < 256; d++) {
+						lutR[d] = (sr * d) / 255;
+						lutG[d] = (sg * d) / 255;
+						lutB[d] = (sb * d) / 255;
+					}
+				} else if (fillOp === 'screen') {
+					const invSr = 255 - sr;
+					const invSg = 255 - sg;
+					const invSb = 255 - sb;
+					for (let d = 0; d < 256; d++) {
+						const invD = 255 - d;
+						lutR[d] = 255 - (invSr * invD) / 255;
+						lutG[d] = 255 - (invSg * invD) / 255;
+						lutB[d] = 255 - (invSb * invD) / 255;
+					}
+				} else {
+					const srN = sr / 255;
+					const sgN = sg / 255;
+					const sbN = sb / 255;
+					for (let d = 0; d < 256; d++) {
+						const dn = d / 255;
+						lutR[d] = blendChannel(fillOp, dn, srN) * 255;
+						lutG[d] = blendChannel(fillOp, dn, sgN) * 255;
+						lutB[d] = blendChannel(fillOp, dn, sbN) * 255;
+					}
+				}
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const clipMask = this._state.clipMask;
+				for (let py = yStart; py <= yEnd; py++) {
+					const row = py * cw;
+					for (let px = xStart; px <= xEnd; px++) {
+						const pIdx = row + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const dp = u32[pIdx];
+						const da = dp >>> 24;
+						if (da === 0) {
+							u32[pIdx] = srcA === 0 ? 0 : packedSrc;
+						} else if (da === 255) {
+							const dr = dp & 255;
+							const dg = (dp >>> 8) & 255;
+							const db = (dp >>> 16) & 255;
+							const r = clampByte(invSrcA * dr + srcA * lutR[dr]);
+							const g = clampByte(invSrcA * dg + srcA * lutG[dg]);
+							const b = clampByte(invSrcA * db + srcA * lutB[db]);
+							u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+						} else {
+							const dstA = da / 255;
+							const outA = srcA + dstA - srcA * dstA;
+							if (outA <= 0) {
+								u32[pIdx] = 0;
+								continue;
+							}
+							const dr = dp & 255;
+							const dg = (dp >>> 8) & 255;
+							const db = (dp >>> 16) & 255;
+							const kSrc = srcA * (1 - dstA);
+							const kDst = dstA * invSrcA;
+							const kBoth = srcA * dstA;
+							const r = clampByte((kSrc * sr + kDst * dr + kBoth * lutR[dr]) / outA);
+							const g = clampByte((kSrc * sg + kDst * dg + kBoth * lutG[dg]) / outA);
+							const b = clampByte((kSrc * sb + kDst * db + kBoth * lutB[db]) / outA);
+							u32[pIdx] =
+								((clampByte(outA * 255) << 24) |
+									(b << 16) |
+									(g << 8) |
+									r) >>>
+								0;
+						}
+					}
+				}
+				return;
+			}
+		}
+		if (
+			m[1] === 0 &&
+			m[2] === 0 &&
+			typeof this._state.fillStyle === 'string' &&
 			fillOp === 'destination-atop' &&
 			IS_LITTLE_ENDIAN
 		) {
