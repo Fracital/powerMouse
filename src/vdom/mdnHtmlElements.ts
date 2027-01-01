@@ -31,7 +31,6 @@ registerFocusEventConstructor(VirtualFocusEvent);
 
 export { VirtualHTMLFormControlsCollection, VirtualRadioNodeList };
 
-const docNodeIdCounters = new WeakMap<VirtualDocument, number>();
 const docActiveElements = new WeakMap<VirtualDocument, VirtualElement | null>();
 const docAnchorHooks = new WeakMap<
 	VirtualDocument,
@@ -70,15 +69,6 @@ export function setDocumentFormSubmitHook(
 ): void {
 	if (hook) docFormSubmitHooks.set(doc, hook);
 	else docFormSubmitHooks.delete(doc);
-}
-
-function allocateSubclassedNodeId(doc: VirtualDocument): number {
-	let next = docNodeIdCounters.get(doc) ?? 1_000_000;
-	while (doc.getNodeById(next) !== null) {
-		next++;
-	}
-	docNodeIdCounters.set(doc, next + 1);
-	return next;
 }
 
 export function getActiveVirtualElement(
@@ -6892,7 +6882,7 @@ export function createHtmlElementForTag(
 	tagName: string,
 	nodeId?: number,
 ): VirtualHTMLElement | VirtualSVGElement {
-	const id = nodeId ?? allocateSubclassedNodeId(doc);
+	const id = nodeId ?? doc._allocateNodeId();
 	const lower = tagName.toLowerCase();
 
 	switch (lower) {
