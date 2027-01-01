@@ -453,6 +453,8 @@ export const PROXY_METRICS: readonly string[] = [
 	BYTES_MARKER,
 	JAR_MARKER,
 ];
+/** O(1) lookup set for PROXY_METRICS */
+export const PROXY_METRIC_SET: ReadonlySet<string> = new Set(PROXY_METRICS);
 /**
  * On the answer of a page's emulated service worker: `<type> <url>`, the
  * response's type (basic, cors, opaque) and URL as the worker's Response

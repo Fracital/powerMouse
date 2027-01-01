@@ -2487,6 +2487,53 @@ function createAttributesProxy(
 		): VirtualAttrNode | null {
 			return owner.getAttributeNodeNS(namespace, String(localName));
 		},
+		setNamedItem(
+			attr: {
+				name?: unknown;
+				value?: unknown;
+				ownerElement?: unknown;
+				namespaceURI?: unknown;
+				localName?: unknown;
+			} | null,
+		): VirtualAttrNode | null {
+			return owner.setAttributeNode(attr);
+		},
+		setNamedItemNS(
+			attr: {
+				name?: unknown;
+				value?: unknown;
+				ownerElement?: unknown;
+				namespaceURI?: unknown;
+				localName?: unknown;
+			} | null,
+		): VirtualAttrNode | null {
+			return owner.setAttributeNodeNS(attr);
+		},
+		removeNamedItem(name: string): VirtualAttrNode {
+			const qname = String(name);
+			const existing = owner.getAttributeNode(qname);
+			if (!existing) {
+				throw createDOMException(
+					`Failed to execute 'removeNamedItem' on 'NamedNodeMap': No node named '${qname}' found.`,
+					'NotFoundError',
+				);
+			}
+			return owner.removeAttributeNode(existing);
+		},
+		removeNamedItemNS(
+			namespace: string | null,
+			localName: string,
+		): VirtualAttrNode {
+			const local = String(localName);
+			const existing = owner.getAttributeNodeNS(namespace, local);
+			if (!existing) {
+				throw createDOMException(
+					`Failed to execute 'removeNamedItemNS' on 'NamedNodeMap': No node named '${local}' found.`,
+					'NotFoundError',
+				);
+			}
+			return owner.removeAttributeNode(existing);
+		},
 		get(name: string): string | undefined {
 			return owner._attrMap.get(name);
 		},
