@@ -1533,12 +1533,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		this._viewport = [
-			Number.isFinite(x) ? Math.trunc(x) : 0,
-			Number.isFinite(y) ? Math.trunc(y) : 0,
-			Math.trunc(width),
-			Math.trunc(height),
-		];
+		const vp = this._viewport;
+		vp[0] = Number.isFinite(x) ? Math.trunc(x) : 0;
+		vp[1] = Number.isFinite(y) ? Math.trunc(y) : 0;
+		vp[2] = Math.trunc(width);
+		vp[3] = Math.trunc(height);
 	}
 
 	scissor(x: number, y: number, width: number, height: number): void {
@@ -1553,12 +1552,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		this._scissor = [
-			Number.isFinite(x) ? Math.trunc(x) : 0,
-			Number.isFinite(y) ? Math.trunc(y) : 0,
-			Math.trunc(width),
-			Math.trunc(height),
-		];
+		const sc = this._scissor;
+		sc[0] = Number.isFinite(x) ? Math.trunc(x) : 0;
+		sc[1] = Number.isFinite(y) ? Math.trunc(y) : 0;
+		sc[2] = Math.trunc(width);
+		sc[3] = Math.trunc(height);
 	}
 
 	clearColor(red: number, green: number, blue: number, alpha: number): void {
@@ -6781,7 +6779,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Float32Array(value));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Float32Array && cur.length === value.length) {
+				cur.set(value);
+			} else {
+				map.set(loc._name, new Float32Array(value));
+			}
 		}
 	}
 
@@ -6796,7 +6800,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Float32Array(value));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Float32Array && cur.length === value.length) {
+				cur.set(value);
+			} else {
+				map.set(loc._name, new Float32Array(value));
+			}
 		}
 	}
 
@@ -6811,7 +6821,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Float32Array(value));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Float32Array && cur.length === value.length) {
+				cur.set(value);
+			} else {
+				map.set(loc._name, new Float32Array(value));
+			}
 		}
 	}
 
@@ -6826,7 +6842,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Float32Array(value));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Float32Array && cur.length === value.length) {
+				cur.set(value);
+			} else {
+				map.set(loc._name, new Float32Array(value));
+			}
 		}
 	}
 
@@ -6841,7 +6863,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Float32Array(value));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Float32Array && cur.length === value.length) {
+				cur.set(value);
+			} else {
+				map.set(loc._name, new Float32Array(value));
+			}
 		}
 	}
 
@@ -6856,7 +6884,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Float32Array(value));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Float32Array && cur.length === value.length) {
+				cur.set(value);
+			} else {
+				map.set(loc._name, new Float32Array(value));
+			}
 		}
 	}
 
