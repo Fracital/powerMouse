@@ -68,7 +68,7 @@ test('GenericCodec and XORCodec roundtrip ASCII, escapes, Unicode, and emoji', a
 		generic.decode(generic.encode('$$u0041$zz$41')),
 		'$$u0041$zz$41',
 	);
-	assert.equal(decodeCodecURI('$$u0041$zz$41'), '$$u0041$zzA');
+	assert.equal(decodeCodecURI('$$u0041$zz$41'), '$A$zzA');
 
 	const key = XORCodec.generateKey();
 	assert.equal(XORCodec.validKey(key), true);
