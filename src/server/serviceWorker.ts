@@ -1,6 +1,7 @@
 import { BareCompatibleClient } from '@mercuryworkshop/proxy-transports';
 import type { SiteShields } from '../blocker/types';
 import { utf8Bytes } from '../byteString';
+import { fastCanonicalOrigin } from '../urlShape';
 import type GenericCodec from '../Codecs';
 import {
 	assetName,
@@ -359,69 +360,8 @@ function isCanonicalSameOrigin(initiator: string, url: string): boolean {
  * page's WebSocket handshake takes its SameSite cookies by: decided as for
  * a fetch (siteBetween)
  */
-/**
- * Parse a canonical lowercase http/https/ws/wss URL prefix into
- * [schemeKind (0=http/ws, 1=https/wss), hostStart, hostEnd], or null when
- * non-canonical (port, uppercase, userinfo, IPv4/numeric/hex, invalid).
- */
-function parseCanonicalHost(url: string): [number, number, number] | null {
-	let scheme: number;
-	let start: number;
-	if (url.startsWith('https://')) {
-		scheme = 1;
-		start = 8;
-	} else if (url.startsWith('wss://')) {
-		scheme = 1;
-		start = 6;
-	} else if (url.startsWith('http://')) {
-		scheme = 0;
-		start = 7;
-	} else if (url.startsWith('ws://')) {
-		scheme = 0;
-		start = 5;
-	} else {
-		return null;
-	}
-	const len = url.length;
-	let i = start;
-	let lastLabelStart = start;
-	let prevDot = false;
-	while (i < len) {
-		const c = url.charCodeAt(i);
-		if (c === 47 || c === 63 || c === 35) break;
-		if (c === 46) {
-			if (i === start || prevDot) return null;
-			prevDot = true;
-			lastLabelStart = i + 1;
-			i++;
-			continue;
-		}
-		if (
-			(c >= 97 && c <= 122) ||
-			(c >= 48 && c <= 57) ||
-			(c === 45 && i > start && !prevDot)
-		) {
-			prevDot = false;
-			i++;
-			continue;
-		}
-		return null;
-	}
-	if (i === start || prevDot) return null;
-	const firstOfLast = url.charCodeAt(lastLabelStart);
-	if (firstOfLast < 97 || firstOfLast > 122) return null;
-	// Punycode/IDNA labels require URL() ToASCII validation (e.g. `https://xn--/a`).
-	const puny = url.indexOf('xn--', start);
-	if (puny !== -1 && puny < i) return null;
-	return [scheme, start, i];
-}
-
 function originOf(url: string): string {
-	const host = parseCanonicalHost(url);
-	if (host !== null) {
-		return host[2] === url.length ? url : url.slice(0, host[2]);
-	}
-	return new URL(url).origin;
+	return fastCanonicalOrigin(url) ?? new URL(url).origin;
 }
 
 function siteOf(
