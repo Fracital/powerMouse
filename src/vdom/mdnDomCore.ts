@@ -2039,9 +2039,16 @@ function parseXMLDocument(
 						'XML parsing error: unterminated comment',
 					);
 				}
+				const commentBody = xml.slice(pos + 4, end);
+				// XML 1.0 section 2.5 forbids '--' inside comments and trailing '-' before '-->'.
+				if (commentBody.includes('--') || commentBody.endsWith('-')) {
+					return createParserErrorDocument(
+						'XML parsing error: invalid comment syntax',
+					);
+				}
 				if (stack.length > 1) {
 					stack[stack.length - 1]._appendParsedChild(
-						doc.createComment(xml.slice(pos + 4, end)),
+						doc.createComment(commentBody),
 						doc,
 					);
 				}
@@ -2193,7 +2200,13 @@ function parseXMLDocument(
 				);
 			}
 			seenAttrs.add(attrName);
-			const attrVal = decodeXmlEntities(xml.slice(valStart, endQ));
+			const rawAttrVal = xml.slice(valStart, endQ);
+			if (rawAttrVal.includes('<')) {
+				return createParserErrorDocument(
+					`XML parsing error: unescaped '<' in attribute '${attrName}'`,
+				);
+			}
+			const attrVal = decodeXmlEntities(rawAttrVal);
 			if (attrVal === null) {
 				return createParserErrorDocument(
 					'XML parsing error: undefined or invalid entity reference',
