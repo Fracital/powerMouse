@@ -10630,41 +10630,60 @@ export class VirtualDocument extends VirtualNode {
 	_onSubtreeDisconnected(node: VirtualNode): void {
 		this.demoteNodeToDetached(node);
 		this.pendingRemovedFromHost.add(node);
-		if (node instanceof VirtualElement) {
-			const id = node.id;
-			if (id) this._updateIdIndex(node, id, null);
-			if (
-				node.localName === 'base' &&
-				(this._baseElement === node || node.hasAttribute('href'))
-			) {
-				if (this._baseElement === node) this._baseElement = null;
+		const isEl = node.nodeType === NODE_TYPE.ELEMENT_NODE;
+		if (isEl) {
+			const el = node as VirtualElement;
+			const rawAttrs = (
+				el as unknown as { attrs: Map<string, string> | null }
+			).attrs;
+			if (rawAttrs !== null) {
+				const id = rawAttrs.get('id');
+				if (id) this._updateIdIndex(el, id, null);
+				if (
+					el.localName === 'base' &&
+					(this._baseElement === el || rawAttrs.has('href'))
+				) {
+					if (this._baseElement === el) this._baseElement = null;
+					this._baseElementDirty = true;
+				}
+			} else if (this._baseElement === el) {
+				this._baseElement = null;
 				this._baseElementDirty = true;
 			}
-			if (this._vdomActiveElement === node) {
+			if (this._vdomActiveElement === el) {
 				this._setActiveElement(null);
-				if (!this._suppressHostFocusSync && node.nodeId > 0) {
-					this._onFocusChange?.(node.nodeId, false);
+				if (!this._suppressHostFocusSync && el.nodeId > 0) {
+					this._onFocusChange?.(el.nodeId, false);
 				}
 			}
-			if (this._pointerLockElement === node) {
+			if (this._pointerLockElement === el) {
 				this._pointerLockElement = null;
 			}
-			if (this._fullscreenElement === node) {
+			if (this._fullscreenElement === el) {
 				this._fullscreenElement = null;
 			}
 			if (!this.disposed) {
-				this.customElementHooks?.onDisconnected?.(node);
+				this.customElementHooks?.onDisconnected?.(el);
 			}
 		}
-		for (const child of node._childNodes) {
-			this._onSubtreeDisconnected(child);
+		const children = node._childNodes;
+		if (children.length > 0) {
+			for (let i = 0; i < children.length; i++) {
+				this._onSubtreeDisconnected(children[i]);
+			}
 		}
-		if (node instanceof VirtualElement && node._vdomShadowRoot) {
-			this._shadowRoots.delete(node._vdomShadowRoot);
-			this.demoteNodeToDetached(node._vdomShadowRoot);
-			this.pendingRemovedFromHost.add(node._vdomShadowRoot);
-			for (const shadowChild of node._vdomShadowRoot._childNodes) {
-				this._onSubtreeDisconnected(shadowChild);
+		if (isEl) {
+			const sr = (node as VirtualElement)._vdomShadowRoot;
+			if (sr) {
+				this._shadowRoots.delete(sr);
+				this.demoteNodeToDetached(sr);
+				this.pendingRemovedFromHost.add(sr);
+				const srChildren = sr._childNodes;
+				if (srChildren.length > 0) {
+					for (let i = 0; i < srChildren.length; i++) {
+						this._onSubtreeDisconnected(srChildren[i]);
+					}
+				}
 			}
 		}
 	}
