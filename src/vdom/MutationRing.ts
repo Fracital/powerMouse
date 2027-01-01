@@ -359,6 +359,12 @@ function encodeUtf8IntoScratch(str: string, scratch: Uint8Array): Uint8Array {
 		if (i === len) return scratch.subarray(0, len);
 	}
 	if (!sharedEncoder) sharedEncoder = new TextEncoder();
+	const maxBytes = len * 3;
+	if (maxBytes <= MAX_RETAINED_SCRATCH_BYTES) {
+		ensureBatchScratch(maxBytes, 0);
+		const res = sharedEncoder.encodeInto(str, batchScratch);
+		return batchScratch.subarray(0, res.written ?? 0);
+	}
 	return sharedEncoder.encode(str);
 }
 
@@ -555,15 +561,25 @@ export function encodeMutationCommand(cmd: MutationCommand): Uint8Array {
 		case MUTATION_OP.SET_ATTR:
 		case MUTATION_OP.SET_STYLE: {
 			const name = encodeUtf8IntoScratch(cmd.name, shortAsciiScratchA);
+			const nameLen = name.length;
+			const nameInBatch = name.buffer === batchScratch.buffer;
 			const val = encodeUtf8IntoScratch(cmd.value, shortAsciiScratchB);
-			const buf = new Uint8Array(13 + name.length + val.length);
+			const valInBatch = val.buffer === batchScratch.buffer;
+			const bothInBatch = nameInBatch && valInBatch;
+			const safeName = bothInBatch
+				? encodeUtf8IntoScratch(cmd.name, shortAsciiScratchA).slice()
+				: name;
+			const safeVal = bothInBatch
+				? encodeUtf8IntoScratch(cmd.value, shortAsciiScratchB)
+				: val;
+			const buf = new Uint8Array(13 + safeName.length + safeVal.length);
 			buf[0] = cmd.op;
 			writeU32LE(buf, 1, cmd.nodeId);
-			writeU32LE(buf, 5, name.length);
-			buf.set(name, 9);
-			const valOff = 9 + name.length;
-			writeU32LE(buf, valOff, val.length);
-			buf.set(val, valOff + 4);
+			writeU32LE(buf, 5, bothInBatch ? safeName.length : nameLen);
+			buf.set(safeName, 9);
+			const valOff = 9 + (bothInBatch ? safeName.length : nameLen);
+			writeU32LE(buf, valOff, safeVal.length);
+			buf.set(safeVal, valOff + 4);
 			return buf;
 		}
 		case MUTATION_OP.REMOVE_ATTR: {
