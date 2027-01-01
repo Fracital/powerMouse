@@ -100,7 +100,7 @@ export function runningNonce(document: Document): string | null {
 			EMPTY,
 		) as Element | null;
 		if (!script) return null;
-		const nonce: unknown = Reflect.apply(nativeNonce, script, EMPTY);
+		const nonce: unknown = Reflect.apply(nativeNonce, script, []);
 		return typeof nonce === 'string' && NONCE.test(nonce) ? nonce : null;
 	} catch (error) {
 		// an SVG script, or a document of another kind
@@ -130,8 +130,8 @@ export function guardDocument(
 ): string | null {
 	const known = nonces.get(document);
 	if (known !== undefined) return known;
-	const parent = (Reflect.apply(nativeHead, document, EMPTY) ??
-		Reflect.apply(nativeDocumentElement, document, EMPTY)) as Element | null;
+	const parent = (Reflect.apply(nativeHead, document, []) ??
+		Reflect.apply(nativeDocumentElement, document, [])) as Element | null;
 	if (!parent) return null;
 	let nonce: string;
 	if (inherited && NONCE.test(inherited)) {
@@ -214,7 +214,7 @@ export function serializeScripted(
 	const texts: string[] = [];
 	for (let i = 0; i < noscripts.length; i++) {
 		const element = noscripts[i];
-		texts.push(Reflect.apply(nativeTextContentGet, element, EMPTY) as string);
+		texts.push(Reflect.apply(nativeTextContentGet, element, []) as string);
 		Reflect.apply(nativeTextContentSet, element, [`${token}:${i};`]);
 	}
 	const html = innerHTML(root);
@@ -299,7 +299,7 @@ export function stripScripts(root: Element) {
 			tag === 'script' ||
 			(tag && tag.length === 6 && tag.toLowerCase() === 'script')
 		) {
-			Reflect.apply(nativeRemove, element, EMPTY);
+			Reflect.apply(nativeRemove, element, []);
 			continue;
 		}
 		for (const name of Reflect.apply(

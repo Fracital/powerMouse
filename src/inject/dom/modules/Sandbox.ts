@@ -9,7 +9,6 @@ import type { DeferredParts } from '../deferredParts';
 import { baseTarget, clickedLink } from '../links';
 import { Pool } from '../pool';
 
-const EMPTY: unknown[] = [];
 const LOCATION_PARTS = [
 	'href',
 	'protocol',
@@ -121,7 +120,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 		const nativeName = Reflect.getOwnPropertyDescriptor(global, 'name')?.get;
 		const nameOf = (context: unknown): string | null => {
 			try {
-				return String(Reflect.apply(nativeName!, context, EMPTY));
+				return String(Reflect.apply(nativeName!, context, []));
 			} catch (error) {
 				// a window of another real origin, or one going away
 				return null;
@@ -220,7 +219,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 				: undefined;
 			const shown = (): URL | null => {
 				try {
-					const href = String(Reflect.apply(hrefGetter!, location, EMPTY));
+					const href = String(Reflect.apply(hrefGetter!, location, []));
 					return new URL(unrouteURL(client, href) ?? href);
 				} catch (error) {
 					return null;
@@ -261,7 +260,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 						if (key === 'assign' || key === 'replace') {
 							// no URL, or one that does not parse: the stand-in hands
 							// the call to the browser, whose error the page gets
-							if (!args.length) return Reflect.apply(value, location, EMPTY);
+							if (!args.length) return Reflect.apply(value, location, []);
 							const url = String(args[0]);
 							if (!failsToParse(client, url)) {
 								if (navigate(key, url)) return undefined;
@@ -286,7 +285,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 							const url = shown();
 							if (url) return url[key as 'href'];
 						}
-						return Reflect.apply(get, location, EMPTY);
+						return Reflect.apply(get, location, []);
 					});
 				if (set)
 					descriptor.set = wrap(set, (args) => {

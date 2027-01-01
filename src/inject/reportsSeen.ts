@@ -26,7 +26,6 @@ const REPORT_URL_KEYS = [
 	'blockedURL',
 	'referrer',
 ];
-const EMPTY: [] = [];
 const LINE_COL_PARTS = [
 	['lineNumber', 'lineno'],
 	['columnNumber', 'colno'],
@@ -153,7 +152,7 @@ export function reportsSeen(view: ReportView, reports: unknown): unknown {
 						(target, that, args) => {
 							const value = Reflect.apply(target, that, args);
 							const site = siteFor(
-								Reflect.apply(nativeSource, that, EMPTY),
+								Reflect.apply(nativeSource, that, []),
 								idOf(that),
 							);
 							return site ? site[part] : value;

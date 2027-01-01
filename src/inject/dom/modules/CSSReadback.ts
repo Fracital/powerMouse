@@ -8,7 +8,6 @@ import DOMAttributesModule from './DOMAttributes';
 import { keptPiece } from './DOMContentHooks';
 import DOMHooksModule from './DOMHooks';
 
-const EMPTY: unknown[] = [];
 
 /**
  * What a page reads back from the CSSOM and from its own stylesheets is what
@@ -85,7 +84,7 @@ export default class CSSReadbackModule extends Module<DocumentClient> {
 		const inStyle = (that: unknown): boolean => {
 			if (client.styleElement(that)) return true;
 			try {
-				return !!client.styleElement(Reflect.apply(parentNodeGet, that, EMPTY));
+				return !!client.styleElement(Reflect.apply(parentNodeGet, that, []));
 			} catch (error) {
 				return false;
 			}

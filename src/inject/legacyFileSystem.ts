@@ -193,7 +193,7 @@ const HOOKS: Record<string, Record<string, Hook>> = {
 	system: {
 		__proto__: null as never,
 		name: (target, that) => {
-			const name = String(Reflect.apply(target, that, EMPTY));
+			const name = String(Reflect.apply(target, that, []));
 			const kind = SANDBOXED.exec(name);
 			if (!kind) return name;
 			const site = state!.sites.get(that as object);
@@ -201,7 +201,7 @@ const HOOKS: Record<string, Record<string, Hook>> = {
 			return `${site.id}:${kind[1]}`;
 		},
 		root: (target, that) => {
-			const root = Reflect.apply(target, that, EMPTY);
+			const root = Reflect.apply(target, that, []);
 			if (!SANDBOXED.test(String(call(that as object, 'name')))) return root;
 			const site = state!.sites.get(that as object);
 			if (!site) throw new TypeError('Illegal invocation');
@@ -221,10 +221,10 @@ const HOOKS: Record<string, Record<string, Hook>> = {
 			const site = siteOf(that);
 			return site && realPath(that as object) === site.prefix
 				? ''
-				: Reflect.apply(target, that, EMPTY);
+				: Reflect.apply(target, that, []);
 		},
 		fullPath: (target, that) => {
-			const real = Reflect.apply(target, that, EMPTY);
+			const real = Reflect.apply(target, that, []);
 			const site = siteOf(that);
 			return site ? pagePath(site, String(real)) : real;
 		},

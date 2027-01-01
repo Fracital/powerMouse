@@ -55,7 +55,6 @@ import { mainFrameElsewhere } from '../siteWindows';
  * or every frame of another site the page ever had stayed in memory with
  * its whole realm, about a megabyte each, for as long as the page.
  */
-const EMPTY: unknown[] = [];
 
 export default class AnimationFramesModule extends Module<DocumentClient> {
 	apply() {
@@ -177,7 +176,7 @@ export default class AnimationFramesModule extends Module<DocumentClient> {
 				if (boxes)
 					try {
 						if (
-							(Reflect.apply(nativeRects, frame, EMPTY) as DOMRectList)
+							(Reflect.apply(nativeRects, frame, []) as DOMRectList)
 								.length === 0
 						)
 							unrendered.add(frame);
@@ -302,7 +301,7 @@ export default class AnimationFramesModule extends Module<DocumentClient> {
 		// callback (it decides again)
 		const unwatch = () => {
 			for (const observer of observers)
-				Reflect.apply(nativeDisconnect, observer, EMPTY);
+				Reflect.apply(nativeDisconnect, observer, []);
 			observers.length = 0;
 			unrendered.clear();
 			watching = false;

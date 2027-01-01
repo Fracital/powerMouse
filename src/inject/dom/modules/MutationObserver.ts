@@ -122,13 +122,13 @@ const nativeRecord = {
 const EMPTY: unknown[] = [];
 
 const recordType = (record: MutationRecord): string =>
-	Reflect.apply(nativeRecord.type, record, EMPTY) as string;
+	Reflect.apply(nativeRecord.type, record, []) as string;
 const recordTarget = (record: MutationRecord): Node =>
-	Reflect.apply(nativeRecord.target, record, EMPTY) as Node;
+	Reflect.apply(nativeRecord.target, record, []) as Node;
 const recordName = (record: MutationRecord): string | null =>
-	Reflect.apply(nativeRecord.attributeName, record, EMPTY) as string | null;
+	Reflect.apply(nativeRecord.attributeName, record, []) as string | null;
 const recordOldValue = (record: MutationRecord): string | null =>
-	Reflect.apply(nativeRecord.oldValue, record, EMPTY) as string | null;
+	Reflect.apply(nativeRecord.oldValue, record, []) as string | null;
 
 const attributeOf = (element: Node, name: string): string | null => {
 	try {
@@ -239,7 +239,7 @@ function wantsOldValue(state: ObserverState, target: Node): boolean {
 			if (registration.oldValue) return true;
 			found = true;
 		}
-		node = Reflect.apply(nativeParentNode, node, EMPTY);
+		node = Reflect.apply(nativeParentNode, node, []);
 		own = false;
 	}
 	// a node removed from an observed subtree keeps a transient registration
@@ -483,7 +483,7 @@ function takeQueued(): boolean {
 		const observer = ref.deref();
 		const state = observer && states.get(observer);
 		if (!state) continue;
-		const records = visible(Reflect.apply(state.take, observer, EMPTY));
+		const records = visible(Reflect.apply(state.take, observer, []));
 		if (!records.length) continue;
 		for (const record of shapeLoose(state, records)) {
 			settled.add(record);
@@ -553,7 +553,7 @@ function drain(observers = live) {
 			continue;
 		}
 		const state = states.get(observer)!;
-		const records = visible(Reflect.apply(state.take, observer, EMPTY));
+		const records = visible(Reflect.apply(state.take, observer, []));
 		if (!records.length) continue;
 		if (write) {
 			let list = write.records.get(observer);
@@ -613,7 +613,7 @@ export function attributeName(element: unknown, name: string): string {
 	if (!hasUpper) return name;
 	try {
 		if (
-			Reflect.apply(nativeNamespaceURI, element, EMPTY) === HTML_NAMESPACE &&
+			Reflect.apply(nativeNamespaceURI, element, []) === HTML_NAMESPACE &&
 			Reflect.apply(
 				nativeContentType,
 				Reflect.apply(nativeOwnerDocument, element, EMPTY),
@@ -711,7 +711,7 @@ export function hiddenMutation<T>(callback: () => T): T {
 		hiding = false;
 		for (const ref of observing.values()) {
 			const observer = ref.deref();
-			if (observer) Reflect.apply(states.get(observer)!.take, observer, EMPTY);
+			if (observer) Reflect.apply(states.get(observer)!.take, observer, []);
 		}
 	}
 }

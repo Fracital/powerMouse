@@ -255,7 +255,7 @@ export function loadXML(client: DocumentClient, markup: string, mime: string) {
 		// the connected root). Its attributes are set again, through the
 		// hooks, and the shell's scripts give way to the page's children.
 		for (const attribute of Array.from(
-			Reflect.apply(nativeAttributes, live, EMPTY) as NamedNodeMap,
+			Reflect.apply(nativeAttributes, live, []) as NamedNodeMap,
 		))
 			if (attribute.namespaceURI)
 				live.setAttributeNS(

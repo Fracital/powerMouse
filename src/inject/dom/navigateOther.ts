@@ -156,7 +156,6 @@ const INITIATOR_WAIT_MS = 1000;
 /** how long a navigation of another window waits for that window's document to be written in */
 const SHELL_WAIT_MS = 5000;
 
-const EMPTY: [] = [];
 const BODY_QUERY = ['body'];
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 const noop = () => {};
@@ -182,7 +181,7 @@ function unwritten(client: DocumentClient, target: Context): boolean {
 	const document = target.document;
 	if (
 		nativeContentType &&
-		Reflect.apply(nativeContentType, document, EMPTY) !== 'text/html'
+		Reflect.apply(nativeContentType, document, []) !== 'text/html'
 	)
 		return false;
 	return (
@@ -281,7 +280,7 @@ export function mayNavigate(
 	for (let depth = 0; depth < 64; depth++) {
 		let parent: Context;
 		try {
-			parent = Reflect.apply(parentOf, context, EMPTY);
+			parent = Reflect.apply(parentOf, context, []);
 		} catch (error) {
 			break;
 		}
@@ -381,7 +380,7 @@ function refusal(
 			// answers one of another origin as a stand-in)
 			const openerOf = (window: Context): unknown =>
 				nativeOpener
-					? Reflect.apply(nativeOpener, window, EMPTY)
+					? Reflect.apply(nativeOpener, window, [])
 					: window.opener;
 			if (openerOf(client.global) === target) return null;
 			const theirs = openerOf(target);

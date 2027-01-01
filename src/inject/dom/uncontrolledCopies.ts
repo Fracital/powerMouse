@@ -253,7 +253,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		if (
 			placed !== undefined &&
 			live.includes(placed) &&
-			Reflect.apply(isConnected, owner, EMPTY)
+			Reflect.apply(isConnected, owner, [])
 		) {
 			revoke([placed]);
 			live = live.filter((url) => url !== placed);
@@ -980,7 +980,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 					'error',
 					(event) => {
 						if (states.get(attribute) !== state) return;
-						Reflect.apply(stopImmediate, event, EMPTY);
+						Reflect.apply(stopImmediate, event, []);
 						states.delete(attribute);
 						release(state);
 						usePrototype(element, CustomElement.prototype, (element) =>
@@ -996,7 +996,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			element.localName === 'script' &&
 			element.namespaceURI === HTML_NAMESPACE &&
 			scriptAsync &&
-			!Reflect.apply(scriptAsync, element, EMPTY)
+			!Reflect.apply(scriptAsync, element, [])
 		) {
 			const document = element.ownerDocument;
 			let queue = inOrder.get(document);
@@ -1062,7 +1062,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 				),
 		);
 	const textOf = (rule: CSSRule) =>
-		Reflect.apply(ruleText, rule, EMPTY) as string;
+		Reflect.apply(ruleText, rule, []) as string;
 	const sheetText = (sheet: CSSStyleSheet | null | undefined) => {
 		try {
 			const rules = sheet?.cssRules;
@@ -1093,7 +1093,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			// copies (as an inline style does), its nested rules are entered
 			if ('selectorText' in rule) {
 				putCopies(
-					Reflect.apply(ruleStyle, rule, EMPTY) as CSSStyleDeclaration,
+					Reflect.apply(ruleStyle, rule, []) as CSSStyleDeclaration,
 					copied,
 				);
 				if ('cssRules' in rule)
@@ -1159,7 +1159,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			let style: StyleElement | null;
 			try {
 				style = moduleClient.styleElement(
-					Reflect.apply(ownerNode, sheet, EMPTY),
+					Reflect.apply(ownerNode, sheet, []),
 				);
 			} catch (error) {
 				return;

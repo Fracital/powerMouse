@@ -275,7 +275,7 @@ export function standIn(
 		// Chrome does: it calls none of the iteration natives, which the page
 		// may have replaced (access-tamper)
 		const iterator = (
-			isArray(value) ? ownIterable(value) : Reflect.apply(method, value, EMPTY)
+			isArray(value) ? ownIterable(value) : Reflect.apply(method, value, [])
 		) as Iterator<unknown>;
 		const out: T[] = [];
 		for (;;) {
@@ -288,7 +288,7 @@ export function standIn(
 	const isBuffer = (value: unknown) => {
 		if (isView(value)) return true;
 		try {
-			Reflect.apply(bufferLength, value, EMPTY);
+			Reflect.apply(bufferLength, value, []);
 			return true;
 		} catch (error) {
 			return false;
@@ -360,7 +360,7 @@ export function standIn(
 			for (const name of PRIMITIVE_METHODS) {
 				const method = given[name];
 				if (typeof method !== 'function') continue;
-				const made: unknown = Reflect.apply(method, value, EMPTY);
+				const made: unknown = Reflect.apply(method, value, []);
 				if (!isObject(made)) return made;
 			}
 		throw failed(context, 'Cannot convert object to primitive value');

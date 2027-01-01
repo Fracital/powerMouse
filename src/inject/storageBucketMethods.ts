@@ -239,7 +239,7 @@ export function bucketMethods(
 	const recorded = async (bucket: Bucket) => {
 		const idbGet = context.idbGet;
 		if (!idbGet || !databasesOf) return null;
-		const idb = Reflect.apply(idbGet, bucket, EMPTY) as IDBFactory;
+		const idb = Reflect.apply(idbGet, bucket, []) as IDBFactory;
 		const list = (await Reflect.apply(
 			databasesOf,
 			idb,
@@ -255,7 +255,7 @@ export function bucketMethods(
 		new NativePromise<void>((resolve) => {
 			const idbGet = context.idbGet;
 			if (!idbGet || !openDatabase) return resolve();
-			const idb = Reflect.apply(idbGet, bucket, EMPTY) as IDBFactory;
+			const idb = Reflect.apply(idbGet, bucket, []) as IDBFactory;
 			const request = Reflect.apply(openDatabase, idb, [
 				`#${name}`,
 			]) as IDBOpenDBRequest;

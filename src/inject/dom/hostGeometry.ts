@@ -72,12 +72,12 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 	const readAvail = (axis: number): number | undefined => {
 		try {
 			const scr = screenGet
-				? (Reflect.apply(screenGet, global, EMPTY) as object | undefined)
+				? (Reflect.apply(screenGet, global, []) as object | undefined)
 				: (global.screen as object | undefined);
 			if (!scr) return undefined;
 			const getter = axis === 0 ? availWidthGet : availHeightGet;
 			const val = getter
-				? Reflect.apply(getter, scr, EMPTY)
+				? Reflect.apply(getter, scr, [])
 				: Reflect.get(scr, axis === 0 ? 'availWidth' : 'availHeight');
 			return typeof val === 'number' && isFinite(val) ? val : undefined;
 		} catch {
@@ -107,7 +107,7 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 		for (let depth = 0; depth < 2 && read < SEARCH; depth++) {
 			const below: object[] = [];
 			for (const parent of level) {
-				const count = Number(Reflect.apply(nativeLength!, parent, EMPTY)) || 0;
+				const count = Number(Reflect.apply(nativeLength!, parent, [])) || 0;
 				for (let i = count - 1; i >= 0 && read < SEARCH; i--) {
 					read++;
 					const child = Reflect.get(parent, i) as object | undefined;
@@ -133,12 +133,12 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 	/** outer size (member < 2) or screen offset (member >= 2), or null for the browser's */
 	const read = (member: number, native: number): number | null => {
 		try {
-			const top = Reflect.apply(nativeTopOf!, global, EMPTY) as object;
+			const top = Reflect.apply(nativeTopOf!, global, []) as object;
 			if (frame === undefined) {
 				frame = null;
 				let window: object = global;
 				for (let depth = 0; depth < SEARCH; depth++) {
-					const parent = Reflect.apply(nativeParent!, window, EMPTY) as object;
+					const parent = Reflect.apply(nativeParent!, window, []) as object;
 					if (parent === top) {
 						frame = window;
 						break;
@@ -150,7 +150,7 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 			if (!frame) return null;
 			if (index === -1 || Reflect.get(top, index) !== frame) {
 				index = -1;
-				const count = Number(Reflect.apply(nativeLength!, top, EMPTY)) || 0;
+				const count = Number(Reflect.apply(nativeLength!, top, [])) || 0;
 				for (let i = 0; i < count; i++)
 					if (Reflect.get(top, i) === frame) {
 						index = i;
@@ -207,7 +207,7 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 			const avail = readAvail(member);
 			if (typeof avail === 'number' && avail > 0 && val > avail) {
 				const innerDim = Number(
-					Reflect.apply(member === 0 ? innerWidth : innerHeight, global, EMPTY),
+					Reflect.apply(member === 0 ? innerWidth : innerHeight, global, []),
 				);
 				val = isFinite(innerDim) ? Math.max(innerDim, avail) : avail;
 			}
@@ -217,7 +217,7 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 		if (native === 0) {
 			const avail = readAvail(axis);
 			const innerDim = Number(
-				Reflect.apply(axis === 0 ? innerWidth : innerHeight, global, EMPTY),
+				Reflect.apply(axis === 0 ? innerWidth : innerHeight, global, []),
 			);
 			if (typeof avail === 'number' && avail > 0 && avail === innerDim) {
 				return 0;

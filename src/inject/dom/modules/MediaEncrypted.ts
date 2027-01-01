@@ -6,7 +6,6 @@ import CanvasTaintModule from './CanvasTaint';
 
 type Getter = (this: unknown) => unknown;
 
-const EMPTY: [] = [];
 const PROPS = ['initDataType', 'initData'] as const;
 
 /**
@@ -42,7 +41,7 @@ export default class MediaEncryptedModule extends Module<DocumentClient> {
 			// the browser fires it from the media's bytes, which may be before
 			// the element says it has any (readyState 0): the verdict is asked
 			// as for an element with data
-			if (!canvasTaint.taints(Reflect.apply(target, event, EMPTY), true))
+			if (!canvasTaint.taints(Reflect.apply(target, event, []), true))
 				return undefined;
 			const empty = new global.ArrayBuffer(0);
 			hidden.set(event as object, empty);

@@ -49,7 +49,6 @@ interface CredentialData {
 	type: string;
 }
 
-const EMPTY: unknown[] = [];
 const IC_KEYS = ['token', 'isAutoSelected', 'configURL'] as const;
 const CRED_KEYS = ['id', 'type'] as const;
 
@@ -137,8 +136,8 @@ export default class CredentialsModule extends Module<DocumentClient> {
 			if (!abortedGet || !reasonGet || signal === null || signal === undefined)
 				return undefined;
 			try {
-				return Reflect.apply(abortedGet, signal, EMPTY)
-					? Reflect.apply(reasonGet, signal, EMPTY)
+				return Reflect.apply(abortedGet, signal, [])
+					? Reflect.apply(reasonGet, signal, [])
 					: undefined;
 			} catch (error) {
 				return undefined;
@@ -236,7 +235,7 @@ export default class CredentialsModule extends Module<DocumentClient> {
 			// native getter it wraps)
 			const credentialGetter = (target: Function, that: object) => {
 				const data = credentialData.get(that);
-				if (!data) return Reflect.apply(target, that, EMPTY);
+				if (!data) return Reflect.apply(target, that, []);
 				return data[memberName(target) as keyof CredentialData];
 			};
 			const wrappedGetter = (
@@ -420,7 +419,7 @@ export default class CredentialsModule extends Module<DocumentClient> {
 						get: proxyModule.wrapFunction(descriptor.get, (target, that) =>
 							that === global.navigator
 								? login
-								: Reflect.apply(target, that, EMPTY),
+								: Reflect.apply(target, that, []),
 						),
 					});
 			}

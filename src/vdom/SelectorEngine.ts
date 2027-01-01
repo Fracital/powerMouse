@@ -542,16 +542,25 @@ class SelectorParser {
 				};
 			}
 			if (name === 'lang') {
+				if (arg.indexOf(',') === -1) {
+					let t = arg.trim();
+					if (t.length >= 2) {
+						const c0 = t.charCodeAt(0);
+						if ((c0 === 34 || c0 === 39) && t.charCodeAt(t.length - 1) === c0) {
+							t = t.slice(1, -1).trim();
+						}
+					}
+					return { kind: 'lang', tags: t.length > 0 ? [t.toLowerCase()] : [] };
+				}
 				const rawParts = arg.split(',');
 				const tags: string[] = [];
 				for (let i = 0; i < rawParts.length; i++) {
 					let t = rawParts[i].trim();
-					if (
-						t.length >= 2 &&
-						((t[0] === '"' && t[t.length - 1] === '"') ||
-							(t[0] === "'" && t[t.length - 1] === "'"))
-					) {
-						t = t.slice(1, -1).trim();
+					if (t.length >= 2) {
+						const c0 = t.charCodeAt(0);
+						if ((c0 === 34 || c0 === 39) && t.charCodeAt(t.length - 1) === c0) {
+							t = t.slice(1, -1).trim();
+						}
 					}
 					if (t.length > 0) tags.push(t.toLowerCase());
 				}

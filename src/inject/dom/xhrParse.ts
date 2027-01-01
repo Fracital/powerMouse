@@ -69,7 +69,7 @@ export function responseParser({
 	const base64 = (bytes: ArrayBuffer): string => {
 		const view = new Uint8Array(bytes);
 		if (typeof toBase64 === 'function')
-			return Reflect.apply(toBase64, view, EMPTY);
+			return Reflect.apply(toBase64, view, []);
 		const len = view.byteLength;
 		if (len === 0) return '';
 		const Decoder = globalThis.TextDecoder;
@@ -185,7 +185,7 @@ export function responseParser({
 			]);
 			if (asDocument) Reflect.apply(realmSetType, xhr, ['document']);
 			if (!sync) Reflect.apply(realmListen, xhr, ['loadend', read]);
-			Reflect.apply(realmSend, xhr, EMPTY);
+			Reflect.apply(realmSend, xhr, []);
 		} catch (error) {
 			return done(null);
 		}

@@ -44,7 +44,7 @@ export function viewTransitionCall(
 	} = natives;
 	// whether a transition on `document` now could crash the renderer
 	const hazard = (document: Document) => {
-		const view = Reflect.apply(defaultViewGet, document, EMPTY) as
+		const view = Reflect.apply(defaultViewGet, document, []) as
 			typeof globalThis | null;
 		if (!view || !inFrame(view)) return false;
 		const root = Reflect.apply(
@@ -66,7 +66,7 @@ export function viewTransitionCall(
 		if (oy === 'scroll') return true;
 		// the body's overflow is the viewport's when the root's is visible
 		if (ox !== 'visible' || oy !== 'visible') return false;
-		const body = Reflect.apply(bodyGet, document, EMPTY) as Element | null;
+		const body = Reflect.apply(bodyGet, document, []) as Element | null;
 		if (!body) return false;
 		const bodyStyle = Reflect.apply(getComputedStyle, view, [body]);
 		return (

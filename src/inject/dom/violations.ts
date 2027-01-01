@@ -419,11 +419,11 @@ export function violationShows(
 	let directive: string | undefined;
 	let shown = true;
 	try {
-		const text = Reflect.apply(natives.policy, event, EMPTY) as string;
+		const text = Reflect.apply(natives.policy, event, []) as string;
 		entry = client.pagePolicies().find(({ browser }) => browser === text);
 		if (entry) {
-			blocked = Reflect.apply(natives.blocked, event, EMPTY) as string;
-			directive = Reflect.apply(natives.directive, event, EMPTY) as string;
+			blocked = Reflect.apply(natives.blocked, event, []) as string;
+			directive = Reflect.apply(natives.directive, event, []) as string;
 			shown = shows(client, entry, blocked, directive);
 		}
 	} catch (error) {
@@ -492,15 +492,15 @@ function placeNoted(
 ) {
 	const directive =
 		resolvedDirective ??
-		(Reflect.apply(natives.directive, event, EMPTY) as string);
+		(Reflect.apply(natives.directive, event, []) as string);
 	if (directive !== 'base-uri' && directive !== 'form-action') return;
-	const source = Reflect.apply(natives.source, event, EMPTY) as string;
+	const source = Reflect.apply(natives.source, event, []) as string;
 	const page = source.includes(':') ? unrouteURL(client, source) : null;
 	const shell =
 		page !== null && sourceName(page) === sourceName(client.url.url.href);
 	if (page !== null && !shell) return;
 	const blocked =
-		resolvedBlocked ?? (Reflect.apply(natives.blocked, event, EMPTY) as string);
+		resolvedBlocked ?? (Reflect.apply(natives.blocked, event, []) as string);
 	const url = client.refusedURI(blocked)?.url ?? unrouteURL(client, blocked);
 	const place = url && noted(client, directive, url);
 	if (place && (!shell || place[1])) placeViolation(client, event, place[0]);
@@ -589,7 +589,7 @@ export function violationSample(
 	value: string,
 ): unknown {
 	try {
-		const blocked = Reflect.apply(natives.blocked, that, EMPTY);
+		const blocked = Reflect.apply(natives.blocked, that, []);
 		if (blocked === 'eval') return client.codeSample(value);
 		if (blocked !== 'inline') return value;
 	} catch (error) {
@@ -599,7 +599,7 @@ export function violationSample(
 		return (
 			violationPageCode(
 				natives,
-				Reflect.apply(nativeTarget, that, EMPTY) as unknown,
+				Reflect.apply(nativeTarget, that, []) as unknown,
 				value,
 			) ?? value
 		);
@@ -622,7 +622,7 @@ export function violationPageCode(
 	const element = target as Element;
 	let local: unknown;
 	try {
-		local = Reflect.apply(natives.localName, element, EMPTY);
+		local = Reflect.apply(natives.localName, element, []);
 	} catch (error) {
 		// the document, or no node at all
 		return null;

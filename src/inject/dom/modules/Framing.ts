@@ -9,7 +9,6 @@ import { hostGeometry } from '../hostGeometry';
 import { nativeTopOf, siteWindows } from '../siteWindows';
 import ContextModule, { reachableClients } from './Context';
 
-const EMPTY: unknown[] = [];
 
 /**
  * Makes a proxied document believe it is a top-level page even though the
@@ -65,7 +64,7 @@ export default class FramingModule extends Module<DocumentClient> {
 						!reachableClients(moduleClient, parentClient)
 					)
 						return null;
-					return Reflect.apply(nativeFrameElement, global, EMPTY);
+					return Reflect.apply(nativeFrameElement, global, []);
 				} catch (error) {
 					return null;
 				}
@@ -129,7 +128,7 @@ export default class FramingModule extends Module<DocumentClient> {
 				configurable: true,
 				enumerable: true,
 				get: proxyModule.wrapFunction(openerDescriptor.get, (target, that) => {
-					const opener = Reflect.apply(target, that, EMPTY);
+					const opener = Reflect.apply(target, that, []);
 					try {
 						if (opener && moduleClient.names.client in opener)
 							return moduleClient
@@ -186,7 +185,7 @@ export default class FramingModule extends Module<DocumentClient> {
 		// (outerHeight equal to innerHeight), which a real one never is
 		// outside fullscreen, nor the browser window's own, which counts the
 		// host's bars as browser UI
-		if ((Reflect.apply(nativeTopOf!, global, EMPTY) as unknown) !== global)
+		if ((Reflect.apply(nativeTopOf!, global, []) as unknown) !== global)
 			hostGeometry(moduleClient, proxyModule);
 
 		// document.referrer: the host page is never the referrer
@@ -269,7 +268,7 @@ export default class FramingModule extends Module<DocumentClient> {
 		const onMessage = (event: MessageEvent) => {
 			let source: Window | null;
 			try {
-				source = Reflect.apply(nativeSource, event, EMPTY) as Window | null;
+				source = Reflect.apply(nativeSource, event, []) as Window | null;
 			} catch (error) {
 				// an event the page made that is no MessageEvent
 				// (`dispatchEvent(new Event('message'))`): it has no source

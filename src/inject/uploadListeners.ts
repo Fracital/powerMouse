@@ -1,7 +1,6 @@
 import type ProxyModule from './modules/Proxy';
 import { LazyWeakMap } from './ownCollections';
 
-const EMPTY: unknown[] = [];
 
 /**
  * The listeners each XMLHttpRequestUpload stand-in has (the page's and the
@@ -112,7 +111,7 @@ export function trackUploadListeners(
 					aborted =
 						!!signal &&
 						!!signalAborted &&
-						!!Reflect.apply(signalAborted, signal, EMPTY);
+						!!Reflect.apply(signalAborted, signal, []);
 				} catch (error) {
 					// not a signal: the native call below says so
 					signal = undefined;

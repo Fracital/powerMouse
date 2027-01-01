@@ -63,7 +63,7 @@ export default class CookieStoreModule extends Module<DocumentClient> {
 
 		const proxyModule = client.getModule(ProxyModule)!;
 		const cookies = client.getModule(CookiesModule)!;
-		const store = Reflect.apply(getter.get, global, EMPTY) as EventTarget;
+		const store = Reflect.apply(getter.get, global, []) as EventTarget;
 		const prototype = CookieStore.prototype as Record<Method, Function>;
 		const nativeAdd = global.EventTarget.prototype.addEventListener;
 		const nativeDispatch = global.EventTarget.prototype.dispatchEvent;

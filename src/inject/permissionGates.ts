@@ -628,7 +628,7 @@ export function permissionElements(
 	) => {
 		const getters = natives.get(kind[0])!;
 		try {
-			const result = Reflect.apply(getters[kind[2][0]], element, EMPTY) as {
+			const result = Reflect.apply(getters[kind[2][0]], element, []) as {
 				stop?: () => void;
 				getTracks?: () => { stop(): void }[];
 			} | null;
@@ -713,7 +713,7 @@ export function permissionElements(
 	listenAll();
 	ctx.onOpen(listenAll);
 	// the event that met the first element is still on its way: as theirs
-	if (first) handlers[Reflect.apply(typeOf, first, EMPTY) as string]?.(first);
+	if (first) handlers[Reflect.apply(typeOf, first, []) as string]?.(first);
 }
 
 /** the methods the permission gates hook, by kind (gateCall) */
@@ -803,7 +803,7 @@ export function gateCall(
 	}
 	const own = (get: Function | undefined) => {
 		try {
-			return !!get && that === Reflect.apply(get, hooks.navigator, EMPTY);
+			return !!get && that === Reflect.apply(get, hooks.navigator, []);
 		} catch (error) {
 			return false;
 		}
@@ -818,7 +818,7 @@ export function gateCall(
 	else if (kind === 9 || kind === 10) mine = own(hooks.storage);
 	else if (kind === 11)
 		try {
-			Reflect.apply(hooks.brand!, that, EMPTY);
+			Reflect.apply(hooks.brand!, that, []);
 			mine = true;
 		} catch (error) {
 			// not a recognition

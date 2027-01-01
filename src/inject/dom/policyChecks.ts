@@ -52,7 +52,6 @@ import { appliedAttribute, nativeElement } from './modules/DOMHooks';
 import { hiddenMutation, markerPrefix } from './modules/MutationObserver';
 import type { Site } from './violations';
 
-const EMPTY: [] = [];
 const NONCE_OR_HASH_RE = /^'(nonce-|sha(256|384|512)-)/i;
 const ANONYMOUS_HEAD_RE = /^\([^(]*anonymous/;
 const JS_TRIM_RE = /^[\0- ]+|[\0- ]+$|[\t\n\r]/g;
@@ -588,7 +587,7 @@ export const policyChecks = {
 		const handlerPrefix = `${prefix}on`;
 		const site = written ? callerSite(client) : undefined;
 		const refused: string[] = [];
-		for (const name of Reflect.apply(nativeGetAttributeNames, element, EMPTY)) {
+		for (const name of Reflect.apply(nativeGetAttributeNames, element, [])) {
 			if (!name.startsWith(handlerPrefix)) continue;
 			const text = Reflect.apply(nativeGetAttribute, element, [name]);
 			if (
@@ -684,13 +683,13 @@ export const policyChecks = {
 		try {
 			try {
 				// (a frame's element: a window or a name is no node)
-				if (Reflect.apply(nativeNodeType, target, EMPTY) === 1)
+				if (Reflect.apply(nativeNodeType, target, []) === 1)
 					frame = target as Element;
 			} catch (error) {
 				// no node
 			}
 			window = frame
-				? (Reflect.apply(nativeContentWindow!, frame, EMPTY) as
+				? (Reflect.apply(nativeContentWindow!, frame, []) as
 						typeof globalThis | null)
 				: windowNamed(client, target);
 			targetClient = (window as Record<string, any> | null)?.[
@@ -711,7 +710,7 @@ export const policyChecks = {
 		if (!own && !frame)
 			try {
 				frame = window
-					? Reflect.apply(nativeFrameElement!, window, EMPTY)
+					? Reflect.apply(nativeFrameElement!, window, [])
 					: null;
 				if (frame?.ownerDocument !== client.global.document) frame = null;
 			} catch (error) {
@@ -876,7 +875,7 @@ export const policyChecks = {
 		// its violation targets the document)
 		let element: Element | null = null;
 		try {
-			if (Reflect.apply(nativeNodeType, that, EMPTY) === 1)
+			if (Reflect.apply(nativeNodeType, that, []) === 1)
 				element = that as Element;
 		} catch (error) {
 			// the window

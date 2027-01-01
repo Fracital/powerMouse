@@ -75,7 +75,7 @@ export default class IsolationModule extends Module<DocumentClient> {
 		// element's is the browser's
 		const mine = (that: unknown) => {
 			try {
-				return that === Reflect.apply(own, global.document, EMPTY);
+				return that === Reflect.apply(own, global.document, []);
 			} catch (error) {
 				return false;
 			}
@@ -123,7 +123,7 @@ export default class IsolationModule extends Module<DocumentClient> {
 				return list;
 			}
 			// in its native place: the order of every feature the browser knows
-			const order = features ? Reflect.apply(features, that, EMPTY) : EMPTY;
+			const order = features ? Reflect.apply(features, that, []) : EMPTY;
 			const idx = order.indexOf(FEATURE);
 			const before = new Set<string>();
 			for (let i = 0; i < idx; i++) before.add(order[i]);

@@ -280,7 +280,7 @@ export function frameOfHeld(
 		return null;
 	const element = client.groupClient.freshRegistry?.elements.get(target);
 	if (!element || !natives) return null;
-	const connected = Reflect.apply(natives.isConnected, element, EMPTY);
+	const connected = Reflect.apply(natives.isConnected, element, []);
 	return { element, now: connected ? frameWindow(element) : null };
 }
 
@@ -290,7 +290,7 @@ function frameElementOf(context: object): Element | null {
 	// its prototype is null to this realm, as no window of its own has)
 	if (!natives?.frameElement || Reflect.getPrototypeOf(context) === null)
 		return null;
-	return Reflect.apply(natives.frameElement, context, EMPTY) as Element | null;
+	return Reflect.apply(natives.frameElement, context, []) as Element | null;
 }
 
 /** the frame element `global` is the window of, and the client of its document */
@@ -302,7 +302,7 @@ export function containerOf(
 		// the browser's parent: the page's getter answers with a stand-in for
 		// one of another origin
 		if (!natives?.parent) return null;
-		const above = Reflect.apply(natives.parent, global, EMPTY) as unknown as
+		const above = Reflect.apply(natives.parent, global, []) as unknown as
 			typeof globalThis | null;
 		if (!above || (above as unknown) === (global as unknown)) return null;
 		const parent = (above as unknown as Record<string, unknown>)[clientName] as
@@ -324,7 +324,7 @@ export function containerOf(
 export function destinationURL(destination: object): string | null {
 	if (!natives?.destinationURL) return null;
 	try {
-		return Reflect.apply(natives.destinationURL, destination, EMPTY) as string;
+		return Reflect.apply(natives.destinationURL, destination, []) as string;
 	} catch (error) {
 		return null;
 	}
@@ -424,7 +424,7 @@ export function freshFrame(
 			document.body ?? document.documentElement,
 			[form],
 		);
-		Reflect.apply(natives.submit, form, EMPTY);
+		Reflect.apply(natives.submit, form, []);
 		Reflect.apply(
 			natives.removeChild,
 			Reflect.apply(natives.parentNode, form, EMPTY) as Node,

@@ -16,7 +16,6 @@ const nativeGetAttribute = Element.prototype.getAttribute;
 
 /** the fields of a violation that name URLs */
 const URL_FIELDS = ['documentURI', 'blockedURI', 'referrer', 'sourceFile'];
-const EMPTY: unknown[] = [];
 
 /**
  * The browser's own violations of the page's policy (src/csp.ts: the
@@ -79,7 +78,7 @@ export default class ContentSecurityModule extends Module<DocumentClient> {
 		// event is stopped, so no proxy URL reaches the page.
 		const shows = (event: Event): boolean => {
 			try {
-				if (nativeTrusted && !Reflect.apply(nativeTrusted, event, EMPTY))
+				if (nativeTrusted && !Reflect.apply(nativeTrusted, event, []))
 					return true;
 				// none of the page's policies: a policy of the browser's alone
 				// (no part is made for it)
@@ -115,7 +114,7 @@ export default class ContentSecurityModule extends Module<DocumentClient> {
 		});
 		if (nativePolicy && nativeBlocked && nativeDirective) {
 			const listener = (event: Event) => {
-				if (!shows(event)) Reflect.apply(stop, event, EMPTY);
+				if (!shows(event)) Reflect.apply(stop, event, []);
 			};
 			const register = () =>
 				Reflect.apply(listen, global, [

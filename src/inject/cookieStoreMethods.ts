@@ -111,7 +111,7 @@ export function cookieStoreMethods(
 	// WebIDL's USVString: a lone surrogate is U+FFFD
 	const toUSV = (value: unknown): string => {
 		const text = String(value);
-		return wellFormed ? Reflect.apply(wellFormed, text, EMPTY) : text;
+		return wellFormed ? Reflect.apply(wellFormed, text, []) : text;
 	};
 	const isObject = (value: unknown): value is Record<string, unknown> =>
 		(typeof value === 'object' && value !== null) ||

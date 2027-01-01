@@ -33,7 +33,6 @@ const crossMinted = new Set<string>();
 const INLINE_TOKEN_RE = /\/inline:([\w-]{22})\//;
 const HTML_XML_RE =
 	/^(text\/html|[\w!#$&^.-]+\/([\w!#$&^.+-]+\+)?xml)\s*(;|$)/i;
-const EMPTY: unknown[] = [];
 
 /**
  * `URL.createObjectURL` mints a blob: URL under the origin of the realm that
@@ -245,7 +244,7 @@ export default class ObjectURLModule extends Module<Client> {
 							blob ?? href,
 							// (a blob: document inherits its creator's embedder policy)
 							!!isolated &&
-								Reflect.apply(isolated, client.global, EMPTY) === true,
+								Reflect.apply(isolated, client.global, []) === true,
 							crossMinted.has(href),
 						);
 			if (script === 'genericModule' && !blob) {

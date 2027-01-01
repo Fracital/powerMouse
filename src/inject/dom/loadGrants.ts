@@ -145,8 +145,8 @@ function open(directory: string, answer?: string): boolean {
 		) as ServiceWorker | null;
 		if (!controller) return false;
 		const channel = new taken.Channel();
-		const mine = Reflect.apply(taken.port1Of, channel, EMPTY) as MessagePort;
-		const theirs = Reflect.apply(taken.port2Of, channel, EMPTY) as MessagePort;
+		const mine = Reflect.apply(taken.port1Of, channel, []) as MessagePort;
+		const theirs = Reflect.apply(taken.port2Of, channel, []) as MessagePort;
 		if (port === null) port = mine;
 		Reflect.apply(taken.listen, mine, [
 			'message',

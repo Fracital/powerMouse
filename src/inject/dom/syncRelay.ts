@@ -43,7 +43,6 @@ interface Relayed {
 }
 
 let encoder: TextEncoder | undefined;
-const EMPTY: [] = [];
 const ignore = () => {};
 const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 const publicSuffix = (host: string) => getPublicSuffix(host);
@@ -196,7 +195,7 @@ export function syncRelay(
 			methods,
 			'responseText',
 		)!.get!;
-		answer = JSON.parse(Reflect.apply(text, request, EMPTY) as string);
+		answer = JSON.parse(Reflect.apply(text, request, []) as string);
 	} catch (error) {
 		// no relay on this host, or it could not be reached
 		return failed('The synchronous request could not be relayed');

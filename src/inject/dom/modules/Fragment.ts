@@ -23,7 +23,6 @@ interface NavigateEventLike extends Event {
 	};
 }
 
-const EMPTY: unknown[] = [];
 const HREF_ARG: unknown[] = ['href'];
 
 const baseOf = (s: string) => {
@@ -69,9 +68,9 @@ export default class FragmentModule extends Module<DocumentClient> {
 		)!.get!;
 		const nativeReplace = location.replace;
 		const hrefGetter = Reflect.getOwnPropertyDescriptor(location, 'href')!.get!;
-		const href = () => Reflect.apply(hrefGetter, location, EMPTY) as string;
+		const href = () => Reflect.apply(hrefGetter, location, []) as string;
 		const historyObject = global.history;
-		const state = () => Reflect.apply(stateGetter, historyObject, EMPTY);
+		const state = () => Reflect.apply(stateGetter, historyObject, []);
 		const currentGetter =
 			navigation &&
 			Reflect.getOwnPropertyDescriptor(
@@ -80,7 +79,7 @@ export default class FragmentModule extends Module<DocumentClient> {
 			)?.get;
 		const current = (): Entry | null =>
 			currentGetter
-				? (Reflect.apply(currentGetter, navigation, EMPTY) as Entry | null)
+				? (Reflect.apply(currentGetter, navigation, []) as Entry | null)
 				: null;
 		const updateCurrent =
 			navigation &&
@@ -157,7 +156,7 @@ export default class FragmentModule extends Module<DocumentClient> {
 			try {
 				navigationState =
 					before && getState
-						? Reflect.apply(getState, before, EMPTY)
+						? Reflect.apply(getState, before, [])
 						: undefined;
 			} catch (error) {
 				navigationState = undefined;

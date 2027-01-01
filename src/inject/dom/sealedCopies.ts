@@ -181,7 +181,7 @@ function endProber(ended: Batch) {
 	ended.closed = true;
 	if (prober === ended) prober = null;
 	try {
-		Reflect.apply(held!.terminate, ended.worker, EMPTY);
+		Reflect.apply(held!.terminate, ended.worker, []);
 	} catch (error) {
 		// gone already
 	}
@@ -236,7 +236,7 @@ async function close(
 	if (batch === ended) batch = null;
 	const sentinel = await ended.sentinel;
 	try {
-		Reflect.apply(held!.terminate, ended.worker, EMPTY);
+		Reflect.apply(held!.terminate, ended.worker, []);
 	} catch (error) {
 		// gone already
 	}

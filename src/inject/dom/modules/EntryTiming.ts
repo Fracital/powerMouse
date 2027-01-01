@@ -13,7 +13,6 @@ const nativeEntryType =
 		? Reflect.getOwnPropertyDescriptor(PerformanceEntry.prototype, 'entryType')
 				?.get
 		: undefined;
-const EMPTY: unknown[] = [];
 
 /** whether the page may see `entry`, which is made ready for it first */
 export type Admit = (entry: object) => boolean;
@@ -103,7 +102,7 @@ export default class EntryTimingModule extends Module<DocumentClient> {
 			let admit: Admit | undefined;
 			try {
 				admit = this.#types.get(
-					Reflect.apply(nativeEntryType, entry, EMPTY) as string,
+					Reflect.apply(nativeEntryType, entry, []) as string,
 				);
 			} catch (error) {
 				// not an entry: as it is

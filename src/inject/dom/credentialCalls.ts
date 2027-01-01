@@ -6,7 +6,6 @@
 import type DocumentClient from './Client';
 import type { identityFlow } from './credentialFlows';
 
-const EMPTY: [] = [];
 const UNDEFINED_ARG: [undefined] = [undefined];
 const returnUndefined = () => undefined;
 
@@ -92,7 +91,7 @@ export function credentialStore(
 	that: unknown,
 	args: unknown[],
 ): unknown {
-	const tag = Reflect.apply(Object.prototype.toString, args[0], EMPTY);
+	const tag = Reflect.apply(Object.prototype.toString, args[0], []);
 	return tag === '[object PasswordCredential]' ||
 		tag === '[object FederatedCredential]'
 		? ownStore().then(returnUndefined)

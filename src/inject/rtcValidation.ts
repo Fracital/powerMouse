@@ -88,7 +88,7 @@ const sequence = <T>(value: unknown, each: (item: unknown) => T): T[] => {
 	// does: it calls none of the iteration natives, which the page may
 	// have replaced (access-tamper)
 	const iterator = (
-		isArray(value) ? ownIterable(value) : Reflect.apply(method, value, EMPTY)
+		isArray(value) ? ownIterable(value) : Reflect.apply(method, value, [])
 	) as Iterator<unknown>;
 	const next = iterator.next;
 	const out: T[] = [];

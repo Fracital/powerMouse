@@ -11,7 +11,6 @@ import type { WorkerStart } from '../workerStart';
 import { workerStartParts } from '../workerStartParts';
 import ProxyModule, { catchRequiredArguments } from './Proxy';
 
-const EMPTY: unknown[] = [];
 
 const WORKER_CTOR_ERROR = (name: string) =>
 	`Failed to construct '${name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.`;
@@ -56,7 +55,7 @@ export default class WorkerModule extends Module<Client> {
 			)?.get;
 			return (event: Event): string => {
 				try {
-					return getter ? String(Reflect.apply(getter, event, EMPTY)) : '';
+					return getter ? String(Reflect.apply(getter, event, [])) : '';
 				} catch (error) {
 					return '';
 				}

@@ -222,7 +222,7 @@ function takeNatives(global: typeof globalThis): Natives {
 		styleOf: (target) => {
 			for (const get of styles)
 				try {
-					return Reflect.apply(get, target, EMPTY);
+					return Reflect.apply(get, target, []);
 				} catch (error) {
 					// not this interface's element
 				}
@@ -290,7 +290,7 @@ function start(
 	const foreign = global !== globalThis;
 	const elements = (found: unknown): Element[] => {
 		const out: Element[] = [];
-		const length = Reflect.apply(natives.listLength, found, EMPTY) as number;
+		const length = Reflect.apply(natives.listLength, found, []) as number;
 		for (let i = 0; i < length; i++) out.push((found as ArrayLike<Element>)[i]);
 		return out;
 	};
@@ -668,16 +668,16 @@ function start(
 		let dirty = false;
 		for (const record of records) {
 			if (!generic && sawAdded) break;
-			if (Reflect.apply(natives.recordType, record, EMPTY) === 'attributes') {
+			if (Reflect.apply(natives.recordType, record, []) === 'attributes') {
 				if (generic) {
 					enqueue(
-						Reflect.apply(natives.recordTarget, record, EMPTY) as Element,
+						Reflect.apply(natives.recordTarget, record, []) as Element,
 						false,
 					);
 					dirty = true;
 				}
 			} else {
-				const addedNodes = Reflect.apply(natives.recordAdded, record, EMPTY);
+				const addedNodes = Reflect.apply(natives.recordAdded, record, []);
 				const len = Reflect.apply(
 					natives.listLength,
 					addedNodes,
@@ -685,7 +685,7 @@ function start(
 				) as number;
 				for (let i = 0; i < len; i++) {
 					const added = (addedNodes as ArrayLike<Node>)[i];
-					if (Reflect.apply(natives.nodeType, added, EMPTY) === 1) {
+					if (Reflect.apply(natives.nodeType, added, []) === 1) {
 						sawAdded = true;
 						dirty = true;
 						if (generic) enqueue(added as Element, true);
@@ -698,7 +698,7 @@ function start(
 	});
 	syncObserve = () => {
 		if (!enabled || (!generic && !filters.length && !replacer)) {
-			Reflect.apply(natives.disconnect, observer, EMPTY);
+			Reflect.apply(natives.disconnect, observer, []);
 			return;
 		}
 		Reflect.apply(natives.observe, observer, [
@@ -727,7 +727,7 @@ function start(
 		}
 		replacer = null;
 		try {
-			Reflect.apply(natives.disconnect, observer, EMPTY);
+			Reflect.apply(natives.disconnect, observer, []);
 		} catch (error) {
 			// ignore
 		}

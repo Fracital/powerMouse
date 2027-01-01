@@ -26,7 +26,6 @@ export interface CacheCallsContext {
 	scoped: (name: unknown, key: string) => string;
 }
 
-const EMPTY: [] = [];
 
 /** the part's calls, for one realm */
 export function cacheCalls({
@@ -78,7 +77,7 @@ export function cacheCalls({
 				const cache = (await Reflect.apply(open, that, [targetName])) as Cache;
 				return cache.match(args[0] as RequestInfo, options);
 			}
-			const allKeys = (await Reflect.apply(keys, that, EMPTY)) as string[];
+			const allKeys = (await Reflect.apply(keys, that, [])) as string[];
 			const suffix = `@${key}`;
 			for (let i = 0; i < allKeys.length; i++) {
 				const name = allKeys[i];

@@ -68,7 +68,6 @@ const ITERATOR = Symbol.iterator;
 const create = Object.create;
 const ownKeys = Reflect.ownKeys;
 const ownDescriptor = Reflect.getOwnPropertyDescriptor;
-const EMPTY: unknown[] = [];
 // (a worklet's global has none: nothing is remembered there, see `brandless`)
 const enqueue: ((callback: () => void) => void) | undefined =
 	typeof queueMicrotask === 'function' ? queueMicrotask : undefined;
@@ -388,11 +387,11 @@ export default class AccessModule extends Module<Client> {
 			return wraps(
 				{
 					[ITERATOR]: () => {
-						const iterator = Reflect.apply(method, source, EMPTY);
+						const iterator = Reflect.apply(method, source, []);
 						if (!isObject(iterator)) return iterator;
 						const next = (iterator as any).next;
 						const step = () => {
-							const result = Reflect.apply(next, iterator, EMPTY);
+							const result = Reflect.apply(next, iterator, []);
 							if (!isObject(result))
 								throw new TypeError(
 									`Iterator result ${String(result)} is not an object`,
@@ -405,7 +404,7 @@ export default class AccessModule extends Module<Client> {
 							next: () => {
 								if (drained) return { done: true, value: undefined };
 								const spec = specs[index++];
-								if (!spec) return Reflect.apply(next, iterator, EMPTY);
+								if (!spec) return Reflect.apply(next, iterator, []);
 								if (isArray(spec)) {
 									const rest: unknown[] = [];
 									for (let result = step(); !result.done; result = step())
@@ -427,7 +426,7 @@ export default class AccessModule extends Module<Client> {
 								if (drained) return {};
 								const close = (iterator as any).return;
 								if (close === undefined || close === null) return {};
-								return Reflect.apply(close, iterator, EMPTY);
+								return Reflect.apply(close, iterator, []);
 							},
 						};
 					},
@@ -501,12 +500,12 @@ export default class AccessModule extends Module<Client> {
 			if (!windowGetter || !isObject(value)) return false;
 			if (lenient)
 				try {
-					if (Reflect.apply(lenient, value, EMPTY) === undefined) return false;
+					if (Reflect.apply(lenient, value, []) === undefined) return false;
 				} catch (error) {
 					// a window of another origin: asked below
 				}
 			try {
-				return Reflect.apply(windowGetter, value, EMPTY) === value;
+				return Reflect.apply(windowGetter, value, []) === value;
 			} catch (error) {
 				return false;
 			}
@@ -526,7 +525,7 @@ export default class AccessModule extends Module<Client> {
 			if (isWindowObject(container)) return container;
 			if (!defaultView || !isObject(container)) return undefined;
 			try {
-				return Reflect.apply(defaultView, container, EMPTY);
+				return Reflect.apply(defaultView, container, []);
 			} catch (error) {
 				return undefined;
 			}
@@ -579,7 +578,7 @@ export default class AccessModule extends Module<Client> {
 		const brandless = (object: object): boolean => {
 			if (!lenient || !enqueue) return false;
 			try {
-				return Reflect.apply(lenient, object, EMPTY) === undefined;
+				return Reflect.apply(lenient, object, []) === undefined;
 			} catch (error) {
 				// a window of another origin
 				return false;
@@ -598,7 +597,7 @@ export default class AccessModule extends Module<Client> {
 		const copiesGuarded = (value: object): boolean => {
 			if (documentLenient)
 				try {
-					if (Reflect.apply(documentLenient, value, EMPTY) !== undefined)
+					if (Reflect.apply(documentLenient, value, []) !== undefined)
 						return true;
 				} catch (error) {
 					// (nothing that is no document makes it throw)

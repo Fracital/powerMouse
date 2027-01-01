@@ -105,8 +105,8 @@ function navigationTiming(client: DocumentClient, entry: object) {
 				entry,
 				EMPTY,
 			) as object[])
-				if (Reflect.apply(nativeMetricName, metric, EMPTY) === HOPS_MARKER) {
-					hops = Number(Reflect.apply(nativeMetricDuration, metric, EMPTY));
+				if (Reflect.apply(nativeMetricName, metric, []) === HOPS_MARKER) {
+					hops = Number(Reflect.apply(nativeMetricDuration, metric, []));
 					break;
 				}
 	} catch (error) {
@@ -122,7 +122,7 @@ function navigationTiming(client: DocumentClient, entry: object) {
 	const hadPrevious =
 		!client.nested &&
 		!!unloadStart &&
-		Reflect.apply(unloadStart, entry, EMPTY) !== 0;
+		Reflect.apply(unloadStart, entry, []) !== 0;
 	let foreign: boolean | undefined;
 	const foreignUnload = (): boolean => {
 		if (foreign !== undefined) return foreign;
@@ -169,7 +169,7 @@ function navigationTiming(client: DocumentClient, entry: object) {
 			);
 			timing.hookJSON(legacyTiming, (json, that) => {
 				for (const [name, get] of shown)
-					if (get && name in json) json[name] = Reflect.apply(get, that, EMPTY);
+					if (get && name in json) json[name] = Reflect.apply(get, that, []);
 			});
 		}
 		const navigation = global.PerformanceNavigation?.prototype as
@@ -178,7 +178,7 @@ function navigationTiming(client: DocumentClient, entry: object) {
 		if (navigation && redirectCount)
 			timing.hookJSON(navigation, (json, that) => {
 				if ('redirectCount' in json)
-					json.redirectCount = Reflect.apply(redirectCount, that, EMPTY);
+					json.redirectCount = Reflect.apply(redirectCount, that, []);
 			});
 	}
 

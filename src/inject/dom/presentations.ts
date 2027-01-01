@@ -35,7 +35,6 @@ export interface PresentationIds {
 	learn<T>(connection: T): T;
 }
 
-const EMPTY: [] = [];
 
 export function presentationIds(
 	client: DocumentClient,
@@ -67,7 +66,7 @@ export function presentationIds(
 					Reflect.getPrototypeOf(connection as object)!,
 					'id',
 				)!.get as () => string;
-				const id = Reflect.apply(idOf, connection, EMPTY);
+				const id = Reflect.apply(idOf, connection, []);
 				const key = listKey();
 				const prev = list(key);
 				const kept: string[] = [];

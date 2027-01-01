@@ -114,7 +114,6 @@ const nativeCookie = Reflect.getOwnPropertyDescriptor(
 	Document.prototype,
 	'cookie',
 )!;
-const EMPTY: unknown[] = [];
 const uncurry = Function.prototype.bind.bind(Function.prototype.call);
 const getCookie = uncurry(nativeCookie.get!) as (doc: Document) => string;
 const setCookie = uncurry(nativeCookie.set!) as (
@@ -171,7 +170,7 @@ function kick(from: Window, directory: string) {
 	const tellIn = (target: Window) => {
 		let frames = 0;
 		try {
-			frames = Reflect.apply(framesIn, target, EMPTY);
+			frames = Reflect.apply(framesIn, target, []);
 		} catch (error) {
 			// no frames to look in
 		}
@@ -187,7 +186,7 @@ function kick(from: Window, directory: string) {
 	for (let depth = 0; depth < KICK_DEPTH; depth++) {
 		let parent: Window | null;
 		try {
-			parent = Reflect.apply(parentOf, window, EMPTY);
+			parent = Reflect.apply(parentOf, window, []);
 		} catch (error) {
 			return;
 		}
@@ -195,7 +194,7 @@ function kick(from: Window, directory: string) {
 		tell(parent);
 		let frames = 0;
 		try {
-			frames = Reflect.apply(framesIn, parent, EMPTY);
+			frames = Reflect.apply(framesIn, parent, []);
 		} catch (error) {
 			// no frames to look in
 		}
@@ -455,7 +454,7 @@ export default class SyncModule extends Module<DocumentClient> {
 		} else if (
 			body !== null &&
 			typeof body === 'object' &&
-			Reflect.apply(objectTag, body, EMPTY) === '[object ArrayBuffer]'
+			Reflect.apply(objectTag, body, []) === '[object ArrayBuffer]'
 		) {
 			data.bodyBase64 = encodeBase64(new Uint8Array(body as ArrayBuffer));
 		}

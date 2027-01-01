@@ -25,7 +25,6 @@ interface ScriptView {
 
 /** an invoker that names an element by its `src` attribute: `IMG[src="..."].onload` */
 const BY_SOURCE = /^([^[\]]*\[src=")(.*)("\]\.[^[\]."]*)$/s;
-const EMPTY: [] = [];
 const SRC_SELECTOR: [string] = ['[src]'];
 const SRC_ARG: [string] = ['src'];
 const INLINE_SCRIPTS_SELECTOR: [string] = ['script:not([src])'];
@@ -78,7 +77,7 @@ export function longFrames(
 		((this: object) => any) | undefined
 	>;
 	const read = (script: object, name: string) =>
-		Reflect.apply(natives[name]!, script, EMPTY);
+		Reflect.apply(natives[name]!, script, []);
 	const scope = scopePrefix(client);
 	const slash = scope.indexOf('/', scope.indexOf('//') + 2);
 	const proxyOriginSlash =
@@ -206,7 +205,7 @@ export function longFrames(
 			) as ArrayLike<Element>;
 			for (let i = 0; i < elements.length; i++)
 				try {
-					texts.push(Reflect.apply(nativeScriptText.get!, elements[i]!, EMPTY));
+					texts.push(Reflect.apply(nativeScriptText.get!, elements[i]!, []));
 				} catch (error) {
 					// not an HTML script
 				}
@@ -308,13 +307,13 @@ export function longFrames(
 			if (!Array.isArray(json.scripts)) return;
 			const shown = shownScripts(
 				that,
-				Reflect.apply(nativeScripts, that, EMPTY),
+				Reflect.apply(nativeScripts, that, []),
 			);
 			const list = new PageArray();
 			for (let i = 0; i < shown.length; i++) {
 				const script = shown[i]!;
 				list[i] = scriptJSON
-					? Reflect.apply(scriptJSON, script, EMPTY)
+					? Reflect.apply(scriptJSON, script, [])
 					: script;
 			}
 			json.scripts = list;

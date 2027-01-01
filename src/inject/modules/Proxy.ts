@@ -9,7 +9,6 @@ import { LazyWeakMap } from '../ownCollections';
 
 export const cleanupPrototype = Symbol();
 export const preparePrototype = Symbol();
-const EMPTY: unknown[] = [];
 /*
  * Sets the prototype of an object while this script is working with it. This is to ensure we are only accessing the native functions and not any traps/shims.
  */
@@ -47,7 +46,7 @@ export function usePrototype<Prototype extends object, CallbackResult>(
 	>target;
 
 	const prepare = uses[preparePrototype];
-	if (prepare) Reflect.apply(prepare, target, EMPTY);
+	if (prepare) Reflect.apply(prepare, target, []);
 
 	let value!: CallbackResult;
 	let threw = false;
@@ -71,7 +70,7 @@ export function usePrototype<Prototype extends object, CallbackResult>(
 		for (const [key, descriptor] of hidden)
 			Reflect.defineProperty(target, key, descriptor);
 
-	if (cleanup) Reflect.apply(cleanup, target, EMPTY);
+	if (cleanup) Reflect.apply(cleanup, target, []);
 
 	if (threw) throw thrown;
 

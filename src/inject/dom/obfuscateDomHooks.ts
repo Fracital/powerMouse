@@ -71,7 +71,6 @@ const SVG_URL_ATTRS = [
 
 const SVG_URL_RE = /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi;
 const KEBAB_RE = /-([a-z])/g;
-const EMPTY: [] = [];
 
 function kebabReplacer(_: string, ch: string): string {
 	return ch.toUpperCase();
@@ -192,7 +191,7 @@ function acquirePristineShadow(
 		frame = Reflect.apply(create, doc, ['iframe']) as HTMLIFrameElement;
 		frame.style.display = 'none';
 		Reflect.apply(append, root, [frame]);
-		const freshWin = Reflect.apply(contentWin, frame, EMPTY) as
+		const freshWin = Reflect.apply(contentWin, frame, []) as
 			(typeof globalThis & Record<string, any>) | null;
 		if (!freshWin) return null;
 		const freshToString = freshWin.Function?.prototype?.toString as
@@ -206,7 +205,7 @@ function acquirePristineShadow(
 		const isNative = (fn: unknown): fn is Function =>
 			typeof fn === 'function' &&
 			typeof freshToString === 'function' &&
-			NATIVE_FN_RE.test(Reflect.apply(freshToString, fn, EMPTY));
+			NATIVE_FN_RE.test(Reflect.apply(freshToString, fn, []));
 		return {
 			attachShadow: isNative(freshAttach) ? freshAttach : null,
 			shadowRootGet: isNative(freshShadowGet) ? freshShadowGet : null,

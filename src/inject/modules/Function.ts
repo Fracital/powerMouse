@@ -30,7 +30,7 @@ export default class FunctionModule extends Module<Client> {
 			newTarget: Function,
 		): object | null => {
 			try {
-				const bound = Reflect.apply(bind, newTarget, EMPTY) as Function;
+				const bound = Reflect.apply(bind, newTarget, []) as Function;
 				Reflect.setPrototypeOf(bound, null);
 				return Reflect.getPrototypeOf(Reflect.construct(target, EMPTY, bound));
 			} catch (error) {

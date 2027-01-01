@@ -8,10 +8,9 @@ import { LazyWeakMap } from '../../ownCollections';
 import DocumentClient from '../Client';
 import { deferred } from '../deferred';
 
-const EMPTY: unknown[] = [];
 const nativeToString = Object.prototype.toString;
 const tagOf = (value: unknown) =>
-	(Reflect.apply(nativeToString, value, EMPTY) as string).slice(8, -1);
+	(Reflect.apply(nativeToString, value, []) as string).slice(8, -1);
 
 /**
  * The beacon bytes this bundle has in flight through each controlled

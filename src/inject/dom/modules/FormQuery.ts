@@ -4,7 +4,6 @@ import ProxyModule from '../../modules/Proxy';
 import DocumentClient, { addDocumentOpenListener } from '../Client';
 import { deferred } from '../deferred';
 
-const EMPTY: unknown[] = [];
 
 /**
  * A GET form's fields go after its action's route as the browser writes
@@ -89,7 +88,7 @@ export default class FormQueryModule extends Module<DocumentClient> {
 			const encoding = client.formEncoding(acceptCharset);
 			if (encoding === 'other') return;
 			const data = (event as FormDataEvent).formData;
-			const iter = Reflect.apply(entries, data, EMPTY) as IterableIterator<
+			const iter = Reflect.apply(entries, data, []) as IterableIterator<
 				[string, FormDataEntryValue]
 			>;
 			// the application/x-www-form-urlencoded serializer: a file is its name

@@ -99,7 +99,7 @@ export function longTasks(
 		if (!culprit || !nativeQuery || !nativeGetAttribute) return null;
 		try {
 			const read = (name: string) =>
-				String(Reflect.apply(natives[name]!, culprit, EMPTY));
+				String(Reflect.apply(natives[name]!, culprit, []));
 			if (read('containerType') === 'window') return null;
 			const src = read('containerSrc');
 			const id = read('containerId');
@@ -153,9 +153,9 @@ export function longTasks(
 		if (known) return known;
 		known = { shown: true, window: false, container: null };
 		try {
-			const name = String(Reflect.apply(nativeEntryName!.get!, task, EMPTY));
+			const name = String(Reflect.apply(nativeEntryName!.get!, task, []));
 			const culprit = nativeAttribution
-				? (Reflect.apply(nativeAttribution, task, EMPTY) as object[])[0]
+				? (Reflect.apply(nativeAttribution, task, []) as object[])[0]
 				: undefined;
 			if (culprit && !installed) {
 				installed = true;
@@ -178,7 +178,7 @@ export function longTasks(
 				const ran =
 					known.container && nativeContentWindow
 						? clientOf(
-								Reflect.apply(nativeContentWindow, known.container, EMPTY),
+								Reflect.apply(nativeContentWindow, known.container, []),
 							)
 						: undefined;
 				if (ran && !sameSite(ran)) known.shown = false;
@@ -268,12 +268,12 @@ export function longTasks(
 				const list = new PageArray();
 				const items = tagged(
 					that,
-					Reflect.apply(nativeAttribution!, that, EMPTY),
+					Reflect.apply(nativeAttribution!, that, []),
 				);
 				for (let i = 0; i < items.length; i++) {
 					const culprit = items[i];
 					list[i] = culpritJSON
-						? Reflect.apply(culpritJSON, culprit, EMPTY)
+						? Reflect.apply(culpritJSON, culprit, [])
 						: culprit;
 				}
 				json.attribution = list;

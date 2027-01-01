@@ -223,7 +223,7 @@ export default class ResourceBufferModule extends Module<Client> {
 		const byArrival = (entries: object[]) => {
 			if (!nativeResponseEnd || entries.length <= 1) return entries;
 			let sorted = true;
-			let prev = Reflect.apply(nativeResponseEnd, entries[0], EMPTY) as number;
+			let prev = Reflect.apply(nativeResponseEnd, entries[0], []) as number;
 			for (let i = 1; i < entries.length; i++) {
 				const end = Reflect.apply(
 					nativeResponseEnd,
@@ -240,24 +240,24 @@ export default class ResourceBufferModule extends Module<Client> {
 			return entries
 				.map((entry) => ({
 					entry,
-					end: Reflect.apply(nativeResponseEnd, entry, EMPTY) as number,
+					end: Reflect.apply(nativeResponseEnd, entry, []) as number,
 				}))
 				.sort((a, b) => a.end - b.end)
 				.map(({ entry }) => entry);
 		};
 		const dispatching = () =>
-			event !== null && Reflect.apply(nativePhase, event, EMPTY) !== 0;
+			event !== null && Reflect.apply(nativePhase, event, []) !== 0;
 		let observer: PerformanceObserver | undefined;
 		const sync = () => {
 			if (event && !dispatching()) afterEvent();
 			if (observer)
-				arrived(Reflect.apply(nativeTakeRecords, observer, EMPTY) as object[]);
+				arrived(Reflect.apply(nativeTakeRecords, observer, []) as object[]);
 		};
 		try {
 			observer = new Observer((list: object) => {
 				if (event && !dispatching()) afterEvent();
 				arrived(
-					byArrival(Reflect.apply(nativeListEntries, list, EMPTY) as object[]),
+					byArrival(Reflect.apply(nativeListEntries, list, []) as object[]),
 				);
 			}) as PerformanceObserver;
 			Reflect.apply(nativeObserve, observer, OBSERVE_RESOURCE);
@@ -280,7 +280,7 @@ export default class ResourceBufferModule extends Module<Client> {
 			for (const waiting of queued) if (waiting.page) pages++;
 			const left = room();
 			if (left === 0 && pages > 0) return;
-			Reflect.apply(nativeStop, fired, EMPTY);
+			Reflect.apply(nativeStop, fired, []);
 			// every entry that waits, when the page's all have room (the size
 			// that leaves is the settled one); else up to the last of the
 			// page's that has, and the task's next round is the page's event

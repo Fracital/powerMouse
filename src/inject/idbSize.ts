@@ -19,7 +19,6 @@ const DEPTH = 8;
 /** the most bytes of one value read to estimate its compression; the rest is scaled */
 const SCAN_BYTES = 4 * 1024 * 1024;
 /** shared empty argument list for Reflect.apply */
-const EMPTY: [] = [];
 /** lazily allocated 16 KiB hash table reused across snappySize calls */
 let snappyTable: Uint16Array | null = null;
 
@@ -326,7 +325,7 @@ function measure(
 		parts.push(view);
 		return view.length + 8;
 	}
-	const tag = Reflect.apply(tagOf, value, EMPTY) as string;
+	const tag = Reflect.apply(tagOf, value, []) as string;
 	if (tag === '[object ArrayBuffer]') {
 		const length = (value as ArrayBuffer).byteLength;
 		if (!parts || length <= 256) return length + 4;

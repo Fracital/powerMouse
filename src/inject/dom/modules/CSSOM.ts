@@ -12,7 +12,6 @@ import DocumentClient from '../Client';
 import { RULE_METHOD_INTERFACES } from '../cssRules';
 import DOMAttributesModule from './DOMAttributes';
 
-const EMPTY: unknown[] = [];
 
 /**
  * Returns the end offset of a canonical lowercase http/https origin
@@ -193,7 +192,7 @@ export default class CSSOMModule extends Module<DocumentClient> {
 			if (known !== undefined) return known;
 			let href: unknown;
 			try {
-				href = sheetHref && Reflect.apply(sheetHref, styleSheet, EMPTY);
+				href = sheetHref && Reflect.apply(sheetHref, styleSheet, []);
 			} catch (error) {
 				// not a stylesheet: the native member says so
 				return false;
@@ -225,9 +224,9 @@ export default class CSSOMModule extends Module<DocumentClient> {
 			let verdict = true;
 			try {
 				const owner =
-					sheetOwner && Reflect.apply(sheetOwner, styleSheet, EMPTY);
+					sheetOwner && Reflect.apply(sheetOwner, styleSheet, []);
 				if (owner && linkCrossOrigin)
-					verdict = Reflect.apply(linkCrossOrigin, owner, EMPTY) === null;
+					verdict = Reflect.apply(linkCrossOrigin, owner, []) === null;
 			} catch (error) {
 				// an owner that is no <link> (an XML stylesheet's): no CORS load
 			}

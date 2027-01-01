@@ -58,7 +58,6 @@ function baselineFor(site: string): number {
 
 /** how long a figure is reused before the heap is read again (Chrome's 50 ms cache) */
 const CACHE_MS = 50;
-const EMPTY: unknown[] = [];
 
 export default class MemoryModule extends Module<DocumentClient> {
 	apply() {
@@ -76,7 +75,7 @@ export default class MemoryModule extends Module<DocumentClient> {
 		if (!memoryGet) return;
 		// MemoryInfo has no global interface object: reach its prototype
 		// through an instance
-		const mem = Reflect.apply(memoryGet, performance, EMPTY) as
+		const mem = Reflect.apply(memoryGet, performance, []) as
 			object | undefined;
 		if (!mem) return;
 		const proto = Object.getPrototypeOf(mem) as object;
@@ -125,7 +124,7 @@ export default class MemoryModule extends Module<DocumentClient> {
 			let entry = registry.get(site);
 			if (!entry) {
 				entry = {
-					start: Reflect.apply(usedGet, mem, EMPTY),
+					start: Reflect.apply(usedGet, mem, []),
 					base: baselineFor(site),
 					used: 0,
 					total: 0,
@@ -142,8 +141,8 @@ export default class MemoryModule extends Module<DocumentClient> {
 			// time origin, and the cache is shared across a site's realms
 			const now = Date.now();
 			if (now - entry.at < CACHE_MS) return entry;
-			const used = Reflect.apply(usedGet, memory, EMPTY) as number;
-			const total = Reflect.apply(totalGet, memory, EMPTY) as number;
+			const used = Reflect.apply(usedGet, memory, []) as number;
+			const total = Reflect.apply(totalGet, memory, []) as number;
 			const ownUsed = Math.round(entry.base + Math.max(0, used - entry.start));
 			// keep the real total-to-used ratio, never below the used figure
 			const ownTotal = Math.max(

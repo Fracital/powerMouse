@@ -6,7 +6,6 @@ import { redirected, unsuffixed } from '../storageRedirect';
 import { adoptTypeMark, cacheableResponse } from './Fetch';
 import ProxyModule from './Proxy';
 
-const EMPTY: unknown[] = [];
 
 /**
  * Every proxied origin shares the proxy's real origin, so what the browser
@@ -45,7 +44,7 @@ export default class PartitionModule extends Module<Client> {
 			Reflect.defineProperty(global.BroadcastChannel.prototype, 'name', {
 				...nameDescriptor,
 				get: proxyModule.wrapFunction(nameDescriptor.get!, (target, that) =>
-					unscoped(String(Reflect.apply(target, that, EMPTY))),
+					unscoped(String(Reflect.apply(target, that, []))),
 				),
 			});
 		}
@@ -98,7 +97,7 @@ export default class PartitionModule extends Module<Client> {
 				Reflect.defineProperty(global.Lock.prototype, 'name', {
 					...lockName,
 					get: proxyModule.wrapFunction(lockName.get, (target, that) =>
-						unscoped(String(Reflect.apply(target, that, EMPTY))),
+						unscoped(String(Reflect.apply(target, that, []))),
 					),
 				});
 		}

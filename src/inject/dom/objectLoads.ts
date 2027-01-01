@@ -153,7 +153,7 @@ export function objectLoads({
 		element: Element,
 		context: typeof globalThis | null = element instanceof
 		realm.HTMLObjectElement
-			? (Reflect.apply(objectWindow, element, EMPTY) as
+			? (Reflect.apply(objectWindow, element, []) as
 					typeof globalThis | null)
 			: null,
 	) => {
@@ -254,7 +254,7 @@ export function objectLoads({
 		!state.url &&
 		!state.attached &&
 		element.localName === 'object' &&
-		(Reflect.apply(connected, element, EMPTY) as boolean);
+		(Reflect.apply(connected, element, []) as boolean);
 	/** with `kept`, by the type Chrome went by (decided), which stays */
 	const hold = (element: CustomElement, attribute: string, kept = false) => {
 		const shown = imageShown(element, kept);
@@ -383,7 +383,7 @@ export function objectLoads({
 		const state: LoadState = {
 			written: resource.url.href,
 			generation,
-			attached: Reflect.apply(connected, element, EMPTY),
+			attached: Reflect.apply(connected, element, []),
 		};
 		loads.set(element, state);
 		// nothing to load until the proxied copy is in (an empty URL makes

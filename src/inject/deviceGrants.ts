@@ -192,7 +192,7 @@ export function hookDevices(
 		try {
 			return (
 				typeof fn === 'function' &&
-				Reflect.apply(hooks.nativeToString, fn, EMPTY) ===
+				Reflect.apply(hooks.nativeToString, fn, []) ===
 					`function ${name}() { [native code] }`
 			);
 		} catch (failed) {
@@ -231,14 +231,14 @@ export function hookDevices(
 		let key = '';
 		try {
 			if (kind === 'serial') {
-				const info = Reflect.apply(getInfo, device, EMPTY) as Record<
+				const info = Reflect.apply(getInfo, device, []) as Record<
 					string,
 					unknown
 				>;
 				key = `${info.usbVendorId}|${info.usbProductId}|${info.bluetoothServiceClassId}`;
 			} else
 				for (let i = 0; i < getters.length; i++)
-					key += `${Reflect.apply(getters[i], device, EMPTY)}|`;
+					key += `${Reflect.apply(getters[i], device, [])}|`;
 		} catch (failed) {
 			return null;
 		}
@@ -287,7 +287,7 @@ export function hookDevices(
 	const learnId = async (device: object) => {
 		if (!nativeId || ids.has(device)) return;
 		salt ??= hooks.salt();
-		const real = Reflect.apply(nativeId, device, EMPTY) as string;
+		const real = Reflect.apply(nativeId, device, []) as string;
 		ids.set(device, base64(hash128(`${(await salt) ?? ''}\n${real}`)));
 	};
 	if (nativeId)
@@ -448,7 +448,7 @@ export function hookDevices(
 			// the services the site named for the server's device
 			const namedFor = (that: unknown): Services | null => {
 				try {
-					const key = keyOf(Reflect.apply(serverDevice!, that, EMPTY));
+					const key = keyOf(Reflect.apply(serverDevice!, that, []));
 					return key !== null && key in granted ? granted[key] : null;
 				} catch (failed) {
 					return null;

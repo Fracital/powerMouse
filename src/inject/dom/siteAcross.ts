@@ -123,7 +123,7 @@ function formSubmission(
 		document.documentElement.append(copy);
 		try {
 			if (owner) owner.callIn(submit, copy, EMPTY);
-			else Reflect.apply(submit, copy, EMPTY);
+			else Reflect.apply(submit, copy, []);
 		} finally {
 			copy.remove();
 		}
@@ -639,7 +639,7 @@ export function acceptAcross(
 		);
 		document.documentElement.append(copy);
 		try {
-			Reflect.apply(submit, copy, EMPTY);
+			Reflect.apply(submit, copy, []);
 		} finally {
 			copy.remove();
 		}

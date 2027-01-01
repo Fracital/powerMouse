@@ -6,7 +6,6 @@ import type { DeferredParts } from '../deferredParts';
 
 type Transition = { skipTransition(): void };
 
-const EMPTY: unknown[] = [];
 
 const getter = (owner: object, name: string) =>
 	Reflect.getOwnPropertyDescriptor(owner, name)?.get as
@@ -61,11 +60,11 @@ export default class ViewTransitionModule extends Module<DocumentClient> {
 		const promiseThen = global.Promise.prototype.then;
 		const NativePromise = global.Promise;
 		const skip = (transition: unknown) =>
-			Reflect.apply(nativeSkip, transition, EMPTY);
+			Reflect.apply(nativeSkip, transition, []);
 
 		const inFrame = (view: typeof globalThis) => {
 			try {
-				return (Reflect.apply(topGet, view, EMPTY) as unknown) !== view;
+				return (Reflect.apply(topGet, view, []) as unknown) !== view;
 			} catch (error) {
 				// no top to compare: assume the worst
 				return true;
@@ -104,7 +103,7 @@ export default class ViewTransitionModule extends Module<DocumentClient> {
 		const onSwap = (event: Event) => {
 			let transition: unknown;
 			try {
-				transition = Reflect.apply(viewTransitionGet, event, EMPTY);
+				transition = Reflect.apply(viewTransitionGet, event, []);
 			} catch (error) {
 				// an event the page made (`dispatchEvent(new Event('pageswap'))`)
 				// is no PageSwapEvent: the getter's throw reached the page's

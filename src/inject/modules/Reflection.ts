@@ -115,13 +115,13 @@ export default class ReflectionModule extends Module<Client> {
 				if (notNodes.has(target)) return false;
 				let type: unknown;
 				try {
-					type = Reflect.apply(nativeNodeType, target, EMPTY);
+					type = Reflect.apply(nativeNodeType, target, []);
 				} catch (error) {
 					notNodes.add(target);
 					return false;
 				}
 				return (
-					type === 9 && Reflect.apply(nativeDefaultView, target, EMPTY) !== null
+					type === 9 && Reflect.apply(nativeDefaultView, target, []) !== null
 				);
 			} catch (error) {
 				return false;
@@ -149,7 +149,7 @@ export default class ReflectionModule extends Module<Client> {
 				// object that is no window, and reflection is asked of many)
 				if (
 					(target as { window?: unknown }).window !== target ||
-					Reflect.apply(nativeWindow, target, EMPTY) !== target
+					Reflect.apply(nativeWindow, target, []) !== target
 				)
 					return undefined;
 				return (
@@ -604,7 +604,7 @@ export default class ReflectionModule extends Module<Client> {
 					return route(this as Function, name, thisArg as object, args);
 				}
 				if (typeof this === 'function') {
-					if (len <= 1) return Reflect.apply(this, thisArg, EMPTY);
+					if (len <= 1) return Reflect.apply(this, thisArg, []);
 					if (len === 2) return Reflect.apply(this, thisArg, [arguments[1]]);
 					const args: unknown[] = new Array(len - 1);
 					for (let i = 1; i < len; i++) args[i - 1] = arguments[i];

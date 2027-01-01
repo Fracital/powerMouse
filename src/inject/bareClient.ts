@@ -34,7 +34,6 @@ const OPEN = 1;
 const CLOSED = 3;
 /** how long a close the page started waits for the transport's word */
 const CLOSE_ANSWER_MS = 500;
-const EMPTY: [] = [];
 const HAS_SURROGATE_RE = /[\uD800-\uDFFF]/;
 const LONE_SURROGATE_RE =
 	/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -134,7 +133,7 @@ function toPrimitive(
 			: ['valueOf', 'toString']) {
 			const method = given[name];
 			if (typeof method !== 'function') continue;
-			const made: unknown = Reflect.apply(method, value, EMPTY);
+			const made: unknown = Reflect.apply(method, value, []);
 			if (!isObject(made)) return made;
 		}
 	throw refusal(global, context, 'Cannot convert object to primitive value');
@@ -211,7 +210,7 @@ function subprotocols(global: typeof globalThis, value: unknown): string[] {
 	const list: string[] = [];
 	const items = {
 		[Symbol.iterator]: () =>
-			Reflect.apply(method, value, EMPTY) as Iterator<unknown>,
+			Reflect.apply(method, value, []) as Iterator<unknown>,
 	};
 	for (const item of items) list.push(domString(global, item, CONSTRUCT));
 	return list;
@@ -261,7 +260,7 @@ function sendable(
 ): string | ArrayBufferLike | Blob | ArrayBufferView {
 	if (typeof data === 'string') return wellFormed(data);
 	if (ArrayBuffer.isView(data)) return data;
-	const tag = Reflect.apply(toTag, data, EMPTY) as string;
+	const tag = Reflect.apply(toTag, data, []) as string;
 	if (
 		tag === '[object ArrayBuffer]' ||
 		tag === '[object SharedArrayBuffer]' ||

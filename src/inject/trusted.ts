@@ -138,7 +138,6 @@ export const TRUSTED_KINDS = [
 ] as const;
 export type TrustedKind = (typeof TRUSTED_KINDS)[number];
 
-const EMPTY: unknown[] = [];
 const ON_ATTR_RE = /^on/i;
 const stripXlink = (attribute: string): string =>
 	attribute.length >= 6 &&
@@ -167,8 +166,8 @@ export function trustedSink(
 	if ((name === null && !pageSinks) || !attributeType || !propertyType)
 		return null;
 	try {
-		const local = Reflect.apply(nativeLocalName, element, EMPTY) as string;
-		const space = Reflect.apply(nativeNamespace, element, EMPTY) as string;
+		const local = Reflect.apply(nativeLocalName, element, []) as string;
+		const space = Reflect.apply(nativeNamespace, element, []) as string;
 		const kind = (TRUSTED_KINDS as readonly string[]).indexOf(
 			Reflect.apply(
 				property ? propertyType : attributeType,

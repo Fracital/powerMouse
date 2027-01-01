@@ -7,7 +7,6 @@ import { catchRequiredArguments } from '../modules/Proxy';
 import { withStack } from '../nativeErrors';
 import type DocumentClient from './Client';
 
-const EMPTY: [] = [];
 const ignore = () => {};
 const KEEPALIVE_ONLY: RequestInit = { keepalive: true };
 
@@ -57,7 +56,7 @@ export function fetchLater(
 	let url: URL;
 	try {
 		url = request
-			? new URL(Reflect.apply(requestURL, request, EMPTY) as string)
+			? new URL(Reflect.apply(requestURL, request, []) as string)
 			: new URL(String(args[0]), client.baseHref);
 	} catch (error) {
 		// the browser's own TypeError for a URL that does not parse

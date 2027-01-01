@@ -80,7 +80,6 @@ export const nativeLength = Reflect.getOwnPropertyDescriptor(
 	'length',
 )?.get;
 
-const EMPTY: unknown[] = [];
 
 /**
  * The document's user activation: bit 1 transient, bit 2 sticky, as
@@ -92,8 +91,8 @@ export function activationState(client: DocumentClient): number {
 	let sticky = false;
 	try {
 		if (natives) {
-			active = Reflect.apply(natives[0], natives[2], EMPTY) === true;
-			sticky = Reflect.apply(natives[1], natives[2], EMPTY) === true;
+			active = Reflect.apply(natives[0], natives[2], []) === true;
+			sticky = Reflect.apply(natives[1], natives[2], []) === true;
 		} else {
 			const activation = client.global.navigator.userActivation;
 			active = activation?.isActive === true;

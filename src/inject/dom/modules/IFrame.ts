@@ -30,7 +30,6 @@ import { hiddenMutation, markerPrefix } from './MutationObserver';
 import NavigationHintModule from './NavigationHint';
 
 const FRAME_ATTR_ARGS: [string][] = [['src'], ['srcdoc'], ['data']];
-const EMPTY: unknown[] = [];
 const ABOUT_BLANK_RE = /^\s*about:blank\s*$/i;
 const INLINE_TOKEN_RE = /\/inline:([\w-]{22})\//;
 const isHttpProtocol = (protocol: string): boolean =>
@@ -463,13 +462,13 @@ export default class IFrameModule extends Module<DocumentClient> {
 				// (freshContext.ts): its load is the inject's own
 				if (swappingFrames.has(target as Element)) {
 					swappingFrames.delete(target as Element);
-					Reflect.apply(stopImmediate, event, EMPTY);
+					Reflect.apply(stopImmediate, event, []);
 					return;
 				}
 				try {
 					const child = get.call(target) as Record<string, any> | null;
 					if (child?.[moduleClient.names.client]?.shellPending === true)
-						Reflect.apply(stopImmediate, event, EMPTY);
+						Reflect.apply(stopImmediate, event, []);
 				} catch (error) {
 					// another origin's document: not a shell of ours
 				}
@@ -491,7 +490,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 				!(target instanceof global.HTMLFrameElement)
 			)
 				return;
-			Reflect.apply(stopImmediate, event, EMPTY);
+			Reflect.apply(stopImmediate, event, []);
 			const to = (event as CustomEvent).detail;
 			if (
 				typeof to === 'string' &&

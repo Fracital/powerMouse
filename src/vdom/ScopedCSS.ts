@@ -8064,7 +8064,7 @@ export class ScopedStyleEngine {
 			}
 		}
 
-		matched.sort(compareMatchedRules);
+		if (matched.length > 1) matched.sort(compareMatchedRules);
 		return matched;
 	}
 

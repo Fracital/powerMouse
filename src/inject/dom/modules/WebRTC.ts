@@ -60,7 +60,6 @@ const defaultViewGet = Reflect.getOwnPropertyDescriptor(
 	'defaultView',
 )!.get!;
 const objectCreate = Object.create;
-const EMPTY: unknown[] = [];
 const captures: RtcContext['captures'] = {
 	mapEntries: Map.prototype.entries,
 	mapNext: (Reflect.getPrototypeOf(new Map().entries()) as { next: Function })
@@ -195,7 +194,7 @@ export default class WebRTCModule extends Module<DocumentClient> {
 		const existing =
 			bundleShared ??
 			tablesOf(() => client.parent) ??
-			tablesOf(() => openerGet && Reflect.apply(openerGet, global, EMPTY));
+			tablesOf(() => openerGet && Reflect.apply(openerGet, global, []));
 		const shared: SharedTables = existing ?? {
 			peers: new WeakMap(),
 			channels: new WeakMap(),
@@ -400,9 +399,9 @@ export default class WebRTCModule extends Module<DocumentClient> {
 		const gone = () => {
 			try {
 				const document =
-					documentGet && Reflect.apply(documentGet, global, EMPTY);
+					documentGet && Reflect.apply(documentGet, global, []);
 				return (
-					!document || Reflect.apply(defaultViewGet, document, EMPTY) === null
+					!document || Reflect.apply(defaultViewGet, document, []) === null
 				);
 			} catch (error) {
 				return true;
@@ -418,9 +417,9 @@ export default class WebRTCModule extends Module<DocumentClient> {
 		// would keep this document alive with the tables
 		try {
 			if (existing) {
-				const entries = Reflect.apply(setValues, shared.installs, EMPTY);
+				const entries = Reflect.apply(setValues, shared.installs, []);
 				for (;;) {
-					const step = Reflect.apply(setIteratorNext, entries, EMPTY) as {
+					const step = Reflect.apply(setIteratorNext, entries, []) as {
 						done: boolean;
 						value: WeakRef<() => void>;
 					};

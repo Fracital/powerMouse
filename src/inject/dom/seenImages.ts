@@ -3,7 +3,6 @@ import type DocumentClient from './Client';
 import type { addDocumentOpenListener } from './Client';
 import type { seenImageNatives } from './seenImageNatives';
 
-const EMPTY: [] = [];
 
 /**
  * Chrome raises an image's request to a fetch's urgency once the image is
@@ -48,7 +47,7 @@ export function seenImages(
 		intersecting,
 	] = natives;
 	const read = (get: () => unknown, that: object) =>
-		Reflect.apply(get, that, EMPTY);
+		Reflect.apply(get, that, []);
 	/**
 	 * whether the document still parses or has an image still loading
 	 * (readyState alone will not do: a proxied document reads complete
@@ -106,7 +105,7 @@ export function seenImages(
 	const stop = () => {
 		// an image or a document.open() since: watched again
 		if (loading()) return tick();
-		if (observer) Reflect.apply(disconnect, observer, EMPTY);
+		if (observer) Reflect.apply(disconnect, observer, []);
 		observer = null;
 		running = false;
 	};
@@ -120,7 +119,7 @@ export function seenImages(
 	const stopArgs = [stop];
 	const nextStopArgs = [() => Reflect.apply(frame, global, stopArgs)];
 	const start = () => {
-		if (observer) Reflect.apply(disconnect, observer, EMPTY);
+		if (observer) Reflect.apply(disconnect, observer, []);
 		observer = null;
 		scanned = 0;
 		if (running) return;

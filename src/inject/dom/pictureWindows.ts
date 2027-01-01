@@ -13,7 +13,6 @@ type Wrap = (
 	handler: (target: any, that: unknown, args: unknown[]) => unknown,
 ) => any;
 
-const EMPTY: [] = [];
 
 export function pictureWindows(
 	realm: Record<string, any>,
@@ -48,7 +47,7 @@ export function pictureWindows(
 			Reflect.defineProperty(owner, 'window', {
 				...descriptor,
 				get: wrap(descriptor.get, (target, that) =>
-					adopt(Reflect.apply(target, that, EMPTY)),
+					adopt(Reflect.apply(target, that, [])),
 				),
 			});
 	};

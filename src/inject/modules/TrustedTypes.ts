@@ -120,7 +120,7 @@ export default class TrustedTypesModule extends Module<Client> {
 				value !== null &&
 				Reflect.apply(is[kind], factory, [value])
 			)
-				return Reflect.apply(text[kind]!, value, EMPTY) as string;
+				return Reflect.apply(text[kind]!, value, []) as string;
 			const written = convert(value);
 			// code made from a string runs only as the policy's identical string
 			const code = sink === 'eval' || sink === 'Function';

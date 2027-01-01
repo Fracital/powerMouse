@@ -19,7 +19,6 @@ import { nativeGetAttribute } from './Client';
 import type DocumentClient from './Client';
 import { nativeNodeType } from './cloneNode';
 
-const EMPTY: [] = [];
 const MARK_RE = /^\/\*(.+?)\*\//;
 
 /** the handlers a body's attributes give its window, besides those of the body's own interface */
@@ -53,7 +52,7 @@ export function hookHandlerName(client: DocumentClient, name: string) {
 	let reader = readers.get(client);
 	if (!reader) {
 		reader = (target, that) => {
-			const value = Reflect.apply(target, that, EMPTY);
+			const value = Reflect.apply(target, that, []);
 			if (value === null) return value;
 			const [nameArg, windows] = names.get(target)!;
 			return read(client, nameArg, windows, value, that);
@@ -113,7 +112,7 @@ function read(
 		element =
 			that === g
 				? g.document.body
-				: Reflect.apply(nativeNodeType, that, EMPTY) === 1
+				: Reflect.apply(nativeNodeType, that, []) === 1
 					? (that as Element)
 					: null;
 	} catch (error) {

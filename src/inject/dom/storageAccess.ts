@@ -142,7 +142,7 @@ function storageAccessMember(
 						client.firstPartyNativeKey,
 					]);
 				}
-				return Reflect.apply(taken[name]!, manager, EMPTY);
+				return Reflect.apply(taken[name]!, manager, []);
 			})();
 		case 'createObjectURL': {
 			// the browser's own URL checks the argument, and goes at once

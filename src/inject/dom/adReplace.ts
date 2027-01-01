@@ -224,13 +224,13 @@ export function createAdReplace(
 	};
 
 	const tagOf = (el: Element): string =>
-		String(Reflect.apply(natives.tagName, el, EMPTY) || '').toUpperCase();
+		String(Reflect.apply(natives.tagName, el, []) || '').toUpperCase();
 
 	const parentOf = (el: Element): Element | null =>
-		Reflect.apply(natives.parentElement, el, EMPTY) as Element | null;
+		Reflect.apply(natives.parentElement, el, []) as Element | null;
 
 	const connected = (el: Element): boolean =>
-		Boolean(Reflect.apply(natives.isConnected, el, EMPTY));
+		Boolean(Reflect.apply(natives.isConnected, el, []));
 
 	const contains = (outer: Element, inner: Element): boolean =>
 		Boolean(Reflect.apply(natives.contains, outer, [inner]));
@@ -263,7 +263,7 @@ export function createAdReplace(
 		// Never replace containers holding semantic content or video players
 		if (hasAny(el, ['article,main,video,form'])) return true;
 		const text = String(
-			Reflect.apply(natives.textContent, el, EMPTY) || '',
+			Reflect.apply(natives.textContent, el, []) || '',
 		).trim();
 		if (text.length > MAX_CONTENT_TEXT) return true;
 		// Check computed style for fixed fullscreen overlays (including display:none)
@@ -414,7 +414,7 @@ export function createAdReplace(
 		record.revealed = false;
 		if (record.host) {
 			try {
-				Reflect.apply(natives.remove, record.host, EMPTY);
+				Reflect.apply(natives.remove, record.host, []);
 			} catch {
 				// already detached
 			}
@@ -610,7 +610,7 @@ export function createAdReplace(
 		}
 		for (let i = 0; i < pendingRemovals.length; i++) {
 			try {
-				Reflect.apply(natives.remove, pendingRemovals[i]!, EMPTY);
+				Reflect.apply(natives.remove, pendingRemovals[i]!, []);
 			} catch {
 				// already detached
 			}
@@ -954,7 +954,7 @@ export function createAdReplace(
 						let next: Window | null;
 						try {
 							next = getParent
-								? (Reflect.apply(getParent, cur, EMPTY) as Window | null)
+								? (Reflect.apply(getParent, cur, []) as Window | null)
 								: cur.parent;
 						} catch {
 							break;

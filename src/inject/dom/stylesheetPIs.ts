@@ -47,7 +47,7 @@ const EMPTY: [] = [];
 const typeOf = (node: unknown): number | null => {
 	if (typeof node !== 'object' || node === null) return null;
 	try {
-		return Reflect.apply(nodeTypeGet, node, EMPTY) as number;
+		return Reflect.apply(nodeTypeGet, node, []) as number;
 	} catch (error) {
 		return null;
 	}
@@ -56,7 +56,7 @@ const typeOf = (node: unknown): number | null => {
 /** whether `node` is an xml-stylesheet PI, whose edits are made here */
 export const isStylesheetPI = (node: unknown): node is ProcessingInstruction =>
 	typeOf(node) === 7 &&
-	Reflect.apply(nodeNameGet, node, EMPTY) === 'xml-stylesheet';
+	Reflect.apply(nodeNameGet, node, []) === 'xml-stylesheet';
 
 const cores = new LazyWeakMap<
 	DocumentClient,
@@ -78,7 +78,7 @@ export function landStylesheetPIs(client: DocumentClient, node: unknown) {
 	const type = typeOf(node);
 	// routed as it lands: its parent is the document only after
 	if (type === 7) {
-		if (Reflect.apply(nodeNameGet, node, EMPTY) !== 'xml-stylesheet') return;
+		if (Reflect.apply(nodeNameGet, node, []) !== 'xml-stylesheet') return;
 		const pi = node as ProcessingInstruction;
 		const core = stylesheetPIs(client);
 		core.settle(pi, core.pageOf(pi), true);

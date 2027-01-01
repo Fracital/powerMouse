@@ -32,7 +32,6 @@ const scriptTextSet = Reflect.getOwnPropertyDescriptor(
 	HTMLScriptElement.prototype,
 	'text',
 )!.set!;
-const EMPTY: unknown[] = [];
 // (with no prototype: the init's other members are read from it,
 // and a getter of the page's on Object.prototype would run)
 const CLOSED_SHADOW_ARGS = [
@@ -97,7 +96,7 @@ export function createRewriterRealm(
 		// as its markup comes, and its first rewrite is the top's first need
 		// of the library: what goes in is its root for as long as this runs)
 		root =
-			(Reflect.apply(documentElementGet, document, EMPTY) as Element | null) ??
+			(Reflect.apply(documentElementGet, document, []) as Element | null) ??
 			document;
 		const frame = Reflect.apply(createElement, document, [
 			'iframe',
@@ -112,11 +111,11 @@ export function createRewriterRealm(
 			placed = host;
 		} else placed = frame;
 		Reflect.apply(appendChild, root, [placed]);
-		const realm = Reflect.apply(contentWindowGet, frame, EMPTY) as
+		const realm = Reflect.apply(contentWindowGet, frame, []) as
 			(typeof globalThis & { eval: (code: string) => unknown }) | null;
 		if (!realm) return null;
 		// the library's own text, which names nothing of this bundle's
-		const source = `(${Reflect.apply(toSource, factory, EMPTY)})`;
+		const source = `(${Reflect.apply(toSource, factory, [])})`;
 		const make =
 			nonce === null
 				? realm.eval(trustedScript(source))
@@ -169,7 +168,7 @@ export function libraryFactoryFromScript(
 		// (a document just opened has no root yet, while the page is written
 		// as its markup comes: the script is its root for as long as it runs)
 		root =
-			(Reflect.apply(documentElementGet, document, EMPTY) as Element | null) ??
+			(Reflect.apply(documentElementGet, document, []) as Element | null) ??
 			document;
 		script = Reflect.apply(createElement, document, ['script']) as Element;
 		Reflect.apply(setAttribute, script, ['nonce', nonce]);

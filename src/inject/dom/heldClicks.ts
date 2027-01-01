@@ -23,7 +23,6 @@ export interface HeldClicks {
 }
 
 const made = new LazyWeakMap<DocumentClient, HeldClicks>();
-const EMPTY: unknown[] = [];
 
 /** the held clicks of `client`'s realm (its hooks are made at the first call) */
 export function heldClicks(client: DocumentClient): HeldClicks {
@@ -87,7 +86,7 @@ export function heldClicks(client: DocumentClient): HeldClicks {
 	const holder: HeldClicks = {
 		hold(event, then) {
 			ours.add(event);
-			Reflect.apply(nativePreventDefault, event, EMPTY);
+			Reflect.apply(nativePreventDefault, event, []);
 			// after the click has gone through every listener of the page
 			Reflect.apply(setTimeout, global, [
 				() => {
