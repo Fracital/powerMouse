@@ -245,7 +245,26 @@ function cloneBytes(data: ArrayBuffer | ArrayBufferView): Uint8Array {
 	);
 }
 
+let cachedUtf8Encoder: TextEncoder | null | undefined;
+let cachedUtf8Decoder: TextDecoder | null | undefined;
+
+function getUtf8Encoder(): TextEncoder | null {
+	if (cachedUtf8Encoder !== undefined) return cachedUtf8Encoder;
+	cachedUtf8Encoder =
+		typeof TextEncoder === 'function' ? new TextEncoder() : null;
+	return cachedUtf8Encoder;
+}
+
+function getUtf8Decoder(): TextDecoder | null {
+	if (cachedUtf8Decoder !== undefined) return cachedUtf8Decoder;
+	cachedUtf8Decoder =
+		typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
+	return cachedUtf8Decoder;
+}
+
 function encodeUtf8Bytes(text: string): Uint8Array {
+	const enc = getUtf8Encoder();
+	if (enc !== null) return enc.encode(text);
 	const out: number[] = [];
 	for (let i = 0; i < text.length; i++) {
 		let cp = text.charCodeAt(i);
@@ -279,6 +298,8 @@ function encodeUtf8Bytes(text: string): Uint8Array {
 }
 
 function decodeUtf8Bytes(bytes: Uint8Array): string {
+	const dec = getUtf8Decoder();
+	if (dec !== null) return dec.decode(bytes);
 	let out = '';
 	let i = 0;
 	while (i < bytes.length) {
