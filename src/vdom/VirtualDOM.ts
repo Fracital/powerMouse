@@ -14279,13 +14279,13 @@ function applyImplicitOpenRules(
 ): boolean {
 	if (inSvg || stack.length <= 1) return false;
 	let changed = false;
-	if (tagName === 'a') {
+	if (tagName === 'a' || tagName === 'button') {
 		for (let i = stack.length - 1; i >= 1; i--) {
 			const node = stack[i];
 			if (!(node instanceof VirtualElement)) break;
 			if (node.namespaceURI !== HTML_NS) break;
 			const name = node.localName;
-			if (name === 'a') {
+			if (name === tagName) {
 				stack.length = i;
 				changed = true;
 				break;
