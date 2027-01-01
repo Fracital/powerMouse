@@ -261,11 +261,13 @@ class StageIndex {
 			map: Map<number, Entry[]>,
 		) => {
 			if (!domains) return false;
-			const keys = new Set(domains.map(bucketKey));
-			keys.delete('');
-			if (!keys.size) return false;
-			for (const key of new Set([...keys].map(domainHash)))
-				this.file(map, key, entry);
+			const hashes = new Set<number>();
+			for (let i = 0; i < domains.length; i++) {
+				const key = bucketKey(domains[i]);
+				if (key !== '') hashes.add(domainHash(key));
+			}
+			if (!hashes.size) return false;
+			for (const hash of hashes) this.file(map, hash, entry);
 			return true;
 		};
 		const byDomains = () =>

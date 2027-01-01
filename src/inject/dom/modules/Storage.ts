@@ -941,9 +941,21 @@ export default class StorageModule extends Module<DocumentClient> {
 				},
 				ownKeys: (target) => {
 					const ownKeys = Reflect.ownKeys(target);
+					const keys = storageKeys(directory);
+					if (!keys.length) return ownKeys;
+					if (!ownKeys.length) return keys;
 
 					// almost EXACTLY how ownKeys works on Storage instances
-					return [...new Set([...ownKeys, ...storageKeys(directory)])];
+					const seen = new Set<string | symbol>(ownKeys);
+					const out = ownKeys.slice();
+					for (let i = 0; i < keys.length; i++) {
+						const k = keys[i];
+						if (!seen.has(k)) {
+							seen.add(k);
+							out.push(k);
+						}
+					}
+					return out;
 				},
 			});
 
