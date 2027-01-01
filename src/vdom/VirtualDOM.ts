@@ -9115,7 +9115,7 @@ export class VirtualDocument extends VirtualNode {
 		return this.allocateId();
 	}
 
-	private static readonly DETACHED_STRONG_CACHE_LIMIT = 128;
+	private static readonly DETACHED_STRONG_CACHE_LIMIT = 512;
 
 	private registerDetachedNode(node: VirtualNode): void {
 		if (this._skipDetachedRegister) {
