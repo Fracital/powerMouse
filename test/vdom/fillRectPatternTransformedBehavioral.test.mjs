@@ -87,7 +87,7 @@ test('transformed fillRect pattern source-over fast path matches sample + _blend
 			if (!useRef) {
 				ctx.fillRect(2, 2, 36, 28);
 			} else {
-				const clipMask = ctx._state.clipMask;
+				const clipMask = ctx._ensureClipMask();
 				for (let py = 2; py < 30; py++) {
 					for (let px = 2; px < 38; px++) {
 						const pIdx = py * w + px;

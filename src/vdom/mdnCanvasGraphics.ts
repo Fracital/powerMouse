@@ -4094,6 +4094,7 @@ interface Context2DState {
 	textRendering: string;
 	lang: string;
 	clipMask: Uint8Array | null;
+	clipRect: [number, number, number, number] | null;
 }
 
 function createDefaultState(): Context2DState {
@@ -4133,6 +4134,7 @@ function createDefaultState(): Context2DState {
 		textRendering: 'auto',
 		lang: 'inherit',
 		clipMask: null,
+		clipRect: null,
 	};
 }
 
@@ -4145,7 +4147,69 @@ function cloneState(s: Context2DState): Context2DState {
 		shadowColorRgba: { ...s.shadowColorRgba },
 		lineDash: s.lineDash.slice(),
 		clipMask: s.clipMask,
+		clipRect: s.clipRect
+			? [s.clipRect[0], s.clipRect[1], s.clipRect[2], s.clipRect[3]]
+			: null,
 	};
+}
+
+function extractAxisAlignedClipRect(
+	subpaths: Subpath[],
+	transform: Float64Array | null,
+	w: number,
+	h: number,
+): [number, number, number, number] | null {
+	let sp: Subpath | null = null;
+	for (let i = 0; i < subpaths.length; i++) {
+		if (subpaths[i].points.length < 2) continue;
+		if (sp !== null) return null;
+		sp = subpaths[i];
+	}
+	if (!sp) return [1, 1, 0, 0];
+	const pts = sp.points;
+	const len = pts.length;
+	const isClosed4 = sp.closed && len === 4;
+	const isClosed5 =
+		len === 5 && pts[4].x === pts[0].x && pts[4].y === pts[0].y;
+	if (!isClosed4 && !isClosed5) return null;
+	const ma = transform ? transform[0] : 1;
+	const mb = transform ? transform[1] : 0;
+	const mc = transform ? transform[2] : 0;
+	const md = transform ? transform[3] : 1;
+	const me = transform ? transform[4] : 0;
+	const mf = transform ? transform[5] : 0;
+	if (mb !== 0 || mc !== 0) return null;
+	let minX = Infinity;
+	let maxX = -Infinity;
+	let minY = Infinity;
+	let maxY = -Infinity;
+	let prevHoriz = -1;
+	for (let i = 0; i < 4; i++) {
+		const a = pts[i];
+		const b = pts[(i + 1) % 4];
+		const ax = a.x * ma + me;
+		const ay = a.y * md + mf;
+		const bx = b.x * ma + me;
+		const by = b.y * md + mf;
+		if (!Number.isFinite(ax) || !Number.isFinite(ay)) return null;
+		const isHoriz = ay === by;
+		const isVert = ax === bx;
+		if (isHoriz === isVert) return null;
+		const dir = isHoriz ? 1 : 0;
+		if (prevHoriz !== -1 && dir === prevHoriz) return null;
+		prevHoriz = dir;
+		if (ax < minX) minX = ax;
+		if (ax > maxX) maxX = ax;
+		if (ay < minY) minY = ay;
+		if (ay > maxY) maxY = ay;
+	}
+	if (minX >= maxX || minY >= maxY) return [1, 1, 0, 0];
+	const xStart = Math.max(0, Math.ceil(minX - 0.5));
+	const xEnd = Math.min(w - 1, Math.floor(maxX - 0.5));
+	const yStart = Math.max(0, Math.ceil(minY - 0.5));
+	const yEnd = Math.min(h - 1, Math.ceil(maxY - 0.5) - 1);
+	if (xStart > xEnd || yStart > yEnd) return [1, 1, 0, 0];
+	return [xStart, yStart, xEnd, yEnd];
 }
 
 interface CanvasOwner extends VirtualCanvasPixelSource {
@@ -4800,7 +4864,7 @@ export class VirtualCanvasRenderingContext2D {
 			if (xStart > xEnd || yStart > yEnd) return;
 
 			const buf = this.canvas.getPixelBuffer();
-			const clipMask = this._state.clipMask;
+			const clipMask = this._ensureClipMask();
 			if (!clipMask) {
 				if (
 					xStart === 0 &&
@@ -4960,7 +5024,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				for (let py = yStart; py <= yEnd; py++) {
 					const row = py * cw;
 					for (let px = xStart; px <= xEnd; px++) {
@@ -5098,7 +5162,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				for (let py = yStart; py <= yEnd; py++) {
 					const row = py * cw;
 					for (let px = xStart; px <= xEnd; px++) {
@@ -5266,7 +5330,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				if (srcA === 0) {
 					if (!clipMask) {
 						const xEndExcl = xEnd + 1;
@@ -5370,7 +5434,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				for (let py = yStart; py <= yEnd; py++) {
 					const row = py * cw;
 					for (let px = xStart; px <= xEnd; px++) {
@@ -5445,7 +5509,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				if (srcA === 0) {
 					if (!clipMask) {
 						const xEndExcl = xEnd + 1;
@@ -5533,7 +5597,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				for (let py = yStart; py <= yEnd; py++) {
 					const row = py * cw;
 					for (let px = xStart; px <= xEnd; px++) {
@@ -5610,7 +5674,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				for (let py = yStart; py <= yEnd; py++) {
 					const row = py * cw;
 					for (let px = xStart; px <= xEnd; px++) {
@@ -5666,7 +5730,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				if (srcA === 0) {
 					if (!clipMask) {
 						const xEndExcl = xEnd + 1;
@@ -5757,7 +5821,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				for (let py = yStart; py <= yEnd; py++) {
 					const row = py * cw;
 					for (let px = xStart; px <= xEnd; px++) {
@@ -5828,7 +5892,7 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._state.clipMask;
+				const clipMask = this._ensureClipMask();
 				if (keep === 0) {
 					if (!clipMask) {
 						const xEndExcl = xEnd + 1;
@@ -5885,10 +5949,17 @@ export class VirtualCanvasRenderingContext2D {
 			const right = x0 < x1 ? x1 : x0;
 			const top = y0 < y1 ? y0 : y1;
 			const bottom = y0 < y1 ? y1 : y0;
-			const xStart = Math.max(0, Math.ceil(left - 0.5));
-			const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
-			const yStart = Math.max(0, Math.ceil(top - 0.5));
-			const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			let xStart = Math.max(0, Math.ceil(left - 0.5));
+			let xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+			let yStart = Math.max(0, Math.ceil(top - 0.5));
+			let yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			const clipRect = this._state.clipRect;
+			if (clipRect) {
+				if (clipRect[0] > xStart) xStart = clipRect[0];
+				if (clipRect[1] > yStart) yStart = clipRect[1];
+				if (clipRect[2] < xEnd) xEnd = clipRect[2];
+				if (clipRect[3] < yEnd) yEnd = clipRect[3];
+			}
 			if (xStart > xEnd || yStart > yEnd) return;
 
 			const fc = this._state.fillColor;
@@ -6103,7 +6174,7 @@ export class VirtualCanvasRenderingContext2D {
 			IS_LITTLE_ENDIAN &&
 			this._state.fillStyle instanceof VirtualCanvasGradient
 		) {
-			const clipMask = this._state.clipMask;
+			const clipMask = this._ensureClipMask();
 			const grad = this._state.fillStyle;
 			const stops = grad._getStops();
 			const stopCount = stops.length;
@@ -6755,7 +6826,7 @@ export class VirtualCanvasRenderingContext2D {
 					w,
 					h,
 					this._state.globalAlpha,
-					this._state.clipMask,
+					this._ensureClipMask(),
 				)
 			) {
 				return;
@@ -6771,7 +6842,7 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.fillStyle._isIdentityTransform() &&
 			this._state.fillStyle.source !== this.canvas
 		) {
-			const clipMask = this._state.clipMask;
+			const clipMask = this._ensureClipMask();
 			const pat = this._state.fillStyle;
 			const src = pat.source;
 			const sw = src.width;
@@ -6987,6 +7058,7 @@ export class VirtualCanvasRenderingContext2D {
 			m[2] === 0 &&
 			m[3] === 1 &&
 			!st.clipMask &&
+			!st.clipRect &&
 			st.lineDash.length === 0 &&
 			st.lineCap !== 'round' &&
 			st.globalCompositeOperation === 'source-over' &&
@@ -7369,6 +7441,26 @@ export class VirtualCanvasRenderingContext2D {
 		}
 	}
 
+	private _ensureClipMask(): Uint8Array | null {
+		const st = this._state;
+		if (st.clipMask) return st.clipMask;
+		const r = st.clipRect;
+		if (!r) return null;
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		const mask = new Uint8Array(w * h);
+		const x0 = Math.max(0, r[0]);
+		const y0 = Math.max(0, r[1]);
+		const x1 = Math.min(w - 1, r[2]);
+		const y1 = Math.min(h - 1, r[3]);
+		for (let py = y0; py <= y1; py++) {
+			mask.fill(1, py * w + x0, py * w + x1 + 1);
+		}
+		st.clipMask = mask;
+		st.clipRect = null;
+		return mask;
+	}
+
 	clip(
 		pathOrRule?: VirtualPath2D | VirtualCanvasFillRule,
 		maybeRule?: VirtualCanvasFillRule,
@@ -7383,13 +7475,30 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		const w = this.canvas.width;
 		const h = this.canvas.height;
-		const nextMask = new Uint8Array(w * h);
 		const subpaths = path ? path.getSubpaths() : this._path.getSubpaths();
 		const transform =
 			path && !isIdentity2D(this._state.matrix) ? this._state.matrix : null;
+		if (!this._state.clipMask) {
+			const rect = extractAxisAlignedClipRect(subpaths, transform, w, h);
+			if (rect) {
+				const prevRect = this._state.clipRect;
+				if (prevRect) {
+					const x0 = prevRect[0] > rect[0] ? prevRect[0] : rect[0];
+					const y0 = prevRect[1] > rect[1] ? prevRect[1] : rect[1];
+					const x1 = prevRect[2] < rect[2] ? prevRect[2] : rect[2];
+					const y1 = prevRect[3] < rect[3] ? prevRect[3] : rect[3];
+					this._state.clipRect =
+						x0 > x1 || y0 > y1 ? [1, 1, 0, 0] : [x0, y0, x1, y1];
+				} else {
+					this._state.clipRect = rect;
+				}
+				return;
+			}
+		}
+		const prev = this._ensureClipMask();
+		const nextMask = new Uint8Array(w * h);
 		this._rasterizeFillMaskSpan(nextMask, subpaths, rule, transform);
-		if (this._state.clipMask) {
-			const prev = this._state.clipMask;
+		if (prev) {
 			const byteLen = nextMask.length;
 			const wordLen = byteLen >>> 2;
 			if (
@@ -7412,6 +7521,7 @@ export class VirtualCanvasRenderingContext2D {
 			}
 		}
 		this._state.clipMask = nextMask;
+		this._state.clipRect = null;
 	}
 
 	isPointInPath(
@@ -7552,7 +7662,7 @@ export class VirtualCanvasRenderingContext2D {
 
 		const w = this.canvas.width;
 		const h = this.canvas.height;
-		const clipMask = this._state.clipMask;
+		const clipMask = this._ensureClipMask();
 		const m = this._state.matrix;
 
 		if (
@@ -8013,7 +8123,7 @@ export class VirtualCanvasRenderingContext2D {
 		const imgH = image.height;
 		const cw = this.canvas.width;
 		const ch = this.canvas.height;
-		const clipMask = this._state.clipMask;
+		const clipMask = this._ensureClipMask();
 		const globalAlpha = this._state.globalAlpha;
 		const m = this._state.matrix;
 		const drawOp = this._state.globalCompositeOperation;
@@ -11783,7 +11893,7 @@ export class VirtualCanvasRenderingContext2D {
 		if (edgeCount === 0) return;
 		const yStart = Math.max(0, Math.floor(minY));
 		const yEnd = Math.min(h - 1, Math.ceil(maxY));
-		const clipMask = this._state.clipMask;
+		const clipMask = this._ensureClipMask();
 		const isEvenOdd = rule === 'evenodd';
 		const buf = this.canvas.getPixelBuffer();
 		const rByte = clampByte(r);
@@ -13462,7 +13572,7 @@ export class VirtualCanvasRenderingContext2D {
 		const style = this._state.fillStyle;
 		const op = this._state.globalCompositeOperation;
 		const ga = this._state.globalAlpha;
-		const clipMask = this._state.clipMask;
+		const clipMask = this._ensureClipMask();
 		const left = w < 0 ? x + w : x;
 		const right = w < 0 ? x : x + w;
 		const top = h < 0 ? y + h : y;
@@ -14555,7 +14665,7 @@ export class VirtualCanvasRenderingContext2D {
 			op !== 'destination-atop';
 		const patGaScale = this._state.globalAlpha / 255;
 		const ga = this._state.globalAlpha;
-		const clipMask = this._state.clipMask;
+		const clipMask = this._ensureClipMask();
 		const isEvenOdd = rule === 'evenodd';
 		const edgeX0: number[] = [];
 		const edgeY0: number[] = [];
@@ -15068,7 +15178,7 @@ export class VirtualCanvasRenderingContext2D {
 		if (edgeCount === 0) return;
 		const yStart = Math.max(0, Math.floor(minY));
 		const yEnd = Math.min(h - 1, Math.ceil(maxY));
-		const clipMask = ignoreClip ? null : this._state.clipMask;
+		const clipMask = ignoreClip ? null : this._ensureClipMask();
 		const isEvenOdd = rule === 'evenodd';
 		const crossX: number[] = [];
 		const crossDir: number[] = [];
@@ -16306,7 +16416,7 @@ export class VirtualCanvasRenderingContext2D {
 		const ux = len > 0 ? dx / len : 1;
 		const uy = len > 0 ? dy / len : 0;
 		const cap = this._state.lineCap;
-		const clipMask = this._state.clipMask;
+		const clipMask = this._ensureClipMask();
 		const alpha = this._state.globalAlpha;
 
 		const strokeOp = this._state.globalCompositeOperation;
