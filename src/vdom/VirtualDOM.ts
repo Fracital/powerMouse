@@ -6582,10 +6582,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this._ownerDocument?._updateIdIndex(this, prev, next);
 			}
 		}
-		if (key === 'class') {
+		if (key === 'class' && this.isConnected) {
 			this._ownerDocument?._bumpClassCache(prev, next);
 		}
-		if (this._ownerDocument && this._ownerDocument._attrQueryNames.size > 0) {
+		if (
+			this._ownerDocument &&
+			this._ownerDocument._attrQueryNames.size > 0 &&
+			this.isConnected
+		) {
 			this._ownerDocument._bumpAttrCache(key);
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
@@ -6738,10 +6742,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this._ownerDocument?._updateIdIndex(this, prev, null);
 			}
 		}
-		if (key === 'class') {
+		if (key === 'class' && this.isConnected) {
 			this._ownerDocument?._bumpClassCache(prev, null);
 		}
-		if (this._ownerDocument && this._ownerDocument._attrQueryNames.size > 0) {
+		if (
+			this._ownerDocument &&
+			this._ownerDocument._attrQueryNames.size > 0 &&
+			this.isConnected
+		) {
 			this._ownerDocument._bumpAttrCache(key);
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
