@@ -39,10 +39,20 @@ export default class WorkerLocationModule extends Module<WorkerClient> {
 			'href',
 		)!.get!;
 
-		// the URL the worker should believe it runs at
+		// the URL the worker should believe it runs at; cached by locationHref
+		// because client.url allocates a fresh StompURL and parses a new URL on
+		// every read, and all callers below only read URL getters.
+		let cachedHref = '';
+		let cachedUrl: URL | undefined;
 		const spoofed = (): URL => {
 			const real = String(Reflect.apply(nativeHref, nativeLocation, []));
-			const page = client.url.url;
+			const href = client.locationHref;
+			let page = cachedUrl;
+			if (!page || cachedHref !== href) {
+				cachedHref = href;
+				page = client.url.url;
+				cachedUrl = page;
+			}
 			// (offline.html's worker of a route runs from a blob: URL that
 			// names the route: Client.ts #decodeLocation)
 			if (
@@ -52,7 +62,7 @@ export default class WorkerLocationModule extends Module<WorkerClient> {
 				const slash = real.lastIndexOf('/');
 				return new URL(`blob:${page.origin}${real.slice(slash)}`);
 			}
-			return new URL(client.url.toString());
+			return page;
 		};
 
 		// rewritten code reads `location` through the access API, which hands
