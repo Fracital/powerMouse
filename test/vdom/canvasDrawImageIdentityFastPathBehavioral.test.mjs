@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import esbuild from 'esbuild';
+
+async function loadModule() {
+	const result = await esbuild.build({
+		stdin: {
+			contents: `
+				export {
+					VirtualOffscreenCanvas,
+					VirtualImageData,
+				} from './src/vdom/mdnCanvasGraphics.ts';
+			`,
+			resolveDir: process.cwd(),
+			loader: 'ts',
+		},
+		bundle: true,
+		format: 'esm',
+		write: false,
+		platform: 'node',
+	});
+	return import(
+		`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}#${Math.random()}`
+	);
+}
+
+function makePatternCanvas(
+	VirtualOffscreenCanvas,
+	VirtualImageData,
+	w,
+	h,
+	translucent = false,
+) {
+	const c = new VirtualOffscreenCanvas(w, h);
+	const ctx = c.getContext('2d');
+	const img = new VirtualImageData(w, h);
+	for (let i = 0; i < img.data.length; i += 4) {
+		const p = i >>> 2;
+		img.data[i] = (p * 41) & 255;
+		img.data[i + 1] = (p * 83 + 17) & 255;
+		img.data[i + 2] = (p * 127 + 53) & 255;
+		img.data[i + 3] = translucent
+			? p % 3 === 0
+				? 0
+				: p % 2 === 0
+					? 128
+					: 255
+			: 255;
+	}
+	ctx.putImageData(img, 0, 0);
+	return c;
+}
+
+test('drawImage 1:1 identity fast path matches fallback path for opaque, translucent, clipped, sub-rect, and alpha cases', async () => {
+	const { VirtualOffscreenCanvas, VirtualImageData } = await loadModule();
+	const src = makePatternCanvas(
+		VirtualOffscreenCanvas,
+		VirtualImageData,
+		64,
+		64,
+		true,
+	);
+
+	const runCase = (fn, useFallback) => {
+		const dst = new VirtualOffscreenCanvas(64, 64);
+		const ctx = dst.getContext('2d');
+		ctx.fillStyle = 'rgba(40, 80, 120, 0.7)';
+		ctx.fillRect(0, 0, 64, 64);
+		if (useFallback) {
+			// Tiny sub-pixel translate forces the general matrix path.
+			ctx.translate(0.0001, 0);
+		}
+		fn(ctx);
+		return dst.getPixelBuffer();
+	};
+
+	// Full 1:1 draw at origin.
+	const fast1 = runCase((c) => c.drawImage(src, 0, 0), false);
+	const slow1 = runCase((c) => c.drawImage(src, 0, 0), true);
+	assert.deepEqual(fast1, slow1);
+
+	// Clipped negative offset.
+	const fast2 = runCase((c) => c.drawImage(src, -10, -12), false);
+	const slow2 = runCase((c) => c.drawImage(src, -10, -12), true);
+	assert.deepEqual(fast2, slow2);
+
+	// Sub-rect 1:1 copy.
+	const fast3 = runCase(
+		(c) => c.drawImage(src, 8, 10, 32, 28, 20, 18, 32, 28),
+		false,
+	);
+	const slow3 = runCase(
+		(c) => c.drawImage(src, 8, 10, 32, 28, 20, 18, 32, 28),
+		true,
+	);
+	assert.deepEqual(fast3, slow3);
+
+	// Completely outside canvas.
+	const fast4 = runCase((c) => c.drawImage(src, 100, 100), false);
+	const slow4 = runCase((c) => c.drawImage(src, 100, 100), true);
+	assert.deepEqual(fast4, slow4);
+});
+
+test('drawImage 1:1 identity fast path beats general matrix path on 64x64 (15r paired/rotated)', async () => {
+	const { VirtualOffscreenCanvas, VirtualImageData } = await loadModule();
+	const src = makePatternCanvas(
+		VirtualOffscreenCanvas,
+		VirtualImageData,
+		64,
+		64,
+		false,
+	);
+	const dstFast = new VirtualOffscreenCanvas(64, 64);
+	const ctxFast = dstFast.getContext('2d');
+	const dstSlow = new VirtualOffscreenCanvas(64, 64);
+	const ctxSlow = dstSlow.getContext('2d');
+	ctxSlow.translate(0.0001, 0);
+
+	const bufF = dstFast.getPixelBuffer();
+	const bufS = dstSlow.getPixelBuffer();
+	const iters = 40;
+	let sink = 0;
+	for (let i = 0; i < 10; i++) {
+		ctxFast.drawImage(src, 0, 0);
+		ctxSlow.drawImage(src, 0, 0);
+		sink += bufF[0] + bufS[0];
+	}
+	const tf = [];
+	const ts = [];
+	for (let r = 0; r < 15; r++) {
+		const mf = () => {
+			const t0 = performance.now();
+			for (let i = 0; i < iters; i++) {
+				ctxFast.drawImage(src, 0, 0);
+				sink += bufF[0];
+			}
+			return ((performance.now() - t0) * 1000) / iters;
+		};
+		const ms = () => {
+			const t0 = performance.now();
+			for (let i = 0; i < iters; i++) {
+				ctxSlow.drawImage(src, 0, 0);
+				sink += bufS[0];
+			}
+			return ((performance.now() - t0) * 1000) / iters;
+		};
+		if (r % 2 === 0) {
+			ts.push(ms());
+			tf.push(mf());
+		} else {
+			tf.push(mf());
+			ts.push(ms());
+		}
+	}
+	ts.sort((a, b) => a - b);
+	tf.sort((a, b) => a - b);
+	assert.ok(sink >= 0);
+	assert.ok(
+		tf[7] < ts[7],
+		`64x64: expected fast drawImage p50 (${tf[7].toFixed(2)}us) < general p50 (${ts[7].toFixed(2)}us)`,
+	);
+});

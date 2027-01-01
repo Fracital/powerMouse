@@ -4970,6 +4970,77 @@ export class VirtualCanvasRenderingContext2D {
 		const imgH = image.height;
 		const cw = this.canvas.width;
 		const ch = this.canvas.height;
+		const clipMask = this._state.clipMask;
+		const globalAlpha = this._state.globalAlpha;
+		if (
+			!clipMask &&
+			this._state.globalCompositeOperation === 'source-over' &&
+			globalAlpha === 1 &&
+			isIdentity2D(this._state.matrix) &&
+			image !== this.canvas &&
+			sw > 0 &&
+			sh > 0 &&
+			dw === sw &&
+			dh === sh &&
+			(sx | 0) === sx &&
+			(sy | 0) === sy &&
+			(dx | 0) === dx &&
+			(dy | 0) === dy &&
+			(dw | 0) === dw &&
+			(dh | 0) === dh
+		) {
+			const clipX0 = Math.max(0, -sx, -dx);
+			const clipY0 = Math.max(0, -sy, -dy);
+			const clipX1 = Math.min(sw, imgW - sx, cw - dx);
+			const clipY1 = Math.min(sh, imgH - sy, ch - dy);
+			if (clipX0 < clipX1 && clipY0 < clipY1) {
+				const dstBuf = this.canvas.getPixelBuffer();
+				if (srcBuf !== dstBuf) {
+					const srcStride = imgW * 4;
+					const dstStride = cw * 4;
+					const copyW = clipX1 - clipX0;
+					let srcRowOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
+					let dstRowOff = (dy + clipY0) * dstStride + (dx + clipX0) * 4;
+					for (let row = clipY0; row < clipY1; row++) {
+						let sOff = srcRowOff;
+						let dOff = dstRowOff;
+						for (let col = 0; col < copyW; col++) {
+							const sa = srcBuf[sOff + 3];
+							if (sa === 255 || (sa !== 0 && dstBuf[dOff + 3] === 0)) {
+								dstBuf[dOff] = srcBuf[sOff];
+								dstBuf[dOff + 1] = srcBuf[sOff + 1];
+								dstBuf[dOff + 2] = srcBuf[sOff + 2];
+								dstBuf[dOff + 3] = sa;
+							} else if (sa !== 0) {
+								const srcA = sa / 255;
+								const dstA = dstBuf[dOff + 3] / 255;
+								const invSrcA = 1 - srcA;
+								const outA = srcA + dstA * invSrcA;
+								const invOutA = 1 / outA;
+								const dstW = dstA * invSrcA;
+								dstBuf[dOff] = clampByte(
+									(srcBuf[sOff] * srcA + dstBuf[dOff] * dstW) * invOutA,
+								);
+								dstBuf[dOff + 1] = clampByte(
+									(srcBuf[sOff + 1] * srcA + dstBuf[dOff + 1] * dstW) * invOutA,
+								);
+								dstBuf[dOff + 2] = clampByte(
+									(srcBuf[sOff + 2] * srcA + dstBuf[dOff + 2] * dstW) * invOutA,
+								);
+								dstBuf[dOff + 3] = clampByte(outA * 255);
+							}
+							sOff += 4;
+							dOff += 4;
+						}
+						srcRowOff += srcStride;
+						dstRowOff += dstStride;
+					}
+					return;
+				}
+			} else {
+				return;
+			}
+		}
 		const inv = this._ctmMatrix().inverse();
 		const ia = inv.a;
 		const ib = inv.b;
@@ -4985,8 +5056,6 @@ export class VirtualCanvasRenderingContext2D {
 		const maxX = Math.min(cw - 1, Math.ceil(Math.max(c0.x, c1.x, c2.x, c3.x)));
 		const minY = Math.max(0, Math.floor(Math.min(c0.y, c1.y, c2.y, c3.y)));
 		const maxY = Math.min(ch - 1, Math.ceil(Math.max(c0.y, c1.y, c2.y, c3.y)));
-		const clipMask = this._state.clipMask;
-		const globalAlpha = this._state.globalAlpha;
 
 		for (let py = minY; py <= maxY; py++) {
 			const ty = py + 0.5;
