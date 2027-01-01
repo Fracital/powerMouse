@@ -9399,4 +9399,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave1357_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x1357_1357;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (scripting: enabled) { @supports (backdrop-filter: blur(4px)) { .l\\:1[data-o=\"\u{00eb}\u{2614}\"] { flex-basis: calc(var(--fb, calc(4px + 9rem)) * 1); background: url(\"o\\27 p.svg\"); } } }",
+            "@container view (min-width: 90rem) { @layer overrides { :is(.o1, .p1\\:2):where(.q1):has(> .r1) { tab-size: var(--ts, 4); } } }",
+            "@font-face { font-family: 'U1357'; src: url('u1357.woff2') format('woff2'); unicode-range: U+0041-007A, U+2600-26FF; }",
+            ".bad\\:11[title=\"</style>\" i][data-u= { z-index: var(--zi, calc(10 + 2)); }",
+            "/* unclosed </style> .skip9 { contain: layout; }",
+            ".eof[data-c=\"open { background: url('eof9",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w1357-{i} {{ z-index: calc(var(--zi, 0) + 1);")
+            } else {
+                format!("{r1} {r2} .w1357-{i} {{ clear: both; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
