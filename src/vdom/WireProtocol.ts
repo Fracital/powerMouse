@@ -707,6 +707,31 @@ class BinaryReader {
  * Encodes an opcode + structured payload into a single transferable binary
  * ArrayBuffer (zero JSON, zero compression overhead).
  */
+function shouldInternRootObject(obj: Record<string, unknown>): boolean {
+	for (const k in obj) {
+		if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+		const v = obj[k];
+		if (Array.isArray(v)) {
+			if (v.length >= 2) return true;
+			continue;
+		}
+		if (
+			v !== null &&
+			typeof v === 'object' &&
+			(Object.getPrototypeOf(v) === Object.prototype ||
+				Object.getPrototypeOf(v) === null)
+		) {
+			const child = v as Record<string, unknown>;
+			for (const ck in child) {
+				if (!Object.prototype.hasOwnProperty.call(child, ck)) continue;
+				const cv = child[ck];
+				if (Array.isArray(cv) && cv.length >= 2) return true;
+			}
+		}
+	}
+	return false;
+}
+
 export function encodeWireFrame(
 	opcode: WireOpcode,
 	payload?: unknown,
@@ -776,7 +801,12 @@ export function encodeWireFrame(
 			(Object.getPrototypeOf(payload) === Object.prototype ||
 				Object.getPrototypeOf(payload) === null)
 		) {
-			internEnabled = false;
+			if (shouldInternRootObject(payload as Record<string, unknown>)) {
+				internEnabled = true;
+				sharedStrings.clear();
+			} else {
+				internEnabled = false;
+			}
 			writeValue(payload, 0);
 		} else {
 			internEnabled = true;
