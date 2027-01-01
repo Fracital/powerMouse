@@ -69,20 +69,23 @@ const FALLBACK_BASES = ['http://a/', 'https://a/'];
  * Chrome loads nothing for it whatever the document's real base is; a
  * relative URL always resolves.
  */
-export function unresolvable(value: string, base: string): boolean {
-	if (WS_RE.test(value.trim())) return false;
+function resolvesWith(value: string, base: string): boolean {
+	if (typeof URL.canParse === 'function') {
+		return URL.canParse(value, base);
+	}
 	try {
 		new URL(value, base);
-		return false;
+		return true;
 	} catch (error) {
-		// try the fallback bases
+		return false;
 	}
-	for (let i = 0; i < FALLBACK_BASES.length; i++)
-		try {
-			new URL(value, FALLBACK_BASES[i]);
-			return false;
-		} catch (error) {
-			// the next base
-		}
+}
+
+export function unresolvable(value: string, base: string): boolean {
+	if (WS_RE.test(value.trim())) return false;
+	if (resolvesWith(value, base)) return false;
+	for (let i = 0; i < FALLBACK_BASES.length; i++) {
+		if (resolvesWith(value, FALLBACK_BASES[i])) return false;
+	}
 	return true;
 }
