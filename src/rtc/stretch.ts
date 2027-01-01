@@ -35,74 +35,87 @@ const ALIKE = 0.9;
  */
 const PASSIVE = (75000 * 16) / 2 / 32768 / 32768;
 
+/**
+ * Reusable scratch buffers for synchronous, non-reentrant analysis in
+ * `stretch` and `expandLagOf` (avoids 4 typed-array and peak-object
+ * allocations per call).
+ */
+const downScratch = new Float32Array(EXPAND_DOWN);
+const corrScratch = new Float64Array(EXPAND_LAGS + 1);
+const peakScratch = [
+	{ at: 0, value: 0 },
+	{ at: 0, value: 0 },
+	{ at: 0, value: 0 },
+];
+
 /** `count` samples of `signal` from `from` at 4 kHz (NetEq's 7-tap downsampling, every 12th sample) */
 function downsample(
 	signal: Float32Array,
 	from: number,
 	count: number,
 ): Float32Array {
-	const out = new Float32Array(count);
 	for (let at = 0; at < count; at++) {
 		let sum = 0;
 		for (let k = 0; k < 7; k++)
 			sum += signal[from + at * DOWN + DOWN - 1 - k] ?? 0;
-		out[at] = sum / 7;
+		downScratch[at] = sum / 7;
 	}
-	return out;
+	return downScratch;
 }
 
 /**
- * The correlations of the last `window` samples of `down` with those
- * `first` to `first + count - 1` before them (and a zero past the last,
- * which NetEq's peak fit reads)
+ * The correlations of the last `window` samples of the first `downLen`
+ * samples of `down` with those `first` to `first + count - 1` before them
+ * (and a zero past the last, which NetEq's peak fit reads)
  */
 function correlate(
 	down: Float32Array,
+	downLen: number,
 	first: number,
 	count: number,
 	window: number,
 ): Float64Array {
-	const out = new Float64Array(count + 1);
-	const start = down.length - window;
+	const start = downLen - window;
 	for (let index = 0; index < count; index++) {
 		let sum = 0;
 		for (let k = 0; k < window; k++)
 			sum += down[start + k] * down[start + k - first - index];
-		out[index] = sum;
+		corrScratch[index] = sum;
 	}
-	return out;
+	corrScratch[count] = 0;
+	return corrScratch;
 }
 
 /**
  * NetEq's DspHelper::PeakDetection: the `count` strongest of the first
  * `length` correlations (each next one away from those found), each at 48
  * kHz, to the sample by a parabola through it and those beside it, and
- * how strong it is
+ * how strong it is. Mutates `correlation` in place and reuses `peakScratch`.
  */
 function peaksOf(
 	correlation: Float64Array,
 	length: number,
 	count: number,
 ): { at: number; value: number }[] {
-	const data = Float64Array.from(correlation);
-	const out = [];
 	for (let found = 0; found < count; found++) {
 		let best = 0;
 		for (let index = 1; index < (count === 1 ? length : length - 1); index++)
-			if (data[index] > data[best]) best = index;
-		const peak = data[best];
+			if (correlation[index] > correlation[best]) best = index;
+		const peak = correlation[best];
 		let at = best;
 		if (best > 0) {
-			const before = data[best - 1];
-			const after = data[best + 1];
+			const before = correlation[best - 1];
+			const after = correlation[best + 1];
 			const curve = before - 2 * peak + after;
 			if (curve < 0)
 				at += Math.max(-0.5, Math.min(0.5, (before - after) / (2 * curve)));
 		}
-		out.push({ at: Math.round(at * DOWN), value: peak });
-		data.fill(0, Math.max(0, best - 2), best + 3);
+		const slot = peakScratch[found];
+		slot.at = Math.round(at * DOWN);
+		slot.value = peak;
+		correlation.fill(0, Math.max(0, best - 2), best + 3);
 	}
-	return out;
+	return peakScratch;
 }
 
 /**
@@ -111,8 +124,10 @@ function peaksOf(
  * 59 over the 50 samples from 60 on, the strongest
  */
 function periodOf(signal: Float32Array): number {
+	const downLen = MAX_LAG + WINDOW;
 	const correlation = correlate(
-		downsample(signal, 0, MAX_LAG + WINDOW),
+		downsample(signal, 0, downLen),
+		downLen,
 		MIN_LAG,
 		MAX_LAG - MIN_LAG,
 		WINDOW,
@@ -138,12 +153,15 @@ export function expandLagOf(history: Float32Array): {
 	const end = history.length;
 	const correlation = correlate(
 		downsample(history, end - EXPAND_DOWN * DOWN, EXPAND_DOWN),
+		EXPAND_DOWN,
 		MIN_LAG,
 		EXPAND_LAGS,
 		EXPAND_WINDOW,
 	);
 	let best = { lag: MIN_LAG * DOWN, near: MIN_LAG * DOWN, ratio: -Infinity };
-	for (const { at, value } of peaksOf(correlation, EXPAND_PEAKS_IN, 3)) {
+	const peaks = peaksOf(correlation, EXPAND_PEAKS_IN, 3);
+	for (let found = 0; found < 3; found++) {
+		const { at, value } = peaks[found];
 		const near = at + MIN_LAG * DOWN;
 		let lag = near;
 		let least = Infinity;
