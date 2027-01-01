@@ -21,11 +21,9 @@ import {
 
 const DOM_EXCEPTION_CODES: Record<string, number> = {
 	IndexSizeError: 1,
-	DOMStringSizeError: 2,
 	HierarchyRequestError: 3,
 	WrongDocumentError: 4,
 	InvalidCharacterError: 5,
-	NoDataAllowedError: 6,
 	NoModificationAllowedError: 7,
 	NotFoundError: 8,
 	NotSupportedError: 9,
@@ -35,7 +33,6 @@ const DOM_EXCEPTION_CODES: Record<string, number> = {
 	InvalidModificationError: 13,
 	NamespaceError: 14,
 	InvalidAccessError: 15,
-	ValidationError: 16,
 	TypeMismatchError: 17,
 	SecurityError: 18,
 	NetworkError: 19,
@@ -2544,4 +2541,27 @@ export class VirtualTreeWalker {
 			}
 		}
 	}
+}
+
+const DOM_CORE_TAGS: [object, string][] = [
+	[VirtualDOMException.prototype, 'DOMException'],
+	[VirtualDOMRectReadOnly.prototype, 'DOMRectReadOnly'],
+	[VirtualDOMRect.prototype, 'DOMRect'],
+	[VirtualNodeList.prototype, 'NodeList'],
+	[VirtualHTMLCollection.prototype, 'HTMLCollection'],
+	[VirtualAttr.prototype, 'Attr'],
+	[VirtualNamedNodeMap.prototype, 'NamedNodeMap'],
+	[VirtualShadowRoot.prototype, 'ShadowRoot'],
+	[VirtualRange.prototype, 'Range'],
+	[VirtualDOMParser.prototype, 'DOMParser'],
+	[VirtualXMLSerializer.prototype, 'XMLSerializer'],
+	[VirtualAbortSignal.prototype, 'AbortSignal'],
+	[VirtualAbortController.prototype, 'AbortController'],
+	[VirtualTreeWalker.prototype, 'TreeWalker'],
+];
+for (const [proto, tag] of DOM_CORE_TAGS) {
+	Object.defineProperty(proto, Symbol.toStringTag, {
+		value: tag,
+		configurable: true,
+	});
 }
