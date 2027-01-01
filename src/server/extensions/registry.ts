@@ -466,8 +466,16 @@ function navigationKey(url: string): string {
 	}
 }
 
-const copy = <T>(value: T): T =>
-	value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
+const copy = <T>(value: T): T => {
+	if (value === null || value === undefined) return value;
+	const t = typeof value;
+	if (t === 'boolean' || t === 'string') return value;
+	if (t === 'number') {
+		if (!Number.isFinite(value)) return null as T;
+		return (value === 0 ? 0 : value) as T;
+	}
+	return JSON.parse(JSON.stringify(value)) as T;
+};
 
 function bytesToBase64(bytes: Uint8Array): string {
 	return encodeBase64(bytes);
