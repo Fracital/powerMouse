@@ -5956,7 +5956,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._ownerDocument?._updateIdIndex(this, prev, next);
 		}
 		if (key === 'class') {
-			this._ownerDocument?._bumpClassCache();
+			this._ownerDocument?._bumpClassCache(prev, next);
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this._ownerDocument?._markBaseElementDirty();
@@ -6058,7 +6058,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._ownerDocument?._updateIdIndex(this, prev, null);
 		}
 		if (key === 'class') {
-			this._ownerDocument?._bumpClassCache();
+			this._ownerDocument?._bumpClassCache(prev, null);
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this._ownerDocument?._markBaseElementDirty();
@@ -8369,8 +8369,48 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
-	_bumpClassCache(): void {
-		if (this._classQueryCache.size > 0) this._classQueryCache.clear();
+	_bumpClassCache(prev?: string | null, next?: string | null): void {
+		const cache = this._classQueryCache;
+		if (cache.size === 0) return;
+		if (prev === undefined && next === undefined) {
+			cache.clear();
+			return;
+		}
+		const prevSet = new Set<string>();
+		const nextSet = new Set<string>();
+		const prevTokens = prev ? prev.trim().split(/\s+/) : [];
+		const nextTokens = next ? next.trim().split(/\s+/) : [];
+		for (let i = 0; i < prevTokens.length; i++) {
+			const t = prevTokens[i];
+			if (t) prevSet.add(t);
+		}
+		for (let i = 0; i < nextTokens.length; i++) {
+			const t = nextTokens[i];
+			if (t) nextSet.add(t);
+		}
+		const changed = new Set<string>();
+		for (const t of prevSet) {
+			if (!nextSet.has(t)) changed.add(t);
+		}
+		for (const t of nextSet) {
+			if (!prevSet.has(t)) changed.add(t);
+		}
+		if (changed.size === 0) return;
+		for (const key of cache.keys()) {
+			if (changed.has(key)) {
+				cache.delete(key);
+				continue;
+			}
+			if (key.includes(' ')) {
+				const parts = key.split(' ');
+				for (let i = 0; i < parts.length; i++) {
+					if (changed.has(parts[i])) {
+						cache.delete(key);
+						break;
+					}
+				}
+			}
+		}
 	}
 
 	/** @internal */
