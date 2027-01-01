@@ -64,7 +64,7 @@ pub fn split_top_level_by_comma(input: &str) -> Vec<&str> {
     out
 }
 
-pub fn extract_import_url(prelude: &str) -> Option<String> {
+pub fn extract_import_url(prelude: &str) -> Option<&str> {
     let trimmed = trim_css(prelude);
     let tb = trimmed.as_bytes();
     if tb.is_empty() {
@@ -81,7 +81,7 @@ pub fn extract_import_url(prelude: &str) -> Option<String> {
                 continue;
             }
             if tb[j] == q {
-                return Some(trimmed[1..j].to_string());
+                return Some(&trimmed[1..j]);
             }
             j += 1;
         }
@@ -90,7 +90,7 @@ pub fn extract_import_url(prelude: &str) -> Option<String> {
     // Check leading `url(...)`
     if tb.len() >= 4 && match_ascii_lower_at(tb, 0, b"url(") {
         if let Some((raw, _)) = find_url_func_end(trimmed, 0) {
-            return Some(raw.to_string());
+            return Some(raw);
         }
     }
     None

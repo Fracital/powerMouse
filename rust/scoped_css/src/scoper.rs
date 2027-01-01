@@ -265,7 +265,10 @@ const MAX_VAR_DEPTH: u32 = 32;
 
 /// Checks `color-scheme` values for dual `light dark` keywords both standalone
 /// and inside `var(--name, light dark)` fallbacks. Returns `(has_dual, rewritten)`.
-fn resolve_color_scheme_dual(value: &str, is_dark: Option<bool>) -> (bool, Option<String>) {
+fn resolve_color_scheme_dual(
+    value: &str,
+    is_dark: Option<bool>,
+) -> (bool, Option<Cow<'static, str>>) {
     resolve_color_scheme_dual_depth(value, is_dark, 0)
 }
 
@@ -273,17 +276,19 @@ fn resolve_color_scheme_dual_depth(
     value: &str,
     is_dark: Option<bool>,
     var_depth: u32,
-) -> (bool, Option<String>) {
+) -> (bool, Option<Cow<'static, str>>) {
     if var_depth >= MAX_VAR_DEPTH {
         return (false, None);
     }
     if !has_var_func(value) {
         if let Some(has_only) = check_color_scheme_dual(value) {
-            let rewritten = is_dark.map(|dark| match (has_only, dark) {
-                (true, true) => "only dark".to_string(),
-                (true, false) => "only light".to_string(),
-                (false, true) => "dark".to_string(),
-                (false, false) => "light".to_string(),
+            let rewritten = is_dark.map(|dark| {
+                Cow::Borrowed(match (has_only, dark) {
+                    (true, true) => "only dark",
+                    (true, false) => "only light",
+                    (false, true) => "dark",
+                    (false, false) => "light",
+                })
             });
             return (true, rewritten);
         }
@@ -399,7 +404,7 @@ fn resolve_color_scheme_dual_depth(
 
     if changed {
         out.push_str(&value[last_copy..]);
-        (found_dual, Some(out))
+        (found_dual, Some(Cow::Owned(out)))
     } else {
         (found_dual, None)
     }
@@ -438,13 +443,13 @@ impl ScoperState {
                 CssRule::At(at) => {
                     if at.name == "import" {
                         if let Some(raw_url) = extract_import_url(at.prelude) {
-                            if !raw_url.is_empty() && !is_unsafe_css_url(&raw_url) {
+                            if !raw_url.is_empty() && !is_unsafe_css_url(raw_url) {
                                 let double_unsafe = raw_url.as_bytes().contains(&b'\\') && {
-                                    let once = decode_css_escapes(&raw_url, true);
+                                    let once = decode_css_escapes(raw_url, true);
                                     is_unsafe_css_url(&once)
                                 };
                                 if !double_unsafe {
-                                    self.imports.push(raw_url);
+                                    self.imports.push(raw_url.to_string());
                                 }
                             }
                         }
@@ -519,7 +524,7 @@ impl ScoperState {
                 if is_dual {
                     self.has_media_rules = true;
                     if let Some(resolved) = rewritten {
-                        value = Cow::Owned(resolved);
+                        value = resolved;
                     }
                 }
             }
