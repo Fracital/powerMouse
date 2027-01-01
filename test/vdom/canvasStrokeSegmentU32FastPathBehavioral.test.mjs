@@ -222,3 +222,89 @@ test('_rasterizeStrokeSegment opaque round cap u32 fast path matches _blendPixel
 	assert.deepEqual(run(false, false), run(true, false));
 	assert.deepEqual(run(false, true), run(true, true));
 });
+
+test('_rasterizeStrokeSegment Porter-Duff u32 fast paths match _blendPixel for copy, destination-out, destination-in, and lighter', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 120;
+	const h = 80;
+
+	for (const op of ['copy', 'destination-out', 'destination-in', 'lighter']) {
+		for (const ga of [0, 0.5, 1]) {
+			for (const cap of ['butt', 'square', 'round']) {
+				for (const clip of [false, true]) {
+					const make = () => {
+						const c = new VirtualOffscreenCanvas(w, h);
+						const ctx = c.getContext('2d');
+						ctx.fillStyle = '#183048';
+						ctx.fillRect(40, 0, 40, h);
+						ctx.fillStyle = 'rgba(200, 90, 40, 0.45)';
+						ctx.fillRect(80, 0, 40, h);
+						if (clip) {
+							ctx.beginPath();
+							ctx.rect(18, 12, 84, 56);
+							ctx.clip();
+						}
+						ctx.globalCompositeOperation = op;
+						ctx.strokeStyle = '#3399ee';
+						ctx.lineWidth = 6;
+						ctx.lineCap = cap;
+						ctx.globalAlpha = ga;
+						return { c, ctx };
+					};
+
+					const fast = make();
+					fast.ctx._rasterizeStrokeSegment(
+						{ x: 15, y: 20 },
+						{ x: 105, y: 58 },
+						3,
+					);
+
+					const ref = make();
+					const sc = ref.ctx._state.strokeColor;
+					const clipMask = ref.ctx._state.clipMask;
+					const p0 = { x: 15, y: 20 };
+					const p1 = { x: 105, y: 58 };
+					const dx = p1.x - p0.x;
+					const dy = p1.y - p0.y;
+					const len = Math.sqrt(dx * dx + dy * dy);
+					const ux = dx / len;
+					const uy = dy / len;
+					for (let py = 0; py < h; py++) {
+						for (let px = 0; px < w; px++) {
+							const pIdx = py * w + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const cx = px + 0.5;
+							const cy = py + 0.5;
+							const rx = cx - p0.x;
+							const ry = cy - p0.y;
+							const along = rx * ux + ry * uy;
+							const perp = Math.abs(-rx * uy + ry * ux);
+							let hit;
+							if (cap === 'round') {
+								hit =
+									along < 0
+										? Math.hypot(rx, ry) <= 3
+										: along > len
+											? Math.hypot(cx - p1.x, cy - p1.y) <= 3
+											: perp <= 3;
+							} else if (cap === 'square') {
+								hit = along >= -3 && along <= len + 3 && perp <= 3;
+							} else {
+								hit = along >= 0 && along <= len && perp <= 3;
+							}
+							if (hit) {
+								ref.ctx._blendPixel(pIdx * 4, sc.r, sc.g, sc.b, sc.a * ga);
+							}
+						}
+					}
+
+					assert.deepEqual(
+						fast.c.getPixelBuffer(),
+						ref.c.getPixelBuffer(),
+						`${op} ga=${ga} cap=${cap} clip=${clip}`,
+					);
+				}
+			}
+		}
+	}
+});

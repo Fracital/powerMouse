@@ -11771,15 +11771,20 @@ export class VirtualCanvasRenderingContext2D {
 		const clipMask = this._state.clipMask;
 		const alpha = this._state.globalAlpha;
 
+		const strokeOp = this._state.globalCompositeOperation;
 		if (
 			len > 0 &&
-			this._state.globalCompositeOperation === 'source-over' &&
+			(strokeOp === 'source-over' ||
+				strokeOp === 'copy' ||
+				strokeOp === 'destination-out' ||
+				strokeOp === 'destination-in' ||
+				strokeOp === 'lighter') &&
 			typeof this._state.strokeStyle === 'string' &&
 			IS_LITTLE_ENDIAN
 		) {
 			const sc = this._state.strokeColor;
 			const effAlpha = clampUnit(sc.a * alpha);
-			if (effAlpha === 0) return;
+			if (effAlpha === 0 && strokeOp === 'source-over') return;
 			const buf = this.canvas.getPixelBuffer();
 			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
 				const u32 = new Uint32Array(
@@ -11805,7 +11810,7 @@ export class VirtualCanvasRenderingContext2D {
 				const halfWSq = halfW * halfW;
 				const alongMin = cap === 'square' ? -halfW : 0;
 				const alongMax = cap === 'square' ? len + halfW : len;
-				if (opaque) {
+				if (opaque && strokeOp === 'source-over') {
 					if (isRound) {
 						for (let py = minY; py <= maxY; py++) {
 							const ry = py + 0.5 - p0y;
@@ -11852,7 +11857,7 @@ export class VirtualCanvasRenderingContext2D {
 							}
 						}
 					}
-				} else {
+				} else if (strokeOp === 'source-over') {
 					const invSrcA = 1 - effAlpha;
 					const srA = sr * effAlpha;
 					const sgA = sg * effAlpha;
@@ -11913,6 +11918,91 @@ export class VirtualCanvasRenderingContext2D {
 										(g << 8) |
 										r) >>>
 									0;
+							}
+						}
+					}
+				} else {
+					const invSrcA = 1 - effAlpha;
+					const srA = sr * effAlpha;
+					const sgA = sg * effAlpha;
+					const sbA = sb * effAlpha;
+					for (let py = minY; py <= maxY; py++) {
+						const ry = py + 0.5 - p0y;
+						const rySq = ry * ry;
+						const ry1 = py + 0.5 - p1y;
+						const ry1Sq = ry1 * ry1;
+						const ryUy = ry * uy;
+						const ryUx = ry * ux;
+						const rowBase = py * w;
+						for (let px = minX; px <= maxX; px++) {
+							const pIdx = rowBase + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const cx = px + 0.5;
+							const rx = cx - p0x;
+							const along = rx * ux + ryUy;
+							if (isRound) {
+								if (along < 0) {
+									if (rx * rx + rySq > halfWSq) continue;
+								} else if (along > len) {
+									const rx1 = cx - p1x;
+									if (rx1 * rx1 + ry1Sq > halfWSq) continue;
+								} else {
+									const perp = -rx * uy + ryUx;
+									if (perp < -halfW || perp > halfW) continue;
+								}
+							} else {
+								if (along < alongMin || along > alongMax) continue;
+								const perp = -rx * uy + ryUx;
+								if (perp < -halfW || perp > halfW) continue;
+							}
+							if (strokeOp === 'copy') {
+								u32[pIdx] = packed;
+							} else if (strokeOp === 'destination-out') {
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) continue;
+								if (effAlpha >= 1) {
+									u32[pIdx] = 0;
+								} else {
+									const na = clampByte(da * invSrcA);
+									u32[pIdx] = ((na << 24) | (dp & 0x00ffffff)) >>> 0;
+								}
+							} else if (strokeOp === 'destination-in') {
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) continue;
+								if (effAlpha <= 0) {
+									u32[pIdx] = 0;
+								} else if (effAlpha < 1) {
+									const na = clampByte(da * effAlpha);
+									u32[pIdx] = ((na << 24) | (dp & 0x00ffffff)) >>> 0;
+								}
+							} else if (effAlpha > 0) {
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									u32[pIdx] = packed;
+								} else if (da === 255) {
+									const r = clampByte(srA + (dp & 255));
+									const g = clampByte(sgA + ((dp >>> 8) & 255));
+									const b = clampByte(sbA + ((dp >>> 16) & 255));
+									u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const dstA = da / 255;
+									const sumA = effAlpha + dstA;
+									const outA = sumA > 1 ? 1 : sumA;
+									const r = clampByte((srA + (dp & 255) * dstA) / outA);
+									const g = clampByte((sgA + ((dp >>> 8) & 255) * dstA) / outA);
+									const b = clampByte(
+										(sbA + ((dp >>> 16) & 255) * dstA) / outA,
+									);
+									u32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(b << 16) |
+											(g << 8) |
+											r) >>>
+										0;
+								}
 							}
 						}
 					}
