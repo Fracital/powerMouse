@@ -622,17 +622,19 @@ export class WebSocketGate {
 		if (before) await before;
 		let connected = false;
 		let closed = false;
+		const releaseConnected = () => {
+			if (connected) return;
+			connected = true;
+			if (this.#locks.get(key) === mine) this.#locks.delete(key);
+			unlock();
+		};
 		return {
-			connected: () => {
-				if (connected) return;
-				connected = true;
-				if (this.#locks.get(key) === mine) this.#locks.delete(key);
-				unlock();
-			},
+			connected: releaseConnected,
 			closed: () => {
 				if (closed) return;
 				closed = true;
 				this.#open--;
+				releaseConnected();
 			},
 		};
 	}
