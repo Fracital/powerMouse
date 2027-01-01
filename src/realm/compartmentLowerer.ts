@@ -36,7 +36,6 @@ interface LowerCacheEntry {
 
 const lowerCache = new Map<string, LowerCacheEntry>();
 let lowerCacheBytes = 0;
-let lastLowerCacheKey = '';
 let persistentCacheHydration: Promise<void> | null = null;
 let persistentLowerCachePromise: Promise<Cache | null> | null = null;
 
@@ -123,7 +122,10 @@ export function hydratePersistentLowerCache(): Promise<void> {
 			const keys = await cache.keys();
 			// Hydrate most recently persisted scripts first so the 32 MB budget
 			// favors active bundles over older entries.
-			const startIdx = Math.max(0, keys.length - LOWER_CACHE_PERSIST_MAX_ENTRIES);
+			const startIdx = Math.max(
+				0,
+				keys.length - LOWER_CACHE_PERSIST_MAX_ENTRIES,
+			);
 			const recentKeys = keys.slice(startIdx).reverse();
 			const limit = recentKeys.length;
 			for (let start = 0; start < limit; start += LOWER_CACHE_HYDRATE_BATCH) {
@@ -224,7 +226,6 @@ function persistLoweredEntry(
 export function clearCompartmentLowerCache(): void {
 	lowerCache.clear();
 	lowerCacheBytes = 0;
-	lastLowerCacheKey = '';
 }
 
 export function getCompartmentLowerCacheSize(): number {
@@ -1680,11 +1681,6 @@ export function lowerCompartmentScript(
 				: cached.fullHash !== undefined &&
 					cached.fullHash === (fullHash ?? (fullHash = hashLowerSourceFull(code))))
 		) {
-			if (lastLowerCacheKey !== cacheKey) {
-				lowerCache.delete(cacheKey);
-				lowerCache.set(cacheKey, cached);
-				lastLowerCacheKey = cacheKey;
-			}
 			return cached.result;
 		}
 	}
@@ -1696,7 +1692,6 @@ export function lowerCompartmentScript(
 			if (prev) {
 				lowerCacheBytes = Math.max(0, lowerCacheBytes - prev.bytes);
 				lowerCache.delete(cacheKey);
-				if (lastLowerCacheKey === cacheKey) lastLowerCacheKey = '';
 			}
 			while (
 				lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
@@ -1707,7 +1702,6 @@ export function lowerCompartmentScript(
 				if (oldestKey === undefined) break;
 				const oldest = lowerCache.get(oldestKey);
 				lowerCache.delete(oldestKey);
-				if (lastLowerCacheKey === oldestKey) lastLowerCacheKey = '';
 				if (oldest) {
 					lowerCacheBytes = Math.max(0, lowerCacheBytes - oldest.bytes);
 				}
@@ -1719,7 +1713,6 @@ export function lowerCompartmentScript(
 					bytes: entryBytes,
 				});
 				lowerCacheBytes += entryBytes;
-				lastLowerCacheKey = cacheKey;
 			}
 			if (result.prelowered) {
 				// Reuse the fullHash already computed for <=512KB scripts instead of
