@@ -11806,6 +11806,9 @@ function parseCollectionIndex(prop: string | symbol): number {
 }
 
 export class VirtualRadioNodeList implements Iterable<VirtualElement> {
+	get [Symbol.toStringTag](): string {
+		return 'RadioNodeList';
+	}
 	private readonly _getItems: () => readonly VirtualElement[];
 	[index: number]: VirtualElement;
 
@@ -11923,6 +11926,9 @@ export class VirtualRadioNodeList implements Iterable<VirtualElement> {
 }
 
 export class VirtualHTMLFormControlsCollection implements Iterable<VirtualElement> {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLFormControlsCollection';
+	}
 	private readonly _getItems: () => readonly VirtualElement[];
 	[index: number]: VirtualElement;
 	[name: string]: unknown;
