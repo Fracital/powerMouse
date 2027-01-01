@@ -1443,6 +1443,8 @@ export class VirtualImageData {
 	}
 }
 
+const closedImageBitmaps = new WeakSet<VirtualImageBitmap>();
+
 export class VirtualImageBitmap implements VirtualCanvasPixelSource {
 	get [Symbol.toStringTag](): string {
 		return 'ImageBitmap';
@@ -1473,6 +1475,7 @@ export class VirtualImageBitmap implements VirtualCanvasPixelSource {
 
 	close(): void {
 		this._closed = true;
+		closedImageBitmaps.add(this);
 		this._data = new Uint8ClampedArray(0);
 	}
 }
@@ -4921,6 +4924,15 @@ export class VirtualCanvasRenderingContext2D {
 		g?: number,
 		h?: number,
 	): void {
+		if (
+			image instanceof VirtualImageBitmap &&
+			closedImageBitmaps.has(image)
+		) {
+			throw createDomError(
+				'The image source is detached.',
+				'InvalidStateError',
+			);
+		}
 		if (!image || image.width <= 0 || image.height <= 0) return;
 		let sx = 0,
 			sy = 0,
