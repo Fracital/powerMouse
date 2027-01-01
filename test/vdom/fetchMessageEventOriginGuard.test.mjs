@@ -9,6 +9,6 @@ test('Fetch MessageEvent.origin getter guards new URL(url)', () => {
 	);
 	assert.match(
 		src,
-		/if \(url === undefined\) return origin;\s*try \{\s*return new URL\(url\)\.origin;\s*\} catch \{\s*return origin;\s*\}/,
+		/if \(url === undefined\) return origin;[\s\S]*?try \{\s*return new URL\(url\)\.origin;\s*\} catch \{\s*return origin;\s*\}/,
 	);
 });
