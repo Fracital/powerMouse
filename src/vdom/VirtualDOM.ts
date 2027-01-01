@@ -11828,6 +11828,21 @@ function querySelectorAllIn(
 				? root.documentElement
 				: null;
 	if (parsed.length === 1) {
+		if (parsed[0].compounds.length === 1) {
+			const subj = parsed[0].compounds[0];
+			if (
+				subj.tag === null &&
+				subj.ids.length === 0 &&
+				subj.attrs.length === 0 &&
+				subj.pseudos.length === 0 &&
+				subj.classes.length > 0
+			) {
+				return getElementsByClassNameIn(
+					root,
+					subj.classes.length === 1 ? subj.classes[0] : subj.classes.join(' '),
+				);
+			}
+		}
 		const doc =
 			root instanceof VirtualDocument
 				? root
@@ -12027,6 +12042,14 @@ function querySelectorAllIn(
 							}
 						}
 					}
+				}
+			}
+			if (candidates === null && parsed[0].compounds.length === 1) {
+				if (subject.classes.length > 0 && doc._classQueryCache.size < 256) {
+					candidates = getElementsByClassNameIn(doc, subject.classes[0]);
+				} else if (subject.tag !== null && doc._tagQueryCache.size < 256) {
+					tagCached = getElementsByTagNameIn(doc, subject.tag);
+					candidates = tagCached;
 				}
 			}
 			if (candidates !== null) {
