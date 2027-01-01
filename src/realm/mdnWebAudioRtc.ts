@@ -3441,11 +3441,15 @@ export class VirtualBaseAudioContext extends VirtualAudioRtcEventTarget {
 		let gainId: number | undefined;
 		let pannerId: number | undefined;
 		const visited = new Set<VirtualAudioNode>([startNode]);
-		const queue: VirtualAudioNode[] = Array.from(startNode._outputNodes);
-		while (queue.length > 0) {
-			const cur = queue.shift()!;
-			if (visited.has(cur)) continue;
-			visited.add(cur);
+		const queue: VirtualAudioNode[] = [];
+		for (const next of startNode._outputNodes) {
+			if (!visited.has(next)) {
+				visited.add(next);
+				queue.push(next);
+			}
+		}
+		for (let head = 0; head < queue.length; head++) {
+			const cur = queue[head];
 			if (cur instanceof VirtualGainNode) {
 				if (gainId === undefined) gainId = cur._audioNodeId;
 				chainNodeIds.push(cur._audioNodeId);
@@ -3458,6 +3462,7 @@ export class VirtualBaseAudioContext extends VirtualAudioRtcEventTarget {
 			}
 			for (const next of cur._outputNodes) {
 				if (!visited.has(next)) {
+					visited.add(next);
 					queue.push(next);
 				}
 			}
