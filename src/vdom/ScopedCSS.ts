@@ -416,11 +416,15 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 			const nextCode = input.charCodeAt(i + 1);
 			if (isHexDigitCode(nextCode)) {
 				let end = i + 2;
+				let cp =
+					nextCode <= 57 ? nextCode - 48 : (nextCode | 32) - 87;
 				const limit = i + 7 < len ? i + 7 : len;
-				while (end < limit && isHexDigitCode(input.charCodeAt(end))) {
+				while (end < limit) {
+					const hc = input.charCodeAt(end);
+					if (!isHexDigitCode(hc)) break;
+					cp = (cp << 4) | (hc <= 57 ? hc - 48 : (hc | 32) - 87);
 					end++;
 				}
-				const cp = Number.parseInt(input.slice(i + 1, end), 16);
 				let after = end;
 				if (after < len) {
 					const afterCode = input.charCodeAt(after);

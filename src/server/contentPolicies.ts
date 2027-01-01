@@ -489,26 +489,36 @@ export function metaPolicies(markup: string): Policy[] {
 function decodeEntities(value: string): string {
 	if (!value.includes('&') || !value.includes(';')) return value;
 	return value.replace(ENTITY_RE, (_, ref: string) => {
-		const lower = ref.toLowerCase();
-		if (lower.startsWith('#x')) {
-			const cp = parseInt(lower.slice(2), 16);
-			return Number.isInteger(cp) &&
-				cp > 0 &&
-				cp <= 0x10ffff &&
-				(cp < 0xd800 || cp > 0xdfff)
+		if (ref.charCodeAt(0) === 35) {
+			const c1 = ref.charCodeAt(1);
+			let cp = 0;
+			let i = 1;
+			if (c1 === 120 || c1 === 88) {
+				i = 2;
+				if (i >= ref.length) return '\uFFFD';
+				for (; i < ref.length; i++) {
+					const c = ref.charCodeAt(i);
+					let d: number;
+					if (c >= 48 && c <= 57) d = c - 48;
+					else if ((c | 32) >= 97 && (c | 32) <= 102) d = (c | 32) - 87;
+					else return '\uFFFD';
+					cp = cp * 16 + d;
+					if (cp > 0x10ffff) return '\uFFFD';
+				}
+			} else {
+				if (i >= ref.length) return '\uFFFD';
+				for (; i < ref.length; i++) {
+					const c = ref.charCodeAt(i);
+					if (c < 48 || c > 57) return '\uFFFD';
+					cp = cp * 10 + (c - 48);
+					if (cp > 0x10ffff) return '\uFFFD';
+				}
+			}
+			return cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
 				? String.fromCodePoint(cp)
 				: '\uFFFD';
 		}
-		if (lower.startsWith('#')) {
-			const cp = Number(lower.slice(1));
-			return Number.isInteger(cp) &&
-				cp > 0 &&
-				cp <= 0x10ffff &&
-				(cp < 0xd800 || cp > 0xdfff)
-				? String.fromCodePoint(cp)
-				: '\uFFFD';
-		}
-		return ENTITY_MAP[lower];
+		return ENTITY_MAP[ref] ?? ENTITY_MAP[ref.toLowerCase()];
 	});
 }
 

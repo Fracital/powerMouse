@@ -7652,8 +7652,16 @@ export class VdomWorkerRuntime {
 				if (c === 59 || c === 44 || isWs(c)) break;
 				idx++;
 			}
-			const delay = parseInt(value.slice(timeStart, idx), 10);
-			if (delay !== 0) continue;
+			let delay = 0;
+			let hasDigit = false;
+			for (let k = timeStart; k < idx; k++) {
+				const d = value.charCodeAt(k) - 48;
+				if (d < 0 || d > 9) break;
+				hasDigit = true;
+				delay = delay * 10 + d;
+				if (delay !== 0) break;
+			}
+			if (!hasDigit || delay !== 0) continue;
 			while (idx < len && isWs(value.charCodeAt(idx))) idx++;
 			if (idx >= len) continue;
 			const sep = value.charCodeAt(idx);

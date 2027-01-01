@@ -419,6 +419,14 @@ function bomEncoding(bytes: Uint8Array): string | null {
 /** the encoding a label names (TextDecoder's), or null for none */
 function labelEncoding(label: string | undefined): string | null {
 	if (!label) return null;
+	if (
+		label === 'utf-8' ||
+		label === 'UTF-8' ||
+		label === 'utf8' ||
+		label === 'UTF8'
+	) {
+		return 'utf-8';
+	}
 	const trimmed = label.trim().toLowerCase();
 	if (!trimmed) return null;
 	if (trimmed === 'utf-8' || trimmed === 'utf8') return 'utf-8';
