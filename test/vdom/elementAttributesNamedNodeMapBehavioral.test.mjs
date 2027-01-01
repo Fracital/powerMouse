@@ -25,17 +25,17 @@ test('VirtualElement.attributes exposes NamedNodeMap length/item/getNamedItem wh
 
 	el.setAttribute('id', 'main');
 	el.setAttribute('data-k', 'v');
-	assert.equal(el.attributes instanceof Map, true);
+	assert.equal(el._attrMap instanceof Map, true);
 	assert.equal(el.attributes.length, 2);
 	assert.equal(el.attributes.size, 2);
 	assert.equal(el.attributes.get('id'), 'main');
-	assert.deepEqual(el.attributes.item(0), { name: 'id', value: 'main' });
-	assert.deepEqual(el.attributes.item(1), { name: 'data-k', value: 'v' });
+	assert.equal(el.attributes.item(0)?.name, 'id');
+	assert.equal(el.attributes.item(0)?.value, 'main');
+	assert.equal(el.attributes.item(1)?.name, 'data-k');
+	assert.equal(el.attributes.item(1)?.value, 'v');
 	assert.equal(el.attributes.item(2), null);
-	assert.deepEqual(el.attributes.getNamedItem('data-k'), {
-		name: 'data-k',
-		value: 'v',
-	});
+	assert.equal(el.attributes.getNamedItem('data-k')?.name, 'data-k');
+	assert.equal(el.attributes.getNamedItem('data-k')?.value, 'v');
 
 	el.removeAttribute('id');
 	assert.equal(el.attributes.length, 1);

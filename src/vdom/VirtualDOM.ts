@@ -2386,6 +2386,95 @@ class VirtualAttrMap extends Map<string, string> {
 	}
 }
 
+type VirtualAttrNode = {
+	nodeType: 2;
+	name: string;
+	nodeName: string;
+	localName: string;
+	value: string;
+	nodeValue: string;
+	textContent: string;
+	specified: true;
+	ownerElement: VirtualElement | null;
+	ownerDocument: VirtualDocument | null;
+};
+
+function createAttributesProxy(
+	owner: VirtualElement,
+): ReadonlyMap<string, string> {
+	const proxyTarget = {
+		get length(): number {
+			return owner._attrMap.size;
+		},
+		get size(): number {
+			return owner._attrMap.size;
+		},
+		item(index: number): VirtualAttrNode | null {
+			const i = index | 0;
+			const map = owner._attrMap;
+			if (i < 0 || i >= map.size) return null;
+			let idx = 0;
+			for (const key of map.keys()) {
+				if (idx === i) return owner.getAttributeNode(key);
+				idx++;
+			}
+			return null;
+		},
+		getNamedItem(name: string): VirtualAttrNode | null {
+			return owner.getAttributeNode(String(name));
+		},
+		get(name: string): string | undefined {
+			return owner._attrMap.get(name);
+		},
+		has(name: string): boolean {
+			return owner._attrMap.has(name);
+		},
+		keys(): IterableIterator<string> {
+			return owner._attrMap.keys();
+		},
+		values(): IterableIterator<string> {
+			return owner._attrMap.values();
+		},
+		entries(): IterableIterator<[string, string]> {
+			return owner._attrMap.entries();
+		},
+		forEach(
+			cb: (value: string, key: string, map: ReadonlyMap<string, string>) => void,
+			thisArg?: unknown,
+		): void {
+			owner._attrMap.forEach(cb, thisArg);
+		},
+		[Symbol.iterator](): IterableIterator<VirtualAttrNode> {
+			const map = owner._attrMap;
+			const iter = map.keys();
+			return {
+				next(): IteratorResult<VirtualAttrNode> {
+					for (;;) {
+						const step = iter.next();
+						if (step.done) return { value: undefined, done: true };
+						const node = owner.getAttributeNode(step.value);
+						if (node) return { value: node, done: false };
+					}
+				},
+				[Symbol.iterator]() {
+					return this;
+				},
+			};
+		},
+	};
+	return new Proxy(proxyTarget, {
+		get(target, prop, receiver) {
+			if (typeof prop === 'string') {
+				const idx = Number(prop);
+				if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+					return target.item(idx) ?? undefined;
+				}
+			}
+			return Reflect.get(target, prop, receiver);
+		},
+	}) as unknown as ReadonlyMap<string, string>;
+}
+
 const EMPTY_ATTRS_MAP: ReadonlyMap<string, string> = new VirtualAttrMap();
 
 export abstract class VirtualNode extends VirtualEventTarget {
@@ -7285,6 +7374,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this._dataset;
 	}
 
+	private _attrNodes: Map<string, VirtualAttrNode> | null = null;
+	private _attributesProxy: ReadonlyMap<string, string> | null = null;
+
 	get _attrMap(): ReadonlyMap<string, string> {
 		if (this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
@@ -7296,7 +7388,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		return this.attrs ?? EMPTY_ATTRS_MAP;
+		if (!this._attributesProxy) {
+			this._attributesProxy = createAttributesProxy(this);
+		}
+		return this._attributesProxy;
 	}
 
 	hasAttributes(): boolean {
@@ -7328,23 +7423,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this._getAttributeInternal(name);
 	}
 
-	getAttributeNode(name: string): {
-		nodeType: 2;
-		name: string;
-		nodeName: string;
-		localName: string;
-		value: string;
-		nodeValue: string;
-		textContent: string;
-		specified: true;
-		ownerElement: VirtualElement | null;
-		ownerDocument: VirtualDocument | null;
-	} | null {
+	getAttributeNode(name: string): VirtualAttrNode | null {
 		const key = this._attrKey(name);
 		const value = this._getAttributeInternal(key);
 		if (value === null) return null;
+		const cached = this._attrNodes?.get(key);
+		if (cached && cached.ownerElement === this) return cached;
 		let detachedValue = value;
-		return {
+		const node: VirtualAttrNode = {
 			nodeType: 2 as const,
 			name: key,
 			nodeName: key,
@@ -7378,6 +7464,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			ownerElement: this,
 			ownerDocument: this._ownerDocument,
 		};
+		if (!this._attrNodes) this._attrNodes = new Map();
+		this._attrNodes.set(key, node);
+		return node;
 	}
 
 	private _attrKey(name: string): string {
@@ -7817,6 +7906,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				}
 			},
 		});
+		if (!this._attrNodes) this._attrNodes = new Map();
+		this._attrNodes.set(key, attr as unknown as VirtualAttrNode);
 		return null;
 	}
 
@@ -7841,6 +7932,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		// Read value once before detaching so a live Attr caches its last value.
 		void attr.value;
 		if (typeof attr.name === 'string') {
+			const key = this._attrKey(attr.name);
+			if (this._attrNodes?.get(key) === (attr as unknown as VirtualAttrNode)) {
+				this._attrNodes.delete(key);
+			}
 			this.removeAttribute(attr.name);
 		}
 		attr.ownerElement = null;
