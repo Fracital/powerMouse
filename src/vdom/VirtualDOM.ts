@@ -2887,6 +2887,35 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 }
 
+function charDataSubstring(data: string, offset: number, count: number): string {
+	const off = offset >>> 0;
+	const cnt = count >>> 0;
+	if (off > data.length) {
+		throw createDOMException(
+			`The offset ${off} is greater than the node's length (${data.length}).`,
+			'IndexSizeError',
+		);
+	}
+	return data.slice(off, off + cnt);
+}
+
+function charDataReplace(
+	cur: string,
+	offset: number,
+	count: number,
+	data: string,
+): string {
+	const off = offset >>> 0;
+	const cnt = count >>> 0;
+	if (off > cur.length) {
+		throw createDOMException(
+			`The offset ${off} is greater than the node's length (${cur.length}).`,
+			'IndexSizeError',
+		);
+	}
+	return cur.slice(0, off) + String(data) + cur.slice(off + cnt);
+}
+
 export class VirtualText extends VirtualNode {
 	readonly nodeType = NODE_TYPE.TEXT_NODE;
 	readonly nodeName = '#text';
@@ -2899,6 +2928,30 @@ export class VirtualText extends VirtualNode {
 
 	get data(): string {
 		return this._data;
+	}
+
+	get length(): number {
+		return this._data.length;
+	}
+
+	substringData(offset: number, count: number): string {
+		return charDataSubstring(this._data, offset, count);
+	}
+
+	appendData(data: string): void {
+		this.data = this._data + String(data);
+	}
+
+	insertData(offset: number, data: string): void {
+		this.replaceData(offset, 0, data);
+	}
+
+	deleteData(offset: number, count: number): void {
+		this.replaceData(offset, count, '');
+	}
+
+	replaceData(offset: number, count: number, data: string): void {
+		this.data = charDataReplace(this._data, offset, count, data);
 	}
 
 	get nodeValue(): string {
@@ -3008,6 +3061,30 @@ export class VirtualComment extends VirtualNode {
 
 	get data(): string {
 		return this._data;
+	}
+
+	get length(): number {
+		return this._data.length;
+	}
+
+	substringData(offset: number, count: number): string {
+		return charDataSubstring(this._data, offset, count);
+	}
+
+	appendData(data: string): void {
+		this.data = this._data + String(data);
+	}
+
+	insertData(offset: number, data: string): void {
+		this.replaceData(offset, 0, data);
+	}
+
+	deleteData(offset: number, count: number): void {
+		this.replaceData(offset, count, '');
+	}
+
+	replaceData(offset: number, count: number, data: string): void {
+		this.data = charDataReplace(this._data, offset, count, data);
 	}
 
 	get nodeValue(): string {
