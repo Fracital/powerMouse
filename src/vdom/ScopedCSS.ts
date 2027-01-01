@@ -5804,12 +5804,10 @@ function compareSpecificity(a: Specificity, b: Specificity): number {
 }
 
 function hasVarFunction(value: string): boolean {
-	if (value.includes('var(')) return true;
-	if (value.length < 6) return false;
-	let idx = value.indexOf('(');
+	if (value.length < 4) return false;
+	let idx = value.indexOf('(', 3);
 	while (idx !== -1) {
 		if (
-			idx >= 3 &&
 			(value.charCodeAt(idx - 3) | 32) === 118 &&
 			(value.charCodeAt(idx - 2) | 32) === 97 &&
 			(value.charCodeAt(idx - 1) | 32) === 114
@@ -8754,21 +8752,27 @@ export class ScopedStyleEngine {
 				if (depth !== 0) return 'none';
 				const argStr = trimmed.slice(open + 1, close - 1).trim();
 				pos = close;
-				const args: string[] = [];
-				let aDepth = 0;
-				let aStart = 0;
-				for (let i = 0; i < argStr.length; i++) {
-					const ch = argStr.charCodeAt(i);
-					if (ch === 40) aDepth++;
-					else if (ch === 41 && aDepth > 0) aDepth--;
-					else if (ch === 44 && aDepth === 0) {
-						args.push(argStr.slice(aStart, i).trim());
-						aStart = i + 1;
+				if (!argStr) continue;
+				let args: string[];
+				if (argStr.indexOf(',') === -1) {
+					args = [argStr];
+				} else {
+					args = [];
+					let aDepth = 0;
+					let aStart = 0;
+					for (let i = 0; i < argStr.length; i++) {
+						const ch = argStr.charCodeAt(i);
+						if (ch === 40) aDepth++;
+						else if (ch === 41 && aDepth > 0) aDepth--;
+						else if (ch === 44 && aDepth === 0) {
+							args.push(argStr.slice(aStart, i).trim());
+							aStart = i + 1;
+						}
 					}
+					const tail = argStr.slice(aStart).trim();
+					if (tail) args.push(tail);
+					if (args.length === 0) continue;
 				}
-				const tail = argStr.slice(aStart).trim();
-				if (tail) args.push(tail);
-				if (args.length === 0) continue;
 
 				let next: number[];
 				if (name === 'translate') {
