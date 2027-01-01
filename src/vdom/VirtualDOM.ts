@@ -1092,8 +1092,11 @@ export class VirtualEventTarget {
 			self instanceof VirtualElement && self._hasOnAttr;
 		if (!handlers && !canHaveInlineAttr) return null;
 		const key = String(type).toLowerCase();
-		if (handlers?.has(key)) {
-			return handlers.get(key) ?? null;
+		if (handlers) {
+			const existing = handlers.get(key);
+			if (existing !== undefined) {
+				return existing;
+			}
 		}
 		if (canHaveInlineAttr) {
 			const raw = self._getAttributeInternal(`on${key}`);
@@ -1333,8 +1336,8 @@ export class VirtualEventTarget {
 					if (list && list.length > 0) hasListeners = true;
 				}
 				if (!hasListeners && cur._eventHandlers !== null) {
-					if (cur._eventHandlers.has(eventKey)) {
-						hasListeners = Boolean(cur._eventHandlers.get(eventKey));
+					if (cur._eventHandlers.get(eventKey)) {
+						hasListeners = true;
 					}
 				}
 				if (
@@ -1370,8 +1373,8 @@ export class VirtualEventTarget {
 					if (list && list.length > 0) hasListeners = true;
 				}
 				if (!hasListeners && winTarget._eventHandlers !== null) {
-					if (winTarget._eventHandlers.has(eventKey)) {
-						hasListeners = Boolean(winTarget._eventHandlers.get(eventKey));
+					if (winTarget._eventHandlers.get(eventKey)) {
+						hasListeners = true;
 					}
 				}
 			}
@@ -2546,7 +2549,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			const attrsB = b._attrMap;
 			if (attrsA.size !== attrsB.size) return false;
 			for (const [k, v] of attrsA) {
-				if (!attrsB.has(k) || attrsB.get(k) !== v) return false;
+				const vb = attrsB.get(k);
+				if (vb !== v || (vb === undefined && !attrsB.has(k))) return false;
 			}
 		} else if (
 			this.nodeType === NODE_TYPE.TEXT_NODE ||
