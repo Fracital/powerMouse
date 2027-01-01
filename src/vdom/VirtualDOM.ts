@@ -1791,7 +1791,10 @@ export function scheduleSlotChangeEvent(slotEl: VirtualElement): void {
 			return;
 		}
 		slotChangeFlushCount++;
-		const batch = Array.from(pendingSlotChangeQueue);
+		const batch =
+			pendingSlotChangeQueue.size === 1
+				? [pendingSlotChangeQueue.values().next().value!]
+				: Array.from(pendingSlotChangeQueue);
 		pendingSlotChangeQueue.clear();
 		for (const slot of batch) {
 			if (slot.ownerDocument?.isDisposed) continue;

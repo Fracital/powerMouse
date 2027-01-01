@@ -178,8 +178,11 @@ export default class PermissionsModule extends Module<DocumentClient> {
 					const parsed = JSON.parse(raw);
 					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
 						known = Object.create(null);
-						for (const key of Object.keys(parsed)) {
-							known[key] = (parsed as Record<string, PermissionState>)[key];
+						const record = parsed as Record<string, PermissionState>;
+						for (const key in record) {
+							if (Object.prototype.hasOwnProperty.call(record, key)) {
+								known[key] = record[key];
+							}
 						}
 					}
 				}

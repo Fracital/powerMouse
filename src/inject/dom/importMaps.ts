@@ -30,23 +30,21 @@ function noteIntegrity(client: DocumentClient, text: string) {
 	)
 		return;
 	const map = integrity as Record<string, unknown>;
-	const keys = Object.keys(map);
-	if (!keys.length) return;
 	const base = client.baseHref;
-	const entries: [string, string][] = [];
-	for (let i = 0; i < keys.length; i++) {
-		const key = keys[i];
+	let entries: [string, string][] | null = null;
+	for (const key in map) {
+		if (!Object.prototype.hasOwnProperty.call(map, key)) continue;
 		const value = map[key];
 		if (typeof value !== 'string') continue;
 		try {
 			const href = new URL(key, base).href;
 			const hash = href.indexOf('#');
-			entries.push([hash < 0 ? href : href.slice(0, hash), value]);
+			(entries ??= []).push([hash < 0 ? href : href.slice(0, hash), value]);
 		} catch (error) {
 			// not a URL: the browser ignores the entry
 		}
 	}
-	if (!entries.length) return;
+	if (!entries) return;
 	try {
 		bridge.jsonAPI(`${client.directory}${IMPORT_MAP_ROUTE}`, entries);
 	} catch (error) {

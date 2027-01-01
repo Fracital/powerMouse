@@ -7239,7 +7239,10 @@ function extractRootCustomPropRules(
 	}
 	if (blockMasks.size === 0) return [];
 
-	const openBraces = Array.from(blockMasks.keys());
+	const openBraces =
+		blockMasks.size === 1
+			? [blockMasks.keys().next().value!]
+			: Array.from(blockMasks.keys());
 	if (openBraces.length > 1) openBraces.sort((a, b) => a - b);
 	const compiled: CompiledRule[] = [];
 	let totalDecls = 0;
