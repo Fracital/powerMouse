@@ -1,7 +1,7 @@
 // CSS parser, strict per-viewport scoper, and offline cascade/computed style
 // engine for Stomp VirtualDOM and <stomp-viewport>.
 
-import { fastCanonicalOrigin } from '../urlShape';
+import { canonicalHttpSpan, fastCanonicalOrigin } from '../urlShape';
 import {
 	initScopedCssWasm,
 	initScopedCssWasmAsync,
@@ -1071,6 +1071,60 @@ function isSimpleRootRelative(path: string): boolean {
 	return true;
 }
 
+function isCanonicalHttpUrl(url: string): boolean {
+	const span = canonicalHttpSpan(url);
+	if (!span) return false;
+	const i = span & 0xfffff;
+	const len = url.length;
+	if (i >= len || url.charCodeAt(i) !== 47) return false;
+	for (let j = i; j < len; j++) {
+		const c = url.charCodeAt(j);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 37 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		) {
+			return false;
+		}
+		if (c === 35) {
+			for (let k = j + 1; k < len; k++) {
+				const f = url.charCodeAt(k);
+				if (
+					f <= 32 ||
+					f >= 127 ||
+					f === 34 ||
+					f === 39 ||
+					f === 60 ||
+					f === 62 ||
+					f === 96
+				) {
+					return false;
+				}
+			}
+			return true;
+		}
+		if (c === 46 && url.charCodeAt(j - 1) === 47) {
+			const next = j + 1 < len ? url.charCodeAt(j + 1) : 0;
+			if (next === 0 || next === 47 || next === 63 || next === 35) return false;
+			if (next === 46) {
+				const after = j + 2 < len ? url.charCodeAt(j + 2) : 0;
+				if (after === 0 || after === 47 || after === 63 || after === 35) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
 function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	const trimmed = decodeCssEscapes(rawUrl, true).trim();
 	if (!trimmed) return trimmed;
@@ -1083,9 +1137,13 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 		return trimmed;
 	}
 	if (!baseUrl) return trimmed;
-	if (isSimpleRootRelative(trimmed)) {
-		const origin = fastCanonicalOrigin(baseUrl);
-		if (origin !== null) return origin + trimmed;
+	if (trimmed.charCodeAt(0) === 47) {
+		if (isSimpleRootRelative(trimmed)) {
+			const origin = fastCanonicalOrigin(baseUrl);
+			if (origin !== null) return origin + trimmed;
+		}
+	} else if (trimmed.charCodeAt(0) === 104 && isCanonicalHttpUrl(trimmed)) {
+		return trimmed;
 	}
 	try {
 		const resolved = new URL(trimmed, baseUrl).href;
