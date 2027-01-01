@@ -10316,11 +10316,42 @@ export class VirtualDocument extends VirtualNode {
 		const root = this.documentElement;
 		if (!root) return null;
 		for (const child of root.childNodes) {
-			if (child instanceof VirtualElement && child.localName === 'body') {
+			if (
+				child instanceof VirtualElement &&
+				(child.localName === 'body' || child.localName === 'frameset')
+			) {
 				return child;
 			}
 		}
 		return null;
+	}
+
+	set body(value: VirtualElement | null) {
+		if (
+			!(value instanceof VirtualElement) ||
+			(value.localName !== 'body' && value.localName !== 'frameset') ||
+			(value.namespaceURI !== null &&
+				value.namespaceURI !== 'http://www.w3.org/1999/xhtml')
+		) {
+			throw createDOMException(
+				"Failed to set the 'body' property on 'Document': The new body element must be either a 'BODY' or 'FRAMESET' element.",
+				'HierarchyRequestError',
+			);
+		}
+		const current = this.body;
+		if (current === value) return;
+		if (current !== null) {
+			current.parentNode?.replaceChild(value, current);
+			return;
+		}
+		const root = this.documentElement;
+		if (!root) {
+			throw createDOMException(
+				"Failed to set the 'body' property on 'Document': No document element exists.",
+				'HierarchyRequestError',
+			);
+		}
+		root.appendChild(value);
 	}
 
 	get title(): string {
