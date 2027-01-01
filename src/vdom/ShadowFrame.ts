@@ -3384,6 +3384,61 @@ export class ShadowFrame {
 	}
 
 	private pagePathOf(url: string): string {
+		const origin = fastCanonicalOrigin(url);
+		if (origin !== null) {
+			const start = origin.length;
+			const len = url.length;
+			if (start === len) return '/';
+			if (url.charCodeAt(start) === 47) {
+				let end = len;
+				let inQuery = false;
+				let ok = true;
+				for (let i = start; i < len; i++) {
+					const c = url.charCodeAt(i);
+					if (c === 35) {
+						end = i;
+						break;
+					}
+					if (
+						c <= 32 ||
+						c >= 127 ||
+						c === 34 ||
+						c === 37 ||
+						c === 39 ||
+						c === 60 ||
+						c === 62 ||
+						c === 92 ||
+						c === 96 ||
+						c === 123 ||
+						c === 125
+					) {
+						ok = false;
+						break;
+					}
+					if (c === 63) {
+						inQuery = true;
+						continue;
+					}
+					if (!inQuery && c === 46 && url.charCodeAt(i - 1) === 47) {
+						const next = i + 1 < len ? url.charCodeAt(i + 1) : 0;
+						if (next === 0 || next === 47 || next === 63 || next === 35) {
+							ok = false;
+							break;
+						}
+						if (next === 46) {
+							const next2 = i + 2 < len ? url.charCodeAt(i + 2) : 0;
+							if (next2 === 0 || next2 === 47 || next2 === 63 || next2 === 35) {
+								ok = false;
+								break;
+							}
+						}
+					}
+				}
+				if (ok && url.charCodeAt(end - 1) !== 63) {
+					return url.slice(start, end);
+				}
+			}
+		}
 		try {
 			const u = new URL(url);
 			return u.pathname + u.search;
