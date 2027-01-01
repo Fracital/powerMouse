@@ -281,7 +281,9 @@ export function webStoreRequest(parsed: URL): boolean {
 	const host = parsed.hostname;
 	return (
 		host === 'chromewebstore.google.com' ||
-		(host === 'chrome.google.com' && parsed.pathname.startsWith('/webstore'))
+		(host === 'chrome.google.com' &&
+			(parsed.pathname === '/webstore' ||
+				parsed.pathname.startsWith('/webstore/')))
 	);
 }
 
