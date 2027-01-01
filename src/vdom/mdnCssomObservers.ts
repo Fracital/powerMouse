@@ -614,6 +614,97 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 	}
 }
 
+export class VirtualCSSSupportsRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSSupportsRule';
+	}
+	readonly type = VirtualCSSRule.SUPPORTS_RULE;
+	readonly conditionText: string;
+	readonly cssRules: VirtualCSSRule[] = [];
+
+	constructor(conditionText = '', rules: VirtualCSSRule[] = []) {
+		super();
+		this.conditionText = String(conditionText).trim();
+		for (const r of rules) {
+			r.parentRule = this;
+			this.cssRules.push(r);
+		}
+	}
+
+	get cssText(): string {
+		const rules = this.cssRules;
+		let inner = '';
+		for (let i = 0; i < rules.length; i++) {
+			if (i > 0) inner += ' ';
+			inner += rules[i].cssText;
+		}
+		return inner
+			? `@supports ${this.conditionText} { ${inner} }`
+			: `@supports ${this.conditionText} {}`;
+	}
+
+	insertRule(rule: string, index = 0): number {
+		const idx = assertRuleIndex(index, this.cssRules.length, true);
+		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
+		this.cssRules.splice(idx, 0, parsed);
+		this.parentStyleSheet?._notifyMutated();
+		return idx;
+	}
+
+	deleteRule(index: number): void {
+		const idx = assertRuleIndex(index, this.cssRules.length, false);
+		const [removed] = this.cssRules.splice(idx, 1);
+		removed.parentRule = null;
+		removed.parentStyleSheet = null;
+		this.parentStyleSheet?._notifyMutated();
+	}
+}
+
+export class VirtualCSSLayerBlockRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSLayerBlockRule';
+	}
+	readonly type = 0;
+	readonly name: string;
+	readonly cssRules: VirtualCSSRule[] = [];
+
+	constructor(name = '', rules: VirtualCSSRule[] = []) {
+		super();
+		this.name = String(name).trim();
+		for (const r of rules) {
+			r.parentRule = this;
+			this.cssRules.push(r);
+		}
+	}
+
+	get cssText(): string {
+		const rules = this.cssRules;
+		let inner = '';
+		for (let i = 0; i < rules.length; i++) {
+			if (i > 0) inner += ' ';
+			inner += rules[i].cssText;
+		}
+		const head = this.name ? `@layer ${this.name}` : '@layer';
+		return inner ? `${head} { ${inner} }` : `${head} {}`;
+	}
+
+	insertRule(rule: string, index = 0): number {
+		const idx = assertRuleIndex(index, this.cssRules.length, true);
+		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
+		this.cssRules.splice(idx, 0, parsed);
+		this.parentStyleSheet?._notifyMutated();
+		return idx;
+	}
+
+	deleteRule(index: number): void {
+		const idx = assertRuleIndex(index, this.cssRules.length, false);
+		const [removed] = this.cssRules.splice(idx, 1);
+		removed.parentRule = null;
+		removed.parentStyleSheet = null;
+		this.parentStyleSheet?._notifyMutated();
+	}
+}
+
 export class VirtualCSSGenericRule extends VirtualCSSRule {
 	override get [Symbol.toStringTag](): string {
 		return 'CSSRule';
@@ -671,7 +762,31 @@ function astNodeToVirtualRule(
 		return mediaRule;
 	}
 
-	let typeCode: number = VirtualCSSRule.SUPPORTS_RULE;
+	if (lowerName === 'supports') {
+		const supportsRule = new VirtualCSSSupportsRule(atNode.prelude);
+		supportsRule.parentStyleSheet = sheet;
+		supportsRule.parentRule = parentRule;
+		if (atNode.block) {
+			for (const child of atNode.block) {
+				supportsRule.cssRules.push(
+					astNodeToVirtualRule(child, sheet, supportsRule),
+				);
+			}
+		}
+		return supportsRule;
+	}
+
+	if (lowerName === 'layer' && atNode.block !== null) {
+		const layerRule = new VirtualCSSLayerBlockRule(atNode.prelude);
+		layerRule.parentStyleSheet = sheet;
+		layerRule.parentRule = parentRule;
+		for (const child of atNode.block) {
+			layerRule.cssRules.push(astNodeToVirtualRule(child, sheet, layerRule));
+		}
+		return layerRule;
+	}
+
+	let typeCode: number = 0;
 	if (lowerName === 'import') typeCode = VirtualCSSRule.IMPORT_RULE;
 	else if (lowerName === 'font-face') typeCode = VirtualCSSRule.FONT_FACE_RULE;
 	else if (lowerName === 'keyframes') typeCode = VirtualCSSRule.KEYFRAMES_RULE;
