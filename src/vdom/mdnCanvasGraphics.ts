@@ -8487,7 +8487,8 @@ export class VirtualCanvasRenderingContext2D {
 		const imgH = image.height;
 		const cw = this.canvas.width;
 		const ch = this.canvas.height;
-		const clipMask = this._ensureClipMask();
+		const clipMask = this._state.clipMask;
+		const clipRect = this._state.clipRect;
 		const globalAlpha = this._state.globalAlpha;
 		const m = this._state.matrix;
 		const drawOp = this._state.globalCompositeOperation;
@@ -8541,10 +8542,16 @@ export class VirtualCanvasRenderingContext2D {
 		) {
 			const tdx = dx + m[4];
 			const tdy = dy + m[5];
-			const clipX0 = Math.max(0, -sx, -tdx);
-			const clipY0 = Math.max(0, -sy, -tdy);
-			const clipX1 = Math.min(sw, imgW - sx, cw - tdx);
-			const clipY1 = Math.min(sh, imgH - sy, ch - tdy);
+			let clipX0 = Math.max(0, -sx, -tdx);
+			let clipY0 = Math.max(0, -sy, -tdy);
+			let clipX1 = Math.min(sw, imgW - sx, cw - tdx);
+			let clipY1 = Math.min(sh, imgH - sy, ch - tdy);
+			if (clipRect) {
+				if (clipRect[0] - tdx > clipX0) clipX0 = clipRect[0] - tdx;
+				if (clipRect[1] - tdy > clipY0) clipY0 = clipRect[1] - tdy;
+				if (clipRect[2] + 1 - tdx < clipX1) clipX1 = clipRect[2] + 1 - tdx;
+				if (clipRect[3] + 1 - tdy < clipY1) clipY1 = clipRect[3] + 1 - tdy;
+			}
 			if (clipX0 < clipX1 && clipY0 < clipY1) {
 				const dstBuf = this.canvas.getPixelBuffer();
 				if (srcBuf !== dstBuf) {
@@ -9423,10 +9430,16 @@ export class VirtualCanvasRenderingContext2D {
 			const tdy = dy * m[3] + m[5];
 			const tdw = dw * m[0];
 			const tdh = dh * m[3];
-			const minX = Math.max(0, Math.floor(Math.min(tdx, tdx + tdw)));
-			const maxX = Math.min(cw - 1, Math.ceil(Math.max(tdx, tdx + tdw)));
-			const minY = Math.max(0, Math.floor(Math.min(tdy, tdy + tdh)));
-			const maxY = Math.min(ch - 1, Math.ceil(Math.max(tdy, tdy + tdh)));
+			let minX = Math.max(0, Math.floor(Math.min(tdx, tdx + tdw)));
+			let maxX = Math.min(cw - 1, Math.ceil(Math.max(tdx, tdx + tdw)));
+			let minY = Math.max(0, Math.floor(Math.min(tdy, tdy + tdh)));
+			let maxY = Math.min(ch - 1, Math.ceil(Math.max(tdy, tdy + tdh)));
+			if (clipRect) {
+				if (clipRect[0] > minX) minX = clipRect[0];
+				if (clipRect[1] > minY) minY = clipRect[1];
+				if (clipRect[2] < maxX) maxX = clipRect[2];
+				if (clipRect[3] < maxY) maxY = clipRect[3];
+			}
 			if (minX <= maxX && minY <= maxY) {
 				const spanW = maxX - minX + 1;
 				const ixLut = new Int32Array(spanW);
@@ -10175,10 +10188,16 @@ export class VirtualCanvasRenderingContext2D {
 		const c1 = this._transformPoint(dx + dw, dy);
 		const c2 = this._transformPoint(dx + dw, dy + dh);
 		const c3 = this._transformPoint(dx, dy + dh);
-		const minX = Math.max(0, Math.floor(Math.min(c0.x, c1.x, c2.x, c3.x)));
-		const maxX = Math.min(cw - 1, Math.ceil(Math.max(c0.x, c1.x, c2.x, c3.x)));
-		const minY = Math.max(0, Math.floor(Math.min(c0.y, c1.y, c2.y, c3.y)));
-		const maxY = Math.min(ch - 1, Math.ceil(Math.max(c0.y, c1.y, c2.y, c3.y)));
+		let minX = Math.max(0, Math.floor(Math.min(c0.x, c1.x, c2.x, c3.x)));
+		let maxX = Math.min(cw - 1, Math.ceil(Math.max(c0.x, c1.x, c2.x, c3.x)));
+		let minY = Math.max(0, Math.floor(Math.min(c0.y, c1.y, c2.y, c3.y)));
+		let maxY = Math.min(ch - 1, Math.ceil(Math.max(c0.y, c1.y, c2.y, c3.y)));
+		if (clipRect) {
+			if (clipRect[0] > minX) minX = clipRect[0];
+			if (clipRect[1] > minY) minY = clipRect[1];
+			if (clipRect[2] < maxX) maxX = clipRect[2];
+			if (clipRect[3] < maxY) maxY = clipRect[3];
+		}
 
 		if (
 			((drawOp === 'source-over' && globalAlpha > 0 && globalAlpha <= 1) ||
