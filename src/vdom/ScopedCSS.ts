@@ -1126,14 +1126,21 @@ function isCanonicalHttpUrl(url: string): boolean {
 }
 
 function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
-	const trimmed = decodeCssEscapes(rawUrl, true).trim();
+	const trimmed =
+		rawUrl.indexOf('\\') >= 0
+			? decodeCssEscapes(rawUrl, true).trim()
+			: rawUrl.trim();
 	if (!trimmed) return trimmed;
-	if (isUnsafeCssUrl(trimmed)) return 'data:,';
+	const c0 = trimmed.charCodeAt(0);
+	if (c0 === 35) return trimmed;
 	if (
-		trimmed.startsWith('data:') ||
-		trimmed.startsWith('blob:') ||
-		trimmed.startsWith('#')
+		(c0 === 104 || c0 === 72) &&
+		(trimmed.startsWith('https://') || trimmed.startsWith('http://'))
 	) {
+		return trimmed;
+	}
+	if (isUnsafeCssUrl(trimmed)) return 'data:,';
+	if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
 		return trimmed;
 	}
 	if (!baseUrl) return trimmed;
