@@ -13509,6 +13509,8 @@ export class VirtualCanvasRenderingContext2D {
 					hSpan = vHi - vLo;
 					hMidDiff = vMid - vLo;
 				}
+				let prevDp = -1;
+				let prevOut = 0;
 				for (let y = yStart; y <= yEnd; y++) {
 					const sy = y + 0.5;
 					crossX.length = 0;
@@ -13553,9 +13555,15 @@ export class VirtualCanvasRenderingContext2D {
 							const pIdx = rowBase + x;
 							if (clipMask && clipMask[pIdx] === 0) continue;
 							const dp = dstU32[pIdx];
+							if (dp === prevDp) {
+								dstU32[pIdx] = prevOut;
+								continue;
+							}
 							const da = dp >>> 24;
 							if (da === 0) {
-								dstU32[pIdx] = srcAlpha === 0 ? 0 : packed;
+								prevDp = dp;
+								prevOut = srcAlpha === 0 ? 0 : packed;
+								dstU32[pIdx] = prevOut;
 								continue;
 							}
 							const dr = dp & 255;
@@ -13654,12 +13662,16 @@ export class VirtualCanvasRenderingContext2D {
 								const nr = clampByte(invSrcA * dr + srcAlpha * br);
 								const ng = clampByte(invSrcA * dg + srcAlpha * bg);
 								const nb = clampByte(invSrcA * db + srcAlpha * bb);
-								dstU32[pIdx] =
-									(0xff000000 | (nb << 16) | (ng << 8) | nr) >>> 0;
+								const out = (0xff000000 | (nb << 16) | (ng << 8) | nr) >>> 0;
+								prevDp = dp;
+								prevOut = out;
+								dstU32[pIdx] = out;
 							} else {
 								const dstA = da / 255;
 								const outA = srcAlpha + dstA - srcAlpha * dstA;
 								if (outA <= 0) {
+									prevDp = dp;
+									prevOut = 0;
 									dstU32[pIdx] = 0;
 									continue;
 								}
@@ -13669,12 +13681,15 @@ export class VirtualCanvasRenderingContext2D {
 								const nr = clampByte((kSrc * r + kDst * dr + kBoth * br) / outA);
 								const ng = clampByte((kSrc * g + kDst * dg + kBoth * bg) / outA);
 								const nb = clampByte((kSrc * b + kDst * db + kBoth * bb) / outA);
-								dstU32[pIdx] =
+								const out =
 									((clampByte(outA * 255) << 24) |
 										(nb << 16) |
 										(ng << 8) |
 										nr) >>>
 									0;
+								prevDp = dp;
+								prevOut = out;
+								dstU32[pIdx] = out;
 							}
 						}
 					}
@@ -19830,6 +19845,8 @@ export class VirtualCanvasRenderingContext2D {
 							pxStart = _strokeSpanLo;
 							pxEnd = _strokeSpanHi;
 						}
+						let prevDp = -1;
+						let prevOut = 0;
 						const rowBase = py * w;
 						for (let px = pxStart; px <= pxEnd; px++) {
 							const pIdx = rowBase + px;
@@ -19849,9 +19866,15 @@ export class VirtualCanvasRenderingContext2D {
 								}
 							}
 							const dp = u32[pIdx];
+							if (dp === prevDp) {
+								u32[pIdx] = prevOut;
+								continue;
+							}
 							const da = dp >>> 24;
 							if (da === 0) {
-								u32[pIdx] = effAlpha === 0 ? 0 : packed;
+								prevDp = dp;
+								prevOut = effAlpha === 0 ? 0 : packed;
+								u32[pIdx] = prevOut;
 								continue;
 							}
 							const dr = dp & 255;
@@ -19950,11 +19973,16 @@ export class VirtualCanvasRenderingContext2D {
 								const r = clampByte(invSrcA * dr + effAlpha * br);
 								const g = clampByte(invSrcA * dg + effAlpha * bg);
 								const b = clampByte(invSrcA * db + effAlpha * bb);
-								u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								const out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								prevDp = dp;
+								prevOut = out;
+								u32[pIdx] = out;
 							} else {
 								const dstA = da / 255;
 								const outA = effAlpha + dstA - effAlpha * dstA;
 								if (outA <= 0) {
+									prevDp = dp;
+									prevOut = 0;
 									u32[pIdx] = 0;
 									continue;
 								}
@@ -19964,12 +19992,15 @@ export class VirtualCanvasRenderingContext2D {
 								const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) / outA);
 								const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) / outA);
 								const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) / outA);
-								u32[pIdx] =
+								const out =
 									((clampByte(outA * 255) << 24) |
 										(b << 16) |
 										(g << 8) |
 										r) >>>
 									0;
+								prevDp = dp;
+								prevOut = out;
+								u32[pIdx] = out;
 							}
 						}
 					}
