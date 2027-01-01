@@ -326,12 +326,42 @@ export function encodeTlvFrame(
 	return out;
 }
 
-function hasForbiddenHeaderChar(s: string): boolean {
-	for (let i = 0; i < s.length; i++) {
+let reqHeadScratch = new Uint8Array(4096);
+
+function ensureReqHeadScratch(needed: number): Uint8Array {
+	if (needed <= reqHeadScratch.byteLength) return reqHeadScratch;
+	let nextLen = reqHeadScratch.byteLength;
+	while (nextLen < needed) nextLen *= 2;
+	const next = new Uint8Array(nextLen);
+	next.set(reqHeadScratch);
+	reqHeadScratch = next;
+	return next;
+}
+
+function writeHeaderString(
+	off: number,
+	s: string,
+	checkForbidden: boolean,
+): number {
+	const len = s.length;
+	let buf = ensureReqHeadScratch(off + len);
+	for (let i = 0; i < len; i++) {
 		const c = s.charCodeAt(i);
-		if (c === 0 || c === 10 || c === 13) return true;
+		if (c >= 0x80) {
+			if (checkForbidden) {
+				for (let j = i; j < len; j++) {
+					const d = s.charCodeAt(j);
+					if (d === 0 || d === 10 || d === 13) return -1;
+				}
+			}
+			buf = ensureReqHeadScratch(off + len * 3);
+			const res = textEncoder.encodeInto(s, buf.subarray(off));
+			return res.written;
+		}
+		if (checkForbidden && (c === 0 || c === 10 || c === 13)) return -1;
+		buf[off + i] = c;
 	}
-	return false;
+	return len;
 }
 
 export function encodeReqHead(
@@ -340,49 +370,53 @@ export function encodeReqHead(
 	headers: RawHeaders,
 	flags: number,
 ): Uint8Array {
-	const methodBytes = textEncoder.encode(method);
-	if (methodBytes.byteLength === 0 || methodBytes.byteLength > 255)
+	// TLV frame header: type(1) + payloadLen(u32 LE) + flags(1) + methodLen(1)
+	let off = 7;
+	const methodLen = writeHeaderString(off, method, false);
+	if (methodLen === 0 || methodLen > 255)
 		throw new RangeError('transparent HTTP method length out of range');
-	const pathBytes = textEncoder.encode(path);
-	if (pathBytes.byteLength > 0xffff)
+	reqHeadScratch[5] = flags;
+	reqHeadScratch[6] = methodLen;
+	off += methodLen;
+
+	const pathLenPos = off;
+	off += 2;
+	const pathLen = writeHeaderString(off, path, false);
+	if (pathLen > 0xffff)
 		throw new RangeError('transparent HTTP path length out of range');
+	writeU16LE(reqHeadScratch, pathLenPos, pathLen);
+	off += pathLen;
 
-	const encodedHeaders: [Uint8Array, Uint8Array][] = [];
-	let totalLen = 1 + 1 + methodBytes.byteLength + 2 + pathBytes.byteLength + 2;
-	for (const [name, value] of headers) {
-		if (encodedHeaders.length >= MAX_HEADERS) break;
-		if (!name || hasForbiddenHeaderChar(name) || hasForbiddenHeaderChar(value))
+	const headerCountPos = off;
+	off += 2;
+	let headerCount = 0;
+	for (let i = 0; i < headers.length; i++) {
+		if (headerCount >= MAX_HEADERS) break;
+		const pair = headers[i];
+		const name = pair[0];
+		if (!name) continue;
+		const value = pair[1];
+		const hStart = off;
+		const nameLen = writeHeaderString(off + 2, name, true);
+		if (nameLen < 0 || nameLen > 0xffff) {
+			off = hStart;
 			continue;
-		const nb = textEncoder.encode(name);
-		const vb = textEncoder.encode(value);
-		if (nb.byteLength > 0xffff || vb.byteLength > 0xffff) continue;
-		encodedHeaders.push([nb, vb]);
-		totalLen += 2 + nb.byteLength + 2 + vb.byteLength;
+		}
+		const valStart = off + 2 + nameLen;
+		const valLen = writeHeaderString(valStart + 2, value, true);
+		if (valLen < 0 || valLen > 0xffff) {
+			off = hStart;
+			continue;
+		}
+		writeU16LE(reqHeadScratch, off, nameLen);
+		writeU16LE(reqHeadScratch, valStart, valLen);
+		off = valStart + 2 + valLen;
+		headerCount++;
 	}
-
-	const payload = new Uint8Array(totalLen);
-	let off = 0;
-	payload[off++] = flags;
-	payload[off++] = methodBytes.byteLength;
-	payload.set(methodBytes, off);
-	off += methodBytes.byteLength;
-	writeU16LE(payload, off, pathBytes.byteLength);
-	off += 2;
-	payload.set(pathBytes, off);
-	off += pathBytes.byteLength;
-	writeU16LE(payload, off, encodedHeaders.length);
-	off += 2;
-	for (const [nb, vb] of encodedHeaders) {
-		writeU16LE(payload, off, nb.byteLength);
-		off += 2;
-		payload.set(nb, off);
-		off += nb.byteLength;
-		writeU16LE(payload, off, vb.byteLength);
-		off += 2;
-		payload.set(vb, off);
-		off += vb.byteLength;
-	}
-	return encodeTlvFrame(TLV_REQ_HEAD, payload);
+	writeU16LE(reqHeadScratch, headerCountPos, headerCount);
+	reqHeadScratch[0] = TLV_REQ_HEAD;
+	writeU32LE(reqHeadScratch, 1, off - 5);
+	return reqHeadScratch.slice(0, off);
 }
 
 export interface ParsedRespHead {
