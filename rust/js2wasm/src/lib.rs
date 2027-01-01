@@ -30345,4 +30345,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4002_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x4002_4002;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 2903) + 1;
+			let b = (next() % 2579) + 1;
+			let programs = [
+				format!("function cf4002_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 2011 === 0) s += k; else continue; }} return s + {a}; }} cf4002_{i}({b});"),
+				format!("function cl4002_{i}(x = {a}) {{ let g = (y) => x * 2011 + y + {b}; return g(2017); }} cl4002_{i}();"),
+				format!("function tb4002_{i}() {{ let u = new Int32Array([{a}, {b}]); try {{ if ({a} > 2500) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb4002_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad4002_{i}() {{ let {{ a4002 = {a} = {{ a4002: {b} /* trunc")
+				} else {
+					format!("function ds4002_{i}() {{ let {{ a4002, b4002: bv }} = {{ a4002: {a}, b4002: {b} }}; let [d4002, e4002] = [a4002 + 1301, bv + 1303]; return d4002 * e4002; }} ds4002_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w4002_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
