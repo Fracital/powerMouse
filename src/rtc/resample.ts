@@ -89,6 +89,7 @@ export class Resampler {
 		const out = new Float32Array(made * channels);
 		for (let channel = 0; channel < channels; channel++) {
 			const held = this.#held[channel];
+			const outOffset = channel * made;
 			let position = this.#at;
 			for (let index = 0; index < made; index++, position += step) {
 				const base = Math.floor(position);
@@ -98,14 +99,37 @@ export class Resampler {
 				const low = fraction * TAPS;
 				const high = low + TAPS;
 				const first = base - (HALF - 1);
+				if (mix === 0) {
+					let sum = 0;
+					for (let tap = 0; tap < TAPS; tap += 4) {
+						sum +=
+							held[first + tap] * table[low + tap] +
+							held[first + tap + 1] * table[low + tap + 1] +
+							held[first + tap + 2] * table[low + tap + 2] +
+							held[first + tap + 3] * table[low + tap + 3];
+					}
+					out[outOffset + index] = sum;
+					continue;
+				}
 				let lowSum = 0;
 				let highSum = 0;
-				for (let tap = 0; tap < TAPS; tap++) {
-					const sample = held[first + tap];
-					lowSum += sample * table[low + tap];
-					highSum += sample * table[high + tap];
+				for (let tap = 0; tap < TAPS; tap += 4) {
+					const s0 = held[first + tap];
+					const s1 = held[first + tap + 1];
+					const s2 = held[first + tap + 2];
+					const s3 = held[first + tap + 3];
+					lowSum +=
+						s0 * table[low + tap] +
+						s1 * table[low + tap + 1] +
+						s2 * table[low + tap + 2] +
+						s3 * table[low + tap + 3];
+					highSum +=
+						s0 * table[high + tap] +
+						s1 * table[high + tap + 1] +
+						s2 * table[high + tap + 2] +
+						s3 * table[high + tap + 3];
 				}
-				out[channel * made + index] = lowSum + (highSum - lowSum) * mix;
+				out[outOffset + index] = lowSum + (highSum - lowSum) * mix;
 			}
 		}
 		// what the next output needs is kept
