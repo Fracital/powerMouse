@@ -6070,10 +6070,7 @@ function createDatasetProxy(element: VirtualElement): Record<string, string> {
 			return Reflect.has(obj, prop);
 		},
 		ownKeys() {
-			return element
-				.getAttributeNames()
-				.filter((n) => n.startsWith('data-'))
-				.map((n) => kebabToCamel(n.slice(5)));
+			return element._datasetKeys();
 		},
 		getOwnPropertyDescriptor(_target, prop) {
 			if (typeof prop !== 'string') return undefined;
@@ -6162,17 +6159,19 @@ function expandKeyframes(
 ): Record<string, unknown>[] {
 	if (!keyframes) return [];
 	if (Array.isArray(keyframes)) {
-		return keyframes
-			.filter(
-				(k): k is Record<string, unknown> =>
-					Boolean(k) && typeof k === 'object',
-			)
-			.map((k) => ({ ...k }));
+		const out: Record<string, unknown>[] = [];
+		for (let i = 0; i < keyframes.length; i++) {
+			const k = keyframes[i];
+			if (k && typeof k === 'object') out.push({ ...k });
+		}
+		return out;
 	}
 	if (typeof keyframes !== 'object') return [];
-	const entries = Object.entries(keyframes);
+	const keys = Object.keys(keyframes);
 	let maxLen = 0;
-	for (const [k, v] of entries) {
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		const v = keyframes[k];
 		if (!isKeyframeMetaKey(k) && Array.isArray(v) && v.length > maxLen) {
 			maxLen = v.length;
 		}
@@ -6180,10 +6179,12 @@ function expandKeyframes(
 	if (maxLen === 0) {
 		return [{ ...keyframes }];
 	}
-	const out: Record<string, unknown>[] = [];
+	const out: Record<string, unknown>[] = new Array(maxLen);
 	for (let i = 0; i < maxLen; i++) {
 		const frame: Record<string, unknown> = Object.create(null);
-		for (const [k, v] of entries) {
+		for (let j = 0; j < keys.length; j++) {
+			const k = keys[j];
+			const v = keyframes[k];
 			if (Array.isArray(v)) {
 				if (v.length === 0) continue;
 				if (v.length === maxLen) {
@@ -6198,7 +6199,7 @@ function expandKeyframes(
 				frame[k] = v;
 			}
 		}
-		out.push(frame);
+		out[i] = frame;
 	}
 	return out;
 }
@@ -7617,6 +7618,17 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._style._flushToAttribute();
 		}
 		return this.attrs ? Array.from(this.attrs.keys()) : [];
+	}
+
+	/** @internal */
+	_datasetKeys(): string[] {
+		const attrs = this.attrs;
+		if (!attrs) return [];
+		const out: string[] = [];
+		for (const name of attrs.keys()) {
+			if (name.startsWith('data-')) out.push(kebabToCamel(name.slice(5)));
+		}
+		return out;
 	}
 
 	setAttribute(name: string, value: string): void {
