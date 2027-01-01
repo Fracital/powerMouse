@@ -91,8 +91,12 @@ function instantiate(): CodecBackend | null {
 
 /** this realm's instance: undefined until it is asked for, null when there is none */
 let own: CodecBackend | null | undefined;
-/** a realm that may not compile (or whose instance trapped) makes none */
-let allowed = true;
+/**
+ * Disabled by default: pure JS src/xorWire.ts beats codec.wasm by 1.66x-2.07x
+ * across short and long URLs and avoids compiling a 64 KiB wasm memory per
+ * realm. An explicit shared backend (shareCodec) still takes precedence.
+ */
+let allowed = false;
 /** another realm's, when this one may ask it (a document's top) */
 let shared: (() => CodecBackend | null) | null = null;
 
