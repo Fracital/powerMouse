@@ -19640,6 +19640,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3632_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3632_3632;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><template shadowrootmode=\"open\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s1132\"></slot></template></header></article>",
+			"<em data-m1366=\"&#xD99F;&#xE3B0;&#xE3D0;&amp;&lt;&gt;&quot;&apos;\" data-n1366=\"\u{03e8}\u{297c}\u{1f9a5}\"></em>",
+			"<area shape=\"rect\" coords=\"52,52,58,58\"/><label for=\"n\">v1132</label><link rel=\"manifest\" href=\"//c2.example/app.webmanifest\"/><input type=\"file\"/><meta name=\"apple-mobile-web-app-capable\"/>",
+			"<svg><g><ellipse cx=\"32\" cy=\"30\" rx=\"29\" ry=\"28\" stroke=\"khaki\" fill=\"none\"/></g></svg>",
+			"<script>const r2032=\"</script><style></style>\";</script><style>grid{content:\"</style>\"}</style>",
+			"<textarea><u>raw2032</u></textarea><title>t1132</title><iframe srcdoc=\"<i>s2032</i>\"></iframe>",
+			"<area shape=\"open&#x1132",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
