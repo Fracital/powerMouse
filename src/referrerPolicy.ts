@@ -28,34 +28,40 @@ export function refererFor(
 	target: URL,
 	policy: string,
 ): string | null {
+	if (policy === 'no-referrer') return null;
 	// a document whose URL is not http(s) (about:blank, data:, an inline
 	// document's stand-in) has no referrer to send: the spec's "strip url"
-	if (source.protocol !== 'http:' && source.protocol !== 'https:') return null;
-	const sameOrigin = source.origin === target.origin;
-	const downgrade =
-		source.protocol === 'https:' && target.protocol !== 'https:';
+	const sourceProtocol = source.protocol;
+	if (sourceProtocol !== 'http:' && sourceProtocol !== 'https:') return null;
 	switch (policy) {
-		case 'no-referrer':
-			return null;
 		case 'unsafe-url':
 			return fullReferer(source);
 		case 'origin':
 			return `${source.origin}/`;
 		case 'same-origin':
-			return sameOrigin ? fullReferer(source) : null;
+			return source.origin === target.origin ? fullReferer(source) : null;
 		case 'strict-origin':
-			return downgrade ? null : `${source.origin}/`;
+			return sourceProtocol === 'https:' && target.protocol !== 'https:'
+				? null
+				: `${source.origin}/`;
 		case 'no-referrer-when-downgrade':
-			return downgrade ? null : fullReferer(source);
-		case 'origin-when-cross-origin':
-			return sameOrigin ? fullReferer(source) : `${source.origin}/`;
-		default:
-			// strict-origin-when-cross-origin
-			return sameOrigin
+			return sourceProtocol === 'https:' && target.protocol !== 'https:'
+				? null
+				: fullReferer(source);
+		case 'origin-when-cross-origin': {
+			const sourceOrigin = source.origin;
+			return sourceOrigin === target.origin
 				? fullReferer(source)
-				: downgrade
-					? null
-					: `${source.origin}/`;
+				: `${sourceOrigin}/`;
+		}
+		default: {
+			// strict-origin-when-cross-origin
+			const sourceOrigin = source.origin;
+			if (sourceOrigin === target.origin) return fullReferer(source);
+			return sourceProtocol === 'https:' && target.protocol !== 'https:'
+				? null
+				: `${sourceOrigin}/`;
+		}
 	}
 }
 
