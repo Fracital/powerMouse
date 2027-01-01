@@ -15736,6 +15736,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2900_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2900_2900;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<details><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s400\"></slot></template></dialog></details>",
+			"<kbd data-m754=\"&#xD83D;&#xE02C;&#xE0A9;&amp;&lt;&gt;&quot;&apos;\" data-n754=\"\u{02f1}\u{2803}\u{1f82c}\"></kbd>",
+			"<hr/><data value=\"2900\">v400</data><link rel=\"prefetch\" href=\"/p.json\"/><input type=\"search\"/><meta name=\"format-detection\"/>",
+			"<svg><g><rect x=\"2\" y=\"3\" width=\"6\" height=\"4\" stroke=\"gray\" fill=\"none\"/></g></svg>",
+			"<script>const r1300=\"</script><noscript></noscript>\";</script><style>ul{content:\"</style>\"}</style>",
+			"<textarea><cite>raw1300</cite></textarea><title>t400</title><iframe srcdoc=\"<rp>s1300</rp>\"></iframe>",
+			"<input value=\"open&#x400",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
