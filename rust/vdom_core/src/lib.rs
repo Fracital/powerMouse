@@ -12696,6 +12696,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2330_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2330_2330;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<aside><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s830\"></slot></template></dialog></aside>",
+			"<div data-m369=\"&#xD83D;&#xDEA0;&#xDFF8;&#x110076;&amp;&lt;&gt;&quot;&apos;\" data-n369=\"\u{0153}\u{2682}\u{1f6a0}\"></div>",
+			"<wbr/><data value=\"2330\">v830</data><link rel=\"dns-prefetch\" href=\"/i.js\"/><input type=\"search\"/><meta name=\"keywords\"/>",
+			"<svg><g><rect x=\"1\" y=\"2\" width=\"8\" height=\"6\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r730=\"</script><noscript></noscript>\";</script><style>tfoot{content:\"</style>\"}</style>",
+			"<textarea><var>raw730</var></textarea><title>t830</title><iframe srcdoc=\"<abbr>s730</abbr>\"></iframe>",
+			"<embed src=\"open&#x830",
+			"</aside",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
