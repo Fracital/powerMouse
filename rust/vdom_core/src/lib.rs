@@ -12664,6 +12664,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2324_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2324_2324;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s824\"></slot></template></dialog></article>",
+			"<div data-m368=\"&#xD83D;&#xDE9F;&#xDFF7;&#x110075;&amp;&lt;&gt;&quot;&apos;\" data-n368=\"\u{0151}\u{2681}\u{1f69f}\"></div>",
+			"<area shape=\"rect\"/><data value=\"2324\">v824</data><link rel=\"modulepreload\" href=\"/h.js\"/><input type=\"url\"/><meta name=\"author\"/>",
+			"<svg><g><ellipse cx=\"6\" cy=\"4\" rx=\"4\" ry=\"2\" stroke=\"aqua\" fill=\"none\"/></g></svg>",
+			"<script>const r724=\"</script><noscript></noscript>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw724</kbd></textarea><title>t824</title><iframe srcdoc=\"<cite>s724</cite>\"></iframe>",
+			"<embed src=\"open&#x824",
+			"</article",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
