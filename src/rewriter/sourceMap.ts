@@ -343,14 +343,39 @@ function bytesToBase64(bytes: Uint8Array): string {
 			.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 			.toString('base64');
 	}
-	// Browser/Worker chunked btoa fallback
-	const chunks: string[] = [];
-	for (let i = 0; i < bytes.length; i += 0x8000) {
-		const slice = bytes.subarray(i, Math.min(i + 0x8000, bytes.length));
-		chunks.push(String.fromCharCode.apply(null, slice as unknown as number[]));
+	// Browser/Worker lookup-table fallback
+	const len = bytes.length;
+	if (len === 0) return '';
+	const rem = len % 3;
+	const main = len - rem;
+	const outLen = (main / 3) * 4 + (rem === 0 ? 0 : 4);
+	const out = new Uint8Array(outLen);
+	let j = 0;
+	for (let i = 0; i < main; i += 3) {
+		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+		out[j++] = B64_CODES[(n >> 18) & 63];
+		out[j++] = B64_CODES[(n >> 12) & 63];
+		out[j++] = B64_CODES[(n >> 6) & 63];
+		out[j++] = B64_CODES[n & 63];
 	}
-	return btoa(chunks.join(''));
+	if (rem === 1) {
+		const n = bytes[main];
+		out[j++] = B64_CODES[n >> 2];
+		out[j++] = B64_CODES[(n << 4) & 63];
+		out[j++] = 61;
+		out[j] = 61;
+	} else if (rem === 2) {
+		const n = (bytes[main] << 8) | bytes[main + 1];
+		out[j++] = B64_CODES[n >> 10];
+		out[j++] = B64_CODES[(n >> 4) & 63];
+		out[j++] = B64_CODES[(n << 2) & 63];
+		out[j] = 61;
+	}
+	if (!latin1Decoder) latin1Decoder = new globalThis.TextDecoder('latin1');
+	return latin1Decoder.decode(out);
 }
+
+let latin1Decoder: TextDecoder | null = null;
 
 export function inlineSourceMapComment(map: SourceMapV3): string {
 	const json = JSON.stringify(map);

@@ -1,3 +1,5 @@
+import { encodeBase64 as encodeBase64Bytes } from '../base64';
+
 export interface NativePoolStats {
 	threads: number;
 	active: number;
@@ -72,18 +74,8 @@ const UTF8_ENCODER = new TextEncoder();
 function encodeBase64(input: Uint8Array | string): string {
 	if (input === '') return '';
 	const bytes = typeof input === 'string' ? UTF8_ENCODER.encode(input) : input;
-	const len = bytes.byteLength;
-	if (len === 0) return '';
-	const chunk = 0x4000;
-	if (len <= chunk) {
-		return btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
-	}
-	let binary = '';
-	for (let i = 0; i < len; i += chunk) {
-		const slice = bytes.subarray(i, Math.min(i + chunk, len));
-		binary += String.fromCharCode.apply(null, slice as unknown as number[]);
-	}
-	return btoa(binary);
+	if (bytes.byteLength === 0) return '';
+	return encodeBase64Bytes(bytes);
 }
 
 export function decodeNativeBody(base64: string): Uint8Array {
