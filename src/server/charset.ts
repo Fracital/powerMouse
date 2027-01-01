@@ -24,21 +24,6 @@ const META_CONTENT_REV_RE =
 const XML_ENCODING_RE = /^<\?xml[^>]*?encoding\s*=\s*["']([a-z0-9_:.-]+)/i;
 const xmlEncodingLabel = (head: string): string | null =>
 	head.startsWith('<?') ? (XML_ENCODING_RE.exec(head)?.[1] ?? null) : null;
-const isUtf16Label = (label: string): boolean => {
-	if (label.length < 5) return false;
-	if (
-		(label.charCodeAt(0) | 32) !== 117 ||
-		(label.charCodeAt(1) | 32) !== 116 ||
-		(label.charCodeAt(2) | 32) !== 102
-	)
-		return false;
-	const i = label.charCodeAt(3) === 45 ? 4 : 3;
-	return (
-		label.length >= i + 2 &&
-		label.charCodeAt(i) === 49 &&
-		label.charCodeAt(i + 1) === 54
-	);
-};
 const isUserDefinedLabel = (label: string): boolean =>
 	label.length === 14 && label.toLowerCase() === 'x-user-defined';
 const HEX_CHARS = '0123456789abcdef';
@@ -160,13 +145,18 @@ export function documentEncoding(
 	bytes: Uint8Array,
 	contentType: string | null,
 ): string {
-	let label = (sniffCharset(bytes, contentType) || 'utf-8').trim();
+	const label = (sniffCharset(bytes, contentType) || 'utf-8').trim();
 	// the standard maps the UTF-16 labels to UTF-8 when they come from a
 	// declaration rather than a byte order mark; x-user-defined is Latin-1
 	// for everything a page can render
-	if (isUtf16Label(label) && !bomEncoding(bytes)) label = 'utf-8';
-	if (isUserDefinedLabel(label)) label = 'windows-1252';
-	return labelEncoding(label) ?? 'utf-8';
+	if (isUserDefinedLabel(label)) return 'windows-1252';
+	const encoding = labelEncoding(label) ?? 'utf-8';
+	if (
+		(encoding === 'utf-16le' || encoding === 'utf-16be') &&
+		!bomEncoding(bytes)
+	)
+		return 'utf-8';
+	return encoding;
 }
 
 /**
