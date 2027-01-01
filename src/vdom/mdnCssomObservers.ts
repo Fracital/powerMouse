@@ -2061,7 +2061,11 @@ function parseRootMargin(
 	raw = '0px',
 ): [MarginSpec, MarginSpec, MarginSpec, MarginSpec] {
 	const tokens = splitRootMarginTokens(raw);
-	if (tokens.length === 0 || tokens.length > 4) {
+	if (tokens.length === 0) {
+		const zero: MarginSpec = { value: 0, unit: 'px' };
+		return [zero, zero, zero, zero];
+	}
+	if (tokens.length > 4) {
 		throw new DOMException(`Invalid rootMargin: "${raw}"`, 'SyntaxError');
 	}
 	const parsed: MarginSpec[] = tokens.map((tok) => {
