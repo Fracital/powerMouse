@@ -1024,6 +1024,8 @@ interface ParentSiblingCache {
 		ComplexSelector[],
 		{ total: number; indexMap: Map<SelectorElement, number> }
 	> | null;
+	firstMatchIdx: WeakMap<CompoundSelector, number> | null;
+	lastMatchIdx: WeakMap<CompoundSelector, number> | null;
 }
 
 const SIBLING_CACHE_THRESHOLD = 16;
@@ -1070,6 +1072,8 @@ function buildParentSiblingCache(
 		typeCounts: null,
 		typeIndexMap: null,
 		filteredMaps: null,
+		firstMatchIdx: null,
+		lastMatchIdx: null,
 	};
 }
 
@@ -1162,6 +1166,88 @@ function elementIndexFromEnd(el: SelectorElement): number {
 		next = next.nextElementSibling;
 	}
 	return idx;
+}
+
+function hasPrecedingSiblingMatch(
+	el: SelectorElement,
+	target: CompoundSelector,
+	scopeRoot?: SelectorElement | null,
+): boolean {
+	if (!scopeRoot) {
+		const cache = getParentSiblingCache(el);
+		if (cache) {
+			const elIdx = cache.indexMap.get(el);
+			if (elIdx !== undefined) {
+				let map = cache.firstMatchIdx;
+				if (!map) {
+					map = new WeakMap();
+					cache.firstMatchIdx = map;
+				}
+				let first = map.get(target);
+				if (first === undefined) {
+					first = 0;
+					const childNodes = (el.parentNode as ParentNodeLike).childNodes!;
+					const raw = cache.rawIndices;
+					for (let i = 0; i < raw.length; i++) {
+						const child = childNodes[raw[i]] as unknown as SelectorElement;
+						if (matchCompound(child, target, scopeRoot)) {
+							first = i + 1;
+							break;
+						}
+					}
+					map.set(target, first);
+				}
+				return first !== 0 && first < elIdx;
+			}
+		}
+	}
+	let prev = el.previousElementSibling;
+	while (prev) {
+		if (matchCompound(prev, target, scopeRoot)) return true;
+		prev = prev.previousElementSibling;
+	}
+	return false;
+}
+
+function hasFollowingSiblingMatch(
+	el: SelectorElement,
+	target: CompoundSelector,
+	scopeRoot?: SelectorElement | null,
+): boolean {
+	if (!scopeRoot) {
+		const cache = getParentSiblingCache(el);
+		if (cache) {
+			const elIdx = cache.indexMap.get(el);
+			if (elIdx !== undefined) {
+				let map = cache.lastMatchIdx;
+				if (!map) {
+					map = new WeakMap();
+					cache.lastMatchIdx = map;
+				}
+				let last = map.get(target);
+				if (last === undefined) {
+					last = 0;
+					const childNodes = (el.parentNode as ParentNodeLike).childNodes!;
+					const raw = cache.rawIndices;
+					for (let i = raw.length - 1; i >= 0; i--) {
+						const child = childNodes[raw[i]] as unknown as SelectorElement;
+						if (matchCompound(child, target, scopeRoot)) {
+							last = i + 1;
+							break;
+						}
+					}
+					map.set(target, last);
+				}
+				return last > elIdx;
+			}
+		}
+	}
+	let next = el.nextElementSibling;
+	while (next) {
+		if (matchCompound(next, target, el)) return true;
+		next = next.nextElementSibling;
+	}
+	return false;
 }
 
 function getFilteredSiblingMap(
@@ -1421,12 +1507,7 @@ function matchRelativeHas(
 				return next !== null && matchCompound(next, target, el);
 			}
 			case '~': {
-				let next = el.nextElementSibling;
-				while (next) {
-					if (matchCompound(next, target, el)) return true;
-					next = next.nextElementSibling;
-				}
-				return false;
+				return hasFollowingSiblingMatch(el, target);
 			}
 			default:
 				return someDescendant(el, target, null, el);
@@ -1944,12 +2025,7 @@ export function matchesComplex(
 				return prev !== null && matchCompound(prev, target, scopeRoot);
 			}
 			case '~': {
-				let prev = el.previousElementSibling;
-				while (prev) {
-					if (matchCompound(prev, target, scopeRoot)) return true;
-					prev = prev.previousElementSibling;
-				}
-				return false;
+				return hasPrecedingSiblingMatch(el, target, scopeRoot);
 			}
 		}
 	}
