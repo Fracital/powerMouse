@@ -663,6 +663,19 @@ export function installDirectShim(
 	}) as typeof window.open;
 
 	// --- <a href> click interception (including javascript: hrefs) ---
+	const startsWithJavascriptScheme = (s: string): boolean =>
+		s.length >= 11 &&
+		(s.charCodeAt(0) | 32) === 106 &&
+		(s.charCodeAt(1) | 32) === 97 &&
+		(s.charCodeAt(2) | 32) === 118 &&
+		(s.charCodeAt(3) | 32) === 97 &&
+		(s.charCodeAt(4) | 32) === 115 &&
+		(s.charCodeAt(5) | 32) === 99 &&
+		(s.charCodeAt(6) | 32) === 114 &&
+		(s.charCodeAt(7) | 32) === 105 &&
+		(s.charCodeAt(8) | 32) === 112 &&
+		(s.charCodeAt(9) | 32) === 116 &&
+		s.charCodeAt(10) === 58;
 	const onClick = (ev: Event) => {
 		if (ev.defaultPrevented) return;
 		let cur = ev.target as Element | null;
@@ -673,7 +686,7 @@ export function installDirectShim(
 			string | null;
 		if (!rawHref) return;
 		const trimmed = rawHref.trim();
-		if (trimmed.toLowerCase().startsWith('javascript:')) {
+		if (startsWithJavascriptScheme(trimmed)) {
 			ev.preventDefault();
 			const expr = trimmed.slice('javascript:'.length).trim();
 			if (expr) {
@@ -2606,11 +2619,12 @@ export function installDirectShim(
 				(Reflect.apply(nativeGetAttr, iframeEl, ['src']) as string | null);
 			if (placeholderSrc)
 				Reflect.apply(nativeRemoveAttr, iframeEl, [ATTR_FRAME_SRC]);
-			if (src && src.trim().toLowerCase().startsWith('javascript:')) {
+			const trimmedSrc = src ? src.trim() : '';
+			if (trimmedSrc && startsWithJavascriptScheme(trimmedSrc)) {
 				Reflect.apply(nativeRemoveAttr, iframeEl, ['src']);
 				if (mountedFrameSrc.get(iframeEl) !== src) {
-					mountedFrameSrc.set(iframeEl, src);
-					mountJsIframeSrc(iframeEl, src.trim());
+					mountedFrameSrc.set(iframeEl, src!);
+					mountJsIframeSrc(iframeEl, trimmedSrc);
 				}
 				return;
 			}
