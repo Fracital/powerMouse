@@ -371,11 +371,11 @@ function bytesToBase64(bytes: Uint8Array): string {
 		out[j++] = B64_CODES[(n << 2) & 63];
 		out[j] = 61;
 	}
-	if (!latin1Decoder) latin1Decoder = new globalThis.TextDecoder('latin1');
-	return latin1Decoder.decode(out);
+	if (!asciiDecoder) asciiDecoder = new globalThis.TextDecoder('utf-8');
+	return asciiDecoder.decode(out);
 }
 
-let latin1Decoder: TextDecoder | null = null;
+let asciiDecoder: TextDecoder | null = null;
 
 export function inlineSourceMapComment(map: SourceMapV3): string {
 	const json = JSON.stringify(map);
