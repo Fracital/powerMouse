@@ -91,20 +91,22 @@ export function unresolvable(value: string, base: string): boolean {
 }
 
 /**
- * Scan the end index of a canonical lowercase `http://` or `https://` origin
- * (scheme + `://` + lowercase `[a-z0-9.-]` DNS host whose last label starts
- * with `[a-z]`, excluding ports, IPv4/numeric/hex hosts, uppercase, and
- * userinfo). Returns `[hostStart, end]` packed as `hostStart * 0x100000 + end`
- * or `0` when full `URL` parsing is required.
+ * Validate a lowercase canonical DNS host starting at `hostStart` and stop at
+ * `/`, `?`, `#`, or (when `allowPort` is true) `:`. Returns the host end
+ * index, or `0` when full `URL` parsing is required.
  */
-function canonicalHostEnd(url: string, hostStart: number): number {
+function canonicalHostEnd(
+	url: string,
+	hostStart: number,
+	allowPort = false,
+): number {
 	const len = url.length;
 	let end = hostStart;
 	let lastDot = hostStart - 1;
 	let prevDash = false;
 	while (end < len) {
 		const c = url.charCodeAt(end);
-		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 47 || c === 63 || c === 35 || (allowPort && c === 58)) break;
 		if (c === 46) {
 			if (end === lastDot + 1 || prevDash) return 0;
 			lastDot = end;
@@ -132,9 +134,8 @@ function canonicalHostEnd(url: string, hostStart: number): number {
 	return end;
 }
 
-export function canonicalHttpSpan(url: string): number {
+function httpHostStart(url: string): number {
 	const len = url.length;
-	let hostStart = 0;
 	if (
 		len > 8 &&
 		url.charCodeAt(0) === 104 &&
@@ -148,14 +149,19 @@ export function canonicalHttpSpan(url: string): number {
 			url.charCodeAt(6) === 47 &&
 			url.charCodeAt(7) === 47
 		)
-			hostStart = 8;
-		else if (
+			return 8;
+		if (
 			url.charCodeAt(4) === 58 &&
 			url.charCodeAt(5) === 47 &&
 			url.charCodeAt(6) === 47
 		)
-			hostStart = 7;
+			return 7;
 	}
+	return 0;
+}
+
+export function canonicalHttpSpan(url: string): number {
+	const hostStart = httpHostStart(url);
 	if (!hostStart) return 0;
 	const end = canonicalHostEnd(url, hostStart);
 	return end ? hostStart * 0x100000 + end : 0;
@@ -163,14 +169,32 @@ export function canonicalHttpSpan(url: string): number {
 
 /**
  * Return the hostname for a canonical lowercase `http://` or `https://` URL
- * without allocating a `URL` instance, or `null` when full `URL` parsing is
- * required (ports, uppercase, IPv4/numeric/hex, userinfo, non-http schemes).
+ * (including valid numeric ports 0..65535) without allocating a `URL`
+ * instance, or `null` when full `URL` parsing is required (uppercase,
+ * IPv4/numeric/hex, IPv6, userinfo, invalid/empty ports, non-http schemes).
  */
 export function fastCanonicalHost(url: string): string | null {
-	const span = canonicalHttpSpan(url);
-	if (!span) return null;
-	const hostStart = (span / 0x100000) | 0;
-	const end = span & 0xfffff;
+	const hostStart = httpHostStart(url);
+	if (!hostStart) return null;
+	const end = canonicalHostEnd(url, hostStart, true);
+	if (!end) return null;
+	const len = url.length;
+	if (end < len && url.charCodeAt(end) === 58) {
+		let p = end + 1;
+		if (p >= len) return null;
+		let port = 0;
+		let digits = 0;
+		while (p < len) {
+			const c = url.charCodeAt(p);
+			if (c === 47 || c === 63 || c === 35) break;
+			if (c < 48 || c > 57) return null;
+			port = port * 10 + (c - 48);
+			if (port > 65535) return null;
+			digits++;
+			p++;
+		}
+		if (digits === 0) return null;
+	}
 	return url.slice(hostStart, end);
 }
 

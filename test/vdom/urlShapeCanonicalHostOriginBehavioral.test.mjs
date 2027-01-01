@@ -30,11 +30,25 @@ test('fastCanonicalHost and fastCanonicalOrigin match URL parser for canonical U
 		assert.equal(fastCanonicalOrigin(url), parsed.origin, `origin for ${url}`);
 	}
 
-	const fallbacks = [
-		'https://EXAMPLE.COM/path',
+	const portedDns = [
 		'https://example.com:443/path',
 		'https://example.com:8443/path',
 		'http://example.com:80/path',
+	];
+	for (const url of portedDns) {
+		assert.equal(
+			fastCanonicalHost(url),
+			new URL(url).hostname,
+			`expected fast host for ${url}`,
+		);
+		assert.equal(
+			fastCanonicalOrigin(url),
+			null,
+			`expected null origin for ${url}`,
+		);
+	}
+	const fallbacks = [
+		'https://EXAMPLE.COM/path',
 		'http://127.0.0.1:8080/path',
 		'http://0x7f.1/path',
 		'https://[::1]:8443/path',
