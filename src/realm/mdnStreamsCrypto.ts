@@ -1817,6 +1817,10 @@ export class VirtualCrypto {
 // ---------------------------------------------------------------------------
 
 export class VirtualMessageEvent<T = unknown> {
+	get [Symbol.toStringTag](): string {
+		return 'MessageEvent';
+	}
+
 	readonly type: string;
 	readonly data: T;
 	readonly origin: string;
@@ -2120,6 +2124,10 @@ export interface VirtualBroadcastChannelOptions {
 }
 
 export class VirtualBroadcastChannel extends VirtualChannelEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'BroadcastChannel';
+	}
+
 	readonly name: string;
 	readonly origin: string;
 	private _hub: VirtualBroadcastChannelHub;
