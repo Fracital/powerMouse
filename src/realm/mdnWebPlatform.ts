@@ -1276,7 +1276,7 @@ export class VirtualURL {
 	static #defaultObjectURLRegistry = new VirtualObjectURLRegistry('null');
 
 	#url: URL;
-	#searchParams: VirtualURLSearchParams;
+	#searchParams: VirtualURLSearchParams | null = null;
 	#syncing = false;
 
 	constructor(
@@ -1294,22 +1294,27 @@ export class VirtualURL {
 			baseStr === undefined
 				? new HostURL(urlStr)
 				: new HostURL(urlStr, baseStr);
-		this.#searchParams = new VirtualURLSearchParams(this.#url.search);
-		this.#searchParams._bind(() => {
-			if (this.#syncing) return;
-			this.#syncing = true;
-			const serialized = this.#searchParams.toString();
-			this.#url.search = serialized ? `?${serialized}` : '';
-			this.#syncing = false;
-		});
 	}
 
 	static canParse(
 		url: string | VirtualURL | URL,
 		base?: string | VirtualURL | URL,
 	): boolean {
+		const urlStr = url instanceof VirtualURL ? url.href : String(url);
+		const baseStr =
+			base === undefined
+				? undefined
+				: base instanceof VirtualURL
+					? base.href
+					: String(base);
+		if (typeof HostURL.canParse === 'function') {
+			return baseStr === undefined
+				? HostURL.canParse(urlStr)
+				: HostURL.canParse(urlStr, baseStr);
+		}
 		try {
-			new VirtualURL(url, base);
+			if (baseStr === undefined) new HostURL(urlStr);
+			else new HostURL(urlStr, baseStr);
 			return true;
 		} catch {
 			return false;
@@ -1320,8 +1325,27 @@ export class VirtualURL {
 		url: string | VirtualURL | URL,
 		base?: string | VirtualURL | URL,
 	): VirtualURL | null {
+		const urlStr = url instanceof VirtualURL ? url.href : String(url);
+		const baseStr =
+			base === undefined
+				? undefined
+				: base instanceof VirtualURL
+					? base.href
+					: String(base);
+		if (typeof HostURL.canParse === 'function') {
+			const ok =
+				baseStr === undefined
+					? HostURL.canParse(urlStr)
+					: HostURL.canParse(urlStr, baseStr);
+			if (!ok) return null;
+			return baseStr === undefined
+				? new VirtualURL(urlStr)
+				: new VirtualURL(urlStr, baseStr);
+		}
 		try {
-			return new VirtualURL(url, base);
+			return baseStr === undefined
+				? new VirtualURL(urlStr)
+				: new VirtualURL(urlStr, baseStr);
 		} catch {
 			return null;
 		}
@@ -1344,9 +1368,11 @@ export class VirtualURL {
 	}
 	set href(value: string) {
 		this.#url.href = String(value);
-		this.#syncing = true;
-		this.#searchParams._resetFromQuery(this.#url.search);
-		this.#syncing = false;
+		if (this.#searchParams) {
+			this.#syncing = true;
+			this.#searchParams._resetFromQuery(this.#url.search);
+			this.#syncing = false;
+		}
 	}
 
 	get origin(): string {
@@ -1407,12 +1433,25 @@ export class VirtualURL {
 	}
 	set search(value: string) {
 		this.#url.search = String(value);
-		this.#syncing = true;
-		this.#searchParams._resetFromQuery(this.#url.search);
-		this.#syncing = false;
+		if (this.#searchParams) {
+			this.#syncing = true;
+			this.#searchParams._resetFromQuery(this.#url.search);
+			this.#syncing = false;
+		}
 	}
 
 	get searchParams(): VirtualURLSearchParams {
+		if (!this.#searchParams) {
+			const sp = new VirtualURLSearchParams(this.#url.search);
+			sp._bind(() => {
+				if (this.#syncing) return;
+				this.#syncing = true;
+				const serialized = sp.toString();
+				this.#url.search = serialized ? `?${serialized}` : '';
+				this.#syncing = false;
+			});
+			this.#searchParams = sp;
+		}
 		return this.#searchParams;
 	}
 
