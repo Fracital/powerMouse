@@ -23,12 +23,24 @@ const EMPTY_ARGS: unknown[] = [];
 const EMPTY_METHOD_OPTS: { voidResult?: boolean } = {};
 const JSON_HEADERS = { 'content-type': 'application/json' };
 
+const URL_FILTER_REGEX_CACHE_MAX = 256;
+const urlFilterRegexCache = new Map<string, RegExp | null>();
+
 function regexMatches(pattern: string, target: string): boolean {
-	try {
-		return new RegExp(pattern).test(target);
-	} catch (error) {
-		return false;
+	let re = urlFilterRegexCache.get(pattern);
+	if (re === undefined) {
+		try {
+			re = new RegExp(pattern);
+		} catch (error) {
+			re = null;
+		}
+		if (urlFilterRegexCache.size >= URL_FILTER_REGEX_CACHE_MAX) {
+			const oldest = urlFilterRegexCache.keys().next().value;
+			if (oldest !== undefined) urlFilterRegexCache.delete(oldest);
+		}
+		urlFilterRegexCache.set(pattern, re);
 	}
+	return re !== null && re.test(target);
 }
 
 /** an error chrome.* reports through runtime.lastError or a rejected promise */
