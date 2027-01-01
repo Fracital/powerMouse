@@ -887,7 +887,13 @@ function cloneUserAgentData(
 	if (typeof rec.architecture === 'string') out.architecture = rec.architecture;
 	if (typeof rec.bitness === 'string') out.bitness = rec.bitness;
 	if (Array.isArray(rec.formFactors)) {
-		out.formFactors = rec.formFactors.map((f) => String(f));
+		const rawFF = rec.formFactors;
+		const ff = new Array<string>(rawFF.length);
+		for (let i = 0; i < rawFF.length; i++) {
+			const f = rawFF[i];
+			ff[i] = typeof f === 'string' ? f : String(f);
+		}
+		out.formFactors = ff;
 	}
 	const fullVersionList = sanitizeBrandList(rec.fullVersionList);
 	if (fullVersionList) out.fullVersionList = fullVersionList;
@@ -1126,16 +1132,23 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 	} else if (isBrowserNav) {
 		out.language = 'en-US';
 	}
-	const rawLanguages =
+	const langSource =
 		override?.languages ??
 		(isBrowserNav && Array.isArray(nav?.languages) && nav.languages.length > 0
-			? Array.from(nav.languages).map((l) => String(l))
+			? nav.languages
 			: undefined);
-	const normalizedLangs = rawLanguages
-		?.map(normalizeLang)
-		.filter((l) => bcp47.test(l));
-	if (normalizedLangs && normalizedLangs.length > 0) {
-		out.languages = normalizedLangs;
+	if (langSource) {
+		const normalizedLangs: string[] = [];
+		for (let i = 0; i < langSource.length; i++) {
+			const raw = langSource[i];
+			const norm = normalizeLang(typeof raw === 'string' ? raw : String(raw));
+			if (bcp47.test(norm)) normalizedLangs.push(norm);
+		}
+		if (normalizedLangs.length > 0) {
+			out.languages = normalizedLangs;
+		} else if (isBrowserNav) {
+			out.languages = ['en-US', 'en'];
+		}
 	} else if (isBrowserNav) {
 		out.languages = ['en-US', 'en'];
 	}

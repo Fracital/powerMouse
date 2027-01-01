@@ -8632,7 +8632,24 @@ export class ScopedStyleEngine {
 						1,
 					];
 				} else if (name === 'matrix3d' && args.length === 16) {
-					next = args.map((x) => parseNum(x, 0));
+					next = [
+						parseNum(args[0], 0),
+						parseNum(args[1], 0),
+						parseNum(args[2], 0),
+						parseNum(args[3], 0),
+						parseNum(args[4], 0),
+						parseNum(args[5], 0),
+						parseNum(args[6], 0),
+						parseNum(args[7], 0),
+						parseNum(args[8], 0),
+						parseNum(args[9], 0),
+						parseNum(args[10], 0),
+						parseNum(args[11], 0),
+						parseNum(args[12], 0),
+						parseNum(args[13], 0),
+						parseNum(args[14], 0),
+						parseNum(args[15], 0),
+					];
 				} else {
 					// Unsupported transform function (e.g. rotate3d/perspective): serialize safe 2D matrix so matrix() callers do not throw.
 					continue;
@@ -8653,7 +8670,7 @@ export class ScopedStyleEngine {
 				Math.abs(m[14]) > 1e-9 ||
 				Math.abs(m[15] - 1) > 1e-9;
 			if (is3d) {
-				return `matrix3d(${m.map(fmtNum).join(', ')})`;
+				return `matrix3d(${fmtNum(m[0])}, ${fmtNum(m[1])}, ${fmtNum(m[2])}, ${fmtNum(m[3])}, ${fmtNum(m[4])}, ${fmtNum(m[5])}, ${fmtNum(m[6])}, ${fmtNum(m[7])}, ${fmtNum(m[8])}, ${fmtNum(m[9])}, ${fmtNum(m[10])}, ${fmtNum(m[11])}, ${fmtNum(m[12])}, ${fmtNum(m[13])}, ${fmtNum(m[14])}, ${fmtNum(m[15])})`;
 			}
 			return `matrix(${fmtNum(m[0])}, ${fmtNum(m[1])}, ${fmtNum(m[4])}, ${fmtNum(m[5])}, ${fmtNum(m[12])}, ${fmtNum(m[13])})`;
 		};

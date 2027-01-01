@@ -552,13 +552,24 @@ export function hopRefusal(
 	report = true,
 ): string | null {
 	for (const directive of frame ? FRAME_DIRECTIVES : FORM_DIRECTIVES) {
-		const refusing = chain.policies.filter(
-			({ policy }) => hopRefusals([policy], directive, url).length,
-		);
-		if (refusing.some(({ policy }) => policy[2] === 'enforce'))
-			return directive === 'form-action' ? REFUSED_URL : namedRefusal(url.href);
-		if (!report) continue;
-		for (const { policy, client, parent } of refusing) {
+		const policies = chain.policies;
+		let toReport: NavigationChain['policies'] | null = null;
+		for (let i = 0; i < policies.length; i++) {
+			const entry = policies[i];
+			const policy = entry.policy;
+			if (!hopRefusals([policy], directive, url).length) continue;
+			if (policy[2] === 'enforce')
+				return directive === 'form-action'
+					? REFUSED_URL
+					: namedRefusal(url.href);
+			if (report) {
+				if (toReport === null) toReport = [];
+				toReport.push(entry);
+			}
+		}
+		if (toReport === null) continue;
+		for (let i = 0; i < toReport.length; i++) {
+			const { policy, client, parent } = toReport[i];
 			let blocked = withoutHash(url.href);
 			try {
 				if (

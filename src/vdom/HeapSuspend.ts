@@ -20,6 +20,8 @@
 
 import { decodeBase64, encodeBase64 } from '../base64';
 import { liftScopesWithRust } from './js2wasmLoader';
+
+const EMPTY_ARGS: unknown[] = [];
 import {
 	VirtualDocument,
 	VirtualElement,
@@ -527,13 +529,19 @@ export function suspendHeap(
 			if (bcMeta) {
 				const id = objects.length;
 				seen.set(objRef, id);
+				const rawUp = bcMeta.upvalues;
 				const rec: HeapObjectRecord = {
 					k: 'bc_closure',
 					protoId: bcMeta.protoId,
-					upvalues: [],
+					upvalues: EMPTY_ARGS as HeapValue[],
 				};
 				objects.push(rec);
-				rec.upvalues = bcMeta.upvalues.map((u) => encodeValue(u));
+				if (rawUp.length > 0) {
+					const encoded = new Array<HeapValue>(rawUp.length);
+					for (let i = 0; i < rawUp.length; i++)
+						encoded[i] = encodeValue(rawUp[i]);
+					rec.upvalues = encoded;
+				}
 				return { $tag: 'ref', id };
 			}
 			return { $tag: 'undef' };
@@ -818,13 +826,20 @@ export function suspendHeap(
 				delayMs: t.delayMs,
 				remainingMs,
 				callback: encodedCb,
-				args: t.args.map((a) => encodeValue(a)),
+				args:
+					t.args.length > 0
+						? t.args.map((a) => encodeValue(a))
+						: (EMPTY_ARGS as HeapValue[]),
 			});
 		}
 	}
 
 	// 3b. Link closure `.prototype` objects when referenced by instances or populated.
 	for (const { rec, proto } of pendingFnProtos) {
+		if (seen.has(proto)) {
+			rec.fnProto = encodeValue(proto);
+			continue;
+		}
 		let hasOwnKeys = false;
 		try {
 			for (const k in proto) {
@@ -836,7 +851,7 @@ export function suspendHeap(
 		} catch {
 			hasOwnKeys = false;
 		}
-		if (seen.has(proto) || hasOwnKeys) {
+		if (hasOwnKeys) {
 			rec.fnProto = encodeValue(proto);
 		}
 	}
@@ -1226,7 +1241,10 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				rec.boundThis !== undefined ? resolveValue(rec.boundThis) : undefined;
 			shells[i] = makeClosure(rec.fnId, scopeObj, boundThis, rec.name);
 		} else if (rec.k === 'bc_closure') {
-			const upvalues = rec.upvalues.map((u) => resolveValue(u));
+			const upvalues =
+				rec.upvalues.length > 0
+					? rec.upvalues.map((u) => resolveValue(u))
+					: EMPTY_ARGS;
 			const placeholder = () => undefined;
 			Object.defineProperty(placeholder, '__stomp_bc_proto_id__', {
 				value: rec.protoId,
@@ -1392,7 +1410,10 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 	for (const timer of heap.timers) {
 		const cb = resolveValue(timer.callback);
 		if (typeof cb !== 'function') continue;
-		const args = timer.args.map((a) => resolveValue(a));
+		const args =
+			timer.args.length > 0
+				? timer.args.map((a) => resolveValue(a))
+				: EMPTY_ARGS;
 		const delay = Number.isFinite(timer.remainingMs)
 			? Math.max(0, timer.remainingMs)
 			: 0;
