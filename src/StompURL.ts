@@ -135,10 +135,19 @@ export default class StompURL {
 	 * `url(#blur)`), and it is never sent.
 	 */
 	encode(sealFragment = false) {
-		const body = this.codec.encode(
-			this.url.origin + this.url.pathname + queryOf(this.url),
-		);
-		const fragment = fragmentOf(this.url);
+		const u = this.url;
+		const href = u.href;
+		const hash = href.indexOf('#');
+		const bodyInput =
+			(href.startsWith('https://') || href.startsWith('http://')) &&
+			href.indexOf('@') === -1
+				? hash === -1
+					? href
+					: href.slice(0, hash)
+				: u.origin + u.pathname + queryOf(u);
+		const body = this.codec.encode(bodyInput);
+		if (hash === -1) return body;
+		const fragment = fragmentOf(u);
 		if (!fragment) return body;
 		const text = fragment.slice(1);
 		return `${body}#${sealFragment ? sealFragmentText(this.codec, text) : text}`;
