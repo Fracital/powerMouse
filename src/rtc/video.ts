@@ -891,7 +891,12 @@ export class VideoReceiver {
 	 * its own frame to a transform), decoded as one once its last comes,
 	 * as Chrome decodes them
 	 */
-	#held: { time: bigint; flags: number; data: Uint8Array } | null = null;
+	#held: {
+		time: bigint;
+		flags: number;
+		parts: Uint8Array[];
+		bytes: number;
+	} | null = null;
 	#askedAt = -Infinity;
 	/** the pictures' timestamps: when they arrived, in microseconds, always growing */
 	#lastUs = 0;
@@ -973,12 +978,28 @@ export class VideoReceiver {
 		this.#held = null;
 		if (held?.time === frame.time) {
 			flags = held.flags;
-			data = new Uint8Array(held.data.length + data.length);
-			data.set(held.data);
-			data.set(frame.payload, held.data.length);
-		}
-		if (frame.flags! & FLAG_PART) {
-			this.#held = { time: frame.time, flags, data };
+			if (frame.flags! & FLAG_PART) {
+				held.parts.push(data);
+				held.bytes += data.length;
+				this.#held = held;
+				return;
+			}
+			const merged = new Uint8Array(held.bytes + data.length);
+			let at = 0;
+			for (let i = 0; i < held.parts.length; i++) {
+				const part = held.parts[i];
+				merged.set(part, at);
+				at += part.length;
+			}
+			merged.set(data, at);
+			data = merged;
+		} else if (frame.flags! & FLAG_PART) {
+			this.#held = {
+				time: frame.time,
+				flags,
+				parts: [data],
+				bytes: data.length,
+			};
 			return;
 		}
 		const key = (flags & FLAG_KEYFRAME) !== 0;
@@ -999,14 +1020,13 @@ export class VideoReceiver {
 			return;
 		}
 		if (frame.colour) this.#colour = frame.colour;
-		const space = colourSpace(this.#colour) ?? UNSTATED;
-		const spaceKey = JSON.stringify(space);
-		if (
-			key &&
-			(!this.#decoder || this.#codec !== codec || this.#space !== spaceKey)
-		) {
-			this.#closeDecoder();
-			this.#start(codec, space, spaceKey);
+		if (key) {
+			const space = colourSpace(this.#colour) ?? UNSTATED;
+			const spaceKey = JSON.stringify(space);
+			if (!this.#decoder || this.#codec !== codec || this.#space !== spaceKey) {
+				this.#closeDecoder();
+				this.#start(codec, space, spaceKey);
+			}
 		}
 		const decoder = this.#decoder;
 		if (!decoder) {
