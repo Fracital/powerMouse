@@ -426,6 +426,19 @@ export interface ParsedRespHead {
 	headers: RawHeaders;
 }
 
+function decodeHeaderName(buf: Uint8Array, off: number, len: number): string {
+	if (len <= 24) {
+		let s = '';
+		for (let i = 0; i < len; i++) {
+			const c = buf[off + i];
+			if (c >= 0x80) return textDecoder.decode(buf.subarray(off, off + len));
+			s += String.fromCharCode(c);
+		}
+		return s;
+	}
+	return textDecoder.decode(buf.subarray(off, off + len));
+}
+
 export function parseRespHead(payload: Uint8Array): ParsedRespHead {
 	if (payload.byteLength < 6)
 		throw new Error('truncated transparent HTTP RESP_HEAD');
@@ -436,11 +449,11 @@ export function parseRespHead(payload: Uint8Array): ParsedRespHead {
 	const protoLen = payload[off++];
 	if (off + protoLen + 2 > payload.byteLength)
 		throw new Error('truncated transparent HTTP RESP_HEAD proto');
-	const proto = textDecoder.decode(payload.subarray(off, off + protoLen));
+	const proto = decodeHeaderName(payload, off, protoLen);
 	off += protoLen;
 	const count = readU16LE(payload, off);
 	off += 2;
-	const headers: RawHeaders = [];
+	const headers: RawHeaders = new Array(count);
 	for (let i = 0; i < count; i++) {
 		if (off + 2 > payload.byteLength)
 			throw new Error('truncated transparent HTTP RESP_HEAD header name');
@@ -448,7 +461,7 @@ export function parseRespHead(payload: Uint8Array): ParsedRespHead {
 		off += 2;
 		if (off + nl + 2 > payload.byteLength)
 			throw new Error('truncated transparent HTTP RESP_HEAD header value');
-		const name = textDecoder.decode(payload.subarray(off, off + nl));
+		const name = decodeHeaderName(payload, off, nl);
 		off += nl;
 		const vl = readU16LE(payload, off);
 		off += 2;
@@ -456,7 +469,7 @@ export function parseRespHead(payload: Uint8Array): ParsedRespHead {
 			throw new Error('truncated transparent HTTP RESP_HEAD header value body');
 		const val = textDecoder.decode(payload.subarray(off, off + vl));
 		off += vl;
-		headers.push([name, val]);
+		headers[i] = [name, val];
 	}
 	return { flags, status, proto, headers };
 }
