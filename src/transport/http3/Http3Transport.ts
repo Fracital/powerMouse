@@ -583,6 +583,21 @@ export default class Http3Transport implements ProxyTransport {
 		this.#connections.clear();
 	}
 
+	#partitionOf(headers: RawHeaders): string | undefined {
+		if (!Array.isArray(headers)) return undefined;
+		const len = NETWORK_PARTITION.length;
+		for (let i = 0; i < headers.length; i++) {
+			const entry = headers[i];
+			const name = entry[0];
+			if (
+				name.length === len &&
+				(name === NETWORK_PARTITION || name.toLowerCase() === NETWORK_PARTITION)
+			)
+				return entry[1];
+		}
+		return undefined;
+	}
+
 	async request(
 		remote: URL,
 		method: string,
@@ -596,9 +611,7 @@ export default class Http3Transport implements ProxyTransport {
 		// the request's network partition's (the field the service worker
 		// names it in), as Chrome keys them by the top-level site: a page of
 		// one site does not find a QUIC connection another site's opened
-		const partition = Array.isArray(headers)
-			? headers.find(([name]) => name.toLowerCase() === NETWORK_PARTITION)?.[1]
-			: undefined;
+		const partition = this.#partitionOf(headers);
 		const key = partition ? `${partition} ${origin}` : origin;
 		const usable = remote.protocol === 'https:' && !!this.#udp();
 		// an origin the last wisp connection's relay refused is not broken
@@ -1499,11 +1512,7 @@ export default class Http3Transport implements ProxyTransport {
 	#dnsAnswer(name: string, headers: RawHeaders): Promise<DnsH3 | null> {
 		// kept by the request's network partition (the field the service
 		// worker names it in), as Chrome's host cache is
-		const partition = Array.isArray(headers)
-			? headers.find(
-					([field]) => field.toLowerCase() === NETWORK_PARTITION,
-				)?.[1]
-			: undefined;
+		const partition = this.#partitionOf(headers);
 		const id = `${partition ?? ''} ${name}`;
 		const known = this.#dns.get(id);
 		if (known && known.until > Date.now()) return known.answer;
