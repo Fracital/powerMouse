@@ -1098,27 +1098,37 @@ function decodeFormUrlEncodedComponent(raw: string): string {
 const HEX_UPPER = '0123456789ABCDEF';
 
 function encodeFormUrlEncodedComponent(str: string): string {
-	let allUnreserved = true;
-	for (let i = 0; i < str.length; i++) {
-		if (!isFormUnreservedCode(str.charCodeAt(i))) {
-			allUnreserved = false;
-			break;
-		}
-	}
-	if (allUnreserved) return str;
-	const bytes = encodeUtf8(str);
+	const len = str.length;
 	let out = '';
-	for (let i = 0; i < bytes.byteLength; i++) {
-		const b = bytes[i];
-		if (b === 0x20) {
-			out += '+';
-		} else if (isFormUnreservedCode(b)) {
-			out += String.fromCharCode(b);
-		} else {
-			out += '%' + HEX_UPPER[(b >>> 4) & 0xf] + HEX_UPPER[b & 0xf];
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const c = str.charCodeAt(i);
+		if (isFormUnreservedCode(c)) continue;
+		if (c < 0x80) {
+			if (i > start) out += str.slice(start, i);
+			out +=
+				c === 0x20
+					? '+'
+					: '%' + HEX_UPPER[(c >>> 4) & 0xf] + HEX_UPPER[c & 0xf];
+			start = i + 1;
+			continue;
 		}
+		if (i > start) out += str.slice(start, i);
+		const bytes = encodeUtf8(str.slice(i));
+		for (let j = 0; j < bytes.byteLength; j++) {
+			const b = bytes[j];
+			if (b === 0x20) {
+				out += '+';
+			} else if (isFormUnreservedCode(b)) {
+				out += String.fromCharCode(b);
+			} else {
+				out += '%' + HEX_UPPER[(b >>> 4) & 0xf] + HEX_UPPER[b & 0xf];
+			}
+		}
+		return out;
 	}
-	return out;
+	if (start === 0) return str;
+	return start < len ? out + str.slice(start) : out;
 }
 
 export type VirtualURLSearchParamsInit =
@@ -1283,12 +1293,19 @@ export class VirtualURLSearchParams {
 	}
 
 	toString(): string {
-		return this.#entries
-			.map(
-				([k, v]) =>
-					`${encodeFormUrlEncodedComponent(k)}=${encodeFormUrlEncodedComponent(v)}`,
-			)
-			.join('&');
+		const entries = this.#entries;
+		const len = entries.length;
+		if (len === 0) return '';
+		let out = '';
+		for (let i = 0; i < len; i++) {
+			if (i > 0) out += '&';
+			const entry = entries[i];
+			out +=
+				encodeFormUrlEncodedComponent(entry[0]) +
+				'=' +
+				encodeFormUrlEncodedComponent(entry[1]);
+		}
+		return out;
 	}
 
 	*entries(): IterableIterator<[string, string]> {
