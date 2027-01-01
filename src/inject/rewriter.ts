@@ -103,11 +103,10 @@ const Bytes = Uint8Array;
 const inWorker = typeof globalThis.document === 'undefined';
 const clock = globalThis.performance;
 const clockNow = clock?.now;
-const EMPTY: unknown[] = [];
 const ARRAYBUFFER_ARG: unknown[] = ['arraybuffer'];
 const MIME_ARG: unknown[] = ['text/plain; charset=x-user-defined'];
 const now = (): number =>
-	clockNow ? (Reflect.apply(clockNow, clock, EMPTY) as number) : 0;
+	clockNow ? (Reflect.apply(clockNow, clock, []) as number) : 0;
 const toSource = Function.prototype.toString;
 
 /**
@@ -314,7 +313,7 @@ function statementText(name: string, ask = true): string | null {
  */
 export function deferredText(name: string = DEFERRED_FACTORY): string | null {
 	const made = deferredMade.get(name);
-	if (made) return `${name}=${Reflect.apply(toSource, made, EMPTY) as string};`;
+	if (made) return `${name}=${Reflect.apply(toSource, made, []) as string};`;
 	return name === DEFERRED_FACTORY ? statementText(name) : null;
 }
 
@@ -324,7 +323,7 @@ export function deferredText(name: string = DEFERRED_FACTORY): string | null {
  */
 export function lightText(): string | null {
 	return light && !rewriterLib
-		? `${LIGHT_FACTORY}=${Reflect.apply(toSource, light, EMPTY) as string};`
+		? `${LIGHT_FACTORY}=${Reflect.apply(toSource, light, []) as string};`
 		: null;
 }
 
@@ -475,17 +474,17 @@ function fetchCoreBytes(): Uint8Array {
 	const buffered = inWorker && !!requestTypeSet && !!requestResponse;
 	if (buffered) Reflect.apply(requestTypeSet, request, ARRAYBUFFER_ARG);
 	else Reflect.apply(requestOverrideMime, request, MIME_ARG);
-	Reflect.apply(requestSend, request, EMPTY);
-	const status: unknown = Reflect.apply(requestStatus, request, EMPTY);
+	Reflect.apply(requestSend, request, []);
+	const status: unknown = Reflect.apply(requestStatus, request, []);
 	if (status !== 200)
 		throw new Error(
 			`Stomp: the rewriter module did not load (HTTP ${String(status)})`,
 		);
 	if (buffered)
 		return new Bytes(
-			Reflect.apply(requestResponse, request, EMPTY) as ArrayBuffer,
+			Reflect.apply(requestResponse, request, []) as ArrayBuffer,
 		);
-	const binary = text(Reflect.apply(requestText, request, EMPTY));
+	const binary = text(Reflect.apply(requestText, request, []));
 	const bytes = new Bytes(binary.length);
 	for (let i = 0; i < binary.length; i++)
 		bytes[i] = binary.charCodeAt(i) & 0xff;
@@ -505,13 +504,13 @@ function fetchLibrary(): { source: string; waited: number } {
 	const started = now();
 	const request = new XMLHttpRequest();
 	Reflect.apply(requestOpen, request, ['GET', url, false]);
-	Reflect.apply(requestSend, request, EMPTY);
-	const status: unknown = Reflect.apply(requestStatus, request, EMPTY);
+	Reflect.apply(requestSend, request, []);
+	const status: unknown = Reflect.apply(requestStatus, request, []);
 	if (status !== 200)
 		throw new Error(
 			`Stomp: the rewriter library did not load (HTTP ${String(status)})`,
 		);
-	const source = text(Reflect.apply(requestText, request, EMPTY));
+	const source = text(Reflect.apply(requestText, request, []));
 	failedLoads = 0;
 	return { source, waited: now() - started };
 }

@@ -22,7 +22,6 @@ interface ScriptSource {
 	rewritten: string;
 }
 
-const EMPTY: unknown[] = [];
 const SCRIPT_QUERY: unknown[] = ['script'];
 const EMPTY_SCRIPTS: HTMLScriptElement[] = [];
 
@@ -89,7 +88,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 						const list = Reflect.apply(target, that, args) as unknown;
 						if (
 							!Array.isArray(list) ||
-							that !== Reflect.apply(ownPolicy, global.document, EMPTY)
+							that !== Reflect.apply(ownPolicy, global.document, [])
 						)
 							return list;
 						const real = global.location.origin;
@@ -213,9 +212,9 @@ export default class ReadbackModule extends Module<DocumentClient> {
 		};
 		// an SVG script has no `text`: its source is its textContent
 		const nativeText = (script: HTMLScriptElement): string =>
-			Reflect.apply(nativeNamespace, script, EMPTY) === HTML
-				? (Reflect.apply(nativeScriptText, script, EMPTY) as string)
-				: ((Reflect.apply(nativeTextContent, script, EMPTY) as string | null) ??
+			Reflect.apply(nativeNamespace, script, []) === HTML
+				? (Reflect.apply(nativeScriptText, script, []) as string)
+				: ((Reflect.apply(nativeTextContent, script, []) as string | null) ??
 					'');
 		const parentNodeGet = Reflect.getOwnPropertyDescriptor(
 			global.Node.prototype,
@@ -224,21 +223,21 @@ export default class ReadbackModule extends Module<DocumentClient> {
 
 		// the script elements (HTML or SVG) an insertion argument brings along
 		const isScript = (element: Element) => {
-			if (Reflect.apply(nativeLocalName, element, EMPTY) !== 'script')
+			if (Reflect.apply(nativeLocalName, element, []) !== 'script')
 				return false;
-			const namespace = Reflect.apply(nativeNamespace, element, EMPTY);
+			const namespace = Reflect.apply(nativeNamespace, element, []);
 			return namespace === HTML || namespace === SVG;
 		};
 		const scriptsIn = (node: unknown): HTMLScriptElement[] => {
 			if (typeof node !== 'object' || node === null) return EMPTY_SCRIPTS;
 			try {
 				// the browser's nodeType, not a getter the page put on the node
-				const nodeType = Reflect.apply(nativeNodeType, node, EMPTY) as number;
+				const nodeType = Reflect.apply(nativeNodeType, node, []) as number;
 				if (nodeType === 1 && isScript(node as Element))
 					return [node as HTMLScriptElement];
 				if (nodeType !== 1 && nodeType !== 11) return EMPTY_SCRIPTS;
 				// no element in it, no script (most insertions)
-				if (Reflect.apply(firstElementOf[nodeType], node, EMPTY) === null)
+				if (Reflect.apply(firstElementOf[nodeType], node, []) === null)
 					return EMPTY_SCRIPTS;
 				const found = Reflect.apply(
 					queryOf[nodeType],
@@ -374,7 +373,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 				const parent = Reflect.apply(
 					parentNodeGet,
 					that,
-					EMPTY,
+					[],
 				) as HTMLScriptElement | null;
 				if (parent && sources.has(parent)) return parent;
 				const found = pendingScript(that) ?? pendingScript(parent);
@@ -423,7 +422,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 		const markedRules = (node: unknown): HTMLScriptElement | undefined => {
 			if (
 				!isScriptNode(node) ||
-				Reflect.apply(nativeNamespace, node, EMPTY) !== HTML
+				Reflect.apply(nativeNamespace, node, []) !== HTML
 			)
 				return;
 			const text = nativeText(node);
@@ -469,7 +468,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 				return (
 					typeof that === 'object' &&
 					that !== null &&
-					Reflect.apply(nativeNodeType, that, EMPTY) === 1 &&
+					Reflect.apply(nativeNodeType, that, []) === 1 &&
 					isScript(that as Element)
 				);
 			} catch (error) {
@@ -508,8 +507,8 @@ export default class ReadbackModule extends Module<DocumentClient> {
 			if (
 				typeof value !== 'string' ||
 				!isScriptNode(that) ||
-				Reflect.apply(nativeNamespace, that, EMPTY) !== HTML ||
-				that !== Reflect.apply(currentScriptGet, global.document, EMPTY)
+				Reflect.apply(nativeNamespace, that, []) !== HTML ||
+				that !== Reflect.apply(currentScriptGet, global.document, [])
 			)
 				return false;
 			const text = nativeText(that);

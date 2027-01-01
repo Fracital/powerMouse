@@ -23,7 +23,6 @@ const toStringTag = Symbol.toStringTag;
 // (context interface names the module names more than once)
 const OFFSCREEN_2D = 'OffscreenCanvasRenderingContext2D';
 const BITMAP_RENDERER = 'ImageBitmapRenderingContext';
-const EMPTY: unknown[] = [];
 
 /**
  * Canvas tainting. Every route is same-origin to the browser, so an image of
@@ -140,7 +139,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 		) => {
 			if (!get) return false;
 			try {
-				Reflect.apply(get, value, EMPTY);
+				Reflect.apply(get, value, []);
 				return true;
 			} catch (error) {
 				return false;
@@ -211,7 +210,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 			if (
 				!hasData &&
 				(!mediaReady ||
-					(Reflect.apply(mediaReady, element, EMPTY) as number) < 1)
+					(Reflect.apply(mediaReady, element, []) as number) < 1)
 			)
 				return false;
 			const known = asked.get(element);
@@ -253,7 +252,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 					// a crossorigin load reached the page only past the CORS check
 					taints:
 						cross &&
-						(cors ? Reflect.apply(cors, element, EMPTY) === null : true),
+						(cors ? Reflect.apply(cors, element, []) === null : true),
 				};
 				judged.set(element, last);
 			}
@@ -276,23 +275,23 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 				case 'image':
 					return elementTaints(
 						source,
-						String(Reflect.apply(imageSrc!, source, EMPTY)),
+						String(Reflect.apply(imageSrc!, source, [])),
 						imageCrossOrigin,
 					);
 				case 'video':
 					return elementTaints(
 						source,
-						String(Reflect.apply(mediaSrc!, source, EMPTY)),
+						String(Reflect.apply(mediaSrc!, source, [])),
 						mediaCrossOrigin,
 						true,
 						hasData,
 					);
 				case 'svgImage': {
-					const href = Reflect.apply(svgHref!, source, EMPTY) as object;
+					const href = Reflect.apply(svgHref!, source, []) as object;
 					return elementTaints(
 						source,
 						String(
-							animatedValue ? Reflect.apply(animatedValue, href, EMPTY) : '',
+							animatedValue ? Reflect.apply(animatedValue, href, []) : '',
 						),
 						undefined,
 					);
@@ -312,13 +311,13 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 			(target, that, args) => {
 				let callbacks: (() => void)[] | undefined;
 				try {
-					const element = Reflect.apply(eventTarget!, that, EMPTY) as object;
+					const element = Reflect.apply(eventTarget!, that, []) as object;
 					callbacks =
 						element === null
 							? undefined
 							: shared.watched
 									.get(element)
-									?.get(String(Reflect.apply(eventType!, that, EMPTY)));
+									?.get(String(Reflect.apply(eventType!, that, [])));
 				} catch (error) {
 					// not an event: the native call throws
 				}
@@ -350,7 +349,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 						const result = Reflect.apply(target, that, args);
 						taintedContexts.add(that);
 						if (canvasOf)
-							taintCanvas(Reflect.apply(canvasOf, that, EMPTY) as object);
+							taintCanvas(Reflect.apply(canvasOf, that, []) as object);
 						return result;
 					}
 					return Reflect.apply(target, that, args);
@@ -386,7 +385,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 							) {
 								taintedContexts.add(that as object);
 								if (canvasOf)
-									taintCanvas(Reflect.apply(canvasOf, that, EMPTY) as object);
+									taintCanvas(Reflect.apply(canvasOf, that, []) as object);
 							}
 							return result;
 						},
@@ -447,7 +446,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 						taintedSources.has(args[0] as object) &&
 						rendererCanvas
 					)
-						taintCanvas(Reflect.apply(rendererCanvas, that, EMPTY) as object);
+						taintCanvas(Reflect.apply(rendererCanvas, that, []) as object);
 					return result;
 				});
 		};

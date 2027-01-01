@@ -96,7 +96,6 @@ const KEPT_SLACK_MS = 2000;
 const KEPT_NOTES = 4096;
 /** how many of the names of its loads a context remembers (unreported) */
 const LOADED_NAMES = 4096;
-const EMPTY: unknown[] = [];
 const RESOURCE_ARG: unknown[] = ['resource'];
 
 /** a URL without its fragment (a resource timing entry's name has none) */
@@ -109,9 +108,9 @@ const withoutFragment = (url: string) => {
 export function hasProxyMetric(entry: object, name: string): boolean {
 	if (!serverTimingOf || !metricNameOf) return false;
 	try {
-		const metrics = Reflect.apply(serverTimingOf, entry, EMPTY) as object[];
+		const metrics = Reflect.apply(serverTimingOf, entry, []) as object[];
 		for (let i = 0; i < metrics.length; i++)
-			if (Reflect.apply(metricNameOf, metrics[i], EMPTY) === name) return true;
+			if (Reflect.apply(metricNameOf, metrics[i], []) === name) return true;
 		return false;
 	} catch (error) {
 		return false;
@@ -137,7 +136,7 @@ export function awayLoads(
 	let base = '';
 	const note = (entries: object[]) => {
 		for (let i = 0; i < entries.length; i++) {
-			const name = String(Reflect.apply(nativeEntryName!, entries[i], EMPTY));
+			const name = String(Reflect.apply(nativeEntryName!, entries[i], []));
 			base = name;
 			if (hasProxyMetric(entries[i]!, AWAY_MARKER)) away.add(name);
 			else away.delete(name);
@@ -153,11 +152,11 @@ export function awayLoads(
 	)
 		try {
 			const observer = new global.PerformanceObserver((list: object) =>
-				note(Reflect.apply(nativeListEntries, list, EMPTY) as object[]),
+				note(Reflect.apply(nativeListEntries, list, []) as object[]),
 			);
 			Reflect.apply(nativeObserve, observer, [{ type: 'resource' }]);
 			take = () =>
-				note(Reflect.apply(nativeTakeRecords, observer, EMPTY) as object[]);
+				note(Reflect.apply(nativeTakeRecords, observer, []) as object[]);
 		} catch (error) {
 			// no resource timing here: nothing is marked
 		}
@@ -251,7 +250,7 @@ export default class ResourceTimingModule extends Module<Client> {
 			for (const entry of entries)
 				if (hasProxyMetric(entry, OPAQUE_MARKER))
 					marked.add(
-						realOf(String(Reflect.apply(nativeEntryName!, entry, EMPTY))),
+						realOf(String(Reflect.apply(nativeEntryName!, entry, []))),
 					);
 		};
 		let takePending = () => {};
@@ -265,7 +264,7 @@ export default class ResourceTimingModule extends Module<Client> {
 			try {
 				const observer = new global.PerformanceObserver((list: object) =>
 					noteEntries(
-						Reflect.apply(nativeListEntries, list, EMPTY) as object[],
+						Reflect.apply(nativeListEntries, list, []) as object[],
 					),
 				);
 				Reflect.apply(nativeObserve, observer, [
@@ -281,7 +280,7 @@ export default class ResourceTimingModule extends Module<Client> {
 					taken = true;
 					Reflect.apply(queueMicrotask, global, [stale]);
 					noteEntries(
-						Reflect.apply(nativeTakeRecords, observer, EMPTY) as object[],
+						Reflect.apply(nativeTakeRecords, observer, []) as object[],
 					);
 				};
 			} catch (error) {
@@ -327,7 +326,7 @@ export default class ResourceTimingModule extends Module<Client> {
 				hidden.add(entry);
 				return;
 			}
-			const name = String(Reflect.apply(nativeEntryName!, entry, EMPTY));
+			const name = String(Reflect.apply(nativeEntryName!, entry, []));
 			if (!loaded.has(name)) {
 				loaded.add(name);
 				if (loaded.size > LOADED_NAMES) {
@@ -358,7 +357,7 @@ export default class ResourceTimingModule extends Module<Client> {
 		};
 		return (entry) => {
 			try {
-				if (Reflect.apply(nativeEntryType!, entry, EMPTY) !== 'resource')
+				if (Reflect.apply(nativeEntryType!, entry, []) !== 'resource')
 					return false;
 				look();
 				if (!examined.has(entry)) examine(entry);
@@ -412,7 +411,7 @@ export default class ResourceTimingModule extends Module<Client> {
 		const judge = (entry: object) => {
 			let verdict = judged.get(entry);
 			if (verdict) return verdict;
-			const raw = String(Reflect.apply(nameGetter, entry, EMPTY));
+			const raw = String(Reflect.apply(nameGetter, entry, []));
 			let crossOrigin = false;
 			let protocol = '';
 			let isHttp = false;
@@ -433,10 +432,10 @@ export default class ResourceTimingModule extends Module<Client> {
 				const metrics = Reflect.apply(
 					nativeServerTiming,
 					entry,
-					EMPTY,
+					[],
 				) as object[];
 				for (let i = 0; i < metrics.length; i++) {
-					const name = Reflect.apply(metricName, metrics[i], EMPTY);
+					const name = Reflect.apply(metricName, metrics[i], []);
 					if (name === TIMING_DENIED_MARKER) denied = true;
 					else if (name === TAO_MARKER) tao = true;
 					else if (name === CORS_MARKER) cors = true;
@@ -516,7 +515,7 @@ export default class ResourceTimingModule extends Module<Client> {
 		// (the name the browser has: the routed URL, which the worker notes
 		// the load by)
 		const routedName = (entry: object) =>
-			String(Reflect.apply(nativeEntryName ?? nameGetter, entry, EMPTY));
+			String(Reflect.apply(nativeEntryName ?? nameGetter, entry, []));
 		/** the note made nearest to the load of `entry`, of `notes` */
 		const noteFor = (
 			entry: object,
@@ -528,12 +527,12 @@ export default class ResourceTimingModule extends Module<Client> {
 				const origin = Reflect.apply(
 					nativeTimeOrigin!,
 					global.performance,
-					EMPTY,
+					[],
 				) as number;
 				const start =
-					origin + (Reflect.apply(nativeEntryStart!, entry, EMPTY) as number);
+					origin + (Reflect.apply(nativeEntryStart!, entry, []) as number);
 				const end =
-					origin + (Reflect.apply(nativeResponseEnd!, entry, EMPTY) as number);
+					origin + (Reflect.apply(nativeResponseEnd!, entry, []) as number);
 				let nearest = KEPT_SLACK_MS;
 				for (const [at, how] of notes) {
 					const distance = at < start ? start - at : at > end ? at - end : 0;
@@ -613,8 +612,8 @@ export default class ResourceTimingModule extends Module<Client> {
 		const fromRenderer = (entry: object) =>
 			!!workerStart &&
 			!!responseStart &&
-			Reflect.apply(workerStart, entry, EMPTY) === 0 &&
-			Reflect.apply(responseStart, entry, EMPTY) !== 0;
+			Reflect.apply(workerStart, entry, []) === 0 &&
+			Reflect.apply(responseStart, entry, []) !== 0;
 		/** how the worker answered the load of `entry` */
 		const delivery = (entry: object): Delivery => {
 			if (fromRenderer(entry)) return 'memory';
@@ -626,10 +625,10 @@ export default class ResourceTimingModule extends Module<Client> {
 				const metrics = Reflect.apply(
 					nativeServerTiming,
 					entry,
-					EMPTY,
+					[],
 				) as object[];
 				for (let i = 0; i < metrics.length; i++) {
-					const name = Reflect.apply(metricName, metrics[i], EMPTY);
+					const name = Reflect.apply(metricName, metrics[i], []);
 					if (name === KEPT_MARKER) return keptDelivery(entry);
 					if (name === MEMORY_MARKER) memory = true;
 					else if (name === CACHED_MARKER) cached = true;
@@ -673,19 +672,19 @@ export default class ResourceTimingModule extends Module<Client> {
 				const counted = Reflect.apply(
 					redirectCount.get,
 					entry,
-					EMPTY,
+					[],
 				) as number;
 				for (const metric of Reflect.apply(
 					nativeServerTiming,
 					entry,
-					EMPTY,
+					[],
 				) as object[])
-					if (Reflect.apply(metricName, metric, EMPTY) === HOPS_MARKER)
+					if (Reflect.apply(metricName, metric, []) === HOPS_MARKER)
 						return Math.max(
 							0,
 							counted -
 								(metricDuration
-									? Number(Reflect.apply(metricDuration, metric, EMPTY))
+									? Number(Reflect.apply(metricDuration, metric, []))
 									: 0),
 						);
 			} catch (error) {
@@ -762,21 +761,21 @@ export default class ResourceTimingModule extends Module<Client> {
 			if (
 				client.documentSizes &&
 				entryType &&
-				Reflect.apply(entryType, entry, EMPTY) === 'navigation'
+				Reflect.apply(entryType, entry, []) === 'navigation'
 			)
 				return client.documentSizes;
 			if (!nativeServerTiming || !metricName || !metricDuration) return null;
 			for (const metric of Reflect.apply(
 				nativeServerTiming,
 				entry,
-				EMPTY,
+				[],
 			) as object[])
-				if (Reflect.apply(metricName, metric, EMPTY) === SIZE_MARKER) {
+				if (Reflect.apply(metricName, metric, []) === SIZE_MARKER) {
 					const decoded = metricDescription
-						? String(Reflect.apply(metricDescription, metric, EMPTY))
+						? String(Reflect.apply(metricDescription, metric, []))
 						: '';
 					return [
-						Number(Reflect.apply(metricDuration, metric, EMPTY)),
+						Number(Reflect.apply(metricDuration, metric, [])),
 						(() => {
 							if (!decoded.length) return null;
 							for (let i = 0; i < decoded.length; i++) {
@@ -795,10 +794,10 @@ export default class ResourceTimingModule extends Module<Client> {
 			for (const metric of Reflect.apply(
 				nativeServerTiming,
 				entry,
-				EMPTY,
+				[],
 			) as object[])
-				if (Reflect.apply(metricName, metric, EMPTY) === mark)
-					return String(Reflect.apply(metricDescription, metric, EMPTY));
+				if (Reflect.apply(metricName, metric, []) === mark)
+					return String(Reflect.apply(metricDescription, metric, []));
 			return null;
 		};
 		const entryType = Reflect.getOwnPropertyDescriptor(
@@ -820,10 +819,10 @@ export default class ResourceTimingModule extends Module<Client> {
 		};
 		const read = (entry: object, name: keyof typeof times) => {
 			const get = times[name];
-			return get ? (Reflect.apply(get, entry, EMPTY) as number) : 0;
+			return get ? (Reflect.apply(get, entry, []) as number) : 0;
 		};
 		const isResource = (entry: object) =>
-			!!entryType && Reflect.apply(entryType, entry, EMPTY) === 'resource';
+			!!entryType && Reflect.apply(entryType, entry, []) === 'resource';
 		/** whether an answer came at all (an aborted or refused load has none) */
 		const answered = (entry: object) => read(entry, 'responseStart') !== 0;
 		// A service worker's answer starts its fetch after the load started
@@ -970,11 +969,11 @@ export default class ResourceTimingModule extends Module<Client> {
 				result !== 0 &&
 				bodySize &&
 				client.documentSizes &&
-				Reflect.apply(entryType!, entry, EMPTY) === 'navigation'
+				Reflect.apply(entryType!, entry, []) === 'navigation'
 			)
 				return (
 					result -
-					(Reflect.apply(bodySize, entry, EMPTY) as number) +
+					(Reflect.apply(bodySize, entry, []) as number) +
 					client.documentSizes[0]
 				);
 			if (name !== 'transferSize' || result !== 0 || !bodySize) return result;
@@ -985,7 +984,7 @@ export default class ResourceTimingModule extends Module<Client> {
 				? 0
 				: how === 'network'
 					? (toldSizes(entry)?.[0] ??
-							(Reflect.apply(bodySize, entry, EMPTY) as number)) + 300
+							(Reflect.apply(bodySize, entry, []) as number)) + 300
 					: 300;
 		};
 		for (const name of RESTRICTED_TIMES) hook(name, restrictedTime);
@@ -1061,7 +1060,7 @@ export default class ResourceTimingModule extends Module<Client> {
 					(metric) =>
 						!metricName ||
 						!PROXY_METRICS.includes(
-							String(Reflect.apply(metricName, metric, EMPTY)),
+							String(Reflect.apply(metricName, metric, [])),
 						),
 				),
 			);

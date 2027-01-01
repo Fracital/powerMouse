@@ -13,7 +13,6 @@ import type { DeviceIds } from './modules/Permissions';
 
 type IdKey = 'deviceId' | 'groupId';
 
-const EMPTY: [] = [];
 const HEX_RE = /^[0-9a-f]{64}$/;
 const HEX_DIGITS = '0123456789abcdef';
 const isLiteral = (v: string) =>
@@ -132,12 +131,12 @@ export function installDeviceIds(
 			const ofGroup = new Map<string, Record<string, string[]>>();
 			for (const device of (await Reflect.apply(
 				enumerate,
-				Reflect.apply(mediaOf!, navigator, EMPTY),
-				EMPTY,
+				Reflect.apply(mediaOf!, navigator, []),
+				[],
 			)) as MediaDeviceInfo[]) {
-				const kind = Reflect.apply(kindOf, device, EMPTY) as string;
-				const id = Reflect.apply(deviceIdOf, device, EMPTY) as string;
-				const group = Reflect.apply(groupIdOf, device, EMPTY) as string;
+				const kind = Reflect.apply(kindOf, device, []) as string;
+				const id = Reflect.apply(deviceIdOf, device, []) as string;
+				const group = Reflect.apply(groupIdOf, device, []) as string;
 				await show('deviceId', id);
 				await show('groupId', group);
 				if (id === '') continue;
@@ -215,18 +214,18 @@ export function installDeviceIds(
 		const out: object[] = [];
 		const nameless = new Set<string>();
 		for (const device of list) {
-			const kind = Reflect.apply(kindOf, device, EMPTY) as string;
+			const kind = Reflect.apply(kindOf, device, []) as string;
 			if (kind === 'videoinput' ? video : audio)
 				listed.set(device, {
 					deviceId: await show(
 						'deviceId',
-						Reflect.apply(deviceIdOf, device, EMPTY),
+						Reflect.apply(deviceIdOf, device, []),
 					),
 					groupId: await show(
 						'groupId',
-						Reflect.apply(groupIdOf, device, EMPTY),
+						Reflect.apply(groupIdOf, device, []),
 					),
-					label: Reflect.apply(labelOf, device, EMPTY),
+					label: Reflect.apply(labelOf, device, []),
 					named: true,
 				});
 			else {
@@ -268,11 +267,11 @@ export function installDeviceIds(
 			try {
 				let out = '';
 				for (const device of await shownList(
-					(await Reflect.apply(enumerate, media, EMPTY)) as object[],
+					(await Reflect.apply(enumerate, media, [])) as object[],
 				)) {
 					const shown = listed.get(device)!;
 					if (shown.named)
-						out += `${Reflect.apply(kindOf, device, EMPTY)} ${shown.deviceId}\n`;
+						out += `${Reflect.apply(kindOf, device, [])} ${shown.deviceId}\n`;
 				}
 				return out;
 			} catch (error) {
@@ -287,7 +286,7 @@ export function installDeviceIds(
 				const before = last;
 				last = reads();
 				if (mayRead('microphone') && mayRead('camera')) return;
-				Reflect.apply(stopImmediate, event, EMPTY);
+				Reflect.apply(stopImmediate, event, []);
 				void Promise.all([before, last])
 					.then(([one, other]) => {
 						if (one === other) return;
@@ -306,7 +305,7 @@ export function installDeviceIds(
 		global.Navigator.prototype,
 		'mediaDevices',
 		(native, that) => {
-			const media = Reflect.apply(native, that, EMPTY) as object | undefined;
+			const media = Reflect.apply(native, that, []) as object | undefined;
 			if (media && !watched) {
 				watched = true;
 				watch(media);
@@ -321,7 +320,7 @@ export function installDeviceIds(
 			name,
 			(native, that) => {
 				const shown = listed.get(that);
-				return shown ? shown[name] : Reflect.apply(native, that, EMPTY);
+				return shown ? shown[name] : Reflect.apply(native, that, []);
 			},
 			'get',
 		);
@@ -363,7 +362,7 @@ export function installDeviceIds(
 	});
 
 	const sinkId = (native: Function, that: unknown) =>
-		toShown('deviceId', Reflect.apply(native, that, EMPTY));
+		toShown('deviceId', Reflect.apply(native, that, []));
 	const element = global.HTMLMediaElement?.prototype;
 	// the native getters, before they are hooked below
 	const elementSinkId =

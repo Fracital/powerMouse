@@ -20,7 +20,6 @@ const HANDLERS = [
 	'onnavigateerror',
 	'oncurrententrychange',
 ];
-const EMPTY: unknown[] = [];
 
 /**
  * What a document's own navigations do with link routes (src/visited.ts),
@@ -162,7 +161,7 @@ export default class VisitedModule extends Module<DocumentClient> {
 					return true;
 				const limit = onlyNavigate ? 1 : handlers.length;
 				for (let i = 0; i < limit; i++)
-					if (Reflect.apply(handlers[i]!, navigation, EMPTY) !== null)
+					if (Reflect.apply(handlers[i]!, navigation, []) !== null)
 						return true;
 				return false;
 			} catch (error) {
@@ -250,20 +249,20 @@ export default class VisitedModule extends Module<DocumentClient> {
 				let real: URL | null;
 				let push: boolean;
 				try {
-					if (!Reflect.apply(cancelable, event, EMPTY)) return;
+					if (!Reflect.apply(cancelable, event, [])) return;
 					// a download and a form's submission are not a link's visit
 					if (
 						(downloadRequest &&
-							Reflect.apply(downloadRequest, event, EMPTY) !== null) ||
-						(formData && Reflect.apply(formData, event, EMPTY) !== null)
+							Reflect.apply(downloadRequest, event, []) !== null) ||
+						(formData && Reflect.apply(formData, event, []) !== null)
 					)
 						return;
-					push = Reflect.apply(navigationType, event, EMPTY) === 'push';
+					push = Reflect.apply(navigationType, event, []) === 'push';
 					routed = String(
 						Reflect.apply(
 							destinationURL,
-							Reflect.apply(destinationOf, event, EMPTY),
-							EMPTY,
+							Reflect.apply(destinationOf, event, []),
+							[],
 						),
 					);
 					real = linked(routed);
@@ -272,7 +271,7 @@ export default class VisitedModule extends Module<DocumentClient> {
 						// document
 						if (!ownURL(real)) return;
 					} else {
-						if (!push || !Reflect.apply(hashChange, event, EMPTY)) return;
+						if (!push || !Reflect.apply(hashChange, event, [])) return;
 						const page = unrouteURL(client, routed);
 						if (page === null || page === routed) return;
 						real = new URL(page);
@@ -290,7 +289,7 @@ export default class VisitedModule extends Module<DocumentClient> {
 				// the browser's own navigation to the document's address does
 				// as well when the entry cannot be made at the link route
 				if (!recorded && routed === address) return;
-				Reflect.apply(preventDefault, event, EMPTY);
+				Reflect.apply(preventDefault, event, []);
 				stepping = true;
 				try {
 					if (recorded) {
@@ -329,13 +328,13 @@ export default class VisitedModule extends Module<DocumentClient> {
 			String(
 				Reflect.apply(
 					destinationURL,
-					Reflect.apply(destinationOf, event, EMPTY),
-					EMPTY,
+					Reflect.apply(destinationOf, event, []),
+					[],
 				),
 			);
 		const canInterceptGetter = getter(eventProto, 'canIntercept')!;
 		const canIntercept = (event: unknown): boolean => {
-			if (!Reflect.apply(canInterceptGetter, event, EMPTY)) return false;
+			if (!Reflect.apply(canInterceptGetter, event, [])) return false;
 			// (no route: the browser's answer is the page's)
 			const real = unrouteURL(client, routedOf(event));
 			try {
@@ -371,9 +370,9 @@ export default class VisitedModule extends Module<DocumentClient> {
 							Reflect.apply(
 								Reflect.getOwnPropertyDescriptor(that, 'isTrusted')!.get!,
 								that,
-								EMPTY,
+								[],
 							) &&
-							!Reflect.apply(defaultPrevented, that, EMPTY);
+							!Reflect.apply(defaultPrevented, that, []);
 					} catch (error) {
 						// not a navigate event: the native call says so
 						return Reflect.apply(target, that, args);
@@ -421,7 +420,7 @@ export default class VisitedModule extends Module<DocumentClient> {
 		const onClick = (event: Event) => {
 			if (!observes()) return;
 			let element: Element | undefined;
-			for (const node of Reflect.apply(composedPath, event, EMPTY))
+			for (const node of Reflect.apply(composedPath, event, []))
 				if (
 					node instanceof Element &&
 					(node.localName === 'a' || node.localName === 'area')

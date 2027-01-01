@@ -49,7 +49,6 @@ const uncurry = Function.prototype.bind.bind(Function.prototype.call) as <
 	fn: (this: This, ...args: Args) => Return,
 ) => (target: This, ...args: Args) => Return;
 
-const EMPTY: unknown[] = [];
 const ALL_ARG: unknown[] = ['*'];
 const FALSE_ARG: unknown[] = [false];
 const STREAM_OPT = { stream: true };
@@ -85,14 +84,14 @@ const documentElement = Reflect.getOwnPropertyDescriptor(
 )!.get!;
 /** a document's root, by the browser's own getter */
 export const rootOf = (document: Document): Element | null =>
-	Reflect.apply(documentElement, document, EMPTY);
+	Reflect.apply(documentElement, document, []);
 const bodyOf = Reflect.getOwnPropertyDescriptor(
 	Document.prototype,
 	'body',
 )!.get!;
 /** whether `document` has a body (by the browser's own) */
 export const hasBody = (document: Document) =>
-	Reflect.apply(bodyOf, document, EMPTY) !== null;
+	Reflect.apply(bodyOf, document, []) !== null;
 const doctypeOf = Reflect.getOwnPropertyDescriptor(
 	Document.prototype,
 	'doctype',
@@ -109,7 +108,7 @@ const removeChild = uncurry(Node.prototype.removeChild);
 const replaceChildren = Element.prototype.replaceChildren;
 /** `element` emptied, by the browser's own */
 export const empty = (element: Element) =>
-	Reflect.apply(replaceChildren, element, EMPTY);
+	Reflect.apply(replaceChildren, element, []);
 const createElement = Document.prototype.createElement;
 const documentOpen = Document.prototype.open;
 const documentWrite = Document.prototype.write;
@@ -117,7 +116,7 @@ const documentClose = Document.prototype.close;
 const clock = performance;
 const clockNow = Performance.prototype.now;
 /** the clock's time, by the browser's own (taken before page code ran) */
-export const now = (): number => Reflect.apply(clockNow, clock, EMPTY);
+export const now = (): number => Reflect.apply(clockNow, clock, []);
 
 /** how long the first pass may copy (the head and what is first to paint) */
 export const FIRST_PASS_MS = 4;
@@ -253,7 +252,7 @@ export default class PageStream {
 	) {
 		const parse = (this.#parse = document);
 		if (whole) this.#ended = true;
-		else Reflect.apply(documentOpen, parse, EMPTY);
+		else Reflect.apply(documentOpen, parse, []);
 		this.#copy = copy;
 		this.#watch = watch;
 		this.#holder = Reflect.apply(createElement, parse, ['div']) as Element;
@@ -266,7 +265,7 @@ export default class PageStream {
 			Reflect.apply(documentWrite, this.#parse, [trustedHTML(markup)]);
 		}
 		if (end) {
-			Reflect.apply(documentClose, this.#parse, EMPTY);
+			Reflect.apply(documentClose, this.#parse, []);
 			this.#ended = true;
 		}
 	}
@@ -293,12 +292,12 @@ export default class PageStream {
 			const root = Reflect.apply(
 				documentElement,
 				parse,
-				EMPTY,
+				[],
 			) as Element | null;
 			if (!root) return '';
-			const doctype = Reflect.apply(doctypeOf, parse, EMPTY);
+			const doctype = Reflect.apply(doctypeOf, parse, []);
 			if (doctype)
-				out += `<!DOCTYPE ${Reflect.apply(doctypeName, doctype, EMPTY)}>`;
+				out += `<!DOCTYPE ${Reflect.apply(doctypeName, doctype, [])}>`;
 			this.#started = true;
 			// a small page there all of: copied at once, as it always was
 			if (this.#small(root)) {
@@ -328,7 +327,7 @@ export default class PageStream {
 			const open = this.#open;
 			const parent = open[open.length - 1];
 			if (!parent) break;
-			const child = Reflect.apply(firstChild, parent, EMPTY) as Node | null;
+			const child = Reflect.apply(firstChild, parent, []) as Node | null;
 			// (below an element the parser is past, every node is done)
 			const closed = this.#closed(open.length - 1);
 			if (child !== null && (closed || this.#done(child, parent))) {
@@ -342,7 +341,7 @@ export default class PageStream {
 				}
 				if (
 					this.#watch &&
-					Reflect.apply(nodeType, child, EMPTY) === 1 &&
+					Reflect.apply(nodeType, child, []) === 1 &&
 					this.#watch(child as Element)
 				)
 					this.#watch = null;
@@ -360,7 +359,7 @@ export default class PageStream {
 			out += flush();
 			if (child === null) {
 				if (!closed) break;
-				out += `</${Reflect.apply(localName, parent, EMPTY)}>`;
+				out += `</${Reflect.apply(localName, parent, [])}>`;
 				open.pop();
 				// written: gone from the parse, as a copied node is (the parser
 				// is past it)
@@ -374,7 +373,7 @@ export default class PageStream {
 				!this.#opens(child, parent) &&
 				!(
 					open.length === 1 &&
-					Reflect.apply(nodeType, child, EMPTY) === 1 &&
+					Reflect.apply(nodeType, child, []) === 1 &&
 					isNamed(child, 'head')
 				)
 			) {
@@ -400,7 +399,7 @@ export default class PageStream {
 		const root = Reflect.apply(
 			documentElement,
 			this.#parse,
-			EMPTY,
+			[],
 		) as Element | null;
 		return root && this.#small(root) ? this.take(Infinity) : null;
 	}
@@ -411,25 +410,25 @@ export default class PageStream {
 			(Reflect.apply(
 				collectionLength,
 				Reflect.apply(getElementsByTagName, root, ALL_ARG),
-				EMPTY,
+				[],
 			) as number) <=
 				RUN * 8
 		);
 	}
 	/** an element's start tag, as written */
 	#start(element: Element): string {
-		const name = Reflect.apply(localName, element, EMPTY) as string;
+		const name = Reflect.apply(localName, element, []) as string;
 		if (name === 'html' || name === 'body')
 			this.#written.set(
 				element,
-				(Reflect.apply(getAttributeNames, element, EMPTY) as string[]).length,
+				(Reflect.apply(getAttributeNames, element, []) as string[]).length,
 			);
 		return startTag(this.#copy(element, true), name);
 	}
 	/** the holder's nodes, copied, in the parse's tree while they are, and gone after */
 	#copied(): string {
 		const holder = this.#holder;
-		const root = Reflect.apply(documentElement, this.#parse, EMPTY) as Element;
+		const root = Reflect.apply(documentElement, this.#parse, []) as Element;
 		const open = this.#open;
 		this.copyingHead = isNamed(open[open.length - 1]!, 'head');
 		appendChild(root, holder);
@@ -451,12 +450,12 @@ export default class PageStream {
 	 */
 	#partly(child: Node, parent: Element): string {
 		if (
-			Reflect.apply(nodeType, child, EMPTY) !== 3 ||
-			Reflect.apply(nextSibling, child, EMPTY) !== null ||
+			Reflect.apply(nodeType, child, []) !== 3 ||
+			Reflect.apply(nextSibling, child, []) !== null ||
 			!this.#keeps(child, parent)
 		)
 			return '';
-		const data = Reflect.apply(nodeValue, child, EMPTY) as string;
+		const data = Reflect.apply(nodeValue, child, []) as string;
 		const from = child === this.#partial ? this.#partialLength : 0;
 		if (data.length <= from) return '';
 		this.#partial = child;
@@ -478,7 +477,7 @@ export default class PageStream {
 			const names = Reflect.apply(
 				getAttributeNames,
 				element,
-				EMPTY,
+				[],
 			) as string[];
 			if (names.length === count) continue;
 			this.#written.set(element, names.length);
@@ -487,7 +486,7 @@ export default class PageStream {
 				Reflect.apply(removeAttribute, shallow, [name]);
 			out += startTag(
 				this.#copy(shallow, true),
-				Reflect.apply(localName, element, EMPTY) as string,
+				Reflect.apply(localName, element, []) as string,
 			);
 		}
 		return out;
@@ -499,15 +498,15 @@ export default class PageStream {
 		// (the root and the body until the end: a later tag adds to them; an
 		// open head ends where the body starts)
 		for (let i = index && isNamed(open[1]!, 'head') ? 1 : 2; i <= index; i++)
-			if (Reflect.apply(nextSibling, open[i], EMPTY) !== null) return true;
+			if (Reflect.apply(nextSibling, open[i], []) !== null) return true;
 		return false;
 	}
 	/** `child` (`parent`'s first not yet written) is one the parser is done with */
 	#done(child: Node, parent: Element): boolean {
 		if (this.#ended) return true;
 		if (!this.#keeps(child, parent)) return false;
-		const next = Reflect.apply(nextSibling, child, EMPTY) as Node | null;
-		const type = Reflect.apply(nodeType, child, EMPTY);
+		const next = Reflect.apply(nextSibling, child, []) as Node | null;
+		const type = Reflect.apply(nodeType, child, []);
 		// the parser may still add to the last node, but for an element whose
 		// text is all the parser takes up to its end tag (a script's): each
 		// piece of the markup ends between whole tokens, so its end tag was
@@ -516,9 +515,9 @@ export default class PageStream {
 		if (next === null) {
 			if (type === 8) return true;
 			if (type !== 1) return false;
-			const name = Reflect.apply(localName, child, EMPTY) as string;
+			const name = Reflect.apply(localName, child, []) as string;
 			if (
-				Reflect.apply(namespaceURI, child, EMPTY) === HTML &&
+				Reflect.apply(namespaceURI, child, []) === HTML &&
 				CLOSED_TAGS.has(name)
 			)
 				return true;
@@ -527,33 +526,33 @@ export default class PageStream {
 			// text went into it, and nothing did. Its end tag pops it then, so
 			// it is closed if the markup ended with that end tag (or with a run
 			// of end tags that holds it: `</span></div>`)
-			const last = Reflect.apply(lastChild, child, EMPTY) as Node | null;
+			const last = Reflect.apply(lastChild, child, []) as Node | null;
 			return (
 				last !== null &&
-				Reflect.apply(nodeType, last, EMPTY) === 3 &&
+				Reflect.apply(nodeType, last, []) === 3 &&
 				this.#closing.includes(` ${toLower(name)} `)
 			);
 		}
-		if (type === 1 && Reflect.apply(namespaceURI, child, EMPTY) === HTML) {
-			const name = Reflect.apply(localName, child, EMPTY);
+		if (type === 1 && Reflect.apply(namespaceURI, child, []) === HTML) {
+			const name = Reflect.apply(localName, child, []);
 			if (name === 'head') return hasBody(this.#parse);
 			if (name === 'body') return false;
 		}
 		// foster parenting adds to a text right before an open table
 		if (
 			type === 3 &&
-			Reflect.apply(nodeType, next, EMPTY) === 1 &&
+			Reflect.apply(nodeType, next, []) === 1 &&
 			isNamed(next, 'table') &&
-			Reflect.apply(nextSibling, next, EMPTY) === null
+			Reflect.apply(nextSibling, next, []) === null
 		)
 			return false;
 		return true;
 	}
 	/** whether `child` may be written as a start tag before its end */
 	#opens(child: Node, parent: Element): boolean {
-		if (Reflect.apply(nodeType, child, EMPTY) !== 1) return false;
-		if (Reflect.apply(namespaceURI, child, EMPTY) !== HTML) return false;
-		const name = Reflect.apply(localName, child, EMPTY) as string;
+		if (Reflect.apply(nodeType, child, []) !== 1) return false;
+		if (Reflect.apply(namespaceURI, child, []) !== HTML) return false;
+		const name = Reflect.apply(localName, child, []) as string;
 		if (name === 'head' || !OPENS.has(name)) return false;
 		return this.#keeps(child, parent);
 	}
@@ -563,29 +562,29 @@ export default class PageStream {
 	 */
 	#keeps(child: Node, parent: Element): boolean {
 		if (this.#kept || !isNamed(parent, 'body')) return true;
-		const type = Reflect.apply(nodeType, child, EMPTY);
+		const type = Reflect.apply(nodeType, child, []);
 		if (
 			(type === 1 &&
-				!FRAMESET_OK.has(Reflect.apply(localName, child, EMPTY) as string)) ||
+				!FRAMESET_OK.has(Reflect.apply(localName, child, []) as string)) ||
 			(type === 3 &&
-				NON_SPACE_RE.test(Reflect.apply(nodeValue, child, EMPTY) as string))
+				NON_SPACE_RE.test(Reflect.apply(nodeValue, child, []) as string))
 		)
 			this.#kept = true;
 		else {
 			// a script or white space: kept back while what follows decides
 			for (
-				let next = Reflect.apply(nextSibling, child, EMPTY) as Node | null;
+				let next = Reflect.apply(nextSibling, child, []) as Node | null;
 				next !== null;
-				next = Reflect.apply(nextSibling, next, EMPTY) as Node | null
+				next = Reflect.apply(nextSibling, next, []) as Node | null
 			) {
-				const nextType = Reflect.apply(nodeType, next, EMPTY);
+				const nextType = Reflect.apply(nodeType, next, []);
 				if (
 					(nextType === 1 &&
 						!FRAMESET_OK.has(
-							Reflect.apply(localName, next, EMPTY) as string,
+							Reflect.apply(localName, next, []) as string,
 						)) ||
 					(nextType === 3 &&
-						NON_SPACE_RE.test(Reflect.apply(nodeValue, next, EMPTY) as string))
+						NON_SPACE_RE.test(Reflect.apply(nodeValue, next, []) as string))
 				) {
 					this.#kept = true;
 					break;
@@ -607,14 +606,14 @@ const collectionLength = Reflect.getOwnPropertyDescriptor(
 )!.get!;
 /** an element of more than a pass's worth of elements */
 function large(element: Element): boolean {
-	const children = Reflect.apply(childElementCount, element, EMPTY) as number;
+	const children = Reflect.apply(childElementCount, element, []) as number;
 	if (children >= RUN) return true;
 	if (children === 0) return false;
 	return (
 		(Reflect.apply(
 			collectionLength,
 			Reflect.apply(getElementsByTagName, element, ALL_ARG),
-			EMPTY,
+			[],
 		) as number) >
 		RUN * 4
 	);
@@ -630,7 +629,7 @@ const charCodeAt = uncurry(String.prototype.charCodeAt);
 const lastIndexOf = uncurry(String.prototype.lastIndexOf);
 const toLowerCase = String.prototype.toLowerCase;
 const toLower = (text: string) =>
-	Reflect.apply(toLowerCase, text, EMPTY) as string;
+	Reflect.apply(toLowerCase, text, []) as string;
 
 // tab, line feed, form feed, carriage return, space: the tokenizer's white space
 const isSpace = (unit: number) =>
@@ -683,8 +682,8 @@ const startTag = (markup: string, name: string) =>
 	markup.endsWith(`</${name}>`) ? markup.slice(0, -name.length - 3) : markup;
 
 const isNamed = (node: Node, name: string) =>
-	Reflect.apply(namespaceURI, node, EMPTY) === HTML &&
-	Reflect.apply(localName, node, EMPTY) === name;
+	Reflect.apply(namespaceURI, node, []) === HTML &&
+	Reflect.apply(localName, node, []) === name;
 
 // the browser's own, taken when the bundle runs: the page's scripts run
 // while the markup is still read
@@ -740,12 +739,12 @@ export async function readMarkup(
 			url,
 			{ cache: 'no-store', credentials: 'omit' },
 		])) as Response;
-		if (!Reflect.apply(responseOk, response, EMPTY))
+		if (!Reflect.apply(responseOk, response, []))
 			throw new Error(`no markup stream (${url})`);
 		const reader = Reflect.apply(
 			getReader,
-			Reflect.apply(responseBody, response, EMPTY),
-			EMPTY,
+			Reflect.apply(responseBody, response, []),
+			[],
 		) as ReadableStreamDefaultReader<Uint8Array>;
 		const decoder = new NativeTextDecoder();
 		await before;
@@ -760,10 +759,10 @@ export async function readMarkup(
 			const chunk = (await Reflect.apply(
 				readChunk,
 				reader,
-				EMPTY,
+				[],
 			)) as ReadableStreamReadResult<Uint8Array>;
 			text += chunk.done
-				? (Reflect.apply(decode, decoder, EMPTY) as string)
+				? (Reflect.apply(decode, decoder, []) as string)
 				: (Reflect.apply(decode, decoder, [chunk.value, STREAM_OPT]) as string);
 			// each record is `<length>\n<JSON>`
 			for (;;) {
@@ -796,7 +795,7 @@ export async function readMarkup(
 	} catch (error) {
 		// (a document stopped, by its own window.stop() or the tab's Stop,
 		// is complete and gave the read up: Chrome says nothing of that)
-		if (Reflect.apply(readyState, globalThis.document, EMPTY) !== 'complete')
+		if (Reflect.apply(readyState, globalThis.document, []) !== 'complete')
 			console.warn('Stomp: the markup stream failed:', error);
 	}
 	if (!ended) feed('', null, null, true, null);

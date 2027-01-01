@@ -86,14 +86,13 @@ const nativeSetAttribute = Element.prototype.setAttribute;
 const nativeRemoveAttribute = Element.prototype.removeAttribute;
 const nativeHasAttribute = Element.prototype.hasAttribute;
 const nativeHasAttributeNS = Element.prototype.hasAttributeNS;
-const EMPTY: unknown[] = [];
 /** the Text children of `node` (CDATA sections too), in order: a script's source is their text */
 function textChildren(node: Node): CharacterData[] {
 	const texts: CharacterData[] = [];
 	const children = Reflect.apply(
 		childNodesGet,
 		node,
-		EMPTY,
+		[],
 	) as NodeListOf<ChildNode>;
 	for (let i = 0; i < children.length; i++) {
 		const child = children[i];
@@ -103,7 +102,7 @@ function textChildren(node: Node): CharacterData[] {
 	return texts;
 }
 const dataOf = (text: CharacterData): string =>
-	Reflect.apply(nativeDataDescriptor.get!, text, EMPTY);
+	Reflect.apply(nativeDataDescriptor.get!, text, []);
 const setData = (text: CharacterData, data: string): void =>
 	Reflect.apply(nativeDataDescriptor.set!, text, [data]);
 /**
@@ -121,7 +120,7 @@ function nodeTypeOf(value: unknown): number | null {
 	// a string or null is no node: answered without the getter's TypeError
 	if (typeof value !== 'object' || value === null) return null;
 	try {
-		return Reflect.apply(nodeTypeGet, value, EMPTY) as number;
+		return Reflect.apply(nodeTypeGet, value, []) as number;
 	} catch (error) {
 		return null;
 	}
@@ -129,7 +128,7 @@ function nodeTypeOf(value: unknown): number | null {
 function parentOf(value: unknown): Node | null {
 	if (typeof value !== 'object' || value === null) return null;
 	try {
-		return Reflect.apply(parentNodeGet, value, EMPTY) as Node | null;
+		return Reflect.apply(parentNodeGet, value, []) as Node | null;
 	} catch (error) {
 		return null;
 	}
@@ -144,9 +143,9 @@ export function htmlName(node: Node): string {
 	// read by the browser's getters on the node (every insertion asks): no
 	// prototype swap
 	if (nodeTypeOf(node) !== 1)
-		return Reflect.apply(nodeNameGet, node, EMPTY) as string;
-	const name = Reflect.apply(nodeNameGet, node, EMPTY) as string;
-	return Reflect.apply(namespaceGet, node, EMPTY) === HTML_NAMESPACE
+		return Reflect.apply(nodeNameGet, node, []) as string;
+	const name = Reflect.apply(nodeNameGet, node, []) as string;
+	return Reflect.apply(namespaceGet, node, []) === HTML_NAMESPACE
 		? name.toUpperCase()
 		: name;
 }
@@ -528,7 +527,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			// not one in a template's content, which that pass never reads and
 			// which runs where it is a declarative shadow root's)
 			if (client.copyingMarkup && !inertClones.has(node)) return;
-			const namespace = Reflect.apply(namespaceGet, node, EMPTY);
+			const namespace = Reflect.apply(namespaceGet, node, []);
 			if (namespace === HTML_NAMESPACE)
 				usePrototype(node, nativeHTMLScriptElement, (script) =>
 					rewriteScript(script, willConnect),
@@ -767,7 +766,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			11: nativeDocumentFragment.querySelectorAll,
 		};
 		const queryIn = (node: Node, type: 1 | 11, selector: string): Element[] =>
-			Reflect.apply(firstElementOf[type], node, EMPTY) === null
+			Reflect.apply(firstElementOf[type], node, []) === null
 				? []
 				: [
 						...(Reflect.apply(queryOf[type], node, [
@@ -790,18 +789,18 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			const again =
 				deep &&
 				domAttributesModule.uncontrolled() &&
-				!!Reflect.apply(viewOf, documentOf(root), EMPTY);
+				!!Reflect.apply(viewOf, documentOf(root), []);
 			const pending: [Node, 1 | 11][] = [[root, type]];
 			for (let next = pending.pop(); next; next = pending.pop()) {
 				const elements = queryIn(next[0], next[1], '*');
 				if (next[1] === 1) elements.unshift(next[0] as Element);
 				for (const element of elements) {
 					if (deep) {
-						const shadow = Reflect.apply(shadowRootGet, element, EMPTY) as Node;
+						const shadow = Reflect.apply(shadowRootGet, element, []) as Node;
 						if (shadow) pending.push([shadow, 11]);
 						if (isHTMLTemplate(element))
 							pending.push([
-								Reflect.apply(contentGet, element, EMPTY) as Node,
+								Reflect.apply(contentGet, element, []) as Node,
 								11,
 							]);
 					}
@@ -811,7 +810,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 					const names = Reflect.apply(
 						nativeGetAttributeNames,
 						element,
-						EMPTY,
+						[],
 					) as string[];
 					if (client.obfuscateElement) client.obfuscateElement(element, names);
 					// a frame with no allow at all gets its real one now, before
@@ -876,7 +875,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			if (type === null) return null;
 			return type === 9
 				? (node as Document)
-				: (Reflect.apply(ownerDocumentGet, node, EMPTY) as Document);
+				: (Reflect.apply(ownerDocumentGet, node, []) as Document);
 		};
 		// the documents whose nodes the hooks wrote: this realm's and the one
 		// its templates' content lives in (whatever enters it from elsewhere
@@ -952,14 +951,14 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		const fillable = (node: unknown): Element | null => {
 			if (!isScriptElement(node)) return null;
 			if (startedScripts.has(node)) return null;
-			if (!Reflect.apply(nativeIsConnected, node, EMPTY)) return null;
-			if (node === Reflect.apply(currentScriptGet, realm.document, EMPTY)) {
+			if (!Reflect.apply(nativeIsConnected, node, [])) return null;
+			if (node === Reflect.apply(currentScriptGet, realm.document, [])) {
 				startedScripts.add(node);
 				return null;
 			}
 			if (
 				Reflect.apply(nativeHasAttribute, node, ['src']) ||
-				(Reflect.apply(namespaceGet, node, EMPTY) !== HTML_NAMESPACE &&
+				(Reflect.apply(namespaceGet, node, []) !== HTML_NAMESPACE &&
 					(Reflect.apply(nativeHasAttribute, node, ['href']) ||
 						Reflect.apply(nativeHasAttributeNS, node, [
 							'http://www.w3.org/1999/xlink',
@@ -1046,7 +1045,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 					hiddenMove(script, first, () =>
 						Reflect.apply(nativeInsertBefore, script, [
 							first,
-							Reflect.apply(nextSiblingGet, first, EMPTY),
+							Reflect.apply(nextSiblingGet, first, []),
 						]),
 					);
 			};
@@ -1110,7 +1109,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 
 			// scripts inside `insert` run as soon as it lands in a connected tree
 			const willConnect = that
-				? (Reflect.apply(nativeIsConnected, that, EMPTY) as boolean)
+				? (Reflect.apply(nativeIsConnected, that, []) as boolean)
 				: false;
 
 			// the browser's nodeType (an insertion argument is a Node)
@@ -1127,7 +1126,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 				const foreign = foreignNode(insert, that);
 				if (
 					foreign ||
-					(willConnect && !Reflect.apply(nativeIsConnected, insert, EMPTY))
+					(willConnect && !Reflect.apply(nativeIsConnected, insert, []))
 				)
 					routeUnseen(insert, queryable, foreign);
 			}
@@ -1190,7 +1189,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 
 			const hasElementChild =
 				queryable !== null &&
-				Reflect.apply(firstElementOf[queryable], insert, EMPTY) !== null;
+				Reflect.apply(firstElementOf[queryable], insert, []) !== null;
 			const result = insertElement();
 			// a frame that just connected is injected before the page can
 			// reach it by a literal name (IFrame's sweepFrames); a leaf
@@ -1394,7 +1393,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 				case 'afterbegin':
 					Reflect.apply(hookedInsertBefore, element, [
 						node,
-						Reflect.apply(nativeFirstChild, element, EMPTY),
+						Reflect.apply(nativeFirstChild, element, []),
 					]);
 					return true;
 				case 'beforeend':
@@ -1405,7 +1404,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 					if (parent === null) return false;
 					Reflect.apply(hookedInsertBefore, parent, [
 						node,
-						Reflect.apply(nativeNextSibling, element, EMPTY),
+						Reflect.apply(nativeNextSibling, element, []),
 					]);
 					return true;
 				}
@@ -1422,7 +1421,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 				const position = adjacentPosition(args[0], 'insertAdjacentText');
 				const text = Reflect.apply(
 					nativeCreateTextNode,
-					Reflect.apply(nativeOwnerDocument, that, EMPTY),
+					Reflect.apply(nativeOwnerDocument, that, []),
 					[String(args[1])],
 				) as Text;
 				insertAdjacent(that, position, text);
@@ -1536,7 +1535,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		// receiver is no range (the call throws on its own)
 		const rangeParent = (range: unknown): Node | null => {
 			try {
-				const start = Reflect.apply(rangeStart, range, EMPTY) as Node;
+				const start = Reflect.apply(rangeStart, range, []) as Node;
 				const type = nodeTypeOf(start);
 				return type === 3 || type === 4 || type === 7 || type === 8
 					? parentOf(start)
@@ -1566,7 +1565,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 				const wrapper = args[0];
 				const script =
 					parent !== null &&
-					Reflect.apply(nativeIsConnected, parent, EMPTY) &&
+					Reflect.apply(nativeIsConnected, parent, []) &&
 					isScriptElement(wrapper) &&
 					runnable(wrapper, '') !== null
 						? wrapper
@@ -1611,7 +1610,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		wrapSetter(global.Document.prototype, 'body', (target, that, args) => {
 			let root: Node | null = null;
 			try {
-				root = Reflect.apply(documentElementGet, that, EMPTY) as Node | null;
+				root = Reflect.apply(documentElementGet, that, []) as Node | null;
 			} catch (error) {
 				// not a document: the setter throws on its own
 			}
@@ -1694,7 +1693,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 					if (!select)
 						try {
 							if (!lengthGet) return assign();
-							Reflect.apply(lengthGet, target, EMPTY);
+							Reflect.apply(lengthGet, target, []);
 						} catch (error) {
 							// no options collection
 							return assign();

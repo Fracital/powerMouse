@@ -68,7 +68,6 @@ type ShadowOptions = {
 	shadowRoots?: ShadowRoot[];
 };
 
-const EMPTY: [] = [];
 const SHADOW_MODE_RE = /shadowrootmode/i;
 const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
 
@@ -112,9 +111,9 @@ export function markupSinks(context: SinkContext) {
 	)!.get!;
 	const markupContextOf = (that: unknown): Element | null => {
 		try {
-			if (Reflect.apply(nodeTypeOf, that, EMPTY) === 1) return that as Element;
+			if (Reflect.apply(nodeTypeOf, that, []) === 1) return that as Element;
 			return markup.shadowHost
-				? (Reflect.apply(markup.shadowHost, that, EMPTY) as Element)
+				? (Reflect.apply(markup.shadowHost, that, []) as Element)
 				: null;
 		} catch (error) {
 			// not a node: the browser's error, after
@@ -146,7 +145,7 @@ export function markupSinks(context: SinkContext) {
 		for (const root of roots) {
 			client.writtenLoads?.(root);
 			for (const element of querySelectorAllOf(root)) {
-				const shadow = Reflect.apply(shadowRootOf, element, EMPTY) as Node;
+				const shadow = Reflect.apply(shadowRootOf, element, []) as Node;
 				if (shadow) roots.push(shadow);
 			}
 		}
@@ -158,7 +157,7 @@ export function markupSinks(context: SinkContext) {
 			const selection = Reflect.apply(
 				context.getSelection,
 				document,
-				EMPTY,
+				[],
 			) as Selection | null;
 			if (!selection || selection.rangeCount === 0) return null;
 			const start = selection.getRangeAt(0).startContainer;
@@ -201,7 +200,7 @@ export function markupSinks(context: SinkContext) {
 			originals.forEach((original, index) => {
 				const host = original as Element;
 				const root =
-					(Reflect.apply(shadowRootOf, host, EMPTY) as ShadowRoot | null) ??
+					(Reflect.apply(shadowRootOf, host, []) as ShadowRoot | null) ??
 					options.shadowRoots?.find((root) => root.host === host) ??
 					null;
 				if (
@@ -399,7 +398,7 @@ export function markupSinks(context: SinkContext) {
 			let element: Element | null = null;
 			try {
 				if (ofShadow)
-					element = Reflect.apply(markup.shadowHost!, that, EMPTY) as Element;
+					element = Reflect.apply(markup.shadowHost!, that, []) as Element;
 				else if (isScriptElement(that))
 					// the browser leaves a script as it is
 					element = null;
@@ -417,7 +416,7 @@ export function markupSinks(context: SinkContext) {
 			// realm (the creator's member on its frame's) the inert document
 			// of the element's own, so the nodes are of the element's realm,
 			// as natively
-			const owner = Reflect.apply(ownerDocumentOf, element, EMPTY) as Document;
+			const owner = Reflect.apply(ownerDocumentOf, element, []) as Document;
 			const shell = Reflect.apply(
 				markup.importNode,
 				owner === realm.document
@@ -431,7 +430,7 @@ export function markupSinks(context: SinkContext) {
 			if (kind) {
 				// a style's markup is its text, which is routed as it goes in
 				const text = String(
-					Reflect.apply(context.textContent.get!, shell, EMPTY) ?? '',
+					Reflect.apply(context.textContent.get!, shell, []) ?? '',
 				);
 				if (kind === 'html') setStyleText(that as Element, text);
 				else Reflect.apply(context.textContent.set!, that, [text]);
@@ -440,13 +439,13 @@ export function markupSinks(context: SinkContext) {
 			// a template's markup is its content's
 			const template = !ofShadow && isHTMLTemplate(that);
 			const left = template
-				? (Reflect.apply(markup.contentOf, shell, EMPTY) as DocumentFragment)
+				? (Reflect.apply(markup.contentOf, shell, []) as DocumentFragment)
 				: shell;
 			Reflect.apply(
 				ofShadow || template
 					? context.replaceChildren.fragment
 					: context.replaceChildren.element,
-				template ? Reflect.apply(markup.contentOf, that, EMPTY) : that,
+				template ? Reflect.apply(markup.contentOf, that, []) : that,
 				[...left.childNodes],
 			);
 			// a frame the sanitizer was told to keep is injected as it connects
@@ -460,9 +459,9 @@ export function markupSinks(context: SinkContext) {
 			const ofShadow = target !== context.elementGetHTML;
 			let kind: 'element' | 'shadow' | null = null;
 			try {
-				if (!ofShadow && Reflect.apply(nodeTypeOf, that, EMPTY) === 1)
+				if (!ofShadow && Reflect.apply(nodeTypeOf, that, []) === 1)
 					kind = 'element';
-				else if (ofShadow && Reflect.apply(markup.shadowHost!, that, EMPTY))
+				else if (ofShadow && Reflect.apply(markup.shadowHost!, that, []))
 					kind = 'shadow';
 			} catch (error) {
 				// not a node, or no shadow root
@@ -538,7 +537,7 @@ export function markupSinks(context: SinkContext) {
 		setDomain(that: Document, args: unknown[]): void {
 			// (the getter refuses a receiver that is no document, as the
 			// setter would)
-			Reflect.apply(context.domainGet, that, EMPTY);
+			Reflect.apply(context.domainGet, that, []);
 			const value = String(args[0]);
 			// the effective domain: the host, or what an earlier write set
 			const host = client.documentDomain ?? client.url.url.hostname;

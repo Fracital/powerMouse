@@ -7,7 +7,6 @@ import CanvasTaintModule from './CanvasTaint';
 
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 
-const EMPTY: unknown[] = [];
 const FALSE_ARG: unknown[] = [false];
 const LOAD_START = ['loadstart', 'emptied'];
 const LOAD_READY = ['loadedmetadata', 'loadeddata', 'canplay', 'playing'];
@@ -56,7 +55,7 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 		const enabled = Reflect.getOwnPropertyDescriptor(trackProto, 'enabled')!;
 		shared.stopTrack ??= (track) => {
 			try {
-				Reflect.apply(stop, track, EMPTY);
+				Reflect.apply(stop, track, []);
 			} catch (error) {
 				// not a track any more
 			}
@@ -95,8 +94,8 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 			(target, that, args) => {
 				const clone = Reflect.apply(target, that, args);
 				// a stream's clone holds a clone of each track, in its order
-				const from = Reflect.apply(getTracks, that, EMPTY) as object[];
-				const to = Reflect.apply(getTracks, clone, EMPTY) as object[];
+				const from = Reflect.apply(getTracks, that, []) as object[];
+				const to = Reflect.apply(getTracks, clone, []) as object[];
 				for (let i = 0; i < from.length && i < to.length; i++) {
 					const source = shared.trackSources.get(from[i]);
 					if (source) deriveOne(source, to[i]);
@@ -118,11 +117,11 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 			set: proxyModule.wrapFunction(enabled.set!, (target, that, args) => {
 				if (!held.has(that as object)) return Reflect.apply(target, that, args);
 				// validated and converted as natively, and kept off
-				const before = Reflect.apply(enabled.get!, that as object, EMPTY);
+				const before = Reflect.apply(enabled.get!, that as object, []);
 				Reflect.apply(target, that, args);
 				held.set(
 					that as object,
-					Reflect.apply(enabled.get!, that as object, EMPTY) as boolean,
+					Reflect.apply(enabled.get!, that as object, []) as boolean,
 				);
 				Reflect.apply(target, that, [before]);
 				return undefined;
@@ -145,7 +144,7 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 					const stream = Reflect.apply(target, that, args);
 					derive(
 						that as object,
-						Reflect.apply(getTracks, stream, EMPTY) as object[],
+						Reflect.apply(getTracks, stream, []) as object[],
 					);
 					return stream;
 				},
@@ -170,7 +169,7 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 					if (!held.has(track)) {
 						held.set(
 							track,
-							Reflect.apply(enabled.get!, track, EMPTY) as boolean,
+							Reflect.apply(enabled.get!, track, []) as boolean,
 						);
 						Reflect.apply(enabled.set!, track, FALSE_ARG);
 					}
@@ -180,8 +179,8 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 			const state = followed.get(element)!;
 			// the browser gave the streams the new load's tracks
 			for (const stream of state.streams)
-				derive(element, Reflect.apply(getTracks, stream, EMPTY) as object[]);
-			if ((Reflect.apply(readyState, element, EMPTY) as number) < 1) return;
+				derive(element, Reflect.apply(getTracks, stream, []) as object[]);
+			if ((Reflect.apply(readyState, element, []) as number) < 1) return;
 			const tainted = taints(element);
 			for (const gate of state.gates) gating.set!(gate, !tainted);
 			if (tainted) return end(element);
@@ -205,7 +204,7 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 		const isMedia = (value: unknown): value is object => {
 			if (value === null || typeof value !== 'object') return false;
 			try {
-				Reflect.apply(readyState, value, EMPTY);
+				Reflect.apply(readyState, value, []);
 				return true;
 			} catch (error) {
 				return false;
@@ -252,11 +251,11 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 		};
 		/** a source node of a media element: gated from its first connection on */
 		const adopt = (node: object) => {
-			const element = Reflect.apply(mediaElement, node, EMPTY) as object;
+			const element = Reflect.apply(mediaElement, node, []) as object;
 			const gate = Reflect.apply(
 				createGain,
-				Reflect.apply(context, node, EMPTY),
-				EMPTY,
+				Reflect.apply(context, node, []),
+				[],
 			) as object;
 			sources.set(gate, { node, open: false });
 			shared.gates.set(node, gate);

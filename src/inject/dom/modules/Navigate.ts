@@ -44,7 +44,6 @@ const SEEN_DECLARED = 1;
 /** they added an autofocus candidate */
 const SEEN_ELEMENT = 2;
 const SEEN_ALL = SEEN_DECLARED | SEEN_ELEMENT;
-const EMPTY: unknown[] = [];
 const DECLARED = /^(title|link|base|head|html)$/i;
 const DECLARED_QUERY: unknown[] = ['title,link,base'];
 const AUTOFOCUS_ATTR: unknown[] = ['autofocus'];
@@ -164,7 +163,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 		const sticky = () =>
 			!!hasBeenActive &&
 			!!userActivation &&
-			Reflect.apply(hasBeenActive, userActivation, EMPTY) === true;
+			Reflect.apply(hasBeenActive, userActivation, []) === true;
 		const start = sticky();
 		let input = false;
 		// the document's activation as natively (../activation.ts): every
@@ -206,7 +205,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 			const active =
 				!!isActive &&
 				!!userActivation &&
-				Reflect.apply(isActive, userActivation, EMPTY) === true;
+				Reflect.apply(isActive, userActivation, []) === true;
 			// a transient one is carried too where the browser keeps the
 			// frame (a frame's navigation, natively the same), not to a top:
 			// natively a new page, here a frame of the host's
@@ -220,7 +219,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 				event.type === 'click'
 					? !isActive ||
 						!userActivation ||
-						Reflect.apply(isActive, userActivation, EMPTY) !== true
+						Reflect.apply(isActive, userActivation, []) !== true
 					: !event.isTrusted
 			)
 				return;
@@ -401,7 +400,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 		)?.get;
 		const ready = (): TabLoad['ready'] => {
 			const state = readyState
-				? Reflect.apply(readyState, global.document, EMPTY)
+				? Reflect.apply(readyState, global.document, [])
 				: 'complete';
 			return state === 'loading' || state === 'interactive'
 				? state
@@ -427,7 +426,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 				(event: Event) => {
 					let type: unknown;
 					try {
-						type = Reflect.apply(changeType, event, EMPTY);
+						type = Reflect.apply(changeType, event, []);
 					} catch (error) {
 						// an event the page made of another kind
 						return;
@@ -524,7 +523,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 		const listLength = getterOf(global.NodeList.prototype, 'length');
 		/** an element the title, an icon or the base may be in or be */
 		const declares = (node: unknown) =>
-			DECLARED.test(Reflect.apply(nodeName!, node, EMPTY)) ||
+			DECLARED.test(Reflect.apply(nodeName!, node, [])) ||
 			Reflect.apply(querySelector, node, DECLARED_QUERY) !== null;
 		const candidate = (node: unknown) =>
 			Reflect.apply(hasAttribute, node, AUTOFOCUS_ATTR) ||
@@ -554,24 +553,24 @@ export default class NavigateModule extends Module<DocumentClient> {
 				let seen = 0;
 				for (let index = 0; index < records.length; index++) {
 					const record = records[index];
-					const type = Reflect.apply(recordType, record, EMPTY);
+					const type = Reflect.apply(recordType, record, []);
 					if (type === 'attributes') seen |= SEEN_DECLARED;
 					else if (type === 'characterData') {
 						if (!(seen & SEEN_DECLARED)) {
-							const target = Reflect.apply(recordTarget, record, EMPTY);
-							const parent = Reflect.apply(parentNode, target, EMPTY);
+							const target = Reflect.apply(recordTarget, record, []);
+							const parent = Reflect.apply(parentNode, target, []);
 							if (
 								parent &&
-								DECLARED.test(Reflect.apply(nodeName, parent, EMPTY))
+								DECLARED.test(Reflect.apply(nodeName, parent, []))
 							)
 								seen |= SEEN_DECLARED;
 						}
 					} else {
 						if (!(seen & SEEN_DECLARED)) {
-							const target = Reflect.apply(recordTarget, record, EMPTY);
+							const target = Reflect.apply(recordTarget, record, []);
 							if (
-								Reflect.apply(nodeType, target, EMPTY) !== 1 ||
-								DECLARED.test(Reflect.apply(nodeName, target, EMPTY))
+								Reflect.apply(nodeType, target, []) !== 1 ||
+								DECLARED.test(Reflect.apply(nodeName, target, []))
 							)
 								seen |= SEEN_DECLARED;
 						}
@@ -579,16 +578,16 @@ export default class NavigateModule extends Module<DocumentClient> {
 							const added: ArrayLike<unknown> = Reflect.apply(
 								recordAdded,
 								record,
-								EMPTY,
+								[],
 							);
 							const addedLength: number = Reflect.apply(
 								listLength,
 								added,
-								EMPTY,
+								[],
 							);
 							for (let i = 0; i < addedLength; i++) {
 								const node = added[i];
-								if (Reflect.apply(nodeType, node, EMPTY) !== 1) continue;
+								if (Reflect.apply(nodeType, node, []) !== 1) continue;
 								if (!(seen & SEEN_DECLARED) && declares(node))
 									seen |= SEEN_DECLARED;
 								if (focus && !(seen & SEEN_ELEMENT) && candidate(node))
@@ -600,17 +599,17 @@ export default class NavigateModule extends Module<DocumentClient> {
 							const removed: ArrayLike<unknown> = Reflect.apply(
 								recordRemoved,
 								record,
-								EMPTY,
+								[],
 							);
 							const removedLength: number = Reflect.apply(
 								listLength,
 								removed,
-								EMPTY,
+								[],
 							);
 							for (let i = 0; i < removedLength; i++) {
 								const node = removed[i];
 								if (
-									Reflect.apply(nodeType, node, EMPTY) === 1 &&
+									Reflect.apply(nodeType, node, []) === 1 &&
 									declares(node)
 								) {
 									seen |= SEEN_DECLARED;
@@ -681,8 +680,8 @@ function reachedBy(client: DocumentClient): string | null {
 			activationProto,
 			'navigationType',
 		)?.get;
-		const current = activation && Reflect.apply(activation, navigation, EMPTY);
-		return current && type ? String(Reflect.apply(type, current, EMPTY)) : null;
+		const current = activation && Reflect.apply(activation, navigation, []);
+		return current && type ? String(Reflect.apply(type, current, [])) : null;
 	} catch (error) {
 		return null;
 	}

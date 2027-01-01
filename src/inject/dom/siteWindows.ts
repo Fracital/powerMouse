@@ -51,7 +51,6 @@ export const nativeOrigin = Reflect.getOwnPropertyDescriptor(
 const nativeFocus = Reflect.getOwnPropertyDescriptor(globalThis, 'focus')
 	?.value as (() => void) | undefined;
 const nativeHasFocus = globalThis.Document?.prototype.hasFocus;
-const EMPTY: [] = [];
 
 /**
  * Whether `window` (a window, or a stand-in of one) is one this realm may
@@ -80,14 +79,14 @@ export function mainFrameElsewhere(
 ): boolean {
 	let top: unknown;
 	try {
-		top = Reflect.apply(nativeTopOf!, global, EMPTY);
+		top = Reflect.apply(nativeTopOf!, global, []);
 	} catch (error) {
 		return false;
 	}
 	if (top === global || top === null || top === undefined) return false;
 	if (foreignWindow(top as object)) return true;
 	try {
-		return Reflect.apply(nativeOrigin!, top, EMPTY) !== origin;
+		return Reflect.apply(nativeOrigin!, top, []) !== origin;
 	} catch (error) {
 		return true;
 	}
@@ -108,7 +107,7 @@ export const siteWindows = () => (made ??= makeSiteWindows());
 function makeSiteWindows() {
 	/** a window's parent as the browser has it (readable on a window of any origin) */
 	const nativeParentOf = (window: unknown): unknown =>
-		Reflect.apply(nativeParent!, window, EMPTY);
+		Reflect.apply(nativeParent!, window, []);
 
 	/**
 	 * The site pool: a top document of a slot (its parent is the hub's page)
@@ -124,12 +123,12 @@ function makeSiteWindows() {
 	 */
 	function keepTopFocus(global: typeof globalThis, hub: string) {
 		try {
-			const parent = Reflect.apply(nativeParent!, global, EMPTY) as Window &
+			const parent = Reflect.apply(nativeParent!, global, []) as Window &
 				typeof globalThis;
 			if (
 				parent === global ||
 				!isHub(global, parent, hub) ||
-				Reflect.apply(nativeHasFocus!, global.document, EMPTY)
+				Reflect.apply(nativeHasFocus!, global.document, [])
 			)
 				return;
 			for (let i = 0; i < parent.length; i++) {
@@ -141,7 +140,7 @@ function makeSiteWindows() {
 				} catch (error) {
 					continue;
 				}
-				if (focused === global) Reflect.apply(nativeFocus!, global, EMPTY);
+				if (focused === global) Reflect.apply(nativeFocus!, global, []);
 				return;
 			}
 		} catch (error) {
@@ -153,7 +152,7 @@ function makeSiteWindows() {
 	const ancestorOriginsOf = (
 		global: typeof globalThis,
 	): DOMStringList | undefined =>
-		(Reflect.apply(nativeLocation!, global, EMPTY) as Location).ancestorOrigins;
+		(Reflect.apply(nativeLocation!, global, []) as Location).ancestorOrigins;
 
 	/**
 	 * The site pool (Config.sites): whether `context` is the hub's page, the
@@ -163,7 +162,7 @@ function makeSiteWindows() {
 	 */
 	function isHub(global: typeof globalThis, context: unknown, hub: string) {
 		try {
-			if (context !== Reflect.apply(nativeTopOf!, global, EMPTY)) return false;
+			if (context !== Reflect.apply(nativeTopOf!, global, [])) return false;
 			const ancestors = ancestorOriginsOf(global);
 			return !!ancestors?.length && ancestors[ancestors.length - 1] === hub;
 		} catch (error) {
@@ -202,7 +201,7 @@ function makeSiteWindows() {
 		const kept = foreign ? undefined : keptTops.get(global);
 		if (
 			kept?.hub === hub &&
-			Reflect.apply(nativeParent!, global, EMPTY) !== null
+			Reflect.apply(nativeParent!, global, []) !== null
 		)
 			return kept.top;
 		if (!foreign)
@@ -213,8 +212,8 @@ function makeSiteWindows() {
 			}
 		if (foreign) {
 			try {
-				const top = Reflect.apply(nativeTopOf!, global, EMPTY);
-				if (from !== global && top === Reflect.apply(nativeTopOf!, from, EMPTY))
+				const top = Reflect.apply(nativeTopOf!, global, []);
+				if (from !== global && top === Reflect.apply(nativeTopOf!, from, []))
 					return siteTop(from, hub);
 				// another tree, whose top may be a hub's page (never handed out):
 				// the window right below it, as the top of a tree under a hub is
@@ -223,7 +222,7 @@ function makeSiteWindows() {
 					const parent = Reflect.apply(
 						nativeParent!,
 						context,
-						EMPTY,
+						[],
 					) as unknown;
 					if (parent === context || parent === top) return context;
 					context = parent as unknown as typeof globalThis;
@@ -240,19 +239,19 @@ function makeSiteWindows() {
 				context = Reflect.apply(
 					nativeTopOf!,
 					global,
-					EMPTY,
+					[],
 				) as unknown as typeof globalThis;
 			else
 				for (let i = 0; i < depth - 1; i++)
 					context = Reflect.apply(
 						nativeParent!,
 						context,
-						EMPTY,
+						[],
 					) as unknown as typeof globalThis;
 			if (
 				typeof context === 'object' &&
 				context !== null &&
-				Reflect.apply(nativeParent!, global, EMPTY) !== null
+				Reflect.apply(nativeParent!, global, []) !== null
 			)
 				keptTops.set(global, { hub, top: context });
 			return context;
@@ -285,7 +284,7 @@ function makeSiteWindows() {
 		client?: string,
 	): unknown {
 		try {
-			const top = Reflect.apply(nativeTopOf!, global, EMPTY) as object;
+			const top = Reflect.apply(nativeTopOf!, global, []) as object;
 			let level: object[] = [top];
 			let read = 0;
 			const held = (window: object) => {
@@ -309,7 +308,7 @@ function makeSiteWindows() {
 				const below: object[] = [];
 				for (const parent of level) {
 					const count =
-						Number(Reflect.apply(nativeLength!, parent, EMPTY)) || 0;
+						Number(Reflect.apply(nativeLength!, parent, [])) || 0;
 					for (let i = count - 1; i >= 0 && read < AGENT_SEARCH; i--) {
 						read++;
 						const child = Reflect.get(parent, i) as object | undefined;
@@ -389,7 +388,7 @@ function makeSiteWindows() {
 				}
 			// (a parent in reach first: most frames have one)
 			if (!reached && !isHub(global, parent, sites.hub)) {
-				const here = Reflect.apply(nativeLocation!, global, EMPTY) as Location;
+				const here = Reflect.apply(nativeLocation!, global, []) as Location;
 				// (a called document's location is its call page's: its route
 				// is the one the call named, which its parent marked)
 				const routed = client.called?.session.routed;
@@ -457,8 +456,8 @@ function makeSiteWindows() {
 			if (!activation || !type) return null;
 			return () => {
 				try {
-					const current = Reflect.apply(activation, navigation, EMPTY);
-					return current ? String(Reflect.apply(type, current, EMPTY)) : '';
+					const current = Reflect.apply(activation, navigation, []);
+					return current ? String(Reflect.apply(type, current, [])) : '';
 				} catch (error) {
 					return '';
 				}
@@ -494,13 +493,13 @@ function makeSiteWindows() {
 			const href = get(location, 'href');
 			return () => {
 				try {
-					const entry = Reflect.apply(current, navigation, EMPTY) as
+					const entry = Reflect.apply(current, navigation, []) as
 						object | null;
 					if (!entry) return null;
 					return {
-						key: String(Reflect.apply(key, entry, EMPTY)),
-						id: String(Reflect.apply(id, entry, EMPTY)),
-						url: String(Reflect.apply(href, location, EMPTY)),
+						key: String(Reflect.apply(key, entry, [])),
+						id: String(Reflect.apply(id, entry, [])),
+						url: String(Reflect.apply(href, location, [])),
 					};
 				} catch (error) {
 					return null;

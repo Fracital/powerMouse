@@ -23,7 +23,6 @@ import type { PermissionRequests } from './permissionCalls';
 // taken when the bundle loads: a device's getters are checked by their source
 const nativeToString = Function.prototype.toString;
 const hasOwn = Object.hasOwn;
-const EMPTY: unknown[] = [];
 
 // the permissions each site keeps that are policy-controlled features too
 // (default allowlist `self`, by their own names)
@@ -239,7 +238,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			if (allows === undefined) {
 				allows = true;
 				try {
-					const policy = Reflect.apply(policyOf!, global.document, EMPTY) as {
+					const policy = Reflect.apply(policyOf!, global.document, []) as {
 						features(): string[];
 						allowsFeature(feature: string): boolean;
 					};
@@ -290,7 +289,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			Reflect.apply(addListener, status, [
 				'change',
 				(event: Event) => {
-					if (!ours.has(event)) Reflect.apply(stopImmediate, event, EMPTY);
+					if (!ours.has(event)) Reflect.apply(stopImmediate, event, []);
 				},
 			]);
 		};
@@ -316,7 +315,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 					else if (
 						asked === 'storage-access' &&
 						!client.nested &&
-						Reflect.apply(nativeState, status, EMPTY) === 'prompt'
+						Reflect.apply(nativeState, status, []) === 'prompt'
 					)
 						track(status, asked, 'granted');
 					else if (SIMULATED.includes(simulatedName(asked))) {
@@ -376,7 +375,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			if (speakerPolicy === null)
 				try {
 					speakerPolicy = (
-						Reflect.apply(policyOf!, global.document, EMPTY) as {
+						Reflect.apply(policyOf!, global.document, []) as {
 							features(): string[];
 						}
 					)
@@ -425,7 +424,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			};
 			const settle = lazyInterface(client, 'Geolocation', () => {
 				const prototype = hook(
-					Reflect.apply(nativeGeolocation, global.navigator, EMPTY),
+					Reflect.apply(nativeGeolocation, global.navigator, []),
 				);
 				return prototype
 					? Reflect.getOwnPropertyDescriptor(prototype, 'constructor')?.value
@@ -486,7 +485,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 						return Reflect.apply(
 							browserNotifications!,
 							BrowserNotification,
-							EMPTY,
+							[],
 						) as string;
 					} catch (error) {
 						return 'default';
@@ -624,8 +623,8 @@ export default class PermissionsModule extends Module<DocumentClient> {
 				try {
 					name = Reflect.apply(
 						localName,
-						Reflect.apply(targetOf, event, EMPTY),
-						EMPTY,
+						Reflect.apply(targetOf, event, []),
+						[],
 					) as string;
 				} catch (error) {
 					return;
@@ -821,7 +820,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		hook(global.InputDeviceInfo?.prototype, ['getCapabilities'], thrown);
 		hook(info, ['deviceId', 'groupId', 'label'], thrown, 'get');
 		const sinkId = (native: Function, that: unknown) => {
-			const id: unknown = Reflect.apply(native, that, EMPTY);
+			const id: unknown = Reflect.apply(native, that, []);
 			return typeof id === 'string' &&
 				id !== 'default' &&
 				id !== 'communications'
@@ -870,12 +869,12 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			navigator,
 			['mediaDevices'],
 			(native, that) => {
-				const media = Reflect.apply(native, that, EMPTY) as object | undefined;
+				const media = Reflect.apply(native, that, []) as object | undefined;
 				if (media && !watched) {
 					watched = true;
 					Reflect.apply(addListener, media, [
 						'devicechange',
-						(event: Event) => Reflect.apply(stopImmediate, event, EMPTY),
+						(event: Event) => Reflect.apply(stopImmediate, event, []),
 					]);
 				}
 				return media;
@@ -922,7 +921,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		// native getter: the hooked one watches it for the page (#mediaOf)
 		const mediaOf = this.#mediaOf;
 		const mediaDevices: unknown = mediaOf
-			? Reflect.apply(mediaOf, global.navigator, EMPTY)
+			? Reflect.apply(mediaOf, global.navigator, [])
 			: global.navigator.mediaDevices;
 		const enumerate = prototype.enumerateDevices;
 		const kindOf = Reflect.getOwnPropertyDescriptor(
