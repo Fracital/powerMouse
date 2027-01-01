@@ -1519,20 +1519,32 @@ export class Connection {
 		// ICE-TCP (RFC 6544): a TCP stream to a passive candidate, each
 		// packet after its length in two bytes (RFC 4571)
 		let partial: Uint8Array | null = null;
+		let partialLen = 0;
 		const stream = new WispStream(
 			this.#opener.stream('tcp', host, port),
 			(bytes) => {
 				let buffered = bytes;
-				if (partial) {
-					buffered = new Uint8Array(partial.length + bytes.length);
-					buffered.set(partial);
-					buffered.set(bytes, partial.length);
-					partial = null;
+				let bufferedLen = bytes.length;
+				let fromPartial = false;
+				if (partialLen > 0 && partial) {
+					const needed = partialLen + bytes.length;
+					if (needed > partial.length) {
+						let nextCap = Math.max(partial.length * 2, 256);
+						while (nextCap < needed) nextCap *= 2;
+						const grown = new Uint8Array(nextCap);
+						grown.set(partial.subarray(0, partialLen));
+						partial = grown;
+					}
+					partial.set(bytes, partialLen);
+					partialLen = needed;
+					buffered = partial;
+					bufferedLen = needed;
+					fromPartial = true;
 				}
 				let at = 0;
-				while (buffered.length - at >= 2) {
+				while (bufferedLen - at >= 2) {
 					const length = (buffered[at] << 8) | buffered[at + 1];
-					if (buffered.length - at - 2 < length) break;
+					if (bufferedLen - at - 2 < length) break;
 					this.#receive(
 						'tcp',
 						remote,
@@ -1541,7 +1553,27 @@ export class Connection {
 					);
 					at += 2 + length;
 				}
-				if (at < buffered.length) partial = buffered.slice(at);
+				const rem = bufferedLen - at;
+				if (fromPartial && partial) {
+					if (rem > 0) {
+						if (at > 0) partial.copyWithin(0, at, bufferedLen);
+						partialLen = rem;
+					} else {
+						partialLen = 0;
+						if (partial.length > 65536) partial = null;
+					}
+				} else if (rem > 0) {
+					if (!partial || rem > partial.length) {
+						let nextCap = Math.max((partial?.length ?? 0) * 2, 256);
+						while (nextCap < rem) nextCap *= 2;
+						partial = new Uint8Array(nextCap);
+					}
+					partial.set(bytes.subarray(at, bufferedLen));
+					partialLen = rem;
+				} else {
+					partialLen = 0;
+					if (partial && partial.length > 65536) partial = null;
+				}
 			},
 			lost,
 		);

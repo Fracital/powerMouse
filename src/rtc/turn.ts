@@ -109,6 +109,7 @@ export class TurnAllocation {
 	#allocated = false;
 	/** what a framed stream has read of a message not whole yet */
 	#partial: Uint8Array | null = null;
+	#partialLen = 0;
 
 	constructor(options: TurnOptions) {
 		this.#options = options;
@@ -254,26 +255,61 @@ export class TurnAllocation {
 			return;
 		}
 		let buffered = bytes;
-		if (this.#partial) {
-			buffered = new Uint8Array(this.#partial.length + bytes.length);
-			buffered.set(this.#partial);
-			buffered.set(bytes, this.#partial.length);
-			this.#partial = null;
+		let bufferedLen = bytes.length;
+		let fromPartial = false;
+		if (this.#partialLen > 0 && this.#partial) {
+			const needed = this.#partialLen + bytes.length;
+			if (needed > this.#partial.length) {
+				let nextCap = Math.max(this.#partial.length * 2, 256);
+				while (nextCap < needed) nextCap *= 2;
+				const grown = new Uint8Array(nextCap);
+				grown.set(this.#partial.subarray(0, this.#partialLen));
+				this.#partial = grown;
+			}
+			this.#partial.set(bytes, this.#partialLen);
+			this.#partialLen = needed;
+			buffered = this.#partial;
+			bufferedLen = needed;
+			fromPartial = true;
 		}
 		let at = 0;
-		while (buffered.length - at >= 4) {
+		while (bufferedLen - at >= 4) {
 			const length = (buffered[at + 2] << 8) | buffered[at + 3];
 			const kind = buffered[at] & 0xc0;
 			// a STUN message, or ChannelData with its padding; anything
 			// else leaves nothing after it to read
 			const size =
 				kind === 0x40 ? 4 + ((length + 3) & ~3) : kind === 0 ? 20 + length : -1;
-			if (size === -1) return;
-			if (buffered.length - at < size) break;
+			if (size === -1) {
+				this.#partialLen = 0;
+				if (this.#partial && this.#partial.length > 65536) this.#partial = null;
+				return;
+			}
+			if (bufferedLen - at < size) break;
 			this.#message(buffered.subarray(at, at + size));
 			at += size;
 		}
-		if (at < buffered.length) this.#partial = buffered.slice(at);
+		const rem = bufferedLen - at;
+		if (fromPartial && this.#partial) {
+			if (rem > 0) {
+				if (at > 0) this.#partial.copyWithin(0, at, bufferedLen);
+				this.#partialLen = rem;
+			} else {
+				this.#partialLen = 0;
+				if (this.#partial.length > 65536) this.#partial = null;
+			}
+		} else if (rem > 0) {
+			if (!this.#partial || rem > this.#partial.length) {
+				let nextCap = Math.max((this.#partial?.length ?? 0) * 2, 256);
+				while (nextCap < rem) nextCap *= 2;
+				this.#partial = new Uint8Array(nextCap);
+			}
+			this.#partial.set(bytes.subarray(at, bufferedLen));
+			this.#partialLen = rem;
+		} else {
+			this.#partialLen = 0;
+			if (this.#partial && this.#partial.length > 65536) this.#partial = null;
+		}
 	}
 
 	#message(bytes: Uint8Array) {
