@@ -2414,6 +2414,13 @@ export class VirtualDOMParser {
 
 export class VirtualXMLSerializer {
 	serializeToString(root: VirtualNode): string {
+		return this.serializeNode(root, null);
+	}
+
+	private serializeNode(
+		root: VirtualNode,
+		nsMap: Map<string, string> | null,
+	): string {
 		if (root.nodeType === 7) {
 			const pi = root as unknown as { target: string; data: string };
 			return pi.data ? `<?${pi.target} ${pi.data}?>` : `<?${pi.target}?>`;
@@ -2430,22 +2437,49 @@ export class VirtualXMLSerializer {
 					? root.localName
 					: root.tagName;
 			let out = `<${name}`;
+			let nextNs = nsMap;
+			let cloned = false;
 			for (const [k, v] of root._attrMap) {
 				out += ` ${k}="${escapeXmlAttr(v)}"`;
+				if (k.startsWith('xmlns:') && k.length > 6) {
+					if (!cloned) {
+						nextNs = nsMap ? new Map(nsMap) : new Map();
+						cloned = true;
+					}
+					nextNs!.set(k.slice(6), v);
+				}
+			}
+			const ns = root.namespaceURI;
+			if (ns) {
+				const colon = name.indexOf(':');
+				if (colon > 0) {
+					const prefix = name.slice(0, colon);
+					if (
+						prefix !== 'xml' &&
+						prefix !== 'xmlns' &&
+						nextNs?.get(prefix) !== ns
+					) {
+						out += ` xmlns:${prefix}="${escapeXmlAttr(ns)}"`;
+						if (!cloned) {
+							nextNs = nsMap ? new Map(nsMap) : new Map();
+						}
+						nextNs!.set(prefix, ns);
+					}
+				}
 			}
 			if (root.childNodes.length === 0) {
 				return `${out}/>`;
 			}
 			out += '>';
 			for (const child of root.childNodes) {
-				out += this.serializeToString(child);
+				out += this.serializeNode(child, nextNs);
 			}
 			out += `</${name}>`;
 			return out;
 		}
 		let out = '';
 		for (const child of root.childNodes) {
-			out += this.serializeToString(child);
+			out += this.serializeNode(child, nsMap);
 		}
 		return out;
 	}
