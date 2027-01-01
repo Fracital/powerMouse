@@ -16952,6 +16952,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3128_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3128_3128;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><details open><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s628\"></slot></template></details></article>",
+			"<kbd data-m862=\"&#xD84C;&#xE128;&#xE148;&amp;&lt;&gt;&quot;&apos;\" data-n862=\"\u{0317}\u{2829}\u{1f852}\"></kbd>",
+			"<wbr/><label for=\"c\">v628</label><link rel=\"icon\" href=\"//t.example\"/><input type=\"month\"/><meta name=\"referrer\"/>",
+			"<svg><g><path d=\"M1 0 L6 2 L9 7 Z\" stroke=\"peru\" fill=\"none\"/></g></svg>",
+			"<script>const r1528=\"</script><textarea></textarea>\";</script><style>ol{content:\"</style>\"}</style>",
+			"<textarea><cite>raw1528</cite></textarea><title>t628</title><iframe srcdoc=\"<samp>s1528</samp>\"></iframe>",
+			"<embed src=\"open&#x628",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
