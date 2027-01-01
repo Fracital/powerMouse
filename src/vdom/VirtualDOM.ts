@@ -12356,3 +12356,30 @@ export function installGlobalEventHandlerProperties(
 
 installGlobalEventHandlerProperties(VirtualElement.prototype);
 installGlobalEventHandlerProperties(VirtualDocument.prototype);
+
+const VIRTUAL_TO_STRING_TAGS: ReadonlyArray<readonly [Function, string]> = [
+	[VirtualAnimation, 'Animation'],
+	[VirtualComment, 'Comment'],
+	[VirtualCustomEvent, 'CustomEvent'],
+	[VirtualDocument, 'Document'],
+	[VirtualDocumentFragment, 'DocumentFragment'],
+	[VirtualDocumentTimeline, 'DocumentTimeline'],
+	[VirtualElement, 'Element'],
+	[VirtualEvent, 'Event'],
+	[VirtualEventTarget, 'EventTarget'],
+	[VirtualKeyframeEffect, 'KeyframeEffect'],
+	[VirtualMutationObserver, 'MutationObserver'],
+	[VirtualNode, 'Node'],
+	[VirtualSVGAnimatedString, 'SVGAnimatedString'],
+	[VirtualShadowRoot, 'ShadowRoot'],
+	[VirtualStyleDeclaration, 'CSSStyleDeclaration'],
+	[VirtualText, 'Text'],
+	[VirtualToggleEvent, 'ToggleEvent'],
+	[VirtualTokenList, 'DOMTokenList'],
+];
+for (const [ctor, tag] of VIRTUAL_TO_STRING_TAGS) {
+	Object.defineProperty(ctor.prototype, Symbol.toStringTag, {
+		value: tag,
+		configurable: true,
+	});
+}
