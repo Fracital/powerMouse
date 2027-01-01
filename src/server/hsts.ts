@@ -155,6 +155,7 @@ export const ipLiteral = (host: string) => {
  * kept
  */
 export function hstsURL(url: URL): URL {
+	if (url.protocol === 'https:' || url.protocol === 'wss:') return url;
 	const secure = new URL(url.href);
 	const port = secure.port;
 	secure.protocol = url.protocol === 'ws:' ? 'wss:' : 'https:';
