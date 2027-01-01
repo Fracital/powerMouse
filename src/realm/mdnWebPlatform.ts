@@ -32,6 +32,10 @@ const LEGACY_DOM_EXCEPTION_CODES: Readonly<Record<string, number>> = {
 };
 
 export class VirtualDOMException extends Error {
+	get [Symbol.toStringTag](): string {
+		return 'DOMException';
+	}
+
 	readonly code: number;
 
 	constructor(message = '', name = 'Error') {
@@ -169,6 +173,10 @@ const HOST_TEXT_DECODER_UTF8 =
 		: null;
 
 export class VirtualTextEncoder {
+	get [Symbol.toStringTag](): string {
+		return 'TextEncoder';
+	}
+
 	readonly encoding = 'utf-8';
 
 	encode(input = ''): Uint8Array {
@@ -289,6 +297,10 @@ const WINDOWS_1252_EXTRA: readonly number[] = [
 ];
 
 export class VirtualTextDecoder {
+	get [Symbol.toStringTag](): string {
+		return 'TextDecoder';
+	}
+
 	readonly encoding: string;
 	readonly fatal: boolean;
 	readonly ignoreBOM: boolean;
@@ -1288,6 +1300,10 @@ VirtualURLSearchParams.prototype[Symbol.iterator] =
 	VirtualURLSearchParams.prototype.entries;
 
 export class VirtualObjectURLRegistry {
+	get [Symbol.toStringTag](): string {
+		return 'ObjectURLRegistry';
+	}
+
 	readonly #origin: string;
 	readonly #blobs = new Map<string, VirtualBlob>();
 	#counter = 0;
@@ -3270,6 +3286,10 @@ export interface VirtualNavigatorOptions {
 }
 
 export class VirtualNavigator {
+	get [Symbol.toStringTag](): string {
+		return 'Navigator';
+	}
+
 	readonly userAgent: string;
 	readonly appCodeName = 'Mozilla';
 	readonly appName = 'Netscape';
@@ -3622,6 +3642,10 @@ export interface VirtualConsoleOptions {
 }
 
 export class VirtualConsole {
+	get [Symbol.toStringTag](): string {
+		return 'Console';
+	}
+
 	readonly #onEntry: ((entry: VirtualConsoleEntry) => void) | null;
 	readonly #now: () => number;
 	readonly #timers = new Map<string, number>();
@@ -3779,6 +3803,10 @@ export class VirtualConsole {
 // ---------------------------------------------------------------------------
 
 export class VirtualPerformanceEntry {
+	get [Symbol.toStringTag](): string {
+		return 'PerformanceEntry';
+	}
+
 	readonly name: string;
 	readonly entryType: string;
 	readonly startTime: number;
@@ -3812,6 +3840,10 @@ export interface VirtualPerformanceMarkOptions {
 }
 
 export class VirtualPerformanceMark extends VirtualPerformanceEntry {
+	override get [Symbol.toStringTag](): string {
+		return 'PerformanceMark';
+	}
+
 	readonly detail: unknown;
 
 	constructor(
@@ -3848,6 +3880,10 @@ export interface VirtualPerformanceMeasureOptions {
 }
 
 export class VirtualPerformanceMeasure extends VirtualPerformanceEntry {
+	override get [Symbol.toStringTag](): string {
+		return 'PerformanceMeasure';
+	}
+
 	readonly detail: unknown;
 
 	constructor(
