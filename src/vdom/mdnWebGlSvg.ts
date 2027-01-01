@@ -423,6 +423,21 @@ export const GL2_CONSTANTS = {
 	DYNAMIC_COPY: 0x88ea,
 	MAX_DRAW_BUFFERS: 0x8824,
 	DRAW_BUFFER0: 0x8825,
+	DRAW_BUFFER1: 0x8826,
+	DRAW_BUFFER2: 0x8827,
+	DRAW_BUFFER3: 0x8828,
+	DRAW_BUFFER4: 0x8829,
+	DRAW_BUFFER5: 0x882a,
+	DRAW_BUFFER6: 0x882b,
+	DRAW_BUFFER7: 0x882c,
+	DRAW_BUFFER8: 0x882d,
+	DRAW_BUFFER9: 0x882e,
+	DRAW_BUFFER10: 0x882f,
+	DRAW_BUFFER11: 0x8830,
+	DRAW_BUFFER12: 0x8831,
+	DRAW_BUFFER13: 0x8832,
+	DRAW_BUFFER14: 0x8833,
+	DRAW_BUFFER15: 0x8834,
 	MAX_FRAGMENT_UNIFORM_COMPONENTS: 0x8b49,
 	MAX_VERTEX_UNIFORM_COMPONENTS: 0x8b4a,
 	SAMPLER_3D: 0x8b5f,
@@ -6755,6 +6770,22 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	declare readonly DYNAMIC_READ: number;
 	declare readonly DYNAMIC_COPY: number;
 	declare readonly MAX_DRAW_BUFFERS: number;
+	declare readonly DRAW_BUFFER0: number;
+	declare readonly DRAW_BUFFER1: number;
+	declare readonly DRAW_BUFFER2: number;
+	declare readonly DRAW_BUFFER3: number;
+	declare readonly DRAW_BUFFER4: number;
+	declare readonly DRAW_BUFFER5: number;
+	declare readonly DRAW_BUFFER6: number;
+	declare readonly DRAW_BUFFER7: number;
+	declare readonly DRAW_BUFFER8: number;
+	declare readonly DRAW_BUFFER9: number;
+	declare readonly DRAW_BUFFER10: number;
+	declare readonly DRAW_BUFFER11: number;
+	declare readonly DRAW_BUFFER12: number;
+	declare readonly DRAW_BUFFER13: number;
+	declare readonly DRAW_BUFFER14: number;
+	declare readonly DRAW_BUFFER15: number;
 	declare readonly PIXEL_PACK_BUFFER: number;
 	declare readonly PIXEL_UNPACK_BUFFER: number;
 	declare readonly PIXEL_PACK_BUFFER_BINDING: number;
