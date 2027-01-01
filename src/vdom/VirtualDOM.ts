@@ -9850,9 +9850,14 @@ function querySelectorIn(
 			if (kind === 2) {
 				const cached = root._classQueryCache.get(val);
 				if (cached !== undefined) return cached.length > 0 ? cached[0] : null;
-			} else if (kind === 3) {
+				const list = getElementsByClassNameIn(root, val);
+				return list.length > 0 ? list[0] : null;
+			}
+			if (kind === 3) {
 				const cached = root._tagQueryCache.get(val);
 				if (cached !== undefined) return cached.length > 0 ? cached[0] : null;
+				const list = getElementsByTagNameIn(root, val);
+				return list.length > 0 ? list[0] : null;
 			}
 		}
 		const kids = root._childNodes;
