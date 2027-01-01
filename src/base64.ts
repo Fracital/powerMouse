@@ -110,9 +110,11 @@ export function encodeBase64(bytes: Uint8Array): string {
 export function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
 	if (text.length >= NODE_BUFFER_MIN_LEN && NODE_BUFFER !== null) {
 		const buf = NODE_BUFFER.from(text, 'base64');
-		const out = new Uint8Array(buf.byteLength);
-		out.set(buf);
-		return out;
+		return new Uint8Array(
+			buf.buffer as ArrayBuffer,
+			buf.byteOffset,
+			buf.byteLength,
+		);
 	}
 	let end = text.length;
 	while (end > 0 && text.charCodeAt(end - 1) === 61) end--;
