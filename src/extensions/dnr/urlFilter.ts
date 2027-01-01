@@ -7,6 +7,8 @@
 // leftmost-first, which for `*`-only globs is exact. Case-insensitive
 // patterns are lowercased once and matched against the lowercased spec.
 
+import { canonicalHttpSpan } from '../../urlShape';
+
 export const ANCHOR_NONE = 0;
 export const ANCHOR_BOUNDARY = 1;
 export const ANCHOR_SUBDOMAIN = 2;
@@ -61,6 +63,55 @@ export interface UrlInfo {
 	lower: string;
 	hostBegin: number;
 	hostEnd: number;
+}
+
+/**
+ * Fast UrlInfo for canonical lowercase http/https URLs without allocating a URL
+ * instance or running regex lowercasing; returns null when full URL parsing is required.
+ */
+export function fastUrlInfo(raw: string): UrlInfo | null {
+	const span = canonicalHttpSpan(raw);
+	if (!span) return null;
+	const hostBegin = (span / 0x100000) | 0;
+	const hostEnd = span & 0xfffff;
+	const len = raw.length;
+	if (hostEnd >= len || raw.charCodeAt(hostEnd) !== 47) return null;
+	let inQuery = false;
+	for (let j = hostEnd; j < len; j++) {
+		const c = raw.charCodeAt(j);
+		if (c === 63) {
+			inQuery = true;
+			continue;
+		}
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			(c >= 65 && c <= 90) ||
+			c === 34 ||
+			c === 35 ||
+			c === 37 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		) {
+			return null;
+		}
+		if (!inQuery && c === 46 && raw.charCodeAt(j - 1) === 47) {
+			const next = j + 1 < len ? raw.charCodeAt(j + 1) : 0;
+			if (next === 0 || next === 47 || next === 63 || next === 35) return null;
+			if (next === 46) {
+				const after = j + 2 < len ? raw.charCodeAt(j + 2) : 0;
+				if (after === 0 || after === 47 || after === 63 || after === 35) {
+					return null;
+				}
+			}
+		}
+	}
+	return { spec: raw, lower: raw, hostBegin, hostEnd };
 }
 
 export function urlInfo(url: URL): UrlInfo {

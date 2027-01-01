@@ -926,6 +926,25 @@ export class DnrEngine {
 		state: DnrRequestState;
 		outcome: DnrOutcome;
 	} {
+		if (!this.extensions.size) {
+			let cachedParams: Params | null = null;
+			const state: DnrRequestState = {
+				request,
+				get params(): Params {
+					return (cachedParams ??= new Params({
+						url: request.url,
+						initiator: request.initiator,
+						type: request.type,
+						method: request.method,
+						tabId: request.tabId,
+						frame: request.frame,
+						topHost: topHostOf(request),
+					}));
+				},
+				actions: [],
+			};
+			return { state, outcome: { type: 'none' } };
+		}
 		const params = new Params({
 			url: request.url,
 			initiator: request.initiator,
@@ -936,7 +955,6 @@ export class DnrEngine {
 			topHost: topHostOf(request),
 		});
 		const state: DnrRequestState = { request, params, actions: [] };
-		if (!this.extensions.size) return { state, outcome: { type: 'none' } };
 		state.actions = this.evaluate(state, STAGE_BEFORE_REQUEST);
 		const first = state.actions[0];
 		if (first && first.type !== 'modifyHeaders')

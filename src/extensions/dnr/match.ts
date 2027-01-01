@@ -51,6 +51,7 @@ import type { IndexedRule } from './indexRule';
 import { replaceFirst } from './re2';
 import type { DnrAction, DnrRequest, ResourceType } from './types';
 import {
+	fastUrlInfo,
 	matchPattern,
 	NGRAM_SIZE,
 	patternNgrams,
@@ -372,7 +373,10 @@ const MAX_GROUPS = 6;
 
 /** a request as the matcher reads it, computed once (RequestParams) */
 export class Params {
-	readonly url: URL;
+	private _url: URL | null;
+	get url(): URL {
+		return (this._url ??= new URL(this.info.spec));
+	}
 	readonly info: UrlInfo;
 	readonly host: string;
 	readonly element: number;
@@ -409,13 +413,22 @@ export class Params {
 			thirdParty?: boolean;
 		},
 	) {
-		this.url = new URL(request.url);
-		this.info = urlInfo(this.url);
-		this.host = this.url.hostname;
+		const fast = fastUrlInfo(request.url);
+		let http: boolean;
+		if (fast !== null) {
+			this._url = null;
+			this.info = fast;
+			this.host = fast.spec.slice(fast.hostBegin, fast.hostEnd);
+			http = true;
+		} else {
+			const parsed = new URL(request.url);
+			this._url = parsed;
+			this.info = urlInfo(parsed);
+			this.host = parsed.hostname;
+			http = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+		}
 		this.type = request.type;
 		this.element = ELEMENT_TYPES[request.type];
-		const http =
-			this.url.protocol === 'http:' || this.url.protocol === 'https:';
 		this.method = methodBit(http, request.method);
 		const initiator = parseOrigin(request.initiator);
 		this.initiatorHost = initiator;
@@ -425,12 +438,20 @@ export class Params {
 		this.frame = request.frame ?? null;
 	}
 
+	private static scratchGrams = new Int32Array(256);
+	private static scratchHostSuffixes = new Int32Array(64);
+	private static scratchInitiatorSuffixes = new Int32Array(64);
+
 	/** the URL's n-gram hashes; ngramCount of them */
 	get ngrams(): Int32Array {
 		if (!this.grams) {
-			this.grams = new Int32Array(
-				Math.max(0, this.info.lower.length - NGRAM_SIZE + 1),
-			);
+			const needed = Math.max(0, this.info.lower.length - NGRAM_SIZE + 1);
+			if (Params.scratchGrams.length < needed) {
+				let cap = Params.scratchGrams.length || 256;
+				while (cap < needed) cap *= 2;
+				Params.scratchGrams = new Int32Array(cap);
+			}
+			this.grams = Params.scratchGrams;
 			this.gramCount = textNgrams(this.info.lower, this.grams);
 		}
 		return this.grams;
@@ -442,7 +463,13 @@ export class Params {
 	/** domainHash of the host and its parent domains; hostSuffixCount of them */
 	get hostSuffixes(): Int32Array {
 		if (!this.suffixes) {
-			this.suffixes = new Int32Array(this.host.length + 1);
+			const needed = this.host.length + 1;
+			if (Params.scratchHostSuffixes.length < needed) {
+				let cap = Params.scratchHostSuffixes.length || 64;
+				while (cap < needed) cap *= 2;
+				Params.scratchHostSuffixes = new Int32Array(cap);
+			}
+			this.suffixes = Params.scratchHostSuffixes;
 			this.suffixCount = suffixHashes(this.host, this.suffixes);
 		}
 		return this.suffixes;
@@ -454,7 +481,13 @@ export class Params {
 	get initiatorHostSuffixes(): Int32Array {
 		if (!this.initiatorSuffixes) {
 			const host = this.initiatorHost ?? '';
-			this.initiatorSuffixes = new Int32Array(host.length + 1);
+			const needed = host.length + 1;
+			if (Params.scratchInitiatorSuffixes.length < needed) {
+				let cap = Params.scratchInitiatorSuffixes.length || 64;
+				while (cap < needed) cap *= 2;
+				Params.scratchInitiatorSuffixes = new Int32Array(cap);
+			}
+			this.initiatorSuffixes = Params.scratchInitiatorSuffixes;
 			this.initiatorSuffixCount =
 				this.initiatorHost === null
 					? 0
