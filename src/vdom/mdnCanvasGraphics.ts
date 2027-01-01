@@ -3306,6 +3306,10 @@ export class VirtualCanvasPattern {
 	private _repeatY: boolean;
 	private _sampleOut: RGBA = { r: 0, g: 0, b: 0, a: 0 };
 
+	_isIdentityTransform(): boolean {
+		return this._isIdentity;
+	}
+
 	constructor(source: VirtualCanvasPixelSource, repetition: string) {
 		this.source = source;
 		this.repetition = repetition || 'repeat';
@@ -4643,6 +4647,105 @@ export class VirtualCanvasRenderingContext2D {
 							}
 							u32[rowOff + px] = packed;
 						}
+					}
+				}
+				return;
+			}
+		}
+		if (
+			!this._state.clipMask &&
+			this._state.globalCompositeOperation === 'source-over' &&
+			this._state.globalAlpha === 1 &&
+			isIdentity2D(m) &&
+			IS_LITTLE_ENDIAN &&
+			this._state.fillStyle instanceof VirtualCanvasPattern &&
+			this._state.fillStyle.repetition === 'repeat' &&
+			this._state.fillStyle._isIdentityTransform() &&
+			this._state.fillStyle.source !== this.canvas
+		) {
+			const pat = this._state.fillStyle;
+			const src = pat.source;
+			const sw = src.width;
+			const sh = src.height;
+			const cw = this.canvas.width;
+			const ch = this.canvas.height;
+			const dstBuf = this.canvas.getPixelBuffer();
+			const srcBuf = src.getPixelBuffer();
+			if (
+				sw > 0 &&
+				sh > 0 &&
+				cw > 0 &&
+				ch > 0 &&
+				srcBuf !== dstBuf &&
+				(srcBuf.byteOffset & 3) === 0 &&
+				(srcBuf.byteLength & 3) === 0 &&
+				(dstBuf.byteOffset & 3) === 0 &&
+				(dstBuf.byteLength & 3) === 0
+			) {
+				const left = w < 0 ? x + w : x;
+				const right = w < 0 ? x : x + w;
+				const top = h < 0 ? y + h : y;
+				const bottom = h < 0 ? y : y + h;
+				const xStart = Math.max(0, Math.ceil(left - 0.5));
+				const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+				const yStart = Math.max(0, Math.ceil(top - 0.5));
+				const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				if (xStart > xEnd || yStart > yEnd) return;
+				const srcU32 = new Uint32Array(
+					srcBuf.buffer,
+					srcBuf.byteOffset,
+					srcBuf.byteLength >>> 2,
+				);
+				const dstU32 = new Uint32Array(
+					dstBuf.buffer,
+					dstBuf.byteOffset,
+					dstBuf.byteLength >>> 2,
+				);
+				const sxStart = ((xStart % sw) + sw) % sw;
+				for (let py = yStart; py <= yEnd; py++) {
+					const sy = ((py % sh) + sh) % sh;
+					const srcRow = sy * sw;
+					const dstRow = py * cw;
+					let sx = sxStart;
+					for (let px = xStart; px <= xEnd; px++) {
+						const sp = srcU32[srcRow + sx];
+						const sa = sp >>> 24;
+						if (sa === 255) {
+							dstU32[dstRow + px] = sp;
+						} else if (sa !== 0) {
+							const di = dstRow + px;
+							const dp = dstU32[di];
+							const da = dp >>> 24;
+							if (da === 0) {
+								dstU32[di] = sp;
+							} else {
+								const srcA = sa / 255;
+								const dstA = da / 255;
+								const invSrcA = 1 - srcA;
+								const outA = srcA + dstA * invSrcA;
+								const invOutA = 1 / outA;
+								const dstW = dstA * invSrcA;
+								const r = clampByte(
+									((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+								);
+								const g = clampByte(
+									(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
+										invOutA,
+								);
+								const b = clampByte(
+									(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
+										invOutA,
+								);
+								dstU32[di] =
+									((clampByte(outA * 255) << 24) |
+										(b << 16) |
+										(g << 8) |
+										r) >>>
+									0;
+							}
+						}
+						sx++;
+						if (sx === sw) sx = 0;
 					}
 				}
 				return;
