@@ -14829,6 +14829,26 @@ function parseHTMLInto(
 					continue;
 				}
 			}
+			if (!inSvg && tagName === 'form') {
+				let hasOpenForm = false;
+				for (let i = stack.length - 1; i >= 1; i--) {
+					const node = stack[i];
+					if (node instanceof VirtualElement && node.localName === 'template') {
+						break;
+					}
+					if (
+						node instanceof VirtualElement &&
+						node.namespaceURI === HTML_NS &&
+						node.localName === 'form'
+					) {
+						hasOpenForm = true;
+						break;
+					}
+				}
+				if (hasOpenForm) {
+					continue;
+				}
+			}
 			if (createdElements && templateDepth === 0) {
 				createdElements.push(el);
 			}
