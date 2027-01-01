@@ -13149,6 +13149,30 @@ export class VirtualCanvasRenderingContext2D {
 			}
 			const first = stops[0];
 			const last = stops[stopCount - 1];
+			let allOpaque = stopCount >= 3;
+			if (allOpaque) {
+				for (let s = 0; s < stopCount; s++) {
+					if (stops[s].color.a !== 1) {
+						allOpaque = false;
+						break;
+					}
+				}
+			}
+			const multiLut = allOpaque
+				? buildGradLut256(
+						stops,
+						(0xff000000 |
+							((first.color.b & 255) << 16) |
+							((first.color.g & 255) << 8) |
+							(first.color.r & 255)) >>>
+							0,
+						(0xff000000 |
+							((last.color.b & 255) << 16) |
+							((last.color.g & 255) << 8) |
+							(last.color.r & 255)) >>>
+							0,
+					)
+				: null;
 			const firstOff = first.offset;
 			const lastOff = last.offset;
 			const kind = style.kind;
@@ -13195,6 +13219,19 @@ export class VirtualCanvasRenderingContext2D {
 					}
 					if (t <= 0) t = 0;
 					else if (t >= 1) t = 1;
+					if (multiLut) {
+						const ti = t * 255;
+						const sp = multiLut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+						dstU32[pIdx] = blendPackedOpU32(
+							op,
+							dstU32[pIdx],
+							sp & 255,
+							(sp >>> 8) & 255,
+							(sp >>> 16) & 255,
+							ga,
+						);
+						continue;
+					}
 					let sr: number;
 					let sg: number;
 					let sb: number;
@@ -13337,6 +13374,31 @@ export class VirtualCanvasRenderingContext2D {
 		const crossDir: number[] = [];
 		const first = stops ? stops[0] : null;
 		const last = stops ? stops[stopCount - 1] : null;
+		let gradAllOpaque = Boolean(stops && stopCount >= 3);
+		if (gradAllOpaque && stops) {
+			for (let s = 0; s < stopCount; s++) {
+				if (stops[s].color.a !== 1) {
+					gradAllOpaque = false;
+					break;
+				}
+			}
+		}
+		const gradMultiLut =
+			gradAllOpaque && stops && first && last
+				? buildGradLut256(
+						stops,
+						(0xff000000 |
+							((first.color.b & 255) << 16) |
+							((first.color.g & 255) << 8) |
+							(first.color.r & 255)) >>>
+							0,
+						(0xff000000 |
+							((last.color.b & 255) << 16) |
+							((last.color.g & 255) << 8) |
+							(last.color.r & 255)) >>>
+							0,
+					)
+				: null;
 		const kind = grad ? grad.kind : '';
 		const twoPi = Math.PI * 2;
 		const invTwoPi = 1 / twoPi;
@@ -13441,6 +13503,20 @@ export class VirtualCanvasRenderingContext2D {
 						}
 						if (t <= 0) t = 0;
 						else if (t >= 1) t = 1;
+						if (gradMultiLut) {
+							const ti = t * 255;
+							const sp =
+								gradMultiLut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+							dstU32[pIdx] = blendPackedOpU32(
+								op,
+								dstU32[pIdx],
+								sp & 255,
+								(sp >>> 8) & 255,
+								(sp >>> 16) & 255,
+								ga,
+							);
+							continue;
+						}
 						let sr = last.color.r;
 						let sg = last.color.g;
 						let sb = last.color.b;
