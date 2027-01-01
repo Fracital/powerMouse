@@ -2828,15 +2828,21 @@ type ValidatableControl =
 	| VirtualHTMLTextAreaElement;
 
 function isValidatableControl(el: VirtualElement): el is ValidatableControl {
+	const candidate = el as {
+		checkValidity?: unknown;
+		reportValidity?: unknown;
+	};
 	return (
-		el instanceof VirtualHTMLInputElement ||
-		el instanceof VirtualHTMLButtonElement ||
-		el instanceof VirtualHTMLSelectElement ||
-		el instanceof VirtualHTMLTextAreaElement ||
-		el.localName === 'input' ||
-		el.localName === 'button' ||
-		el.localName === 'select' ||
-		el.localName === 'textarea'
+		typeof candidate.checkValidity === 'function' &&
+		typeof candidate.reportValidity === 'function' &&
+		(el instanceof VirtualHTMLInputElement ||
+			el instanceof VirtualHTMLButtonElement ||
+			el instanceof VirtualHTMLSelectElement ||
+			el instanceof VirtualHTMLTextAreaElement ||
+			el.localName === 'input' ||
+			el.localName === 'button' ||
+			el.localName === 'select' ||
+			el.localName === 'textarea')
 	);
 }
 
@@ -4137,12 +4143,23 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		return this._selectedIndexOf(this._getOptionsInternal());
 	}
 
+	private _setOptionSelected(
+		opt: VirtualHTMLOptionElement,
+		selected: boolean,
+	): void {
+		if (typeof opt._setSelectedInternal === 'function') {
+			opt._setSelectedInternal(selected);
+		} else {
+			setBooleanAttribute(opt, 'selected', selected);
+		}
+	}
+
 	set selectedIndex(index: number) {
 		const raw = Number(index);
 		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
 		const opts = this._getOptionsInternal();
 		for (let i = 0; i < opts.length; i++) {
-			opts[i]._setSelectedInternal(i === idx);
+			this._setOptionSelected(opts[i], i === idx);
 		}
 		this._explicitNoneSelected = idx < 0 || idx >= opts.length;
 	}
@@ -4159,10 +4176,10 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		let matched = false;
 		for (const opt of opts) {
 			if (!matched && opt.value === target) {
-				opt._setSelectedInternal(true);
+				this._setOptionSelected(opt, true);
 				matched = true;
 			} else {
-				opt._setSelectedInternal(false);
+				this._setOptionSelected(opt, false);
 			}
 		}
 		this._explicitNoneSelected = !matched;
