@@ -597,6 +597,9 @@ export class VirtualEvent {
 		if (value) this._propagationStopped = true;
 	}
 
+	/** @internal */
+	_inPassiveListener = false;
+
 	stopPropagation(): void {
 		this._propagationStopped = true;
 	}
