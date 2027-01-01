@@ -9592,6 +9592,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1748_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1748_1748;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<figure><figcaption>Fig</figcaption><template shadowrootmode=\"open\" shadowrootserializable shadowrootslotassignment=\"manual\"><slot name=\"s248\"></slot></template></figure>",
+			"<div data-f157=\"&#xD83D;&#xDE30;&#xDFFF;&#x110015;&amp;&lt;&gt;&quot;&apos;\" data-g157=\"\u{00f7}\u{261d}\u{1f630}\"></div>",
+			"<embed/><button type=\"submit\">S</button><base href=\"https://f.test/\"/><input type=\"file\"/><wbr/>",
+			"<svg><defs><ellipse cx=\"7\" cy=\"4\" rx=\"6\" ry=\"2\" stroke=\"lime\" fill=\"none\"/></defs></svg>",
+			"<script>const n148=\"</script><noembed></noembed>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><q>raw148</q></textarea><title>t248</title><xmp><q>n148</q></xmp>",
+			"<script src=\"open&#x248",
+			"</figcaption",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
