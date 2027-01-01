@@ -10635,35 +10635,41 @@ function querySelectorIn(
 	}
 	if (root instanceof VirtualDocument && parsed.length === 1) {
 		const subject = parsed[0].compounds[0];
+		let candidates: readonly VirtualElement[] | null = null;
 		if (subject.ids.length > 0) {
-			const list = root._getIdMatches(subject.ids[0]);
-			if (list && list.length > 0) {
-				for (let i = 0; i < list.length; i++) {
-					const el = list[i];
-					if (matchesParsedList(el, parsed, scopeRoot)) return el;
+			const idList = root._getIdMatches(subject.ids[0]);
+			candidates = idList ?? [];
+		} else {
+			const classes = subject.classes;
+			for (let i = 0; i < classes.length; i++) {
+				const cached = root._classQueryCache.get(classes[i]);
+				if (cached !== undefined) {
+					if (cached.length === 0) return null;
+					if (candidates === null || cached.length < candidates.length) {
+						candidates = cached;
+						if (candidates.length === 1) break;
+					}
 				}
-				return null;
+			}
+			if (
+				(candidates === null || candidates.length > 1) &&
+				subject.tag !== null
+			) {
+				const tagCached = root._tagQueryCache.get(subject.tag);
+				if (tagCached !== undefined) {
+					if (tagCached.length === 0) return null;
+					if (candidates === null || tagCached.length < candidates.length) {
+						candidates = tagCached;
+					}
+				}
 			}
 		}
-		if (subject.classes.length > 0) {
-			const cached = root._classQueryCache.get(subject.classes[0]);
-			if (cached !== undefined) {
-				for (let i = 0; i < cached.length; i++) {
-					const el = cached[i];
-					if (matchesParsedList(el, parsed, scopeRoot)) return el;
-				}
-				return null;
+		if (candidates !== null) {
+			for (let i = 0; i < candidates.length; i++) {
+				const el = candidates[i];
+				if (matchesParsedList(el, parsed, scopeRoot)) return el;
 			}
-		}
-		if (subject.tag !== null) {
-			const cached = root._tagQueryCache.get(subject.tag);
-			if (cached !== undefined) {
-				for (let i = 0; i < cached.length; i++) {
-					const el = cached[i];
-					if (matchesParsedList(el, parsed, scopeRoot)) return el;
-				}
-				return null;
-			}
+			return null;
 		}
 	}
 	const useScratch = !queryScratchInUse;
