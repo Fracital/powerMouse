@@ -3340,6 +3340,7 @@ function pathnameAndSearch(url: string): string {
 	}
 	const { pathname, search } = new URL(url);
 	return `${pathname}${search}`;
+}
 
 export function isHttpOrHttpsUrl(raw: string): boolean {
 	const len = raw.length;
