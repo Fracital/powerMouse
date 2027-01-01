@@ -9944,6 +9944,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1814_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1814_1814;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<nav><footer><template shadowrootmode=\"closed\" shadowrootserializable shadowrootslotassignment=\"named\"><slot name=\"s314\"></slot></template></footer></nav>",
+			"<p data-d223=\"&#xD83D;&#xDE44;&#xDFFC;&#x110020;&amp;&lt;&gt;&quot;&apos;\" data-e223=\"\u{00e2}\u{2628}\u{1f644}\"></p>",
+			"<track kind=\"subtitles\"/><dialog open>ok</dialog><link rel=\"preload\" as=\"style\" href=\"https://j.test/a.css\"/><input type=\"tel\"/><param name=\"p\" value=\"1\"/>",
+			"<svg><defs><polyline points=\"2,1 4,3 6,5\" stroke=\"lime\" fill=\"none\"/></defs></svg>",
+			"<script>const z214=\"</script><xmp></xmp>\";</script><style>td{content:\"</style>\"}</style>",
+			"<textarea><mark>raw214</mark></textarea><title>t314</title><iframe srcdoc=\"<i>i214</i>\"></iframe>",
+			"<video><source src=\"open&#x314",
+			"</footer",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
