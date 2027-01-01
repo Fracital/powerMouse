@@ -464,43 +464,67 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 	return parts.join('');
 }
 
+const STRIP_COMMENT_TOKEN_RE = /["'\\]|\/\*/g;
+
 function stripComments(css: string): string {
-	if (css.indexOf('/*') < 0) return css;
+	let first = css.indexOf('/*');
+	if (first < 0) return css;
+	const len = css.length;
+	if (
+		css.indexOf('"') < 0 &&
+		css.indexOf("'") < 0 &&
+		css.indexOf('\\') < 0
+	) {
+		let out = '';
+		let lastCopy = 0;
+		while (first >= 0) {
+			if (first > lastCopy) out += css.slice(lastCopy, first);
+			const end = css.indexOf('*/', first + 2);
+			lastCopy = end < 0 ? len : end + 2;
+			if (lastCopy >= len) return out;
+			first = css.indexOf('/*', lastCopy);
+		}
+		return lastCopy < len ? out + css.slice(lastCopy) : out;
+	}
 	let out = '';
 	let lastCopy = 0;
-	let i = 0;
-	const len = css.length;
-	let quote = 0;
-	while (i < len) {
-		const c = css.charCodeAt(i);
-		if (quote !== 0) {
-			if (c === 92 && i + 1 < len) {
-				i += 2;
-				continue;
-			}
-			if (c === quote) quote = 0;
-			i++;
-			continue;
-		}
-		if (c === 92 && i + 1 < len) {
-			i += 2;
+	let matchedComment = false;
+	const re = STRIP_COMMENT_TOKEN_RE;
+	re.lastIndex = 0;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(css)) !== null) {
+		const pos = m.index;
+		const c = css.charCodeAt(pos);
+		if (c === 92) {
+			if (pos + 1 < len) re.lastIndex = pos + 2;
 			continue;
 		}
 		if (c === 34 || c === 39) {
-			quote = c;
-			i++;
+			const quoteChar = c === 34 ? '"' : "'";
+			let q = css.indexOf(quoteChar, pos + 1);
+			while (q >= 0) {
+				let bs = 0;
+				let k = q - 1;
+				while (k > pos && css.charCodeAt(k) === 92) {
+					bs++;
+					k--;
+				}
+				if ((bs & 1) === 0) break;
+				q = css.indexOf(quoteChar, q + 1);
+			}
+			if (q < 0) break;
+			re.lastIndex = q + 1;
 			continue;
 		}
-		if (c === 47 && css.charCodeAt(i + 1) === 42) {
-			if (i > lastCopy) out += css.slice(lastCopy, i);
-			const end = css.indexOf('*/', i + 2);
-			i = end < 0 ? len : end + 2;
-			lastCopy = i;
-			continue;
-		}
-		i++;
+		// Match is '/*'
+		matchedComment = true;
+		if (pos > lastCopy) out += css.slice(lastCopy, pos);
+		const end = css.indexOf('*/', pos + 2);
+		lastCopy = end < 0 ? len : end + 2;
+		if (lastCopy >= len) return out;
+		re.lastIndex = lastCopy;
 	}
-	if (lastCopy === 0) return css;
+	if (!matchedComment) return css;
 	return lastCopy < len ? out + css.slice(lastCopy) : out;
 }
 
