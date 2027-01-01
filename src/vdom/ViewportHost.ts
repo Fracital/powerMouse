@@ -8067,12 +8067,16 @@ export class ViewportHost {
 							: undefined;
 						this.applyStyledProp(node, propName, cmd.value, pendingUrls);
 						if (isHtmlRoot && lowerName === 'font-size') {
-							const cleanFs = cmd.value.replace(IMPORTANT_SUFFIX_RE, '').trim();
+							const hasBang = cmd.value.includes('!');
+							const cleanFs = (
+								hasBang ? cmd.value.replace(IMPORTANT_SUFFIX_RE, '') : cmd.value
+							).trim();
 							const resolvedRem = resolveRootFontSizeForRem(cleanFs);
 							if (resolvedRem) {
-								const imp = IMPORTANT_SUFFIX_RE.test(cmd.value)
-									? 'important'
-									: undefined;
+								const imp =
+									hasBang && IMPORTANT_SUFFIX_RE.test(cmd.value)
+										? 'important'
+										: undefined;
 								node.style.setProperty('--vdom-rem', resolvedRem, imp);
 							}
 						}
