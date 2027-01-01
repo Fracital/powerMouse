@@ -154,20 +154,6 @@ export type PackedStyle = string | (string | [start: number, end: number])[];
 /** below this many characters a style's rewrite goes whole */
 const PACKED_STYLE = 16 * 1024;
 
-/** whether `a[aStart..aStart+len]` equals `b[bStart..bStart+len]` */
-function equalsRange(
-	a: string,
-	aStart: number,
-	b: string,
-	bStart: number,
-	len: number,
-): boolean {
-	for (let k = 0; k < len; k++) {
-		if (a.charCodeAt(aStart + k) !== b.charCodeAt(bStart + k)) return false;
-	}
-	return true;
-}
-
 /** the rewrite `packed` stands for, of the style `source` */
 export function unpackStyle(source: string, packed: PackedStyle): string {
 	if (typeof packed === 'string') return packed;
@@ -203,7 +189,7 @@ export function packStyle(source: string, output: string): PackedStyle {
 		const a = source.indexOf('}', i) + 1 || source.length;
 		const b = output.indexOf('}', j) + 1 || output.length;
 		const last = pieces[pieces.length - 1];
-		if (a - i === b - j && equalsRange(source, i, output, j, a - i)) {
+		if (a - i === b - j && source.slice(i, a) === output.slice(j, b)) {
 			kept += a - i;
 			if (typeof last === 'object' && last[1] === i) last[1] = a;
 			else pieces.push([i, a]);
