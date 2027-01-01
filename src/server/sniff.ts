@@ -51,6 +51,19 @@ const SNIFF_BYTES_TABLE: Uint8Array[] = SNIFF_TABLE.map((tag) => {
 const lower = (byte: number) =>
 	byte >= 0x41 && byte <= 0x5a ? byte | 0x20 : byte;
 
+const matchTagAt = (
+	bytes: Uint8Array,
+	at: number,
+	avail: number,
+	tag: Uint8Array,
+): boolean => {
+	if (avail < tag.length) return false;
+	for (let i = 2; i < tag.length; i++) {
+		if (lower(bytes[at + i]) !== tag[i]) return false;
+	}
+	return true;
+};
+
 /** what the browser sniffs `bytes` (an answer's first bytes) as */
 export function sniffDocument(bytes: Uint8Array): 'html' | 'xml' | null {
 	const end = Math.min(bytes.length, SNIFF_BYTES);
@@ -64,14 +77,43 @@ export function sniffDocument(bytes: Uint8Array): 'html' | 'xml' | null {
 	if (at + 1 >= end || bytes[at] !== 0x3c) return null;
 	const second = lower(bytes[at + 1]);
 	const avail = end - at;
-	for (let t = 0; t < SNIFF_BYTES_TABLE.length; t++) {
-		const tag = SNIFF_BYTES_TABLE[t];
-		if (tag[1] !== second || avail < tag.length) continue;
-		let i = 2;
-		while (i < tag.length && lower(bytes[at + i]) === tag[i]) i++;
-		if (i === tag.length) return t === 0 ? 'xml' : 'html';
+	switch (second) {
+		case 0x3f: // ?
+			return matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[0]) ? 'xml' : null;
+		case 0x21: // !
+			return matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[1]) ||
+				matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[4])
+				? 'html'
+				: null;
+		case 0x73: // s
+			return matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[2]) ||
+				matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[12])
+				? 'html'
+				: null;
+		case 0x68: // h
+			return matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[3]) ||
+				matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[5]) ||
+				matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[7])
+				? 'html'
+				: null;
+		case 0x69: // i
+			return matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[6]) ? 'html' : null;
+		case 0x64: // d
+			return matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[8]) ? 'html' : null;
+		case 0x66: // f
+			return matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[9]) ? 'html' : null;
+		case 0x74: // t
+			return matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[10]) ||
+				matchTagAt(bytes, at, avail, SNIFF_BYTES_TABLE[13])
+				? 'html'
+				: null;
+		case 0x61: // a
+		case 0x62: // b (covers <b, <body, <br)
+		case 0x70: // p
+			return 'html';
+		default:
+			return null;
 	}
-	return null;
 }
 
 /** whether `headers` say nosniff (Fetch "determine nosniff") */
