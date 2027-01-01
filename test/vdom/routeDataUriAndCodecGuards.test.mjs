@@ -23,10 +23,21 @@ test('parseDataURI preserves attributes and handles missing comma and base64', a
 	assert.deepEqual(plain.attributes, ['charset=utf-8']);
 	assert.equal(plain.data, '<h1>hi</h1>');
 
-	const b64 = parseDataURI('text/plain;base64;charset=utf-8,aGVsbG8=');
+	const b64 = parseDataURI('text/plain;charset=utf-8;base64,aGVsbG8=');
 	assert.equal(b64.mime, 'text/plain');
-	assert.deepEqual(b64.attributes, ['base64', 'charset=utf-8']);
+	assert.deepEqual(b64.attributes, ['charset=utf-8', 'base64']);
 	assert.equal(b64.data, 'hello');
+
+	const b64Upper = parseDataURI('text/plain;BASE64,aGVsbG8=');
+	assert.equal(b64Upper.mime, 'text/plain');
+	assert.deepEqual(b64Upper.attributes, ['BASE64']);
+	assert.equal(b64Upper.data, 'hello');
+
+	// RFC 2397 / Fetch: only a trailing base64 token triggers base64 decoding.
+	const nonTrailing = parseDataURI('text/plain;base64;charset=utf-8,aGVsbG8=');
+	assert.equal(nonTrailing.mime, 'text/plain');
+	assert.deepEqual(nonTrailing.attributes, ['base64', 'charset=utf-8']);
+	assert.equal(nonTrailing.data, 'aGVsbG8=');
 
 	const noComma = parseDataURI('text/plain');
 	assert.equal(noComma.mime, 'text/plain');
