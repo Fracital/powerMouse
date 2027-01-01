@@ -168,13 +168,11 @@ export const hostOf = (url: string) => {
 					break;
 				}
 				lastDot = i;
-			} else if (
-				!(
-					(c >= 97 && c <= 122) || // a-z
-					(c >= 48 && c <= 57) || // 0-9
-					c === 45 // -
-				)
-			) {
+			} else if (!(
+				(c >= 97 && c <= 122) || // a-z
+				(c >= 48 && c <= 57) || // 0-9
+				c === 45 // -
+			)) {
 				ok = false;
 				break;
 			}
@@ -321,21 +319,29 @@ export function rankAndGroup(
 ): Ranked {
 	const fq = fold(query);
 	const aboutOnly = fq.startsWith('about:');
-	const openPages = new Set(
-		candidates
-			.filter((c) => c.kind === 'tab' && c.url)
-			.map((c) => canonicalUrl(c.url as string)),
-	);
+	let openPages: Set<string> | undefined;
 	const seen = new Set<string>();
-	const kept = candidates
-		.filter((c) => c.score > 0 && (!aboutOnly || c.kind === 'page'))
+	const kept: Suggestion[] = [];
+	for (let i = 0; i < candidates.length; i++) {
+		const c = candidates[i];
+		if (c.score <= 0 || (aboutOnly && c.kind !== 'page')) continue;
 		// An open tab for the page beats reopening it from history; a completion that just repeats the query says nothing.
-		.filter(
-			(c) => !(c.kind === 'url' && c.url && openPages.has(canonicalUrl(c.url))),
-		)
-		.filter((c) => !(c.kind === 'completion' && fold(c.title) === fq))
-		.filter((c) => !seen.has(c.id) && seen.add(c.id))
-		.sort((a, b) => b.score - a.score);
+		if (c.kind === 'completion' && fold(c.title) === fq) continue;
+		if (seen.has(c.id)) continue;
+		if (c.kind === 'url' && c.url) {
+			if (openPages === undefined) {
+				openPages = new Set<string>();
+				for (let j = 0; j < candidates.length; j++) {
+					const t = candidates[j];
+					if (t.kind === 'tab' && t.url) openPages.add(canonicalUrl(t.url));
+				}
+			}
+			if (openPages.size > 0 && openPages.has(canonicalUrl(c.url))) continue;
+		}
+		seen.add(c.id);
+		kept.push(c);
+	}
+	kept.sort((a, b) => b.score - a.score);
 	const perKind = new Map<SuggestionKind, number>();
 	const rows: Suggestion[] = [];
 	for (const c of kept) {

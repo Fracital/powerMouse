@@ -998,20 +998,23 @@ export function registerDomCssDomains(
 					return { computedStyle };
 				}
 				const merged: Record<string, string> = Object.create(null);
-				for (const rule of getMatchedRulesForNode(node)) {
-					for (const [k, v] of Object.entries(rule.style)) {
-						merged[k] = v;
+				const hasOwn = Object.prototype.hasOwnProperty;
+				const matched = getMatchedRulesForNode(node);
+				for (let i = 0; i < matched.length; i++) {
+					const style = matched[i].style;
+					for (const k in style) {
+						if (hasOwn.call(style, k)) merged[k] = style[k];
 					}
 				}
-				for (const [k, v] of Object.entries(getInlineStyleMap(node))) {
-					merged[k] = v;
+				const inline = getInlineStyleMap(node);
+				for (const k in inline) {
+					if (hasOwn.call(inline, k)) merged[k] = inline[k];
 				}
-				return {
-					computedStyle: Object.entries(merged).map(([name, value]) => ({
-						name,
-						value,
-					})),
-				};
+				const computedStyle: { name: string; value: string }[] = [];
+				for (const name in merged) {
+					computedStyle.push({ name, value: merged[name] });
+				}
+				return { computedStyle };
 			},
 			getStyleSheetText: (params) => {
 				const styleSheetId = params.styleSheetId;
