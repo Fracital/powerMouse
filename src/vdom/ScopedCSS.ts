@@ -5337,29 +5337,109 @@ function evaluateSingleMedia(query: string, env: MediaQueryEnv): boolean {
 }
 
 const MEDIA_QUERY_CACHE_MAX = 256;
-const mediaQueryCache = new Map<string, boolean>();
+interface EnvMediaCache {
+	width: number;
+	height: number;
+	colorScheme: MediaQueryEnv['colorScheme'];
+	mediaType: MediaQueryEnv['mediaType'];
+	dpr: MediaQueryEnv['dpr'];
+	devicePixelRatio: MediaQueryEnv['devicePixelRatio'];
+	reducedMotion: MediaQueryEnv['reducedMotion'];
+	forcedColors: MediaQueryEnv['forcedColors'];
+	prefersContrast: MediaQueryEnv['prefersContrast'];
+	prefersReducedTransparency: MediaQueryEnv['prefersReducedTransparency'];
+	invertedColors: MediaQueryEnv['invertedColors'];
+	colorGamut: MediaQueryEnv['colorGamut'];
+	hover: MediaQueryEnv['hover'];
+	anyHover: MediaQueryEnv['anyHover'];
+	pointer: MediaQueryEnv['pointer'];
+	anyPointer: MediaQueryEnv['anyPointer'];
+	entries: Map<string, boolean>;
+}
+const mediaQueryEnvCache = new WeakMap<MediaQueryEnv, EnvMediaCache>();
+
+function getEnvMediaCache(env: MediaQueryEnv): Map<string, boolean> {
+	let cached = mediaQueryEnvCache.get(env);
+	if (cached) {
+		if (
+			cached.width === env.width &&
+			cached.height === env.height &&
+			cached.colorScheme === env.colorScheme &&
+			cached.mediaType === env.mediaType &&
+			cached.dpr === env.dpr &&
+			cached.devicePixelRatio === env.devicePixelRatio &&
+			cached.reducedMotion === env.reducedMotion &&
+			cached.forcedColors === env.forcedColors &&
+			cached.prefersContrast === env.prefersContrast &&
+			cached.prefersReducedTransparency === env.prefersReducedTransparency &&
+			cached.invertedColors === env.invertedColors &&
+			cached.colorGamut === env.colorGamut &&
+			cached.hover === env.hover &&
+			cached.anyHover === env.anyHover &&
+			cached.pointer === env.pointer &&
+			cached.anyPointer === env.anyPointer
+		) {
+			return cached.entries;
+		}
+		cached.width = env.width;
+		cached.height = env.height;
+		cached.colorScheme = env.colorScheme;
+		cached.mediaType = env.mediaType;
+		cached.dpr = env.dpr;
+		cached.devicePixelRatio = env.devicePixelRatio;
+		cached.reducedMotion = env.reducedMotion;
+		cached.forcedColors = env.forcedColors;
+		cached.prefersContrast = env.prefersContrast;
+		cached.prefersReducedTransparency = env.prefersReducedTransparency;
+		cached.invertedColors = env.invertedColors;
+		cached.colorGamut = env.colorGamut;
+		cached.hover = env.hover;
+		cached.anyHover = env.anyHover;
+		cached.pointer = env.pointer;
+		cached.anyPointer = env.anyPointer;
+		cached.entries.clear();
+		return cached.entries;
+	}
+	cached = {
+		width: env.width,
+		height: env.height,
+		colorScheme: env.colorScheme,
+		mediaType: env.mediaType,
+		dpr: env.dpr,
+		devicePixelRatio: env.devicePixelRatio,
+		reducedMotion: env.reducedMotion,
+		forcedColors: env.forcedColors,
+		prefersContrast: env.prefersContrast,
+		prefersReducedTransparency: env.prefersReducedTransparency,
+		invertedColors: env.invertedColors,
+		colorGamut: env.colorGamut,
+		hover: env.hover,
+		anyHover: env.anyHover,
+		pointer: env.pointer,
+		anyPointer: env.anyPointer,
+		entries: new Map<string, boolean>(),
+	};
+	mediaQueryEnvCache.set(env, cached);
+	return cached.entries;
+}
 
 export function evaluateMediaQuery(query: string, env: MediaQueryEnv): boolean {
 	const raw = String(query ?? '');
 	if (!raw || raw === 'all') return true;
-	const cacheable = raw.length <= 512;
-	const cacheKey = cacheable ? `${serializeMediaEnvKey(env)}|${raw}` : '';
-	if (cacheable) {
-		const hit = mediaQueryCache.get(cacheKey);
-		if (hit !== undefined) {
-			mediaQueryCache.delete(cacheKey);
-			mediaQueryCache.set(cacheKey, hit);
-			return hit;
-		}
+	const cacheable = raw.length <= 512 && typeof env === 'object' && env !== null;
+	const envCache = cacheable ? getEnvMediaCache(env) : null;
+	if (envCache) {
+		const hit = envCache.get(raw);
+		if (hit !== undefined) return hit;
 	}
 	const normalized = stripComments(raw).trim().toLowerCase();
 	if (!normalized || normalized === 'all') {
-		if (cacheable) {
-			if (mediaQueryCache.size >= MEDIA_QUERY_CACHE_MAX) {
-				const oldest = mediaQueryCache.keys().next().value;
-				if (oldest !== undefined) mediaQueryCache.delete(oldest);
+		if (envCache) {
+			if (envCache.size >= MEDIA_QUERY_CACHE_MAX) {
+				const oldest = envCache.keys().next().value;
+				if (oldest !== undefined) envCache.delete(oldest);
 			}
-			mediaQueryCache.set(cacheKey, true);
+			envCache.set(raw, true);
 		}
 		return true;
 	}
@@ -5373,12 +5453,12 @@ export function evaluateMediaQuery(query: string, env: MediaQueryEnv): boolean {
 			break;
 		}
 	}
-	if (cacheable) {
-		if (mediaQueryCache.size >= MEDIA_QUERY_CACHE_MAX) {
-			const oldest = mediaQueryCache.keys().next().value;
-			if (oldest !== undefined) mediaQueryCache.delete(oldest);
+	if (envCache) {
+		if (envCache.size >= MEDIA_QUERY_CACHE_MAX) {
+			const oldest = envCache.keys().next().value;
+			if (oldest !== undefined) envCache.delete(oldest);
 		}
-		mediaQueryCache.set(cacheKey, result);
+		envCache.set(raw, result);
 	}
 	return result;
 }
