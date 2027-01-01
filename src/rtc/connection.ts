@@ -4,6 +4,7 @@
 // travels on, and the page's RTCPeerConnection stand-in answered over a
 // port per connection. Nothing here opens a socket: the only network is
 // the opener the worker hands in, which carries wisp streams.
+import { encodeBase64 as base64 } from '../base64';
 import { storeName } from '../profile';
 import { WEBRTC_CHANNEL } from '../transport/messages';
 import { compileModule, type ModuleSource } from '../wasm/module';
@@ -445,10 +446,8 @@ interface Server {
 const serverUrl = (server: Server) =>
 	`${server.relay ? (server.tls ? 'turns' : 'turn') : 'stun'}:${joinAddress(server.host, server.port)}${server.relay ? `?transport=${server.transport}` : ''}`;
 
-function base64(bytes: Uint8Array): string {
-	let text = '';
-	for (const byte of bytes) text += String.fromCharCode(byte);
-	return btoa(text);
+function hexNibble(code: number): number {
+	return code <= 57 ? code - 48 : (code | 32) - 87;
 }
 
 function parseServers(config: ConnectionConfig): Server[] {
@@ -2806,8 +2805,12 @@ export class Connection {
 		const { der } = this.#control({ op: 'remote_cert' });
 		if (!der) return null;
 		const bytes = new Uint8Array(der.length >> 1);
-		for (let at = 0; at < bytes.length; at++)
-			bytes[at] = parseInt(der.slice(at * 2, at * 2 + 2), 16);
+		for (let at = 0; at < bytes.length; at++) {
+			const pos = at * 2;
+			bytes[at] =
+				(hexNibble(der.charCodeAt(pos)) << 4) |
+				hexNibble(der.charCodeAt(pos + 1));
+		}
 		return bytes;
 	}
 
