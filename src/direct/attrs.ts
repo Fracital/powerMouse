@@ -146,10 +146,179 @@ export function isExternalUrl(raw: string): boolean {
 	return true;
 }
 
+function isSafeUrlTail(s: string, start: number): boolean {
+	const n = s.length;
+	let prev = 47; // '/'
+	for (let i = start; i < n; i++) {
+		const c = s.charCodeAt(i);
+		// reject control/whitespace, non-ASCII, '?', '\', '#', and URL-encoded/special chars
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 63 || // '?'
+			c === 92 || // '\\'
+			c === 35 || // '#'
+			c === 34 || // '"'
+			c === 60 || // '<'
+			c === 62 || // '>'
+			c === 96 || // '`'
+			c === 123 || // '{'
+			c === 125 || // '}'
+			c === 124 || // '|'
+			c === 94 // '^'
+		) {
+			return false;
+		}
+		// reject '/.' and '/..' dot-segments
+		if (c === 46 && prev === 47) {
+			const next = i + 1 < n ? s.charCodeAt(i + 1) : 47;
+			if (next === 47 || next === 46) return false;
+		}
+		prev = c;
+	}
+	return true;
+}
+
+function isHostChar(c: number): boolean {
+	return (
+		(c >= 97 && c <= 122) || // a-z
+		(c >= 48 && c <= 57) || // 0-9
+		c === 45 || // '-'
+		c === 46 // '.'
+	);
+}
+
+function isCanonicalHttpUrl(s: string): boolean {
+	let pos = 0;
+	if (
+		s.charCodeAt(0) === 104 &&
+		s.charCodeAt(1) === 116 &&
+		s.charCodeAt(2) === 116 &&
+		s.charCodeAt(3) === 112
+	) {
+		if (
+			s.charCodeAt(4) === 115 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		) {
+			pos = 8;
+		} else if (
+			s.charCodeAt(4) === 58 &&
+			s.charCodeAt(5) === 47 &&
+			s.charCodeAt(6) === 47
+		) {
+			pos = 7;
+		}
+	}
+	if (pos === 0) return false;
+	const n = s.length;
+	let i = pos;
+	let hasDot = false;
+	let lastDot = pos - 1;
+	while (i < n) {
+		const c = s.charCodeAt(i);
+		if (c === 47) break;
+		if (!isHostChar(c)) return false;
+		if (c === 46) {
+			if (i === lastDot + 1) return false;
+			hasDot = true;
+			lastDot = i;
+		}
+		i++;
+	}
+	if (i === pos || i >= n || s.charCodeAt(i) !== 47) return false;
+	const lastLabelStart = lastDot + 1;
+	if (lastLabelStart >= i) return false;
+	const lc = s.charCodeAt(lastLabelStart);
+	if (lc < 97 || lc > 122) return false;
+	if (hasDot && s.charCodeAt(pos) === 46) return false;
+	return isSafeUrlTail(s, i + 1);
+}
+
+function httpOriginOf(base: string): string | null {
+	let pos = 0;
+	let defaultPort = 0;
+	if (
+		base.charCodeAt(0) === 104 &&
+		base.charCodeAt(1) === 116 &&
+		base.charCodeAt(2) === 116 &&
+		base.charCodeAt(3) === 112
+	) {
+		if (
+			base.charCodeAt(4) === 115 &&
+			base.charCodeAt(5) === 58 &&
+			base.charCodeAt(6) === 47 &&
+			base.charCodeAt(7) === 47
+		) {
+			pos = 8;
+			defaultPort = 443;
+		} else if (
+			base.charCodeAt(4) === 58 &&
+			base.charCodeAt(5) === 47 &&
+			base.charCodeAt(6) === 47
+		) {
+			pos = 7;
+			defaultPort = 80;
+		}
+	}
+	if (pos === 0) return null;
+	const n = base.length;
+	let i = pos;
+	let lastDot = pos - 1;
+	while (i < n) {
+		const c = base.charCodeAt(i);
+		if (c === 47 || c === 58 || c === 63 || c === 35) break;
+		if (!isHostChar(c)) return null;
+		if (c === 46) {
+			if (i === lastDot + 1) return null;
+			lastDot = i;
+		}
+		i++;
+	}
+	if (i === pos || base.charCodeAt(pos) === 46) return null;
+	const lastLabelStart = lastDot + 1;
+	if (lastLabelStart >= i) return null;
+	const lc = base.charCodeAt(lastLabelStart);
+	if (lc < 97 || lc > 122) return null;
+	if (i < n && base.charCodeAt(i) === 58) {
+		i++;
+		const pStart = i;
+		let port = 0;
+		while (i < n) {
+			const c = base.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) break;
+			if (c < 48 || c > 57) return null;
+			port = port * 10 + (c - 48);
+			i++;
+		}
+		if (i === pStart || port === 0 || port > 65535 || port === defaultPort)
+			return null;
+	}
+	if (i < n) {
+		const c = base.charCodeAt(i);
+		if (c !== 47 && c !== 63 && c !== 35) return null;
+	}
+	return base.slice(0, i);
+}
+
 export function resolveMaybe(raw: string, base: string): string | null {
-	if (!isExternalUrl(raw)) return null;
+	if (!raw) return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	const c0 = trimmed.charCodeAt(0);
+	if (c0 === 104 && isCanonicalHttpUrl(trimmed)) return trimmed;
+	if (
+		c0 === 47 &&
+		(trimmed.length === 1 || trimmed.charCodeAt(1) !== 47) &&
+		isSafeUrlTail(trimmed, 1)
+	) {
+		const origin = httpOriginOf(base);
+		if (origin !== null) return origin + trimmed;
+	}
+	if (!isExternalUrl(trimmed)) return null;
 	try {
-		return new URL(raw.trim(), base).href;
+		return new URL(trimmed, base).href;
 	} catch {
 		return null;
 	}
