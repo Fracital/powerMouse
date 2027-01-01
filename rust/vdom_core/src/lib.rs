@@ -14296,6 +14296,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2630_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2630_2630;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<footer><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s130\"></slot></template></dialog></footer>",
+			"<kbd data-m524=\"&#xD83D;&#xDF46;&#xDFF3;&#x110111;&amp;&lt;&gt;&quot;&apos;\" data-n524=\"\u{020b}\u{271d}\u{1f746}\"></kbd>",
+			"<hr/><data value=\"2630\">v130</data><link rel=\"stylesheet\" href=\"/j.css\"/><input type=\"file\"/><meta name=\"referrer\"/>",
+			"<svg><g><rect x=\"1\" y=\"5\" width=\"7\" height=\"4\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r1030=\"</script><noscript></noscript>\";</script><style>tfoot{content:\"</style>\"}</style>",
+			"<textarea><dfn>raw1030</dfn></textarea><title>t130</title><iframe srcdoc=\"<del>s1030</del>\"></iframe>",
+			"<meta content=\"open&#x130",
+			"</footer",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
