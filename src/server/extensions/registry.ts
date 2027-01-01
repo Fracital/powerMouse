@@ -10,7 +10,7 @@
 // declarativeNetRequest rules make of it (each server's DnrHost, src/server/dnr.ts,
 // which it installs the rulesets into and whose state it keeps).
 import { utf8Bytes } from '../../byteString';
-import { fastHttpStripHash } from '../../urlShape';
+import { fastCanonicalOrigin, fastHttpStripHash } from '../../urlShape';
 import {
 	ACTION_COMMANDS,
 	ACTION_DESCRIPTION,
@@ -1388,11 +1388,13 @@ export class ExtensionRegistry {
 		if (tabId >= 0 && this.#activeTabs.get(loaded.record.id)?.has(tabId))
 			return true;
 		if (!loaded.siteAccess.withheld) return true;
-		let origin: string;
-		try {
-			origin = new URL(url).origin;
-		} catch (error) {
-			return false;
+		let origin = fastCanonicalOrigin(url);
+		if (origin === null) {
+			try {
+				origin = new URL(url).origin;
+			} catch (error) {
+				return false;
+			}
 		}
 		return loaded.siteAccess.sites.some((site) =>
 			isSitePattern(site) ? hostPermitted([site], url) : site === origin,

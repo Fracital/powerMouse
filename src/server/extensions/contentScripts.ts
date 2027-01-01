@@ -23,6 +23,7 @@ import {
 	type ShippedExtension,
 } from '../../extensions/types';
 import { EXTENSION_CHANGES } from '../../transport/messages';
+import { fastCanonicalOrigin } from '../../urlShape';
 import type { ExtensionRegistry, Loaded, ScriptEntry } from './registry';
 import { extensionState, scriptCache } from './store';
 import { isStoreURL } from './webstore';
@@ -242,13 +243,19 @@ export async function documentShell(
 				module: background.type === 'module',
 			};
 	} else {
-		let proto: string;
-		try {
-			proto = new URL(doc.url).protocol;
-		} catch {
-			return null;
+		const fastOrigin =
+			doc.url.length > 0 && doc.url.charCodeAt(0) === 104
+				? fastCanonicalOrigin(doc.url)
+				: null;
+		if (fastOrigin === null) {
+			let proto: string;
+			try {
+				proto = new URL(doc.url).protocol;
+			} catch {
+				return null;
+			}
+			if (proto !== 'http:' && proto !== 'https:') return null;
 		}
-		if (proto !== 'http:' && proto !== 'https:') return null;
 		const content: ShippedExtension[] = [];
 		// no extension scripts the store's pages, as in Chrome ("The
 		// extensions gallery cannot be scripted"): none could press its

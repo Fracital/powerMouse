@@ -22,6 +22,7 @@ import {
 	IMPORTED_META,
 	serviceWorkerPage,
 } from '../../extensions/types';
+import { fastCanonicalOrigin } from '../../urlShape';
 import type { ExtensionRegistry, Loaded } from './registry';
 import { files, mimeOf } from './store';
 
@@ -184,12 +185,15 @@ function initiatorOf(headers: RawHeaders): string | null {
 	const origin = header(headers, 'origin');
 	if (origin && origin !== 'null') return origin;
 	const referer = header(headers, 'referer');
-	if (referer)
+	if (referer) {
+		const fast = fastCanonicalOrigin(referer);
+		if (fast !== null) return fast;
 		try {
 			return new URL(referer).origin;
 		} catch (error) {
 			// no origin to name
 		}
+	}
 	return null;
 }
 
