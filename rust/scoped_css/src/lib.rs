@@ -14520,4 +14520,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave2125_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x2125_2125;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (dynamic-range: standard) { @supports (overflow-clip-margin: content-box) { .z\\:77[data-b=\"\u{0116}\u{265c}\"] { text-emphasis-color: currentcolor; background: url(\"y\\63 z.svg\"); padding-block-end: calc(var(--pbe, calc(421px + 383px)) * 2); } } }",
+            "@container hero354 (min-width: 184rem) { @layer skin354 { :is(.a354, .b354\\:354):where(.c354):has(> .d354) { scroll-margin-block-start: var(--smbs, 64rem); } } }",
+            "@font-face { font-family: 'U2125'; src: url('u2125.woff2') format('woff2'); unicode-range: U+02C0-02CF, U+265C-266C; }",
+            ".bad\\:370[title=\"</style>\" i][data-p= { scroll-padding-block-start: var(--spbs, calc(72vh + 397px)); }",
+            "/* unclosed </style> .skip370 { mix-blend-mode: saturation; }",
+            ".eof[data-v=\"open { background: url('eof370",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w2125-{i} {{ scroll-padding-block-start: calc(var(--spbs, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w2125-{i} {{ font-variant-ligatures: contextual; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
