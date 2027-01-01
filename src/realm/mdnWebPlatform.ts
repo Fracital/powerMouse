@@ -1250,6 +1250,10 @@ export class VirtualURLSearchParams {
 	[Symbol.iterator](): IterableIterator<[string, string]> {
 		return this.entries();
 	}
+
+	get [Symbol.toStringTag](): string {
+		return 'URLSearchParams';
+	}
 }
 
 export class VirtualObjectURLRegistry {
@@ -1489,6 +1493,10 @@ export class VirtualURL {
 
 	toJSON(): string {
 		return this.#url.href;
+	}
+
+	get [Symbol.toStringTag](): string {
+		return 'URL';
 	}
 }
 
@@ -1968,6 +1976,10 @@ export class VirtualFormData {
 	[Symbol.iterator](): IterableIterator<[string, VirtualFormDataEntryValue]> {
 		return this.entries();
 	}
+
+	get [Symbol.toStringTag](): string {
+		return 'FormData';
+	}
 }
 
 function escapeMultipartParam(value: string): string {
@@ -2360,6 +2372,10 @@ export class VirtualRequest extends VirtualBodyMixin {
 		}
 		return new VirtualRequest(this);
 	}
+
+	get [Symbol.toStringTag](): string {
+		return 'Request';
+	}
 }
 
 export interface VirtualResponseInit {
@@ -2487,6 +2503,10 @@ export class VirtualResponse extends VirtualBodyMixin {
 			...rest,
 			headers,
 		});
+	}
+
+	get [Symbol.toStringTag](): string {
+		return 'Response';
 	}
 }
 
