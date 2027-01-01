@@ -1164,6 +1164,7 @@ export class ExtensionMatcher {
 	/** CompositeMatcher::GetModifyHeadersActions: above the highest allow, highest first */
 	getModifyHeaders(p: Params, stage: Stage): DnrAction[] {
 		const found = this.foundFor(p, stage);
+		if (!found.modify.length) return [];
 		const allow = p.maxAllow.get(this.id);
 		const floor = allow ? allow.priority : 0;
 		return found.modify
