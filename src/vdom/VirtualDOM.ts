@@ -3158,14 +3158,13 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		const children = this._childNodes;
 		const len = children.length;
 		if (len === 0) return;
-		if (len === 1) {
-			this.removeChild(children[0]);
-			return;
-		}
 		const doc = this._getOwningDocument();
 		if (
+			len === 1 ||
 			doc._activeObserverCount > 0 ||
-			(this instanceof VirtualElement && this._vdomShadowRoot)
+			(this.nodeType === NODE_TYPE.ELEMENT_NODE &&
+				((this as unknown as VirtualElement)._vdomShadowRoot !== null ||
+					(this as unknown as VirtualElement).localName === 'title'))
 		) {
 			while (this._childNodes.length > 0) {
 				this.removeChild(this._childNodes[this._childNodes.length - 1]);
@@ -3173,41 +3172,53 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			return;
 		}
 		const wasConnected = this.isConnected;
-		const pendingRemoved =
+		const pendingParent =
 			!wasConnected && doc._isPendingRemovedFromHost(this);
-		this._childNodes = EMPTY_CHILD_NODES;
+		const emitLive = doc._hasLiveMutationSink();
+		let hasElement = false;
 		for (let i = len - 1; i >= 0; i--) {
 			const child = children[i];
 			child._prevSibling = null;
 			child._nextSibling = null;
 			child._childIndex = -1;
 			child._parentNode = null;
+			if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				hasElement = true;
+			}
 			if (wasConnected) {
 				child._hostChildSynced = false;
 				doc._onSubtreeDisconnected(child);
-				doc._emitMutation({
-					kind: 'remove',
-					parentId: this.nodeId,
-					childId: child.nodeId,
-				});
-			} else if (pendingRemoved) {
+				if (emitLive) {
+					doc._emitMutation({
+						kind: 'remove',
+						parentId: this.nodeId,
+						childId: child.nodeId,
+					});
+				} else {
+					doc._layoutMutationVersion++;
+				}
+			} else if (pendingParent) {
 				child._hostChildSynced = false;
-				doc._emitMutation({
-					kind: 'remove',
-					parentId: this.nodeId,
-					childId: child.nodeId,
-				});
+				if (emitLive) {
+					doc._emitMutation({
+						kind: 'remove',
+						parentId: this.nodeId,
+						childId: child.nodeId,
+					});
+				} else {
+					doc._layoutMutationVersion++;
+				}
 			}
 		}
+		this._childNodes = EMPTY_CHILD_NODES;
 		this._childListVer++;
 		this._ownStyleVer++;
-		doc._bumpSelectorCache();
-		if (
-			this instanceof VirtualElement &&
-			this.localName === 'title' &&
-			wasConnected
-		) {
-			doc._notifyTitleMaybeChanged();
+		if (hasElement) {
+			if (wasConnected) doc._bumpSelectorCache();
+			else {
+				doc._fragmentIdCacheVer++;
+				doc._detachedChildVersion++;
+			}
 		}
 	}
 
