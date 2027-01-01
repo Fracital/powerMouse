@@ -3997,7 +3997,7 @@ export function scopeCSS(
 		emitRootRemInline = false,
 		outRootRemDecls?: string[],
 	): string {
-		const parts: string[] = [];
+		let out = '';
 		for (let di = 0; di < decls.length; di++) {
 			const d = decls[di];
 			const prop = d.property;
@@ -4010,6 +4010,8 @@ export function scopeCSS(
 			let value = d.value;
 			if (
 				!hasMediaRules &&
+				value.length >= 12 &&
+				value.indexOf('-') >= 0 &&
 				value.indexOf('(') >= 0 &&
 				LIGHT_DARK_FUNC_RE.test(value)
 			) {
@@ -4081,24 +4083,19 @@ export function scopeCSS(
 			) {
 				value = rewriteFontFamilyValue(value, fonts);
 			}
-			parts.push(
-				d.important
-					? `${property}: ${value} !important;`
-					: `${property}: ${value};`,
-			);
+			const declText = d.important
+				? `${property}: ${value} !important;`
+				: `${property}: ${value};`;
+			out = out.length === 0 ? declText : `${out} ${declText}`;
 			if (rootRemDecl) {
 				if (emitRootRemInline) {
-					parts.push(rootRemDecl);
+					out = `${out} ${rootRemDecl}`;
 				} else if (outRootRemDecls) {
 					outRootRemDecls.push(rootRemDecl);
 				}
 			}
 		}
-		return parts.length === 0
-			? ''
-			: parts.length === 1
-				? parts[0]
-				: parts.join(' ');
+		return out;
 	}
 
 	// Second pass: rewrite selectors, URLs, animation names, and font families.
