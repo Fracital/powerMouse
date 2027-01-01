@@ -172,7 +172,30 @@ const DECORATE_TIMEOUT_MS = 2000;
  * (SOCKET_UPGRADE, HSTS), when it is the ws: `url` made secure (the same
  * host, its port, or 443 for 80); else `url` as the page gave it
  */
-function upgradedSocketURL(url: string, decorated: RawHeaders): string {
+function hasWsScheme(value: string): boolean {
+	return (
+		value.length >= 5 &&
+		(value.charCodeAt(0) | 32) === 119 &&
+		(value.charCodeAt(1) | 32) === 115 &&
+		value.charCodeAt(2) === 58 &&
+		value.charCodeAt(3) === 47 &&
+		value.charCodeAt(4) === 47
+	);
+}
+
+function hasWssScheme(value: string): boolean {
+	return (
+		value.length >= 6 &&
+		(value.charCodeAt(0) | 32) === 119 &&
+		(value.charCodeAt(1) | 32) === 115 &&
+		(value.charCodeAt(2) | 32) === 115 &&
+		value.charCodeAt(3) === 58 &&
+		value.charCodeAt(4) === 47 &&
+		value.charCodeAt(5) === 47
+	);
+}
+
+export function upgradedSocketURL(url: string, decorated: RawHeaders): string {
 	let named: string | undefined;
 	for (let i = 0; i < decorated.length; i++) {
 		const entry = decorated[i]!;
@@ -186,6 +209,15 @@ function upgradedSocketURL(url: string, decorated: RawHeaders): string {
 		}
 	}
 	if (typeof named !== 'string') return url;
+	// Leading ASCII whitespace/controls are trimmed by URL parsing; check directly otherwise.
+	if (
+		url.length > 0 &&
+		url.charCodeAt(0) > 32 &&
+		named.length > 0 &&
+		named.charCodeAt(0) > 32 &&
+		(!hasWsScheme(url) || !hasWssScheme(named))
+	)
+		return url;
 	try {
 		const from = new URL(url);
 		const to = new URL(named);
