@@ -61,6 +61,7 @@ export type PseudoSelector =
 	| { kind: 'invalid' }
 	| { kind: 'in-range' }
 	| { kind: 'out-of-range' }
+	| { kind: 'default' }
 	| { kind: 'link' }
 	| { kind: 'any-link' }
 	| { kind: 'placeholder-shown' }
@@ -139,7 +140,6 @@ const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'blank',
 	'buffering',
 	'current',
-	'default',
 	'defined',
 	'fullscreen',
 	'future',
@@ -564,6 +564,7 @@ class SelectorParser {
 			case 'invalid':
 			case 'in-range':
 			case 'out-of-range':
+			case 'default':
 			case 'link':
 			case 'any-link':
 			case 'placeholder-shown':
@@ -2232,6 +2233,71 @@ function matchPseudo(
 					(hasMinAttr && rawVal < minAttr) || (hasMaxAttr && rawVal > maxAttr);
 			}
 			return pseudo.kind === 'out-of-range' ? outOfRange : !outOfRange;
+		}
+		case 'default': {
+			const tag = el.localName;
+			if (tag === 'option') {
+				return el.hasAttribute('selected');
+			}
+			if (tag === 'input') {
+				const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+				if (type === 'checkbox' || type === 'radio') {
+					return el.hasAttribute('checked');
+				}
+				if (type !== 'submit' && type !== 'image') return false;
+			} else if (tag === 'button') {
+				const rawType = (el.getAttribute('type') ?? 'submit').toLowerCase();
+				if (rawType === 'reset' || rawType === 'button') return false;
+			} else {
+				return false;
+			}
+			// Find owning <form> via live .form property or ancestor walk.
+			let form: SelectorElement | null =
+				(el as { form?: SelectorElement | null }).form ?? null;
+			if (!form) {
+				let cur = el.parentElement;
+				while (cur) {
+					if (cur.localName === 'form') {
+						form = cur;
+						break;
+					}
+					cur = cur.parentElement;
+				}
+			}
+			if (!form) return false;
+			const isSubmitBtn = (cand: SelectorElement): boolean => {
+				if (cand.localName === 'button') {
+					const t = (cand.getAttribute('type') ?? 'submit').toLowerCase();
+					return t !== 'reset' && t !== 'button';
+				}
+				if (cand.localName === 'input') {
+					const t = (cand.getAttribute('type') ?? 'text').toLowerCase();
+					return t === 'submit' || t === 'image';
+				}
+				return false;
+			};
+			const elems = (form as { elements?: Iterable<SelectorElement> })
+				.elements;
+			if (elems) {
+				for (const item of elems) {
+					if (isSubmitBtn(item)) return item === el;
+				}
+				return false;
+			}
+			const stack: SelectorElement[] = [];
+			const kids = form._childNodes ?? form.childNodes;
+			for (let i = kids.length - 1; i >= 0; i--) {
+				if (kids[i].nodeType === 1) stack.push(kids[i] as SelectorElement);
+			}
+			while (stack.length > 0) {
+				const cur = stack.pop()!;
+				if (isSubmitBtn(cur)) return cur === el;
+				const sub = cur._childNodes ?? cur.childNodes;
+				for (let i = sub.length - 1; i >= 0; i--) {
+					if (sub[i].nodeType === 1) stack.push(sub[i] as SelectorElement);
+				}
+			}
+			return false;
 		}
 		case 'link':
 		case 'any-link': {
