@@ -88,6 +88,15 @@ function isClosingDbError(error: unknown): boolean {
 	return /closing|closed|not open|terminated/i.test(message);
 }
 
+function toBinaryKeyBytes(v: unknown): Uint8Array | null {
+	if (v instanceof Uint8Array) return v;
+	if (v instanceof ArrayBuffer) return new Uint8Array(v);
+	if (ArrayBuffer.isView(v)) {
+		return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+	}
+	return null;
+}
+
 function comparePrimitive(a: unknown, b: unknown): number {
 	if (a === b) return 0;
 	if (typeof a === 'number' && typeof b === 'number') {
@@ -99,6 +108,15 @@ function comparePrimitive(a: unknown, b: unknown): number {
 	}
 	if (typeof a === 'string' && typeof b === 'string') {
 		return a < b ? -1 : 1;
+	}
+	const ba = toBinaryKeyBytes(a);
+	const bb = toBinaryKeyBytes(b);
+	if (ba && bb) {
+		const len = Math.min(ba.byteLength, bb.byteLength);
+		for (let i = 0; i < len; i++) {
+			if (ba[i] !== bb[i]) return ba[i] < bb[i] ? -1 : 1;
+		}
+		return ba.byteLength - bb.byteLength;
 	}
 	if (Array.isArray(a) && Array.isArray(b)) {
 		const len = Math.min(a.length, b.length);
@@ -112,7 +130,7 @@ function comparePrimitive(a: unknown, b: unknown): number {
 		if (typeof v === 'number') return 0;
 		if (v instanceof Date) return 1;
 		if (typeof v === 'string') return 2;
-		if (v instanceof Uint8Array || v instanceof ArrayBuffer) return 3;
+		if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return 3;
 		if (Array.isArray(v)) return 4;
 		return 5;
 	};
