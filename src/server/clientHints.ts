@@ -210,7 +210,9 @@ export function parseDelegateCH(value: string): Map<string, string[]> {
 				// an invalid origin is dropped
 			}
 		}
-		delegated.set(hint, valid);
+		const existing = delegated.get(hint);
+		if (!existing) delegated.set(hint, valid);
+		else for (let i = 0; i < valid.length; i++) existing.push(valid[i]);
 	}
 	return delegated;
 }
@@ -224,16 +226,19 @@ export function metaHints(markup: string): {
 	accept: string[];
 	delegate: Map<string, string[]>;
 } {
-	const headEnd = markup.search(HEAD_END_RE);
+	const source = markup.includes('<!--')
+		? markup.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+		: markup;
+	const headEnd = source.search(HEAD_END_RE);
 	let scopeEnd: number;
 	if (headEnd !== -1) {
 		scopeEnd = headEnd;
 	} else {
-		if (!HINT_META_RE.test(markup))
+		if (!HINT_META_RE.test(source))
 			return { accept: [], delegate: new Map() };
-		scopeEnd = markup.search(BODY_START_RE);
+		scopeEnd = source.search(BODY_START_RE);
 	}
-	const scope = scopeEnd === -1 ? markup : markup.slice(0, scopeEnd);
+	const scope = scopeEnd === -1 ? source : source.slice(0, scopeEnd);
 	if (!HINT_META_RE.test(scope)) return { accept: [], delegate: new Map() };
 	const accept: string[] = [];
 	const delegate = new Map<string, string[]>();
