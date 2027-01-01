@@ -1587,7 +1587,57 @@ export class MemoryCache {
 	/** the origin of the URL a key() is for, null when it is not one */
 	static origin(key: string): string | null {
 		// (the URL is what follows the site and the mode)
-		const url = key.slice(key.indexOf(' ', key.indexOf(' ') + 1) + 1);
+		const start = key.indexOf(' ', key.indexOf(' ') + 1) + 1;
+		const len = key.length;
+		let hostStart = 0;
+		if (
+			len > start + 8 &&
+			key.charCodeAt(start) === 104 &&
+			key.charCodeAt(start + 1) === 116 &&
+			key.charCodeAt(start + 2) === 116 &&
+			key.charCodeAt(start + 3) === 112
+		) {
+			if (
+				key.charCodeAt(start + 4) === 115 &&
+				key.charCodeAt(start + 5) === 58 &&
+				key.charCodeAt(start + 6) === 47 &&
+				key.charCodeAt(start + 7) === 47
+			)
+				hostStart = start + 8;
+			else if (
+				key.charCodeAt(start + 4) === 58 &&
+				key.charCodeAt(start + 5) === 47 &&
+				key.charCodeAt(start + 6) === 47
+			)
+				hostStart = start + 7;
+		}
+		if (hostStart) {
+			let end = hostStart;
+			let ok = true;
+			let lastDot = hostStart - 1;
+			while (end < len) {
+				const c = key.charCodeAt(end);
+				if (c === 47 || c === 63 || c === 35) break;
+				if (c === 46) {
+					lastDot = end;
+				} else if (!(
+					(c >= 97 && c <= 122) ||
+					(c >= 48 && c <= 57) ||
+					c === 45
+				)) {
+					ok = false;
+					break;
+				}
+				end++;
+			}
+			// Require non-empty host whose last label starts with [a-z] so IPv4
+			// and numeric/hex host edge cases stay on the URL parser fallback.
+			if (ok && end > hostStart && lastDot + 1 < end) {
+				const tld0 = key.charCodeAt(lastDot + 1);
+				if (tld0 >= 97 && tld0 <= 122) return key.slice(start, end);
+			}
+		}
+		const url = key.slice(start);
 		try {
 			return new URL(url).origin;
 		} catch (error) {
