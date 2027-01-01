@@ -73,7 +73,11 @@ function isSafeCssUrlTail(raw: string, start: number, end: number): boolean {
 	return true;
 }
 
-function fastRootRelativeUrl(raw: string, base: string): string | null {
+function fastRootRelativeUrl(
+	raw: string,
+	base: string | undefined,
+): string | null {
+	if (!base) return null;
 	const len = raw.length;
 	if (len === 0 || raw.charCodeAt(0) !== 47) return null;
 	if (len > 1 && raw.charCodeAt(1) === 47) return null;
