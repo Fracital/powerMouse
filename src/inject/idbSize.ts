@@ -345,17 +345,20 @@ function measure(
 	else if (tag === '[object Set]')
 		for (const entry of value as Set<unknown>)
 			size += measure(entry, parts, seen, depth + 1, tagOf);
-	else
-		for (const key of Object.keys(value))
-			size +=
-				measure(key, parts, seen, depth + 1, tagOf) +
-				measure(
-					(value as Record<string, unknown>)[key],
-					parts,
-					seen,
-					depth + 1,
-					tagOf,
-				);
+	else {
+		const hasOwn = Object.prototype.hasOwnProperty;
+		for (const key in value)
+			if (hasOwn.call(value, key))
+				size +=
+					measure(key, parts, seen, depth + 1, tagOf) +
+					measure(
+						(value as Record<string, unknown>)[key],
+						parts,
+						seen,
+						depth + 1,
+						tagOf,
+					);
+	}
 	return size;
 }
 
