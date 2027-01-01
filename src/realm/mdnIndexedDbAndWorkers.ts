@@ -515,6 +515,12 @@ export function compareIDBKeys(first: unknown, second: unknown): -1 | 0 | 1 {
 
 function extractSingleKeyPath(value: unknown, path: string): unknown {
 	if (path === '') return value;
+	if (path.indexOf('.') < 0) {
+		if (value === null || value === undefined) return undefined;
+		if (typeof value === 'string' && path === 'length') return value.length;
+		if (typeof value !== 'object') return undefined;
+		return (value as Record<string, unknown>)[path];
+	}
 	const segments = path.split('.');
 	let current: unknown = value;
 	for (const seg of segments) {
