@@ -490,33 +490,39 @@ function spliceUrlPatches(
 	resolver: (rawUrl: string, baseUrl?: string) => string,
 	fontResolver: (rawUrl: string, baseUrl?: string) => string,
 	isUnsafeCssUrl: (rawUrl: string) => boolean,
+	defaultResolveUrl: (rawUrl: string, baseUrl?: string) => string,
 ): string {
 	if (patches.length === 0) {
 		return bytes.byteLength > 0 ? textDecoder.decode(bytes) : '';
 	}
-	const parts: string[] = [];
+	let out = '';
 	let cursor = 0;
 	for (let i = 0; i < patches.length; i++) {
 		const p = patches[i];
 		if (p.byteOffset > cursor) {
-			parts.push(textDecoder.decode(bytes.subarray(cursor, p.byteOffset)));
+			out += textDecoder.decode(bytes.subarray(cursor, p.byteOffset));
 		}
 		const fn = p.isFont ? fontResolver : resolver;
-		const resolved = isUnsafeCssUrl(p.rawUrl)
-			? 'data:,'
-			: fn(p.rawUrl, baseUrl);
-		const safe = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
+		let safe: string;
+		if (fn === defaultResolveUrl) {
+			safe = defaultResolveUrl(p.rawUrl, baseUrl);
+		} else {
+			const resolved = isUnsafeCssUrl(p.rawUrl)
+				? 'data:,'
+				: fn(p.rawUrl, baseUrl);
+			safe = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
+		}
 		let escaped = safe.indexOf('"') >= 0 ? safe.replace(/"/g, '\\"') : safe;
 		if (escaped.indexOf('</') >= 0) {
 			escaped = escaped.replace(CLOSING_STYLE_RE, '<\\/style');
 		}
-		parts.push(escaped);
+		out += escaped;
 		cursor = p.byteOffset + p.byteLen;
 	}
 	if (cursor < bytes.byteLength) {
-		parts.push(textDecoder.decode(bytes.subarray(cursor)));
+		out += textDecoder.decode(bytes.subarray(cursor));
 	}
-	return parts.join('');
+	return out;
 }
 
 const f64Scratch = new ArrayBuffer(8);
@@ -869,6 +875,7 @@ export function scopeCssWithWasm(
 			resolver,
 			fontResolver,
 			isUnsafeCssUrl,
+			defaultResolveUrl,
 		);
 		finalFontFacesCss = spliceUrlPatches(
 			outFontFacesBytes,
@@ -877,6 +884,7 @@ export function scopeCssWithWasm(
 			resolver,
 			fontResolver,
 			isUnsafeCssUrl,
+			defaultResolveUrl,
 		);
 		finalPropertiesCss = spliceUrlPatches(
 			outPropsBytes,
@@ -885,6 +893,7 @@ export function scopeCssWithWasm(
 			resolver,
 			fontResolver,
 			isUnsafeCssUrl,
+			defaultResolveUrl,
 		);
 	}
 
