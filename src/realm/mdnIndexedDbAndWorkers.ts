@@ -1173,8 +1173,10 @@ export class VirtualIDBIndex {
 		);
 		this.objectStore.transaction._enqueueRequest(req, () => {
 			const entries = this.#collectEntries(range, 'next');
-			const limited = limit > 0 ? entries.slice(0, limit) : entries;
-			return limited.map((e) => cloneValue(e.value));
+			const n = limit > 0 && limit < entries.length ? limit : entries.length;
+			const out = new Array<unknown>(n);
+			for (let i = 0; i < n; i++) out[i] = cloneValue(entries[i].value);
+			return out;
 		});
 		return req;
 	}
@@ -1188,8 +1190,10 @@ export class VirtualIDBIndex {
 		);
 		this.objectStore.transaction._enqueueRequest(req, () => {
 			const entries = this.#collectEntries(range, 'next');
-			const limited = limit > 0 ? entries.slice(0, limit) : entries;
-			return limited.map((e) => cloneValue(e.primaryKey));
+			const n = limit > 0 && limit < entries.length ? limit : entries.length;
+			const out = new Array<unknown>(n);
+			for (let i = 0; i < n; i++) out[i] = cloneValue(entries[i].primaryKey);
+			return out;
 		});
 		return req;
 	}
@@ -1209,12 +1213,21 @@ export class VirtualIDBIndex {
 		>(this, this.objectStore.transaction);
 		this.objectStore.transaction._enqueueRequest(req, () => {
 			const entries = this.#collectEntries(range, dir);
-			const limited = limit > 0 ? entries.slice(0, limit) : entries;
-			return limited.map((e) => ({
-				key: cloneValue(e.key),
-				primaryKey: cloneValue(e.primaryKey),
-				value: cloneValue(e.value),
-			}));
+			const n = limit > 0 && limit < entries.length ? limit : entries.length;
+			const out = new Array<{
+				key: unknown;
+				primaryKey: unknown;
+				value: unknown;
+			}>(n);
+			for (let i = 0; i < n; i++) {
+				const e = entries[i];
+				out[i] = {
+					key: cloneValue(e.key),
+					primaryKey: cloneValue(e.primaryKey),
+					value: cloneValue(e.value),
+				};
+			}
+			return out;
 		});
 		return req;
 	}
@@ -3400,18 +3413,19 @@ export class VirtualLockManager {
 
 	async query(): Promise<VirtualLockManagerSnapshot> {
 		const state = this.#registry.getOriginState(this.origin);
-		return {
-			held: state.held.map((h) => ({
-				name: h.name,
-				mode: h.mode,
-				clientId: h.clientId,
-			})),
-			pending: state.pending.map((p) => ({
-				name: p.name,
-				mode: p.mode,
-				clientId: p.clientId,
-			})),
-		};
+		const rawHeld = state.held;
+		const held = new Array<VirtualLockInfo>(rawHeld.length);
+		for (let i = 0; i < rawHeld.length; i++) {
+			const h = rawHeld[i];
+			held[i] = { name: h.name, mode: h.mode, clientId: h.clientId };
+		}
+		const rawPending = state.pending;
+		const pending = new Array<VirtualLockInfo>(rawPending.length);
+		for (let i = 0; i < rawPending.length; i++) {
+			const p = rawPending[i];
+			pending[i] = { name: p.name, mode: p.mode, clientId: p.clientId };
+		}
+		return { held, pending };
 	}
 }
 

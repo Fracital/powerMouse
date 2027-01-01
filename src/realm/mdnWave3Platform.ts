@@ -3045,18 +3045,23 @@ export class VirtualNotification extends VirtualEventTarget {
 		}
 		this.requireInteraction = Boolean(requireInteraction);
 		this.data = data !== undefined ? virtualStructuredClone(data) : null;
-		this.actions = Object.freeze(
-			Array.isArray(actions)
-				? actions.slice(0, VirtualNotification.maxActions).map((a) => {
-						const actionIcon = a.icon;
-						return Object.freeze({
-							action: String(a.action),
-							title: String(a.title),
-							...(actionIcon !== undefined ? { icon: String(actionIcon) } : {}),
-						});
-					})
-				: [],
-		);
+		let frozenActions: VirtualNotificationAction[];
+		if (Array.isArray(actions)) {
+			const n = Math.min(actions.length, VirtualNotification.maxActions);
+			frozenActions = new Array<VirtualNotificationAction>(n);
+			for (let i = 0; i < n; i++) {
+				const a = actions[i];
+				const obj: VirtualNotificationAction = {
+					action: String(a.action),
+					title: String(a.title),
+				};
+				if (a.icon !== undefined) obj.icon = String(a.icon);
+				frozenActions[i] = Object.freeze(obj);
+			}
+		} else {
+			frozenActions = [];
+		}
+		this.actions = Object.freeze(frozenActions);
 
 		const ctor = this.constructor as typeof VirtualNotification;
 		scheduleMicrotask(() => {

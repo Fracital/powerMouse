@@ -3076,7 +3076,6 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		this._value = '';
 		this._dirtyChecked = false;
 		this._checked = false;
-		this.indeterminate = false;
 		const len = this.value.length;
 		if (this._selectionStart > len) this._selectionStart = len;
 		if (this._selectionEnd > len) this._selectionEnd = len;
