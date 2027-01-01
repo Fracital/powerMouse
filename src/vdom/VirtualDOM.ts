@@ -2556,7 +2556,14 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (this.nodeType === NODE_TYPE.ELEMENT_NODE) {
 			const a = this as unknown as VirtualElement;
 			const b = other as unknown as VirtualElement;
-			if (a.localName !== b.localName || a.tagName !== b.tagName) return false;
+			if (
+				a.localName !== b.localName ||
+				a.tagName !== b.tagName ||
+				a.namespaceURI !== b.namespaceURI ||
+				a.prefix !== b.prefix
+			) {
+				return false;
+			}
 			const attrsA = a._attrMap;
 			const attrsB = b._attrMap;
 			if (attrsA.size !== attrsB.size) return false;
