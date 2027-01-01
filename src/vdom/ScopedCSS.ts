@@ -7256,13 +7256,14 @@ function extractRootCustomPropRules(
 		);
 		if (declarations.length === 0) continue;
 		const mask = blockMasks.get(openBrace)!;
-		const selectors: string[] = [];
+		let selectorText = '';
 		for (let t = 0; t < ROOT_CUSTOM_PROP_TARGETS.length; t++) {
 			if ((mask & (1 << t)) !== 0) {
-				selectors.push(ROOT_CUSTOM_PROP_TARGETS[t]);
+				selectorText = selectorText
+					? `${selectorText}, ${ROOT_CUSTOM_PROP_TARGETS[t]}`
+					: ROOT_CUSTOM_PROP_TARGETS[t];
 			}
 		}
-		const selectorText = selectors.join(', ');
 		let parsedSelectors: ComplexSelector[];
 		try {
 			parsedSelectors = parseSelectorList(selectorText);

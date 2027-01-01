@@ -961,7 +961,12 @@ export function stripCandidates(sdp: string): {
 	let start = 0;
 	while (start <= len) {
 		const nl = sdp.indexOf('\n', start);
-		const lineEnd = nl === -1 ? len : nl > start && sdp.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+		const lineEnd =
+			nl === -1
+				? len
+				: nl > start && sdp.charCodeAt(nl - 1) === 13
+					? nl - 1
+					: nl;
 		const raw = sdp.slice(start, lineEnd);
 		if (raw.startsWith('a=candidate:')) candidates.push(raw.slice(2).trim());
 		else out.push(raw);
@@ -1013,13 +1018,26 @@ export function offerForStack(
 		if (named < 0) lines.splice(last + 1, 0, `a=mid:${mids[index]}`);
 		else if (!mid) lines[named] = `a=mid:${mids[index]}`;
 	}
-	const grouped = lines
-		.slice(0, starts[0])
-		.some((line) => line.startsWith('a=group:BUNDLE'));
+	let grouped = false;
+	const firstStart = starts[0];
+	for (let i = 0; i < firstStart; i++) {
+		if (lines[i].startsWith('a=group:BUNDLE')) {
+			grouped = true;
+			break;
+		}
+	}
 	// a rejected section (port 0) is in no bundle
-	const bundled = mids.filter((_, index) => !rejected[index]);
-	if (!grouped)
-		lines.splice(starts[0], 0, `a=group:BUNDLE ${bundled.join(' ')}`.trim());
+	if (!grouped) {
+		let bundled = '';
+		for (let i = 0; i < mids.length; i++) {
+			if (!rejected[i]) bundled = bundled ? `${bundled} ${mids[i]}` : mids[i];
+		}
+		lines.splice(
+			firstStart,
+			0,
+			bundled ? `a=group:BUNDLE ${bundled}` : 'a=group:BUNDLE',
+		);
+	}
 	return { sdp: lines.join(CRLF), grouped, protocols };
 }
 
@@ -1043,7 +1061,12 @@ export function midIndex(sdp: string, mid: string): number {
 	let start = 0;
 	while (start <= len) {
 		const nl = sdp.indexOf('\n', start);
-		const lineEnd = nl === -1 ? len : nl > start && sdp.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+		const lineEnd =
+			nl === -1
+				? len
+				: nl > start && sdp.charCodeAt(nl - 1) === 13
+					? nl - 1
+					: nl;
 		const raw = sdp.slice(start, lineEnd);
 		if (raw.startsWith('m=')) index++;
 		else if (raw.startsWith('a=mid:') && raw.slice(6).trim() === mid)
@@ -1079,7 +1102,12 @@ export class MidNames {
 		let start = 0;
 		while (start <= len) {
 			const nl = sdp.indexOf('\n', start);
-			const lineEnd = nl === -1 ? len : nl > start && sdp.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+			const lineEnd =
+				nl === -1
+					? len
+					: nl > start && sdp.charCodeAt(nl - 1) === 13
+						? nl - 1
+						: nl;
 			if (sdp.startsWith('a=mid:', start)) {
 				const name = sdp.slice(start + 6, lineEnd).trim();
 				if (/^\d{1,9}$/.test(name)) this.#known.add(Number(name));

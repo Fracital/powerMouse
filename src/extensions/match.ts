@@ -50,7 +50,11 @@ export function patternToRegExp(pattern: string): RegExp | null {
 			} else if (host.includes('*')) hostRe = null;
 			else hostRe = `${escape(host)}(?::\\d+)?`;
 			if (hostRe !== null) {
-				const path = parts[3].split('*').map(escape).join('.*');
+				const rawPath = parts[3];
+				const path =
+					rawPath.indexOf('*') === -1
+						? escape(rawPath)
+						: rawPath.split('*').map(escape).join('.*');
 				result = new RegExp(`^(?:${scheme}):\\/\\/${hostRe}${path}$`);
 			}
 		}

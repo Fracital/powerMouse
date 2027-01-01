@@ -198,9 +198,11 @@ export function unrouteText(
 	frame = false,
 ): string {
 	// a blob: URL the page made carries the proxy origin: the page's is shown
-	const proxyBlob = `blob:${realmOrigin(client)}/`;
-	if (text.includes(proxyBlob))
-		text = text.split(proxyBlob).join(`blob:${client.url.url.origin}/`);
+	if (text.indexOf('blob:') !== -1) {
+		const proxyBlob = `blob:${realmOrigin(client)}/`;
+		if (text.includes(proxyBlob))
+			text = text.replaceAll(proxyBlob, `blob:${client.url.url.origin}/`);
+	}
 	// a route the browser quotes as the page's script wrote it: a module
 	// request's specifier, which the rewriter writes as the route's path
 	// ("The requested module '/<directory>/js:genericModule/...' does not
