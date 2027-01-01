@@ -498,6 +498,7 @@ function parseIPv6(host: string): Uint8Array | null {
 	}
 	if (!hasColon) return null;
 	if (compressIdx === -1) return byteIdx === 16 ? out : null;
+	if (byteIdx >= 16) return null;
 	const tail = byteIdx - compressIdx;
 	if (byteIdx < 16 && tail > 0) {
 		out.copyWithin(16 - tail, compressIdx, byteIdx);
