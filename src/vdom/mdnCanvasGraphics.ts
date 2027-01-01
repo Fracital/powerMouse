@@ -8082,6 +8082,25 @@ export class VirtualCanvasRenderingContext2D {
 		) {
 			const effAlpha = clampUnit(fallbackColor.a * this._state.globalAlpha);
 			const textOp = this._state.globalCompositeOperation;
+			const opCode =
+				effAlpha === 1
+					? textOp === 'multiply'
+						? 0
+						: textOp === 'screen'
+							? 1
+							: textOp === 'overlay'
+								? 2
+								: textOp === 'darken'
+									? 3
+									: textOp === 'lighten'
+										? 4
+										: textOp === 'difference'
+											? 5
+											: textOp === 'exclusion'
+												? 6
+												: -1
+					: -1;
+			const inv255 = 1 / 255;
 			const buf = this.canvas.getPixelBuffer();
 			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
 				const u32 = new Uint32Array(
@@ -8138,14 +8157,69 @@ export class VirtualCanvasRenderingContext2D {
 								for (let px = minPx; px <= maxPx; px++) {
 									const pIdx = rowBase + px;
 									if (clipMask && clipMask[pIdx] === 0) continue;
-									u32[pIdx] = blendPackedOpU32(
-										textOp,
-										u32[pIdx],
-										sr,
-										sg,
-										sb,
-										effAlpha,
-									);
+									const dp = u32[pIdx];
+									if (opCode >= 0 && dp >>> 24 === 255) {
+										const dr = dp & 255;
+										const dg = (dp >>> 8) & 255;
+										const db = (dp >>> 16) & 255;
+										let r: number;
+										let g: number;
+										let b: number;
+										if (opCode === 0) {
+											r = (sr * dr * inv255 + 0.5) | 0;
+											g = (sg * dg * inv255 + 0.5) | 0;
+											b = (sb * db * inv255 + 0.5) | 0;
+										} else if (opCode === 1) {
+											r = (255 - (255 - sr) * (255 - dr) * inv255 + 0.5) | 0;
+											g = (255 - (255 - sg) * (255 - dg) * inv255 + 0.5) | 0;
+											b = (255 - (255 - sb) * (255 - db) * inv255 + 0.5) | 0;
+										} else if (opCode === 2) {
+											r =
+												((dr <= 127
+													? 2 * sr * dr * inv255
+													: 255 - 2 * (255 - sr) * (255 - dr) * inv255) +
+													0.5) |
+												0;
+											g =
+												((dg <= 127
+													? 2 * sg * dg * inv255
+													: 255 - 2 * (255 - sg) * (255 - dg) * inv255) +
+													0.5) |
+												0;
+											b =
+												((db <= 127
+													? 2 * sb * db * inv255
+													: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
+													0.5) |
+												0;
+										} else if (opCode === 3) {
+											r = sr < dr ? sr : dr;
+											g = sg < dg ? sg : dg;
+											b = sb < db ? sb : db;
+										} else if (opCode === 4) {
+											r = sr > dr ? sr : dr;
+											g = sg > dg ? sg : dg;
+											b = sb > db ? sb : db;
+										} else if (opCode === 5) {
+											r = sr > dr ? sr - dr : dr - sr;
+											g = sg > dg ? sg - dg : dg - sg;
+											b = sb > db ? sb - db : db - sb;
+										} else {
+											r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+											g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+											b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+										}
+										u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+									} else {
+										u32[pIdx] = blendPackedOpU32(
+											textOp,
+											dp,
+											sr,
+											sg,
+											sb,
+											effAlpha,
+										);
+									}
 								}
 							}
 						}
@@ -8669,6 +8743,22 @@ export class VirtualCanvasRenderingContext2D {
 		const tx = m[4];
 		const ty = m[5];
 		const inv255 = 1 / 255;
+		const opCode =
+			op === 'multiply'
+				? 0
+				: op === 'screen'
+					? 1
+					: op === 'overlay'
+						? 2
+						: op === 'darken'
+							? 3
+							: op === 'lighten'
+								? 4
+								: op === 'difference'
+									? 5
+									: op === 'exclusion'
+										? 6
+										: -1;
 		for (let ci = 0; ci < text.length; ci++) {
 			const ch = text[ci].toUpperCase();
 			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
@@ -8731,14 +8821,72 @@ export class VirtualCanvasRenderingContext2D {
 								continue;
 							}
 							const sp = srcU32[sy * sw + sx];
-							dstU32[pIdx] = blendPackedOpU32(
-								op,
-								dstU32[pIdx],
-								sp & 255,
-								(sp >>> 8) & 255,
-								(sp >>> 16) & 255,
-								(sp >>> 24) * inv255,
-							);
+							const dp = dstU32[pIdx];
+							if (opCode >= 0 && ((dp & sp) >>> 24) === 255) {
+								const sr = sp & 255;
+								const sg = (sp >>> 8) & 255;
+								const sb = (sp >>> 16) & 255;
+								const dr = dp & 255;
+								const dg = (dp >>> 8) & 255;
+								const db = (dp >>> 16) & 255;
+								let r: number;
+								let g: number;
+								let b: number;
+								if (opCode === 0) {
+									r = (sr * dr * inv255 + 0.5) | 0;
+									g = (sg * dg * inv255 + 0.5) | 0;
+									b = (sb * db * inv255 + 0.5) | 0;
+								} else if (opCode === 1) {
+									r = (255 - (255 - sr) * (255 - dr) * inv255 + 0.5) | 0;
+									g = (255 - (255 - sg) * (255 - dg) * inv255 + 0.5) | 0;
+									b = (255 - (255 - sb) * (255 - db) * inv255 + 0.5) | 0;
+								} else if (opCode === 2) {
+									r =
+										((dr <= 127
+											? 2 * sr * dr * inv255
+											: 255 - 2 * (255 - sr) * (255 - dr) * inv255) +
+											0.5) |
+										0;
+									g =
+										((dg <= 127
+											? 2 * sg * dg * inv255
+											: 255 - 2 * (255 - sg) * (255 - dg) * inv255) +
+											0.5) |
+										0;
+									b =
+										((db <= 127
+											? 2 * sb * db * inv255
+											: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
+											0.5) |
+										0;
+								} else if (opCode === 3) {
+									r = sr < dr ? sr : dr;
+									g = sg < dg ? sg : dg;
+									b = sb < db ? sb : db;
+								} else if (opCode === 4) {
+									r = sr > dr ? sr : dr;
+									g = sg > dg ? sg : dg;
+									b = sb > db ? sb : db;
+								} else if (opCode === 5) {
+									r = sr > dr ? sr - dr : dr - sr;
+									g = sg > dg ? sg - dg : dg - sg;
+									b = sb > db ? sb - db : db - sb;
+								} else {
+									r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+									g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+									b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+								}
+								dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+							} else {
+								dstU32[pIdx] = blendPackedOpU32(
+									op,
+									dp,
+									sp & 255,
+									(sp >>> 8) & 255,
+									(sp >>> 16) & 255,
+									(sp >>> 24) * inv255,
+								);
+							}
 						}
 					}
 				}
