@@ -939,35 +939,38 @@ function scanModuleWorkerSource(
 										prevToken === '*' ||
 										isMethodPrefixKeyword(prevToken));
 								if (!isMethodDef) {
-									const rawArgs = match.argRanges.map(([s, e]) =>
-										source.slice(s, e),
-									);
-									while (
-										rawArgs.length > 1 &&
-										rawArgs[rawArgs.length - 1]!.trim() === ''
-									) {
-										rawArgs.pop();
+									const argRanges = match.argRanges;
+									let argCount = argRanges.length;
+									while (argCount > 1) {
+										const [ts, te] = argRanges[argCount - 1]!;
+										if (source.slice(ts, te).trim() !== '') break;
+										argCount--;
 									}
-									if (rawArgs.length >= 1) {
-										const firstArg = rawArgs[0]!;
-										const restArgs = rawArgs.slice(1);
+									if (argCount >= 1) {
+										const [fStart, fEnd] = argRanges[0]!;
+										const firstArg = source.slice(fStart, fEnd);
 										const pureLit = parsePureStringLiteralExpr(firstArg);
 										if (pureLit) {
 											dynSpecs.push(pureLit.value);
 										}
 										if (resolveSpecifier) {
-											const rewrittenRest = restArgs
-												.map((arg) =>
-													rewriteModuleWorkerSpecifiers(
-														arg,
-														moduleUrl,
-														resolveSpecifier,
-														dynamicImportHelper
-															? { dynamicImportHelper }
-															: undefined,
-													),
-												)
-												.join(',');
+											let rewrittenRest = '';
+											let restChanged = false;
+											for (let ai = 1; ai < argCount; ai++) {
+												const [rs, re] = argRanges[ai]!;
+												const rawArg = source.slice(rs, re);
+												const rw = rewriteModuleWorkerSpecifiers(
+													rawArg,
+													moduleUrl,
+													resolveSpecifier,
+													dynamicImportHelper
+														? { dynamicImportHelper }
+														: undefined,
+												);
+												if (rw !== rawArg) restChanged = true;
+												rewrittenRest =
+													ai === 1 ? rw : `${rewrittenRest},${rw}`;
+											}
 											if (pureLit) {
 												const mapped = resolveSpecifier(
 													pureLit.value,
@@ -991,10 +994,7 @@ function scanModuleWorkerSource(
 														end: match.closeIdx + 1,
 														replacement: `${dynamicImportHelper}(${firstArg.trim()}, ${metaUrlJson}${restPart})`,
 													});
-												} else if (
-													restArgs.length > 0 &&
-													rewrittenRest !== restArgs.join(',')
-												) {
+												} else if (restChanged) {
 													edits.push({
 														start: idStart,
 														end: match.closeIdx + 1,
@@ -1021,8 +1021,7 @@ function scanModuleWorkerSource(
 													});
 												} else if (
 													rewrittenFirst !== firstArg ||
-													(restArgs.length > 0 &&
-														rewrittenRest !== restArgs.join(','))
+													restChanged
 												) {
 													const restPart = rewrittenRest
 														? `,${rewrittenRest}`

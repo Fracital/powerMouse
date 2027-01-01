@@ -8057,11 +8057,23 @@ export class ShadowFrame {
 
 		if (op === 'ws_open') {
 			const wsUrl = typeof payload.url === 'string' ? payload.url : '';
-			const protocols = Array.isArray(payload.protocols)
-				? payload.protocols.map((p) => String(p))
-				: typeof payload.protocols === 'string' && payload.protocols
-					? [payload.protocols]
-					: [];
+			let protocols: string[];
+			if (Array.isArray(payload.protocols)) {
+				const rawProtos = payload.protocols;
+				if (rawProtos.length === 0) {
+					protocols = [];
+				} else {
+					protocols = new Array(rawProtos.length);
+					for (let i = 0; i < rawProtos.length; i++) {
+						const p = rawProtos[i];
+						protocols[i] = typeof p === 'string' ? p : String(p);
+					}
+				}
+			} else if (typeof payload.protocols === 'string' && payload.protocols) {
+				protocols = [payload.protocols];
+			} else {
+				protocols = [];
+			}
 			const prev = sockets.get(wsId);
 			sockets.delete(wsId);
 			if (prev) {

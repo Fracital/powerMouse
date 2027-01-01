@@ -10054,11 +10054,10 @@ export function registerRewrites(
 				// upgrade-insecure-requests in it, its meta or its parent's is
 				// applied by this worker to every request the document makes,
 				// and by the inject to its WebSockets and beacons
+				const cspHeader = pageHeaders.get('content-security-policy');
 				const upgradeInsecure =
 					request.upgradeInsecure ||
-					upgradesInsecureRequests(
-						pageHeaders.get('content-security-policy'),
-					) ||
+					upgradesInsecureRequests(cspHeader) ||
 					metaUpgradesInsecureRequests(markup);
 				if (request.navigation)
 					rememberUpgradeInsecure(
@@ -10070,28 +10069,31 @@ export function registerRewrites(
 				// its requests (src/server/contentPolicies.ts), its metas' with
 				// its headers'
 				const judged = (metas: Policy[]) => {
-					if (request.navigation)
-						rememberPolicies(
-							request.routed,
-							request.clientId,
-							url.url,
-							[
-								...parsePolicies(
-									pageHeaders.get('content-security-policy'),
-									'enforce',
-									'header',
-								),
-								...parsePolicies(
-									pageHeaders.get('content-security-policy-report-only'),
-									'report',
-									'header',
-								),
-								...metas,
-							],
-							integrityPolicyDestinations(pageHeaders.get('integrity-policy')),
-						);
+					if (!request.navigation) return;
+					const cspRoHeader = pageHeaders.get(
+						'content-security-policy-report-only',
+					);
+					const combined: Policy[] = [];
+					if (cspHeader) {
+						const enforced = parsePolicies(cspHeader, 'enforce', 'header');
+						for (let i = 0; i < enforced.length; i++)
+							combined.push(enforced[i]);
+					}
+					if (cspRoHeader) {
+						const reported = parsePolicies(cspRoHeader, 'report', 'header');
+						for (let i = 0; i < reported.length; i++)
+							combined.push(reported[i]);
+					}
+					for (let i = 0; i < metas.length; i++) combined.push(metas[i]);
+					rememberPolicies(
+						request.routed,
+						request.clientId,
+						url.url,
+						combined,
+						integrityPolicyDestinations(pageHeaders.get('integrity-policy')),
+					);
 				};
-				judged(metaPolicies(markup));
+				if (request.navigation) judged(metaPolicies(markup));
 				// A head still coming when the shell went out (readHead's
 				// deadline): a meta in a later piece of it is applied as the
 				// piece is handed to the client, before the client writes it,

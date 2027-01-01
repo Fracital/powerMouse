@@ -8989,24 +8989,34 @@ export function installWorkerDomGlobals(
 			);
 		},
 		clearMarks(name?: string): void {
-			for (let i = perfEntries.length - 1; i >= 0; i--) {
+			let write = 0;
+			const len = perfEntries.length;
+			for (let i = 0; i < len; i++) {
+				const entry = perfEntries[i];
 				if (
-					perfEntries[i].entryType === 'mark' &&
-					(name === undefined || perfEntries[i].name === name)
+					entry.entryType === 'mark' &&
+					(name === undefined || entry.name === name)
 				) {
-					perfEntries.splice(i, 1);
+					continue;
 				}
+				perfEntries[write++] = entry;
 			}
+			if (write !== len) perfEntries.length = write;
 		},
 		clearMeasures(name?: string): void {
-			for (let i = perfEntries.length - 1; i >= 0; i--) {
+			let write = 0;
+			const len = perfEntries.length;
+			for (let i = 0; i < len; i++) {
+				const entry = perfEntries[i];
 				if (
-					perfEntries[i].entryType === 'measure' &&
-					(name === undefined || perfEntries[i].name === name)
+					entry.entryType === 'measure' &&
+					(name === undefined || entry.name === name)
 				) {
-					perfEntries.splice(i, 1);
+					continue;
 				}
+				perfEntries[write++] = entry;
 			}
+			if (write !== len) perfEntries.length = write;
 		},
 	};
 	markNativeObject(performanceObj, 'Performance');
