@@ -13181,7 +13181,12 @@ function getElementsByTagNameIn(
 		}
 		while (stack.length > 0) {
 			const el = stack.pop()!;
-			if (wildcard || el.localName === wanted) out.push(el);
+			if (
+				wildcard ||
+				el.localName === wanted ||
+				el.localName.toLowerCase() === wanted
+			)
+				out.push(el);
 			const children = el._childNodes;
 			for (let i = children.length - 1; i >= 0; i--) {
 				const c = children[i];
