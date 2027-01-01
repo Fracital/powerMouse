@@ -228,8 +228,16 @@ export function formatWasmStackTrace(
 const MAX_MODULE_CACHE = 64;
 const compiledModuleCache = new Map<bigint, WebAssembly.Module>();
 
+const MAX_SOURCE_COMPILE_CACHE = 64;
+const MAX_SOURCE_COMPILE_BYTES = 4 * 1024 * 1024;
+const MAX_SOURCE_KEY_LENGTH = 256 * 1024;
+const sourceCompileCache = new Map<string, CompiledWasmModule>();
+let sourceCompileCacheBytes = 0;
+
 export function clearCompiledWasmModuleCache(): void {
 	compiledModuleCache.clear();
+	sourceCompileCache.clear();
+	sourceCompileCacheBytes = 0;
 }
 
 const memDataViewCache = new WeakMap<ArrayBuffer, DataView>();
@@ -811,12 +819,19 @@ export function compileJsToWasm(
 	source: string,
 	options?: CompileJsToWasmOptions,
 ): CompiledWasmModule {
-	const t0 = performance.now();
 	const scriptUrl = options?.scriptUrl ?? '<anonymous>';
+	const cacheable = source.length <= MAX_SOURCE_KEY_LENGTH;
+	const cacheKey = cacheable ? `${scriptUrl}\0${source}` : '';
+	if (cacheable) {
+		const cached = sourceCompileCache.get(cacheKey);
+		if (cached) {
+			return { ...cached, wasmBinary: cached.wasmBinary.slice() };
+		}
+	}
+	const t0 = performance.now();
 	const compiled = compileJsWithRust(source, scriptUrl);
 	const compileMs = performance.now() - t0;
-
-	return {
+	const result: CompiledWasmModule = {
 		wasmBinary: compiled.wasmBinary,
 		wasmHash: fnv1a64Bytes(compiled.wasmBinary),
 		functionCount: compiled.functionCount,
@@ -825,6 +840,26 @@ export function compileJsToWasm(
 		compileMs,
 		debugInfo: compiled.debugInfo,
 	};
+	if (cacheable && result.wasmBinary.byteLength <= MAX_SOURCE_COMPILE_BYTES) {
+		const bytes = result.wasmBinary.byteLength;
+		while (
+			sourceCompileCache.size >= MAX_SOURCE_COMPILE_CACHE ||
+			(sourceCompileCache.size > 0 &&
+				sourceCompileCacheBytes + bytes > MAX_SOURCE_COMPILE_BYTES)
+		) {
+			const oldestKey = sourceCompileCache.keys().next().value;
+			if (oldestKey === undefined) break;
+			const oldest = sourceCompileCache.get(oldestKey);
+			sourceCompileCache.delete(oldestKey);
+			if (oldest) sourceCompileCacheBytes -= oldest.wasmBinary.byteLength;
+		}
+		sourceCompileCache.set(cacheKey, {
+			...result,
+			wasmBinary: result.wasmBinary.slice(),
+		});
+		sourceCompileCacheBytes += bytes;
+	}
+	return result;
 }
 
 /**
