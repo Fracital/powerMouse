@@ -3207,6 +3207,38 @@ function blendPackedOpU32(
 	return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
 }
 
+function buildGradLut256(
+	stops: ReadonlyArray<{ offset: number; color: RGBA }>,
+	firstPacked: number,
+	lastPacked: number,
+): Uint32Array {
+	const stopCount = stops.length;
+	const firstOff = stops[0].offset;
+	const lastOff = stops[stopCount - 1].offset;
+	const lut = new Uint32Array(256);
+	let sIdx = 0;
+	for (let i = 0; i < 256; i++) {
+		const t = i / 255;
+		if (t <= firstOff) {
+			lut[i] = firstPacked;
+		} else if (t >= lastOff) {
+			lut[i] = lastPacked;
+		} else {
+			while (sIdx < stopCount - 2 && t > stops[sIdx + 1].offset) sIdx++;
+			const a = stops[sIdx];
+			const b = stops[sIdx + 1];
+			const span = b.offset - a.offset;
+			const f = span > 0 ? (t - a.offset) / span : 0;
+			const r = (a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
+			const g = (a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
+			const bl = (a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
+			lut[i] =
+				(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0;
+		}
+	}
+	return lut;
+}
+
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 	const hue = (((h % 360) + 360) % 360) / 360;
 	if (s === 0) {
@@ -12691,31 +12723,7 @@ export class VirtualCanvasRenderingContext2D {
 		yStart: number,
 		yEnd: number,
 	): void {
-		const stopCount = stops.length;
-		const firstOff = stops[0].offset;
-		const lastOff = stops[stopCount - 1].offset;
-		const lut = new Uint32Array(256);
-		let sIdx = 0;
-		for (let i = 0; i < 256; i++) {
-			const t = i / 255;
-			if (t <= firstOff) {
-				lut[i] = firstPacked;
-			} else if (t >= lastOff) {
-				lut[i] = lastPacked;
-			} else {
-				while (sIdx < stopCount - 2 && t > stops[sIdx + 1].offset) sIdx++;
-				const a = stops[sIdx];
-				const b = stops[sIdx + 1];
-				const span = b.offset - a.offset;
-				const f = span > 0 ? (t - a.offset) / span : 0;
-				const r = (a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
-				const g = (a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
-				const bl = (a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
-				lut[i] =
-					(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
-					0;
-			}
-		}
+		const lut = buildGradLut256(stops, firstPacked, lastPacked);
 		const kind = grad.kind;
 		if (kind === 'linear') {
 			const [gx0, gy0, gx1, gy1] = grad.params;
@@ -13465,6 +13473,75 @@ export class VirtualCanvasRenderingContext2D {
 		return true;
 	}
 
+	private _fillGradMultiStopLutSpan(
+		dstU32: Uint32Array,
+		rowBase: number,
+		xStart: number,
+		xEnd: number,
+		py: number,
+		kind: string,
+		lut: Uint32Array,
+		gx0: number,
+		gy0: number,
+		gdx: number,
+		gdy: number,
+		gLenSq: number,
+		linScale: number,
+		gr0: number,
+		grx1: number,
+		gry1: number,
+		gr1: number,
+		gdr: number,
+		radScale: number,
+		gStartAngle: number,
+		gcx: number,
+		gcy: number,
+		gTwoPi: number,
+		conicScale: number,
+		firstPacked: number,
+	): void {
+		if (kind === 'linear') {
+			if (gLenSq <= 0) {
+				dstU32.fill(firstPacked, rowBase + xStart, rowBase + xEnd + 1);
+				return;
+			}
+			const dt = gdx * linScale;
+			let ti = ((xStart + 0.5 - gx0) * gdx + (py - gy0) * gdy) * linScale;
+			for (let x = xStart; x <= xEnd; x++) {
+				const idx = ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0;
+				dstU32[rowBase + x] = lut[idx];
+				ti += dt;
+			}
+			return;
+		}
+		if (kind === 'radial') {
+			const dyR = py - gry1;
+			const dyRSq = dyR * dyR;
+			for (let x = xStart; x <= xEnd; x++) {
+				const dxR = x + 0.5 - grx1;
+				const dist = Math.sqrt(dxR * dxR + dyRSq);
+				let idx: number;
+				if (gdr !== 0) {
+					const ti = (dist - gr0) * radScale;
+					idx = ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0;
+				} else {
+					idx = dist <= gr1 ? 0 : 255;
+				}
+				dstU32[rowBase + x] = lut[idx];
+			}
+			return;
+		}
+		const dyC = py - gcy;
+		for (let x = xStart; x <= xEnd; x++) {
+			let rawAngle = Math.atan2(dyC, x + 0.5 - gcx) - gStartAngle;
+			while (rawAngle < 0) rawAngle += gTwoPi;
+			while (rawAngle >= gTwoPi) rawAngle -= gTwoPi;
+			const ti = rawAngle * conicScale;
+			const idx = ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0;
+			dstU32[rowBase + x] = lut[idx];
+		}
+	}
+
 	private _fillGrad2StopOpaqueSpan(
 		dstU32: Uint32Array,
 		rowBase: number,
@@ -13752,6 +13829,32 @@ export class VirtualCanvasRenderingContext2D {
 				gcy = linearGrad.params[2];
 			}
 		}
+		let gMultiLut: Uint32Array | null = null;
+		let gLinScale = 0;
+		let gRadScale = 0;
+		let gConicScale = 0;
+		if (
+			linearGrad &&
+			gStops &&
+			gStopCount >= 3 &&
+			!gTwoStopAlpha &&
+			gFullAlpha &&
+			!clipMask
+		) {
+			let allOpaque = true;
+			for (let s = 0; s < gStopCount; s++) {
+				if (gStops[s].color.a !== 1) {
+					allOpaque = false;
+					break;
+				}
+			}
+			if (allOpaque) {
+				gMultiLut = buildGradLut256(gStops, gFirstPacked, gLastPacked);
+				gLinScale = gLenSq > 0 ? 255 / gLenSq : 0;
+				gRadScale = gdr !== 0 ? 255 / gdr : 0;
+				gConicScale = 255 / gTwoPi;
+			}
+		}
 		let patSrcU32: Uint32Array | null = null;
 		let patW = 0;
 		let patH = 0;
@@ -13945,6 +14048,34 @@ export class VirtualCanvasRenderingContext2D {
 						gDbS,
 						gFirstPacked,
 						gLastPacked,
+					);
+				} else if (dstU32 && gMultiLut) {
+					this._fillGradMultiStopLutSpan(
+						dstU32,
+						rowBase,
+						xStart,
+						xEnd,
+						y + 0.5,
+						gKind ?? '',
+						gMultiLut,
+						gx0,
+						gy0,
+						gdx,
+						gdy,
+						gLenSq,
+						gLinScale,
+						gr0,
+						grx1,
+						gry1,
+						gr1,
+						gdr,
+						gRadScale,
+						gStartAngle,
+						gcx,
+						gcy,
+						gTwoPi,
+						gConicScale,
+						gFirstPacked,
 					);
 				} else if (dstU32 && gStops) {
 					const py = y + 0.5;
