@@ -10994,6 +10994,9 @@ export class VirtualDocument extends VirtualNode {
 			if (this._fullscreenElement === el) {
 				this._fullscreenElement = null;
 			}
+			if (el._popoverOpen) {
+				el._forceHidePopover(true);
+			}
 			if (!this.disposed) {
 				this.customElementHooks?.onDisconnected?.(el);
 			}
