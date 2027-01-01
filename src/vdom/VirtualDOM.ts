@@ -6731,8 +6731,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			elementPrefixes.set(this, tagName.slice(0, colon));
 		}
 		const local = colon >= 0 ? tagName.slice(colon + 1) : tagName;
-		this.localName = namespaceURI === HTML_NS ? local.toLowerCase() : local;
-		this.tagName = namespaceURI === HTML_NS ? tagName.toUpperCase() : tagName;
+		const isHtmlInHtmlDoc = namespaceURI === HTML_NS && !ownerDocument._isXML;
+		this.localName = local;
+		this.tagName = isHtmlInHtmlDoc ? tagName.toUpperCase() : tagName;
 		this._namespaceURI = namespaceURI;
 		if (this.localName === 'template') {
 			(this as { content?: VirtualDocumentFragment }).content = ownerDocument
@@ -10915,8 +10916,13 @@ export class VirtualDocument extends VirtualNode {
 
 	createElement(tagName: string): VirtualElement {
 		const rawName = typeof tagName === 'string' ? tagName : String(tagName);
+		const normalized = this._isXML
+			? rawName
+			: rawName.replace(/[A-Z]/g, (ch) =>
+					String.fromCharCode(ch.charCodeAt(0) + 32),
+				);
 		if (isSimpleHtmlTagName(rawName)) {
-			return this._createElementTrusted(rawName, HTML_NS);
+			return this._createElementTrusted(normalized, HTML_NS);
 		}
 		if (!rawName || !XML_NAME_RE.test(rawName)) {
 			throw createDOMException(
@@ -10924,7 +10930,7 @@ export class VirtualDocument extends VirtualNode {
 				'InvalidCharacterError',
 			);
 		}
-		return this.createElementNS(HTML_NS, rawName);
+		return this.createElementNS(HTML_NS, normalized);
 	}
 
 	createElementNS(
