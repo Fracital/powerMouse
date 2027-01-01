@@ -428,25 +428,53 @@ function applyTextRangeEdit(
 	replacement: string,
 ): string {
 	if (!range) return replacement;
-	const lines = source.split('\n');
-	const clampLine = (line: number) =>
-		Math.max(0, Math.min(line, lines.length - 1));
-	const startLine = clampLine(range.startLine);
-	const endLine = clampLine(range.endLine);
-	let startOffset = 0;
-	for (let i = 0; i < startLine; i++) {
-		startOffset += lines[i].length + 1;
-	}
-	startOffset += Math.max(
-		0,
-		Math.min(range.startColumn, lines[startLine].length),
-	);
+	const srcLen = source.length;
+	const targetStartLine = Math.max(0, range.startLine);
+	const targetEndLine = Math.max(0, range.endLine);
 
-	let endOffset = 0;
-	for (let i = 0; i < endLine; i++) {
-		endOffset += lines[i].length + 1;
+	let curLine = 0;
+	let curStart = 0;
+	let curEnd = source.indexOf('\n');
+	if (curEnd === -1) curEnd = srcLen;
+
+	while (curLine < targetStartLine && curEnd < srcLen) {
+		curStart = curEnd + 1;
+		curLine++;
+		const nextNl = source.indexOf('\n', curStart);
+		curEnd = nextNl === -1 ? srcLen : nextNl;
 	}
-	endOffset += Math.max(0, Math.min(range.endColumn, lines[endLine].length));
+	const startOffset =
+		curStart + Math.max(0, Math.min(range.startColumn, curEnd - curStart));
+
+	if (targetEndLine < curLine) {
+		let endLine = 0;
+		let eStart = 0;
+		let eEnd = source.indexOf('\n');
+		if (eEnd === -1) eEnd = srcLen;
+		while (endLine < targetEndLine && eEnd < srcLen) {
+			eStart = eEnd + 1;
+			endLine++;
+			const nextNl = source.indexOf('\n', eStart);
+			eEnd = nextNl === -1 ? srcLen : nextNl;
+		}
+		const endOffset =
+			eStart + Math.max(0, Math.min(range.endColumn, eEnd - eStart));
+		if (endOffset < startOffset) {
+			return (
+				source.slice(0, startOffset) + replacement + source.slice(startOffset)
+			);
+		}
+		return source.slice(0, startOffset) + replacement + source.slice(endOffset);
+	}
+
+	while (curLine < targetEndLine && curEnd < srcLen) {
+		curStart = curEnd + 1;
+		curLine++;
+		const nextNl = source.indexOf('\n', curStart);
+		curEnd = nextNl === -1 ? srcLen : nextNl;
+	}
+	const endOffset =
+		curStart + Math.max(0, Math.min(range.endColumn, curEnd - curStart));
 
 	if (endOffset < startOffset) {
 		return (

@@ -262,9 +262,9 @@ import {
 	FINISHED_LENGTH,
 	HttpCache,
 	isCacheable,
+	isMemoryDestination,
 	isPartCacheable,
 	mayKeep,
-	isMemoryDestination,
 	MemoryCache,
 	memoryCache,
 	parseCacheControl,
@@ -503,7 +503,10 @@ function firstSegment(s: string, from = 0): string {
 }
 
 /** Extract the route kind segment directly from a routed URL without allocating `new URL()`. */
-function firstSegmentOfRouted(routed: string, directory: string): string | null {
+function firstSegmentOfRouted(
+	routed: string,
+	directory: string,
+): string | null {
 	const scheme = routed.indexOf('://');
 	if (scheme > 0) {
 		const slash = routed.indexOf('/', scheme + 3);
@@ -1263,7 +1266,8 @@ export function siteArrived(
 	real: string,
 	arrival: SiteArrival,
 ) {
-	const origin = fastCanonicalOrigin(request.url) ?? new URL(request.url).origin;
+	const origin =
+		fastCanonicalOrigin(request.url) ?? new URL(request.url).origin;
 	const referrer = arrival.referrer ? `${origin}${arrival.referrer}` : '';
 	rememberReturn(request.url, {
 		referrer,
@@ -1332,9 +1336,12 @@ export function siteArrived(
 			Array.isArray(coop) &&
 			coop.length === 4 &&
 			typeof coop[0] === 'boolean' &&
-			coop
-				.slice(1)
-				.every((part) => typeof part === 'string' && part.length <= 2048)
+			typeof coop[1] === 'string' &&
+			coop[1].length <= 2048 &&
+			typeof coop[2] === 'string' &&
+			coop[2].length <= 2048 &&
+			typeof coop[3] === 'string' &&
+			coop[3].length <= 2048
 				? (coop as OpenerFacts)
 				: undefined;
 		if (chain.judged === true) {
@@ -2061,8 +2068,7 @@ export function stopNavigation(routed: unknown, early = false) {
 				}
 			}
 		}
-	}
-	else if (early) {
+	} else if (early) {
 		const now = Date.now();
 		for (const [kept, until] of earlyStops)
 			if (until <= now) earlyStops.delete(kept);
@@ -4576,8 +4582,7 @@ function genericForward(
 		// for each document and never revalidates another site's copy: the
 		// conditional headers it adds are dropped (a page cannot set them on
 		// these loads).
-		const memoryDestination =
-			!navigation && isMemoryDestination(destination);
+		const memoryDestination = !navigation && isMemoryDestination(destination);
 		// a short image or font is read whole before it is answered
 		// (wholeResponse)
 		const wholeKind =
@@ -9795,7 +9800,7 @@ export function registerRewrites(
 				const top =
 					request.navigation &&
 					nestedTopOf(
-						(fastPathnameOf(request.routed) ?? new URL(request.routed).pathname),
+						fastPathnameOf(request.routed) ?? new URL(request.routed).pathname,
 						rewriter.directory,
 						rewriter.codec,
 					) === null;
@@ -9961,7 +9966,7 @@ export function registerRewrites(
 				let documentTop: string | null = null;
 				try {
 					documentTop = nestedTopOf(
-						(fastPathnameOf(request.routed) ?? new URL(request.routed).pathname),
+						fastPathnameOf(request.routed) ?? new URL(request.routed).pathname,
 						rewriter.directory,
 						rewriter.codec,
 					);
@@ -10198,7 +10203,8 @@ export function registerRewrites(
 							rewriter.blocker!.documentCsp(
 								url.url.href,
 								nestedTopOf(
-									(fastPathnameOf(request.routed) ?? new URL(request.routed).pathname),
+									fastPathnameOf(request.routed) ??
+										new URL(request.routed).pathname,
 									rewriter.directory,
 									rewriter.codec,
 								),
@@ -10230,7 +10236,7 @@ export function registerRewrites(
 				// (./syncFrozen.ts): asked of the controller once
 				await learnSyncFrozen();
 				const seedMark = nestedMarkOf(
-					(fastPathnameOf(request.routed) ?? new URL(request.routed).pathname),
+					fastPathnameOf(request.routed) ?? new URL(request.routed).pathname,
 					rewriter.directory,
 					rewriter.codec,
 				);
@@ -10583,7 +10589,8 @@ export function registerRewrites(
 	router.routes.set(
 		new RegExp(`^/${FRESH_RETURN_ROUTE}$`),
 		async (request, _resolved, context) => {
-			const origin = fastCanonicalOrigin(request.url) ?? new URL(request.url).origin;
+			const origin =
+				fastCanonicalOrigin(request.url) ?? new URL(request.url).origin;
 			const prefix = `${origin}${rewriter.directory}`;
 			try {
 				const to = request.method === 'POST' ? await request.text() : '';
@@ -10950,7 +10957,8 @@ async function answerFromServiceWorker<N extends Response>(
 		partition: nonSubresource
 			? kindPartition(
 					firstSegment(
-						fastPathnameOf(serverRequest.url) ?? new URL(serverRequest.url).pathname,
+						fastPathnameOf(serverRequest.url) ??
+							new URL(serverRequest.url).pathname,
 						rewriter.directory.length,
 					),
 					url.url.origin,

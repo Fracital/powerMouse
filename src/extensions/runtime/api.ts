@@ -2114,13 +2114,36 @@ export function buildChrome(ctx: Context): Record<string, unknown> {
 				target: Target;
 			}) => {
 				const js = injection?.js ?? [];
-				if (!js.length)
+				const jsLen = js.length;
+				if (!jsLen)
 					throw new ApiError('At least one js source is required.');
-				const source = js.every((item) => typeof item.file === 'string')
-					? { files: js.map((item) => String(item.file)) }
-					: js.every((item) => typeof item.code === 'string')
-						? { code: js.map((item) => item.code).join('\n;\n') }
-						: null;
+				let source: { files: string[] } | { code: string } | null = null;
+				if (typeof js[0].file === 'string') {
+					const files: string[] = new Array(jsLen);
+					files[0] = js[0].file;
+					let allFiles = true;
+					for (let i = 1; i < jsLen; i++) {
+						const f = js[i].file;
+						if (typeof f !== 'string') {
+							allFiles = false;
+							break;
+						}
+						files[i] = f;
+					}
+					if (allFiles) source = { files };
+				} else if (typeof js[0].code === 'string') {
+					let code = js[0].code;
+					let allCode = true;
+					for (let i = 1; i < jsLen; i++) {
+						const c = js[i].code;
+						if (typeof c !== 'string') {
+							allCode = false;
+							break;
+						}
+						code += '\n;\n' + c;
+					}
+					if (allCode) source = { code };
+				}
 				if (!source)
 					throw new ApiError(
 						'STomp runs a userScripts.execute whose sources are all code or all files.',
