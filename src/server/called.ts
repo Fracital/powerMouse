@@ -691,11 +691,40 @@ export function isCall(request: Request): boolean {
 	return request.mode !== 'navigate' && request.headers.has(CALL_HEADER);
 }
 
+function fastPathname(url: string): string | null {
+	let start: number;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	else return null;
+	const len = url.length;
+	let i = start;
+	for (; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 47) break;
+		if (c === 63 || c === 35) return '/';
+		if (c === 92 || c <= 32 || c >= 127) return null;
+	}
+	if (i === start) return null;
+	if (i === len) return '/';
+	let end = i;
+	for (; end < len; end++) {
+		const c = url.charCodeAt(end);
+		if (c === 63 || c === 35) break;
+		if (c === 92 || c <= 32 || c >= 127) return null;
+	}
+	const path = url.slice(i, end);
+	// Dot segments need URL normalization; fall back to new URL().
+	if (path.includes('/.')) return null;
+	return path;
+}
+
 /** whether a call of `url` is one this worker answers: a route of a controller that opted in */
 export function callable(
 	url: string,
 	controllerFor: (pathname: string) => Dialer | undefined,
 ): boolean {
+	const fast = fastPathname(url);
+	if (fast !== null) return controllerFor(fast)?.config.dialing === true;
 	try {
 		return controllerFor(new URL(url).pathname)?.config.dialing === true;
 	} catch (error) {
