@@ -21656,6 +21656,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4010_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4010_4010;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<footer><address><template shadowrootmode=\"open\" shadowrootserializable><slot name=\"s4010\"></slot></template></address></footer>",
+			"<mark data-m4010=\"&#xD83E;&#xDD16;&#xE300;&amp;&lt;&gt;&quot;&apos;\" data-n4010=\"\u{0410}\u{29a0}\u{1f525}\"></mark>",
+			"<video controls muted playsinline poster=\"//cdn4010.example/p.jpg\"><source src=\"//cdn4010.example/v.mp4\" type=\"video/mp4\"/></video>",
+			"<svg><linearGradient id=\"g4010\"><stop offset=\"0%\" stop-color=\"red\"/><stop offset=\"100%\" stop-color=\"blue\"/></linearGradient></svg>",
+			"<script>const r4010=\"</script><noembed></noembed>\";</script><style>footer{content:\"</style>\"}</style>",
+			"<noframes><p>raw4010</p></noframes><title>t4010</title><iframe srcdoc=\"<span>s4010</span>\"></iframe>",
+			"<video poster=\"open&#x4010",
+			"</address",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
