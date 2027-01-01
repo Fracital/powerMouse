@@ -2044,10 +2044,29 @@ function clauses(info: Info): string[][] {
 	if (info.exact.has('') || !info.exact.size) return [];
 	return [[...info.exact]];
 }
+let utf16Decoder: TextDecoder | null = null;
 function codesToString(codes: ArrayLike<number>): string {
+	const len = codes.length;
+	if (len === 0) return '';
+	if (len < 4096) {
+		return Array.isArray(codes)
+			? String.fromCharCode(...codes)
+			: String.fromCharCode(...Array.from(codes));
+	}
+	const units = new Uint16Array(len);
+	let hasSurrogate = false;
+	for (let i = 0; i < len; i++) {
+		const code = codes[i];
+		if ((code & 0xf800) === 0xd800) hasSurrogate = true;
+		units[i] = code;
+	}
+	if (!hasSurrogate) {
+		if (!utf16Decoder) utf16Decoder = new TextDecoder('utf-16le');
+		return utf16Decoder.decode(units);
+	}
 	let out = '';
-	for (let i = 0; i < codes.length; i += 0x8000) {
-		const end = Math.min(i + 0x8000, codes.length);
+	for (let i = 0; i < len; i += 0x8000) {
+		const end = Math.min(i + 0x8000, len);
 		const chunk = new Array<number>(end - i);
 		for (let j = i; j < end; j++) chunk[j - i] = codes[j];
 		out += String.fromCharCode(...chunk);
