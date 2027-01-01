@@ -4325,6 +4325,60 @@ export class VirtualCanvasRenderingContext2D {
 				return;
 			}
 			const invSrcA = 1 - srcA;
+			if (
+				!clipMask &&
+				IS_LITTLE_ENDIAN &&
+				(buf.byteOffset & 3) === 0 &&
+				(buf.byteLength & 3) === 0
+			) {
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const srA = sr * srcA;
+				const sgA = sg * srcA;
+				const sbA = sb * srcA;
+				const packedSrc =
+					((saByte << 24) |
+						((sb & 255) << 16) |
+						((sg & 255) << 8) |
+						(sr & 255)) >>>
+					0;
+				for (let py = yStart; py <= yEnd; py++) {
+					const row = py * cw;
+					for (let px = xStart; px <= xEnd; px++) {
+						const pIdx = row + px;
+						const dp = u32[pIdx];
+						const da = dp >>> 24;
+						if (da === 0) {
+							u32[pIdx] = packedSrc;
+						} else if (da === 255) {
+							const r = (srA + (dp & 255) * invSrcA + 0.5) | 0;
+							const g = (sgA + ((dp >>> 8) & 255) * invSrcA + 0.5) | 0;
+							const b = (sbA + ((dp >>> 16) & 255) * invSrcA + 0.5) | 0;
+							u32[pIdx] = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+						} else {
+							const dstA = da / 255;
+							const dstW = dstA * invSrcA;
+							const outA = srcA + dstW;
+							const invOutA = 1 / outA;
+							const r = clampByte((srA + (dp & 255) * dstW) * invOutA);
+							const g = clampByte((sgA + ((dp >>> 8) & 255) * dstW) * invOutA);
+							const b = clampByte(
+								(sbA + ((dp >>> 16) & 255) * dstW) * invOutA,
+							);
+							u32[pIdx] =
+								((clampByte(outA * 255) << 24) |
+									(b << 16) |
+									(g << 8) |
+									r) >>>
+								0;
+						}
+					}
+				}
+				return;
+			}
 			for (let py = yStart; py <= yEnd; py++) {
 				const row = py * cw;
 				for (let px = xStart; px <= xEnd; px++) {
