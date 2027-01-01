@@ -621,11 +621,22 @@ export const IMPORTED_META = 'imported-scripts';
  * in `js/`
  */
 export function serviceWorkerPage(script: string): string {
+	const q = script.indexOf('?');
+	const h = script.indexOf('#');
+	let end = script.length;
+	if (q !== -1 && q < end) end = q;
+	if (h !== -1 && h < end) end = h;
+	const path = end === script.length ? script : script.slice(0, end);
+	const parts = path.split('/');
 	const folder: string[] = [];
-	for (const part of script.split(/[?#]/)[0].split('/').slice(0, -1))
+	const last = parts.length - 1;
+	for (let i = 0; i < last; i++) {
+		const part = parts[i];
 		if (part === '..') folder.pop();
 		else if (part && part !== '.') folder.push(part);
-	return [...folder, SERVICE_WORKER_PAGE].join('/');
+	}
+	if (folder.length === 0) return SERVICE_WORKER_PAGE;
+	return `${folder.join('/')}/${SERVICE_WORKER_PAGE}`;
 }
 
 /** the worker's route for an extension context's calls (`<directory>extapi`) */

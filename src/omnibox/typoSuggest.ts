@@ -350,6 +350,41 @@ function buildSuggestedUrl(
  * suggested corrected URL if a punctuation typo, TLD typo, or close fuzzy
  * match against known sites / bookmarks / history is found.
  */
+function rawHostHasDot(input: string): boolean {
+	const len = input.length;
+	let start = 0;
+	while (start < len && input.charCodeAt(start) <= 32) start++;
+	if (
+		start + 6 < len &&
+		(input.charCodeAt(start) | 32) === 104 &&
+		(input.charCodeAt(start + 1) | 32) === 116 &&
+		(input.charCodeAt(start + 2) | 32) === 116 &&
+		(input.charCodeAt(start + 3) | 32) === 112
+	) {
+		if (
+			start + 7 < len &&
+			(input.charCodeAt(start + 4) | 32) === 115 &&
+			input.charCodeAt(start + 5) === 58 &&
+			input.charCodeAt(start + 6) === 47 &&
+			input.charCodeAt(start + 7) === 47
+		) {
+			start += 8;
+		} else if (
+			input.charCodeAt(start + 4) === 58 &&
+			input.charCodeAt(start + 5) === 47 &&
+			input.charCodeAt(start + 6) === 47
+		) {
+			start += 7;
+		}
+	}
+	for (let i = start; i < len; i++) {
+		const c = input.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) return false;
+		if (c === 46) return true;
+	}
+	return false;
+}
+
 export function suggestUrlTypo(
 	input: string,
 	options?: TypoSuggestOptions,
@@ -358,12 +393,7 @@ export function suggestUrlTypo(
 	if (!parsed) return null;
 
 	const { scheme, rawHost, port, suffix } = parsed;
-	const hadSlashTldFix =
-		!input
-			.trim()
-			.replace(/^https?:\/\//i, '')
-			.split(/[/?#]/, 1)[0]
-			.includes('.') && rawHost.includes('.');
+	const hadSlashTldFix = !rawHostHasDot(input) && rawHost.includes('.');
 
 	const { host: cleaned, fixedPunctuation, fixedTld } = cleanHostname(rawHost);
 	const bareCleaned = cleaned.startsWith('www.') ? cleaned.slice(4) : cleaned;

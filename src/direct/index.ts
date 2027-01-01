@@ -273,6 +273,13 @@ const RE_CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi;
 const RE_CSS_IMPORT =
 	/@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)|"([^"]*)"|'([^']*)')([^;]*);/gi;
 
+function normalizeScriptType(raw: string | null): string {
+	if (!raw) return '';
+	if (raw === 'module' || raw === 'text/javascript') return raw;
+	const semi = raw.indexOf(';');
+	return (semi === -1 ? raw : raw.slice(0, semi)).trim().toLowerCase();
+}
+
 function extractTagAttr(attrs: string, targetLower: string): string | null {
 	RE_ATTR.lastIndex = 0;
 	let m: RegExpExecArray | null;
@@ -460,10 +467,12 @@ function replaceCssUrlsSafe(
 	);
 }
 
-const WARM_ATTR_TYPE_RE = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const WARM_ATTR_TYPE_RE =
+	/(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const WARM_ATTR_SRC_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const WARM_ATTR_REL_RE = /(?:^|\s)rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-const WARM_ATTR_HREF_RE = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const WARM_ATTR_HREF_RE =
+	/(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const WARM_ATTR_DATA_SRC_RE =
 	/(?:^|\s)data-src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const WARM_ATTR_DATA_LAZY_SRC_RE =
@@ -1237,10 +1246,9 @@ class DirectLoaderImpl implements DirectLoader {
 				}
 				// Branch 1: <script ...>...</script>
 				if (scriptAttrs !== undefined) {
-					const rawType = (extractTagAttr(scriptAttrs, 'type') ?? '')
-						.split(';')[0]!
-						.trim()
-						.toLowerCase();
+					const rawType = normalizeScriptType(
+						extractTagAttr(scriptAttrs, 'type'),
+					);
 					if (!JS_MIME_TYPES.has(rawType)) {
 						return `<script${this.obfuscateSimpleTagAttrs(scriptAttrs, baseUrl)}>${scriptBody ?? ''}</script>`;
 					}
@@ -1355,10 +1363,7 @@ class DirectLoaderImpl implements DirectLoader {
 				if (lowerTag === 'script') {
 					// Unclosed or self-closing <script src="..."> that missed Branch 1:
 					// never emit a raw external src attribute to the browser.
-					const rawType = (extractTagAttr(tagAttrs, 'type') ?? '')
-						.split(';')[0]!
-						.trim()
-						.toLowerCase();
+					const rawType = normalizeScriptType(extractTagAttr(tagAttrs, 'type'));
 					if (!JS_MIME_TYPES.has(rawType)) return full;
 					const rawSrc = extractTagAttr(tagAttrs, 'src');
 					if (rawSrc !== null) {
@@ -1561,10 +1566,9 @@ class DirectLoaderImpl implements DirectLoader {
 			const inlineStyle = m[4] ?? m[5];
 
 			if (scriptAttrs !== undefined) {
-				const rawType = (extractTagAttr(scriptAttrs, 'type') ?? '')
-					.split(';')[0]!
-					.trim()
-					.toLowerCase();
+				const rawType = normalizeScriptType(
+					extractTagAttr(scriptAttrs, 'type'),
+				);
 				if (!JS_MIME_TYPES.has(rawType)) continue;
 				const rawSrc = extractTagAttr(scriptAttrs, 'src');
 				if (rawSrc === null) continue;
