@@ -1035,7 +1035,13 @@ export function frameOfSource<F extends { element: HTMLIFrameElement }>(
 /** keep `client` in `clients`, the oldest dropped past 64 (NavigateInfo.isolation) */
 export function keepClient(clients: Set<string>, client: string) {
 	clients.delete(client);
-	if (clients.size >= 64) clients.delete(clients.values().next().value!);
+	if (clients.size >= 64) {
+		let removed = 0;
+		for (const oldest of clients.values()) {
+			clients.delete(oldest);
+			if (++removed >= 8) break;
+		}
+	}
 	clients.add(client);
 }
 

@@ -697,8 +697,13 @@ export default class Http3Transport implements ProxyTransport {
 				);
 		}
 		if (usable) {
-			if (this.#baseUsed.size >= 512)
-				this.#baseUsed.delete(this.#baseUsed.values().next().value!);
+			if (this.#baseUsed.size >= 512) {
+				let removed = 0;
+				for (const oldest of this.#baseUsed.values()) {
+					this.#baseUsed.delete(oldest);
+					if (++removed >= 64) break;
+				}
+			}
 			this.#baseUsed.add(key);
 			// the base transport may have answered over a new wisp connection
 			this.#currentRelay();
