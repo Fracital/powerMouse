@@ -3,6 +3,7 @@
 // real-world website scripts can execute inside VdomWorkerRuntime without
 // touching host globals. Zero side effects on module import.
 
+import { decodeBase64 } from '../base64';
 import { fastCanonicalOrigin } from '../urlShape';
 import { lowerCompartmentScript } from '../realm/compartmentLowerer';
 import { VirtualCookieJar } from '../realm/environment';
@@ -10913,16 +10914,13 @@ export function installWorkerDomGlobals(
 			'application/octet-stream';
 		try {
 			if (isBase64) {
-				const clean = payload.replace(/\s+/g, '');
-				if (typeof globalThis.atob === 'function') {
-					const bin = globalThis.atob(clean);
-					const bytes = new Uint8Array(bin.length);
-					for (let i = 0; i < bin.length; i++) {
-						bytes[i] = bin.charCodeAt(i) & 0xff;
-					}
-					return { bytes, contentType };
+				const clean = /\s/.test(payload)
+					? payload.replace(/\s+/g, '')
+					: payload;
+				if (clean.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) {
+					return null;
 				}
-				return null;
+				return { bytes: decodeBase64(clean), contentType };
 			}
 			const decoded = decodeURIComponent(payload);
 			const bytes = sharedUtf8Encoder.encode(decoded);
