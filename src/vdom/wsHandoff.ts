@@ -43,9 +43,9 @@ export function encodeHandoffWireFrame(
 	opcode: number,
 	payload: Uint8Array,
 ): ArrayBuffer {
-	const buf = new ArrayBuffer(5 + payload.byteLength);
-	const out = new Uint8Array(buf);
 	const len = payload.byteLength >>> 0;
+	const buf = new ArrayBuffer(5 + len);
+	const out = new Uint8Array(buf);
 	out[0] = opcode & 0xff;
 	out[1] = len & 0xff;
 	out[2] = (len >>> 8) & 0xff;
