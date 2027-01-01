@@ -439,7 +439,7 @@ export function metaHints(markup: string): {
 	if (!HINT_META_RE.test(scope)) return { accept: [], delegate: new Map() };
 	const accept: string[] = [];
 	const delegate = new Map<string, string[]>();
-	const metas = collectMetaTags(scope);
+	const metas = collectMetaTags(scope, true);
 	for (const tag of metas) {
 		if (!HINT_META_RE.test(tag)) continue;
 		const equiv = metaAttr(tag, 'http-equiv')?.trim().toLowerCase();
