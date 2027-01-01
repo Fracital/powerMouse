@@ -88,6 +88,10 @@ function normalizeZero(v: number): number {
 // ---------------------------------------------------------------------------
 
 export class VirtualDOMPointReadOnly {
+	get [Symbol.toStringTag](): string {
+		return 'DOMPointReadOnly';
+	}
+
 	protected _x: number;
 	protected _y: number;
 	protected _z: number;
@@ -144,6 +148,10 @@ export class VirtualDOMPointReadOnly {
 }
 
 export class VirtualDOMPoint extends VirtualDOMPointReadOnly {
+	override get [Symbol.toStringTag](): string {
+		return 'DOMPoint';
+	}
+
 	constructor(x = 0, y = 0, z = 0, w = 1) {
 		super(x, y, z, w);
 	}
@@ -549,6 +557,10 @@ function matrixFromInit(init?: VirtualDOMMatrixInit): {
 }
 
 export class VirtualDOMMatrixReadOnly {
+	get [Symbol.toStringTag](): string {
+		return 'DOMMatrixReadOnly';
+	}
+
 	protected _m: Float64Array;
 	protected _is2D: boolean;
 
@@ -902,6 +914,10 @@ export class VirtualDOMMatrixReadOnly {
 }
 
 export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
+	override get [Symbol.toStringTag](): string {
+		return 'DOMMatrix';
+	}
+
 	constructor(init?: string | number[] | VirtualDOMMatrixInit) {
 		super(init);
 	}
@@ -1261,16 +1277,24 @@ function toCanvasLong(value: number): number {
 	return Number.isFinite(n) ? Math.trunc(n) : 0;
 }
 
-function createIndexSizeError(message: string): Error {
+function createDomError(message: string, name: string): Error {
 	if (typeof DOMException === 'function') {
-		return new DOMException(message, 'IndexSizeError');
+		return new DOMException(message, name);
 	}
 	const err = new Error(message);
-	err.name = 'IndexSizeError';
+	err.name = name;
 	return err;
 }
 
+function createIndexSizeError(message: string): Error {
+	return createDomError(message, 'IndexSizeError');
+}
+
 export class VirtualImageData {
+	get [Symbol.toStringTag](): string {
+		return 'ImageData';
+	}
+
 	readonly width: number;
 	readonly height: number;
 	readonly data: Uint8ClampedArray;
@@ -1285,16 +1309,21 @@ export class VirtualImageData {
 		if (swOrData instanceof Uint8ClampedArray) {
 			const sw = Math.floor(shOrSw);
 			if (!Number.isFinite(sw) || sw <= 0) {
-				throw new RangeError('ImageData width must be a positive integer');
+				throw createIndexSizeError(
+					'ImageData width must be a positive integer',
+				);
 			}
 			if (swOrData.length === 0 || swOrData.length % 4 !== 0) {
-				throw new RangeError(
+				throw createDomError(
 					'ImageData byte length must be a positive multiple of 4',
+					'InvalidStateError',
 				);
 			}
 			const totalPixels = swOrData.length / 4;
 			if (totalPixels % sw !== 0) {
-				throw new RangeError('ImageData length is not a multiple of 4 * width');
+				throw createIndexSizeError(
+					'ImageData length is not a multiple of 4 * width',
+				);
 			}
 			const computedSh = totalPixels / sw;
 			let sh = computedSh;
@@ -1302,7 +1331,7 @@ export class VirtualImageData {
 			if (typeof shOrSettings === 'number') {
 				sh = Math.floor(shOrSettings);
 				if (sh !== computedSh) {
-					throw new RangeError(
+					throw createIndexSizeError(
 						`ImageData height ${sh} does not match data length for width ${sw}`,
 					);
 				}
@@ -1317,7 +1346,7 @@ export class VirtualImageData {
 			const sw = Math.floor(swOrData);
 			const sh = Math.floor(shOrSw);
 			if (!Number.isFinite(sw) || sw <= 0 || !Number.isFinite(sh) || sh <= 0) {
-				throw new RangeError(
+				throw createIndexSizeError(
 					'ImageData width and height must be positive integers',
 				);
 			}
@@ -1334,6 +1363,10 @@ export class VirtualImageData {
 }
 
 export class VirtualImageBitmap implements VirtualCanvasPixelSource {
+	get [Symbol.toStringTag](): string {
+		return 'ImageBitmap';
+	}
+
 	private _width: number;
 	private _height: number;
 	private _data: Uint8ClampedArray;
@@ -1522,6 +1555,10 @@ function isIdentity2D(m: ArrayLike<number>): boolean {
 }
 
 export class VirtualPath2D {
+	get [Symbol.toStringTag](): string {
+		return 'Path2D';
+	}
+
 	private _subpaths: Subpath[] = [];
 
 	constructor(path?: VirtualPath2D | string) {
@@ -3076,6 +3113,10 @@ function serializeColor(c: RGBA): string {
 }
 
 export class VirtualCanvasGradient {
+	get [Symbol.toStringTag](): string {
+		return 'CanvasGradient';
+	}
+
 	readonly kind: 'linear' | 'radial' | 'conic';
 	readonly params: number[];
 	private _stops: Array<{ offset: number; color: RGBA }> = [];
@@ -3154,6 +3195,10 @@ export class VirtualCanvasGradient {
 }
 
 export class VirtualCanvasPattern {
+	get [Symbol.toStringTag](): string {
+		return 'CanvasPattern';
+	}
+
 	readonly source: VirtualCanvasPixelSource;
 	readonly repetition: string;
 	private _transform: VirtualDOMMatrix = new VirtualDOMMatrix();
@@ -3207,6 +3252,10 @@ export class VirtualCanvasPattern {
 }
 
 export class VirtualTextMetrics {
+	get [Symbol.toStringTag](): string {
+		return 'TextMetrics';
+	}
+
 	readonly width: number;
 	readonly actualBoundingBoxLeft: number;
 	readonly actualBoundingBoxRight: number;
@@ -3399,6 +3448,10 @@ interface CanvasOwner extends VirtualCanvasPixelSource {
 }
 
 export class VirtualCanvasRenderingContext2D {
+	get [Symbol.toStringTag](): string {
+		return 'CanvasRenderingContext2D';
+	}
+
 	readonly canvas: CanvasOwner;
 	private _attributes: VirtualContext2DAttributes;
 	private _state: Context2DState;
@@ -5827,6 +5880,10 @@ function normalizeCanvasDim(value: number): number {
 }
 
 export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
+	get [Symbol.toStringTag](): string {
+		return 'OffscreenCanvas';
+	}
+
 	private _width: number;
 	private _height: number;
 	private _pixels: Uint8ClampedArray;
@@ -5915,6 +5972,10 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 }
 
 export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLCanvasElement';
+	}
+
 	readonly tagName = 'CANVAS';
 	private _width: number;
 	private _height: number;
