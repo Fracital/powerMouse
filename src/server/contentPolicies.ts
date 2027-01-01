@@ -60,7 +60,6 @@ const ignore = () => {};
 const FRAME_DIRECTIVES = ['form-action', 'frame-src'];
 const FORM_DIRECTIVES = ['form-action'];
 const KEYWORD_SOURCE_RE = /^'(?!nonce-|sha)/i;
-const KNOWN_XFO = ['deny', 'allowall', 'sameorigin'];
 
 const withoutHash = (url: string) => {
 	const hash = url.indexOf('#');
@@ -652,10 +651,44 @@ export function refusesAncestors(
 		if (single === 'deny') return true;
 		return single === 'sameorigin' && ancestors.some((o) => o !== url.origin);
 	}
-	const values = new Set(
-		raw.split(',').map((value) => value.trim().toLowerCase()),
-	);
-	if (values.size > 1) return KNOWN_XFO.some((value) => values.has(value));
-	if (values.has('deny')) return true;
-	return values.has('sameorigin') && ancestors.some((o) => o !== url.origin);
+	let start = 0;
+	let first: string | null = null;
+	let multi = false;
+	let sawDeny = false;
+	let sawSameOrigin = false;
+	let sawAllowAll = false;
+	const len = raw.length;
+	while (start <= len) {
+		const comma = raw.indexOf(',', start);
+		const end = comma === -1 ? len : comma;
+		let s = start;
+		let e = end;
+		while (s < e) {
+			const c = raw.charCodeAt(s);
+			if (c === 32 || (c >= 9 && c <= 13)) s++;
+			else break;
+		}
+		while (e > s) {
+			const c = raw.charCodeAt(e - 1);
+			if (c === 32 || (c >= 9 && c <= 13)) e--;
+			else break;
+		}
+		const val =
+			s < e && (raw.charCodeAt(s) >= 128 || raw.charCodeAt(e - 1) >= 128)
+				? raw.slice(s, e).trim().toLowerCase()
+				: raw.slice(s, e).toLowerCase();
+		if (!multi) {
+			if (first === null) first = val;
+			else if (val !== first) multi = true;
+		}
+		if (val === 'deny') sawDeny = true;
+		else if (val === 'sameorigin') sawSameOrigin = true;
+		else if (val === 'allowall') sawAllowAll = true;
+		if (multi && (sawDeny || sawSameOrigin || sawAllowAll)) return true;
+		if (comma === -1) break;
+		start = comma + 1;
+	}
+	if (multi) return false;
+	if (sawDeny) return true;
+	return sawSameOrigin && ancestors.some((o) => o !== url.origin);
 }
