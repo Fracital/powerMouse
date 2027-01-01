@@ -1829,6 +1829,22 @@ const EXTRA_SUPPORTED_CSS_PROPS = new Set([
 	'y',
 ]);
 
+const ENUM_CSS_VALUES: Record<string, ReadonlySet<string>> = {
+	position: new Set(['static', 'relative', 'absolute', 'fixed', 'sticky']),
+	'container-type': new Set(['normal', 'size', 'inline-size']),
+	visibility: new Set(['visible', 'hidden', 'collapse']),
+	'box-sizing': new Set(['content-box', 'border-box']),
+	'flex-direction': new Set(['row', 'row-reverse', 'column', 'column-reverse']),
+	'text-wrap': new Set(['wrap', 'nowrap', 'balance', 'pretty', 'stable']),
+};
+const isCssWideKeyword = (val: string): boolean =>
+	val === 'initial' ||
+	val === 'inherit' ||
+	val === 'unset' ||
+	val === 'revert' ||
+	val === 'revert-layer';
+const IMPORTANT_CSS_SUFFIX_RE = /\s*!important\s*$/;
+
 function isBridgeAsciiDigits(s: string): boolean {
 	const len = s.length;
 	if (len === 0) return false;
@@ -14777,26 +14793,6 @@ export function installWorkerDomGlobals(
 	});
 
 	// Enhanced CSS namespace with modern CSS.supports(prop, val) & conditionText accuracy.
-	const ENUM_CSS_VALUES: Record<string, ReadonlySet<string>> = {
-		position: new Set(['static', 'relative', 'absolute', 'fixed', 'sticky']),
-		'container-type': new Set(['normal', 'size', 'inline-size']),
-		visibility: new Set(['visible', 'hidden', 'collapse']),
-		'box-sizing': new Set(['content-box', 'border-box']),
-		'flex-direction': new Set([
-			'row',
-			'row-reverse',
-			'column',
-			'column-reverse',
-		]),
-		'text-wrap': new Set(['wrap', 'nowrap', 'balance', 'pretty', 'stable']),
-	};
-	const isCssWideKeyword = (val: string): boolean =>
-		val === 'initial' ||
-		val === 'inherit' ||
-		val === 'unset' ||
-		val === 'revert' ||
-		val === 'revert-layer';
-	const IMPORTANT_CSS_SUFFIX_RE = /\s*!important\s*$/;
 	const supportsEnhancedPropVal = (prop: string, val: string): boolean => {
 		const p = String(prop).trim();
 		const v = String(val).trim();
@@ -14826,7 +14822,7 @@ export function installWorkerDomGlobals(
 		if (VirtualCSS.supports(p, v)) return true;
 		if (
 			EXTRA_SUPPORTED_CSS_PROPS.has(lowerProp) ||
-			EXTRA_SUPPORTED_CSS_PROPS.has(unprefixed)
+			(unprefixed !== lowerProp && EXTRA_SUPPORTED_CSS_PROPS.has(unprefixed))
 		) {
 			// Ensure balanced delimiters and no stray braces/semicolons
 			let depth = 0;
