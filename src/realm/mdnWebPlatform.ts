@@ -2073,7 +2073,10 @@ function extractBody(body: VirtualBodyInit | undefined): {
 			contentType: 'text/plain;charset=UTF-8',
 		};
 	}
-	if (body instanceof VirtualURLSearchParams) {
+	if (
+		body instanceof VirtualURLSearchParams ||
+		(typeof URLSearchParams === 'function' && body instanceof URLSearchParams)
+	) {
 		return {
 			bytes: encodeUtf8(body.toString()),
 			contentType: 'application/x-www-form-urlencoded;charset=UTF-8',
