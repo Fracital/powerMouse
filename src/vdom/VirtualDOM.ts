@@ -6939,12 +6939,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this._ownerDocument._detachedClassVersion++;
 			}
 		}
-		if (
-			this._ownerDocument &&
-			this._ownerDocument._attrQueryNames.size > 0 &&
-			this.isConnected
-		) {
-			this._ownerDocument._bumpAttrCache(key);
+		if (this._ownerDocument && this._ownerDocument._attrQueryNames.size > 0) {
+			if (this.isConnected) {
+				this._ownerDocument._bumpAttrCache(key);
+			} else if (
+				this._ownerDocument._detachedAttrCache !== null &&
+				this._ownerDocument._attrQueryNames.has(key)
+			) {
+				this._ownerDocument._detachedAttrVersion++;
+			}
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this._ownerDocument?._markBaseElementDirty();
@@ -7110,12 +7113,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this._ownerDocument._detachedClassVersion++;
 			}
 		}
-		if (
-			this._ownerDocument &&
-			this._ownerDocument._attrQueryNames.size > 0 &&
-			this.isConnected
-		) {
-			this._ownerDocument._bumpAttrCache(key);
+		if (this._ownerDocument && this._ownerDocument._attrQueryNames.size > 0) {
+			if (this.isConnected) {
+				this._ownerDocument._bumpAttrCache(key);
+			} else if (
+				this._ownerDocument._detachedAttrCache !== null &&
+				this._ownerDocument._attrQueryNames.has(key)
+			) {
+				this._ownerDocument._detachedAttrVersion++;
+			}
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this._ownerDocument?._markBaseElementDirty();
