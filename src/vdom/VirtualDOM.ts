@@ -8187,14 +8187,23 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			return;
 		}
 		this._removeAllChildren();
-		const lines = text.split(/\r\n|\r|\n/);
-		for (let i = 0; i < lines.length; i++) {
-			if (lines[i].length > 0) {
-				this.appendChild(doc.createTextNode(lines[i]));
-			}
-			if (i < lines.length - 1) {
+		let start = 0;
+		const len = text.length;
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c === 13 || c === 10) {
+				if (i > start) {
+					this.appendChild(doc.createTextNode(text.slice(start, i)));
+				}
 				this.appendChild(doc.createElement('br'));
+				if (c === 13 && i + 1 < len && text.charCodeAt(i + 1) === 10) {
+					i++;
+				}
+				start = i + 1;
 			}
+		}
+		if (start < len) {
+			this.appendChild(doc.createTextNode(text.slice(start)));
 		}
 	}
 
