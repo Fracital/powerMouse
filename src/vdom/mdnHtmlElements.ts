@@ -3706,12 +3706,11 @@ export class VirtualHTMLOptionElement extends VirtualHTMLElement {
 	}
 
 	get selected(): boolean {
-		if (this._hasExplicitSelected()) return true;
 		const select = this.getParentSelect();
 		if (select && !select.multiple) {
-			return select._isImplicitlySelected(this);
+			return select.selectedOptions[0] === this;
 		}
-		return false;
+		return this._hasExplicitSelected();
 	}
 
 	set selected(value: boolean) {
@@ -3962,13 +3961,19 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 
 	private _selectedIndexOf(opts: VirtualHTMLOptionElement[]): number {
 		if (opts.length === 0) return -1;
+		if (!this.multiple) {
+			for (let i = opts.length - 1; i >= 0; i--) {
+				if (opts[i]._hasExplicitSelected()) return i;
+			}
+			if (!this._explicitNoneSelected) {
+				for (let i = 0; i < opts.length; i++) {
+					if (!isFormControlDisabled(opts[i])) return i;
+				}
+			}
+			return -1;
+		}
 		for (let i = 0; i < opts.length; i++) {
 			if (opts[i]._hasExplicitSelected()) return i;
-		}
-		if (!this.multiple && !this._explicitNoneSelected) {
-			for (let i = 0; i < opts.length; i++) {
-				if (!isFormControlDisabled(opts[i])) return i;
-			}
 		}
 		return -1;
 	}
