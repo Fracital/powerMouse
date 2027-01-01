@@ -170,25 +170,27 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 	const n = raw.length;
 	let i = 0;
 	while (i < n) {
-		// Skip leading ASCII whitespace and stray commas
 		while (i < n && (raw.charCodeAt(i) <= 32 || raw.charCodeAt(i) === 44)) i++;
 		if (i >= n) break;
-		// Collect URL token
 		const urlStart = i;
-		const isData = raw.slice(i, i + 5).toLowerCase() === 'data:';
+		const c0 = raw.charCodeAt(i) | 32;
+		const isData =
+			c0 === 100 &&
+			i + 5 <= n &&
+			(raw.charCodeAt(i + 1) | 32) === 97 &&
+			(raw.charCodeAt(i + 2) | 32) === 116 &&
+			(raw.charCodeAt(i + 3) | 32) === 97 &&
+			raw.charCodeAt(i + 4) === 58;
 		while (i < n && raw.charCodeAt(i) > 32) {
 			if (!isData && raw.charCodeAt(i) === 44) break;
 			i++;
 		}
-		let rawUrl = raw.slice(urlStart, i);
+		const rawUrl = raw.slice(urlStart, i);
 		let descriptor = '';
 		if (i < n && raw.charCodeAt(i) === 44) {
-			// Comma terminated the URL with no descriptor
 			i++;
 		} else {
-			// Skip whitespace between URL and descriptor
 			while (i < n && raw.charCodeAt(i) <= 32) i++;
-			// Collect descriptor up to next unparenthesized comma
 			const descStart = i;
 			let inParens = false;
 			while (i < n) {
@@ -198,10 +200,12 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 				else if (ch === 44 && !inParens) break;
 				i++;
 			}
-			descriptor = raw.slice(descStart, i).trim();
+			let descEnd = i;
+			while (descEnd > descStart && raw.charCodeAt(descEnd - 1) <= 32)
+				descEnd--;
+			if (descEnd > descStart) descriptor = raw.slice(descStart, descEnd);
 			if (i < n && raw.charCodeAt(i) === 44) i++;
 		}
-		rawUrl = rawUrl.trim();
 		if (!rawUrl) continue;
 		const resolved = resolveMaybe(rawUrl, baseUrl);
 		out.push({ url: resolved ?? rawUrl, descriptor });
