@@ -151,7 +151,6 @@ const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
 	'co.kr',
 ]);
 
-
 function extractHostname(rawUrl: string): string {
 	const fast = fastCanonicalHost(rawUrl);
 	if (fast !== null) return fast;
@@ -510,45 +509,74 @@ export function parseErrorFrame(payload: Uint8Array): {
 
 const EMPTY_BYTES = new Uint8Array(0);
 
+const TLV_SHRINK_THRESHOLD = 65536;
+
 /** Streaming TLV reassembler for frames split across or coalesced in DATA packets. */
 export class TlvDecoder {
 	#buf: Uint8Array = EMPTY_BYTES;
+	#len = 0;
 
 	push(chunk: Uint8Array): { type: number; payload: Uint8Array }[] {
 		const chunkLen = chunk.byteLength;
 		if (chunkLen === 0) return [];
-		if (this.#buf.byteLength === 0) {
+		let buf: Uint8Array;
+		let bufLen: number;
+		let fromBuf = false;
+		if (this.#len === 0) {
 			if (chunkLen >= 5) {
 				const len = readU32LE(chunk, 1);
 				if (5 + len === chunkLen) {
 					return [{ type: chunk[0], payload: chunk.subarray(5, chunkLen) }];
 				}
 			}
-			this.#buf = chunk;
+			buf = chunk;
+			bufLen = chunkLen;
 		} else {
-			const merged = new Uint8Array(this.#buf.byteLength + chunkLen);
-			merged.set(this.#buf, 0);
-			merged.set(chunk, this.#buf.byteLength);
-			this.#buf = merged;
+			const needed = this.#len + chunkLen;
+			if (needed > this.#buf.byteLength) {
+				let cap = this.#buf.byteLength === 0 ? 1024 : this.#buf.byteLength;
+				while (cap < needed) cap *= 2;
+				const next = new Uint8Array(cap);
+				next.set(this.#buf.subarray(0, this.#len), 0);
+				this.#buf = next;
+			}
+			this.#buf.set(chunk, this.#len);
+			this.#len = needed;
+			buf = this.#buf;
+			bufLen = needed;
+			fromBuf = true;
 		}
 		const frames: { type: number; payload: Uint8Array }[] = [];
-		const buf = this.#buf;
-		const bufLen = buf.byteLength;
 		let off = 0;
 		while (off + 5 <= bufLen) {
 			const type = buf[off];
 			const len = readU32LE(buf, off + 1);
 			if (off + 5 + len > bufLen) break;
-			// Subarray is zero-copy when the entire packet is consumed on this pass
+			// Slice when backed by #buf so returned payloads stay detached across future writes
 			const payload =
-				off + 5 + len === bufLen && frames.length === 0
+				!fromBuf && off + 5 + len === bufLen && frames.length === 0
 					? buf.subarray(off + 5, off + 5 + len)
 					: buf.slice(off + 5, off + 5 + len);
 			frames.push({ type, payload });
 			off += 5 + len;
 		}
-		if (off > 0) {
-			this.#buf = off === bufLen ? EMPTY_BYTES : buf.slice(off);
+		const rem = bufLen - off;
+		if (rem === 0) {
+			this.#len = 0;
+			if (this.#buf.byteLength > TLV_SHRINK_THRESHOLD) {
+				this.#buf = EMPTY_BYTES;
+			}
+		} else if (!fromBuf) {
+			if (rem > this.#buf.byteLength) {
+				let cap = this.#buf.byteLength === 0 ? 1024 : this.#buf.byteLength;
+				while (cap < rem) cap *= 2;
+				this.#buf = new Uint8Array(cap);
+			}
+			this.#buf.set(buf.subarray(off, bufLen), 0);
+			this.#len = rem;
+		} else if (off > 0) {
+			this.#buf.copyWithin(0, off, bufLen);
+			this.#len = rem;
 		}
 		return frames;
 	}
