@@ -82,7 +82,14 @@ function readRawTextTag(text: string, start: number, end: number): string {
 }
 
 function startsWithIgnoreCase(text: string, at: number, what: string) {
-	return text.slice(at, at + what.length).toLowerCase() === what;
+	const len = what.length;
+	if (at + len > text.length) return false;
+	for (let k = 0; k < len; k++) {
+		const c = text.charCodeAt(at + k);
+		const lower = c >= 65 && c <= 90 ? c + 32 : c;
+		if (lower !== what.charCodeAt(k)) return false;
+	}
+	return true;
 }
 
 /**
@@ -287,16 +294,18 @@ export function completeLength(text: string): number {
 				else state = State.BogusComment;
 				break;
 			}
-			case State.BogusComment:
-				if (c === 62) state = State.Data;
-				i++;
+			case State.BogusComment: {
+				const end = text.indexOf('>', i);
+				if (end === -1) return anchor;
+				i = end + 1;
+				state = State.Data;
 				break;
+			}
 			case State.Comment: {
 				// ends at the first `>` preceded by `--` or `--!`, the opener's
 				// dashes included (`<!-->` and `<!--->` are whole comments)
-				let j = i;
-				for (; j < n; j++) {
-					if (text.charCodeAt(j) !== 62) continue;
+				let j = text.indexOf('>', i);
+				while (j !== -1) {
 					if (
 						(j - anchor >= 4 &&
 							text.charCodeAt(j - 1) === 45 &&
@@ -307,8 +316,9 @@ export function completeLength(text: string): number {
 							text.charCodeAt(j - 3) === 45)
 					)
 						break;
+					j = text.indexOf('>', j + 1);
 				}
-				if (j >= n) return anchor;
+				if (j === -1) return anchor;
 				i = j + 1;
 				state = State.Data;
 				break;
