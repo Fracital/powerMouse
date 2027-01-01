@@ -320,38 +320,29 @@ const sharedScopedPrepareStackTrace = (
 	sites: CallSiteLike[],
 ): string => formatGuestCallSites(err, sites, activeStackPageUrlProvider);
 
-/** @internal */
-export function withScopedStackSanitizer<T>(
-	fn: () => T,
+function sanitizeErrorStackInPlace(
+	err: Error,
 	getPageUrl?: () => string,
-): T {
-	// Fast path for non-V8 runtimes (e.g. js2wasm) where Error.prepareStackTrace
-	// is never invoked by the engine: avoid per-call Object.defineProperty and
-	// closure allocations on the bump heap, sanitizing only if fn() throws.
-	if (!HAS_V8_CAPTURE_STACK_TRACE) {
-		try {
-			return fn();
-		} catch (err) {
-			if (err instanceof Error) {
-				try {
-					const sanitized = sanitizeGuestStackTrace(
-						String(err.stack ?? ''),
-						getPageUrl,
-					);
-					Object.defineProperty(err, 'stack', {
-						value: sanitized,
-						writable: true,
-						enumerable: false,
-						configurable: true,
-					});
-				} catch {
-					// Ignore non-configurable stack properties.
-				}
-			}
-			throw err;
-		}
+): void {
+	try {
+		const sanitized = sanitizeGuestStackTrace(
+			String(err.stack ?? ''),
+			getPageUrl,
+		);
+		Object.defineProperty(err, 'stack', {
+			value: sanitized,
+			writable: true,
+			enumerable: false,
+			configurable: true,
+		});
+	} catch {
+		// Ignore non-configurable stack properties.
 	}
+}
 
+function enterScopedStackSanitizer(
+	getPageUrl?: () => string,
+): (() => string) | undefined {
 	const ErrorObj = Error as unknown as {
 		prepareStackTrace?: (err: Error, sites: CallSiteLike[]) => unknown;
 	};
@@ -376,7 +367,57 @@ export function withScopedStackSanitizer<T>(
 		}
 	}
 	activeStackSanitizerDepth++;
+	return prevProvider;
+}
 
+function exitScopedStackSanitizer(
+	prevProvider: (() => string) | undefined,
+): void {
+	const ErrorObj = Error as unknown as {
+		prepareStackTrace?: (err: Error, sites: CallSiteLike[]) => unknown;
+	};
+	activeStackSanitizerDepth--;
+	activeStackPageUrlProvider = prevProvider;
+	if (activeStackSanitizerDepth === 0) {
+		if (
+			hostPrepareStackInstalled &&
+			ErrorObj.prepareStackTrace === sharedScopedPrepareStackTrace
+		) {
+			if (prevHostPrepareStackDesc) {
+				Object.defineProperty(
+					ErrorObj,
+					'prepareStackTrace',
+					prevHostPrepareStackDesc,
+				);
+			} else {
+				delete ErrorObj.prepareStackTrace;
+			}
+		}
+		hostPrepareStackInstalled = false;
+		prevHostPrepareStackDesc = undefined;
+	}
+}
+
+/** @internal */
+export function withScopedStackSanitizer<T>(
+	fn: () => T,
+	getPageUrl?: () => string,
+): T {
+	// Fast path for non-V8 runtimes (e.g. js2wasm) where Error.prepareStackTrace
+	// is never invoked by the engine: avoid per-call Object.defineProperty and
+	// closure allocations on the bump heap, sanitizing only if fn() throws.
+	if (!HAS_V8_CAPTURE_STACK_TRACE) {
+		try {
+			return fn();
+		} catch (err) {
+			if (err instanceof Error) {
+				sanitizeErrorStackInPlace(err, getPageUrl);
+			}
+			throw err;
+		}
+	}
+
+	const prevProvider = enterScopedStackSanitizer(getPageUrl);
 	let thrownValue: unknown;
 	let didThrow = false;
 	try {
@@ -386,41 +427,9 @@ export function withScopedStackSanitizer<T>(
 		thrownValue = err;
 	} finally {
 		if (didThrow && thrownValue instanceof Error) {
-			try {
-				const sanitized = sanitizeGuestStackTrace(
-					String(thrownValue.stack ?? ''),
-					getPageUrl,
-				);
-				Object.defineProperty(thrownValue, 'stack', {
-					value: sanitized,
-					writable: true,
-					enumerable: false,
-					configurable: true,
-				});
-			} catch {
-				// Ignore non-configurable stack properties.
-			}
+			sanitizeErrorStackInPlace(thrownValue, getPageUrl);
 		}
-		activeStackSanitizerDepth--;
-		activeStackPageUrlProvider = prevProvider;
-		if (activeStackSanitizerDepth === 0) {
-			if (
-				hostPrepareStackInstalled &&
-				ErrorObj.prepareStackTrace === sharedScopedPrepareStackTrace
-			) {
-				if (prevHostPrepareStackDesc) {
-					Object.defineProperty(
-						ErrorObj,
-						'prepareStackTrace',
-						prevHostPrepareStackDesc,
-					);
-				} else {
-					delete ErrorObj.prepareStackTrace;
-				}
-			}
-			hostPrepareStackInstalled = false;
-			prevHostPrepareStackDesc = undefined;
-		}
+		exitScopedStackSanitizer(prevProvider);
 	}
 	throw thrownValue;
 }
@@ -459,10 +468,28 @@ function assignEventField(
 	if (event instanceof VirtualEvent) {
 		if (prop === 'target') {
 			event._target = value as VirtualEventTarget | null;
+			try {
+				event.target = value as VirtualEventTarget | null;
+				return;
+			} catch {
+				// Fall through to descriptor handling for non-writable overrides.
+			}
 		} else if (prop === 'currentTarget') {
 			event._currentTarget = value as VirtualEventTarget | null;
+			try {
+				event.currentTarget = value as VirtualEventTarget | null;
+				return;
+			} catch {
+				// Fall through to descriptor handling for non-writable overrides.
+			}
 		} else {
 			event._eventPhase = value as number;
+			try {
+				event.eventPhase = value as number;
+				return;
+			} catch {
+				// Fall through to descriptor handling for non-writable overrides.
+			}
 		}
 	}
 	try {
@@ -1046,80 +1073,59 @@ export class VirtualEventTarget {
 		const getPageUrl = HAS_V8_CAPTURE_STACK_TRACE
 			? () => this.resolveStackUrl()
 			: undefined;
+		const prevProvider = HAS_V8_CAPTURE_STACK_TRACE
+			? enterScopedStackSanitizer(getPageUrl)
+			: undefined;
 
-		for (let i = 0; i < snapshot.length; i++) {
-			if (event._immediatePropagationStopped) break;
-			const entry = snapshot[i];
-			if (entry.removed) continue;
-			if (phase === EVENT_PHASE.CAPTURING_PHASE && !entry.capture) continue;
-			if (phase === EVENT_PHASE.BUBBLING_PHASE && entry.capture) continue;
+		try {
+			for (let i = 0; i < snapshot.length; i++) {
+				if (event._immediatePropagationStopped) break;
+				const entry = snapshot[i];
+				if (entry.removed) continue;
+				if (phase === EVENT_PHASE.CAPTURING_PHASE && !entry.capture) continue;
+				if (phase === EVENT_PHASE.BUBBLING_PHASE && entry.capture) continue;
 
-			if (entry.once) {
-				this.removeEventListener(event.type, entry.listener, entry.capture);
-			}
-			const prevPassive = event._inPassiveListener;
-			if (entry.passive) event._inPassiveListener = true;
-			const isHandlerSlot = entry.handlerKey !== undefined;
-			try {
-				if (HAS_V8_CAPTURE_STACK_TRACE) {
-					withScopedStackSanitizer(() => {
-						if (typeof entry.listener === 'function') {
-							const result: unknown = entry.listener.call(currentTarget, event);
-							if (isHandlerSlot && result === false && event.type !== 'error') {
-								event.preventDefault();
-							}
-						} else {
-							entry.listener.handleEvent(event);
-						}
-					}, getPageUrl);
-				} else if (typeof entry.listener === 'function') {
-					const result: unknown = entry.listener.call(currentTarget, event);
-					if (isHandlerSlot && result === false && event.type !== 'error') {
-						event.preventDefault();
-					}
-				} else {
-					entry.listener.handleEvent(event);
+				if (entry.once) {
+					this.removeEventListener(event.type, entry.listener, entry.capture);
 				}
-			} catch (err) {
-				if (!HAS_V8_CAPTURE_STACK_TRACE && err instanceof Error) {
-					try {
-						const sanitized = sanitizeGuestStackTrace(
-							String(err.stack ?? ''),
-							() => this.resolveStackUrl(),
-						);
-						Object.defineProperty(err, 'stack', {
-							value: sanitized,
-							writable: true,
-							enumerable: false,
-							configurable: true,
-						});
-					} catch {
-						// Ignore non-configurable stack properties.
-					}
-				}
-				reportListenerError(event.type, err);
-			} finally {
-				event._inPassiveListener = prevPassive;
-			}
-		}
-
-		if (inlineHandler && !event._immediatePropagationStopped) {
-			try {
-				if (HAS_V8_CAPTURE_STACK_TRACE) {
-					withScopedStackSanitizer(() => {
-						const result = inlineHandler.call(currentTarget, event);
-						if (result === false && event.type !== 'error') {
+				const prevPassive = event._inPassiveListener;
+				if (entry.passive) event._inPassiveListener = true;
+				const isHandlerSlot = entry.handlerKey !== undefined;
+				try {
+					if (typeof entry.listener === 'function') {
+						const result: unknown = entry.listener.call(currentTarget, event);
+						if (isHandlerSlot && result === false && event.type !== 'error') {
 							event.preventDefault();
 						}
-					}, getPageUrl);
-				} else {
+					} else {
+						entry.listener.handleEvent(event);
+					}
+				} catch (err) {
+					if (err instanceof Error) {
+						sanitizeErrorStackInPlace(err, getPageUrl);
+					}
+					reportListenerError(event.type, err);
+				} finally {
+					event._inPassiveListener = prevPassive;
+				}
+			}
+
+			if (inlineHandler && !event._immediatePropagationStopped) {
+				try {
 					const result = inlineHandler.call(currentTarget, event);
 					if (result === false && event.type !== 'error') {
 						event.preventDefault();
 					}
+				} catch (err) {
+					if (err instanceof Error) {
+						sanitizeErrorStackInPlace(err, getPageUrl);
+					}
+					reportListenerError(event.type, err);
 				}
-			} catch (err) {
-				reportListenerError(event.type, err);
+			}
+		} finally {
+			if (HAS_V8_CAPTURE_STACK_TRACE) {
+				exitScopedStackSanitizer(prevProvider);
 			}
 		}
 	}
@@ -1303,6 +1309,8 @@ export class VirtualEventTarget {
 			}
 		}
 
+		let sanitizerEntered = false;
+		let prevSanitizerProvider: (() => string) | undefined;
 		try {
 			// Capture phase: outermost ancestor down to immediate parent.
 			for (let i = dispatchPath.length - 1; i >= 1; i--) {
@@ -1310,6 +1318,10 @@ export class VirtualEventTarget {
 				const node = dispatchPath[i];
 				if (!node._hasListenersFor(event.type, EVENT_PHASE.CAPTURING_PHASE)) {
 					continue;
+				}
+				if (HAS_V8_CAPTURE_STACK_TRACE && !sanitizerEntered) {
+					prevSanitizerProvider = enterScopedStackSanitizer(undefined);
+					sanitizerEntered = true;
 				}
 				assignEventField(
 					event,
@@ -1321,6 +1333,14 @@ export class VirtualEventTarget {
 
 			// Target phase.
 			if (!event._propagationStopped) {
+				if (
+					HAS_V8_CAPTURE_STACK_TRACE &&
+					!sanitizerEntered &&
+					self._hasListenersFor(event.type, EVENT_PHASE.AT_TARGET)
+				) {
+					prevSanitizerProvider = enterScopedStackSanitizer(undefined);
+					sanitizerEntered = true;
+				}
 				assignEventField(event, 'target', dispatchPath[0]);
 				self._invokeListeners(event, EVENT_PHASE.AT_TARGET);
 			}
@@ -1333,6 +1353,10 @@ export class VirtualEventTarget {
 					if (!node._hasListenersFor(event.type, EVENT_PHASE.BUBBLING_PHASE)) {
 						continue;
 					}
+					if (HAS_V8_CAPTURE_STACK_TRACE && !sanitizerEntered) {
+						prevSanitizerProvider = enterScopedStackSanitizer(undefined);
+						sanitizerEntered = true;
+					}
 					assignEventField(
 						event,
 						'target',
@@ -1342,6 +1366,9 @@ export class VirtualEventTarget {
 				}
 			}
 		} finally {
+			if (sanitizerEntered) {
+				exitScopedStackSanitizer(prevSanitizerProvider);
+			}
 			let finalTarget = retargetForCurrentTarget(
 				dispatchPath[0],
 				dispatchPath[dispatchPath.length - 1],
