@@ -88,3 +88,51 @@ test('translucent fill() _rasterizeFillSolidSpan u32 fast path matches _blendPix
 	bCtx.fill();
 	assert.deepEqual(base.getPixelBuffer(), beforeZero);
 });
+
+test('fill() Porter-Duff _rasterizeFillSolidSpan u32 fast paths match _blendPixel for copy, destination-out, destination-in, and lighter', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 120;
+	const h = 80;
+
+	for (const op of ['copy', 'destination-out', 'destination-in', 'lighter']) {
+		for (const ga of [0, 0.5, 1]) {
+			for (const clip of [false, true]) {
+				const run = (useRef) => {
+					const c = new VirtualOffscreenCanvas(w, h);
+					const ctx = c.getContext('2d');
+					ctx.fillStyle = '#183048';
+					ctx.fillRect(40, 0, 40, h);
+					ctx.fillStyle = 'rgba(200, 90, 40, 0.45)';
+					ctx.fillRect(80, 0, 40, h);
+					if (clip) {
+						ctx.beginPath();
+						ctx.rect(16, 12, 88, 56);
+						ctx.clip();
+					}
+					ctx.globalCompositeOperation = op;
+					ctx.fillStyle = '#28b4f0';
+					ctx.globalAlpha = ga;
+					ctx.beginPath();
+					ctx.roundRect(10, 8, 100, 64, 14);
+					ctx.rect(40, 26, 40, 28);
+					if (useRef) {
+						const orig = ctx._state.fillColor;
+						ctx._rasterizeFillSubpaths(
+							ctx._path.getSubpaths(),
+							'evenodd',
+							(idx) => {
+								ctx._blendPixel(idx, orig.r, orig.g, orig.b, orig.a * ga);
+							},
+							false,
+							null,
+						);
+					} else {
+						ctx.fill('evenodd');
+					}
+					return c.getPixelBuffer();
+				};
+				assert.deepEqual(run(false), run(true), `${op} ga=${ga} clip=${clip}`);
+			}
+		}
+	}
+});
