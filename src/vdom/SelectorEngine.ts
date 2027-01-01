@@ -848,8 +848,20 @@ export function complexSpecificity(selector: ComplexSelector): Specificity {
 	return [a, b, c];
 }
 
+const SPECIFICITY_CACHE_MAX = 1024;
+const specificityCache = new Map<string, Specificity>();
+
 export function computeSpecificity(selector: string): Specificity {
-	return maxSpecificity(parseSelectorList(selector));
+	let cached = specificityCache.get(selector);
+	if (cached === undefined) {
+		cached = maxSpecificity(parseSelectorList(selector));
+		if (specificityCache.size >= SPECIFICITY_CACHE_MAX) {
+			const oldest = specificityCache.keys().next().value;
+			if (oldest !== undefined) specificityCache.delete(oldest);
+		}
+		specificityCache.set(selector, cached);
+	}
+	return [cached[0], cached[1], cached[2]];
 }
 
 function hasWhitespaceToken(haystack: string, needle: string): boolean {
