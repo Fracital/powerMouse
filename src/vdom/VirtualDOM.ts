@@ -10488,12 +10488,41 @@ function querySelectorAllIn(
 				}
 				return out;
 			}
-		} else if (root instanceof VirtualDocument) {
-			if (kind === 2) {
-				return getElementsByClassNameIn(root, val);
+		} else if (kind === 2 || kind === 3) {
+			if (root instanceof VirtualDocument) {
+				const cache = kind === 2 ? root._classQueryCache : root._tagQueryCache;
+				const cached = cache.get(val);
+				if (cached !== undefined) return cached.slice();
+				return kind === 2
+					? getElementsByClassNameIn(root, val)
+					: getElementsByTagNameIn(root, val);
 			}
-			if (kind === 3) {
-				return getElementsByTagNameIn(root, val);
+			if (root._childNodes.length === 0) return [];
+			const doc = root.ownerDocument;
+			if (doc && root._isInLightDocument()) {
+				const cache = kind === 2 ? doc._classQueryCache : doc._tagQueryCache;
+				const cached = cache.get(val);
+				if (cached !== undefined && cached.length === 0) return [];
+				if (
+					root._parentNode === doc ||
+					(root instanceof VirtualElement &&
+						root.localName === 'body' &&
+						root._parentNode?._parentNode === doc)
+				) {
+					const list =
+						cached !== undefined
+							? cached
+							: kind === 2
+								? getElementsByClassNameIn(doc, val)
+								: getElementsByTagNameIn(doc, val);
+					if (list.length === 0) return [];
+					const out: VirtualElement[] = [];
+					for (let i = 0; i < list.length; i++) {
+						const el = list[i];
+						if (el !== root && root.contains(el)) out.push(el);
+					}
+					return out;
+				}
 			}
 		}
 		const kids = root._childNodes;
