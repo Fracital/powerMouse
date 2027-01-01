@@ -269,8 +269,11 @@ export class RemoteBlocker implements BlockerLike {
 		if (this.#ready) {
 			this.#decideCache.delete(key);
 			if (this.#decideCache.size >= 512) {
-				const oldest = this.#decideCache.keys().next().value;
-				if (oldest !== undefined) this.#decideCache.delete(oldest);
+				let drop = 64;
+				for (const k of this.#decideCache.keys()) {
+					this.#decideCache.delete(k);
+					if (--drop === 0) break;
+				}
 			}
 			this.#decideCache.set(key, res);
 		}

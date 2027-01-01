@@ -1044,8 +1044,11 @@ export class Blocker implements BlockerLike {
 				return null;
 			const verdict: Verdict = { block: !!record.block, ...record };
 			if (this.#checkCache.size >= 512) {
-				const oldest = this.#checkCache.keys().next().value;
-				if (oldest !== undefined) this.#checkCache.delete(oldest);
+				let drop = 64;
+				for (const k of this.#checkCache.keys()) {
+					this.#checkCache.delete(k);
+					if (--drop === 0) break;
+				}
 			}
 			this.#checkCache.set(cacheKey, verdict);
 			return verdict;
@@ -1211,8 +1214,11 @@ export class Blocker implements BlockerLike {
 		}
 		if (host) {
 			if (this.#cosmeticCache.size >= 64) {
-				const oldest = this.#cosmeticCache.keys().next().value;
-				if (oldest !== undefined) this.#cosmeticCache.delete(oldest);
+				let drop = 8;
+				for (const k of this.#cosmeticCache.keys()) {
+					this.#cosmeticCache.delete(k);
+					if (--drop === 0) break;
+				}
 			}
 			this.#cosmeticCache.set(host, parsed);
 		}
