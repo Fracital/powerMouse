@@ -777,6 +777,9 @@ function createZlibTransformStream(
 }
 
 export class VirtualCompressionStream {
+	get [Symbol.toStringTag](): string {
+		return 'CompressionStream';
+	}
 	readonly readable: VirtualReadableStream<Uint8Array>;
 	readonly writable: VirtualWritableStream<BufferSource>;
 
@@ -793,6 +796,9 @@ export class VirtualCompressionStream {
 }
 
 export class VirtualDecompressionStream {
+	get [Symbol.toStringTag](): string {
+		return 'DecompressionStream';
+	}
 	readonly readable: VirtualReadableStream<Uint8Array>;
 	readonly writable: VirtualWritableStream<BufferSource>;
 
@@ -813,6 +819,9 @@ export class VirtualDecompressionStream {
 // ---------------------------------------------------------------------------
 
 export class VirtualFileReader extends VirtualEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'FileReader';
+	}
 	static readonly EMPTY = 0 as const;
 	static readonly LOADING = 1 as const;
 	static readonly DONE = 2 as const;
@@ -1333,6 +1342,9 @@ function normalizeDataTransferFormat(format: string): string {
 }
 
 export class VirtualDataTransfer {
+	get [Symbol.toStringTag](): string {
+		return 'DataTransfer';
+	}
 	private _dropEffect: VirtualDropEffect = 'none';
 	private _effectAllowed: VirtualEffectAllowed = 'uninitialized';
 	private _items: VirtualDataTransferItemList;
@@ -1757,6 +1769,9 @@ function isNodeConnected(node: VirtualNode): boolean {
 }
 
 export class VirtualCustomElementRegistry {
+	get [Symbol.toStringTag](): string {
+		return 'CustomElementRegistry';
+	}
 	private _byName = new Map<string, CustomElementDefinition>();
 	private _byCtor = new Map<VirtualCustomElementConstructor, string>();
 	private _pending = new Map<string, PendingWhenDefined>();
@@ -2025,6 +2040,9 @@ export type VirtualSelectionType = 'None' | 'Caret' | 'Range';
 export type VirtualSelectionDirection = 'none' | 'forward' | 'backward';
 
 export class VirtualSelection {
+	get [Symbol.toStringTag](): string {
+		return 'Selection';
+	}
 	private _ranges: VirtualRange[] = [];
 	private _direction: VirtualSelectionDirection = 'none';
 	private _document: VirtualDocument | undefined;
