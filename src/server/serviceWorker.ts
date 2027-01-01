@@ -347,12 +347,7 @@ function isCanonicalSameOrigin(initiator: string, url: string): boolean {
 	if (endB === -1) return false;
 	const hostLen = endA - startA;
 	if (hostLen !== endB - startB) return false;
-	for (let i = 0; i < hostLen; i++) {
-		if (initiator.charCodeAt(startA + i) !== url.charCodeAt(startB + i)) {
-			return false;
-		}
-	}
-	return true;
+	return initiator.slice(startA, endA) === url.slice(startB, endB);
 }
 
 /**

@@ -112,10 +112,7 @@ export function sameOrigin(first: string, second: string): boolean {
 		const endB = canonicalOriginEnd(second);
 		if (endB !== -1) {
 			if (endA !== endB) return false;
-			for (let i = 0; i < endA; i++) {
-				if (first.charCodeAt(i) !== second.charCodeAt(i)) return false;
-			}
-			return true;
+			return first.slice(0, endA) === second.slice(0, endB);
 		}
 	}
 	const firstURL = new URL(first);

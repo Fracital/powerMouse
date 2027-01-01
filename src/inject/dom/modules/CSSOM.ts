@@ -70,10 +70,7 @@ export function matchesCanonicalOrigin(
 	const end = canonicalOriginEnd(url);
 	if (end === -1) return null;
 	if (end !== origin.length) return false;
-	for (let i = 0; i < end; i++) {
-		if (url.charCodeAt(i) !== origin.charCodeAt(i)) return false;
-	}
-	return true;
+	return url.slice(0, end) === origin;
 }
 
 // the FontFace of the realm the bundle was evaluated in, before any hook: the
