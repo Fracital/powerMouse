@@ -2024,7 +2024,7 @@ function parseXMLDocument(
 				}
 				if (stack.length > 1) {
 					stack[stack.length - 1]._appendParsedChild(
-						doc.createTextNode(xml.slice(pos + 9, end)),
+						doc.createCDATASection(xml.slice(pos + 9, end)),
 						doc,
 					);
 				}
