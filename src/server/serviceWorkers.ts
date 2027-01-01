@@ -37,6 +37,7 @@ import {
 	SW_RPC,
 } from '../transport/messages';
 import { RpcHelper } from '../transport/rpc';
+import { fastCanonicalOrigin } from '../urlShape';
 import { browserMajor } from './clientHints';
 import { workerPolicies } from './contentPolicies';
 import type { JarCookie } from './Cookies';
@@ -562,12 +563,15 @@ export class ServiceWorkers {
 
 	/** the registration whose scope is the longest prefix of `url`, of its origin and `partition` */
 	match(url: string, partition = ''): RegistrationRecord | null {
+		if (!this.#registrations.size) return null;
 		let found: RegistrationRecord | null = null;
-		let origin: string;
-		try {
-			origin = new URL(url).origin;
-		} catch (error) {
-			return null;
+		let origin = fastCanonicalOrigin(url);
+		if (origin === null) {
+			try {
+				origin = new URL(url).origin;
+			} catch (error) {
+				return null;
+			}
 		}
 		for (const record of this.#registrations.values())
 			if (
@@ -866,7 +870,7 @@ export class ServiceWorkers {
 		)
 			throw new ApiError(
 				'SecurityError',
-				`Failed to register a ServiceWorker: The origin of the provided scriptURL ('${new URL(scriptURL).origin}') does not match the current origin ('${sender.origin}').`,
+				`Failed to register a ServiceWorker: The origin of the provided scriptURL ('${fastCanonicalOrigin(scriptURL) ?? new URL(scriptURL).origin}') does not match the current origin ('${sender.origin}').`,
 			);
 		if (!host)
 			throw new ApiError(
@@ -1675,7 +1679,8 @@ export class ServiceWorkers {
 				// background fetch of STomp's own could tell it without one
 				const filtered =
 					browserMajor() >= 157 &&
-					new URL(item.request.url).origin !== record.origin;
+					(fastCanonicalOrigin(item.request.url) ??
+						new URL(item.request.url).origin) !== record.origin;
 				item.response = {
 					status: response.status,
 					statusText: response.statusText,
