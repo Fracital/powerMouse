@@ -159,35 +159,46 @@ export default class Router {
 		} else {
 			pathname = new URL(fullURL).pathname;
 		}
-		const path = pathname.slice(this.directory.length);
+		const dirLen = this.directory.length;
+		const pathLen = pathname.length;
 		// a route's kind is matched without the integrity and the cache mark
 		// it carries (src/sri.ts, src/memoryMark.ts)
-		const kindSlash = path.indexOf('/');
-		const kindEnd = kindSlash === -1 ? path.length : kindSlash;
-		const semi = path.indexOf(';');
-		if (semi === -1 || semi >= kindEnd) {
-			this.#lastKind = kindSlash === -1 ? path : path.slice(0, kindSlash);
-			return '/' + path;
+		let kindEnd = dirLen;
+		let semi = -1;
+		while (kindEnd < pathLen) {
+			const ch = pathname.charCodeAt(kindEnd);
+			if (ch === 47) break;
+			if (ch === 59 && semi === -1) semi = kindEnd;
+			kindEnd++;
+		}
+		if (semi === -1) {
+			this.#lastKind = pathname.slice(dirLen, kindEnd);
+			return dirLen > 0 && pathname.charCodeAt(dirLen - 1) === 47
+				? pathname.slice(dirLen - 1)
+				: '/' + pathname.slice(dirLen);
 		}
 		if (semi + 2 < kindEnd) {
-			const c1 = path.charCodeAt(semi + 1);
-			const c2 = path.charCodeAt(semi + 2);
+			const c1 = pathname.charCodeAt(semi + 1);
+			const c2 = pathname.charCodeAt(semi + 2);
 			if (c1 === 109 && c2 === 61) {
-				const baseKind = path.slice(0, semi);
+				const baseKind = pathname.slice(dirLen, semi);
 				this.#lastKind = baseKind;
-				return '/' + baseKind + path.slice(kindEnd);
+				return '/' + baseKind + pathname.slice(kindEnd);
 			}
 		}
 		let baseEnd = kindEnd;
-		const sriAt = path.indexOf(INTEGRITY_MARK, semi);
+		const sriAt = pathname.indexOf(INTEGRITY_MARK, semi);
 		if (sriAt !== -1 && sriAt < baseEnd) baseEnd = sriAt;
-		const cacheAt = path.indexOf(CACHE_MARK, semi);
+		const cacheAt = pathname.indexOf(CACHE_MARK, semi);
 		if (cacheAt !== -1 && cacheAt < baseEnd) baseEnd = cacheAt;
-		const baseKind = path.slice(0, baseEnd);
+		const baseKind = pathname.slice(dirLen, baseEnd);
 		this.#lastKind = baseKind;
-		return baseEnd === kindEnd
-			? '/' + path
-			: '/' + baseKind + path.slice(kindEnd);
+		if (baseEnd === kindEnd) {
+			return dirLen > 0 && pathname.charCodeAt(dirLen - 1) === 47
+				? pathname.slice(dirLen - 1)
+				: '/' + pathname.slice(dirLen);
+		}
+		return '/' + baseKind + pathname.slice(kindEnd);
 	}
 	match(fullURL: string): {
 		url: string;

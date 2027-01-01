@@ -29,8 +29,17 @@ export function utf8Bytes(text: string): string {
 	if (!PAST_ASCII_RE.test(text)) return text;
 	encoder ??= new TextEncoder();
 	const encoded = encoder.encode(text);
+	const len = encoded.length;
 	let bytes = '';
-	for (let i = 0; i < encoded.length; i++)
-		bytes += String.fromCharCode(encoded[i]);
+	if (len < 32) {
+		for (let i = 0; i < len; i++) bytes += String.fromCharCode(encoded[i]);
+		return bytes;
+	}
+	for (let i = 0; i < len; i += 8192) {
+		bytes += String.fromCharCode.apply(
+			null,
+			encoded.subarray(i, i + 8192) as unknown as number[],
+		);
+	}
 	return bytes;
 }
