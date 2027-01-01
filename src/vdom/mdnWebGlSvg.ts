@@ -19,9 +19,6 @@ import { VirtualDOMException, VirtualDOMRect } from './mdnDomCore';
 import { VirtualSVGElement } from './mdnHtmlElements';
 import { VirtualDocument, VirtualElement } from './VirtualDOM';
 
-const BYTE_TO_FLOAT_LUT = new Float32Array(256);
-for (let i = 0; i < 256; i++) BYTE_TO_FLOAT_LUT[i] = i / 255;
-
 const IS_LITTLE_ENDIAN =
 	new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
 const SCRATCH_F32_BYTES = new Uint8Array(4);
@@ -4792,8 +4789,8 @@ export class VirtualWebGLRenderingContext {
 			if (copyW > 0 && syEnd > syStart) {
 				const copyElems = copyW * channels;
 				const dstXOff = (sxStart - x) * channels;
+				const inv255 = 1 / 255;
 				if (format === GL_CONSTANTS.RGBA) {
-					const inv255 = 1 / 255;
 					for (let sy = syStart; sy < syEnd; sy++) {
 						let d = (sy - y) * rowElems + dstXOff;
 						if (d + copyElems > outFloats.length) break;
@@ -4813,10 +4810,11 @@ export class VirtualWebGLRenderingContext {
 						if (d + copyElems > outFloats.length) break;
 						let s = (sy * sw + sxStart) * 4;
 						for (let i = 0; i < copyW; i++) {
-							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s]];
-							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s + 1]];
-							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s + 2]];
+							outFloats[d] = src[s] * inv255;
+							outFloats[d + 1] = src[s + 1] * inv255;
+							outFloats[d + 2] = src[s + 2] * inv255;
 							s += 4;
+							d += 3;
 						}
 					}
 				} else {
@@ -4825,7 +4823,7 @@ export class VirtualWebGLRenderingContext {
 						if (d + copyElems > outFloats.length) break;
 						let s = (sy * sw + sxStart) * 4 + 3;
 						for (let i = 0; i < copyW; i++) {
-							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s]];
+							outFloats[d++] = src[s] * inv255;
 							s += 4;
 						}
 					}
