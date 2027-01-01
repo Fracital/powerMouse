@@ -2793,10 +2793,19 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				this._reindexChildren(refIndex);
 			}
 			this._childListVer++;
-			if (this.isConnected) doc._bumpSelectorCache();
-			else {
-				doc._fragmentIdCacheVer++;
-				doc._detachedChildVersion++;
+			let hasElement = false;
+			for (let i = 0; i < moving.length; i++) {
+				if (moving[i].nodeType === NODE_TYPE.ELEMENT_NODE) {
+					hasElement = true;
+					break;
+				}
+			}
+			if (hasElement) {
+				if (this.isConnected) doc._bumpSelectorCache();
+				else {
+					doc._fragmentIdCacheVer++;
+					doc._detachedChildVersion++;
+				}
 			}
 			if (wasEmpty && this._childNodes.length > 0) this._ownStyleVer++;
 
