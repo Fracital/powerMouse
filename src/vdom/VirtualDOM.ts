@@ -2674,7 +2674,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		}
 	}
 
-	private assertSameDocument(child: VirtualNode): void {
+	private assertSameDocument(
+		child: VirtualNode,
+		ignoredChild: VirtualNode | null = null,
+	): void {
 		const fastDoc = this._ownerDocument;
 		if (
 			!(fastDoc !== null && fastDoc === child._ownerDocument)
@@ -2741,7 +2744,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 					const existing = this._childNodes[i];
 					if (
 						existing.nodeType === NODE_TYPE.ELEMENT_NODE &&
-						existing !== child
+						existing !== child &&
+						existing !== ignoredChild
 					) {
 						throw createDOMException(
 							'HierarchyRequestError: Only one element on document allowed.',
@@ -2782,6 +2786,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				if (fragElCount === 1 || fragDoctypeCount === 1) {
 					for (let i = 0; i < this._childNodes.length; i++) {
 						const existing = this._childNodes[i];
+						if (existing === ignoredChild) continue;
 						if (
 							fragElCount === 1 &&
 							existing.nodeType === NODE_TYPE.ELEMENT_NODE
@@ -2855,8 +2860,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	_insertBeforeInternal<T extends VirtualNode>(
 		node: T,
 		referenceNode: VirtualNode | null | undefined = null,
+		ignoredChild: VirtualNode | null = null,
 	): T {
-		this.assertSameDocument(node);
+		this.assertSameDocument(node, ignoredChild);
 		const doc = this._getOwningDocument();
 		referenceNode = referenceNode ?? null;
 
@@ -3346,8 +3352,14 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	replaceChild<T extends VirtualNode>(newChild: VirtualNode, oldChild: T): T {
+		if (oldChild._parentNode !== this || oldChild._childIndex < 0) {
+			throw createDOMException(
+				'NotFoundError: oldChild is not a child of this node',
+				'NotFoundError',
+			);
+		}
 		if (newChild === oldChild) return oldChild;
-		this.insertBefore(newChild, oldChild);
+		this._insertBeforeInternal(newChild, oldChild, oldChild);
 		return this.removeChild(oldChild);
 	}
 
@@ -3675,8 +3687,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			if (!selfInNodes) {
 				for (let i = 0; i < len; i++) {
 					const item = nodes[i];
-					parent.insertBefore(
+					parent._insertBeforeInternal(
 						typeof item === 'string' ? doc.createTextNode(item) : item,
+						this,
 						this,
 					);
 				}
