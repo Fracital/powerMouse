@@ -11752,6 +11752,20 @@ function createLiveElementsCollection(
 	});
 }
 
+const elementWildcardCache = new WeakMap<
+	VirtualNode,
+	{ ver: number; list: VirtualElement[] }
+>();
+
+function isStrictDescendant(root: VirtualNode, el: VirtualNode): boolean {
+	let cur = el._parentNode;
+	while (cur !== null) {
+		if (cur === root) return true;
+		cur = cur._parentNode;
+	}
+	return false;
+}
+
 function getElementDocCachedMatches(
 	root: VirtualNode,
 	kind: 2 | 3,
@@ -11782,7 +11796,7 @@ function getElementDocCachedMatches(
 	const out: VirtualElement[] = [];
 	for (let i = 0; i < list.length; i++) {
 		const el = list[i];
-		if (el !== root && root.contains(el)) out.push(el);
+		if (isStrictDescendant(root, el)) out.push(el);
 	}
 	return out;
 }
@@ -11816,7 +11830,7 @@ function getElementDocCachedFirst(
 	}
 	for (let i = 0; i < list.length; i++) {
 		const el = list[i];
-		if (el !== root && root.contains(el)) return el;
+		if (isStrictDescendant(root, el)) return el;
 	}
 	return null;
 }
@@ -11992,10 +12006,22 @@ function getElementsByTagNameIn(
 		if (cached !== undefined) return cached.slice();
 	}
 	const wildcard = wanted === '*';
-	if (!isDoc && !wildcard) {
+	let wildcardDoc: VirtualDocument | null = null;
+	if (!isDoc) {
 		if (root._childNodes.length === 0) return [];
-		const found = getElementDocCachedMatches(root, 3, wanted);
-		if (found !== null) return found;
+		if (wildcard) {
+			const doc = root.ownerDocument;
+			if (doc && root._isInLightDocument()) {
+				wildcardDoc = doc;
+				const cached = elementWildcardCache.get(root);
+				if (cached && cached.ver === doc._tagCacheVersion) {
+					return cached.list.slice();
+				}
+			}
+		} else {
+			const found = getElementDocCachedMatches(root, 3, wanted);
+			if (found !== null) return found;
+		}
 	}
 	const out: VirtualElement[] = [];
 	const useScratch = !queryScratchInUse;
@@ -12031,6 +12057,12 @@ function getElementsByTagNameIn(
 			root._tagQueryCache.set(wanted, out);
 			return noCopy ? out : out.slice();
 		}
+	} else if (wildcardDoc !== null) {
+		elementWildcardCache.set(root, {
+			ver: wildcardDoc._tagCacheVersion,
+			list: out,
+		});
+		return out.slice();
 	}
 	return out;
 }
