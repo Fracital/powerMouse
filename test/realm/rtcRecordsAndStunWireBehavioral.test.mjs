@@ -92,17 +92,17 @@ test('rtc/stun handles address formatting, bindingRequest/parseStun, errorOf, an
 
 	const req = bindingRequest();
 	assert.equal(req.id.length, 12);
-	assert.equal(isAnswerTo(req.bytes, req.id), true);
+	assert.equal(isAnswerTo(req.bytes, req.id), false);
 	assert.equal(isAnswerTo(req.bytes, new Uint8Array(12)), false);
 	const parsed = parseStun(req.bytes);
 	assert.equal(parsed?.type, 0x0001);
 	assert.equal(parseStun(new Uint8Array(10)), null);
 
-	const errMsg = parseStun(
-		stunMessage(BINDING_ERROR, req.id, [
-			[ATTR_ERROR_CODE, Uint8Array.of(0, 0, 4, 38)],
-		]),
-	);
+	const errBytes = stunMessage(BINDING_ERROR, req.id, [
+		[ATTR_ERROR_CODE, Uint8Array.of(0, 0, 4, 38)],
+	]);
+	assert.equal(isAnswerTo(errBytes, req.id), true);
+	const errMsg = parseStun(errBytes);
 	assert.equal(errorOf(errMsg), 438);
 
 	// XOR-MAPPED-ADDRESS for 192.0.2.1:3478

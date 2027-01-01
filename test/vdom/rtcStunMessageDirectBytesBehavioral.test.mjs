@@ -41,7 +41,10 @@ describe('rtc/stun stunMessage direct big-endian encoding', () => {
 			[0x00, 0x01, 0x00, 0x1c, 0x21, 0x12, 0xa4, 0x42],
 		);
 		assert.deepEqual(Array.from(msg.subarray(8, 20)), Array.from(id));
-		assert.equal(isAnswerTo(msg, id), true);
+		assert.equal(isAnswerTo(msg, id), false);
+		const resp = msg.slice();
+		resp[0] = 0x01;
+		assert.equal(isAnswerTo(resp, id), true);
 
 		const parsed = parseStun(msg);
 		assert.ok(parsed);

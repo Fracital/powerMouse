@@ -125,7 +125,9 @@ test('stun round-trips Binding requests/responses and IPv4/IPv6 XOR addresses', 
 	const { bytes: req, id } = bindingRequest();
 	const parsedReq = parseStun(req);
 	assert.ok(parsedReq);
-	assert.equal(isAnswerTo(req, id), true);
+	assert.equal(isAnswerTo(req, id), false);
+	const ind = stunMessage(0x0011, id);
+	assert.equal(isAnswerTo(ind, id), false);
 	const otherId = new Uint8Array(12);
 	otherId[0] = id[0] ^ 0xff;
 	assert.equal(isAnswerTo(req, otherId), false);
@@ -136,6 +138,8 @@ test('stun round-trips Binding requests/responses and IPv4/IPv6 XOR addresses', 
 	const resp = stunMessage(BINDING_SUCCESS, id, [
 		[ATTR_XOR_MAPPED_ADDRESS, v4],
 	]);
+	assert.equal(isAnswerTo(resp, id), true);
+	assert.equal(isAnswerTo(resp, otherId), false);
 	const parsedResp = parseStun(resp);
 	assert.ok(parsedResp);
 	assert.deepEqual(decodeAddress(v4, id, true), {
@@ -173,6 +177,8 @@ test('stun parseStun safely handles truncated, wrong-magic, and oversized-attrib
 	const parsed = parseStun(badAttr);
 	assert.ok(parsed);
 	assert.deepEqual(parsed.attributes, []);
+	assert.equal(isAnswerTo(badAttr, id), false);
+	badAttr[0] = 0x01;
 	assert.equal(isAnswerTo(badAttr, id), true);
 });
 

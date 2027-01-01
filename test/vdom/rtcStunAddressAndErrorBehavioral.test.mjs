@@ -32,7 +32,8 @@ const {
 describe('src/rtc/stun request, address XOR, error, and host formatting', () => {
 	test('round-trips bindingRequest, XOR IPv4/IPv6 addresses, ERROR-CODE, and [::1] join/split', () => {
 		const { bytes, id } = bindingRequest();
-		assert.equal(isAnswerTo(bytes, id), true);
+		assert.equal(isAnswerTo(bytes, id), false);
+		assert.equal(isAnswerTo(stunMessage(BINDING_ERROR, id), id), true);
 		const parsed = parseStun(bytes);
 		assert.ok(parsed);
 		assert.deepEqual(Array.from(parsed.id), Array.from(id));

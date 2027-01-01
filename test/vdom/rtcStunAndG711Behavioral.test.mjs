@@ -43,10 +43,14 @@ after(() => {
 it('stun.ts encodes/decodes IPv4/IPv6 addresses, validates transaction ids, and rejects malformed inputs', () => {
 	const { bytes, id } = stunMod.bindingRequest();
 	assert.equal(bytes.length, 20);
-	assert.equal(stunMod.isAnswerTo(bytes, id), true);
+	assert.equal(stunMod.isAnswerTo(bytes, id), false);
+	const okResp = stunMod.stunMessage(stunMod.BINDING_SUCCESS, id);
+	const errResp = stunMod.stunMessage(stunMod.BINDING_ERROR, id);
+	assert.equal(stunMod.isAnswerTo(okResp, id), true);
+	assert.equal(stunMod.isAnswerTo(errResp, id), true);
 	const otherId = new Uint8Array(12).fill(0xaa);
-	assert.equal(stunMod.isAnswerTo(bytes, otherId), false);
-	assert.equal(stunMod.isAnswerTo(bytes.subarray(0, 10), id), false);
+	assert.equal(stunMod.isAnswerTo(okResp, otherId), false);
+	assert.equal(stunMod.isAnswerTo(okResp.subarray(0, 10), id), false);
 
 	const v4Enc = stunMod.encodeAddress('203.0.113.5', 49152, id);
 	assert.deepEqual(stunMod.decodeAddress(v4Enc, id), {

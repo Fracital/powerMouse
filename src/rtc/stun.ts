@@ -99,9 +99,10 @@ export function bindingRequest(): { bytes: Uint8Array; id: Uint8Array } {
 	return { bytes: stunMessage(BINDING_REQUEST, id), id };
 }
 
-/** whether `bytes` is a STUN message with this transaction id */
+/** whether `bytes` is a STUN response (success or error) with this transaction id */
 export function isAnswerTo(bytes: Uint8Array, id: Uint8Array): boolean {
-	if (bytes.length < 20) return false;
+	if (bytes.length < 20 || (bytes[0] & 0xc0) !== 0) return false;
+	if ((bytes[0] & 0x01) === 0) return false;
 	if (
 		bytes[4] !== 0x21 ||
 		bytes[5] !== 0x12 ||
