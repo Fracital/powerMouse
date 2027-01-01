@@ -7297,8 +7297,12 @@ export function bodyLength(body: BodyInit): number | null {
 	return null;
 }
 
+// eslint-disable-next-line no-control-regex
+const NON_ASCII_RE = /[^\u0000-\u007f]/;
+
 /** how many bytes `text` is in UTF-8 (a lone surrogate goes out as U+FFFD, three) */
 function utf8Length(text: string): number {
+	if (!NON_ASCII_RE.test(text)) return text.length;
 	let length = 0;
 	for (let i = 0; i < text.length; i++) {
 		const code = text.charCodeAt(i);
