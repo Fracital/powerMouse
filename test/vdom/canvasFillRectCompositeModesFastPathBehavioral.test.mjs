@@ -34,6 +34,7 @@ test('fillRect destination-out and destination-in u32 fast paths match _blendPix
 		'source-atop',
 		'destination-over',
 		'source-out',
+		'xor',
 	]) {
 		for (const ga of [0, 0.5, 1]) {
 			for (const clip of [false, true]) {
