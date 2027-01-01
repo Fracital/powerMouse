@@ -304,6 +304,23 @@ const WINDOWS_1252_EXTRA: readonly number[] = [
 	0x203a, 0x0153, 0x009d, 0x017e, 0x0178,
 ];
 
+const HOST_TEXT_DECODERS = new Map<string, TextDecoder | null>();
+
+function getHostTextDecoder(label: string): TextDecoder | null {
+	let dec = HOST_TEXT_DECODERS.get(label);
+	if (dec !== undefined) return dec;
+	try {
+		dec =
+			typeof globalThis.TextDecoder === 'function'
+				? new globalThis.TextDecoder(label)
+				: null;
+	} catch {
+		dec = null;
+	}
+	HOST_TEXT_DECODERS.set(label, dec);
+	return dec;
+}
+
 export class VirtualTextDecoder {
 	get [Symbol.toStringTag](): string {
 		return 'TextDecoder';
@@ -377,7 +394,15 @@ export class VirtualTextDecoder {
 				return this.#decodeUtf8(combined, stream);
 			}
 			if (this.encoding === 'windows-1252') {
+				if (!stream && !this.fatal) {
+					const host = getHostTextDecoder('windows-1252');
+					if (host) return host.decode(combined);
+				}
 				return this.#decodeWindows1252(combined);
+			}
+			if (!stream && !this.fatal && !this.ignoreBOM && !this.#bomSeen) {
+				const host = getHostTextDecoder(this.encoding);
+				if (host) return host.decode(combined);
 			}
 			return this.#decodeUtf16(combined, this.encoding === 'utf-16be', stream);
 		} finally {

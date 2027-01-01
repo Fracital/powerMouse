@@ -10,9 +10,10 @@ const bundle = await esbuild.build({
 	write: false,
 	logLevel: 'silent',
 });
-const { virtualBtoa, virtualAtob, VirtualTextEncoder } = await import(
-	`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
-);
+const { virtualBtoa, virtualAtob, VirtualTextEncoder, VirtualTextDecoder } =
+	await import(
+		`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
+	);
 
 test('virtualBtoa/virtualAtob match native btoa/atob including error cases and large inputs', () => {
 	const samples = ['', 'a', 'ab', 'abc', 'abcd', '\x00\x7f\x80\xff'];
@@ -53,4 +54,24 @@ test('VirtualTextEncoder.encodeInto matches native TextEncoder.encodeInto', () =
 		assert.deepEqual(vEnc.encodeInto(input, d1), nEnc.encodeInto(input, d2));
 		assert.deepEqual(d1, d2);
 	}
+});
+
+test('VirtualTextDecoder matches native TextDecoder for windows-1252, utf-16le, and utf-16be', () => {
+	const w1252 = new Uint8Array([0x41, 0x80, 0x82, 0x93, 0x94, 0x9c, 0xff]);
+	assert.equal(
+		new VirtualTextDecoder('windows-1252').decode(w1252),
+		new TextDecoder('windows-1252').decode(w1252),
+	);
+
+	const le = new Uint8Array([0xff, 0xfe, 0x48, 0x00, 0xe9, 0x00, 0x21, 0x00]);
+	assert.equal(
+		new VirtualTextDecoder('utf-16le').decode(le),
+		new TextDecoder('utf-16le').decode(le),
+	);
+
+	const be = new Uint8Array([0xfe, 0xff, 0x00, 0x48, 0x00, 0xe9, 0x00, 0x21]);
+	assert.equal(
+		new VirtualTextDecoder('utf-16be').decode(be),
+		new TextDecoder('utf-16be').decode(be),
+	);
 });
