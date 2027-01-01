@@ -539,7 +539,13 @@ const registrableCache = new Map<string, string | null>();
 function registrable(host: string): string | null {
 	let domain = registrableCache.get(host);
 	if (domain === undefined) {
-		if (registrableCache.size >= 4096) registrableCache.clear();
+		if (registrableCache.size >= 4096) {
+			let removed = 0;
+			for (const oldest of registrableCache.keys()) {
+				registrableCache.delete(oldest);
+				if (++removed >= 512) break;
+			}
+		}
 		domain = getDomain(host, true) || null;
 		registrableCache.set(host, domain);
 	}

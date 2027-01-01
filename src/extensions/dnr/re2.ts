@@ -2319,7 +2319,13 @@ function programFor(re: RE2Pattern): Prog | null {
 			if (!(error instanceof ParseError)) throw error;
 			prog = null;
 		}
-		if (progCache.size >= 256) progCache.clear();
+		if (progCache.size >= 256) {
+			let removed = 0;
+			for (const oldest of progCache.keys()) {
+				progCache.delete(oldest);
+				if (++removed >= 32) break;
+			}
+		}
 		progCache.set(key, prog);
 	}
 	return prog;
@@ -2373,17 +2379,22 @@ function pikeVM(prog: Prog, s: string): number[] | null {
 	};
 	// the list of threads at p is marked with p + 1; a new thread starts
 	// at p behind the threads already running (leftmost wins)
+	const startInst = inst[prog.start];
+	const anchored =
+		startInst !== undefined &&
+		startInst.op === IEmpty &&
+		(startInst.arg & EBeginText) !== 0;
 	let run: Thread[] = [];
 	let matched: number[] | null = null;
 	for (let p = 0; p <= n; p++) {
 		gen = p + 1;
-		if (!matched) {
+		if (!matched && (!anchored || p === 0)) {
 			const caps = Array(2 * prog.ncap + 2).fill(-1);
 			caps[0] = p;
 			add(run, prog.start, p, caps);
 		}
 		if (!run.length) {
-			if (matched) break;
+			if (matched || anchored) break;
 			continue;
 		}
 		const next: Thread[] = [];
