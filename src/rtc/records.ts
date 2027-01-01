@@ -122,11 +122,11 @@ export function encodeDatagram(
 	const dst = encoder.encode(destination);
 	const out = new Uint8Array(5 + src.length + dst.length + payload.length);
 	out[0] = proto === 'udp' ? 1 : 2;
-	out[1] = (src.length >> 8) & 0xff;
+	out[1] = (src.length >>> 8) & 0xff;
 	out[2] = src.length & 0xff;
 	out.set(src, 3);
 	const dstOff = 3 + src.length;
-	out[dstOff] = (dst.length >> 8) & 0xff;
+	out[dstOff] = (dst.length >>> 8) & 0xff;
 	out[dstOff + 1] = dst.length & 0xff;
 	out.set(dst, dstOff + 2);
 	out.set(payload, dstOff + 2 + dst.length);
@@ -144,13 +144,13 @@ export interface Transmit {
 export function decodeTransmit(bytes: Uint8Array): Transmit {
 	if (bytes.length < 5)
 		throw new RangeError('Truncated OUT_TRANSMIT record header');
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const srcLen = view.getUint16(1);
+	const srcLen = (bytes[1] << 8) | bytes[2];
 	if (5 + srcLen > bytes.length)
 		throw new RangeError('Truncated OUT_TRANSMIT source address');
 	const source = decoder.decode(bytes.subarray(3, 3 + srcLen));
-	const dstLen = view.getUint16(3 + srcLen);
-	const at = 5 + srcLen;
+	const dstOff = 3 + srcLen;
+	const dstLen = (bytes[dstOff] << 8) | bytes[dstOff + 1];
+	const at = dstOff + 2;
 	if (at + dstLen > bytes.length)
 		throw new RangeError('Truncated OUT_TRANSMIT destination address');
 	const destination = decoder.decode(bytes.subarray(at, at + dstLen));
@@ -169,7 +169,8 @@ export function encodeChannelSend(
 	payload: Uint8Array,
 ): Uint8Array {
 	const out = new Uint8Array(3 + payload.length);
-	new DataView(out.buffer).setUint16(0, channel);
+	out[0] = (channel >>> 8) & 0xff;
+	out[1] = channel & 0xff;
 	out[2] = binary ? 1 : 0;
 	out.set(payload, 3);
 	return out;
@@ -182,9 +183,8 @@ export function decodeChannelData(bytes: Uint8Array): {
 } {
 	if (bytes.length < 3)
 		throw new RangeError('Truncated ChannelData record header');
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	return {
-		channel: view.getUint16(0),
+		channel: (bytes[0] << 8) | bytes[1],
 		binary: bytes[2] === 1,
 		payload: bytes.subarray(3),
 	};
