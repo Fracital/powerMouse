@@ -9661,10 +9661,13 @@ export class VirtualDocument extends VirtualNode {
 	private readonly pendingRemovedFromHost = new Set<VirtualNode>();
 	private disposed = false;
 
-	constructor(options: VirtualDocumentOptions | null = {}) {
+	constructor(options: VirtualDocumentOptions | string | null = {}) {
 		super(null, 0);
 		this._connected = true;
-		this.url = (options ?? {}).url ?? 'about:blank';
+		this.url =
+			typeof options === 'string'
+				? options
+				: ((options ?? {}).url ?? 'about:blank');
 		this.origin = parseOrigin(this.url);
 		this.nodesById.set(0, this);
 	}

@@ -68,3 +68,17 @@ test(':target respects location.hash over url', async () => {
 	assert.equal(oldEl.matches(':target'), false);
 	assert.equal(newEl.matches(':target'), false);
 });
+
+test(':target works when VirtualDocument receives a URL string directly', async () => {
+	const { VirtualDocument } = await loadVirtualDOM();
+	const doc = new VirtualDocument('https://example.com/page#frag');
+	const root = doc.createElement('div');
+	const frag = doc.createElement('section');
+	frag.id = 'frag';
+	root.appendChild(frag);
+	doc.appendChild(root);
+
+	assert.equal(doc.url, 'https://example.com/page#frag');
+	assert.equal(frag.matches(':target'), true);
+	assert.equal(doc.querySelector(':target'), frag);
+});
