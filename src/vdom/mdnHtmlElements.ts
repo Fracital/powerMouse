@@ -1386,6 +1386,39 @@ export class VirtualHTMLElement extends VirtualElement {
 		super.innerText = value;
 	}
 
+	get role(): string | null {
+		return this.getAttribute('role');
+	}
+
+	set role(value: string | null) {
+		if (value === null || value === undefined) this.removeAttribute('role');
+		else this.setAttribute('role', String(value));
+	}
+
+	get ariaLabel(): string | null {
+		return this.getAttribute('aria-label');
+	}
+
+	set ariaLabel(value: string | null) {
+		if (value === null || value === undefined) {
+			this.removeAttribute('aria-label');
+		} else {
+			this.setAttribute('aria-label', String(value));
+		}
+	}
+
+	get ariaHidden(): string | null {
+		return this.getAttribute('aria-hidden');
+	}
+
+	set ariaHidden(value: string | null) {
+		if (value === null || value === undefined) {
+			this.removeAttribute('aria-hidden');
+		} else {
+			this.setAttribute('aria-hidden', String(value));
+		}
+	}
+
 	get offsetWidth(): number {
 		const geom = this.ownerDocument?._readGeometry(this.nodeId);
 		if (geom) return Math.round(geom.offsetWidth ?? geom.width);
