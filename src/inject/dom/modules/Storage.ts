@@ -215,12 +215,21 @@ export default class StorageModule extends Module<DocumentClient> {
 			entries: [string, string][],
 			version: string,
 		) => {
-			cache.keys = entries.map(([key]) => key);
-			cache.values = new Map(entries);
-			cache.usage = entries.reduce(
-				(sum, [key, value]) => sum + sizeOf(key, value),
-				0,
-			);
+			const len = entries.length;
+			const keys = new Array<string>(len);
+			const values = new Map<string, string>();
+			let usage = 0;
+			for (let i = 0; i < len; i++) {
+				const entry = entries[i];
+				const key = entry[0];
+				const value = entry[1];
+				keys[i] = key;
+				values.set(key, value);
+				usage += sizeOf(key, value);
+			}
+			cache.keys = keys;
+			cache.values = values;
+			cache.usage = usage;
 			cache.whole = true;
 			cache.version = version;
 		};
@@ -649,10 +658,12 @@ export default class StorageModule extends Module<DocumentClient> {
 
 		const storageKeys = (directory: string): string[] => {
 			const shadow = pending.get(directory);
-			if (shadow && shadow.cleared !== null)
-				return [...shadow.values]
-					.filter(([, entry]) => entry.value !== null)
-					.map(([key]) => key);
+			if (shadow && shadow.cleared !== null) {
+				const out: string[] = [];
+				for (const [key, entry] of shadow.values)
+					if (entry.value !== null) out.push(key);
+				return out;
+			}
 			const cache = current(directory);
 			const keys: string[] =
 				cache?.keys?.slice() ??
