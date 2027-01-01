@@ -6756,7 +6756,12 @@ export class VirtualCanvasRenderingContext2D {
 					drawOp === 'source-out' ||
 					drawOp === 'source-atop' ||
 					drawOp === 'destination-atop' ||
-					drawOp === 'xor') &&
+					drawOp === 'xor' ||
+					drawOp === 'multiply' ||
+					drawOp === 'screen' ||
+					drawOp === 'darken' ||
+					drawOp === 'lighten' ||
+					drawOp === 'overlay') &&
 					globalAlpha > 0 &&
 					globalAlpha <= 1 &&
 					!clipMask &&
@@ -6820,6 +6825,84 @@ export class VirtualCanvasRenderingContext2D {
 						);
 						let srcRowPx = (sy + clipY0) * imgW + (sx + clipX0);
 						let dstRowPx = (tdy + clipY0) * cw + (tdx + clipX0);
+						if (
+							drawOp === 'multiply' ||
+							drawOp === 'screen' ||
+							drawOp === 'darken' ||
+							drawOp === 'lighten' ||
+							drawOp === 'overlay'
+						) {
+							for (let row = clipY0; row < clipY1; row++) {
+								for (let col = 0; col < copyW; col++) {
+									const di = dstRowPx + col;
+									const dp = dstU32[di];
+									const da = dp >>> 24;
+									const sp = srcU32[srcRowPx + col];
+									const sa = sp >>> 24;
+									if (sa === 0) {
+										if (da === 0) dstU32[di] = 0;
+										continue;
+									}
+									const srcA = (sa / 255) * globalAlpha;
+									if (da === 0) {
+										dstU32[di] =
+											((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+										continue;
+									}
+									const sr = sp & 255;
+									const sg = (sp >>> 8) & 255;
+									const sb = (sp >>> 16) & 255;
+									const dr = dp & 255;
+									const dg = (dp >>> 8) & 255;
+									const db = (dp >>> 16) & 255;
+									let br: number;
+									let bg: number;
+									let bb: number;
+									if (drawOp === 'multiply') {
+										br = (sr * dr) / 255;
+										bg = (sg * dg) / 255;
+										bb = (sb * db) / 255;
+									} else if (drawOp === 'screen') {
+										br = 255 - ((255 - sr) * (255 - dr)) / 255;
+										bg = 255 - ((255 - sg) * (255 - dg)) / 255;
+										bb = 255 - ((255 - sb) * (255 - db)) / 255;
+									} else {
+										br = blendChannel(drawOp, dr / 255, sr / 255) * 255;
+										bg = blendChannel(drawOp, dg / 255, sg / 255) * 255;
+										bb = blendChannel(drawOp, db / 255, sb / 255) * 255;
+									}
+									const invSrcA = 1 - srcA;
+									if (da === 255) {
+										const r = clampByte(invSrcA * dr + srcA * br);
+										const g = clampByte(invSrcA * dg + srcA * bg);
+										const b = clampByte(invSrcA * db + srcA * bb);
+										dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+									} else {
+										const dstA = da / 255;
+										const kBoth = srcA * dstA;
+										const outA = srcA + dstA - kBoth;
+										if (outA <= 0) {
+											dstU32[di] = 0;
+											continue;
+										}
+										const kSrc = srcA * (1 - dstA);
+										const kDst = dstA * invSrcA;
+										const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) / outA);
+										const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) / outA);
+										const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) / outA);
+										dstU32[di] =
+											((clampByte(outA * 255) << 24) |
+												(b << 16) |
+												(g << 8) |
+												r) >>>
+											0;
+									}
+								}
+								srcRowPx += imgW;
+								dstRowPx += cw;
+							}
+							return;
+						}
 						if (drawOp === 'destination-atop') {
 							for (let row = clipY0; row < clipY1; row++) {
 								for (let col = 0; col < copyW; col++) {
