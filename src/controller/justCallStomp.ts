@@ -151,6 +151,12 @@ const ownOrigin = () =>
 		: location.origin;
 /** `url`'s origin, '' when it has none */
 const originOf = (url: string) => {
+	if (url.length > 0 && url.charCodeAt(0) === 47) {
+		const c1 = url.length > 1 ? url.charCodeAt(1) : 0;
+		if (c1 !== 47 && c1 !== 92) return location.origin;
+	}
+	const fast = fastCanonicalOrigin(url);
+	if (fast !== null) return fast;
 	try {
 		return new URL(url, location.href).origin;
 	} catch (error) {

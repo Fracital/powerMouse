@@ -11,6 +11,7 @@
 // browser's own traversal of the joint session history, by the number of
 // steps between, from the frame's document, else a navigation that replaces.
 import type { NavigateInfo } from '../transport/messages';
+import { fastCanonicalOrigin } from '../urlShape';
 import type {
 	Direction,
 	ReportedEntry,
@@ -333,10 +334,13 @@ export class SiteRuns {
 		const run = this.#runs[this.#at];
 		let to: string | null = null;
 		if (sent) {
-			try {
-				to = new URL(sent).origin;
-			} catch {
-				to = null;
+			to = fastCanonicalOrigin(sent);
+			if (to === null) {
+				try {
+					to = new URL(sent).origin;
+				} catch {
+					to = null;
+				}
 			}
 		}
 		const asked: Promise<unknown>[] = [];
