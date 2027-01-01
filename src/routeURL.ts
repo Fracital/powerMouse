@@ -199,9 +199,18 @@ export function proxyOrigins(config: Pick<Config, 'sites' | 'slotOrigins'>) {
  * of them is already a route.
  */
 const routeScopes = new Set<string>();
+let routeScopesArr: string[] = [];
+
+function syncRouteScopes() {
+	routeScopesArr = [...routeScopes];
+}
 
 export function addRouteScope(origin: string, scope: string) {
-	routeScopes.add(`${origin}${scope}`);
+	const key = `${origin}${scope}`;
+	if (!routeScopes.has(key)) {
+		routeScopes.add(key);
+		syncRouteScopes();
+	}
 }
 
 /** every route scope known here, as `<origin><scope>` (a rewrite worker is told the service worker's) */
@@ -211,13 +220,16 @@ export function routeScopeList(): string[] {
 
 /** take on route scopes as routeScopeList gave them */
 export function addRouteScopes(scopes: string[]) {
+	const before = routeScopes.size;
 	for (const scope of scopes) routeScopes.add(scope);
+	if (routeScopes.size !== before) syncRouteScopes();
 }
 
 /** the route scopes as routeScopeList gave them, and no others (the rewriter library, for each caller) */
 export function setRouteScopes(scopes: string[]) {
 	routeScopes.clear();
-	addRouteScopes(scopes);
+	for (const scope of scopes) routeScopes.add(scope);
+	syncRouteScopes();
 }
 
 /**
@@ -243,8 +255,10 @@ export function unwrapRoute(
 	let href = url.href;
 	for (let depth = 0; depth < 8; depth++) {
 		let scope: string | undefined;
-		for (const candidate of routeScopes)
+		for (let i = 0; i < routeScopesArr.length; i++) {
+			const candidate = routeScopesArr[i];
 			if (href.startsWith(candidate)) scope = candidate;
+		}
 		if (!scope) break;
 		const rest = href.slice(scope.length);
 		// (a link's route names no controller: with such a codec it is the
