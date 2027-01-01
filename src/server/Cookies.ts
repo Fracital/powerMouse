@@ -952,10 +952,40 @@ export default class Cookies {
 	 * writes are applied in the order it made them.
 	 */
 	async ordered(request: Request): Promise<Response> {
-		const params = new URL(request.url).searchParams;
-		const sender = params.get('sender');
-		const seq = Number(params.get('seq'));
-		const base = Number(params.get('base'));
+		const url = request.url;
+		const q = url.indexOf('?');
+		let sender: string | null = null;
+		let seqRaw: string | null = null;
+		let baseRaw: string | null = null;
+		if (q !== -1) {
+			const hash = url.indexOf('#', q + 1);
+			const raw = hash === -1 ? url.slice(q + 1) : url.slice(q + 1, hash);
+			if (raw.includes('%') || raw.includes('+')) {
+				const params = new URLSearchParams(raw);
+				sender = params.get('sender');
+				seqRaw = params.get('seq');
+				baseRaw = params.get('base');
+			} else {
+				let pos = 0;
+				while (pos <= raw.length) {
+					const amp = raw.indexOf('&', pos);
+					const end = amp === -1 ? raw.length : amp;
+					if (end > pos) {
+						const eq = raw.indexOf('=', pos);
+						const keyEnd = eq === -1 || eq >= end ? end : eq;
+						const key = raw.slice(pos, keyEnd);
+						const val = keyEnd === end ? '' : raw.slice(keyEnd + 1, end);
+						if (key === 'sender' && sender === null) sender = val;
+						else if (key === 'seq' && seqRaw === null) seqRaw = val;
+						else if (key === 'base' && baseRaw === null) baseRaw = val;
+					}
+					if (amp === -1) break;
+					pos = amp + 1;
+				}
+			}
+		}
+		const seq = Number(seqRaw);
+		const base = Number(baseRaw);
 		if (sender === null || !Number.isInteger(seq) || !Number.isInteger(base))
 			return json(400, 'not an ordered cookie write');
 		const body = request.json() as Promise<
