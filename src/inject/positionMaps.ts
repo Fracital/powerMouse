@@ -208,7 +208,13 @@ export function placeCode(site: object, at: unknown): Place | null {
 			held[2] = undefined;
 			if (codes.has(hex)) continue;
 			codes.set(hex, held);
-			if (codes.size > 4096) codes.delete(codes.keys().next().value!);
+			if (codes.size > 4096) {
+				let drop = 512;
+				for (const old of codes.keys()) {
+					codes.delete(old);
+					if (--drop === 0) break;
+				}
+			}
 		}
 		heldCodes.clear();
 		code = codes.get(hash);

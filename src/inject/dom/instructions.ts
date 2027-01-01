@@ -55,7 +55,13 @@ export function instructionData(
 	const keep = (real: string, page: string) => {
 		pages.delete(real);
 		pages.set(real, page);
-		if (pages.size > KEPT) pages.delete(pages.keys().next().value!);
+		if (pages.size > KEPT) {
+			let drop = KEPT >> 3;
+			for (const old of pages.keys()) {
+				pages.delete(old);
+				if (--drop === 0) break;
+			}
+		}
 	};
 	const unrouted = (real: string): string =>
 		pages.get(real) ??

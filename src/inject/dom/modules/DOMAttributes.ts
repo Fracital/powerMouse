@@ -2046,8 +2046,13 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 							: value;
 				}
 				if (value.length <= 1024) {
-					if (valueCache.size >= 256)
-						valueCache.delete(valueCache.keys().next().value!);
+					if (valueCache.size >= 256) {
+						let drop = 32;
+						for (const old of valueCache.keys()) {
+							valueCache.delete(old);
+							if (--drop === 0) break;
+						}
+					}
 					valueCache.set(value, out);
 				}
 				return out;
