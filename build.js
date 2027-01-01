@@ -471,18 +471,19 @@ const requiredDefaults = {
 };
 
 /** the light library's text (`worker`: a worker's), built on its own */
-async function lightLibrary(worker, define) {
+async function lightLibrary(worker, define, stubbed = false) {
 	const result = await build({
 		...common,
 		define,
 		entryPoints: ['stomp:library-entry'],
 		format: 'iife',
 		inject: [resolve('src/libGlobals.ts')],
+		...(stubbed ? { alias: stubCrypto } : {}),
 		plugins: [
 			libraryEntry(
 				worker ? 'src/rewriterLightWorker.ts' : 'src/rewriterLightDocument.ts',
 			),
-			requiredDefaults,
+			...(stubbed ? [stubSIV] : [requiredDefaults]),
 			noSourceMaps,
 			withOwnIterable,
 			libraryIteration,
@@ -540,10 +541,15 @@ const rewriterLib = {
 						([key]) => !(key in reflectDefines),
 					),
 				);
-				const { text, inputs } = await lightLibrary(worker, {
-					...define,
-					'process.env.STOMP_CODEC_WASM': 'undefined',
-				});
+				const stubbed = pluginBuild.initialOptions.alias === stubCrypto;
+				const { text, inputs } = await lightLibrary(
+					worker,
+					{
+						...define,
+						'process.env.STOMP_CODEC_WASM': 'undefined',
+					},
+					stubbed,
+				);
 				return {
 					contents: `export default function rewriterLib(__stompRealm, __stompLibApi) {\n${text}\nreturn __stompLibApi;\n}\n`,
 					loader: 'js',
