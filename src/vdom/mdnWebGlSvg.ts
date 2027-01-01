@@ -3101,12 +3101,17 @@ export class VirtualWebGLRenderingContext {
 			}
 		} else {
 			// 9-argument overload: (target, level, internalformat, width, height, border, format, type, pixels)
-			if (!Number.isFinite(widthOrFormat) || !Number.isFinite(heightOrType)) {
+			if (
+				!Number.isFinite(widthOrFormat) ||
+				!Number.isFinite(heightOrType) ||
+				widthOrFormat < 0 ||
+				heightOrType < 0
+			) {
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			w = Math.max(0, Math.trunc(widthOrFormat));
-			h = Math.max(0, Math.trunc(heightOrType));
+			w = Math.trunc(widthOrFormat);
+			h = Math.trunc(heightOrType);
 			fmt = format ?? GL_CONSTANTS.RGBA;
 			typ = type ?? GL_CONSTANTS.UNSIGNED_BYTE;
 			if (pixels) {
@@ -3239,8 +3244,12 @@ export class VirtualWebGLRenderingContext {
 			!Number.isFinite(yoffset) ||
 			!Number.isFinite(w) ||
 			!Number.isFinite(h) ||
+			xoffset < 0 ||
+			yoffset < 0 ||
 			w < 0 ||
-			h < 0
+			h < 0 ||
+			xoffset + w > lvl.width ||
+			yoffset + h > lvl.height
 		) {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
