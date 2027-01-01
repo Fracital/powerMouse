@@ -2983,6 +2983,9 @@ export function lowerCompartmentScript(
 				startsWithBrace ||
 				(patStartTok.kind === TokKind.Punct && patStartTok.value === '[');
 			const prevTopLexNames = currentTopLexNames;
+			const isTopConst =
+				declKind === 'const' && topTargetRole === 'top-lex' && !inForHeader;
+			const identCountBefore = identOccurrences.length;
 			if (topTargetRole === 'top-lex') {
 				currentTopLexNames = [];
 			}
@@ -2993,9 +2996,11 @@ export function lowerCompartmentScript(
 			const patEnd = tokens[Math.max(0, pos - 1)].end;
 
 			let hasInit = false;
+			let eqEnd = patEnd;
 			if (cur().kind === TokKind.Punct && cur().value === '=') {
 				hasInit = true;
 				hasAnyInit = true;
+				eqEnd = cur().end;
 				pos++;
 				parseAssignExpr(scope, inForHeader);
 			}
@@ -3007,6 +3012,24 @@ export function lowerCompartmentScript(
 						topLexDeclEnd.set(name, pieceEnd);
 					}
 				}
+			}
+			if (isTopConst && hasInit) {
+				if (isPattern || patStartTok.kind !== TokKind.Ident) {
+					bail('top-const-pattern');
+					return { hasAnyInit, needsOuterParens };
+				}
+				// Define top-level const bindings as non-writable so C=2, C++, and C+=5 throw TypeError.
+				identOccurrences.splice(identCountBefore, 1);
+				structuralEdits.push({
+					start: patStartTok.start,
+					end: eqEnd,
+					text: `Object.defineProperty(__vdom_lex__,'${patStartTok.value}',{value:(`,
+				});
+				structuralEdits.push({
+					start: pieceEnd,
+					end: pieceEnd,
+					text: '),enumerable:true,writable:false,configurable:false})',
+				});
 			}
 			pieces.push({
 				start: patStartTok.start,
