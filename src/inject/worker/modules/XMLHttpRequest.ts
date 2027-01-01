@@ -743,16 +743,20 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 				this.#credentialed = null;
 				if (target.username !== '' || target.password !== '') {
 					const userinfo = `${target.username}:${target.password}`;
-					const shown = new URL(target.href);
-					shown.hash = '';
+					const shownHref = target.href;
+					const shownHash = shownHref.indexOf('#');
+					const shown =
+						shownHash === -1 ? shownHref : shownHref.slice(0, shownHash);
 					target.username = '';
 					target.password = '';
-					const plain = new URL(target.href);
-					plain.hash = '';
-					this.#credentialed = { shown: shown.href, plain: plain.href };
+					const plainHref = target.href;
+					const plainHash = plainHref.indexOf('#');
+					const plain =
+						plainHash === -1 ? plainHref : plainHref.slice(0, plainHash);
+					this.#credentialed = { shown, plain };
 					// with the URL they are for: the browser sends the header again
 					// on a redirect's next hop, which natively has none
-					this.#urlCredentials = `${userinfo} ${plain.href}`;
+					this.#urlCredentials = `${userinfo} ${plain}`;
 				}
 
 				// one the worker's policy refuses fails as the browser fails it

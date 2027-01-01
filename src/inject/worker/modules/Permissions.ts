@@ -1,5 +1,6 @@
 import { routeBinary } from '../../../routeURL';
 import StompURL from '../../../StompURL';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import {
 	PERMISSION_ROUTE,
 	type PermissionOp,
@@ -68,7 +69,8 @@ export default class WorkerPermissionsModule extends Module<WorkerClient> {
 		let site = '';
 		try {
 			site = client.partition.startsWith('^')
-				? new URL(client.partition.slice(1)).origin
+				? (fastCanonicalOrigin(client.partition.slice(1)) ??
+					new URL(client.partition.slice(1)).origin)
 				: client.url.url.origin;
 		} catch (error) {
 			return;

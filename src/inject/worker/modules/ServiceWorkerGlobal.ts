@@ -14,6 +14,7 @@ import type {
 import { receiveBody, sendBody } from '../../../transport/bodyPort';
 import { postToPort, SW_RPC } from '../../../transport/messages';
 import { RpcHelper } from '../../../transport/rpc';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import { cookieStoreMethods } from '../../cookieStoreMethods';
 import Module from '../../Module';
 import { nativeBodyOf, recordResponse } from '../../modules/Fetch';
@@ -757,8 +758,10 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 		const cookieStore = objects.eventTarget(CookieStore);
 		const scriptURL = () => moduleClient.url.url;
 		const stripped = (url: URL) => `${url.origin}${url.pathname}`;
-		const jarRoute = (route: string) =>
-			`${new URL(String(global.location.href)).origin}${moduleClient.directory}cookies/${route}`;
+		const jarRoute = (route: string) => {
+			const loc = String(global.location.href);
+			return `${fastCanonicalOrigin(loc) ?? new URL(loc).origin}${moduleClient.directory}cookies/${route}`;
+		};
 		const sender = `sw-${info.version.id}-${Math.random().toString(36).slice(2)}`;
 		// the registration's partition: its Partitioned cookies are that
 		// top-level site's, and a worker in one reads the jar as another
