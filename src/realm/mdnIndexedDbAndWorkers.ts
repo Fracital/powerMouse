@@ -409,6 +409,9 @@ const IDB_KEY_TYPE_BINARY = 4;
 const IDB_KEY_TYPE_ARRAY = 5;
 
 function getBinaryBytes(value: ArrayBuffer | ArrayBufferView): Uint8Array {
+	if (value instanceof Uint8Array) {
+		return value;
+	}
 	if (value instanceof ArrayBuffer) {
 		return new Uint8Array(value);
 	}

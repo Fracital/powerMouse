@@ -29,9 +29,7 @@ function cloneToFreshArrayBuffer(
 	source: ArrayBuffer | ArrayBufferView,
 ): ArrayBuffer {
 	if (source instanceof ArrayBuffer) {
-		const out = new ArrayBuffer(source.byteLength);
-		new Uint8Array(out).set(new Uint8Array(source));
-		return out;
+		return source.slice(0);
 	}
 	const out = new ArrayBuffer(source.byteLength);
 	new Uint8Array(out).set(
