@@ -31,8 +31,9 @@ import HmacSHA256 from 'crypto-js/hmac-sha256';
 import GenericCodec from './Codecs';
 import { base64, bytesOf, textOf, unbase64 } from './xorWire';
 
-// (AES is imported for the algorithm it registers, CryptoJS.algo.AES)
+// (AES and HmacSHA256 are imported for the algorithms they register)
 void AES;
+void HmacSHA256;
 
 /** `bytes` as crypto-js's big-endian words */
 function wordsOf(bytes: Uint8Array): CryptoJS.lib.WordArray {
@@ -67,8 +68,13 @@ interface BlockEncryptor {
 	encryptBlock(words: number[], offset: number): void;
 }
 
+interface HmacInstance {
+	reset(): void;
+	finalize(message: CryptoJS.lib.WordArray): CryptoJS.lib.WordArray;
+}
+
 export class SIVCodec extends GenericCodec {
-	#keys?: { mac: CryptoJS.lib.WordArray; block: BlockEncryptor };
+	#keys?: { hmac: HmacInstance; block: BlockEncryptor };
 	static generateKey(): string {
 		const bytes = new Uint8Array(64);
 		crypto.getRandomValues(bytes);
@@ -86,7 +92,10 @@ export class SIVCodec extends GenericCodec {
 	/** the key's halves, made at the first seal */
 	#made() {
 		return (this.#keys ??= {
-			mac: CryptoJS.enc.Hex.parse(this.key.slice(0, 64)),
+			hmac: CryptoJS.algo.HMAC.create(
+				CryptoJS.algo.SHA256,
+				CryptoJS.enc.Hex.parse(this.key.slice(0, 64)),
+			) as unknown as HmacInstance,
 			block: CryptoJS.algo.AES.createEncryptor(
 				CryptoJS.enc.Hex.parse(this.key.slice(64, 128)),
 			) as unknown as BlockEncryptor,
@@ -94,7 +103,9 @@ export class SIVCodec extends GenericCodec {
 	}
 	/** the synthetic IV of the padded text `bytes` */
 	#iv(bytes: Uint8Array): Uint8Array {
-		const mac = HmacSHA256(wordsOf(bytes), this.#made().mac).words;
+		const hmac = this.#made().hmac;
+		hmac.reset();
+		const mac = hmac.finalize(wordsOf(bytes)).words;
 		const iv = new Uint8Array(SIV_BYTES);
 		const w0 = mac[0];
 		const w1 = mac[1];
