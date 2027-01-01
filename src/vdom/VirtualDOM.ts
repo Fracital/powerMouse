@@ -5078,6 +5078,20 @@ function readRawStyleProp(lowerRaw: string, prop: string): string {
 	}
 	return '';
 }
+function isDisplayNone(raw: string): boolean {
+	if (raw === 'none') return true;
+	if (raw.length < 4) return false;
+	const trimmed = raw.trim();
+	return (
+		trimmed.length === 4 &&
+		(trimmed === 'none' ||
+			((trimmed.charCodeAt(0) | 32) === 110 &&
+				(trimmed.charCodeAt(1) | 32) === 111 &&
+				(trimmed.charCodeAt(2) | 32) === 110 &&
+				(trimmed.charCodeAt(3) | 32) === 101))
+	);
+}
+
 const CAMEL_TO_KEBAB_CACHE_MAX = 1024;
 const camelToKebabCache = new Map<string, string>();
 const kebabToCamelCache = new Map<string, string>();
@@ -7716,7 +7730,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			g.top = parseCssLengthPx(value, false);
 			g.pendingTop = true;
 		} else if (prop === 'display') {
-			const nextDisplayNone = value.trim().toLowerCase() === 'none';
+			const nextDisplayNone = isDisplayNone(value);
 			if (g.displayNone && !nextDisplayNone) {
 				g.pendingDisplayShow = true;
 			}
@@ -7733,8 +7747,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const nextH = parseCssLengthPx(props.get('height')?.value, true);
 		const nextL = parseCssLengthPx(props.get('left')?.value, false);
 		const nextT = parseCssLengthPx(props.get('top')?.value, false);
-		const nextDisplayNone =
-			(props.get('display')?.value ?? '').trim().toLowerCase() === 'none';
+		const nextDisplayNone = isDisplayNone(props.get('display')?.value ?? '');
 		if (nextW !== g.width) g.pendingWidth = true;
 		if (nextH !== g.height) g.pendingHeight = true;
 		if (nextL !== g.left) g.pendingLeft = true;
@@ -7812,8 +7825,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const nextH = parseCssLengthPx(rawH, true);
 		const nextL = parseCssLengthPx(rawL, false);
 		const nextT = parseCssLengthPx(rawT, false);
-		const nextDisplayNone =
-			rawDisplay !== undefined && rawDisplay.trim().toLowerCase() === 'none';
+		const nextDisplayNone = rawDisplay !== undefined && isDisplayNone(rawDisplay);
 		if (nextW !== g.width) g.pendingWidth = true;
 		if (nextH !== g.height) g.pendingHeight = true;
 		if (nextL !== g.left) g.pendingLeft = true;
@@ -9025,7 +9037,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const elStyle = this._style;
 		const rawStyle = elStyle ? undefined : attrs?.get('style');
 		if (elStyle) {
-			if (elStyle.getPropertyValue('display').trim().toLowerCase() === 'none') {
+			if (isDisplayNone(elStyle.getPropertyValue('display'))) {
 				return true;
 			}
 			const cv = elStyle
