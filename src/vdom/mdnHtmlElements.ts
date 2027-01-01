@@ -7527,6 +7527,30 @@ export class VirtualHTMLOutputElement extends VirtualHTMLElement {
 	}
 }
 
+export class VirtualHTMLBaseElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLBaseElement';
+	}
+
+	get href(): string {
+		const raw = this.getAttribute('href');
+		if (raw === null) return this.ownerDocument?.url ?? '';
+		return resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set href(value: string) {
+		this.setAttribute('href', String(value));
+	}
+
+	get target(): string {
+		return this.getAttribute('target') ?? '';
+	}
+
+	set target(value: string) {
+		this.setAttribute('target', String(value));
+	}
+}
+
 export function createHtmlElementForTag(
 	doc: VirtualDocument,
 	tagName: string,
@@ -7536,6 +7560,8 @@ export function createHtmlElementForTag(
 	const lower = tagName.toLowerCase();
 
 	switch (lower) {
+		case 'base':
+			return new VirtualHTMLBaseElement(doc, id, lower);
 		case 'a':
 			return new VirtualHTMLAnchorElement(doc, id, lower);
 		case 'area':
