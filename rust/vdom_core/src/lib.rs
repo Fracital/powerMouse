@@ -14232,6 +14232,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2618_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2618_2618;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s118\"></slot></template></dialog></article>",
+			"<mark data-m512=\"&#xD83D;&#xDF3A;&#xDFF3;&#x110105;&amp;&lt;&gt;&quot;&apos;\" data-n512=\"\u{01ff}\u{2711}\u{1f73a}\"></mark>",
+			"<img alt=\"2618\"/><data value=\"2618\">v118</data><link rel=\"canonical\" href=\"/g\"/><input type=\"button\"/><meta name=\"generator\"/>",
+			"<svg><g><polygon points=\"0,0 9,0 5,8\" stroke=\"sienna\" fill=\"none\"/></g></svg>",
+			"<script>const r1018=\"</script><noscript></noscript>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><samp>raw1018</samp></textarea><title>t118</title><iframe srcdoc=\"<var>s1018</var>\"></iframe>",
+			"<area href=\"open&#x118",
+			"</article",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
