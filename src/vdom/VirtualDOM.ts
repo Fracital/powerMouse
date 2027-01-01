@@ -3437,28 +3437,6 @@ export class VirtualDocumentFragment extends VirtualNode {
 		return ownerDoc._withDeferredUpgrades(() => this._cloneNodeInternal(deep));
 	}
 
-	/** @internal */
-	getElementById(id: string): VirtualElement | null {
-		if (!id) return null;
-		const stack: VirtualNode[] = [];
-		const kids = this._childNodes;
-		for (let i = kids.length - 1; i >= 0; i--) {
-			stack.push(kids[i]);
-		}
-		while (stack.length > 0) {
-			const node = stack.pop()!;
-			if (node.nodeType === NODE_TYPE.ELEMENT_NODE) {
-				const el = node as VirtualElement;
-				if (el.id === id) return el;
-				const sub = el._childNodes;
-				for (let i = sub.length - 1; i >= 0; i--) {
-					stack.push(sub[i]);
-				}
-			}
-		}
-		return null;
-	}
-
 	override _cloneNodeInternal(deep = false): VirtualDocumentFragment {
 		const ownerDoc = this._getOwningDocument()!;
 		const frag = ownerDoc.createDocumentFragment();
