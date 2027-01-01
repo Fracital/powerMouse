@@ -6294,7 +6294,11 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			return;
 		}
 		if (buffer === GL2_CONSTANTS.COLOR) {
-			const prev = [...this._clearColor] as [number, number, number, number];
+			const prev = this._clearColor;
+			const r = prev[0];
+			const g = prev[1];
+			const b = prev[2];
+			const a = prev[3];
 			this.clearColor(
 				values[srcOffset] ?? 0,
 				values[srcOffset + 1] ?? 0,
@@ -6302,7 +6306,10 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				values[srcOffset + 3] ?? 1,
 			);
 			this.clear(GL_CONSTANTS.COLOR_BUFFER_BIT);
-			this._clearColor = prev;
+			prev[0] = r;
+			prev[1] = g;
+			prev[2] = b;
+			prev[3] = a;
 		} else if (buffer === GL2_CONSTANTS.DEPTH) {
 			this._depthBuffer.fill(clamp01(values[srcOffset] ?? 1));
 		}

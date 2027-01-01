@@ -1364,19 +1364,27 @@ export class ServiceWorkers {
 			a.secure !== b.secure ||
 			a.sameSite !== b.sameSite ||
 			a.hostOnly !== b.hostOnly;
-		for (const url of new Set(subscriptions.map((item) => item.url))) {
-			const now = new Map(
-				(
-					await host.jarCookies(
-						url,
-						partitionSite(record.partition ?? '') ?? undefined,
-					)
-				).map((cookie) => [cookie.id, cookie]),
-			);
+		const byUrl = new Map<string, (typeof subscriptions)[number][]>();
+		for (let i = 0; i < subscriptions.length; i++) {
+			const sub = subscriptions[i];
+			let group = byUrl.get(sub.url);
+			if (!group) {
+				group = [];
+				byUrl.set(sub.url, group);
+			}
+			group.push(sub);
+		}
+		const partition = partitionSite(record.partition ?? '') ?? undefined;
+		for (const [url, wanted] of byUrl) {
+			const nowList = await host.jarCookies(url, partition);
+			const now = new Map<string, JarCookie>();
+			for (let i = 0; i < nowList.length; i++) {
+				const cookie = nowList[i];
+				now.set(cookie.id, cookie);
+			}
 			const before = seen.get(url);
 			seen.set(url, now);
 			if (!before || !report) continue;
-			const wanted = subscriptions.filter((item) => item.url === url);
 			for (const [id, cookie] of before)
 				if (!now.has(id) && wanted.some((item) => covers(item, cookie)))
 					deleted.set(id, cookie);
@@ -1389,8 +1397,9 @@ export class ServiceWorkers {
 					changed.set(id, cookie);
 			}
 		}
-		for (const url of [...seen.keys()])
-			if (!subscriptions.some((item) => item.url === url)) seen.delete(url);
+		for (const url of seen.keys()) {
+			if (!byUrl.has(url)) seen.delete(url);
+		}
 		const version = record.active;
 		if (!version || (!changed.size && !deleted.size)) return;
 		const instance = await this.#instance(record, version, host);

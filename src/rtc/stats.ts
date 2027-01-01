@@ -515,7 +515,8 @@ export class TransportStats {
 	 */
 	settle() {
 		if (this.#selected) return;
-		const nominated = [...this.#nominating.values()].at(-1);
+		let nominated: Pair | undefined;
+		for (const pair of this.#nominating.values()) nominated = pair;
 		if (nominated) {
 			this.#select(nominated);
 			return;

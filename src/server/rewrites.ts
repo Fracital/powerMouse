@@ -6417,22 +6417,34 @@ function genericForward(
 										: null,
 								framePolicies:
 									navigation && nestedRoute !== null && chain
-										? chain.policies
-												.map(({ policy }) => policy)
-												.filter(([directive]) => directive === 'frame-src')
+										? (() => {
+												const out: HopPolicy[] = [];
+												const list = chain.policies;
+												for (let i = 0; i < list.length; i++) {
+													const p = list[i].policy;
+													if (p[0] === 'frame-src') out.push(p);
+												}
+												return out;
+											})()
 										: null,
 								partition:
 									frameSite === null || transient
 										? null
-										: JSON.stringify([
-												topSite ?? frameSite,
-												frameSite,
-												credentials,
-												// the site's cache mark, which a rewrite's routes
-												// carry: one made before the marks were drawn
-												// again is not served after
-												...(siteMark ? [siteMark] : []),
-											]),
+										: siteMark
+											? JSON.stringify([
+													topSite ?? frameSite,
+													frameSite,
+													credentials,
+													// the site's cache mark, which a rewrite's routes
+													// carry: one made before the marks were drawn
+													// again is not served after
+													siteMark,
+												])
+											: JSON.stringify([
+													topSite ?? frameSite,
+													frameSite,
+													credentials,
+												]),
 							},
 							note,
 						)
