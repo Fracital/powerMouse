@@ -17961,6 +17961,8 @@ export class VirtualCanvasRenderingContext2D {
 				const alongMax = cap === 'square' ? len + halfW : len;
 				if (opaque && strokeOp === 'source-over') {
 					if (isRound) {
+						const invUx = ux !== 0 ? 1 / ux : 0;
+						const invUy = uy !== 0 ? 1 / uy : 0;
 						for (let py = minY; py <= maxY; py++) {
 							const ry = py + 0.5 - p0y;
 							const rySq = ry * ry;
@@ -17968,23 +17970,97 @@ export class VirtualCanvasRenderingContext2D {
 							const ry1Sq = ry1 * ry1;
 							const ryUy = ry * uy;
 							const ryUx = ry * ux;
-							const rowBase = py * w;
-							for (let px = minX; px <= maxX; px++) {
-								const pIdx = rowBase + px;
-								if (clipMask && clipMask[pIdx] === 0) continue;
-								const cx = px + 0.5;
+							let loF = Infinity;
+							let hiF = -Infinity;
+							if (rySq <= halfWSq) {
+								const dx0 = Math.sqrt(halfWSq - rySq);
+								if (p0x - dx0 < loF) loF = p0x - dx0;
+								if (p0x + dx0 > hiF) hiF = p0x + dx0;
+							}
+							if (ry1Sq <= halfWSq) {
+								const dx1 = Math.sqrt(halfWSq - ry1Sq);
+								if (p1x - dx1 < loF) loF = p1x - dx1;
+								if (p1x + dx1 > hiF) hiF = p1x + dx1;
+							}
+							let rxLo = -Infinity;
+							let rxHi = Infinity;
+							let hasBody = true;
+							if (ux > 0) {
+								const a0 = -ryUy * invUx;
+								const a1 = (len - ryUy) * invUx;
+								if (a0 > rxLo) rxLo = a0;
+								if (a1 < rxHi) rxHi = a1;
+							} else if (ux < 0) {
+								const a0 = (len - ryUy) * invUx;
+								const a1 = -ryUy * invUx;
+								if (a0 > rxLo) rxLo = a0;
+								if (a1 < rxHi) rxHi = a1;
+							} else if (ryUy < 0 || ryUy > len) {
+								hasBody = false;
+							}
+							if (hasBody) {
+								if (uy > 0) {
+									const pLo = (ryUx - halfW) * invUy;
+									const pHi = (ryUx + halfW) * invUy;
+									if (pLo > rxLo) rxLo = pLo;
+									if (pHi < rxHi) rxHi = pHi;
+								} else if (uy < 0) {
+									const pLo = (ryUx + halfW) * invUy;
+									const pHi = (ryUx - halfW) * invUy;
+									if (pLo > rxLo) rxLo = pLo;
+									if (pHi < rxHi) rxHi = pHi;
+								} else if (ryUx < -halfW || ryUx > halfW) {
+									hasBody = false;
+								}
+							}
+							if (hasBody && rxLo <= rxHi) {
+								if (rxLo + p0x < loF) loF = rxLo + p0x;
+								if (rxHi + p0x > hiF) hiF = rxHi + p0x;
+							}
+							if (loF > hiF) continue;
+							let lo = Math.max(minX, Math.floor(loF - 0.5) - 1);
+							let hi = Math.min(maxX, Math.ceil(hiF - 0.5) + 1);
+							while (lo <= hi) {
+								const cx = lo + 0.5;
 								const rx = cx - p0x;
 								const along = rx * ux + ryUy;
-								if (along < 0) {
-									if (rx * rx + rySq > halfWSq) continue;
-								} else if (along > len) {
+								let inside: boolean;
+								if (along < 0) inside = rx * rx + rySq <= halfWSq;
+								else if (along > len) {
 									const rx1 = cx - p1x;
-									if (rx1 * rx1 + ry1Sq > halfWSq) continue;
+									inside = rx1 * rx1 + ry1Sq <= halfWSq;
 								} else {
 									const perp = -rx * uy + ryUx;
-									if (perp < -halfW || perp > halfW) continue;
+									inside = perp >= -halfW && perp <= halfW;
 								}
-								u32[pIdx] = packed;
+								if (inside) break;
+								lo++;
+							}
+							while (hi >= lo) {
+								const cx = hi + 0.5;
+								const rx = cx - p0x;
+								const along = rx * ux + ryUy;
+								let inside: boolean;
+								if (along < 0) inside = rx * rx + rySq <= halfWSq;
+								else if (along > len) {
+									const rx1 = cx - p1x;
+									inside = rx1 * rx1 + ry1Sq <= halfWSq;
+								} else {
+									const perp = -rx * uy + ryUx;
+									inside = perp >= -halfW && perp <= halfW;
+								}
+								if (inside) break;
+								hi--;
+							}
+							if (lo > hi) continue;
+							const rowBase = py * w;
+							if (!clipMask) {
+								u32.fill(packed, rowBase + lo, rowBase + hi + 1);
+							} else {
+								for (let px = lo; px <= hi; px++) {
+									const pIdx = rowBase + px;
+									if (clipMask[pIdx] !== 0) u32[pIdx] = packed;
+								}
 							}
 						}
 					} else {

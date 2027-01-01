@@ -46,9 +46,27 @@ function refStrokeSegment(ctx, p0, p1, lw, cap, r, g, b, alpha, clipMask) {
 			if (clipMask && clipMask[pIdx] === 0) continue;
 			const rx = px + 0.5 - p0.x;
 			const along = rx * ux + ry * uy;
-			const perp = -rx * uy + ry * ux;
-			if (along < alongMin || along > alongMax || perp < -halfW || perp > halfW)
-				continue;
+			if (cap === 'round') {
+				if (along < 0) {
+					if (rx * rx + ry * ry > halfW * halfW) continue;
+				} else if (along > len) {
+					const rx1 = px + 0.5 - p1.x;
+					const ry1 = py + 0.5 - p1.y;
+					if (rx1 * rx1 + ry1 * ry1 > halfW * halfW) continue;
+				} else {
+					const perp = -rx * uy + ry * ux;
+					if (perp < -halfW || perp > halfW) continue;
+				}
+			} else {
+				const perp = -rx * uy + ry * ux;
+				if (
+					along < alongMin ||
+					along > alongMax ||
+					perp < -halfW ||
+					perp > halfW
+				)
+					continue;
+			}
 			const off = pIdx * 4;
 			if (alpha >= 1 || buf[off + 3] === 0) {
 				buf[off] = r;
@@ -89,7 +107,7 @@ test('_rasterizeStrokeSegment analytic spans match reference for opaque and tran
 			{ x: 16, y: 18 },
 		],
 	];
-	for (const cap of ['butt', 'square']) {
+	for (const cap of ['butt', 'square', 'round']) {
 		for (const lw of [4, 14]) {
 			for (const alpha of [1, 0.5]) {
 				for (const clipped of [false, true]) {
