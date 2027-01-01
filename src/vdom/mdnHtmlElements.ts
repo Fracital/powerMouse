@@ -6413,6 +6413,28 @@ export class VirtualHTMLTableCellElement extends VirtualHTMLElement {
 		const n = Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : 0;
 		this.setAttribute('rowspan', String(n > 65534 ? 65534 : n));
 	}
+
+	get scope(): string {
+		const raw = (this.getAttribute('scope') ?? '').toLowerCase();
+		return raw === 'row' ||
+			raw === 'col' ||
+			raw === 'rowgroup' ||
+			raw === 'colgroup'
+			? raw
+			: '';
+	}
+
+	set scope(value: string) {
+		this.setAttribute('scope', String(value));
+	}
+
+	get headers(): string {
+		return this.getAttribute('headers') ?? '';
+	}
+
+	set headers(value: string) {
+		this.setAttribute('headers', String(value));
+	}
 }
 
 export class VirtualHTMLDialogElement extends VirtualHTMLElement {
