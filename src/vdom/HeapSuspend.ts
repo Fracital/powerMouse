@@ -78,11 +78,12 @@ export type HeapObjectRecord =
 	| { k: 'arr'; items: HeapValue[] }
 	| { k: 'map'; entries: Array<[HeapValue, HeapValue]> }
 	| { k: 'set'; values: HeapValue[] }
-	| { k: 'date'; ms: number }
+	| { k: 'date'; ms: number | null }
 	| { k: 'regexp'; source: string; flags: string }
 	| { k: 'url'; href: string }
 	| { k: 'err'; name: string; message: string; stack?: string }
 	| { k: 'buf'; b64: string }
+	| { k: 'dv'; b64: string; byteOffset: number; byteLength: number }
 	| { k: 'ta'; ctor: string; b64: string }
 	| {
 			k: 'closure';
@@ -589,6 +590,18 @@ export function suspendHeap(
 			objects.push({
 				k: 'buf',
 				b64: bytesToBase64(new Uint8Array(val as ArrayBuffer)),
+			});
+			return { $tag: 'ref', id };
+		}
+		if (val instanceof DataView || tag === '[object DataView]') {
+			const id = objects.length;
+			seen.set(objRef, id);
+			const dv = val as DataView;
+			objects.push({
+				k: 'dv',
+				b64: bytesToBase64(new Uint8Array(dv.buffer)),
+				byteOffset: dv.byteOffset,
+				byteLength: dv.byteLength,
 			});
 			return { $tag: 'ref', id };
 		}
@@ -1105,6 +1118,9 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 	const RealmUint8Array = (
 		typeof intr.Uint8Array === 'function' ? intr.Uint8Array : Uint8Array
 	) as Uint8ArrayConstructor;
+	const RealmDataView = (
+		typeof intr.DataView === 'function' ? intr.DataView : DataView
+	) as DataViewConstructor;
 
 	const shells = new Array<unknown>(heap.objects.length);
 
@@ -1142,7 +1158,7 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				shells[i] = new RealmSet();
 				break;
 			case 'date':
-				shells[i] = new RealmDate(rec.ms);
+				shells[i] = new RealmDate(typeof rec.ms === 'number' ? rec.ms : NaN);
 				break;
 			case 'regexp':
 				try {
@@ -1174,6 +1190,13 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				const buf = new RealmArrayBuffer(bytes.byteLength);
 				new RealmUint8Array(buf).set(bytes);
 				shells[i] = buf;
+				break;
+			}
+			case 'dv': {
+				const bytes = base64ToBytes(rec.b64);
+				const buf = new RealmArrayBuffer(bytes.byteLength);
+				new RealmUint8Array(buf).set(bytes);
+				shells[i] = new RealmDataView(buf, rec.byteOffset, rec.byteLength);
 				break;
 			}
 			case 'ta': {
