@@ -201,11 +201,15 @@ interface Write {
 	/** the attribute the page wrote, as records name it; null: hooks only */
 	name: string | null;
 	/** the names whose marker stands for `name` */
-	markers: Set<string>;
+	markerQualified: string | null;
+	markerLocal: string | null;
 	/** the attributes the hooks wrote that the page did not (unseenWrite; every one when it wrote none) */
 	written: Set<string> | null;
 	records: Map<MutationObserver, MutationRecord[]>;
 }
+const hasMarkerName = (write: Write, base: string): boolean =>
+	write.markerQualified !== null &&
+	(base === write.markerQualified || base === write.markerLocal);
 const writes: Write[] = [];
 
 /** a record that reads as the page's: another name or old value */
@@ -356,7 +360,7 @@ function shapeWrite(
 				rerouted.set(node, set);
 			}
 			set.add(base);
-			if (node === target && write.markers.has(base)) firstMarker ??= record;
+			if (node === target && hasMarkerName(write, base)) firstMarker ??= record;
 		} else if (node === target && attribute === name) firstOwn ??= record;
 	}
 
@@ -365,11 +369,13 @@ function shapeWrite(
 	const pageBefore = (): string | null => {
 		let marker: string | null = null;
 		if (firstMarker) marker = recordOldValue(firstMarker);
-		else
-			for (const base of write.markers) {
-				marker = attributeOf(target, markerPrefix() + base);
-				if (marker !== null) break;
+		else if (write.markerQualified !== null) {
+			const prefix = markerPrefix();
+			marker = attributeOf(target, prefix + write.markerQualified);
+			if (marker === null && write.markerLocal !== write.markerQualified) {
+				marker = attributeOf(target, prefix + write.markerLocal!);
 			}
+		}
 		if (marker !== null) return marker;
 		const native = firstOwn
 			? recordOldValue(firstOwn)
@@ -395,7 +401,7 @@ function shapeWrite(
 			node === target &&
 			(attribute === name ||
 				(isMarker(attribute) &&
-					write.markers.has(attribute.slice(markerPrefix().length))));
+					hasMarkerName(write, attribute.slice(markerPrefix().length))));
 		if (own) {
 			// one record for the page's write, where its first native one was
 			if (!emitted)
@@ -643,7 +649,8 @@ export function pageWrite<T>(
 		{
 			target: element,
 			name: local,
-			markers: new Set([qualified, local]),
+			markerQualified: qualified,
+			markerLocal: local,
 			written: null,
 			records: new Map(),
 		},
@@ -684,7 +691,8 @@ export function hookWrite<T>(
 		{
 			target: element,
 			name: null,
-			markers: new Set(),
+			markerQualified: null,
+			markerLocal: null,
 			// a prefixed attribute's records (xlink:href) carry its local name
 			written,
 			records: new Map(),

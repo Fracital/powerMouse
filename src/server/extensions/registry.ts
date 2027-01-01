@@ -377,13 +377,16 @@ function patternWithin(inner: string, outer: string): boolean {
 	};
 	const host = stripPort(a[1]);
 	const outerHost = stripPort(b[1]);
-	const hostOk =
-		outerHost === '*' ||
-		host === outerHost ||
-		(outerHost.startsWith('*.') &&
-			(host === outerHost.slice(2) ||
-				host.endsWith(`.${outerHost.slice(2)}`) ||
-				(host.startsWith('*.') && host.endsWith(outerHost.slice(1)))));
+	let hostOk = outerHost === '*' || host === outerHost;
+	if (!hostOk && outerHost.startsWith('*.')) {
+		const bare = outerHost.slice(2);
+		hostOk =
+			host === bare ||
+			(host.length > bare.length &&
+				host.charCodeAt(host.length - bare.length - 1) === 46 &&
+				host.endsWith(bare)) ||
+			(host.startsWith('*.') && host.endsWith(outerHost.slice(1)));
+	}
 	return schemeOk && hostOk;
 }
 

@@ -3098,9 +3098,12 @@ async function registered(
 
 /** the scope `pathname` is a link route of (src/visited.ts), if it is one */
 function linkScopeOf(pathname: string): string | null {
-	const scopes = new Set([scopePathname()]);
-	for (const ref of controllers.values()) scopes.add(ref.config.scope);
-	for (const scope of scopes) if (isLinkRoute(pathname, scope)) return scope;
+	const own = scopePathname();
+	if (isLinkRoute(pathname, own)) return own;
+	for (const ref of controllers.values()) {
+		const scope = ref.config.scope;
+		if (scope !== own && isLinkRoute(pathname, scope)) return scope;
+	}
 	return null;
 }
 
@@ -3779,14 +3782,20 @@ function syncProbe(event: FetchEvent, pathname: string): boolean {
 		request.headers.get(SYNC_PROBE_HEADER) !== '1'
 	)
 		return false;
-	const files = new Set([
-		`${scopePathname()}${assetName(undefined, 'rewriterLib')}`,
-	]);
-	for (const ref of controllers.values())
-		files.add(
-			`${ref.config.scope}${assetName(ref.config.assets, 'rewriterLib')}`,
-		);
-	if (!files.has(pathname)) return false;
+	const ownPath = `${scopePathname()}${assetName(undefined, 'rewriterLib')}`;
+	let match = pathname === ownPath;
+	if (!match) {
+		for (const ref of controllers.values()) {
+			if (
+				pathname ===
+				`${ref.config.scope}${assetName(ref.config.assets, 'rewriterLib')}`
+			) {
+				match = true;
+				break;
+			}
+		}
+	}
+	if (!match) return false;
 	event.respondWith(
 		new Response(null, {
 			status: 204,
