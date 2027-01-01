@@ -16728,6 +16728,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3086_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3086_3086;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><section><template shadowrootmode=\"closed\" shadowrootserializable shadowrootslotassignment=\"named\"><slot name=\"s586\"></slot></template></section></article>",
+			"<dfn data-m820=\"&#xD845;&#xE086;&#xE106;&amp;&lt;&gt;&quot;&apos;\" data-n820=\"\u{0310}\u{2822}\u{1f84b}\"></dfn>",
+			"<br/><label for=\"v\">v586</label><link rel=\"canonical\" href=\"//m.example\"/><input type=\"tel\"/><meta name=\"twitter:card\"/>",
+			"<svg><g><polyline points=\"0,3 5,1 9,6\" stroke=\"tan\" fill=\"none\"/></g></svg>",
+			"<script>const r1486=\"</script><title></title>\";</script><style>ul{content:\"</style>\"}</style>",
+			"<textarea><abbr>raw1486</abbr></textarea><title>t586</title><iframe srcdoc=\"<var>s1486</var>\"></iframe>",
+			"<link href=\"open&#x586",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
