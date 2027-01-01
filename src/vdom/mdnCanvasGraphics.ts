@@ -7437,7 +7437,12 @@ export class VirtualCanvasRenderingContext2D {
 					drawOp === 'source-out' ||
 					drawOp === 'source-atop' ||
 					drawOp === 'destination-atop' ||
-					drawOp === 'xor') &&
+					drawOp === 'xor' ||
+					drawOp === 'multiply' ||
+					drawOp === 'screen' ||
+					drawOp === 'darken' ||
+					drawOp === 'lighten' ||
+					drawOp === 'overlay') &&
 					globalAlpha > 0 &&
 					globalAlpha <= 1)) &&
 			m[1] === 0 &&
@@ -7481,6 +7486,108 @@ export class VirtualCanvasRenderingContext2D {
 					dstBufScaled.byteOffset,
 					dstBufScaled.byteLength >>> 2,
 				);
+				if (
+					drawOp === 'multiply' ||
+					drawOp === 'screen' ||
+					drawOp === 'darken' ||
+					drawOp === 'lighten' ||
+					drawOp === 'overlay'
+				) {
+					for (let py = minY; py <= maxY; py++) {
+						const v = (py + 0.5 - tdy) / tdh;
+						if (v < 0 || v >= 1) continue;
+						const iy = Math.floor(sy + v * sh);
+						if (iy < 0 || iy >= imgH) continue;
+						const srcRowPx = iy * imgW;
+						const dstRowPx = py * cw + minX;
+						for (let col = 0; col < spanW; col++) {
+							const di = dstRowPx + col;
+							if (clipMask && clipMask[di] === 0) continue;
+							const ix = ixLut[col];
+							if (ix < 0) continue;
+							const dp = dstU32[di];
+							const da = dp >>> 24;
+							const sp = srcU32[srcRowPx + ix];
+							const sa = sp >>> 24;
+							if (sa === 0) {
+								if (da === 0) dstU32[di] = 0;
+								continue;
+							}
+							const srcA = (sa / 255) * globalAlpha;
+							if (da === 0) {
+								dstU32[di] =
+									((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+								continue;
+							}
+							const sr = sp & 255;
+							const sg = (sp >>> 8) & 255;
+							const sb = (sp >>> 16) & 255;
+							const dr = dp & 255;
+							const dg = (dp >>> 8) & 255;
+							const db = (dp >>> 16) & 255;
+							let br: number;
+							let bg: number;
+							let bb: number;
+							if (drawOp === 'multiply') {
+								br = (sr * dr) / 255;
+								bg = (sg * dg) / 255;
+								bb = (sb * db) / 255;
+							} else if (drawOp === 'screen') {
+								br = 255 - ((255 - sr) * (255 - dr)) / 255;
+								bg = 255 - ((255 - sg) * (255 - dg)) / 255;
+								bb = 255 - ((255 - sb) * (255 - db)) / 255;
+							} else if (drawOp === 'darken') {
+								br = dr < sr ? dr : sr;
+								bg = dg < sg ? dg : sg;
+								bb = db < sb ? db : sb;
+							} else if (drawOp === 'lighten') {
+								br = dr > sr ? dr : sr;
+								bg = dg > sg ? dg : sg;
+								bb = db > sb ? db : sb;
+							} else {
+								br =
+									dr <= 127.5
+										? (2 * dr * sr) / 255
+										: 255 - (2 * (255 - dr) * (255 - sr)) / 255;
+								bg =
+									dg <= 127.5
+										? (2 * dg * sg) / 255
+										: 255 - (2 * (255 - dg) * (255 - sg)) / 255;
+								bb =
+									db <= 127.5
+										? (2 * db * sb) / 255
+										: 255 - (2 * (255 - db) * (255 - sb)) / 255;
+							}
+							const invSrcA = 1 - srcA;
+							if (da === 255) {
+								const r = clampByte(invSrcA * dr + srcA * br);
+								const g = clampByte(invSrcA * dg + srcA * bg);
+								const b = clampByte(invSrcA * db + srcA * bb);
+								dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+							} else {
+								const dstA = da / 255;
+								const kBoth = srcA * dstA;
+								const outA = srcA + dstA - kBoth;
+								if (outA <= 0) {
+									dstU32[di] = 0;
+									continue;
+								}
+								const kSrc = srcA * (1 - dstA);
+								const kDst = dstA * invSrcA;
+								const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) / outA);
+								const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) / outA);
+								const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) / outA);
+								dstU32[di] =
+									((clampByte(outA * 255) << 24) |
+										(b << 16) |
+										(g << 8) |
+										r) >>>
+									0;
+							}
+						}
+					}
+					return;
+				}
 				if (drawOp === 'destination-atop') {
 					for (let py = minY; py <= maxY; py++) {
 						const v = (py + 0.5 - tdy) / tdh;

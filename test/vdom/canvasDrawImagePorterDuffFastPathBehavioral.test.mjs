@@ -155,6 +155,16 @@ test('drawImage scaled ixLut copy, destination-out, and destination-in u32 fast 
 		{ op: 'destination-atop', ga: 0.5, clip: true },
 		{ op: 'xor', ga: 1, clip: false },
 		{ op: 'xor', ga: 0.5, clip: true },
+		{ op: 'multiply', ga: 1, clip: false },
+		{ op: 'multiply', ga: 0.5, clip: true },
+		{ op: 'screen', ga: 1, clip: false },
+		{ op: 'screen', ga: 0.5, clip: true },
+		{ op: 'darken', ga: 1, clip: false },
+		{ op: 'darken', ga: 0.5, clip: true },
+		{ op: 'lighten', ga: 1, clip: false },
+		{ op: 'lighten', ga: 0.5, clip: true },
+		{ op: 'overlay', ga: 1, clip: false },
+		{ op: 'overlay', ga: 0.5, clip: true },
 	];
 
 	for (const tc of cases) {
