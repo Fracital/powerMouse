@@ -52,13 +52,13 @@ export function preserveValue(url: string, value: string) {
  * property's value, or (`asWritten`, a value the browser keeps as the page
  * wrote it) as the page wrote it
  */
-function restoreValue(url: string, asWritten = false) {
+function restoreValue(url: string, asWritten = false): string | null {
 	// (the kept token always starts `url(`: a url() the rewriter left, such
 	// as a local `url(#gradient)` (isLocalURL), has a `#` of its own)
 	const hashi = url.indexOf('#url(');
 
 	if (hashi === -1) {
-		throw new Error('Invalid value URL');
+		return null;
 	}
 
 	// the browser percent-encodes the quotes of a serialised url() token
@@ -205,7 +205,7 @@ export function restoreCSSValueURLs(
 				if (real) return cssURLValue(real);
 				// the browser serialises a property's url() quoted; one left
 				// bare is in a value it keeps as written
-				return restoreValue(text, asWritten || bare !== undefined);
+				return restoreValue(text, asWritten || bare !== undefined) ?? match;
 			} catch (error) {
 				return match;
 			}
