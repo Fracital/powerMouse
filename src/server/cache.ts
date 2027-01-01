@@ -790,7 +790,12 @@ export class HttpCache {
 	static varyKey(vary: string | null, headers: Headers): string {
 		if (!vary) return '[]';
 		if (!vary.includes(',')) {
-			const single = vary.trim().toLowerCase();
+			const single =
+				vary === 'Accept-Encoding' || vary === 'accept-encoding'
+					? 'accept-encoding'
+					: vary === 'Origin' || vary === 'origin'
+						? 'origin'
+						: vary.trim().toLowerCase();
 			if (!single) return '[]';
 			if (single === '*') return `* ${Date.now()} ${Math.random()}`;
 			const value = headers.get(single);

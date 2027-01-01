@@ -5518,12 +5518,13 @@ function readRawStyleProp(lowerRaw: string, prop: string): string {
 		let valStart = afterColon;
 		while (valStart < len && isCssWs(lowerRaw.charCodeAt(valStart))) valStart++;
 		const semi = lowerRaw.indexOf(';', afterColon);
-		const end = semi === -1 ? len : semi;
+		let end = semi === -1 ? len : semi;
+		while (end > valStart && isCssWs(lowerRaw.charCodeAt(end - 1))) end--;
 		if (valStart >= end) return '';
 		const val = lowerRaw.slice(valStart, end);
-		return (
-			val.includes('!') ? val.replace(VDOM_IMPORTANT_SUFFIX_RE, '') : val
-		).trim();
+		return val.includes('!')
+			? val.replace(VDOM_IMPORTANT_SUFFIX_RE, '').trim()
+			: val;
 	}
 	return '';
 }
@@ -10114,18 +10115,24 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				}
 			}
 		} else if (rawStyle) {
-			const lowerRaw = rawStyle.toLowerCase();
-			if (readRawStyleProp(lowerRaw, 'display') === 'none') return true;
-			const cv = readRawStyleProp(lowerRaw, 'content-visibility');
-			if (cv === 'hidden') return true;
-			if (checkContentVisAuto && !isOrigin && cv === 'auto') return true;
-			if (checkOpacity) {
-				const op = readRawStyleProp(lowerRaw, 'opacity');
-				if (op !== '' && Number(op) === 0) return true;
-			}
-			if (checkVis) {
-				const vis = readRawStyleProp(lowerRaw, 'visibility');
-				if (vis === 'hidden' || vis === 'collapse') return true;
+			const rawLen = rawStyle.length;
+			if (rawLen >= 9) {
+				const lowerRaw = rawStyle.toLowerCase();
+				if (rawLen >= 12 && readRawStyleProp(lowerRaw, 'display') === 'none')
+					return true;
+				if (rawLen >= 23) {
+					const cv = readRawStyleProp(lowerRaw, 'content-visibility');
+					if (cv === 'hidden') return true;
+					if (checkContentVisAuto && !isOrigin && cv === 'auto') return true;
+				}
+				if (checkOpacity) {
+					const op = readRawStyleProp(lowerRaw, 'opacity');
+					if (op !== '' && Number(op) === 0) return true;
+				}
+				if (checkVis && rawLen >= 17) {
+					const vis = readRawStyleProp(lowerRaw, 'visibility');
+					if (vis === 'hidden' || vis === 'collapse') return true;
+				}
 			}
 		}
 		return false;
