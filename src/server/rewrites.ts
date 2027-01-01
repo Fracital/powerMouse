@@ -1030,6 +1030,7 @@ function rememberRedirect(
 	const now = Date.now();
 	for (const [key, entry] of redirectHops)
 		if (now - entry.at > REDIRECT_HOP_TTL) redirectHops.delete(key);
+		else break;
 	try {
 		const target = new URL(location, base);
 		target.hash = '';
@@ -1104,6 +1105,7 @@ function rememberReturn(
 	const now = Date.now();
 	for (const [key, entry] of returns)
 		if (now - entry.at > REDIRECT_HOP_TTL) returns.delete(key);
+		else break;
 	returns.delete(to);
 	if (returns.size >= REDIRECT_HOPS_KEPT) {
 		const oldest = returns.keys().next().value;
