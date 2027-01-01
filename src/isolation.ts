@@ -407,13 +407,15 @@ export function isolationFacts(
  * origin of `src`, which a directive without a value means too), 'none',
  * origins
  */
+const COI_ALLOW_RE = /cross-origin-isolated/i;
+
 export function allowDelegates(
 	allow: string | null,
 	src: string | null,
 ): Pick<Embedder, 'delegates' | 'origins'> {
 	let delegates: Embedder['delegates'] = 'self';
 	const origins: string[] = [];
-	if (!allow || !allow.toLowerCase().includes('cross-origin-isolated')) {
+	if (!allow || !COI_ALLOW_RE.test(allow)) {
 		return { delegates, origins };
 	}
 	for (const directive of allow.split(';')) {

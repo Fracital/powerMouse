@@ -3,7 +3,7 @@
 // real-world website scripts can execute inside VdomWorkerRuntime without
 // touching host globals. Zero side effects on module import.
 
-import { decodeBase64 } from '../base64';
+import { decodeBase64, encodeBase64 } from '../base64';
 import { fastCanonicalOrigin } from '../urlShape';
 import { lowerCompartmentScript } from '../realm/compartmentLowerer';
 import { VirtualCookieJar } from '../realm/environment';
@@ -1635,24 +1635,19 @@ for (let i = 0; i < BASE64_CHARS.length; i++) {
 
 function fallbackBtoa(input: string): string {
 	const str = String(input);
-	let out = '';
-	for (let i = 0; i < str.length; i += 3) {
-		const a = str.charCodeAt(i);
-		const b = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
-		const c = i + 2 < str.length ? str.charCodeAt(i + 2) : 0;
-		if (a > 0xff || b > 0xff || c > 0xff) {
+	const len = str.length;
+	const bytes = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const code = str.charCodeAt(i);
+		if (code > 0xff) {
 			throw createBridgeDOMException(
 				'The string to be encoded contains characters outside of the Latin1 range.',
 				'InvalidCharacterError',
 			);
 		}
-		const n = (a << 16) | (b << 8) | c;
-		out += BASE64_CHARS[(n >> 18) & 63];
-		out += BASE64_CHARS[(n >> 12) & 63];
-		out += i + 1 < str.length ? BASE64_CHARS[(n >> 6) & 63] : '=';
-		out += i + 2 < str.length ? BASE64_CHARS[n & 63] : '=';
+		bytes[i] = code;
 	}
-	return out;
+	return encodeBase64(bytes);
 }
 
 const BRIDGE_WS_GLOBAL_RE = /\s+/g;
