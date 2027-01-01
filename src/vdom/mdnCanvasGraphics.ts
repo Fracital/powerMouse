@@ -9984,129 +9984,33 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				return;
 			}
-			if (globalAlpha === 1) {
-				for (let py = minY; py <= maxY; py++) {
-					const ty = py + 0.5;
-					const rowOff = py * cw;
-					const cty = ic * ty;
-					const dty = id * ty;
-					for (let px = minX; px <= maxX; px++) {
-						const pIdx = rowOff + px;
-						if (clipMask && clipMask[pIdx] === 0) continue;
-						const tx = px + 0.5;
-						const u = (ia * tx + cty + ie - dx) * invDw;
-						if (u < 0 || u >= 1) continue;
-						const v = (ib * tx + dty + if_ - dy) * invDh;
-						if (v < 0 || v >= 1) continue;
-						const ix = Math.floor(sx + u * sw);
-						const iy = Math.floor(sy + v * sh);
-						if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
-						const sp = srcU32[iy * imgW + ix];
-						const sa = sp >>> 24;
-						if (sa === 255) {
-							dstU32[pIdx] = sp;
-						} else if (sa !== 0) {
-							const dp = dstU32[pIdx];
-							const da = dp >>> 24;
-							if (da === 0) {
-								dstU32[pIdx] = sp;
-							} else {
-								const srcA = sa / 255;
-								const dstA = da / 255;
-								const invSrcA = 1 - srcA;
-								const outA = srcA + dstA * invSrcA;
-								const invOutA = 1 / outA;
-								const dstW = dstA * invSrcA;
-								const r = clampByte(
-									((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
-								);
-								const g = clampByte(
-									(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
-										invOutA,
-								);
-								const b = clampByte(
-									(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
-										invOutA,
-								);
-								dstU32[pIdx] =
-									((clampByte(outA * 255) << 24) |
-										(b << 16) |
-										(g << 8) |
-										r) >>>
-									0;
-							}
-						}
-					}
-				}
-			} else {
-				const invGa = 1 - globalAlpha;
-				for (let py = minY; py <= maxY; py++) {
-					const ty = py + 0.5;
-					const rowOff = py * cw;
-					const cty = ic * ty;
-					const dty = id * ty;
-					for (let px = minX; px <= maxX; px++) {
-						const pIdx = rowOff + px;
-						if (clipMask && clipMask[pIdx] === 0) continue;
-						const tx = px + 0.5;
-						const u = (ia * tx + cty + ie - dx) * invDw;
-						if (u < 0 || u >= 1) continue;
-						const v = (ib * tx + dty + if_ - dy) * invDh;
-						if (v < 0 || v >= 1) continue;
-						const ix = Math.floor(sx + u * sw);
-						const iy = Math.floor(sy + v * sh);
-						if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
-						const sp = srcU32[iy * imgW + ix];
-						const sa = sp >>> 24;
-						if (sa === 0) continue;
-						const dp = dstU32[pIdx];
-						const da = dp >>> 24;
-						if (sa === 255 && da === 255) {
-							const r =
-								((sp & 255) * globalAlpha + (dp & 255) * invGa + 0.5) | 0;
-							const g =
-								(((sp >>> 8) & 255) * globalAlpha +
-									((dp >>> 8) & 255) * invGa +
-									0.5) |
-								0;
-							const b =
-								(((sp >>> 16) & 255) * globalAlpha +
-									((dp >>> 16) & 255) * invGa +
-									0.5) |
-								0;
-							dstU32[pIdx] = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
-						} else if (da === 0) {
-							const srcA = (sa / 255) * globalAlpha;
-							dstU32[pIdx] =
-								((clampByte(srcA * 255) << 24) | (sp & 0xffffff)) >>> 0;
-						} else {
-							const srcA = (sa / 255) * globalAlpha;
-							const dstA = da / 255;
-							const invSrcA = 1 - srcA;
-							const outA = srcA + dstA * invSrcA;
-							const invOutA = 1 / outA;
-							const dstW = dstA * invSrcA;
-							const r = clampByte(
-								((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
-							);
-							const g = clampByte(
-								(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
-									invOutA,
-							);
-							const b = clampByte(
-								(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
-									invOutA,
-							);
-							dstU32[pIdx] =
-								((clampByte(outA * 255) << 24) |
-									(b << 16) |
-									(g << 8) |
-									r) >>>
-								0;
-						}
-					}
-				}
-			}
+			this._drawImageRotatedSourceOver(
+				srcU32,
+				dstU32,
+				imgW,
+				imgH,
+				cw,
+				minX,
+				maxX,
+				minY,
+				maxY,
+				ia,
+				ib,
+				ic,
+				id,
+				ie,
+				if_,
+				dx,
+				dy,
+				invDw,
+				invDh,
+				sx,
+				sy,
+				sw,
+				sh,
+				globalAlpha,
+				clipMask,
+			);
 			return;
 		}
 
@@ -10137,6 +10041,185 @@ export class VirtualCanvasRenderingContext2D {
 					srcBuf[sIdx + 2],
 					(srcBuf[sIdx + 3] / 255) * globalAlpha,
 				);
+			}
+		}
+	}
+
+	private _drawImageRotatedSourceOver(
+		srcU32: Uint32Array,
+		dstU32: Uint32Array,
+		imgW: number,
+		imgH: number,
+		cw: number,
+		minX: number,
+		maxX: number,
+		minY: number,
+		maxY: number,
+		ia: number,
+		ib: number,
+		ic: number,
+		id: number,
+		ie: number,
+		if_: number,
+		dx: number,
+		dy: number,
+		invDw: number,
+		invDh: number,
+		sx: number,
+		sy: number,
+		sw: number,
+		sh: number,
+		globalAlpha: number,
+		clipMask: Uint8Array | null,
+	): void {
+		const duDx = ia * invDw;
+		const dvDx = ib * invDh;
+		const duDy = ic * invDw;
+		const dvDy = id * invDh;
+		const tx0 = minX + 0.5;
+		const baseU0 = (ia * tx0 + ie - dx) * invDw;
+		const baseV0 = (ib * tx0 + if_ - dy) * invDh;
+		if (globalAlpha === 1) {
+			for (let py = minY; py <= maxY; py++) {
+				const ty = py + 0.5;
+				let u = baseU0 + ty * duDy;
+				let v = baseV0 + ty * dvDy;
+				const rowOff = py * cw;
+				for (let px = minX; px <= maxX; px++) {
+					const cu = u;
+					const cv = v;
+					u += duDx;
+					v += dvDx;
+					const pIdx = rowOff + px;
+					if (clipMask && clipMask[pIdx] === 0) continue;
+					if (cu < 0 || cu >= 1 || cv < 0 || cv >= 1) continue;
+					const ix = Math.floor(sx + cu * sw);
+					const iy = Math.floor(sy + cv * sh);
+					if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
+					const sp = srcU32[iy * imgW + ix];
+					const sa = sp >>> 24;
+					if (sa === 0) continue;
+					if (sa === 255) {
+						dstU32[pIdx] = sp;
+						continue;
+					}
+					const dp = dstU32[pIdx];
+					const da = dp >>> 24;
+					if (da === 0) {
+						dstU32[pIdx] = sp;
+					} else if (da === 255) {
+						const srcA = sa / 255;
+						const invSrcA = 1 - srcA;
+						const r = ((sp & 255) * srcA + (dp & 255) * invSrcA + 0.5) | 0;
+						const g =
+							(((sp >>> 8) & 255) * srcA +
+								((dp >>> 8) & 255) * invSrcA +
+								0.5) |
+							0;
+						const b =
+							(((sp >>> 16) & 255) * srcA +
+								((dp >>> 16) & 255) * invSrcA +
+								0.5) |
+							0;
+						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+					} else {
+						const srcA = sa / 255;
+						const dstA = da / 255;
+						const invSrcA = 1 - srcA;
+						const outA = srcA + dstA * invSrcA;
+						const invOutA = 1 / outA;
+						const dstW = dstA * invSrcA;
+						const r = clampByte(
+							((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+						);
+						const g = clampByte(
+							(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+						);
+						const b = clampByte(
+							(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
+								invOutA,
+						);
+						dstU32[pIdx] =
+							((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+					}
+				}
+			}
+		} else {
+			const invGa = 1 - globalAlpha;
+			for (let py = minY; py <= maxY; py++) {
+				const ty = py + 0.5;
+				let u = baseU0 + ty * duDy;
+				let v = baseV0 + ty * dvDy;
+				const rowOff = py * cw;
+				for (let px = minX; px <= maxX; px++) {
+					const cu = u;
+					const cv = v;
+					u += duDx;
+					v += dvDx;
+					const pIdx = rowOff + px;
+					if (clipMask && clipMask[pIdx] === 0) continue;
+					if (cu < 0 || cu >= 1 || cv < 0 || cv >= 1) continue;
+					const ix = Math.floor(sx + cu * sw);
+					const iy = Math.floor(sy + cv * sh);
+					if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
+					const sp = srcU32[iy * imgW + ix];
+					const sa = sp >>> 24;
+					if (sa === 0) continue;
+					const dp = dstU32[pIdx];
+					const da = dp >>> 24;
+					if (sa === 255 && da === 255) {
+						const r = ((sp & 255) * globalAlpha + (dp & 255) * invGa + 0.5) | 0;
+						const g =
+							(((sp >>> 8) & 255) * globalAlpha +
+								((dp >>> 8) & 255) * invGa +
+								0.5) |
+							0;
+						const b =
+							(((sp >>> 16) & 255) * globalAlpha +
+								((dp >>> 16) & 255) * invGa +
+								0.5) |
+							0;
+						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+					} else if (da === 0) {
+						const srcA = (sa / 255) * globalAlpha;
+						dstU32[pIdx] =
+							((clampByte(srcA * 255) << 24) | (sp & 0xffffff)) >>> 0;
+					} else if (da === 255) {
+						const srcA = (sa / 255) * globalAlpha;
+						const invSrcA = 1 - srcA;
+						const r = ((sp & 255) * srcA + (dp & 255) * invSrcA + 0.5) | 0;
+						const g =
+							(((sp >>> 8) & 255) * srcA +
+								((dp >>> 8) & 255) * invSrcA +
+								0.5) |
+							0;
+						const b =
+							(((sp >>> 16) & 255) * srcA +
+								((dp >>> 16) & 255) * invSrcA +
+								0.5) |
+							0;
+						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+					} else {
+						const srcA = (sa / 255) * globalAlpha;
+						const dstA = da / 255;
+						const invSrcA = 1 - srcA;
+						const outA = srcA + dstA * invSrcA;
+						const invOutA = 1 / outA;
+						const dstW = dstA * invSrcA;
+						const r = clampByte(
+							((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+						);
+						const g = clampByte(
+							(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+						);
+						const b = clampByte(
+							(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
+								invOutA,
+						);
+						dstU32[pIdx] =
+							((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+					}
+				}
 			}
 		}
 	}
