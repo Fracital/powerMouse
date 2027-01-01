@@ -690,11 +690,11 @@ export function createVirtualDomWasmHost(
 								frames[frames.length - 1].locIdx = locIdx;
 							}
 							// Reset shadow stack depth after unwinding
-							const memBytes = new Uint8Array(boundExports.memory.buffer);
-							memBytes[HDR_STACK_DEPTH] = 0;
-							memBytes[HDR_STACK_DEPTH + 1] = 0;
-							memBytes[HDR_STACK_DEPTH + 2] = 0;
-							memBytes[HDR_STACK_DEPTH + 3] = 0;
+							getMemoryDataView(boundExports.memory).setUint32(
+								HDR_STACK_DEPTH,
+								0,
+								true,
+							);
 						}
 						const formatted = formatWasmStackTrace(
 							errName,
