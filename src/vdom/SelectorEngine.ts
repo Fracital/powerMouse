@@ -1572,6 +1572,55 @@ function matchHas(el: SelectorElement, selectors: ComplexSelector[]): boolean {
 	return false;
 }
 
+function isDisableableElement(tag: string): boolean {
+	return (
+		tag === 'button' ||
+		tag === 'input' ||
+		tag === 'select' ||
+		tag === 'textarea' ||
+		tag === 'optgroup' ||
+		tag === 'option' ||
+		tag === 'fieldset'
+	);
+}
+
+function isDisabledElement(el: SelectorElement): boolean {
+	const tag = el.localName;
+	if (!isDisableableElement(tag)) return false;
+	if (el.hasAttribute('disabled')) return true;
+	if (tag === 'option') {
+		const parent = el.parentElement;
+		if (
+			parent &&
+			parent.localName === 'optgroup' &&
+			parent.hasAttribute('disabled')
+		) {
+			return true;
+		}
+	}
+	let cur = el.parentElement;
+	let childInFieldset: SelectorElement = el;
+	while (cur) {
+		if (cur.localName === 'fieldset' && cur.hasAttribute('disabled')) {
+			const children = cur._childNodes ?? cur.childNodes;
+			let firstLegend: SelectorElement | null = null;
+			for (let i = 0; i < children.length; i++) {
+				const c = children[i] as SelectorElement;
+				if (c.nodeType === 1 && c.localName === 'legend') {
+					firstLegend = c;
+					break;
+				}
+			}
+			if (firstLegend === null || childInFieldset !== firstLegend) {
+				return true;
+			}
+		}
+		childInFieldset = cur;
+		cur = cur.parentElement;
+	}
+	return false;
+}
+
 function matchPseudo(
 	el: SelectorElement,
 	pseudo: PseudoSelector,
@@ -1649,9 +1698,9 @@ function matchPseudo(
 		case 'root':
 			return el.parentNode !== null && el.parentNode.nodeType === 9;
 		case 'disabled':
-			return el.hasAttribute('disabled');
+			return isDisabledElement(el);
 		case 'enabled':
-			return !el.hasAttribute('disabled');
+			return isDisableableElement(el.localName) && !isDisabledElement(el);
 		case 'checked': {
 			const live = el as { checked?: boolean; selected?: boolean };
 			if (typeof live.checked === 'boolean') return live.checked;
