@@ -197,3 +197,93 @@ test('axis-aligned scaled fillText and strokeText solid u32 fast path matches fa
 		assert.deepEqual(run(false), run(true), tc.name);
 	}
 });
+
+test('translucent fillText and strokeText solid u32 fast path matches _blendPixel across empty, opaque, and partial dst', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 260;
+	const h = 80;
+
+	const run = (useRef, opts = {}) => {
+		const c = new VirtualOffscreenCanvas(w, h);
+		const ctx = c.getContext('2d');
+		// Left third: empty (alpha 0)
+		// Middle third: opaque (#224466)
+		ctx.fillStyle = '#224466';
+		ctx.fillRect(80, 0, 90, h);
+		// Right third: partial alpha (rgba 20, 120, 80, 0.4)
+		ctx.fillStyle = 'rgba(20, 120, 80, 0.4)';
+		ctx.fillRect(170, 0, 90, h);
+
+		if (opts.clip) {
+			ctx.beginPath();
+			ctx.rect(20, 18, 210, 44);
+			ctx.clip();
+		}
+		if (opts.scale) {
+			ctx.scale(opts.scale, opts.scale);
+		}
+		ctx.font = opts.scale ? '12px sans-serif' : '24px sans-serif';
+		ctx.fillStyle = opts.color ?? 'rgba(238, 68, 34, 0.5)';
+		ctx.strokeStyle = 'rgba(68, 170, 255, 0.6)';
+		ctx.globalAlpha = opts.globalAlpha ?? 1;
+
+		if (useRef) {
+			const style = opts.stroke ? ctx._state.strokeStyle : ctx._state.fillStyle;
+			const color = opts.stroke ? ctx._state.strokeColor : ctx._state.fillColor;
+			const origFn = ctx._sampleStyle.bind(ctx);
+			ctx._sampleStyle = () => color;
+			if (opts.stroke) {
+				ctx._state.strokeStyle = { __ref: style };
+				ctx.strokeText(opts.text, opts.x, opts.y);
+			} else {
+				ctx._state.fillStyle = { __ref: style };
+				ctx.fillText(opts.text, opts.x, opts.y);
+			}
+			ctx._sampleStyle = origFn;
+		} else if (opts.stroke) {
+			ctx.strokeText(opts.text, opts.x, opts.y);
+		} else {
+			ctx.fillText(opts.text, opts.x, opts.y);
+		}
+		return c.getPixelBuffer();
+	};
+
+	assert.deepEqual(
+		run(false, { text: 'ALPHA BLEND 123', x: 8, y: 46 }),
+		run(true, { text: 'ALPHA BLEND 123', x: 8, y: 46 }),
+	);
+	assert.deepEqual(
+		run(false, {
+			text: 'CLIP SCALE',
+			x: 10,
+			y: 26,
+			clip: true,
+			scale: 2,
+			globalAlpha: 0.5,
+			color: '#ff8822',
+		}),
+		run(true, {
+			text: 'CLIP SCALE',
+			x: 10,
+			y: 26,
+			clip: true,
+			scale: 2,
+			globalAlpha: 0.5,
+			color: '#ff8822',
+		}),
+	);
+	assert.deepEqual(
+		run(false, { text: 'STROKE ALPHA', x: 10, y: 48, stroke: true }),
+		run(true, { text: 'STROKE ALPHA', x: 10, y: 48, stroke: true }),
+	);
+	// Zero alpha is a no-op.
+	const base = new VirtualOffscreenCanvas(w, h);
+	const bCtx = base.getContext('2d');
+	bCtx.fillStyle = '#224466';
+	bCtx.fillRect(0, 0, w, h);
+	const beforeZero = bCtx.getImageData(0, 0, w, h).data;
+	bCtx.globalAlpha = 0;
+	bCtx.fillStyle = '#ff0000';
+	bCtx.fillText('HIDDEN', 10, 40);
+	assert.deepEqual(base.getPixelBuffer(), beforeZero);
+});

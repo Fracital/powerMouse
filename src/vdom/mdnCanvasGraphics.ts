@@ -5122,13 +5122,14 @@ export class VirtualCanvasRenderingContext2D {
 		if (
 			typeof style === 'string' &&
 			this._state.globalCompositeOperation === 'source-over' &&
-			fallbackColor.a * this._state.globalAlpha >= 1 &&
 			m[1] === 0 &&
 			m[2] === 0 &&
 			IS_LITTLE_ENDIAN &&
 			w > 0 &&
 			h > 0
 		) {
+			const effAlpha = clampUnit(fallbackColor.a * this._state.globalAlpha);
+			if (effAlpha === 0) return;
 			const buf = this.canvas.getPixelBuffer();
 			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
 				const u32 = new Uint32Array(
@@ -5136,12 +5137,20 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
+				const sr = fallbackColor.r;
+				const sg = fallbackColor.g;
+				const sb = fallbackColor.b;
+				const opaque = effAlpha >= 1;
 				const packed =
-					((255 << 24) |
-						((clampByte(fallbackColor.b) & 255) << 16) |
-						((clampByte(fallbackColor.g) & 255) << 8) |
-						(clampByte(fallbackColor.r) & 255)) >>>
+					((clampByte(effAlpha * 255) << 24) |
+						((clampByte(sb) & 255) << 16) |
+						((clampByte(sg) & 255) << 8) |
+						(clampByte(sr) & 255)) >>>
 					0;
+				const invSrcA = 1 - effAlpha;
+				const srA = sr * effAlpha;
+				const sgA = sg * effAlpha;
+				const sbA = sb * effAlpha;
 				const sxM = m[0];
 				const syM = m[3];
 				const tx = m[4];
@@ -5176,18 +5185,56 @@ export class VirtualCanvasRenderingContext2D {
 							const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
 							if (minPx > maxPx) continue;
 							const endPx = maxPx + 1;
-							if (clipMask) {
-								for (let py = minPy; py <= maxPy; py++) {
-									const rowBase = py * w;
-									for (let px = minPx; px <= maxPx; px++) {
-										const pIdx = rowBase + px;
-										if (clipMask[pIdx] !== 0) u32[pIdx] = packed;
+							if (opaque) {
+								if (clipMask) {
+									for (let py = minPy; py <= maxPy; py++) {
+										const rowBase = py * w;
+										for (let px = minPx; px <= maxPx; px++) {
+											const pIdx = rowBase + px;
+											if (clipMask[pIdx] !== 0) u32[pIdx] = packed;
+										}
+									}
+								} else {
+									for (let py = minPy; py <= maxPy; py++) {
+										const rowBase = py * w;
+										u32.fill(packed, rowBase + minPx, rowBase + endPx);
 									}
 								}
 							} else {
 								for (let py = minPy; py <= maxPy; py++) {
 									const rowBase = py * w;
-									u32.fill(packed, rowBase + minPx, rowBase + endPx);
+									for (let px = minPx; px <= maxPx; px++) {
+										const pIdx = rowBase + px;
+										if (clipMask && clipMask[pIdx] === 0) continue;
+										const dp = u32[pIdx];
+										const da = dp >>> 24;
+										if (da === 0) {
+											u32[pIdx] = packed;
+										} else if (da === 255) {
+											const r = clampByte(srA + (dp & 255) * invSrcA);
+											const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+											const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+											u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+										} else {
+											const dstA = da / 255;
+											const dstFactor = dstA * invSrcA;
+											const outA = effAlpha + dstFactor;
+											const invA = 1 / outA;
+											const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
+											const g = clampByte(
+												(sgA + ((dp >>> 8) & 255) * dstFactor) * invA,
+											);
+											const b = clampByte(
+												(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
+											);
+											u32[pIdx] =
+												((clampByte(outA * 255) << 24) |
+													(b << 16) |
+													(g << 8) |
+													r) >>>
+												0;
+										}
+									}
 								}
 							}
 						}
