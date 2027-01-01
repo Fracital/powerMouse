@@ -1827,13 +1827,22 @@ export class VirtualHeaders {
 			}
 		} else if (Symbol.iterator in init) {
 			for (const pair of init as Iterable<string[]>) {
-				const arr = Array.from(pair);
-				if (arr.length !== 2) {
-					throw new TypeError(
-						'Failed to construct Headers: Sequence initializer must contain [name, value] pairs.',
-					);
+				if (Array.isArray(pair)) {
+					if (pair.length !== 2) {
+						throw new TypeError(
+							'Failed to construct Headers: Sequence initializer must contain [name, value] pairs.',
+						);
+					}
+					this.append(pair[0], pair[1]);
+				} else {
+					const arr = Array.from(pair as Iterable<string>);
+					if (arr.length !== 2) {
+						throw new TypeError(
+							'Failed to construct Headers: Sequence initializer must contain [name, value] pairs.',
+						);
+					}
+					this.append(arr[0], arr[1]);
 				}
-				this.append(arr[0], arr[1]);
 			}
 		} else {
 			for (const key of Object.keys(init)) {
@@ -1872,7 +1881,7 @@ export class VirtualHeaders {
 	}
 
 	getSetCookie(): string[] {
-		return [...this.#setCookies];
+		return this.#setCookies.slice();
 	}
 
 	has(name: string): boolean {
