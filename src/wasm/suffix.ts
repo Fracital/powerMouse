@@ -77,7 +77,17 @@ function ask(input: string, flags: number): [string | null] | null {
 			const result = instance.call(text, asked);
 			if (!('output' in result)) return null;
 			if (result.output === '') return keep(null);
-			const [start, end, then] = result.output.split(' ').map(Number);
+			const out = result.output;
+			const s1 = out.indexOf(' ');
+			if (s1 === -1) return null;
+			const s2 = out.indexOf(' ', s1 + 1);
+			const start = +out.slice(0, s1);
+			const end = s2 === -1 ? +out.slice(s1 + 1) : +out.slice(s1 + 1, s2);
+			let then: number | undefined;
+			if (s2 !== -1) {
+				const s3 = out.indexOf(' ', s2 + 1);
+				then = s3 === -1 ? +out.slice(s2 + 1) : +out.slice(s2 + 1, s3);
+			}
 			// an answer this code does not read is no answer
 			if (
 				!Number.isInteger(start) ||
