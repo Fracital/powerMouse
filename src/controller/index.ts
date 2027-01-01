@@ -4954,22 +4954,34 @@ export class StompController extends EventTarget {
 		// which encodings it takes (as on its HTTP requests), and offers no
 		// permessage-deflate it could not speak
 		// a context in a partition says so (SOCKET_PARTITION), for the jar
-		const marked = given.find(
-			([name]) => name.toLowerCase() === SOCKET_PARTITION,
-		);
+		let marked: RawHeaders[number] | undefined;
+		const headers: RawHeaders = [];
+		let hasAcceptLang = false;
+		let hasPragma = false;
+		let hasCacheControl = false;
+		let origin: RawHeaders[number] | undefined;
+		for (let i = 0; i < given.length; i++) {
+			const header = given[i];
+			const lower = header[0].toLowerCase();
+			if (marked === undefined && lower === SOCKET_PARTITION) {
+				marked = header;
+				continue;
+			}
+			headers.push(header);
+			if (lower === 'accept-language') hasAcceptLang = true;
+			else if (lower === 'pragma') hasPragma = true;
+			else if (lower === 'cache-control') hasCacheControl = true;
+			else if (origin === undefined && lower === 'origin') origin = header;
+		}
 		// an extension's origin has no server: nothing of it goes out
 		if (extensionOfHost(url.hostname)) throw new Error(HANDSHAKE_REFUSED);
-		const headers: RawHeaders = given.filter((header) => header !== marked);
-		const has = (name: string) =>
-			headers.some(([header]) => header.toLowerCase() === name);
 		const languages = acceptLanguage(navigator.languages);
-		if (languages && !has('accept-language'))
+		if (languages && !hasAcceptLang)
 			headers.push(['Accept-Language', languages]);
-		if (!has('pragma')) headers.push(['Pragma', 'no-cache']);
-		if (!has('cache-control')) headers.push(['Cache-Control', 'no-cache']);
+		if (!hasPragma) headers.push(['Pragma', 'no-cache']);
+		if (!hasCacheControl) headers.push(['Cache-Control', 'no-cache']);
 		const rpc = this.#rpc;
 		if (!this.isReady || !rpc) return headers;
-		const origin = headers.find(([name]) => name.toLowerCase() === 'origin');
 		// the built-in blocker (docs/adblock.md): a socket never passes the
 		// service worker, where the engine is, so the worker is asked here,
 		// beside the question for the cookies (one more message each way,
@@ -9967,14 +9979,15 @@ export class StompController extends EventTarget {
 		// chrome.management
 		switch (call) {
 			case 'getAll': {
-				const all = Array.from(this.#directExtensions.values());
-				const ordered = [
-					...all.filter((item) => item.enabled),
-					...all.filter((item) => !item.enabled),
-				];
-				return {
-					value: ordered.map((item) => this.#directManagementInfo(item)),
-				};
+				const enabled: unknown[] = [];
+				const disabled: unknown[] = [];
+				for (const item of this.#directExtensions.values()) {
+					const info = this.#directManagementInfo(item);
+					if (item.enabled) enabled.push(info);
+					else disabled.push(info);
+				}
+				for (let i = 0; i < disabled.length; i++) enabled.push(disabled[i]);
+				return { value: enabled };
 			}
 			case 'get': {
 				const id = String(args[0] ?? '').toLowerCase();

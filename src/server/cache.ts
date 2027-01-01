@@ -869,13 +869,15 @@ export class HttpCache {
 			headers: fieldList(stored.headers),
 		});
 		const { headers } = response;
-		if (headers.has(VARY_ALL)) headers.set('vary', headers.get(VARY_ALL)!);
+		const varyAll = headers.get(VARY_ALL);
+		if (varyAll !== null) headers.set('vary', varyAll);
 		const control = parseCacheControl(headers.get('cache-control'));
 		const made = headers.get(CREDENTIALS) || '';
+		const varyHeader = headers.get(VARY);
 		const mismatch =
 			// (`Vary: *` names what no request can match)
-			(headers.get(VARY) !== null &&
-				headers.get(VARY) !==
+			(varyHeader !== null &&
+				varyHeader !==
 					HttpCache.varyKey(headers.get('vary'), requestHeaders)) ||
 			// made for a request with credentials, and this one has others
 			(!history &&
@@ -891,8 +893,9 @@ export class HttpCache {
 			void response.body?.cancel().catch(ignore);
 			return null;
 		}
+		const partHeader = headers.get(PART);
 		const part = contentRange(
-			headers.has(PART) ? `bytes ${headers.get(PART)}` : null,
+			partHeader !== null ? `bytes ${partHeader}` : null,
 		);
 		const rawStoredAt = Number(headers.get(STORED_AT));
 		const storedAt = Number.isFinite(rawStoredAt) ? rawStoredAt : Date.now();
@@ -1034,8 +1037,9 @@ export class HttpCache {
 		const at = Date.now();
 		headers.set(STORED_AT, String(at));
 		headers.set(SIZE, String(size));
-		if (headers.has('vary'))
-			headers.set(VARY, HttpCache.varyKey(headers.get('vary'), requestHeaders));
+		const varyRaw = headers.get('vary');
+		if (varyRaw !== null)
+			headers.set(VARY, HttpCache.varyKey(varyRaw, requestHeaders));
 		const credentials = credentialsKey(requestHeaders);
 		if (credentials) headers.set(CREDENTIALS, credentials);
 		HttpCache.hideVaryAll(headers);
@@ -1142,8 +1146,9 @@ export class HttpCache {
 		let body = bytes;
 		if (stored) {
 			if (sameVersion(stored.headers, response.headers)) {
+				const wasHeader = stored.headers.get(PART);
 				const was = contentRange(
-					stored.headers.has(PART) ? `bytes ${stored.headers.get(PART)}` : null,
+					wasHeader !== null ? `bytes ${wasHeader}` : null,
 				);
 				if (!was) {
 					// the whole is kept already
@@ -1198,7 +1203,8 @@ export class HttpCache {
 		if (!stored) return hit.response;
 		void hit.response.body?.cancel().catch(ignore);
 		const headers = new Headers(fieldList(stored.headers));
-		if (headers.has(VARY_ALL)) headers.set('vary', headers.get(VARY_ALL)!);
+		const varyAll = headers.get(VARY_ALL);
+		if (varyAll !== null) headers.set('vary', varyAll);
 		headers.delete(VARY_ALL);
 		// (confirmed now: its age is the 304's, none when it says none)
 		headers.delete('age');
@@ -1209,8 +1215,9 @@ export class HttpCache {
 		headers.delete('set-cookie');
 		const at = Date.now();
 		headers.set(STORED_AT, String(at));
-		if (headers.has('vary'))
-			headers.set(VARY, HttpCache.varyKey(headers.get('vary'), requestHeaders));
+		const updatedVary = headers.get('vary');
+		if (updatedVary !== null)
+			headers.set(VARY, HttpCache.varyKey(updatedVary, requestHeaders));
 		else headers.delete(VARY);
 		const credentials = credentialsKey(requestHeaders);
 		if (credentials) headers.set(CREDENTIALS, credentials);
@@ -1676,6 +1683,7 @@ export class MemoryCache {
 		for (const entry of headers) {
 			if (entry[0] !== 'set-cookie') keptHeaders.push(entry);
 		}
+		const memVary = headers.get('vary');
 		this.#entries.set(key, {
 			status: response.status,
 			statusText: response.statusText,
@@ -1686,9 +1694,8 @@ export class MemoryCache {
 			// what is left of it: an HTTP cache hit has aged already
 			lifetime:
 				(freshnessLifetime(headers) ?? 0) - parseAge(headers.get('age')),
-			varyPairs: headers.has('vary')
-				? buildVaryPairs(headers.get('vary'), requestHeaders)
-				: null,
+			varyPairs:
+				memVary !== null ? buildVaryPairs(memVary, requestHeaders) : null,
 		});
 		this.#bytes += size;
 		this.#fit();

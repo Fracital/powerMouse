@@ -790,6 +790,8 @@ const OWN_CONDITIONALS = [
 	'if-unmodified-since',
 	'if-range',
 ];
+const OWN_COND_SET = new Set(OWN_CONDITIONALS);
+let fpSeededSet: Set<string> | null = null;
 function evictMapBatch<K, V>(map: Map<K, V>, cap: number): void {
 	const count = Math.max(1, cap >> 3);
 	let evicted = 0;
@@ -4597,7 +4599,19 @@ function genericForward(
 		// (Chrome hands the worker a request with a conditional header as
 		// `no-cache` already)
 		let cacheMode: RequestCache = serverRequest.cache;
-		if (OWN_CONDITIONALS.some((name) => requestHeaders.has(name))) {
+		let hasOwnConditional = false;
+		for (const name of requestHeaders.keys()) {
+			if (
+				name.charCodeAt(0) === 105 &&
+				name.charCodeAt(1) === 102 &&
+				name.charCodeAt(2) === 45 &&
+				OWN_COND_SET.has(name)
+			) {
+				hasOwnConditional = true;
+				break;
+			}
+		}
+		if (hasOwnConditional) {
 			if (cacheMode === 'default' || cacheMode === 'no-cache') {
 				cacheMode = 'no-store';
 				shape.cache = 'no-cache';
@@ -10176,13 +10190,17 @@ export function registerRewrites(
 				// seed rides along only when a seeded surface (canvas/webgl/audio)
 				// is active.
 				const fingerprintOn = rewriter.shields?.fingerprintConfig(shieldsHost);
-				const fingerprintSeed =
-					rewriter.shields &&
-					(fingerprintOn ?? FP_DEFAULT_ON_SURFACES).some((surface) =>
-						FP_SEEDED_SURFACES.includes(surface),
-					)
-						? rewriter.shields.seed
-						: undefined;
+				let fingerprintSeed: number | undefined;
+				if (rewriter.shields) {
+					if (!fpSeededSet) fpSeededSet = new Set(FP_SEEDED_SURFACES);
+					const surfaces = fingerprintOn ?? FP_DEFAULT_ON_SURFACES;
+					for (let i = 0; i < surfaces.length; i++) {
+						if (fpSeededSet.has(surfaces[i])) {
+							fingerprintSeed = rewriter.shields.seed;
+							break;
+						}
+					}
+				}
 				// where a page that waits synchronously stops this worker
 				// (WebKit), what the document reads synchronously comes with it
 				// (./syncFrozen.ts): asked of the controller once
