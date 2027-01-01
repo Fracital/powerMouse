@@ -355,6 +355,11 @@ class SelectorParser {
 					raw += this.input[this.pos++];
 				}
 			}
+			if (!raw) {
+				throw new SyntaxError(
+					`Expected attribute value in selector: ${this.input}`,
+				);
+			}
 			value = raw;
 		}
 
