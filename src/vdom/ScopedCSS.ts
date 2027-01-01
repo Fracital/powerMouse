@@ -2266,7 +2266,11 @@ const VIEWPORT_UNIT_MAP: Record<string, string> = Object.assign(
 	},
 );
 
+let lastRawInstanceId: string | undefined;
+let lastSafePrefix = '';
+
 export function makeSafeCssPrefix(instanceId: string): string {
+	if (instanceId === lastRawInstanceId) return lastSafePrefix;
 	let out = '';
 	let start = 0;
 	for (let i = 0; i < instanceId.length; i++) {
@@ -2282,7 +2286,10 @@ export function makeSafeCssPrefix(instanceId: string): string {
 		out += instanceId.slice(start, i) + '_';
 		start = i + 1;
 	}
-	return `vdom-${start === 0 ? instanceId : out + instanceId.slice(start)}`;
+	const res = `vdom-${start === 0 ? instanceId : out + instanceId.slice(start)}`;
+	lastRawInstanceId = instanceId;
+	lastSafePrefix = res;
+	return res;
 }
 
 export function namespaceCustomPropertyName(
