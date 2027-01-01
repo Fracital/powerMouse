@@ -21047,8 +21047,43 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 					raw[cand + 2] === b2
 				) {
 					let m = 3;
-					while (m < maxLen && raw[cand + m] === raw[pos + m]) {
-						m++;
+					const maxLen8 = maxLen - 7;
+					while (m < maxLen8) {
+						if (raw[cand + m] !== raw[pos + m]) break;
+						if (raw[cand + m + 1] !== raw[pos + m + 1]) {
+							m += 1;
+							break;
+						}
+						if (raw[cand + m + 2] !== raw[pos + m + 2]) {
+							m += 2;
+							break;
+						}
+						if (raw[cand + m + 3] !== raw[pos + m + 3]) {
+							m += 3;
+							break;
+						}
+						if (raw[cand + m + 4] !== raw[pos + m + 4]) {
+							m += 4;
+							break;
+						}
+						if (raw[cand + m + 5] !== raw[pos + m + 5]) {
+							m += 5;
+							break;
+						}
+						if (raw[cand + m + 6] !== raw[pos + m + 6]) {
+							m += 6;
+							break;
+						}
+						if (raw[cand + m + 7] !== raw[pos + m + 7]) {
+							m += 7;
+							break;
+						}
+						m += 8;
+					}
+					if (m >= maxLen8) {
+						while (m < maxLen && raw[cand + m] === raw[pos + m]) {
+							m++;
+						}
 					}
 					if (m > bestLen) {
 						bestLen = m;
