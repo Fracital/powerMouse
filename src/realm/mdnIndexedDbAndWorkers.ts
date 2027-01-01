@@ -3078,8 +3078,10 @@ export class VirtualPermissions {
 		this.#defaultState = options?.defaultState ?? 'prompt';
 		const initialStates = options?.initialStates;
 		if (initialStates) {
-			for (const [k, v] of Object.entries(initialStates)) {
-				this.#states.set(k, v);
+			for (const k in initialStates) {
+				if (Object.prototype.hasOwnProperty.call(initialStates, k)) {
+					this.#states.set(k, initialStates[k]);
+				}
 			}
 		}
 	}

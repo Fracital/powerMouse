@@ -3913,7 +3913,9 @@ export class VirtualMediaStreamTrack extends VirtualAudioRtcEventTarget {
 	): Promise<void> {
 		const next = constraints ?? {};
 		this.#constraints = { ...next };
-		for (const [k, v] of Object.entries(next)) {
+		for (const k in next) {
+			if (!Object.prototype.hasOwnProperty.call(next, k)) continue;
+			const v = next[k];
 			if (
 				typeof v === 'number' ||
 				typeof v === 'string' ||

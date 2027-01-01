@@ -4462,7 +4462,9 @@ function normalizeFetchHeaders(
 				put(k, String(v));
 			});
 		} else {
-			for (const [k, v] of Object.entries(rec)) {
+			for (const k in rec) {
+				if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+				const v = rec[k];
 				if (v !== undefined) put(k, String(v));
 			}
 		}
@@ -8312,7 +8314,9 @@ export function installWorkerDomGlobals(
 			return docVisibilityState === 'hidden';
 		},
 	};
-	for (const [k, v] of Object.entries(docOverrides)) {
+	for (const k in docOverrides) {
+		if (!Object.prototype.hasOwnProperty.call(docOverrides, k)) continue;
+		const v = docOverrides[k];
 		if (typeof v === 'function') {
 			markNative(v, k);
 		}

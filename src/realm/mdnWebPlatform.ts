@@ -1224,11 +1224,10 @@ export class VirtualURLSearchParams {
 				this.#entries.push([String(arr[0]), String(arr[1])]);
 			}
 		} else if (typeof init === 'object' && init !== null) {
-			for (const key of Object.keys(init)) {
-				this.#entries.push([
-					key,
-					String((init as Record<string, string>)[key]),
-				]);
+			const rec = init as Record<string, string>;
+			for (const key in rec) {
+				if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+				this.#entries.push([key, String(rec[key])]);
 			}
 		} else {
 			this.#parseString(String(init));
@@ -1941,8 +1940,10 @@ export class VirtualHeaders {
 				}
 			}
 		} else {
-			for (const key of Object.keys(init)) {
-				this.append(key, (init as Record<string, string>)[key]);
+			const rec = init as Record<string, string>;
+			for (const key in rec) {
+				if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+				this.append(key, rec[key]);
 			}
 		}
 	}
