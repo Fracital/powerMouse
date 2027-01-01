@@ -8666,7 +8666,9 @@ export class StompController extends EventTarget {
 									: currentPageUrl;
 							try {
 								if (activePageUrl && activePageUrl !== 'about:blank') {
-									pageOrigin = new URL(activePageUrl).origin;
+									pageOrigin =
+										fastCanonicalOrigin(activePageUrl) ??
+										new URL(activePageUrl).origin;
 								}
 							} catch {
 								// Fall back to target WebSocket origin below.
@@ -9488,11 +9490,14 @@ export class StompController extends EventTarget {
 	}
 
 	#forgetShadowLocalStorage(origin: string): void {
-		let normOrigin = origin;
-		try {
-			normOrigin = new URL(origin).origin;
-		} catch {
-			// Keep raw origin string if not parseable.
+		let normOrigin = fastCanonicalOrigin(origin);
+		if (normOrigin === null) {
+			try {
+				normOrigin = new URL(origin).origin;
+			} catch {
+				// Keep raw origin string if not parseable.
+				normOrigin = origin;
+			}
 		}
 		this.#loadShadowLocalStorage();
 		if (this.#shadowLocalStorage.delete(normOrigin)) {
