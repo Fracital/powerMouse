@@ -2767,7 +2767,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		return idxA < idxB ? 4 : 2;
 	}
 
-	get textContent(): string {
+	get textContent(): string | null {
 		return this._getTextContent();
 	}
 
@@ -2776,7 +2776,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	/** @internal */
-	_getTextContent(): string {
+	_getTextContent(): string | null {
 		return '';
 	}
 
@@ -4278,6 +4278,14 @@ export class VirtualDocumentFragment extends VirtualNode {
 	constructor(ownerDocument: VirtualDocument, nodeId: number) {
 		super(ownerDocument, nodeId);
 		documentFragmentInstances.add(this);
+	}
+
+	override get textContent(): string {
+		return this._getTextContent();
+	}
+
+	override set textContent(value: string) {
+		this._setTextContent(value === null || value === undefined ? '' : value);
 	}
 
 	/** @internal */
@@ -8122,6 +8130,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return null;
 	}
 
+	override get textContent(): string {
+		return this._getTextContent();
+	}
+
+	override set textContent(value: string) {
+		this._setTextContent(value === null || value === undefined ? '' : value);
+	}
+
 	/** @internal */
 	override _getTextContent(): string {
 		return collectText(this);
@@ -11037,8 +11053,8 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
-	override _getTextContent(): string {
-		return '';
+	override _getTextContent(): null {
+		return null;
 	}
 
 	/** @internal */
