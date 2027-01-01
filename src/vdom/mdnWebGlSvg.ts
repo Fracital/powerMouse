@@ -1562,12 +1562,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	clearColor(red: number, green: number, blue: number, alpha: number): void {
-		this._clearColor = [
-			clamp01(red),
-			clamp01(green),
-			clamp01(blue),
-			clamp01(alpha),
-		];
+		const c = this._clearColor;
+		c[0] = clamp01(red);
+		c[1] = clamp01(green);
+		c[2] = clamp01(blue);
+		c[3] = clamp01(alpha);
 	}
 
 	clearDepth(depth: number): void {
@@ -1579,12 +1578,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	colorMask(red: boolean, green: boolean, blue: boolean, alpha: boolean): void {
-		this._colorMask = [
-			Boolean(red),
-			Boolean(green),
-			Boolean(blue),
-			Boolean(alpha),
-		];
+		const m = this._colorMask;
+		m[0] = Boolean(red);
+		m[1] = Boolean(green);
+		m[2] = Boolean(blue);
+		m[3] = Boolean(alpha);
 	}
 
 	depthMask(flag: boolean): void {
@@ -1604,7 +1602,9 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
-		this._depthRange = [clamp01(zNear), clamp01(zFar)];
+		const r = this._depthRange;
+		r[0] = clamp01(zNear);
+		r[1] = clamp01(zFar);
 	}
 
 	cullFace(mode: number): void {
@@ -1656,12 +1656,11 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	blendColor(red: number, green: number, blue: number, alpha: number): void {
-		this._blendColor = [
-			clamp01(red),
-			clamp01(green),
-			clamp01(blue),
-			clamp01(alpha),
-		];
+		const c = this._blendColor;
+		c[0] = clamp01(red);
+		c[1] = clamp01(green);
+		c[2] = clamp01(blue);
+		c[3] = clamp01(alpha);
 	}
 
 	blendEquation(mode: number): void {
@@ -6646,7 +6645,17 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
-			loc._program._uniformValues.set(loc._name, new Uint32Array([v0, v1]));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Uint32Array && cur.length === 2) {
+				cur[0] = v0;
+				cur[1] = v1;
+			} else {
+				const arr = new Uint32Array(2);
+				arr[0] = v0;
+				arr[1] = v1;
+				map.set(loc._name, arr);
+			}
 		}
 	}
 
@@ -6660,7 +6669,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Uint32Array(v));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Uint32Array && cur.length === v.length) {
+				cur.set(v);
+			} else {
+				map.set(loc._name, new Uint32Array(v));
+			}
 		}
 	}
 
@@ -6672,7 +6687,19 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
-			loc._program._uniformValues.set(loc._name, new Uint32Array([v0, v1, v2]));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Uint32Array && cur.length === 3) {
+				cur[0] = v0;
+				cur[1] = v1;
+				cur[2] = v2;
+			} else {
+				const arr = new Uint32Array(3);
+				arr[0] = v0;
+				arr[1] = v1;
+				arr[2] = v2;
+				map.set(loc._name, arr);
+			}
 		}
 	}
 
@@ -6686,7 +6713,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Uint32Array(v));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Uint32Array && cur.length === v.length) {
+				cur.set(v);
+			} else {
+				map.set(loc._name, new Uint32Array(v));
+			}
 		}
 	}
 
@@ -6699,10 +6732,21 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	): void {
 		const loc = this._validateUniformLocation(location);
 		if (loc) {
-			loc._program._uniformValues.set(
-				loc._name,
-				new Uint32Array([v0, v1, v2, v3]),
-			);
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Uint32Array && cur.length === 4) {
+				cur[0] = v0;
+				cur[1] = v1;
+				cur[2] = v2;
+				cur[3] = v3;
+			} else {
+				const arr = new Uint32Array(4);
+				arr[0] = v0;
+				arr[1] = v1;
+				arr[2] = v2;
+				arr[3] = v3;
+				map.set(loc._name, arr);
+			}
 		}
 	}
 
@@ -6716,7 +6760,13 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			loc._program._uniformValues.set(loc._name, new Uint32Array(v));
+			const map = loc._program._uniformValues;
+			const cur = map.get(loc._name);
+			if (cur instanceof Uint32Array && cur.length === v.length) {
+				cur.set(v);
+			} else {
+				map.set(loc._name, new Uint32Array(v));
+			}
 		}
 	}
 
