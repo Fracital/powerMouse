@@ -32,7 +32,6 @@ interface Read {
 
 const HEAD = 'function(){/*';
 const TAIL = '*/}';
-const REGEX_ESCAPE_RE = /[$()*+.?[\\\]^{|}]/g;
 const ZERO_PLACE: [number, number] = [0, 0];
 const read = new LazyWeakMap<Function, Read>();
 
@@ -246,15 +245,40 @@ export function placeOrigin<F extends Frame>(
 	const column = below.getColumnNumber();
 	const position = below.getPosition?.();
 	if (typeof position !== 'number' || typeof column !== 'number') return text;
-	if (!text.includes(`:${line}:`)) return text;
-	const origin = new RegExp(
-		`\\((${name?.replace(REGEX_ESCAPE_RE, '\\$&') ?? ''})?:${line}:(\\d+)\\)`,
-	).exec(text);
-	if (!origin) return text;
-	const caller = placed(below, position + +origin[2]! - column);
-	return caller
-		? `${text.slice(0, origin.index)}(${name}:${caller[3] ?? caller[1]}:${caller[4] ?? caller[2]})${text.slice(origin.index + origin[0].length)}`
-		: text;
+	const needle = `:${line}:`;
+	const needleLen = needle.length;
+	const nameLen = name ? name.length : 0;
+	let pos = 0;
+	while (true) {
+		const idx = text.indexOf(needle, pos);
+		if (idx === -1) return text;
+		pos = idx + needleLen;
+		let start = -1;
+		if (idx > 0 && text.charCodeAt(idx - 1) === 40) {
+			start = idx - 1;
+		} else if (
+			nameLen > 0 &&
+			idx > nameLen &&
+			text.charCodeAt(idx - nameLen - 1) === 40 &&
+			text.startsWith(name!, idx - nameLen)
+		) {
+			start = idx - nameLen - 1;
+		}
+		if (start === -1) continue;
+		let end = pos;
+		while (end < text.length) {
+			const c = text.charCodeAt(end);
+			if (c < 48 || c > 57) break;
+			end++;
+		}
+		if (end === pos || end >= text.length || text.charCodeAt(end) !== 41) {
+			continue;
+		}
+		const caller = placed(below, position + +text.slice(pos, end) - column);
+		return caller
+			? `${text.slice(0, start)}(${name}:${caller[3] ?? caller[1]}:${caller[4] ?? caller[2]})${text.slice(end + 1)}`
+			: text;
+	}
 }
 
 /**

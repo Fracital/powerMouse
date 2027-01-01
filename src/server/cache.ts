@@ -50,6 +50,16 @@ const CREDENTIALS = 'x-stomp-credentials';
 const PART = 'x-stomp-part';
 /** the headers an entry carries for the cache alone */
 const OWN = [STORED_AT, SIZE, VARY, VARY_ALL, CREDENTIALS, PART];
+const SKIP_304 = new Set([
+	'content-length',
+	'content-type',
+	'content-range',
+	'transfer-encoding',
+	'set-cookie',
+	'content-security-policy',
+	'content-security-policy-report-only',
+	...OWN,
+]);
 /** statuses that are never kept: no content, a part, a confirmation, a challenge */
 const isNeverKept = (s: number): boolean =>
 	s === 204 || s === 206 || s === 304 || s === 401 || s === 407;
@@ -1193,19 +1203,7 @@ export class HttpCache {
 		// (confirmed now: its age is the 304's, none when it says none)
 		headers.delete('age');
 		for (const [name, value] of notModified) {
-			const lower = name.toLowerCase();
-			if (
-				lower === 'content-length' ||
-				lower === 'content-type' ||
-				lower === 'content-range' ||
-				lower === 'transfer-encoding' ||
-				lower === 'set-cookie' ||
-				lower === 'content-security-policy' ||
-				lower === 'content-security-policy-report-only' ||
-				OWN.includes(lower)
-			) {
-				continue;
-			}
+			if (SKIP_304.has(name)) continue;
 			headers.set(name, value);
 		}
 		headers.delete('set-cookie');
