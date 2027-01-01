@@ -4477,16 +4477,21 @@ function normalizeFetchHeaders(
 function mergeFetchHeadersCaseInsensitive(
 	...sources: Array<Record<string, string> | undefined>
 ): Record<string, string> {
-	const byLower = new Map<string, [string, string]>();
-	for (const src of sources) {
-		if (!src) continue;
-		for (const [k, v] of Object.entries(src)) {
-			byLower.set(k.toLowerCase(), [k, v]);
-		}
-	}
 	const out: Record<string, string> = Object.create(null);
-	for (const [, [k, v]] of byLower) {
-		out[k] = v;
+	const keyByLower = new Map<string, string>();
+	for (let i = 0; i < sources.length; i++) {
+		const src = sources[i];
+		if (!src) continue;
+		for (const k in src) {
+			if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+			const lk = k.toLowerCase();
+			const prevKey = keyByLower.get(lk);
+			if (prevKey !== undefined && prevKey !== k) {
+				delete out[prevKey];
+			}
+			keyByLower.set(lk, k);
+			out[k] = src[k];
+		}
 	}
 	return out;
 }

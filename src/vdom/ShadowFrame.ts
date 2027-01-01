@@ -5862,10 +5862,18 @@ export class ShadowFrame {
 									return;
 								}
 								let rawContentType = '';
-								for (const [k, v] of Object.entries(res.headers ?? {})) {
-									if (k.toLowerCase() === 'content-type') {
-										rawContentType = v;
-										break;
+								const resHeaders = res.headers;
+								if (resHeaders) {
+									for (const k in resHeaders) {
+										if (
+											Object.prototype.hasOwnProperty.call(resHeaders, k) &&
+											k.length === 12 &&
+											(k === 'content-type' ||
+												k.toLowerCase() === 'content-type')
+										) {
+											rawContentType = resHeaders[k];
+											break;
+										}
 									}
 								}
 								const contentType = inferAssetMimeType(

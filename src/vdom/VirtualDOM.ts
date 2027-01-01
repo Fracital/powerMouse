@@ -6444,8 +6444,10 @@ export class VirtualAnimation extends VirtualEventTarget {
 		if (!effect || !target) return;
 		const frame = effect._getBoundaryKeyframe(useStart);
 		if (!frame) return;
-		for (const [key, val] of Object.entries(frame)) {
+		for (const key in frame) {
+			if (!Object.prototype.hasOwnProperty.call(frame, key)) continue;
 			if (isKeyframeMetaKey(key)) continue;
+			const val = frame[key];
 			if (typeof val !== 'string' && typeof val !== 'number') continue;
 			const cssProp = key.startsWith('--') ? key : camelToKebab(key);
 			target.style.setProperty(cssProp, String(val));
