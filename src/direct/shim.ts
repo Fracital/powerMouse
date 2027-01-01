@@ -957,19 +957,29 @@ export function installDirectShim(
 		}
 
 		setRequestHeader(name: string, value: string): void {
-			const lower = String(name).toLowerCase();
+			const rawName = String(name);
+			const headers = this.reqHeaders;
+			if (Object.prototype.hasOwnProperty.call(headers, rawName)) {
+				headers[rawName] = `${headers[rawName]}, ${value}`;
+				return;
+			}
+			const nameLen = rawName.length;
+			const lower = rawName.toLowerCase();
 			let existingKey: string | undefined;
-			for (const k of Object.keys(this.reqHeaders)) {
-				if (k.toLowerCase() === lower) {
+			for (const k in headers) {
+				if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
+				if (
+					k.length === nameLen &&
+					(k === lower || k.toLowerCase() === lower)
+				) {
 					existingKey = k;
 					break;
 				}
 			}
 			if (existingKey !== undefined) {
-				this.reqHeaders[existingKey] =
-					`${this.reqHeaders[existingKey]}, ${value}`;
+				headers[existingKey] = `${headers[existingKey]}, ${value}`;
 			} else {
-				this.reqHeaders[name] = value;
+				headers[rawName] = value;
 			}
 		}
 

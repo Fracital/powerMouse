@@ -196,9 +196,11 @@ function getAttributeValue(
 		const val = node.getAttribute(name);
 		return val === undefined ? null : val;
 	}
+	const nameLen = name.length;
 	const lower = name.toLowerCase();
 	for (const [k, v] of getAttributeEntries(node)) {
-		if (k.toLowerCase() === lower) return v;
+		if (k.length === nameLen && (k === lower || k.toLowerCase() === lower))
+			return v;
 	}
 	return null;
 }
