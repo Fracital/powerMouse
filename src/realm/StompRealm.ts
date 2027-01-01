@@ -3522,15 +3522,15 @@ export function createRealmBackend(
 
 	const compartmentFunction = function Function(...fnArgs: unknown[]): unknown {
 		const body = fnArgs.length > 0 ? String(fnArgs[fnArgs.length - 1]) : '';
-		const params =
-			fnArgs.length === 2
-				? String(fnArgs[0])
-				: fnArgs.length > 2
-					? fnArgs
-							.slice(0, -1)
-							.map((p) => String(p))
-							.join(', ')
-					: '';
+		let params = '';
+		if (fnArgs.length === 2) {
+			params = String(fnArgs[0]);
+		} else if (fnArgs.length > 2) {
+			params = String(fnArgs[0]);
+			for (let i = 1; i < fnArgs.length - 1; i++) {
+				params += `, ${String(fnArgs[i])}`;
+			}
+		}
 
 		if (prelowerCompartment) {
 			const totalLen = params.length + body.length;

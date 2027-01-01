@@ -543,7 +543,9 @@ export class VirtualAudioParam {
 
 	cancelScheduledValues(cancelTime: number): this {
 		this.#assertNonNegativeTime(cancelTime, 'cancelTime');
-		this.#events = this.#events.filter((ev) => ev.time < cancelTime);
+		if (this.#events.length > 0) {
+			this.#events = this.#events.filter((ev) => ev.time < cancelTime);
+		}
 		this.#onMutate?.({
 			value: this.#value,
 			method: 'cancelScheduledValues',
