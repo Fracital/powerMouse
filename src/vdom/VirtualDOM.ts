@@ -6177,6 +6177,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			namespace,
 			qualifiedName,
 		);
+		const storedKey = this._attrKey(qname);
+		const nsVal = namespace ? String(namespace) : null;
+		if (nsVal !== null || this._attrNamespaces !== null) {
+			if (!this._attrNamespaces) {
+				this._attrNamespaces = new Map();
+			}
+			this._attrNamespaces.set(storedKey, nsVal);
+		}
 		this._setAttributeInternal(qname, value);
 	}
 
@@ -6300,22 +6308,31 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._removeAttributeInternal(name);
 	}
 
+	private _attrNamespaces: Map<string, string | null> | null = null;
+
 	private _findAttrKeyNS(
 		ns: string | null | undefined,
 		localName: string,
 	): string | null {
 		if (!this.attrs || !localName) return null;
+		const wantedNs = ns ? String(ns) : null;
 		const key =
 			this._namespaceURI === SVG_NS || this._namespaceURI === MATHML_NS
 				? localName
 				: localName.toLowerCase();
-		if (!ns) {
-			return this.attrs.has(key) ? key : null;
+		if (wantedNs === null) {
+			if (!this.attrs.has(key)) return null;
+			const storedNs = this._attrNamespaces?.get(key) ?? null;
+			return storedNs === null ? key : null;
 		}
-		if (this.attrs.has(key)) return key;
-		const suffix = `:${key}`;
-		for (const attrKey of this.attrs.keys()) {
-			if (attrKey.endsWith(suffix)) return attrKey;
+		if (!this._attrNamespaces) return null;
+		for (const [attrKey, attrNs] of this._attrNamespaces) {
+			if (attrNs !== wantedNs) continue;
+			const colon = attrKey.indexOf(':');
+			const attrLocal = colon >= 0 ? attrKey.slice(colon + 1) : attrKey;
+			if (attrLocal === key && this.attrs.has(attrKey)) {
+				return attrKey;
+			}
 		}
 		return null;
 	}
@@ -6332,6 +6349,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	removeAttributeNS(namespace: string | null, localName: string): void {
 		const key = this._findAttrKeyNS(namespace, String(localName));
 		if (key !== null) {
+			this._attrNamespaces?.delete(key);
 			this._removeAttributeInternal(key);
 		}
 	}
@@ -6340,6 +6358,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	_removeAttributeInternal(name: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
 		const key = this._attrKey(name);
+		this._attrNamespaces?.delete(key);
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
