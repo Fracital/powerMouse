@@ -11,6 +11,7 @@
 // HTTP/2, and WebSockets on top of the tunneled TCP streams. UDP streams are
 // refused with CLOSE 0x48 on TCP-only proxies so QUIC/WebRTC never bypass the
 // configured proxy.
+import { encodeBase64 } from '../base64';
 import type { WispPipe } from './wispWebTransport';
 
 const WISP_CONNECT = 0x01;
@@ -508,11 +509,7 @@ function parseIPv6(host: string): Uint8Array | null {
 }
 
 function base64Ascii(str: string): string {
-	const bytes = textEncoder.encode(str);
-	let bin = '';
-	for (let i = 0; i < bytes.byteLength; i++)
-		bin += String.fromCharCode(bytes[i]);
-	return btoa(bin);
+	return encodeBase64(textEncoder.encode(str));
 }
 
 // ---------------------------------------------------------------------------
