@@ -2837,6 +2837,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 					doc._detachedChildVersion++;
 				}
 			}
+			if (!this.isConnected) {
+				for (let i = 0; i < moving.length; i++) {
+					doc._untrackDetachedChild(moving[i]);
+				}
+			}
 			if (wasEmpty && this._childNodes.length > 0) this._ownStyleVer++;
 
 			if (this.isConnected) {
@@ -2970,6 +2975,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				doc._fragmentIdCacheVer++;
 				doc._detachedChildVersion++;
 			}
+		}
+		if (!this.isConnected) {
+			doc._untrackDetachedChild(node);
 		}
 		if (wasEmpty) this._ownStyleVer++;
 
@@ -3110,16 +3118,21 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			} else {
 				doc._layoutMutationVersion++;
 			}
-		} else if (doc._isPendingRemovedFromHost(this)) {
-			child._hostChildSynced = false;
-			if (doc._hasLiveMutationSink()) {
-				doc._emitMutation({
-					kind: 'remove',
-					parentId: this.nodeId,
-					childId: child.nodeId,
-				});
-			} else {
-				doc._layoutMutationVersion++;
+		} else {
+			if (!child._detachedTracked && child.nodeId !== 0) {
+				doc.registerDetachedNode(child);
+			}
+			if (doc._isPendingRemovedFromHost(this)) {
+				child._hostChildSynced = false;
+				if (doc._hasLiveMutationSink()) {
+					doc._emitMutation({
+						kind: 'remove',
+						parentId: this.nodeId,
+						childId: child.nodeId,
+					});
+				} else {
+					doc._layoutMutationVersion++;
+				}
 			}
 		}
 
@@ -9712,7 +9725,8 @@ export class VirtualDocument extends VirtualNode {
 	private static readonly DETACHED_STRONG_CACHE_LIMIT = 512;
 	private nextDetachedPruneAt = 1024;
 
-	private registerDetachedNode(node: VirtualNode): void {
+	/** @internal */
+	registerDetachedNode(node: VirtualNode): void {
 		if (this._skipDetachedRegister) {
 			this._hasUnregisteredDetachedChildren = true;
 			return;
@@ -9790,10 +9804,26 @@ export class VirtualDocument extends VirtualNode {
 		}
 	}
 
+	/** @internal */
+	_untrackDetachedChild(node: VirtualNode): void {
+		if (!node._detachedTracked) return;
+		if (
+			this.detachedStrongFallback.size > 0 &&
+			this.detachedStrongFallback.delete(node.nodeId)
+		) {
+			node._detachedTracked = false;
+			this._hasUnregisteredDetachedChildren = true;
+		}
+	}
+
 	private demoteNodeToDetached(node: VirtualNode): void {
 		if (node.nodeId === 0) return;
 		node._connected = false;
 		this.nodesById.delete(node.nodeId);
+		if (node._parentNode !== null) {
+			this._hasUnregisteredDetachedChildren = true;
+			return;
+		}
 		this.registerDetachedNode(node);
 	}
 
@@ -10096,6 +10126,21 @@ export class VirtualDocument extends VirtualNode {
 		const fallback = this.detachedStrongFallback.get(nodeId);
 		if (fallback) return fallback;
 		if (this._hasUnregisteredDetachedChildren) {
+			for (const root of this.detachedStrongFallback.values()) {
+				const kids0 = root._childNodes;
+				if (kids0.length === 0) continue;
+				const stack = kids0.slice();
+				while (stack.length > 0) {
+					const cur = stack.pop()!;
+					if (cur.nodeId === nodeId) {
+						return cur;
+					}
+					const kids = cur._childNodes;
+					for (let i = kids.length - 1; i >= 0; i--) {
+						stack.push(kids[i]);
+					}
+				}
+			}
 			for (const [id, rootRef] of this.detachedNodesById) {
 				const root = rootRef.deref();
 				if (!root) {
