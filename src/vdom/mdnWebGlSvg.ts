@@ -9070,9 +9070,45 @@ function parseSvgViewBox(raw: string): [number, number, number, number] | null {
 		while (i < len && isSvgViewBoxSep(raw.charCodeAt(i))) i++;
 		if (i >= len) break;
 		let e = i;
-		while (e < len && !isSvgViewBoxSep(raw.charCodeAt(e))) e++;
-		const num = Number(raw.slice(i, e));
-		if (!Number.isFinite(num)) return null;
+		let neg = false;
+		const first = raw.charCodeAt(e);
+		if (first === 43 || first === 45) {
+			neg = first === 45;
+			e++;
+		}
+		let c: number;
+		let val = 0;
+		let intDigits = 0;
+		while (e < len && (c = raw.charCodeAt(e)) >= 48 && c <= 57) {
+			val = val * 10 + (c - 48);
+			intDigits++;
+			e++;
+		}
+		let fracDigits = 0;
+		let fracScale = 1;
+		if (e < len && raw.charCodeAt(e) === 46) {
+			e++;
+			while (e < len && (c = raw.charCodeAt(e)) >= 48 && c <= 57) {
+				val = val * 10 + (c - 48);
+				fracScale *= 10;
+				fracDigits++;
+				e++;
+			}
+		}
+		const totalDigits = intDigits + fracDigits;
+		let num: number;
+		if (
+			totalDigits > 0 &&
+			totalDigits <= 15 &&
+			(e >= len || isSvgViewBoxSep(raw.charCodeAt(e)))
+		) {
+			const out = fracDigits > 0 ? val / fracScale : val;
+			num = neg ? -out : out;
+		} else {
+			while (e < len && !isSvgViewBoxSep(raw.charCodeAt(e))) e++;
+			num = Number(raw.slice(i, e));
+			if (!Number.isFinite(num)) return null;
+		}
 		if (count === 0) x = num;
 		else if (count === 1) y = num;
 		else if (count === 2) w = num;
