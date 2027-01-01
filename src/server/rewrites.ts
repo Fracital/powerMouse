@@ -4167,15 +4167,45 @@ function genericForward(
 		// Chrome also keeps a request without credentials off the connections
 		// of those with: not done, since it tells no site anything of
 		// another's (and doubles the pools). It is partitionsOf's, above
-		const partitioned = (headers: RawHeaders): RawHeaders => [
-			...headers.filter(
-				([name]) =>
-					name.length !== NETWORK_PARTITION.length ||
-					(name !== NETWORK_PARTITION &&
-						name.toLowerCase() !== NETWORK_PARTITION),
-			),
-			[NETWORK_PARTITION, networkPartition],
-		];
+		const appendHeaderReplacing = (
+			headers: RawHeaders,
+			targetName: string,
+			value: string,
+		): RawHeaders => {
+			const targetLen = targetName.length;
+			let firstHit = -1;
+			for (let i = 0; i < headers.length; i++) {
+				const name = headers[i][0];
+				if (
+					name.length === targetLen &&
+					(name === targetName || name.toLowerCase() === targetName)
+				) {
+					firstHit = i;
+					break;
+				}
+			}
+			if (firstHit < 0) {
+				const out = headers.slice();
+				out.push([targetName, value]);
+				return out;
+			}
+			const out: RawHeaders = [];
+			for (let i = 0; i < firstHit; i++) out.push(headers[i]);
+			for (let i = firstHit + 1; i < headers.length; i++) {
+				const entry = headers[i];
+				const name = entry[0];
+				if (
+					name.length !== targetLen ||
+					(name !== targetName && name.toLowerCase() !== targetName)
+				) {
+					out.push(entry);
+				}
+			}
+			out.push([targetName, value]);
+			return out;
+		};
+		const partitioned = (headers: RawHeaders): RawHeaders =>
+			appendHeaderReplacing(headers, NETWORK_PARTITION, networkPartition);
 		// and it waits for one as Chrome's requests wait for a socket
 		// (src/transport/socketPool.ts): six at a time to an HTTP/1 server
 		// for those with credentials and six for those without, the most
@@ -4186,14 +4216,12 @@ function genericForward(
 			credentialed: boolean,
 			id: string,
 			image = false,
-		): RawHeaders => [
-			...headers.filter(
-				([name]) =>
-					name.length !== REQUEST_QUEUE.length ||
-					(name !== REQUEST_QUEUE && name.toLowerCase() !== REQUEST_QUEUE),
-			),
-			[REQUEST_QUEUE, queueValue(urgency, credentialed, id, askedAt, image)],
-		];
+		): RawHeaders =>
+			appendHeaderReplacing(
+				headers,
+				REQUEST_QUEUE,
+				queueValue(urgency, credentialed, id, askedAt, image),
+			);
 		// under its name there, a request the page gives up on leaves the
 		// line (Chrome drops it from its socket pool's queue) and an image
 		// the page lays out in its viewport is raised (imagesSeen)

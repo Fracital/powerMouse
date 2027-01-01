@@ -311,9 +311,29 @@ function normalizeHeaders(
 ): Array<[string, string]> {
 	if (!headers) return [];
 	if (Array.isArray(headers)) {
-		return headers.map(([k, v]) => [String(k), String(v)]);
+		const len = headers.length;
+		const out = new Array<[string, string]>(len);
+		for (let i = 0; i < len; i++) {
+			const entry = headers[i];
+			const k = entry[0];
+			const v = entry[1];
+			out[i] = [
+				typeof k === 'string' ? k : String(k),
+				typeof v === 'string' ? v : String(v),
+			];
+		}
+		return out;
 	}
-	return Object.entries(headers).map(([k, v]) => [k, String(v)]);
+	const rec = headers as Record<string, string>;
+	const keys = Object.keys(rec);
+	const len = keys.length;
+	const out = new Array<[string, string]>(len);
+	for (let i = 0; i < len; i++) {
+		const k = keys[i];
+		const v = rec[k];
+		out[i] = [k, typeof v === 'string' ? v : String(v)];
+	}
+	return out;
 }
 
 /**
