@@ -1357,12 +1357,17 @@ export class AudioReceiver {
 	/** what waits and has no hole before it, in order; past its time, the first in any case */
 	#drain(due: boolean) {
 		const queue = this.#reorder;
-		while (queue.length) {
-			const next = queue[0];
+		let drained = 0;
+		while (drained < queue.length) {
+			const next = queue[drained];
 			if (!due && this.#holeBefore(next.time, next.flags, next.copy)) break;
 			due = false;
-			queue.shift();
+			drained++;
 			this.#opus(next.payload, next.copy, next.time, next.now, next.flags);
+		}
+		if (drained > 0) {
+			if (drained >= queue.length) queue.length = 0;
+			else queue.splice(0, drained);
 		}
 		if (this.#reorderTimer !== null) clearTimeout(this.#reorderTimer);
 		this.#reorderTimer = null;
