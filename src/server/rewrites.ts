@@ -7360,13 +7360,15 @@ const REFRESH_ESC_RE = /[&"<]/g;
 const refreshEscChar = (ch: string) =>
 	ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : '&lt;';
 
+const REFRESH_DOCTYPE_RE = /^(\uFEFF?(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>)/i;
+
 export function withRefreshMeta(markup: string, value: string): string {
 	const escaped =
 		!value.includes('&') && !value.includes('"') && !value.includes('<')
 			? value
 			: value.replace(REFRESH_ESC_RE, refreshEscChar);
 	const meta = `<meta http-equiv="refresh" content="${escaped}">`;
-	const doctype = /^(\uFEFF?\s*<!doctype[^>]*>)/i.exec(markup);
+	const doctype = REFRESH_DOCTYPE_RE.exec(markup);
 	return doctype
 		? `${doctype[1]}${meta}${markup.slice(doctype[1].length)}`
 		: `${meta}${markup}`;
