@@ -39,14 +39,19 @@ const ignore = () => {};
 /** whether a real URL is a page of the store (https://chromewebstore.google.com/*) */
 export function isStoreURL(url: string): boolean {
 	if (url.length < STORE_ORIGIN.length) return false;
-	const fast = fastCanonicalOrigin(url);
-	if (fast !== null) return fast === STORE_ORIGIN;
 	const c0 = url.charCodeAt(0);
 	if (c0 > 32) {
 		if ((c0 | 32) !== 104 || (url.charCodeAt(4) | 32) !== 115) return false;
 		const c8 = url.charCodeAt(8);
 		if ((c8 | 32) !== 99 && c8 !== 47 && !url.includes('@')) return false;
 	}
+	if (url.startsWith(STORE_ORIGIN)) {
+		if (url.length === STORE_ORIGIN.length) return true;
+		const boundary = url.charCodeAt(STORE_ORIGIN.length);
+		if (boundary === 47 || boundary === 63 || boundary === 35) return true;
+	}
+	const fast = fastCanonicalOrigin(url);
+	if (fast !== null) return fast === STORE_ORIGIN;
 	try {
 		return new URL(url).origin === STORE_ORIGIN;
 	} catch (error) {

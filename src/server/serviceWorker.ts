@@ -1669,9 +1669,10 @@ function handleMessage(event: ExtendableMessageEvent) {
 		event.waitUntil(
 			(async () => {
 				try {
+					const realUrl = inline ? '' : ready.realURL(source);
 					const origin = inline
 						? (await knownOriginOf(source))?.origin
-						: new URL(ready.realURL(source)).origin;
+						: (fastCanonicalOrigin(realUrl) ?? new URL(realUrl).origin);
 					if (!origin || origin === 'null') return;
 					vouch(message.token, {
 						origin,
@@ -2097,10 +2098,24 @@ function handleMessage(event: ExtendableMessageEvent) {
 								return false;
 							if (client.id === source.id) return true;
 							try {
-								const { pathname } = new URL(client.url);
+								const clientUrl = client.url;
+								const pathStart = location.origin.length;
+								let pathEnd = clientUrl.length;
+								const q = clientUrl.indexOf('?', pathStart);
+								if (q !== -1 && q < pathEnd) pathEnd = q;
+								const h = clientUrl.indexOf('#', pathStart);
+								if (h !== -1 && h < pathEnd) pathEnd = h;
+								const pathname = clientUrl.slice(pathStart, pathEnd);
+								const nested = nestedTopOf(
+									pathname,
+									ref.directory,
+									ready.codec,
+								);
+								if (nested !== null) return nested === top;
+								const realUrl = ready.realURL(clientUrl);
 								return (
-									(nestedTopOf(pathname, ref.directory, ready.codec) ??
-										new URL(ready.realURL(client.url)).origin) === top
+									(fastCanonicalOrigin(realUrl) ?? new URL(realUrl).origin) ===
+									top
 								);
 							} catch (error) {
 								return false;

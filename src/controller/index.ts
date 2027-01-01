@@ -9439,10 +9439,19 @@ export class StompController extends EventTarget {
 							writeScriptCookie(rawCookie),
 						);
 					} else if (cookie) {
-						const parts = cookie
-							.split(';')
-							.map((p) => p.trim())
-							.filter(Boolean);
+						const parts: string[] = [];
+						const len = cookie.length;
+						let start = 0;
+						while (start < len) {
+							let end = cookie.indexOf(';', start);
+							if (end === -1) end = len;
+							let lo = start;
+							let hi = end;
+							while (lo < hi && cookie.charCodeAt(lo) <= 32) lo++;
+							while (hi > lo && cookie.charCodeAt(hi - 1) <= 32) hi--;
+							if (lo < hi) parts.push(cookie.slice(lo, hi));
+							start = end + 1;
+						}
 						if (parts.length > 0) {
 							pendingCookieWrite = pendingCookieWrite.then(() =>
 								writeScriptCookie(parts),
