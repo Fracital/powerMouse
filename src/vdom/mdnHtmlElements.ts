@@ -7071,6 +7071,179 @@ export class VirtualHTMLLabelElement extends VirtualHTMLElement {
 	}
 }
 
+export class VirtualHTMLOListElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLOListElement';
+	}
+
+	get reversed(): boolean {
+		return this.hasAttribute('reversed');
+	}
+
+	set reversed(value: boolean) {
+		setBooleanAttribute(this, 'reversed', Boolean(value));
+	}
+
+	get start(): number {
+		const raw = this.getAttribute('start');
+		if (raw !== null) {
+			const parsed = Number.parseInt(raw.trim(), 10);
+			if (Number.isFinite(parsed)) return parsed;
+		}
+		if (this.reversed) {
+			let count = 0;
+			for (const child of this.childNodes) {
+				if (
+					child instanceof VirtualElement &&
+					child.localName.toLowerCase() === 'li'
+				) {
+					count++;
+				}
+			}
+			return count;
+		}
+		return 1;
+	}
+
+	set start(value: number) {
+		const n = Number(value);
+		this.setAttribute('start', String(Number.isFinite(n) ? Math.trunc(n) : 0));
+	}
+
+	get type(): string {
+		return this.getAttribute('type') ?? '';
+	}
+
+	set type(value: string) {
+		this.setAttribute('type', String(value));
+	}
+}
+
+export class VirtualHTMLAreaElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLAreaElement';
+	}
+
+	get href(): string {
+		const raw = this.getAttribute('href');
+		if (raw === null) return '';
+		return resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set href(value: string) {
+		this.setAttribute('href', String(value));
+	}
+
+	private getParsedUrl(): URL | null {
+		return parseUrlOrNull(this.ownerDocument, this.getAttribute('href'));
+	}
+
+	private mutateUrl(mutator: (url: URL) => void): void {
+		const url = this.getParsedUrl();
+		if (!url) return;
+		try {
+			mutator(url);
+			this.setAttribute('href', url.href);
+		} catch {
+			// Invalid URL part assignments are ignored per HTMLHyperlinkElementUtils.
+		}
+	}
+
+	get protocol(): string {
+		return this.getParsedUrl()?.protocol ?? ':';
+	}
+
+	set protocol(value: string) {
+		this.mutateUrl((u) => {
+			u.protocol = String(value);
+		});
+	}
+
+	get host(): string {
+		return this.getParsedUrl()?.host ?? '';
+	}
+
+	set host(value: string) {
+		this.mutateUrl((u) => {
+			u.host = String(value);
+		});
+	}
+
+	get hostname(): string {
+		return this.getParsedUrl()?.hostname ?? '';
+	}
+
+	set hostname(value: string) {
+		this.mutateUrl((u) => {
+			u.hostname = String(value);
+		});
+	}
+
+	get port(): string {
+		return this.getParsedUrl()?.port ?? '';
+	}
+
+	set port(value: string) {
+		this.mutateUrl((u) => {
+			u.port = String(value);
+		});
+	}
+
+	get pathname(): string {
+		return this.getParsedUrl()?.pathname ?? '';
+	}
+
+	set pathname(value: string) {
+		this.mutateUrl((u) => {
+			u.pathname = String(value);
+		});
+	}
+
+	get search(): string {
+		return this.getParsedUrl()?.search ?? '';
+	}
+
+	set search(value: string) {
+		this.mutateUrl((u) => {
+			u.search = String(value);
+		});
+	}
+
+	get hash(): string {
+		return this.getParsedUrl()?.hash ?? '';
+	}
+
+	set hash(value: string) {
+		this.mutateUrl((u) => {
+			u.hash = String(value);
+		});
+	}
+
+	get origin(): string {
+		return this.getParsedUrl()?.origin ?? '';
+	}
+
+	get username(): string {
+		return this.getParsedUrl()?.username ?? '';
+	}
+
+	set username(value: string) {
+		this.mutateUrl((u) => {
+			u.username = String(value);
+		});
+	}
+
+	get password(): string {
+		return this.getParsedUrl()?.password ?? '';
+	}
+
+	set password(value: string) {
+		this.mutateUrl((u) => {
+			u.password = String(value);
+		});
+	}
+}
+
 export function createHtmlElementForTag(
 	doc: VirtualDocument,
 	tagName: string,
@@ -7082,6 +7255,10 @@ export function createHtmlElementForTag(
 	switch (lower) {
 		case 'a':
 			return new VirtualHTMLAnchorElement(doc, id, lower);
+		case 'area':
+			return new VirtualHTMLAreaElement(doc, id, lower);
+		case 'ol':
+			return new VirtualHTMLOListElement(doc, id, lower);
 		case 'input':
 			return new VirtualHTMLInputElement(doc, id, lower);
 		case 'button':
