@@ -3256,8 +3256,6 @@ export function createRealmBackend(
 		const key = sharedPreloweredFnKey(sloppy, filename, lowered.code);
 		const cached = SHARED_PRELOWERED_FN_CACHE.get(key);
 		if (cached !== undefined && cached.code === lowered.code) {
-			SHARED_PRELOWERED_FN_CACHE.delete(key);
-			SHARED_PRELOWERED_FN_CACHE.set(key, cached);
 			return cached.fn;
 		}
 		try {
@@ -3490,8 +3488,6 @@ export function createRealmBackend(
 				cacheKey = `${allowSloppyScripts ? '1' : '0'}:${params.length}:${body.length}:${hashContentPairFast(params, body)}`;
 				const cached = compartmentFnCache.get(cacheKey);
 				if (cached && cached.params === params && cached.body === body) {
-					compartmentFnCache.delete(cacheKey);
-					compartmentFnCache.set(cacheKey, cached);
 					const compiled = runWithSanitizer(() =>
 						cached.factory.call(
 							compartmentGlobal,
