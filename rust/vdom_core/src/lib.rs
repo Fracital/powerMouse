@@ -18392,6 +18392,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3398_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3398_3398;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<footer><figure><template shadowrootmode=\"open\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s898\"></slot></template></figure></footer>",
+			"<strong data-m1132=\"&#xD8B5;&#xE2C6;&#xE2E6;&amp;&lt;&gt;&quot;&apos;\" data-n1132=\"\u{0344}\u{2892}\u{1f8bb}\"></strong>",
+			"<area shape=\"rect\" coords=\"13,13,19,19\"/><label for=\"a\">v898</label><link rel=\"manifest\" href=\"//p.example/app.webmanifest\"/><input type=\"checkbox\"/><meta name=\"apple-mobile-web-app-capable\"/>",
+			"<svg><g><line x1=\"3\" y1=\"5\" x2=\"11\" y2=\"9\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r1798=\"</script><style></style>\";</script><style>dd{content:\"</style>\"}</style>",
+			"<textarea><b>raw1798</b></textarea><title>t898</title><iframe srcdoc=\"<s>s1798</s>\"></iframe>",
+			"<area shape=\"open&#x898",
+			"</figure",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
