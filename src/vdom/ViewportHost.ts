@@ -11502,7 +11502,7 @@ export class ViewportHost {
 					this.mediaSourceCleanups.delete(msId);
 				}
 				this.pendingMsOpenOps.delete(msId);
-				for (const [sbId, entry] of Array.from(this.sourceBuffers.entries())) {
+				for (const [sbId, entry] of this.sourceBuffers) {
 					if (entry.msId !== msId) continue;
 					entry.queue.length = 0;
 					entry.queueHead = 0;
