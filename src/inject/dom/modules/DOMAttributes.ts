@@ -217,6 +217,14 @@ export function scriptKind(element: Element): 'classic' | 'module' | null {
 	}
 	if (type === '') return 'classic';
 	if (type === 'module') return 'module';
+	if (type === 'text/javascript' || type === 'application/javascript')
+		return 'classic';
+	if (
+		type === 'application/ld+json' ||
+		type === 'application/json' ||
+		type === 'importmap'
+	)
+		return null;
 	const lower = type.toLowerCase();
 	if (lower === 'module') return 'module';
 	const trimmed = lower.trim();
@@ -1723,8 +1731,17 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				if (
 					element.hasAttribute('content') &&
 					element.getAttribute('content') !== ''
-				)
-					switch (element.getAttribute('http-equiv')?.toLowerCase()) {
+				) {
+					const rawEquiv = element.getAttribute('http-equiv');
+					if (!rawEquiv || rawEquiv.length < 7) return;
+					const equiv =
+						rawEquiv === 'refresh' ||
+						rawEquiv === 'content-security-policy' ||
+						rawEquiv === 'accept-ch' ||
+						rawEquiv === 'delegate-ch'
+							? rawEquiv
+							: rawEquiv.toLowerCase();
+					switch (equiv) {
 						// the page's policy as the browser can apply it to the
 						// proxy's URLs (src/csp.ts); it applies when the meta is
 						// inserted, as natively
@@ -1748,10 +1765,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 							// one the page's script inserts counts for its later
 							// requests; a scripted delegate-ch counts for nothing
 							// (measured)
-							if (
-								element.getAttribute('http-equiv')!.toLowerCase() ===
-								'accept-ch'
-							)
+							if (equiv === 'accept-ch')
 								moduleClient.reportAcceptCH(parseAcceptCH(content) ?? []);
 							break;
 						}
@@ -1769,6 +1783,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 							break;
 						}
 					}
+				}
 			},
 			[
 				['META', 'content'],

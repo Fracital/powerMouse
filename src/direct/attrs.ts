@@ -129,7 +129,7 @@ export function transformSvgUrlAttr(
 	key: string,
 	encode: boolean,
 ): string {
-	if (!val.includes('#')) return val;
+	if (!val.includes('#') || !val.includes('(')) return val;
 	return val.replace(
 		RE_SVG_URL_REF,
 		(_m, q: string, id: string) =>

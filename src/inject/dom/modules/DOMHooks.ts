@@ -2595,10 +2595,16 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		const SELECTOR_ATTRIBUTE =
 			/\[\s*([A-Za-z_][\w-]*)\s*(?:([~|^$*]?=)\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\]\s]+)\s*([isIS])?)?\s*\]/g;
 		const marker = markerPrefix().replace(':', '\\:');
+		const selectorCache = new Map<string, string>();
 		const rewriteSelector = (selector: unknown): string => {
-			const text = String(selector);
+			const text = typeof selector === 'string' ? selector : String(selector);
 			if (!text.includes('[')) return text;
-			return text.replace(
+			const cacheable = text.length <= 256;
+			if (cacheable) {
+				const cached = selectorCache.get(text);
+				if (cached !== undefined) return cached;
+			}
+			const rewritten = text.replace(
 				SELECTOR_ATTRIBUTE,
 				(match, name, op = '', value = '', flag = '') => {
 					const lower = name.toLowerCase();
@@ -2620,6 +2626,11 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					return `:is([${marker}${name}${rest}],[${name}${rest}]:not([${marker}${name}])${hidden})`;
 				},
 			);
+			if (cacheable) {
+				if (selectorCache.size >= 256) selectorCache.clear();
+				selectorCache.set(text, rewritten);
+			}
+			return rewritten;
 		};
 		const selectorCall = (target: Function, that: unknown, args: unknown[]) => {
 			if (args.length) args[0] = rewriteSelector(args[0]);
