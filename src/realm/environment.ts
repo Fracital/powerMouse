@@ -755,7 +755,7 @@ export class RealmEnvironment {
 					: reqObj
 						? reqObj.url
 						: String(input);
-		const resolved = new URL(rawUrl, this.location.href);
+		const resolved = new URL(rawUrl, this.location.internalUrl.href);
 		const method = (init?.method ?? reqObj?.method ?? 'GET').toUpperCase();
 
 		if (!this.checkCSP({ directive: cspDirective, url: resolved.href })) {
@@ -906,7 +906,7 @@ export class RealmEnvironment {
 		protocols?: string | string[],
 	): CloseableConnection {
 		if (this.#disposed) throw new TypeError('StompRealm has been disposed');
-		const resolved = new URL(String(url), this.location.href);
+		const resolved = new URL(String(url), this.location.internalUrl.href);
 		if (!this.checkCSP({ directive: 'connect-src', url: resolved.href })) {
 			throw new TypeError(
 				`Blocked by virtual CSP (connect-src): ${resolved.href}`,
@@ -927,7 +927,7 @@ export class RealmEnvironment {
 		options?: Record<string, unknown>,
 	): CloseableConnection {
 		if (this.#disposed) throw new TypeError('StompRealm has been disposed');
-		const resolved = new URL(String(url), this.location.href);
+		const resolved = new URL(String(url), this.location.internalUrl.href);
 		if (!this.checkCSP({ directive: 'connect-src', url: resolved.href })) {
 			throw new TypeError(
 				`Blocked by virtual CSP (connect-src): ${resolved.href}`,
@@ -948,7 +948,7 @@ export class RealmEnvironment {
 		init?: EventSourceInit,
 	): CloseableConnection {
 		if (this.#disposed) throw new TypeError('StompRealm has been disposed');
-		const resolved = new URL(String(url), this.location.href);
+		const resolved = new URL(String(url), this.location.internalUrl.href);
 		if (!this.checkCSP({ directive: 'connect-src', url: resolved.href })) {
 			throw new TypeError(
 				`Blocked by virtual CSP (connect-src): ${resolved.href}`,
