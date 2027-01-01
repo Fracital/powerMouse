@@ -1180,16 +1180,23 @@ function astNodeToVirtualRule(
 	if (atNode.rawBlock !== null) {
 		text += ` { ${atNode.rawBlock.trim()} }`;
 	} else if (atNode.declarations !== null) {
-		const declStr = atNode.declarations
-			.map(
-				(d) => `${d.property}: ${d.value}${d.important ? ' !important' : ''};`,
-			)
-			.join(' ');
+		const decls = atNode.declarations;
+		let declStr = '';
+		for (let i = 0; i < decls.length; i++) {
+			const d = decls[i];
+			if (i > 0) declStr += ' ';
+			declStr += d.important
+				? `${d.property}: ${d.value} !important;`
+				: `${d.property}: ${d.value};`;
+		}
 		text += ` { ${declStr} }`;
 	} else if (atNode.block !== null) {
-		const inner = atNode.block
-			.map((child) => astNodeToVirtualRule(child, sheet, parentRule).cssText)
-			.join(' ');
+		const block = atNode.block;
+		let inner = '';
+		for (let i = 0; i < block.length; i++) {
+			if (i > 0) inner += ' ';
+			inner += astNodeToVirtualRule(block[i], sheet, parentRule).cssText;
+		}
 		text += ` { ${inner} }`;
 	} else {
 		text += ';';
@@ -3009,12 +3016,16 @@ export class VirtualPerformanceObserver {
 		options?: { defer?: boolean },
 	): void {
 		if (this._observedTypes.size === 0) return;
-		const matched = entries.filter((e) => this._observedTypes.has(e.entryType));
-		if (matched.length === 0) return;
-
-		for (let i = 0; i < matched.length; i++) {
-			this._records.push(matched[i]!);
+		let anyMatched = false;
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			if (this._observedTypes.has(entry.entryType)) {
+				this._records.push(entry);
+				anyMatched = true;
+			}
 		}
+		if (!anyMatched) return;
+
 		if (!options?.defer) {
 			const batch = this.takeRecords();
 			if (batch.length > 0) {
