@@ -6198,14 +6198,36 @@ const WORKER_REALM_BOOTSTRAP = `
 		now: function now() { return hostPerfNow(); },
 	};
 	self.setTimeout = function setTimeout(fn, ms) {
-		const args = Array.prototype.slice.call(arguments, 2);
-		const cb = typeof fn === 'function' ? () => fn.apply(self, args) : () => (0, eval)(String(fn));
+		let cb;
+		if (typeof fn === 'function') {
+			const argc = arguments.length;
+			if (argc <= 2) {
+				cb = () => fn.call(self);
+			} else {
+				const args = new Array(argc - 2);
+				for (let i = 2; i < argc; i++) args[i - 2] = arguments[i];
+				cb = () => fn.apply(self, args);
+			}
+		} else {
+			cb = () => (0, eval)(String(fn));
+		}
 		return hostSetTimeout(cb, Number(ms) || 0);
 	};
 	self.clearTimeout = function clearTimeout(id) { hostClearTimeout(Number(id) || 0); };
 	self.setInterval = function setInterval(fn, ms) {
-		const args = Array.prototype.slice.call(arguments, 2);
-		const cb = typeof fn === 'function' ? () => fn.apply(self, args) : () => (0, eval)(String(fn));
+		let cb;
+		if (typeof fn === 'function') {
+			const argc = arguments.length;
+			if (argc <= 2) {
+				cb = () => fn.call(self);
+			} else {
+				const args = new Array(argc - 2);
+				for (let i = 2; i < argc; i++) args[i - 2] = arguments[i];
+				cb = () => fn.apply(self, args);
+			}
+		} else {
+			cb = () => (0, eval)(String(fn));
+		}
 		return hostSetInterval(cb, Number(ms) || 0);
 	};
 	self.clearInterval = function clearInterval(id) { hostClearInterval(Number(id) || 0); };
@@ -7520,14 +7542,36 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 		now: function now() { return hostPerfNow(); },
 	};
 	self.setTimeout = function setTimeout(fn, ms) {
-		const args = Array.prototype.slice.call(arguments, 2);
-		const cb = typeof fn === 'function' ? () => fn.apply(self, args) : () => (0, eval)(String(fn));
+		let cb;
+		if (typeof fn === 'function') {
+			const argc = arguments.length;
+			if (argc <= 2) {
+				cb = () => fn.call(self);
+			} else {
+				const args = new Array(argc - 2);
+				for (let i = 2; i < argc; i++) args[i - 2] = arguments[i];
+				cb = () => fn.apply(self, args);
+			}
+		} else {
+			cb = () => (0, eval)(String(fn));
+		}
 		return hostSetTimeout(cb, Number(ms) || 0);
 	};
 	self.clearTimeout = function clearTimeout(id) { hostClearTimeout(Number(id) || 0); };
 	self.setInterval = function setInterval(fn, ms) {
-		const args = Array.prototype.slice.call(arguments, 2);
-		const cb = typeof fn === 'function' ? () => fn.apply(self, args) : () => (0, eval)(String(fn));
+		let cb;
+		if (typeof fn === 'function') {
+			const argc = arguments.length;
+			if (argc <= 2) {
+				cb = () => fn.call(self);
+			} else {
+				const args = new Array(argc - 2);
+				for (let i = 2; i < argc; i++) args[i - 2] = arguments[i];
+				cb = () => fn.apply(self, args);
+			}
+		} else {
+			cb = () => (0, eval)(String(fn));
+		}
 		return hostSetInterval(cb, Number(ms) || 0);
 	};
 	self.clearInterval = function clearInterval(id) { hostClearInterval(Number(id) || 0); };

@@ -7818,7 +7818,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._removeAttributeInternal(name);
 	}
 
-	private _attrNamespaces: Map<string, string | null> | null = null;
+	/** @internal */
+	_attrNamespaces: Map<string, string | null> | null = null;
 
 	private _findAttrKeyNS(
 		ns: string | null | undefined,
@@ -9502,6 +9503,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				for (const [k, v] of this.attrs) {
 					clone._setAttributeInternal(k, v);
 				}
+			}
+			if (this._attrNamespaces && this._attrNamespaces.size > 0) {
+				clone._attrNamespaces = new Map(this._attrNamespaces);
 			}
 		}
 		clone._liveValue = this._liveValue;
@@ -11259,6 +11263,9 @@ export class VirtualDocument extends VirtualNode {
 					: this.createElement(node.localName);
 			for (const [k, v] of node._attrMap) {
 				clone._setAttributeInternal(k, v);
+			}
+			if (node._attrNamespaces && node._attrNamespaces.size > 0) {
+				clone._attrNamespaces = new Map(node._attrNamespaces);
 			}
 			if (deep) {
 				if (node._vdomShadowRoot?.clonable) {
