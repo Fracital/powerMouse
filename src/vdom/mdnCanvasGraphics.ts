@@ -13106,6 +13106,14 @@ export class VirtualCanvasRenderingContext2D {
 				srcBuf.byteOffset,
 				srcBuf.byteLength >>> 2,
 			);
+			const skipTransparentSrc =
+				op !== 'copy' &&
+				op !== 'source-in' &&
+				op !== 'source-out' &&
+				op !== 'destination-in' &&
+				op !== 'destination-atop';
+			const inv255 = 1 / 255;
+			const gaScale = ga * inv255;
 			const sxStart = repeatX ? ((xStart % sw) + sw) % sw : xStart;
 			for (let py = yStart; py <= yEnd; py++) {
 				const sy = repeatY ? ((py % sh) + sh) % sh : py;
@@ -13116,10 +13124,16 @@ export class VirtualCanvasRenderingContext2D {
 					const pIdx = dstRow + px;
 					if (!clipMask || clipMask[pIdx] !== 0) {
 						const sp = srcU32[srcRow + sx];
+						const saByte = sp >>> 24;
+						if (skipTransparentSrc && saByte === 0) {
+							sx++;
+							if (sx === sw) sx = 0;
+							continue;
+						}
 						const sr = sp & 255;
 						const sg = (sp >>> 8) & 255;
 						const sb = (sp >>> 16) & 255;
-						const sa = ((sp >>> 24) / 255) * ga;
+						const sa = saByte * gaScale;
 						dstU32[pIdx] = blendPackedOpU32(op, dstU32[pIdx], sr, sg, sb, sa);
 					}
 					sx++;
@@ -13323,6 +13337,13 @@ export class VirtualCanvasRenderingContext2D {
 			dstBuf.byteLength >>> 2,
 		);
 		const op = this._state.globalCompositeOperation;
+		const skipTransparentSrc =
+			op !== 'copy' &&
+			op !== 'source-in' &&
+			op !== 'source-out' &&
+			op !== 'destination-in' &&
+			op !== 'destination-atop';
+		const patGaScale = this._state.globalAlpha / 255;
 		const ga = this._state.globalAlpha;
 		const clipMask = this._state.clipMask;
 		const isEvenOdd = rule === 'evenodd';
@@ -13471,14 +13492,17 @@ export class VirtualCanvasRenderingContext2D {
 						const pIdx = dstRow + px;
 						if (!clipMask || clipMask[pIdx] !== 0) {
 							const sp = patSrcU32[patRow + sx];
-							dstU32[pIdx] = blendPackedOpU32(
-								op,
-								dstU32[pIdx],
-								sp & 255,
-								(sp >>> 8) & 255,
-								(sp >>> 16) & 255,
-								((sp >>> 24) / 255) * ga,
-							);
+							const saByte = sp >>> 24;
+							if (!skipTransparentSrc || saByte !== 0) {
+								dstU32[pIdx] = blendPackedOpU32(
+									op,
+									dstU32[pIdx],
+									sp & 255,
+									(sp >>> 8) & 255,
+									(sp >>> 16) & 255,
+									saByte * patGaScale,
+								);
+							}
 						}
 						sx++;
 						if (sx === patW) sx = 0;
@@ -14442,6 +14466,12 @@ export class VirtualCanvasRenderingContext2D {
 		if (minX > xEnd || minY > yEnd) return true;
 		const isSourceOver = strokeOp === 'source-over';
 		const isMultiply = strokeOp === 'multiply';
+		const skipTransparentSrc =
+			strokeOp !== 'copy' &&
+			strokeOp !== 'source-in' &&
+			strokeOp !== 'source-out' &&
+			strokeOp !== 'destination-in' &&
+			strokeOp !== 'destination-atop';
 		const inv255 = 1 / 255;
 		const gaScale = alpha * inv255;
 		const isRound = cap === 'round';
@@ -14577,7 +14607,7 @@ export class VirtualCanvasRenderingContext2D {
 										0;
 								}
 							}
-						} else {
+						} else if (!skipTransparentSrc || saByte !== 0) {
 							dstU32[pIdx] = blendPackedOpU32(
 								strokeOp,
 								dstU32[pIdx],
