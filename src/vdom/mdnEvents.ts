@@ -13,7 +13,9 @@ function readNum(v: unknown, fallback = 0): number {
 }
 
 function readInt(v: unknown, fallback = 0): number {
-	return v !== undefined ? Math.trunc(Number(v)) : fallback;
+	if (v === undefined) return fallback;
+	const n = Number(v);
+	return Number.isFinite(n) ? Math.trunc(n) || 0 : 0;
 }
 
 function readStr(v: unknown, fallback = ''): string {
