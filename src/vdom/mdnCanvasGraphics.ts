@@ -4663,6 +4663,7 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	set globalCompositeOperation(value: string) {
+		if (value === this._state.globalCompositeOperation) return;
 		if (VALID_COMPOSITE_OPS.has(value)) {
 			this._state.globalCompositeOperation = value;
 		}
@@ -4738,6 +4739,7 @@ export class VirtualCanvasRenderingContext2D {
 
 	set shadowColor(value: string) {
 		if (typeof value === 'string') {
+			if (value === this._state.shadowColor) return;
 			const parsed = parseCssColor(value);
 			if (parsed) {
 				this._state.shadowColorRgba = parsed;
