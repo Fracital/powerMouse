@@ -14583,8 +14583,26 @@ function parseHTMLInto(
 					}
 					continue;
 				}
+				const isHtmlP =
+					tagName === 'p' &&
+					!(
+						current instanceof VirtualElement &&
+						(current.namespaceURI === SVG_NS ||
+							current.namespaceURI === MATHML_NS)
+					);
+				let foundClose = false;
 				for (let i = stack.length - 1; i >= 1; i--) {
 					const node = stack[i];
+					if (
+						isHtmlP &&
+						node instanceof VirtualElement &&
+						node.localName !== 'p' &&
+						(node.namespaceURI !== HTML_NS ||
+							node.localName === 'button' ||
+							ANCHOR_SCOPE_BOUNDARIES.has(node.localName))
+					) {
+						break;
+					}
 					if (
 						(node instanceof VirtualElement &&
 							(node.localName === tagName ||
@@ -14608,7 +14626,17 @@ function parseHTMLInto(
 							}
 						}
 						stack.length = i;
+						foundClose = true;
 						break;
+					}
+				}
+				if (isHtmlP && !foundClose) {
+					const elDoc =
+						templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+					const pEl = elDoc._createElementTrusted('p', HTML_NS);
+					target.appendChild(pEl);
+					if (createdElements && templateDepth === 0) {
+						createdElements.push(pEl);
 					}
 				}
 				continue;
