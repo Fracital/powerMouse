@@ -3239,6 +3239,51 @@ function buildGradLut256(
 	return lut;
 }
 
+function buildGradLut256Alpha(
+	stops: ReadonlyArray<{ offset: number; color: RGBA }>,
+): Uint32Array {
+	const stopCount = stops.length;
+	const first = stops[0];
+	const last = stops[stopCount - 1];
+	const firstOff = first.offset;
+	const lastOff = last.offset;
+	const firstPacked =
+		((clampByte(first.color.a * 255) << 24) |
+			((first.color.b & 255) << 16) |
+			((first.color.g & 255) << 8) |
+			(first.color.r & 255)) >>>
+		0;
+	const lastPacked =
+		((clampByte(last.color.a * 255) << 24) |
+			((last.color.b & 255) << 16) |
+			((last.color.g & 255) << 8) |
+			(last.color.r & 255)) >>>
+		0;
+	const lut = new Uint32Array(256);
+	let sIdx = 0;
+	for (let i = 0; i < 256; i++) {
+		const t = i / 255;
+		if (t <= firstOff) {
+			lut[i] = firstPacked;
+		} else if (t >= lastOff) {
+			lut[i] = lastPacked;
+		} else {
+			while (sIdx < stopCount - 2 && t > stops[sIdx + 1].offset) sIdx++;
+			const a = stops[sIdx];
+			const b = stops[sIdx + 1];
+			const span = b.offset - a.offset;
+			const f = span > 0 ? (t - a.offset) / span : 0;
+			const r = (a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
+			const g = (a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
+			const bl = (a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
+			const al = clampByte((a.color.a + (b.color.a - a.color.a) * f) * 255);
+			lut[i] =
+				((al << 24) | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0;
+		}
+	}
+	return lut;
+}
+
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 	const hue = (((h % 360) + 360) % 360) / 360;
 	if (s === 0) {
@@ -6531,6 +6576,21 @@ export class VirtualCanvasRenderingContext2D {
 							}
 						}
 					}
+					return;
+				}
+				if (stopCount >= 3) {
+					this._fillRectGradMultiStopAlphaLut(
+						grad,
+						stops,
+						u32,
+						cw,
+						xStart,
+						xEnd,
+						yStart,
+						yEnd,
+						ga,
+						clipMask,
+					);
 					return;
 				}
 				for (let py = yStart; py <= yEnd; py++) {
@@ -12786,6 +12846,131 @@ export class VirtualCanvasRenderingContext2D {
 				const ti = rawAngle * scale;
 				const idx = ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0;
 				u32[rowOff + px] = lut[idx];
+			}
+		}
+	}
+
+	private _fillRectGradMultiStopAlphaLut(
+		grad: VirtualCanvasGradient,
+		stops: ReadonlyArray<{ offset: number; color: RGBA }>,
+		u32: Uint32Array,
+		cw: number,
+		xStart: number,
+		xEnd: number,
+		yStart: number,
+		yEnd: number,
+		ga: number,
+		clipMask: Uint8Array | null,
+	): void {
+		const lut = buildGradLut256Alpha(stops);
+		const kind = grad.kind;
+		const gp = grad.params;
+		const gx0 = kind === 'linear' ? gp[0] : 0;
+		const gy0 = kind === 'linear' ? gp[1] : 0;
+		const gdx = kind === 'linear' ? gp[2] - gx0 : 0;
+		const gdy = kind === 'linear' ? gp[3] - gy0 : 0;
+		const lenSq = gdx * gdx + gdy * gdy;
+		const linScale = lenSq > 0 ? 255 / lenSq : 0;
+		const dt = gdx * linScale;
+		const r0 = kind === 'radial' ? gp[2] : 0;
+		const rx1 = kind === 'radial' ? gp[3] : 0;
+		const ry1 = kind === 'radial' ? gp[4] : 0;
+		const r1 = kind === 'radial' ? gp[5] : 0;
+		const dr = r1 - r0;
+		const radScale = dr !== 0 ? 255 / dr : 0;
+		const startAngle = kind === 'conic' ? gp[0] : 0;
+		const cx = kind === 'conic' ? gp[1] : 0;
+		const cy = kind === 'conic' ? gp[2] : 0;
+		const twoPi = Math.PI * 2;
+		const conicScale = 255 / twoPi;
+		const inv255 = 1 / 255;
+		const gaScale = ga * inv255;
+		const startX = xStart + 0.5 - gx0;
+		for (let py = yStart; py <= yEnd; py++) {
+			const rowOff = py * cw;
+			let ti =
+				kind === 'linear'
+					? (startX * gdx + (py + 0.5 - gy0) * gdy) * linScale
+					: 0;
+			const dyR = kind === 'radial' ? py + 0.5 - ry1 : 0;
+			const dySq = dyR * dyR;
+			const dyC = kind === 'conic' ? py + 0.5 - cy : 0;
+			for (let px = xStart; px <= xEnd; px++) {
+				const di = rowOff + px;
+				if (clipMask && clipMask[di] === 0) {
+					ti += dt;
+					continue;
+				}
+				let idx: number;
+				if (kind === 'linear') {
+					idx =
+						lenSq > 0
+							? ti <= 0
+								? 0
+								: ti >= 255
+									? 255
+									: (ti + 0.5) | 0
+							: 0;
+					ti += dt;
+				} else if (kind === 'radial') {
+					const dxR = px + 0.5 - rx1;
+					const dist = Math.sqrt(dxR * dxR + dySq);
+					if (dr !== 0) {
+						const rti = (dist - r0) * radScale;
+						idx = rti <= 0 ? 0 : rti >= 255 ? 255 : (rti + 0.5) | 0;
+					} else {
+						idx = dist <= r1 ? 0 : 255;
+					}
+				} else {
+					let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+					while (rawAngle < 0) rawAngle += twoPi;
+					while (rawAngle >= twoPi) rawAngle -= twoPi;
+					const cti = rawAngle * conicScale;
+					idx = cti <= 0 ? 0 : cti >= 255 ? 255 : (cti + 0.5) | 0;
+				}
+				const sp = lut[idx];
+				const saByte = sp >>> 24;
+				const srcA = clampUnit(saByte * gaScale);
+				if (srcA <= 0) continue;
+				const r = sp & 255;
+				const g = (sp >>> 8) & 255;
+				const bl = (sp >>> 16) & 255;
+				const dp = u32[di];
+				const da = dp >>> 24;
+				if (srcA >= 1 || da === 0) {
+					u32[di] =
+						ga === 1
+							? sp
+							: ((clampByte(srcA * 255) << 24) |
+									(bl << 16) |
+									(g << 8) |
+									r) >>>
+								0;
+				} else if (da === 255) {
+					const invA = 1 - srcA;
+					const outR = clampByte(r * srcA + (dp & 255) * invA);
+					const outG = clampByte(g * srcA + ((dp >>> 8) & 255) * invA);
+					const outB = clampByte(bl * srcA + ((dp >>> 16) & 255) * invA);
+					u32[di] = (0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
+				} else {
+					const dstA = da * inv255;
+					const dstW = dstA * (1 - srcA);
+					const outA = srcA + dstW;
+					const invOutA = 1 / outA;
+					const outR = clampByte((r * srcA + (dp & 255) * dstW) * invOutA);
+					const outG = clampByte(
+						(g * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+					);
+					const outB = clampByte(
+						(bl * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
+					);
+					u32[di] =
+						((clampByte(outA * 255) << 24) |
+							(outB << 16) |
+							(outG << 8) |
+							outR) >>>
+						0;
+				}
 			}
 		}
 	}
