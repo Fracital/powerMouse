@@ -277,17 +277,9 @@ export function chromeOrderedHeaders(
 		}
 		return out;
 	}
-<<<<<<< HEAD
-	if (len > 0) {
-		take('content-length');
-		if ((own & OWN_PRAGMA) === 0) take('pragma');
-		if ((own & OWN_CACHE_CONTROL) === 0) take('cache-control');
-	}
-=======
 	takeHeader(fields, out, 'content-length');
 	if ((own & OWN_PRAGMA) === 0) takeHeader(fields, out, 'pragma');
 	if ((own & OWN_CACHE_CONTROL) === 0) takeHeader(fields, out, 'cache-control');
->>>>>>> 94daafce (server: hoist takeHeader helpers and guard hint scan in chromeOrderedHeaders)
 	if (shape.navigation) {
 		takeAllHeaders(fields, out, NAVIGATION_FIRST);
 		// anything else, before the network stack's fields
