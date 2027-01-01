@@ -885,8 +885,18 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 		const current = this.getTokens();
 		const idx = current.indexOf(oldTok);
 		if (idx < 0) return false;
-		current[idx] = newTok;
-		this.setTokens(Array.from(new Set(current)));
+		if (oldTok !== newTok) {
+			const dupIdx = current.indexOf(newTok);
+			if (dupIdx < 0) {
+				current[idx] = newTok;
+			} else if (dupIdx < idx) {
+				current.splice(idx, 1);
+			} else {
+				current[idx] = newTok;
+				current.splice(dupIdx, 1);
+			}
+		}
+		this.setTokens(current);
 		return true;
 	}
 
