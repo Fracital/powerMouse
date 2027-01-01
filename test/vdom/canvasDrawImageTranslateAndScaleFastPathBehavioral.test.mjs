@@ -264,3 +264,61 @@ test('drawImage 1:1 copy composite row-memcpy fast path matches pixel copy and l
 		);
 	}
 });
+
+test('drawImage 1:1 destination-out and lighter u32 fast paths match _blendPixel across empty, opaque, partial dst, and alpha', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const cw = 96;
+	const ch = 72;
+	const sw = 32;
+	const sh = 24;
+
+	const src = new VirtualOffscreenCanvas(sw, sh);
+	const sCtx = src.getContext('2d');
+	sCtx.fillStyle = '#e05030';
+	sCtx.fillRect(0, 0, 12, 12);
+	sCtx.fillStyle = 'rgba(40, 180, 230, 0.5)';
+	sCtx.fillRect(12, 0, 12, 24);
+	// Rightmost strip remains transparent (sa === 0).
+
+	for (const op of ['destination-out', 'lighter']) {
+		for (const ga of [0.5, 1]) {
+			const make = () => {
+				const c = new VirtualOffscreenCanvas(cw, ch);
+				const ctx = c.getContext('2d');
+				// Empty left, opaque middle, partial alpha right
+				ctx.fillStyle = '#224466';
+				ctx.fillRect(16, 0, 12, ch);
+				ctx.fillStyle = 'rgba(200, 100, 50, 0.45)';
+				ctx.fillRect(28, 0, 20, ch);
+				ctx.globalCompositeOperation = op;
+				ctx.globalAlpha = ga;
+				return { c, ctx };
+			};
+
+			const fast = make();
+			fast.ctx.drawImage(src, 8, 12);
+
+			const ref = make();
+			const sBuf = src.getPixelBuffer();
+			for (let sy = 0; sy < sh; sy++) {
+				for (let sx = 0; sx < sw; sx++) {
+					const sOff = (sy * sw + sx) * 4;
+					const dOff = ((12 + sy) * cw + (8 + sx)) * 4;
+					ref.ctx._blendPixel(
+						dOff,
+						sBuf[sOff],
+						sBuf[sOff + 1],
+						sBuf[sOff + 2],
+						(sBuf[sOff + 3] / 255) * ga,
+					);
+				}
+			}
+
+			assert.deepEqual(
+				fast.c.getPixelBuffer(),
+				ref.c.getPixelBuffer(),
+				`${op} ga=${ga}`,
+			);
+		}
+	}
+});
