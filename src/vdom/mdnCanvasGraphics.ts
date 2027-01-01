@@ -13036,6 +13036,107 @@ export class VirtualCanvasRenderingContext2D {
 		return true;
 	}
 
+	private _fillGrad2StopOpaqueSpan(
+		dstU32: Uint32Array,
+		rowBase: number,
+		xStart: number,
+		xEnd: number,
+		py: number,
+		kind: string,
+		gx0: number,
+		gy0: number,
+		gdx: number,
+		gdy: number,
+		gLenSq: number,
+		gr0: number,
+		grx1: number,
+		gry1: number,
+		gr1: number,
+		gdr: number,
+		gInvDr: number,
+		gStartAngle: number,
+		gcx: number,
+		gcy: number,
+		gTwoPi: number,
+		gInvTwoPi: number,
+		o0: number,
+		o1: number,
+		r0: number,
+		g0: number,
+		b0: number,
+		dr: number,
+		dg: number,
+		db: number,
+		firstPacked: number,
+		lastPacked: number,
+	): void {
+		const span = o1 - o0;
+		if (kind === 'linear') {
+			let num = (xStart + 0.5 - gx0) * gdx + (py - gy0) * gdy;
+			for (let x = xStart; x <= xEnd; x++) {
+				const t = gLenSq > 0 ? num / gLenSq : 0;
+				if (t <= o0) {
+					dstU32[rowBase + x] = firstPacked;
+				} else if (t >= o1) {
+					dstU32[rowBase + x] = lastPacked;
+				} else {
+					const f = span > 0 ? (t - o0) / span : 0;
+					const r = (r0 + dr * f + 0.5) | 0;
+					const g = (g0 + dg * f + 0.5) | 0;
+					const bl = (b0 + db * f + 0.5) | 0;
+					dstU32[rowBase + x] =
+						(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
+						0;
+				}
+				num += gdx;
+			}
+			return;
+		}
+		if (kind === 'radial') {
+			const dyR = py - gry1;
+			const dyRSq = dyR * dyR;
+			for (let x = xStart; x <= xEnd; x++) {
+				const dxR = x + 0.5 - grx1;
+				const dist = Math.sqrt(dxR * dxR + dyRSq);
+				const t = gdr !== 0 ? (dist - gr0) * gInvDr : dist <= gr1 ? 0 : 1;
+				if (t <= o0) {
+					dstU32[rowBase + x] = firstPacked;
+				} else if (t >= o1) {
+					dstU32[rowBase + x] = lastPacked;
+				} else {
+					const f = span > 0 ? (t - o0) / span : 0;
+					const r = (r0 + dr * f + 0.5) | 0;
+					const g = (g0 + dg * f + 0.5) | 0;
+					const bl = (b0 + db * f + 0.5) | 0;
+					dstU32[rowBase + x] =
+						(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
+						0;
+				}
+			}
+			return;
+		}
+		const dyC = py - gcy;
+		for (let x = xStart; x <= xEnd; x++) {
+			let rawAngle = Math.atan2(dyC, x + 0.5 - gcx) - gStartAngle;
+			while (rawAngle < 0) rawAngle += gTwoPi;
+			while (rawAngle >= gTwoPi) rawAngle -= gTwoPi;
+			const t = rawAngle * gInvTwoPi;
+			if (t <= o0) {
+				dstU32[rowBase + x] = firstPacked;
+			} else if (t >= o1) {
+				dstU32[rowBase + x] = lastPacked;
+			} else {
+				const f = span > 0 ? (t - o0) / span : 0;
+				const r = (r0 + dr * f + 0.5) | 0;
+				const g = (g0 + dg * f + 0.5) | 0;
+				const bl = (b0 + db * f + 0.5) | 0;
+				dstU32[rowBase + x] =
+					(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
+					0;
+			}
+		}
+	}
+
 	private _rasterizeFillSubpaths(
 		subpaths: Subpath[],
 		rule: VirtualCanvasFillRule,
@@ -13157,8 +13258,8 @@ export class VirtualCanvasRenderingContext2D {
 			const ls = gStops[gStopCount - 1];
 			gFirstOff = fs.offset;
 			gLastOff = ls.offset;
-			if (gStopCount === 2 && (fs.color.a !== 1 || ls.color.a !== 1)) {
-				gTwoStopAlpha = true;
+			if (gStopCount === 2) {
+				gTwoStopAlpha = fs.color.a !== 1 || ls.color.a !== 1;
 				gO0 = fs.offset;
 				gO1 = ls.offset;
 				const span01 = gO1 - gO0;
@@ -13364,6 +13465,47 @@ export class VirtualCanvasRenderingContext2D {
 								0;
 						}
 					}
+				} else if (
+					dstU32 &&
+					gStops &&
+					gStopCount === 2 &&
+					gFullAlpha &&
+					!clipMask
+				) {
+					this._fillGrad2StopOpaqueSpan(
+						dstU32,
+						rowBase,
+						xStart,
+						xEnd,
+						y + 0.5,
+						gKind ?? '',
+						gx0,
+						gy0,
+						gdx,
+						gdy,
+						gLenSq,
+						gr0,
+						grx1,
+						gry1,
+						gr1,
+						gdr,
+						gInvDr,
+						gStartAngle,
+						gcx,
+						gcy,
+						gTwoPi,
+						gInvTwoPi,
+						gO0,
+						gO1,
+						gR0,
+						gG0,
+						gB0,
+						gDrS,
+						gDgS,
+						gDbS,
+						gFirstPacked,
+						gLastPacked,
+					);
 				} else if (dstU32 && gStops) {
 					const py = y + 0.5;
 					const baseT = (py - gy0) * gdy;
