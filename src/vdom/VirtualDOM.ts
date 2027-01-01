@@ -13880,6 +13880,10 @@ const elementClassCache = new WeakMap<
 	{ ver: number; map: Map<string, VirtualElement[]> }
 >();
 
+const ASCII_WS_TRIM_RE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+const ASCII_WS_TEST_RE = /[\t\n\f\r ]/;
+const ASCII_WS_SPLIT_RE = /[\t\n\f\r ]+/;
+
 function getElementsByClassNameIn(
 	root: VirtualNode,
 	classNames: string,
@@ -13892,9 +13896,11 @@ function getElementsByClassNameIn(
 		);
 		if (rawCached !== undefined) return noCopy ? rawCached : rawCached.slice();
 	}
-	const trimmed = classNames.trim();
+	const trimmed = classNames.replace(ASCII_WS_TRIM_RE, '');
 	if (trimmed.length === 0) return [];
-	const required = /\s/.test(trimmed) ? trimmed.split(/\s+/) : null;
+	const required = ASCII_WS_TEST_RE.test(trimmed)
+		? trimmed.split(ASCII_WS_SPLIT_RE)
+		: null;
 	const cacheKey = required ? required.join(' ') : trimmed;
 	let elementClassDoc: VirtualDocument | null = null;
 	if (isDoc) {
