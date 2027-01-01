@@ -448,7 +448,7 @@ export const REQUEST_APPEND_DELIMITERS: Record<string, string> = {
 	'keep-alive': ', ',
 	range: ', ',
 	te: ', ',
-	trailer: '',
+	trailer: ', ',
 	'transfer-encoding': ', ',
 	upgrade: ', ',
 	'user-agent': ' ',
