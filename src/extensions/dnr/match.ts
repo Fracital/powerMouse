@@ -629,22 +629,6 @@ const NON_COALESCING = new Set([
 	'strict-transport-security',
 ]);
 
-const trimLWS = (value: string): string => {
-	let start = 0;
-	let end = value.length;
-	while (start < end) {
-		const c = value.charCodeAt(start);
-		if (c !== 32 && c !== 9) break;
-		start++;
-	}
-	while (end > start) {
-		const c = value.charCodeAt(end - 1);
-		if (c !== 32 && c !== 9) break;
-		end--;
-	}
-	return start === 0 && end === value.length ? value : value.slice(start, end);
-};
-
 /**
  * the values HttpResponseHeaders::EnumerateHeader yields for one line: a
  * coalescing header's line split at the commas outside double quotes
@@ -655,13 +639,43 @@ function pushValues(values: string[], name: string, value: string) {
 		values.push(value);
 		return;
 	}
+	const len = value.length;
 	let start = 0;
 	let quoted = false;
-	for (let at = 0; at <= value.length; at++) {
+	for (let at = 0; at <= len; at++) {
+		if (at === len) {
+			let s = start;
+			let e = at;
+			while (s < e) {
+				const c = value.charCodeAt(s);
+				if (c !== 32 && c !== 9) break;
+				s++;
+			}
+			while (e > s) {
+				const c = value.charCodeAt(e - 1);
+				if (c !== 32 && c !== 9) break;
+				e--;
+			}
+			values.push(s === 0 && e === len ? value : value.slice(s, e));
+			break;
+		}
 		const code = value.charCodeAt(at);
-		if (code === 34) quoted = !quoted;
-		else if (at === value.length || (code === 44 && !quoted)) {
-			values.push(trimLWS(value.slice(start, at)));
+		if (code === 34) {
+			quoted = !quoted;
+		} else if (code === 44 && !quoted) {
+			let s = start;
+			let e = at;
+			while (s < e) {
+				const c = value.charCodeAt(s);
+				if (c !== 32 && c !== 9) break;
+				s++;
+			}
+			while (e > s) {
+				const c = value.charCodeAt(e - 1);
+				if (c !== 32 && c !== 9) break;
+				e--;
+			}
+			values.push(value.slice(s, e));
 			start = at + 1;
 		}
 	}

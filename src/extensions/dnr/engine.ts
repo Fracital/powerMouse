@@ -956,11 +956,17 @@ export class DnrEngine {
 
 	/** onBeforeSendHeaders: the request headers, changed in place; the actions that changed any are matched */
 	beforeSendHeaders(state: DnrRequestState, headers: HeaderList): DnrAction[] {
-		const modify = state.actions.filter(
-			(action) => action.type === 'modifyHeaders' && action.requestHeaders,
-		);
-		if (!modify.length) return [];
-		const result = applyRequestHeaders(headers, state.actions);
+		const actions = state.actions;
+		let hasModify = false;
+		for (let i = 0; i < actions.length; i++) {
+			const action = actions[i];
+			if (action.type === 'modifyHeaders' && action.requestHeaders) {
+				hasModify = true;
+				break;
+			}
+		}
+		if (!hasModify) return [];
+		const result = applyRequestHeaders(headers, actions);
 		state.requestHeaderOps = result.ops;
 		for (const action of result.applied)
 			this.tracker.onRuleMatched(action, state.request);
@@ -1014,14 +1020,20 @@ export class DnrEngine {
 				}
 			}
 		}
-		const modify = state.actions.filter(
-			(action) => action.type === 'modifyHeaders' && action.responseHeaders,
-		);
-		if (!modify.length) return { outcome: { type: 'none' }, lines: null };
+		const actions = state.actions;
+		let hasModify = false;
+		for (let i = 0; i < actions.length; i++) {
+			const action = actions[i];
+			if (action.type === 'modifyHeaders' && action.responseHeaders) {
+				hasModify = true;
+				break;
+			}
+		}
+		if (!hasModify) return { outcome: { type: 'none' }, lines: null };
 		const hide = this.hooks.hideResponseHeader;
 		const result = applyResponseHeaders(
 			lines,
-			state.actions,
+			actions,
 			hide ? (header) => hide(request.url, header) : undefined,
 		);
 		state.responseHeaderOps = result.ops;
