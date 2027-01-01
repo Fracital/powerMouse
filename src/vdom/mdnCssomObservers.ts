@@ -195,10 +195,17 @@ export class VirtualCSSStyleDeclaration {
 		parentRule: VirtualCSSRule | null = null,
 		initialCssText = '',
 		onChange: (() => void) | null = null,
+		initialDeclarations?: ReadonlyArray<{
+			property: string;
+			value: string;
+			important: boolean;
+		}>,
 	) {
 		this._parentRule = parentRule;
 		this._onChange = onChange;
-		if (initialCssText) {
+		if (initialDeclarations && initialDeclarations.length > 0) {
+			this._setParsedDeclarations(initialDeclarations);
+		} else if (initialCssText) {
 			this._applyCssText(initialCssText, false);
 		}
 
@@ -369,6 +376,31 @@ export class VirtualCSSStyleDeclaration {
 		if (this._onChange) this._onChange();
 	}
 
+	/** @internal */
+	_setParsedDeclarations(
+		declarations: ReadonlyArray<{
+			property: string;
+			value: string;
+			important: boolean;
+		}>,
+	): void {
+		const props = this._props;
+		for (let i = 0; i < declarations.length; i++) {
+			const decl = declarations[i];
+			const val = decl.value;
+			if (!val) continue;
+			const prop = decl.property;
+			const key =
+				prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45
+					? prop
+					: prop.toLowerCase();
+			props.set(key, {
+				value: val,
+				priority: decl.important ? 'important' : '',
+			});
+		}
+	}
+
 	removeProperty(property: string): string {
 		const key = camelToKebabCSS(String(property));
 		const existing = this._props.get(key);
@@ -516,12 +548,25 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 	readonly style: VirtualCSSStyleDeclaration;
 	readonly cssRules: VirtualCSSRule[] = [];
 
-	constructor(selectorText = '', styleText = '') {
+	constructor(
+		selectorText = '',
+		styleText = '',
+		initialDeclarations?: ReadonlyArray<{
+			property: string;
+			value: string;
+			important: boolean;
+		}>,
+	) {
 		super();
 		this.selectorText = selectorText.trim();
-		this.style = new VirtualCSSStyleDeclaration(this, styleText, () => {
-			this.parentStyleSheet?._notifyMutated?.();
-		});
+		this.style = new VirtualCSSStyleDeclaration(
+			this,
+			styleText,
+			() => {
+				this.parentStyleSheet?._notifyMutated?.();
+			},
+			initialDeclarations,
+		);
 	}
 
 	get cssText(): string {
@@ -730,14 +775,11 @@ function astNodeToVirtualRule(
 ): VirtualCSSRule {
 	if (node.type === 'style') {
 		const styleNode = node as CSSStyleRuleNode;
-		const rule = new VirtualCSSStyleRule(styleNode.selectorText);
-		for (const decl of styleNode.declarations) {
-			rule.style.setProperty(
-				decl.property,
-				decl.value,
-				decl.important ? 'important' : '',
-			);
-		}
+		const rule = new VirtualCSSStyleRule(
+			styleNode.selectorText,
+			'',
+			styleNode.declarations,
+		);
 		if (styleNode.nestedRules) {
 			for (const child of styleNode.nestedRules) {
 				rule.cssRules.push(astNodeToVirtualRule(child, sheet, rule));
