@@ -7990,23 +7990,85 @@ export class VirtualSVGPointList {
 // SVG Transform & Path Parsing Helpers
 // ---------------------------------------------------------------------------
 
-const SVG_TRANSFORM_RE = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
-const SVG_NUM_RE = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
+function readSvgNumbers(s: string, start: number, end: number): number[] {
+	const nums: number[] = [];
+	let pos = start;
+	while (pos < end) {
+		while (pos < end) {
+			const c = s.charCodeAt(pos);
+			if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 44) {
+				pos++;
+			} else {
+				break;
+			}
+		}
+		if (pos >= end) break;
+		const ns = pos;
+		if (s.charCodeAt(pos) === 43 || s.charCodeAt(pos) === 45) pos++;
+		let hasDigits = false;
+		let c: number;
+		while (pos < end && (c = s.charCodeAt(pos)) >= 48 && c <= 57) {
+			hasDigits = true;
+			pos++;
+		}
+		if (pos < end && s.charCodeAt(pos) === 46) {
+			pos++;
+			while (pos < end && (c = s.charCodeAt(pos)) >= 48 && c <= 57) {
+				hasDigits = true;
+				pos++;
+			}
+		}
+		if (!hasDigits) {
+			pos++;
+			continue;
+		}
+		if (pos < end && (s.charCodeAt(pos) === 101 || s.charCodeAt(pos) === 69)) {
+			const expStart = pos++;
+			if (pos < end && (s.charCodeAt(pos) === 43 || s.charCodeAt(pos) === 45)) {
+				pos++;
+			}
+			let hasExp = false;
+			while (pos < end && (c = s.charCodeAt(pos)) >= 48 && c <= 57) {
+				hasExp = true;
+				pos++;
+			}
+			if (!hasExp) pos = expStart;
+		}
+		nums.push(Number(s.slice(ns, pos)));
+	}
+	return nums;
+}
 
 function parseSvgTransformAttribute(raw: string | null): VirtualSVGTransform[] {
 	if (!raw) return [];
 	const result: VirtualSVGTransform[] = [];
-	SVG_TRANSFORM_RE.lastIndex = 0;
-	let match: RegExpExecArray | null;
-	while ((match = SVG_TRANSFORM_RE.exec(raw)) !== null) {
-		const fn = match[1].toLowerCase();
-		const numMatches = match[2].match(SVG_NUM_RE);
-		const nums: number[] = [];
-		if (numMatches) {
-			for (let i = 0; i < numMatches.length; i++) {
-				nums.push(Number(numMatches[i]));
-			}
+	let pos = 0;
+	const len = raw.length;
+	while (pos < len) {
+		while (pos < len) {
+			const c = raw.charCodeAt(pos);
+			if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) break;
+			pos++;
 		}
+		if (pos >= len) break;
+		const nameStart = pos;
+		while (pos < len) {
+			const c = raw.charCodeAt(pos);
+			if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) pos++;
+			else break;
+		}
+		const nameEnd = pos;
+		while (pos < len) {
+			const c = raw.charCodeAt(pos);
+			if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12) pos++;
+			else break;
+		}
+		if (pos >= len || raw.charCodeAt(pos) !== 40) continue;
+		const close = raw.indexOf(')', pos + 1);
+		if (close < 0) break;
+		const fn = raw.slice(nameStart, nameEnd).toLowerCase();
+		const nums = readSvgNumbers(raw, pos + 1, close);
+		pos = close + 1;
 		const t = new VirtualSVGTransform();
 		switch (fn) {
 			case 'translate':
@@ -9441,7 +9503,7 @@ export class VirtualSVGPolygonElement extends VirtualSVGGeometryElement {
 	private _parsePoints(): VirtualDOMPoint[] {
 		const raw = this.getAttribute('points');
 		if (!raw) return [];
-		const nums = (raw.match(SVG_NUM_RE) ?? []).map(Number);
+		const nums = readSvgNumbers(raw, 0, raw.length);
 		const pts: VirtualDOMPoint[] = [];
 		for (let i = 0; i + 1 < nums.length; i += 2) {
 			pts.push(new VirtualDOMPoint(nums[i], nums[i + 1]));
