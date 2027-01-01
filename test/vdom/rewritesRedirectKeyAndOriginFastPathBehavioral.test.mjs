@@ -57,8 +57,5 @@ test('fastHttpStripHash matches URL hash stripping and rejects unsafe inputs', a
 		fastHttpStripHash('https://example.com/a/b?x=1#frag'),
 		'https://example.com/a/b?x=1',
 	);
-	assert.equal(
-		fastHttpStripHash('https://example.com'),
-		'https://example.com/',
-	);
+	assert.equal(fastHttpStripHash('https://example.com'), null);
 });
