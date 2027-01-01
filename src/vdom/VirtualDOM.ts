@@ -11320,10 +11320,91 @@ function getElementsByClassNameIn(
 	if (isDoc) {
 		const cached = root._classQueryCache.get(cacheKey);
 		if (cached !== undefined) return cached.slice();
-	} else if (required === null) {
+		if (required !== null && root._classQueryCache.size > 0) {
+			const cache = root._classQueryCache;
+			let bestList: VirtualElement[] | null = null;
+			let bestIdx = -1;
+			for (let i = 0; i < required.length; i++) {
+				const list = cache.get(required[i]);
+				if (list !== undefined) {
+					if (list.length === 0) {
+						if (cache.size < 256) cache.set(cacheKey, []);
+						return [];
+					}
+					if (bestList === null || list.length < bestList.length) {
+						bestList = list;
+						bestIdx = i;
+					}
+				}
+			}
+			if (bestList !== null) {
+				const out: VirtualElement[] = [];
+				const reqLen = required.length;
+				for (let i = 0; i < bestList.length; i++) {
+					const el = bestList[i];
+					let ok = true;
+					for (let j = 0; j < reqLen; j++) {
+						if (j !== bestIdx && !el.hasClass(required[j])) {
+							ok = false;
+							break;
+						}
+					}
+					if (ok) out.push(el);
+				}
+				if (cache.size < 256) {
+					cache.set(cacheKey, out);
+					return noCopy ? out : out.slice();
+				}
+				return out;
+			}
+		}
+	} else {
 		if (root._childNodes.length === 0) return [];
-		const found = getElementDocCachedMatches(root, 2, trimmed);
-		if (found !== null) return found;
+		if (required === null) {
+			const found = getElementDocCachedMatches(root, 2, trimmed);
+			if (found !== null) return found;
+		} else {
+			const doc = root.ownerDocument;
+			if (doc && doc._classQueryCache.size > 0 && root._isInLightDocument()) {
+				const cache = doc._classQueryCache;
+				let bestList: VirtualElement[] | null = null;
+				let bestIdx = -1;
+				for (let i = 0; i < required.length; i++) {
+					const list = cache.get(required[i]);
+					if (list !== undefined) {
+						if (list.length === 0) return [];
+						if (bestList === null || list.length < bestList.length) {
+							bestList = list;
+							bestIdx = i;
+						}
+					}
+				}
+				if (
+					bestList !== null &&
+					(bestList.length <= 512 ||
+						root._parentNode === doc ||
+						(root instanceof VirtualElement &&
+							root.localName === 'body' &&
+							root._parentNode?._parentNode === doc))
+				) {
+					const out: VirtualElement[] = [];
+					const reqLen = required.length;
+					for (let i = 0; i < bestList.length; i++) {
+						const el = bestList[i];
+						if (el === root || !root.contains(el)) continue;
+						let ok = true;
+						for (let j = 0; j < reqLen; j++) {
+							if (j !== bestIdx && !el.hasClass(required[j])) {
+								ok = false;
+								break;
+							}
+						}
+						if (ok) out.push(el);
+					}
+					return out;
+				}
+			}
+		}
 	}
 	const out: VirtualElement[] = [];
 	const stack: VirtualElement[] = [];
