@@ -13144,6 +13144,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2414_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2414_2414;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<nav><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s914\"></slot></template></dialog></nav>",
+			"<div data-m383=\"&#xD83D;&#xDEAE;&#xDFF4;&#x110084;&amp;&lt;&gt;&quot;&apos;\" data-n383=\"\u{016f}\u{2690}\u{1f6ae}\"></div>",
+			"<source src=\"/w.mp4\"/><data value=\"2414\">v914</data><link rel=\"alternate\" href=\"/w.xml\"/><input type=\"week\"/><meta name=\"viewport\"/>",
+			"<svg><g><rect x=\"3\" y=\"4\" width=\"6\" height=\"4\" stroke=\"plum\" fill=\"none\"/></g></svg>",
+			"<script>const r814=\"</script><noscript></noscript>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><u>raw814</u></textarea><title>t914</title><iframe srcdoc=\"<b>s814</b>\"></iframe>",
+			"<embed src=\"open&#x914",
+			"</nav",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
