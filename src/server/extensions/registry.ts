@@ -1396,11 +1396,13 @@ export class ExtensionRegistry {
 	): Promise<ExtensionInfo> {
 		await this.ready();
 		const loaded = this.#found(id);
-		let origin: string | null = null;
-		try {
-			origin = url ? new URL(url).origin : null;
-		} catch (error) {
-			origin = null;
+		let origin: string | null = url ? fastCanonicalOrigin(url) : null;
+		if (origin === null && url) {
+			try {
+				origin = new URL(url).origin;
+			} catch (error) {
+				origin = null;
+			}
 		}
 		const current = loaded.siteAccess;
 		let next: SiteAccess;
