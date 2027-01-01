@@ -21,7 +21,7 @@
 // top's bundle (`shareCodec`), so a page of forty frames holds one
 // instance, not forty memories.
 import { BUILD } from '../version';
-import { bytesOf, open, seal, textOf } from '../xorWire';
+import { openString, sealString } from '../xorWire';
 import { codecInstance } from './codecInstance';
 
 // esbuild replaces this at build time (build.js `define`); a bundle made
@@ -153,7 +153,7 @@ export function sealText(text: string, a: number, b: number): string {
 		} catch (error) {
 			drop(module);
 		}
-	return seal(bytesOf(text), a, b);
+	return sealString(text, a, b);
 }
 
 /** the text the seal `text` holds under the key `a`, `b`, or null when it is no seal */
@@ -165,8 +165,7 @@ export function openText(text: string, a: number, b: number): string | null {
 		} catch (error) {
 			drop(module);
 		}
-	const bytes = open(text, a, b);
-	return bytes && textOf(bytes);
+	return openString(text, a, b);
 }
 
 /** whether this realm's next seal runs in the module (tests, and the controller's `codecModule`) */
