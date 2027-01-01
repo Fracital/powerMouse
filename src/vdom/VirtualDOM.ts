@@ -6294,6 +6294,42 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._removeAttributeInternal(name);
 	}
 
+	private _findAttrKeyNS(
+		ns: string | null | undefined,
+		localName: string,
+	): string | null {
+		if (!this.attrs || !localName) return null;
+		const key =
+			this._namespaceURI === SVG_NS || this._namespaceURI === MATHML_NS
+				? localName
+				: localName.toLowerCase();
+		if (!ns) {
+			return this.attrs.has(key) ? key : null;
+		}
+		if (this.attrs.has(key)) return key;
+		const suffix = `:${key}`;
+		for (const attrKey of this.attrs.keys()) {
+			if (attrKey.endsWith(suffix)) return attrKey;
+		}
+		return null;
+	}
+
+	getAttributeNS(namespace: string | null, localName: string): string | null {
+		const key = this._findAttrKeyNS(namespace, String(localName));
+		return key === null ? null : (this.attrs?.get(key) ?? null);
+	}
+
+	hasAttributeNS(namespace: string | null, localName: string): boolean {
+		return this._findAttrKeyNS(namespace, String(localName)) !== null;
+	}
+
+	removeAttributeNS(namespace: string | null, localName: string): void {
+		const key = this._findAttrKeyNS(namespace, String(localName));
+		if (key !== null) {
+			this._removeAttributeInternal(key);
+		}
+	}
+
 	/** @internal */
 	_removeAttributeInternal(name: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
@@ -11144,7 +11180,9 @@ export function parseHTMLFragment(
 	return fragment;
 }
 
-const ADJUST_SVG_TAGS: Readonly<Record<string, string>> = {
+const ADJUST_SVG_TAGS: Readonly<Record<string, string>> = Object.assign(
+	Object.create(null) as Record<string, string>,
+	{
 	altglyph: 'altGlyph',
 	altglyphdef: 'altGlyphDef',
 	altglyphitem: 'altGlyphItem',
@@ -11182,9 +11220,12 @@ const ADJUST_SVG_TAGS: Readonly<Record<string, string>> = {
 	lineargradient: 'linearGradient',
 	radialgradient: 'radialGradient',
 	textpath: 'textPath',
-};
+	},
+);
 
-const ADJUST_SVG_ATTRS: Readonly<Record<string, string>> = {
+const ADJUST_SVG_ATTRS: Readonly<Record<string, string>> = Object.assign(
+	Object.create(null) as Record<string, string>,
+	{
 	attributename: 'attributeName',
 	attributetype: 'attributeType',
 	basefrequency: 'baseFrequency',
@@ -11243,7 +11284,8 @@ const ADJUST_SVG_ATTRS: Readonly<Record<string, string>> = {
 	xchannelselector: 'xChannelSelector',
 	ychannelselector: 'yChannelSelector',
 	zoomandpan: 'zoomAndPan',
-};
+	},
+);
 
 const PARSE_HEAD_TAGS = new Set(['title', 'meta', 'link', 'style', 'base']);
 
@@ -11775,7 +11817,9 @@ function parseHTMLTokensInto(
 					if (rawAttrName) {
 						const attrName = inSvg
 							? (ADJUST_SVG_ATTRS[rawAttrName] ?? rawAttrName)
-							: rawAttrName;
+							: inMathMl && rawAttrName === 'definitionurl'
+								? 'definitionURL'
+								: rawAttrName;
 						if (!el._hasAttributeInternal(attrName)) {
 							el._setAttributeInternal(
 								attrName,
@@ -12165,7 +12209,9 @@ function parseHTMLInto(
 				}
 				const attrName = inSvg
 					? (ADJUST_SVG_ATTRS[rawAttrName] ?? rawAttrName)
-					: rawAttrName;
+					: inMathMl && rawAttrName === 'definitionurl'
+						? 'definitionURL'
+						: rawAttrName;
 
 				while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
 				let attrValue = '';
