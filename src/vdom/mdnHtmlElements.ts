@@ -4298,6 +4298,25 @@ export class VirtualHTMLOptionElement extends VirtualHTMLElement {
 		this._dirtySelected = false;
 		this._selected = false;
 	}
+
+	override cloneNode(deep = false): VirtualElement {
+		const clone = super.cloneNode(deep) as VirtualHTMLOptionElement;
+		clone._dirtySelected = this._dirtySelected;
+		clone._selected = this._selected;
+		const srcLive = this as unknown as {
+			_liveSelected?: boolean;
+			_liveSelectedDirty?: boolean;
+		};
+		const dstLive = clone as unknown as {
+			_liveSelected?: boolean;
+			_liveSelectedDirty?: boolean;
+		};
+		if (srcLive._liveSelectedDirty) {
+			dstLive._liveSelected = srcLive._liveSelected;
+			dstLive._liveSelectedDirty = true;
+		}
+		return clone;
+	}
 }
 
 export class VirtualHTMLSelectElement extends VirtualHTMLElement {
