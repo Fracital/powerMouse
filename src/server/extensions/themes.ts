@@ -114,7 +114,10 @@ export async function themeSections(
 	const images: ChromeTheme<ThemeImageFile>['images'] = Object.create(null);
 	if (theme && isObject(theme.images)) {
 		const tasks: Promise<void>[] = [];
-		for (const [key, value] of Object.entries(theme.images)) {
+		const rawImages = theme.images;
+		for (const key in rawImages) {
+			if (!Object.prototype.hasOwnProperty.call(rawImages, key)) continue;
+			const value = rawImages[key];
 			if (typeof value === 'string') {
 				tasks.push(
 					file(value).then((found) => {
@@ -124,7 +127,9 @@ export async function themeSections(
 			} else if (isObject(value)) {
 				const scaled: Record<string, ThemeImageFile> = Object.create(null);
 				let scaledCount = 0;
-				for (const [scale, path] of Object.entries(value))
+				for (const scale in value) {
+					if (!Object.prototype.hasOwnProperty.call(value, scale)) continue;
+					const path = value[scale];
 					if (SCALES.test(scale))
 						tasks.push(
 							file(path).then((found) => {
@@ -133,6 +138,7 @@ export async function themeSections(
 								if (!scaledCount++) images[key] = scaled;
 							}),
 						);
+				}
 			}
 		}
 		if (tasks.length) await Promise.all(tasks);

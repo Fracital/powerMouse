@@ -171,7 +171,9 @@ export async function readUnpacked(
 	const all = new Map<string, Found>();
 	const parts: ArrayBuffer[] = [];
 	let at = 0;
-	for (const [name, data] of Object.entries(given)) {
+	for (const name in given) {
+		if (!Object.prototype.hasOwnProperty.call(given, name)) continue;
+		const data = given[name];
 		const clean = cleanPath(name);
 		if (!clean || !(data instanceof ArrayBuffer)) continue;
 		all.set(clean, {

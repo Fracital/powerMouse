@@ -1337,10 +1337,14 @@ export class ExtensionRegistry {
 
 	/** the pinned extensions in their order, then the others (the toolbar's) */
 	pinOrder(): string[] {
-		return [...this.#loaded.values()]
-			.filter((loaded) => loaded.pinned !== null)
-			.sort((a, b) => a.pinned! - b.pinned!)
-			.map((loaded) => loaded.record.id);
+		const pinned: Loaded[] = [];
+		for (const loaded of this.#loaded.values()) {
+			if (loaded.pinned !== null) pinned.push(loaded);
+		}
+		if (pinned.length > 1) pinned.sort((a, b) => a.pinned! - b.pinned!);
+		const out: string[] = new Array(pinned.length);
+		for (let i = 0; i < pinned.length; i++) out[i] = pinned[i].record.id;
+		return out;
 	}
 
 	/** pin its button to the toolbar (after the pinned ones), or unpin it */
@@ -1737,14 +1741,20 @@ export class ExtensionRegistry {
 	async themes(): Promise<ThemePayload[]> {
 		await this.sweepThemes();
 		const current = this.currentTheme();
-		const all = [...this.#loaded.values()]
-			.filter((loaded) => loaded.theme)
-			.sort(
+		const all: Loaded[] = [];
+		for (const loaded of this.#loaded.values()) {
+			if (loaded.theme) all.push(loaded);
+		}
+		if (all.length > 1) {
+			all.sort(
 				(a, b) =>
 					Number(b === current) - Number(a === current) ||
 					a.record.installedAt - b.record.installedAt,
 			);
-		return Promise.all(all.map((loaded) => this.themePayload(loaded)));
+		}
+		return all.length === 0
+			? []
+			: Promise.all(all.map((loaded) => this.themePayload(loaded)));
 	}
 
 	/** Chrome's Reset to default (ThemeService::UseDefaultTheme): every theme is uninstalled */
@@ -2244,10 +2254,13 @@ export class ExtensionRegistry {
 			shortcut = '';
 		}
 		if (shortcut)
-			for (const other of this.#loaded.values())
-				for (const [command, kept] of Object.entries(
-					other.record.shortcuts ?? {},
-				))
+			for (const other of this.#loaded.values()) {
+				const shortcuts = other.record.shortcuts;
+				if (!shortcuts) continue;
+				for (const command in shortcuts) {
+					if (!Object.prototype.hasOwnProperty.call(shortcuts, command))
+						continue;
+					const kept = shortcuts[command];
 					if (
 						kept.shortcut === shortcut &&
 						!(other.record.id === id && command === name)
@@ -2255,7 +2268,7 @@ export class ExtensionRegistry {
 						other.record = {
 							...other.record,
 							shortcuts: {
-								...other.record.shortcuts,
+								...shortcuts,
 								[command]: { ...kept, shortcut: '' },
 							},
 						};
@@ -2263,6 +2276,8 @@ export class ExtensionRegistry {
 						if (other.record.id !== id)
 							this.#emit({ type: 'commands', id: other.record.id });
 					}
+				}
+			}
 		const current = this.#found(id);
 		current.record = {
 			...current.record,

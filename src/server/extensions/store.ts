@@ -194,8 +194,10 @@ export const storageAreas = {
 		else
 			for (const key of removed)
 				void transaction.store.delete(`${prefix}${key}`).catch(ignore);
-		for (const [key, value] of Object.entries(set))
-			void transaction.store.put(value, `${prefix}${key}`).catch(ignore);
+		for (const key in set) {
+			if (!Object.prototype.hasOwnProperty.call(set, key)) continue;
+			void transaction.store.put(set[key], `${prefix}${key}`).catch(ignore);
+		}
 		await transaction.done;
 	},
 	forget: async (id: string) => {

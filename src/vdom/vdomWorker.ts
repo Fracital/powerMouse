@@ -5904,9 +5904,11 @@ export class VdomWorkerRuntime {
 			const storage = globalObj[name] as
 				{ setItem?: (k: string, v: string) => void } | undefined;
 			if (!storage || typeof storage.setItem !== 'function') return;
-			for (const [k, v] of Object.entries(entries)) {
+			for (const k in entries) {
+				if (!Object.prototype.hasOwnProperty.call(entries, k)) continue;
+				const v = entries[k];
 				try {
-					storage.setItem(k, String(v));
+					storage.setItem(k, typeof v === 'string' ? v : String(v));
 				} catch {
 					// Ignore quota/security errors.
 				}
@@ -5956,9 +5958,11 @@ export class VdomWorkerRuntime {
 			state.globals &&
 			typeof state.globals === 'object'
 		) {
-			for (const [k, v] of Object.entries(state.globals)) {
+			const g = state.globals;
+			for (const k in g) {
+				if (!Object.prototype.hasOwnProperty.call(g, k)) continue;
 				try {
-					globalObj[k] = v;
+					globalObj[k] = g[k];
 				} catch {
 					// Ignore non-writable globals.
 				}
@@ -14220,7 +14224,9 @@ export class VdomWorkerRuntime {
 		} else {
 			bucket.clear();
 		}
-		for (const [k, v] of Object.entries(entries)) {
+		for (const k in entries) {
+			if (!Object.prototype.hasOwnProperty.call(entries, k)) continue;
+			const v = entries[k];
 			if (typeof v === 'string') {
 				bucket.set(k, v);
 			}

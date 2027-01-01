@@ -1766,7 +1766,10 @@ export function installWorkerPlatformApis(
 						proto === null ? Object.create(null) : {};
 					seen.set(val, copy);
 					let changed = false;
-					for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+					const rec = val as Record<string, unknown>;
+					for (const k in rec) {
+						if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+						const v = rec[k];
 						const next = rewriteVirtualToNative(
 							v,
 							bridgedPorts,
@@ -1840,7 +1843,10 @@ export function installWorkerPlatformApis(
 						proto === null ? Object.create(null) : {};
 					seen.set(val, copy);
 					let changed = false;
-					for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+					const rec = val as Record<string, unknown>;
+					for (const k in rec) {
+						if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+						const v = rec[k];
 						const next = rewriteNativeToVirtual(
 							v,
 							bridgedPorts,

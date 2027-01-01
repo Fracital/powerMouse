@@ -3442,8 +3442,10 @@ export async function installCommand(
 			files[name] = await file.arrayBuffer();
 		}
 	} else if (source && typeof source === 'object') {
-		for (const [name, value] of Object.entries(source))
-			files[name] = await bytesOf(value);
+		for (const name in source) {
+			if (!Object.prototype.hasOwnProperty.call(source, name)) continue;
+			files[name] = await bytesOf(source[name]);
+		}
 	} else
 		throw new ExtensionError(
 			'bad-source',
@@ -3554,15 +3556,23 @@ export class Extensions {
 			return made;
 		};
 		const images: ThemeInfo['theme']['images'] = Object.create(null);
-		for (const [key, value] of Object.entries(payload.theme.images))
-			images[key] =
-				'bytes' in value
-					? url(value as ThemeImageFile)
-					: Object.fromEntries(
-							Object.entries(value as Record<string, ThemeImageFile>).map(
-								([scale, file]) => [scale, url(file)],
-							),
-						);
+		const rawImages = payload.theme.images;
+		for (const key in rawImages) {
+			if (!Object.prototype.hasOwnProperty.call(rawImages, key)) continue;
+			const value = rawImages[key];
+			if ('bytes' in value) {
+				images[key] = url(value as ThemeImageFile);
+			} else {
+				const scaledSrc = value as Record<string, ThemeImageFile>;
+				const scaledOut: Record<string, string> = {};
+				for (const scale in scaledSrc) {
+					if (!Object.prototype.hasOwnProperty.call(scaledSrc, scale))
+						continue;
+					scaledOut[scale] = url(scaledSrc[scale]);
+				}
+				images[key] = scaledOut;
+			}
+		}
 		this.#themeURLs.set(payload.extensionId, { key: payload.updatedAt, urls });
 		return {
 			id: payload.id,
