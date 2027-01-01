@@ -301,7 +301,86 @@ export function defaultIsPidAlive(pid: number): boolean {
 	}
 }
 
+function fastCanonicalSchemeEnd(rawUrl: string): number {
+	const len = rawUrl.length;
+	let hostStart = 0;
+	let scheme = 0; // 1=http, 2=https, 3=ws, 4=wss
+	const c0 = len > 6 ? rawUrl.charCodeAt(0) : 0;
+	if (
+		c0 === 119 &&
+		rawUrl.charCodeAt(1) === 115 &&
+		rawUrl.charCodeAt(2) === 115 &&
+		rawUrl.charCodeAt(3) === 58 &&
+		rawUrl.charCodeAt(4) === 47 &&
+		rawUrl.charCodeAt(5) === 47
+	) {
+		hostStart = 6;
+		scheme = 4;
+	} else if (
+		c0 === 119 &&
+		rawUrl.charCodeAt(1) === 115 &&
+		rawUrl.charCodeAt(2) === 58 &&
+		rawUrl.charCodeAt(3) === 47 &&
+		rawUrl.charCodeAt(4) === 47
+	) {
+		hostStart = 5;
+		scheme = 3;
+	} else if (
+		c0 === 104 &&
+		len > 8 &&
+		rawUrl.charCodeAt(1) === 116 &&
+		rawUrl.charCodeAt(2) === 116 &&
+		rawUrl.charCodeAt(3) === 112
+	) {
+		if (
+			rawUrl.charCodeAt(4) === 115 &&
+			rawUrl.charCodeAt(5) === 58 &&
+			rawUrl.charCodeAt(6) === 47 &&
+			rawUrl.charCodeAt(7) === 47
+		) {
+			hostStart = 8;
+			scheme = 2;
+		} else if (
+			rawUrl.charCodeAt(4) === 58 &&
+			rawUrl.charCodeAt(5) === 47 &&
+			rawUrl.charCodeAt(6) === 47
+		) {
+			hostStart = 7;
+			scheme = 1;
+		}
+	}
+	if (!scheme) return 0;
+	let end = hostStart;
+	let lastDot = hostStart - 1;
+	let hasDash = false;
+	while (end < len) {
+		const c = rawUrl.charCodeAt(end);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) lastDot = end;
+		else if (c === 45) hasDash = true;
+		else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) return 0;
+		end++;
+	}
+	if (end <= hostStart || lastDot + 1 >= end) return 0;
+	const tld0 = rawUrl.charCodeAt(lastDot + 1);
+	if (tld0 < 97 || tld0 > 122) return 0;
+	if (hasDash) {
+		const xn = rawUrl.indexOf('xn--', hostStart);
+		if (xn !== -1 && xn < end) return 0;
+	}
+	if (end > 0xfffff) return 0;
+	return scheme * 0x100000 + end;
+}
+
 function deriveHttpUrlFromWispUrl(rawUrl: string): string | null {
+	const packed = fastCanonicalSchemeEnd(rawUrl);
+	if (packed) {
+		const scheme = (packed / 0x100000) | 0;
+		const end = packed & 0xfffff;
+		if (scheme === 3) return `http://${rawUrl.slice(5, end)}`;
+		if (scheme === 4) return `https://${rawUrl.slice(6, end)}`;
+		return end === rawUrl.length ? rawUrl : rawUrl.slice(0, end);
+	}
 	try {
 		const u = new URL(rawUrl);
 		if (u.protocol === 'ws:') {
@@ -328,6 +407,14 @@ function deriveHttpUrlFromWispUrl(rawUrl: string): string | null {
 }
 
 function deriveWsUrlFromHttpUrl(rawUrl: string): string | null {
+	const packed = fastCanonicalSchemeEnd(rawUrl);
+	if (packed) {
+		const scheme = (packed / 0x100000) | 0;
+		const end = packed & 0xfffff;
+		if (scheme === 1) return `ws://${rawUrl.slice(7, end)}/wisp/`;
+		if (scheme === 2) return `wss://${rawUrl.slice(8, end)}/wisp/`;
+		return rawUrl;
+	}
 	try {
 		const u = new URL(rawUrl);
 		if (u.protocol === 'http:') {
