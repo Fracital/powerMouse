@@ -1049,6 +1049,9 @@ export class VirtualFileReader extends VirtualEventTarget {
 }
 
 export class VirtualFileList implements Iterable<VirtualFile> {
+	get [Symbol.toStringTag](): string {
+		return 'FileList';
+	}
 	[index: number]: VirtualFile | undefined;
 	private _getFiles: () => readonly VirtualFile[];
 
@@ -1135,6 +1138,9 @@ export class VirtualFileList implements Iterable<VirtualFile> {
 }
 
 export class VirtualDataTransferItem {
+	get [Symbol.toStringTag](): string {
+		return 'DataTransferItem';
+	}
 	readonly kind: 'string' | 'file';
 	readonly type: string;
 	private _stringData: string | null;
@@ -1188,6 +1194,9 @@ export class VirtualDataTransferItem {
 }
 
 export class VirtualDataTransferItemList implements Iterable<VirtualDataTransferItem> {
+	get [Symbol.toStringTag](): string {
+		return 'DataTransferItemList';
+	}
 	[index: number]: VirtualDataTransferItem | undefined;
 	private _items: VirtualDataTransferItem[] = [];
 
@@ -1506,6 +1515,9 @@ export interface VirtualClipboardEventInit extends VirtualEventInit {
 }
 
 export class VirtualClipboardEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'ClipboardEvent';
+	}
 	readonly clipboardData: VirtualDataTransfer | null;
 
 	constructor(type: string, init: VirtualClipboardEventInit | null = {}) {
@@ -1520,6 +1532,9 @@ export interface VirtualDragEventInit extends VirtualMouseEventInit {
 }
 
 export class VirtualDragEvent extends VirtualMouseEvent {
+	get [Symbol.toStringTag](): string {
+		return 'DragEvent';
+	}
 	readonly dataTransfer: VirtualDataTransfer | null;
 
 	constructor(type: string, init: VirtualDragEventInit | null = {}) {
@@ -1546,6 +1561,9 @@ function readEventUint(value: unknown): number {
 }
 
 export class VirtualAnimationEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'AnimationEvent';
+	}
 	readonly animationName: string;
 	readonly elapsedTime: number;
 	readonly pseudoElement: string;
@@ -1571,6 +1589,9 @@ export interface VirtualTransitionEventInit extends VirtualEventInit {
 }
 
 export class VirtualTransitionEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'TransitionEvent';
+	}
 	readonly propertyName: string;
 	readonly elapsedTime: number;
 	readonly pseudoElement: string;
@@ -1589,6 +1610,9 @@ export class VirtualTransitionEvent extends VirtualEvent {
 }
 
 export class VirtualBeforeUnloadEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'BeforeUnloadEvent';
+	}
 	private _returnValue = '';
 
 	constructor(type = 'beforeunload', init: VirtualEventInit | null = {}) {
@@ -1612,6 +1636,9 @@ export interface VirtualPageTransitionEventInit extends VirtualEventInit {
 }
 
 export class VirtualPageTransitionEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'PageTransitionEvent';
+	}
 	readonly persisted: boolean;
 
 	constructor(type: string, init: VirtualPageTransitionEventInit | null = {}) {
@@ -1640,6 +1667,9 @@ export interface VirtualSecurityPolicyViolationEventInit extends VirtualEventIni
 }
 
 export class VirtualSecurityPolicyViolationEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'SecurityPolicyViolationEvent';
+	}
 	readonly documentURI: string;
 	readonly referrer: string;
 	readonly blockedURI: string;
@@ -2338,6 +2368,9 @@ export class VirtualSelection {
 // ---------------------------------------------------------------------------
 
 export class VirtualReportBody {
+	get [Symbol.toStringTag](): string {
+		return 'ReportBody';
+	}
 	private _fields: Record<string, unknown>;
 
 	constructor(fields: Record<string, unknown> | null = {}) {
@@ -2360,6 +2393,9 @@ export class VirtualReportBody {
 }
 
 export class VirtualReport {
+	get [Symbol.toStringTag](): string {
+		return 'Report';
+	}
 	readonly type: string;
 	readonly url: string;
 	readonly body: VirtualReportBody | null;
@@ -2404,6 +2440,9 @@ export interface VirtualReportingObserverOptions {
 }
 
 export class VirtualReportingHub {
+	get [Symbol.toStringTag](): string {
+		return 'ReportingHub';
+	}
 	private _observers = new Set<VirtualReportingObserver>();
 	private _buffer: VirtualReport[] = [];
 	private _maxBufferSize: number;
@@ -2456,6 +2495,9 @@ export class VirtualReportingHub {
 }
 
 export class VirtualReportingObserver {
+	get [Symbol.toStringTag](): string {
+		return 'ReportingObserver';
+	}
 	private _callback: VirtualReportingObserverCallback;
 	private _types: Set<string> | null;
 	private _buffered: boolean;
@@ -2554,6 +2596,9 @@ export interface VirtualGeolocationCoordinatesInit {
 }
 
 export class VirtualGeolocationCoordinates {
+	get [Symbol.toStringTag](): string {
+		return 'GeolocationCoordinates';
+	}
 	readonly latitude: number;
 	readonly longitude: number;
 	readonly altitude: number | null;
@@ -2608,6 +2653,9 @@ export class VirtualGeolocationCoordinates {
 }
 
 export class VirtualGeolocationPosition {
+	get [Symbol.toStringTag](): string {
+		return 'GeolocationPosition';
+	}
 	readonly coords: VirtualGeolocationCoordinates;
 	readonly timestamp: number;
 
@@ -2634,6 +2682,9 @@ export class VirtualGeolocationPosition {
 }
 
 export class VirtualGeolocationPositionError {
+	get [Symbol.toStringTag](): string {
+		return 'GeolocationPositionError';
+	}
 	static readonly PERMISSION_DENIED = 1 as const;
 	static readonly POSITION_UNAVAILABLE = 2 as const;
 	static readonly TIMEOUT = 3 as const;
@@ -2678,6 +2729,9 @@ interface WatchEntry {
 }
 
 export class VirtualGeolocation {
+	get [Symbol.toStringTag](): string {
+		return 'Geolocation';
+	}
 	private _permission: 'granted' | 'denied';
 	private _position: VirtualGeolocationPosition | null;
 	private _nextWatchId = 1;
@@ -2858,6 +2912,9 @@ export interface VirtualNotificationOptions {
 }
 
 export class VirtualNotification extends VirtualEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'Notification';
+	}
 	static permission: VirtualNotificationPermission = 'default';
 	static readonly maxActions = 2;
 
@@ -3035,6 +3092,9 @@ export function createNotificationClass(
 export type VirtualWakeLockType = 'screen';
 
 export class VirtualWakeLockSentinel extends VirtualEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'WakeLockSentinel';
+	}
 	readonly type: VirtualWakeLockType;
 	private _released = false;
 	private _onrelease = new EventHandlerSlot<VirtualEvent>();
@@ -3075,6 +3135,9 @@ export interface VirtualWakeLockConfig {
 }
 
 export class VirtualWakeLock {
+	get [Symbol.toStringTag](): string {
+		return 'WakeLock';
+	}
 	private _allowed: boolean;
 	private _active = new Set<VirtualWakeLockSentinel>();
 
