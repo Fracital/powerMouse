@@ -10171,7 +10171,9 @@ export function installWorkerDomGlobals(
 				return num;
 			});
 			if (normalizedThresholds.length === 0) normalizedThresholds.push(0);
-			normalizedThresholds.sort((a, b) => a - b);
+			if (normalizedThresholds.length > 1) {
+				normalizedThresholds.sort((a, b) => a - b);
+			}
 			this.thresholds = Object.freeze(normalizedThresholds);
 		}
 

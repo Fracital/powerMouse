@@ -60,6 +60,7 @@ const VERIFYING = [
 	'passkeyPlatformAuthenticator',
 	'userVerifyingPlatformAuthenticator',
 ];
+const CAPABILITY_NAMES = [...CAPABLE, ...VERIFYING].sort();
 
 const NOT_ALLOWED =
 	'The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.';
@@ -1348,9 +1349,7 @@ export function passkeys(ctx: PasskeysContext): PasskeysInstalled {
 		new PagePromise<object>((resolvePage) => {
 			const answer = (native: object | null) => {
 				const out = new PageObject() as Record<string, boolean>;
-				const names = native
-					? Reflect.ownKeys(native)
-					: [...CAPABLE, ...VERIFYING].sort();
+				const names = native ? Reflect.ownKeys(native) : CAPABILITY_NAMES;
 				for (const name of names)
 					if (typeof name === 'string')
 						Reflect.defineProperty(out, name, {

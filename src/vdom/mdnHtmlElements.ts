@@ -2011,6 +2011,64 @@ const TEXT_CONSTRAINT_TYPES = new Set([
 	'password',
 ]);
 
+const RE_DATE = /^(\d{4,})-(\d{2})-(\d{2})$/;
+const RE_TIME = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+const RE_MONTH = /^(\d{4,})-(\d{2})$/;
+const RE_WEEK = /^(\d{4,})-W(\d{2})$/;
+const RE_DATETIME_LOCAL =
+	/^(\d{4,})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+
+function parseTemporalMs(msStr: string | undefined): number {
+	if (!msStr) return 0;
+	if (msStr.length === 1) return +msStr * 100;
+	if (msStr.length === 2) return +msStr * 10;
+	return +msStr;
+}
+
+function parseTemporalComparable(type: string, raw: string): number | null {
+	if (type === 'date') {
+		const m = RE_DATE.exec(raw);
+		if (!m) return null;
+		const ms = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+		return Number.isFinite(ms) ? ms : null;
+	}
+	if (type === 'time') {
+		const m = RE_TIME.exec(raw);
+		if (!m) return null;
+		const h = +m[1];
+		const min = +m[2];
+		const s = m[3] ? +m[3] : 0;
+		if (h > 23 || min > 59 || s > 59) return null;
+		return ((h * 60 + min) * 60 + s) * 1000 + parseTemporalMs(m[4]);
+	}
+	if (type === 'month') {
+		const m = RE_MONTH.exec(raw);
+		if (!m) return null;
+		const mon = +m[2];
+		if (mon < 1 || mon > 12) return null;
+		return +m[1] * 12 + (mon - 1);
+	}
+	if (type === 'week') {
+		const m = RE_WEEK.exec(raw);
+		if (!m) return null;
+		const w = +m[2];
+		if (w < 1 || w > 53) return null;
+		return +m[1] * 100 + w;
+	}
+	if (type === 'datetime-local') {
+		const m = RE_DATETIME_LOCAL.exec(raw);
+		if (!m) return null;
+		const h = +m[4];
+		const min = +m[5];
+		const s = m[6] ? +m[6] : 0;
+		if (h > 23 || min > 59 || s > 59) return null;
+		const dateMs = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+		if (!Number.isFinite(dateMs)) return null;
+		return dateMs + ((h * 60 + min) * 60 + s) * 1000 + parseTemporalMs(m[7]);
+	}
+	return null;
+}
+
 function getCompiledInputPattern(pattern: string): RegExp | null {
 	let re = inputPatternRegexCache.get(pattern);
 	if (re === undefined) {
@@ -2738,6 +2796,27 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 							flags.stepMismatch = true;
 						}
 					}
+				}
+			}
+		} else if (
+			val.length > 0 &&
+			(t === 'date' ||
+				t === 'time' ||
+				t === 'month' ||
+				t === 'week' ||
+				t === 'datetime-local')
+		) {
+			const cur = parseTemporalComparable(t, val);
+			if (cur !== null) {
+				const minRaw = this.min;
+				if (minRaw !== '') {
+					const minVal = parseTemporalComparable(t, minRaw);
+					if (minVal !== null && cur < minVal) flags.rangeUnderflow = true;
+				}
+				const maxRaw = this.max;
+				if (maxRaw !== '') {
+					const maxVal = parseTemporalComparable(t, maxRaw);
+					if (maxVal !== null && cur > maxVal) flags.rangeOverflow = true;
 				}
 			}
 		}
