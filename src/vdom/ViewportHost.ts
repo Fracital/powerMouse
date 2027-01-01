@@ -5353,7 +5353,11 @@ export class ViewportHost {
 	): (rawUrl: string, base?: string) => string {
 		const fallbackBase = baseUrlOverride || this.baseUrl;
 		return (rawUrl: string, base?: string): string => {
-			const fastOrigin = fastCanonicalOrigin(rawUrl);
+			// fastCanonicalOrigin also accepts ws/wss; this branch is http/https only.
+			const fastOrigin =
+				rawUrl.length > 0 && rawUrl.charCodeAt(0) === 104
+					? fastCanonicalOrigin(rawUrl)
+					: null;
 			if (fastOrigin !== null) {
 				const restStart = fastOrigin.length;
 				const hashIdx = rawUrl.indexOf('#', restStart);
