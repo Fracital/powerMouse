@@ -223,7 +223,17 @@ export class VirtualCookieJar {
 		const lower = cookieDomain.toLowerCase();
 		const normCookie = lower.charCodeAt(0) === 46 ? lower.slice(1) : lower;
 		const normHost = hostname.toLowerCase();
-		return normHost === normCookie || normHost.endsWith(`.${normCookie}`);
+		return this.#domainMatchesNorm(normCookie, normHost);
+	}
+
+	#domainMatchesNorm(normCookie: string, normHost: string): boolean {
+		if (normHost === normCookie) return true;
+		const diff = normHost.length - normCookie.length;
+		return (
+			diff > 1 &&
+			normHost.charCodeAt(diff - 1) === 46 &&
+			normHost.endsWith(normCookie)
+		);
 	}
 
 	#pathMatches(cookiePath: string, pathname: string): boolean {
@@ -399,18 +409,29 @@ export class VirtualCookieJar {
 	}
 
 	getCookieHeader(targetUrl: URL, includeHttpOnly = true): string {
-		this.#pruneExpired();
+		const cookies = this.#cookies;
+		if (cookies.size === 0) return '';
 		const isSecure = targetUrl.protocol === 'https:';
-		const hostname = targetUrl.hostname;
+		const normHost = targetUrl.hostname.toLowerCase();
 		const pathname = targetUrl.pathname || '/';
+		let now = 0;
 		let matched: StoredCookie[] | null = null;
 		let first: StoredCookie | null = null;
 		let needSort = false;
 		let prevPathLen = Infinity;
-		for (const cookie of this.#cookies.values()) {
+		for (const cookie of cookies.values()) {
+			if (cookie.expires !== null) {
+				if (now === 0) now = Date.now();
+				if (cookie.expires <= now) {
+					cookies.delete(
+						this.#cookieKey(cookie.name, cookie.domain, cookie.path),
+					);
+					continue;
+				}
+			}
 			if (!includeHttpOnly && cookie.httpOnly) continue;
 			if (cookie.secure && !isSecure) continue;
-			if (!this.#domainMatches(cookie.domain, hostname)) continue;
+			if (!this.#domainMatchesNorm(cookie.domain, normHost)) continue;
 			if (!this.#pathMatches(cookie.path, pathname)) continue;
 			const pLen = cookie.path.length;
 			if (first === null) {
