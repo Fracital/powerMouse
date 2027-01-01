@@ -224,12 +224,13 @@ export function metaHints(markup: string): {
 	accept: string[];
 	delegate: Map<string, string[]>;
 } {
-	const accept: string[] = [];
-	const delegate = new Map<string, string[]>();
+	if (!HINT_META_RE.test(markup)) return { accept: [], delegate: new Map() };
 	const headEnd = markup.search(HEAD_END_RE);
 	const scopeEnd = headEnd !== -1 ? headEnd : markup.search(BODY_START_RE);
 	const scope = scopeEnd === -1 ? markup : markup.slice(0, scopeEnd);
-	if (!HINT_META_RE.test(scope)) return { accept, delegate };
+	if (!HINT_META_RE.test(scope)) return { accept: [], delegate: new Map() };
+	const accept: string[] = [];
+	const delegate = new Map<string, string[]>();
 	const metas = collectMetaTags(scope);
 	for (const tag of metas) {
 		const equiv = metaAttr(tag, 'http-equiv')?.trim().toLowerCase();
