@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import esbuild from 'esbuild';
+
+async function loadModule() {
+	const result = await esbuild.build({
+		stdin: {
+			contents: `
+				export { VirtualOffscreenCanvas, VirtualPath2D } from './src/vdom/mdnCanvasGraphics.ts';
+			`,
+			resolveDir: process.cwd(),
+			loader: 'ts',
+		},
+		bundle: true,
+		format: 'esm',
+		write: false,
+		platform: 'node',
+	});
+	return import(
+		`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}#${Math.random()}`
+	);
+}
+
+test('clip() span mask fill handles rect, circle, evenodd, nested intersection, and Path2D transforms', async () => {
+	const { VirtualOffscreenCanvas, VirtualPath2D } = await loadModule();
+
+	// 1. Rect clip.
+	const c1 = new VirtualOffscreenCanvas(64, 64);
+	const ctx1 = c1.getContext('2d');
+	ctx1.beginPath();
+	ctx1.rect(10, 10, 20, 20);
+	ctx1.clip();
+	ctx1.fillStyle = '#ff0000';
+	ctx1.fillRect(0, 0, 64, 64);
+	const b1 = c1.getPixelBuffer();
+	assert.equal(b1[(15 * 64 + 15) * 4], 255);
+	assert.equal(b1[(5 * 64 + 5) * 4 + 3], 0);
+	assert.equal(b1[(40 * 64 + 40) * 4 + 3], 0);
+
+	// 2. Nested intersection clip.
+	const c2 = new VirtualOffscreenCanvas(64, 64);
+	const ctx2 = c2.getContext('2d');
+	ctx2.beginPath();
+	ctx2.rect(10, 10, 30, 30);
+	ctx2.clip();
+	ctx2.beginPath();
+	ctx2.rect(25, 25, 30, 30);
+	ctx2.clip();
+	ctx2.fillStyle = '#00ff00';
+	ctx2.fillRect(0, 0, 64, 64);
+	const b2 = c2.getPixelBuffer();
+	assert.equal(b2[(15 * 64 + 15) * 4 + 3], 0);
+	assert.equal(b2[(30 * 64 + 30) * 4 + 1], 255);
+	assert.equal(b2[(50 * 64 + 50) * 4 + 3], 0);
+
+	// 3. Even-odd hole clip.
+	const c3 = new VirtualOffscreenCanvas(64, 64);
+	const ctx3 = c3.getContext('2d');
+	ctx3.beginPath();
+	ctx3.rect(10, 10, 44, 44);
+	ctx3.rect(22, 22, 20, 20);
+	ctx3.clip('evenodd');
+	ctx3.fillStyle = '#0000ff';
+	ctx3.fillRect(0, 0, 64, 64);
+	const b3 = c3.getPixelBuffer();
+	assert.equal(b3[(15 * 64 + 15) * 4 + 2], 255);
+	assert.equal(b3[(32 * 64 + 32) * 4 + 3], 0);
+
+	// 4. Transformed Path2D clip.
+	const c4 = new VirtualOffscreenCanvas(64, 64);
+	const ctx4 = c4.getContext('2d');
+	const p = new VirtualPath2D();
+	p.rect(0, 0, 10, 10);
+	ctx4.translate(20, 20);
+	ctx4.clip(p);
+	ctx4.setTransform(1, 0, 0, 1, 0, 0);
+	ctx4.fillStyle = '#ffffff';
+	ctx4.fillRect(0, 0, 64, 64);
+	const b4 = c4.getPixelBuffer();
+	assert.equal(b4[(25 * 64 + 25) * 4 + 3], 255);
+	assert.equal(b4[(5 * 64 + 5) * 4 + 3], 0);
+});

@@ -4905,15 +4905,7 @@ export class VirtualCanvasRenderingContext2D {
 		const subpaths = path ? path.getSubpaths() : this._path.getSubpaths();
 		const transform =
 			path && !isIdentity2D(this._state.matrix) ? this._state.matrix : null;
-		this._rasterizeFillSubpaths(
-			subpaths,
-			rule,
-			(_idx, px, py) => {
-				nextMask[py * w + px] = 1;
-			},
-			true,
-			transform,
-		);
+		this._rasterizeFillMaskSpan(nextMask, subpaths, rule, transform);
 		if (this._state.clipMask) {
 			const prev = this._state.clipMask;
 			for (let i = 0; i < nextMask.length; i++) {
@@ -6146,6 +6138,110 @@ export class VirtualCanvasRenderingContext2D {
 						buf[off + 3] = 255;
 						off += 4;
 					}
+				}
+			}
+		}
+	}
+
+	private _rasterizeFillMaskSpan(
+		mask: Uint8Array,
+		subpaths: Subpath[],
+		rule: VirtualCanvasFillRule,
+		transform: Float64Array | null = null,
+	): void {
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		if (w <= 0 || h <= 0) return;
+
+		const edgeX0: number[] = [];
+		const edgeY0: number[] = [];
+		const edgeY1: number[] = [];
+		const edgeSlope: number[] = [];
+		const edgeDir: number[] = [];
+		let minY = h;
+		let maxY = -1;
+
+		const ma = transform ? transform[0] : 1;
+		const mb = transform ? transform[1] : 0;
+		const mc = transform ? transform[2] : 0;
+		const md = transform ? transform[3] : 1;
+		const me = transform ? transform[4] : 0;
+		const mf = transform ? transform[5] : 0;
+
+		for (let s = 0; s < subpaths.length; s++) {
+			const pts = subpaths[s].points;
+			const len = pts.length;
+			if (len < 2) continue;
+			for (let i = 0; i < len; i++) {
+				const a = pts[i];
+				const bv = pts[(i + 1) % len];
+				const ax = transform ? a.x * ma + a.y * mc + me : a.x;
+				const ay = transform ? a.x * mb + a.y * md + mf : a.y;
+				const bx = transform ? bv.x * ma + bv.y * mc + me : bv.x;
+				const by = transform ? bv.x * mb + bv.y * md + mf : bv.y;
+				if (ay === by) continue;
+				const dir = by > ay ? 1 : -1;
+				const y0 = dir === 1 ? ay : by;
+				const x0 = dir === 1 ? ax : bx;
+				const y1 = dir === 1 ? by : ay;
+				const x1 = dir === 1 ? bx : ax;
+				if (y1 <= 0 || y0 >= h) continue;
+				edgeX0.push(x0);
+				edgeY0.push(y0);
+				edgeY1.push(y1);
+				edgeSlope.push((x1 - x0) / (y1 - y0));
+				edgeDir.push(dir);
+				if (y0 < minY) minY = y0;
+				if (y1 > maxY) maxY = y1;
+			}
+		}
+
+		const edgeCount = edgeX0.length;
+		if (edgeCount === 0) return;
+		const yStart = Math.max(0, Math.floor(minY));
+		const yEnd = Math.min(h - 1, Math.ceil(maxY));
+		const isEvenOdd = rule === 'evenodd';
+		const crossX: number[] = [];
+		const crossDir: number[] = [];
+
+		for (let y = yStart; y <= yEnd; y++) {
+			const sy = y + 0.5;
+			crossX.length = 0;
+			crossDir.length = 0;
+			for (let e = 0; e < edgeCount; e++) {
+				const ey0 = edgeY0[e];
+				if (sy >= ey0 && sy < edgeY1[e]) {
+					crossX.push(edgeX0[e] + (sy - ey0) * edgeSlope[e]);
+					crossDir.push(edgeDir[e]);
+				}
+			}
+			const cLen = crossX.length;
+			if (cLen < 2) continue;
+			for (let i = 1; i < cLen; i++) {
+				const kx = crossX[i];
+				const kd = crossDir[i];
+				let j = i - 1;
+				while (j >= 0 && crossX[j] > kx) {
+					crossX[j + 1] = crossX[j];
+					crossDir[j + 1] = crossDir[j];
+					j--;
+				}
+				crossX[j + 1] = kx;
+				crossDir[j + 1] = kd;
+			}
+
+			let winding = 0;
+			let parity = 0;
+			const rowBase = y * w;
+			for (let i = 0; i < cLen - 1; i++) {
+				winding += crossDir[i];
+				parity ^= 1;
+				const inside = isEvenOdd ? parity === 1 : winding !== 0;
+				if (!inside) continue;
+				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				if (xStart <= xEnd) {
+					mask.fill(1, rowBase + xStart, rowBase + xEnd + 1);
 				}
 			}
 		}
