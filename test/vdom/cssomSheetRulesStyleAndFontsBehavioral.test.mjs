@@ -68,13 +68,17 @@ describe('mdnCssomObservers stylesheet, style rule, and font face edges', () => 
 		assert.equal(rule.style.getPropertyValue('color'), 'red');
 		assert.equal(rule.style.getPropertyPriority('color'), 'important');
 
-		// Non-important priority normalizes to '' and updates the value in this worktree
+		// Non-important bogus priority is ignored and leaves the previous value intact
 		rule.style.setProperty('color', 'blue', 'bogus');
-		assert.equal(rule.style.getPropertyValue('color'), 'blue');
+		assert.equal(rule.style.getPropertyValue('color'), 'red');
+		assert.equal(rule.style.getPropertyPriority('color'), 'important');
+
+		rule.style.setProperty('color', 'green', '');
+		assert.equal(rule.style.getPropertyValue('color'), 'green');
 		assert.equal(rule.style.getPropertyPriority('color'), '');
 
 		const removed = rule.style.removeProperty('color');
-		assert.equal(removed, 'blue');
+		assert.equal(removed, 'green');
 		assert.equal(rule.style.getPropertyValue('color'), '');
 		assert.equal(rule.style.getPropertyPriority('color'), '');
 	});
