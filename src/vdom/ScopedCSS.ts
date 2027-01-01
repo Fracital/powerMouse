@@ -822,7 +822,8 @@ function parseStyleBody(
 }
 
 export function parseDeclarations(raw: string): CSSDeclaration[] {
-	return parseDeclarationsRange(raw, 0, raw.length);
+	const clean = raw.indexOf('/*') < 0 ? raw : stripComments(raw);
+	return parseDeclarationsRange(clean, 0, clean.length);
 }
 
 function findMatchingBrace(
