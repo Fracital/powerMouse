@@ -1363,7 +1363,7 @@ export class VirtualEventTarget {
 			tail._windowEventTarget !== null &&
 			eventType !== 'load';
 		if (tailIsWindowDoc) {
-			const winTarget = tail._windowEventTarget;
+			const winTarget = tail._windowEventTarget!;
 			dispatchPath.push(winTarget);
 			if (!hasListeners) {
 				if (winTarget._hasAnyListeners) {
