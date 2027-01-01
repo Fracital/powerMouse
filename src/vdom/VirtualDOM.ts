@@ -11808,6 +11808,58 @@ function collectSimpleIsWhereUnion(
 	return out;
 }
 
+function canCacheSelectorList(
+	selectors: ReturnType<typeof parseSelectorList>,
+	attrNames: string[] | null,
+): boolean {
+	if (selectors.length === 0) return false;
+	for (let p = 0; p < selectors.length; p++) {
+		const compounds = selectors[p].compounds;
+		for (let c = 0; c < compounds.length; c++) {
+			const comp = compounds[c];
+			for (let a = 0; a < comp.attrs.length; a++) {
+				const name = comp.attrs[a].name;
+				if (name === 'style') return false;
+				if (attrNames !== null) attrNames.push(name);
+			}
+			for (let ps = 0; ps < comp.pseudos.length; ps++) {
+				const pseudo = comp.pseudos[ps];
+				switch (pseudo.kind) {
+					case 'first-child':
+					case 'last-child':
+					case 'only-child':
+					case 'first-of-type':
+					case 'last-of-type':
+					case 'only-of-type':
+					case 'nth-of-type':
+					case 'nth-last-of-type':
+					case 'scope':
+						break;
+					case 'nth-child':
+					case 'nth-last-child':
+						if (pseudo.of && !canCacheSelectorList(pseudo.of, attrNames)) {
+							return false;
+						}
+						break;
+					case 'is':
+					case 'where':
+					case 'not':
+					case 'has':
+						if (!canCacheSelectorList(pseudo.selectors, attrNames)) {
+							return false;
+						}
+						break;
+					default:
+						// Exclude dynamic state pseudos (:hover, :focus, :checked, etc.)
+						// and :empty (text-node mutations do not bump selector cache versions).
+						return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
 function storeCombinatorSelectorCache(
 	doc: VirtualDocument,
 	root: VirtualNode,
@@ -11817,32 +11869,10 @@ function storeCombinatorSelectorCache(
 	detVer: number,
 ): void {
 	if (sel.length > 256 || parsed.length === 0) return;
-	for (let p = 0; p < parsed.length; p++) {
-		const compounds = parsed[p].compounds;
-		for (let c = 0; c < compounds.length; c++) {
-			const comp = compounds[c];
-			for (let ps = 0; ps < comp.pseudos.length; ps++) {
-				const pseudo = comp.pseudos[ps];
-				if (
-					(pseudo.kind !== 'is' && pseudo.kind !== 'where') ||
-					!isSimpleTagOrClassList(pseudo.selectors)
-				) {
-					return;
-				}
-			}
-			for (let a = 0; a < comp.attrs.length; a++) {
-				if (comp.attrs[a].name === 'style') return;
-			}
-		}
-	}
-	for (let p = 0; p < parsed.length; p++) {
-		const compounds = parsed[p].compounds;
-		for (let c = 0; c < compounds.length; c++) {
-			const attrs = compounds[c].attrs;
-			for (let a = 0; a < attrs.length; a++) {
-				doc._attrQueryNames.add(attrs[a].name);
-			}
-		}
+	const attrNames: string[] = [];
+	if (!canCacheSelectorList(parsed, attrNames)) return;
+	for (let a = 0; a < attrNames.length; a++) {
+		doc._attrQueryNames.add(attrNames[a]);
 	}
 	let rCache = doc._selectorResultCache;
 	if (rCache === null) {
