@@ -13391,6 +13391,7 @@ export class VirtualCanvasRenderingContext2D {
 		let patH = 0;
 		let patRepeatX = true;
 		let patRepeatY = true;
+		let patAllOpaque = false;
 		if (repeatPat) {
 			const buf = this.canvas.getPixelBuffer();
 			dstU32 = new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2);
@@ -13405,6 +13406,16 @@ export class VirtualCanvasRenderingContext2D {
 			const rep = repeatPat.repetition;
 			patRepeatX = rep === 'repeat' || rep === 'repeat-x';
 			patRepeatY = rep === 'repeat' || rep === 'repeat-y';
+			if (gFullAlpha && !clipMask && patRepeatX) {
+				patAllOpaque = true;
+				const totalPat = patW * patH;
+				for (let i = 0; i < totalPat; i++) {
+					if (patSrcU32[i] >>> 24 !== 255) {
+						patAllOpaque = false;
+						break;
+					}
+				}
+			}
 		}
 
 		for (let y = yStart; y <= yEnd; y++) {
@@ -13670,7 +13681,29 @@ export class VirtualCanvasRenderingContext2D {
 					const sy = patRepeatY ? ((y % patH) + patH) % patH : y;
 					const srcRow = sy * patW;
 					let sx = patRepeatX ? ((px0 % patW) + patW) % patW : px0;
-					if (gFullAlpha) {
+					if (patAllOpaque) {
+						const spanW = px1 - px0 + 1;
+						const dstStart = rowBase + px0;
+						const head = Math.min(spanW, patW - sx);
+						dstU32.set(
+							patSrcU32.subarray(srcRow + sx, srcRow + sx + head),
+							dstStart,
+						);
+						let filled = head;
+						if (filled < spanW && sx > 0) {
+							const tail = Math.min(sx, spanW - filled);
+							dstU32.set(
+								patSrcU32.subarray(srcRow, srcRow + tail),
+								dstStart + filled,
+							);
+							filled += tail;
+						}
+						while (filled < spanW) {
+							const copyLen = Math.min(filled, spanW - filled);
+							dstU32.copyWithin(dstStart + filled, dstStart, dstStart + copyLen);
+							filled += copyLen;
+						}
+					} else if (gFullAlpha) {
 						for (let x = px0; x <= px1; x++) {
 							const pIdx = rowBase + x;
 							if (clipMask && clipMask[pIdx] === 0) {
