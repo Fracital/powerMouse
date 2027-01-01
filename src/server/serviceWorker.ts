@@ -1018,7 +1018,7 @@ onJarChange(() => serviceWorkers.cookiesChanged());
 serviceWorkers.setEnvironment({
 	describe(url) {
 		if (!url.startsWith(`${location.origin}/`)) return null;
-		const ref = controllerFor(new URL(url).pathname);
+		const ref = controllerFor(pathnameOf(url));
 		const route = ref?.ready?.routeOf(url);
 		if (!ref || !route) return null;
 		try {
@@ -1043,8 +1043,7 @@ serviceWorkers.setEnvironment({
 		let directory = '';
 		try {
 			if (client.url.startsWith(`${location.origin}/`)) {
-				directory =
-					controllerFor(new URL(client.url).pathname)?.directory ?? '';
+				directory = controllerFor(pathnameOf(client.url))?.directory ?? '';
 			}
 		} catch {
 			// ignore invalid client URL
@@ -1837,11 +1836,8 @@ function handleMessage(event: ExtendableMessageEvent) {
 				real = ready.realURL(source.url);
 				try {
 					site =
-						nestedTopOf(
-							new URL(source.url).pathname,
-							ref.directory,
-							ready.codec,
-						) ?? new URL(real).origin;
+						nestedTopOf(pathnameOf(source.url), ref.directory, ready.codec) ??
+						new URL(real).origin;
 				} catch (error) {
 					return null;
 				}
@@ -2023,7 +2019,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 		const real = ready.realURL(source.url);
 		const work = (async () => {
 			const top =
-				nestedTopOf(new URL(source.url).pathname, ref.directory, ready.codec) ??
+				nestedTopOf(pathnameOf(source.url), ref.directory, ready.codec) ??
 				new URL(real).origin;
 			const ceremony = await passkeyCeremony(
 				message,
@@ -2508,7 +2504,7 @@ async function serve(event: FetchEvent, ref: ControllerRef): Promise<Response> {
 		// document, as without a pool
 		const hub = ref.slot ? slotHome(ref.config) : undefined;
 		if (hub && request.mode === 'navigate') return toHub(request, hub);
-		const orphan = orphanOf(new URL(request.url).pathname, ref);
+		const orphan = orphanOf(pathnameOf(request.url), ref);
 		if (orphan) return answerOrphan(request, orphan);
 		// nothing else live under the scope: the controller's own error page
 		return orphanError(request, ref.config, ref.directory, ref.config.codec);
@@ -3232,6 +3228,44 @@ async function slotOf(
 	}
 }
 
+/** zero-alloc pathname extraction for canonical URLs, falling back to URL */
+function pathnameOf(url: string): string {
+	const hostStart = canonicalHostStart(url);
+	if (hostStart === 7 || hostStart === 8) {
+		const slash = url.indexOf('/', hostStart);
+		if (slash !== -1) {
+			const len = url.length;
+			let end = slash;
+			let safe = true;
+			let prevSlash = false;
+			for (; end < len; end++) {
+				const c = url.charCodeAt(end);
+				if (c === 63 || c === 35) break;
+				if (
+					c <= 32 ||
+					c >= 127 ||
+					c === 92 ||
+					c === 37 ||
+					c === 34 ||
+					c === 60 ||
+					c === 62 ||
+					c === 96
+				) {
+					safe = false;
+					break;
+				}
+				if (c === 46 && prevSlash) {
+					safe = false;
+					break;
+				}
+				prevSlash = c === 47;
+			}
+			if (safe) return url.slice(slash, end);
+		}
+	}
+	return new URL(url).pathname;
+}
+
 /** zero-alloc pathname+search extraction for canonical URLs, falling back to URL */
 function pathnameAndSearch(url: string): string {
 	const schemeEnd = url.indexOf('://');
@@ -3645,7 +3679,7 @@ async function answerCall(event: FetchEvent): Promise<Response> {
 		// unmarkHomed answers it with the route without the mark, which the
 		// call page's fetch follows)
 		url = unhomed(url);
-		const ready = controllerFor(new URL(url).pathname)?.ready;
+		const ready = controllerFor(pathnameOf(url))?.ready;
 		try {
 			const real = ready?.realURL(url);
 			return real && real !== url ? real : null;
@@ -3659,7 +3693,7 @@ async function answerCall(event: FetchEvent): Promise<Response> {
 			const real = realURL(url);
 			return real ? new URL(real).origin : null;
 		},
-		(url) => controllerFor(new URL(unhomed(url)).pathname)?.directory,
+		(url) => controllerFor(pathnameOf(unhomed(url)))?.directory,
 		realURL,
 	);
 	if (!called)
@@ -3667,13 +3701,13 @@ async function answerCall(event: FetchEvent): Promise<Response> {
 	dispatch(called);
 	// (a redirect to another origin of the controller's pool, a slot's or
 	// the hub's, is told to the host as moved: leaveSlot, toHub)
-	const ref = controllerFor(new URL(unhomed(event.request.url)).pathname);
+	const ref = controllerFor(pathnameOf(unhomed(event.request.url)));
 	return answerOf(
 		called,
 		realURL,
 		(origin) => !!ref && proxyOrigins(ref.config).includes(origin),
 		(routed, real) =>
-			controllerFor(new URL(unhomed(routed)).pathname)?.ready?.routeAs(
+			controllerFor(pathnameOf(unhomed(routed)))?.ready?.routeAs(
 				'binary',
 				real,
 			) ?? null,
