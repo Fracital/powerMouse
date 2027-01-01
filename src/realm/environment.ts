@@ -126,6 +126,7 @@ export interface RealmEnvironmentStats {
 /** Partitioned in-memory Web Storage implementation. */
 export class VirtualStorage {
 	readonly #map = new Map<string, string>();
+	#keysCache: string[] | null = null;
 
 	get length(): number {
 		return this.#map.size;
@@ -134,12 +135,10 @@ export class VirtualStorage {
 	key(index: number): string | null {
 		const idx = Math.trunc(Number(index));
 		if (!Number.isFinite(idx) || idx < 0 || idx >= this.#map.size) return null;
-		let i = 0;
-		for (const k of this.#map.keys()) {
-			if (i === idx) return k;
-			i++;
+		if (this.#keysCache === null) {
+			this.#keysCache = Array.from(this.#map.keys());
 		}
-		return null;
+		return this.#keysCache[idx] ?? null;
 	}
 
 	getItem(key: string): string | null {
@@ -148,15 +147,22 @@ export class VirtualStorage {
 	}
 
 	setItem(key: string, value: string): void {
-		this.#map.set(String(key), String(value));
+		const k = String(key);
+		if (this.#keysCache !== null && !this.#map.has(k)) {
+			this.#keysCache.push(k);
+		}
+		this.#map.set(k, String(value));
 	}
 
 	removeItem(key: string): void {
-		this.#map.delete(String(key));
+		if (this.#map.delete(String(key))) {
+			this.#keysCache = null;
+		}
 	}
 
 	clear(): void {
 		this.#map.clear();
+		this.#keysCache = null;
 	}
 
 	/** Returns a plain object copy of all entries for CDP Storage inspection. */
