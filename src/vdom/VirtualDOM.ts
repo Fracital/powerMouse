@@ -7567,7 +7567,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	private _attrKey(name: string): string {
-		return this._namespaceURI === HTML_NS ? name.toLowerCase() : name;
+		return this._namespaceURI === HTML_NS && !this._ownerDocument?._isXML
+			? asciiLower(name)
+			: name;
 	}
 
 	/** @internal */
