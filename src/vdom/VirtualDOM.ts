@@ -5029,22 +5029,53 @@ const SUPPORTED_CSS_STYLE_PROPERTIES = new Set([
 	'zoom',
 ]);
 
-const vdomStylePropRegexCache = new Map<string, RegExp>();
 const VDOM_IMPORTANT_SUFFIX_RE = /\s*!important\s*$/i;
 
-function readRawStyleProp(lowerRaw: string, prop: string): string {
-	if (!lowerRaw.includes(prop)) return '';
-	let re = vdomStylePropRegexCache.get(prop);
-	if (!re) {
-		re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`);
-		vdomStylePropRegexCache.set(prop, re);
-	}
-	const m = re.exec(lowerRaw);
-	if (!m) return '';
-	const val = m[1];
+function isCssWs(code: number): boolean {
 	return (
-		val.includes('!') ? val.replace(VDOM_IMPORTANT_SUFFIX_RE, '') : val
-	).trim();
+		code === 32 ||
+		code === 9 ||
+		code === 10 ||
+		code === 13 ||
+		code === 12 ||
+		code === 11
+	);
+}
+
+function readRawStyleProp(lowerRaw: string, prop: string): string {
+	let idx = lowerRaw.indexOf(prop);
+	if (idx === -1) return '';
+	const propLen = prop.length;
+	const len = lowerRaw.length;
+	while (idx !== -1) {
+		let left = idx - 1;
+		while (left >= 0 && isCssWs(lowerRaw.charCodeAt(left))) left--;
+		if (left >= 0 && lowerRaw.charCodeAt(left) !== 59) {
+			idx = lowerRaw.indexOf(prop, idx + 1);
+			continue;
+		}
+		let right = idx + propLen;
+		while (right < len && isCssWs(lowerRaw.charCodeAt(right))) right++;
+		if (right >= len || lowerRaw.charCodeAt(right) !== 58) {
+			idx = lowerRaw.indexOf(prop, idx + 1);
+			continue;
+		}
+		const afterColon = right + 1;
+		if (afterColon >= len || lowerRaw.charCodeAt(afterColon) === 59) {
+			idx = lowerRaw.indexOf(prop, idx + 1);
+			continue;
+		}
+		let valStart = afterColon;
+		while (valStart < len && isCssWs(lowerRaw.charCodeAt(valStart))) valStart++;
+		const semi = lowerRaw.indexOf(';', afterColon);
+		const end = semi === -1 ? len : semi;
+		if (valStart >= end) return '';
+		const val = lowerRaw.slice(valStart, end);
+		return (
+			val.includes('!') ? val.replace(VDOM_IMPORTANT_SUFFIX_RE, '') : val
+		).trim();
+	}
+	return '';
 }
 const CAMEL_TO_KEBAB_CACHE_MAX = 1024;
 const camelToKebabCache = new Map<string, string>();
