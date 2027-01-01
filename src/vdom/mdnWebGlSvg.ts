@@ -1774,6 +1774,18 @@ export class VirtualWebGLRenderingContext {
 	}
 
 	pixelStorei(pname: number, param: number | boolean): void {
+		if (
+			pname === GL_CONSTANTS.PACK_ALIGNMENT ||
+			pname === GL_CONSTANTS.UNPACK_ALIGNMENT
+		) {
+			const v = Number(param);
+			if (v !== 1 && v !== 2 && v !== 4 && v !== 8) {
+				this._setError(GL_CONSTANTS.INVALID_VALUE);
+				return;
+			}
+			this._pixelStore.set(pname, v);
+			return;
+		}
 		this._pixelStore.set(pname, param);
 	}
 
