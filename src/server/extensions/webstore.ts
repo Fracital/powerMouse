@@ -128,36 +128,18 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 		version_name?: string;
 		offline_enabled?: boolean;
 	};
-	const info: Record<string, unknown> = {
-		id: record.id,
-		name: manifest.name,
-		shortName: manifest.short_name ?? manifest.name,
+	// in Chrome's order: the dictionary the bindings convert is sorted
+	return {
 		description: manifest.description ?? '',
-		version: manifest.version ?? '',
-		// (always there, '' without version_name: measured on Chrome 157)
-		versionName: typeof raw.version_name === 'string' ? raw.version_name : '',
-		mayDisable: !record.policy,
-		...(enabled ? {} : { mayEnable: !record.policy }),
-		enabled,
 		...(enabled ? {} : { disabledReason: 'unknown' }),
-		isApp: false,
-		type: loaded.theme ? 'theme' : 'extension',
+		enabled,
 		homepageUrl:
 			typeof raw.homepage_url === 'string'
 				? raw.homepage_url
 				: store
 					? `${STORE_ORIGIN}/detail/${record.id}`
 					: '',
-		// the manifest's (ManifestURL::GetUpdateURL: a store package's may be http:)
-		...(typeof raw.update_url === 'string'
-			? { updateUrl: raw.update_url }
-			: store
-				? { updateUrl: UPDATE_URL }
-				: {}),
-		offlineEnabled: raw.offline_enabled === true,
-		optionsUrl: options
-			? `chrome-extension://${record.id}/${cleanPath(options)}`
-			: '',
+		hostPermissions: hosts,
 		...(iconKeys.length
 			? {
 					icons: iconKeys
@@ -169,22 +151,33 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 						})),
 				}
 			: {}),
-		permissions: apis,
-		hostPermissions: hosts,
+		id: record.id,
 		installType: record.policy
 			? 'admin'
 			: record.source === 'unpacked'
 				? 'development'
 				: 'normal',
+		isApp: false,
+		mayDisable: !record.policy,
+		...(enabled ? {} : { mayEnable: !record.policy }),
+		name: manifest.name,
+		offlineEnabled: raw.offline_enabled === true,
+		optionsUrl: options
+			? `chrome-extension://${record.id}/${cleanPath(options)}`
+			: '',
+		permissions: apis,
+		shortName: manifest.short_name ?? manifest.name,
+		type: loaded.theme ? 'theme' : 'extension',
+		// the manifest's (ManifestURL::GetUpdateURL: a store package's may be http:)
+		...(typeof raw.update_url === 'string'
+			? { updateUrl: raw.update_url }
+			: store
+				? { updateUrl: UPDATE_URL }
+				: {}),
+		version: manifest.version ?? '',
+		// (always there, '' without version_name: measured on Chrome 157)
+		versionName: typeof raw.version_name === 'string' ? raw.version_name : '',
 	};
-	// in Chrome's order: the dictionary the bindings convert is sorted
-	const keys = Object.keys(info).sort();
-	const sorted: Record<string, unknown> = {};
-	for (let i = 0; i < keys.length; i++) {
-		const key = keys[i];
-		sorted[key] = info[key];
-	}
-	return sorted;
 }
 
 /** every extension, enabled ones first (getAll's order) */
@@ -413,32 +406,57 @@ async function beginInstall(
 }
 
 /** Compare the manifest the user approved, ignoring object key order. */
+function manifestValueEqual(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (typeof a === 'number' && typeof b === 'number') {
+		return !Number.isFinite(a) && !Number.isFinite(b);
+	}
+	if (a === null || b === null) {
+		return (
+			(a === null && typeof b === 'number' && !Number.isFinite(b)) ||
+			(b === null && typeof a === 'number' && !Number.isFinite(a))
+		);
+	}
+	if (typeof a !== 'object' || typeof b !== 'object') return false;
+	const aArr = Array.isArray(a);
+	if (aArr !== Array.isArray(b)) return false;
+	if (aArr) {
+		const ba = b as unknown[];
+		if (a.length !== ba.length) return false;
+		for (let i = 0; i < a.length; i++) {
+			const av = a[i] === undefined ? null : a[i];
+			const bv = ba[i] === undefined ? null : ba[i];
+			if (!manifestValueEqual(av, bv)) return false;
+		}
+		return true;
+	}
+	const ar = a as Record<string, unknown>;
+	const br = b as Record<string, unknown>;
+	let aCount = 0;
+	for (const k in ar) {
+		if (!Object.prototype.hasOwnProperty.call(ar, k)) continue;
+		const av = ar[k];
+		if (av === undefined) continue;
+		aCount++;
+		if (
+			!Object.prototype.hasOwnProperty.call(br, k) ||
+			!manifestValueEqual(av, br[k])
+		)
+			return false;
+	}
+	let bCount = 0;
+	for (const k in br) {
+		if (!Object.prototype.hasOwnProperty.call(br, k)) continue;
+		if (br[k] !== undefined) bCount++;
+	}
+	return aCount === bCount;
+}
+
 function manifestMatches(
 	approved: Record<string, unknown>,
 	downloaded: Record<string, unknown>,
 ): boolean {
-	const canonical = (value: unknown): unknown => {
-		if (Array.isArray(value)) {
-			const out = new Array(value.length);
-			for (let i = 0; i < value.length; i++) out[i] = canonical(value[i]);
-			return out;
-		}
-		if (value && typeof value === 'object') {
-			const rec = value as Record<string, unknown>;
-			const keys = Object.keys(rec).sort();
-			const out: Record<string, unknown> = {};
-			for (let i = 0; i < keys.length; i++) {
-				const key = keys[i];
-				out[key] = canonical(rec[key]);
-			}
-			return out;
-		}
-		return value;
-	};
-	return (
-		JSON.stringify(canonical(approved)) ===
-		JSON.stringify(canonical(downloaded))
-	);
+	return manifestValueEqual(approved, downloaded);
 }
 
 async function completeInstall(
