@@ -1866,8 +1866,106 @@ export async function decodePageBundleStream(
 
 const WS_HANDOFF_TOKEN_RE = /^[0-9a-f]{32}$/;
 
+function fastNormalizeWsHandoffUrl(raw: string): string | null {
+	const len = raw.length;
+	let hostStart = 0;
+	if (len > 7 && raw.charCodeAt(0) === 119 && raw.charCodeAt(1) === 115) {
+		if (
+			raw.charCodeAt(2) === 115 &&
+			raw.charCodeAt(3) === 58 &&
+			raw.charCodeAt(4) === 47 &&
+			raw.charCodeAt(5) === 47
+		) {
+			hostStart = 6;
+		} else if (
+			raw.charCodeAt(2) === 58 &&
+			raw.charCodeAt(3) === 47 &&
+			raw.charCodeAt(4) === 47
+		) {
+			hostStart = 5;
+		}
+	}
+	if (!hostStart) return null;
+
+	let i = hostStart;
+	let lastDot = hostStart - 1;
+	let labelStart = hostStart;
+	while (i < len) {
+		const c = raw.charCodeAt(i);
+		if (c === 47) break;
+		if (c === 46) {
+			if (i === labelStart || raw.charCodeAt(i - 1) === 45) return null;
+			lastDot = i;
+			labelStart = i + 1;
+		} else if (c === 45) {
+			if (i === labelStart) return null;
+			if (
+				i === labelStart + 2 &&
+				raw.charCodeAt(i - 2) === 120 &&
+				raw.charCodeAt(i - 1) === 110 &&
+				i + 1 < len &&
+				raw.charCodeAt(i + 1) === 45
+			) {
+				return null;
+			}
+		} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) {
+			return null;
+		}
+		i++;
+	}
+	if (
+		i >= len ||
+		i <= hostStart ||
+		lastDot <= hostStart ||
+		lastDot + 1 >= i ||
+		raw.charCodeAt(i - 1) === 45
+	) {
+		return null;
+	}
+	const tld0 = raw.charCodeAt(lastDot + 1);
+	if (tld0 < 97 || tld0 > 122) return null;
+
+	let inQuery = false;
+	for (let j = i; j < len; j++) {
+		const c = raw.charCodeAt(j);
+		if (c === 35) return raw.slice(0, j);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 37 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		) {
+			return null;
+		}
+		if (c === 63) {
+			inQuery = true;
+			continue;
+		}
+		if (!inQuery && c === 46 && raw.charCodeAt(j - 1) === 47) {
+			const next = j + 1 < len ? raw.charCodeAt(j + 1) : 0;
+			if (next === 0 || next === 47 || next === 63 || next === 35) return null;
+			if (next === 46) {
+				const next2 = j + 2 < len ? raw.charCodeAt(j + 2) : 0;
+				if (next2 === 0 || next2 === 47 || next2 === 63 || next2 === 35) {
+					return null;
+				}
+			}
+		}
+	}
+	return raw;
+}
+
 /** Normalize a WebSocket URL for handoff lookup (lowercase scheme/host, strip hash). */
 export function normalizeWsHandoffUrl(raw: string): string | null {
+	const fast = fastNormalizeWsHandoffUrl(raw);
+	if (fast !== null) return fast;
 	try {
 		const parsed = new URL(raw);
 		if (parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') {
