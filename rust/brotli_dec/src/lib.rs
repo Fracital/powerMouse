@@ -8,10 +8,60 @@
 //! - `out_len() -> usize`
 //! - `reset_out()`
 
-use std::io::Read;
+use std::io::{self, Write};
 
-const CHUNK_BYTES: usize = 16 * 1024;
-const RING_BYTES: usize = 32 * 1024;
+struct LimitedWriter<'a> {
+    out: &'a mut Vec<u8>,
+    max_out: usize,
+    exceeded: bool,
+}
+
+impl Write for LimitedWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let next_len = match self.out.len().checked_add(buf.len()) {
+            Some(v) => v,
+            None => {
+                self.exceeded = true;
+                return Err(io::Error::new(io::ErrorKind::Other, "max_out exceeded"));
+            }
+        };
+        if next_len > self.max_out {
+            self.exceeded = true;
+            return Err(io::Error::new(io::ErrorKind::Other, "max_out exceeded"));
+        }
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Decompress Brotli bytes directly into `out`, clearing it first and reusing
+/// its existing capacity while enforcing `max_out` before allocating past the
+/// cap.
+///
+/// Error codes:
+/// - `-1`: corrupt or truncated Brotli stream
+/// - `-2`: decoded output exceeds `max_out`
+pub fn decompress_into(input: &[u8], max_out: usize, out: &mut Vec<u8>) -> Result<(), i32> {
+    out.clear();
+    let mut reader = input;
+    let mut writer = LimitedWriter {
+        out,
+        max_out,
+        exceeded: false,
+    };
+    match brotli_decompressor::BrotliDecompress(&mut reader, &mut writer) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let code = if writer.exceeded { -2 } else { -1 };
+            writer.out.clear();
+            Err(code)
+        }
+    }
+}
 
 /// Decompress Brotli bytes into a new `Vec<u8>`, enforcing `max_out` before
 /// allocating the full stream.
@@ -21,29 +71,13 @@ const RING_BYTES: usize = 32 * 1024;
 /// - `-2`: decoded output exceeds `max_out`
 pub fn decompress_slice(input: &[u8], max_out: usize) -> Result<Vec<u8>, i32> {
     let mut out = Vec::new();
-    let mut reader = brotli_decompressor::Decompressor::new(input, RING_BYTES);
-    let mut scratch = [0u8; CHUNK_BYTES];
-    loop {
-        match reader.read(&mut scratch) {
-            Ok(0) => return Ok(out),
-            Ok(n) => {
-                let next_len = match out.len().checked_add(n) {
-                    Some(v) => v,
-                    None => return Err(-2),
-                };
-                if next_len > max_out {
-                    return Err(-2);
-                }
-                out.extend_from_slice(&scratch[..n]);
-            }
-            Err(_) => return Err(-1),
-        }
-    }
+    decompress_into(input, max_out, &mut out)?;
+    Ok(out)
 }
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_abi {
-    use super::decompress_slice;
+    use super::decompress_into;
     use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
     use std::cell::RefCell;
     use std::slice;
@@ -117,13 +151,12 @@ mod wasm_abi {
 
         OUT_BUF.with(|buf| {
             let mut out = buf.borrow_mut();
-            out.clear();
-            match decompress_slice(input, max_out) {
-                Ok(decoded) => {
-                    *out = decoded;
-                    0
+            match decompress_into(input, max_out, &mut out) {
+                Ok(()) => 0,
+                Err(code) => {
+                    out.clear();
+                    code
                 }
-                Err(code) => code,
             }
         })
     }
@@ -9824,6 +9857,29 @@ mod tests {
                 assert!(out.len() <= cap, "output exceeded cap on iter {i}");
             }
         }
+    }
+
+    #[test]
+    fn decompress_into_reuses_capacity_and_clears_on_error() {
+        let mut out = Vec::with_capacity(4096);
+        let initial_cap = out.capacity();
+        let initial_ptr = out.as_ptr();
+        decompress_into(BROTLI_32_A, 1024, &mut out).expect("valid stream");
+        assert_eq!(out, vec![b'A'; 32]);
+        assert_eq!(out.capacity(), initial_cap);
+        assert_eq!(out.as_ptr(), initial_ptr);
+
+        assert_eq!(decompress_into(BROTLI_32_A, 16, &mut out), Err(-2));
+        assert!(out.is_empty());
+        assert_eq!(out.capacity(), initial_cap);
+        assert_eq!(out.as_ptr(), initial_ptr);
+
+        decompress_into(BROTLI_EMPTY, 0, &mut out).expect("empty stream");
+        assert!(out.is_empty());
+        assert_eq!(out.capacity(), initial_cap);
+
+        assert_eq!(decompress_into(&[0xff, 0xff], 1024, &mut out), Err(-1));
+        assert!(out.is_empty());
     }
 
     #[cfg(target_arch = "wasm32")]
