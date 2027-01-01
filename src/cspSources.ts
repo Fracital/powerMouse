@@ -94,7 +94,7 @@ function schemeMatches(allowed: string, scheme: string): boolean {
 }
 
 const HOST_SOURCE =
-	/^(?:([a-z][a-z0-9+.-]*):\/\/)?(\*|\*\.[^:/]+|[^*:/]+)(?::(\*|\d+))?(\/[^?#]*)?$/i;
+	/^(?:([a-z][a-z0-9+.-]*):\/\/)?(\*|\[[0-9a-f:.]+\]|\*\.[^:/]+|[^*:/]+)(?::(\*|\d+))?(\/[^?#]*)?$/i;
 
 interface UrlFacts {
 	protocol: string;
