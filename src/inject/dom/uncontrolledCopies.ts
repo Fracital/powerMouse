@@ -15,6 +15,7 @@ import {
 	SEALER_ROUTE,
 	SYNC_RELAY_ROUTE,
 } from '../../transport/messages';
+import { fastCanonicalOrigin } from '../../urlShape';
 import { opaqueCopy, opaqueMarked } from '../modules/Fetch';
 import { usePrototype } from '../modules/Proxy';
 import { scopePrefix, unrouteURL } from '../modules/Unroute';
@@ -208,7 +209,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 				).every((loaded) => loaded);
 				return true;
 			},
-			`${new URL(scopePrefix(moduleClient)).origin}${moduleClient.directory}${SEALER_ROUTE}`,
+			`${fastCanonicalOrigin(scopePrefix(moduleClient)) ?? new URL(scopePrefix(moduleClient)).origin}${moduleClient.directory}${SEALER_ROUTE}`,
 			{
 				worker: moduleClient.browserRefuses('worker-src', 'blob:'),
 				fetch: moduleClient.browserRefuses('connect-src', 'blob:'),

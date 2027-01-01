@@ -5,6 +5,7 @@
 // its frames' `src` as the page wrote them, and nothing of what is not the
 // page's (the host's page, the controller's frame, the proxy's own workers),
 // whose parts leave the breakdown and their bytes the total.
+import { fastCanonicalOrigin } from '../../urlShape';
 import { scopePrefix, unrouteURL } from '../modules/Unroute';
 import type DocumentClient from './Client';
 import { nativeQuery } from './longEntryNatives';
@@ -20,7 +21,8 @@ const ID_ARG: [string] = ['id'];
 export function measuredMemory(
 	client: DocumentClient,
 ): (measured: unknown) => unknown {
-	const origin = new URL(scopePrefix(client)).origin;
+	const scope = scopePrefix(client);
+	const origin = fastCanonicalOrigin(scope) ?? new URL(scope).origin;
 	let docs: Document[] | null = null;
 	let prefix = '';
 	/**

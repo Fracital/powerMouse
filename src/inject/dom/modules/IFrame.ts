@@ -4,6 +4,7 @@ import { FRESH_FRAME_EVENT } from '../../../freshFrame';
 import { routeHTML } from '../../../rewriteHTML';
 import StompURL from '../../../StompURL';
 import { CSP_FACTS, FRESH_RETURN_ROUTE } from '../../../transport/messages';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import { isLinkRoute } from '../../../visited';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
@@ -872,8 +873,9 @@ export default class IFrameModule extends Module<DocumentClient> {
 				}
 				let told: Promise<unknown>;
 				try {
+					const prefix = scopePrefix(client);
 					told = teller.nativeFetch(
-						`${new URL(scopePrefix(client)).origin}${teller.directory}${FRESH_RETURN_ROUTE}`,
+						`${fastCanonicalOrigin(prefix) ?? new URL(prefix).origin}${teller.directory}${FRESH_RETURN_ROUTE}`,
 						{
 							method: 'POST',
 							body: routed,

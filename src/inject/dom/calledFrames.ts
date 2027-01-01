@@ -270,7 +270,7 @@ export function calledFrames(
 		global.Event.prototype,
 		'target',
 	)!.get!;
-	const origin = new URL(page).origin;
+	const origin = fastCanonicalOrigin(page) ?? new URL(page).origin;
 	// the call page of this document's frames: the same page, numbered by
 	// its depth below the tab's frame. A frame may not load the URL of more
 	// than one of its ancestors (Chrome's recursion check, fragments aside),

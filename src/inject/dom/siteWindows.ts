@@ -11,6 +11,7 @@ import type { HopPolicy, ScriptFacts } from '../../csp';
 import { parseNestedMark } from '../../partition';
 import { nestedMarkOf } from '../../rewriteHTML';
 import { slotLibraryName, type SlotShare } from '../../slotShare';
+import { fastCanonicalOrigin } from '../../urlShape';
 import { BUILD } from '../../version';
 import { catchRequiredArguments } from '../modules/Proxy';
 import { OwnWeakMap } from '../ownCollections';
@@ -636,12 +637,18 @@ function makeSiteWindows() {
 				: [];
 		let to = requested === undefined ? '/' : String(requested);
 		if (to === '/') to = client.origin;
-		else if (to !== '*')
-			try {
-				to = new URL(to).origin;
-			} catch (error) {
-				throw invalidTargetOrigin(client.global, to);
+		else if (to !== '*') {
+			const fast = fastCanonicalOrigin(to);
+			if (fast !== null) {
+				to = fast;
+			} else {
+				try {
+					to = new URL(to).origin;
+				} catch (error) {
+					throw invalidTargetOrigin(client.global, to);
+				}
 			}
+		}
 		// the window's own (cross-origin) postMessage: this realm's would
 		// post to this window, whatever it is called on
 		Reflect.apply(

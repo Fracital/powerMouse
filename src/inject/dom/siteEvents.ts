@@ -8,6 +8,7 @@
 // never evaluates the parts.
 import { namedRefusal } from '../../refusalName';
 import type { NavigationHintMessage } from '../../transport/messages';
+import { fastCanonicalOrigin } from '../../urlShape';
 import { routedPrefix, unrouteURL } from '../modules/Unroute';
 import type DocumentClient from './Client';
 import type { AcrossNavigation } from './Client';
@@ -133,10 +134,15 @@ export function onOwnSlot(
 	const sites = client.sites;
 	if (!sites || value.indexOf('://') === -1) return { value, slot: false };
 	let origin: string;
-	try {
-		origin = new URL(value).origin;
-	} catch (error) {
-		return { value, slot: false };
+	const fast = fastCanonicalOrigin(value);
+	if (fast !== null) {
+		origin = fast;
+	} else {
+		try {
+			origin = new URL(value).origin;
+		} catch (error) {
+			return { value, slot: false };
+		}
 	}
 	const prefix = routedPrefix(client);
 	const schemeEnd = prefix.indexOf('://');
