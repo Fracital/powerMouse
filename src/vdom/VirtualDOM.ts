@@ -2390,8 +2390,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		return true;
 	}
 
-	compareDocumentPosition(other: VirtualNode): number {
+	compareDocumentPosition(other: VirtualNode | null): number {
 		if (this === other) return 0;
+		if (!other || typeof other !== 'object') {
+			return 1 | 32 | 2;
+		}
 		const pathA: VirtualNode[] = [this];
 		for (let cur = this._parentNode; cur; cur = cur._parentNode) {
 			pathA.push(cur);
