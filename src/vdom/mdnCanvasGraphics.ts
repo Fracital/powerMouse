@@ -4567,7 +4567,7 @@ export class VirtualCanvasRenderingContext2D {
 							u32[pIdx] = packedSrc;
 						} else {
 							const na = clampByte(srcA * (1 - da / 255) * 255);
-							u32[pIdx] = na === 0 ? 0 : ((na << 24) | rgb) >>> 0;
+							u32[pIdx] = ((na << 24) | rgb) >>> 0;
 						}
 					}
 				}
@@ -4788,7 +4788,7 @@ export class VirtualCanvasRenderingContext2D {
 							u32[pIdx] = packedSrc;
 						} else {
 							const na = clampByte(da * srcA);
-							u32[pIdx] = na === 0 ? 0 : ((na << 24) | rgb) >>> 0;
+							u32[pIdx] = ((na << 24) | rgb) >>> 0;
 						}
 					}
 				}
@@ -4944,7 +4944,7 @@ export class VirtualCanvasRenderingContext2D {
 						const da = dp >>> 24;
 						if (da === 0) continue;
 						const na = clampByte(da * keep);
-						u32[pIdx] = na === 0 ? 0 : ((na << 24) | (dp & 0x00ffffff)) >>> 0;
+						u32[pIdx] = ((na << 24) | (dp & 0x00ffffff)) >>> 0;
 					}
 				}
 				return;
@@ -6681,8 +6681,7 @@ export class VirtualCanvasRenderingContext2D {
 										dstU32[di] = 0;
 									} else {
 										const na = clampByte(da * keep);
-										dstU32[di] =
-											na === 0 ? 0 : ((na << 24) | (dp & 0x00ffffff)) >>> 0;
+										dstU32[di] = ((na << 24) | (dp & 0x00ffffff)) >>> 0;
 									}
 								}
 								srcRowPx += imgW;

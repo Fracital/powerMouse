@@ -322,3 +322,44 @@ test('drawImage 1:1 destination-out and lighter u32 fast paths match _blendPixel
 		}
 	}
 });
+
+test('destination-out preserves RGB when keep > 0 and da > 0 even if clampByte(da * keep) === 0', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 16;
+	const h = 16;
+	const src = new VirtualOffscreenCanvas(w, h);
+	const sCtx = src.getContext('2d');
+	// sa = 254/255 so keep = 1/255 > 0.
+	const sBuf = sCtx.canvas.getPixelBuffer();
+	for (let i = 0; i < w * h * 4; i += 4) {
+		sBuf[i] = 10;
+		sBuf[i + 1] = 20;
+		sBuf[i + 2] = 30;
+		sBuf[i + 3] = 254;
+	}
+
+	const makeDst = () => {
+		const c = new VirtualOffscreenCanvas(w, h);
+		const ctx = c.getContext('2d');
+		const dBuf = c.getPixelBuffer();
+		for (let i = 0; i < w * h * 4; i += 4) {
+			dBuf[i] = 185;
+			dBuf[i + 1] = 90;
+			dBuf[i + 2] = 45;
+			dBuf[i + 3] = 100;
+		}
+		ctx.globalCompositeOperation = 'destination-out';
+		return { c, ctx };
+	};
+
+	const fast = makeDst();
+	fast.ctx.drawImage(src, 0, 0);
+
+	const ref = makeDst();
+	for (let i = 0; i < w * h * 4; i += 4) {
+		ref.ctx._blendPixel(i, 10, 20, 30, 254 / 255);
+	}
+	assert.deepEqual(fast.c.getPixelBuffer(), ref.c.getPixelBuffer());
+	assert.equal(fast.c.getPixelBuffer()[0], 185);
+	assert.equal(fast.c.getPixelBuffer()[3], 0);
+});
