@@ -386,6 +386,7 @@ function browserDisposition(
 	url: URL,
 	navigation: boolean,
 ): string | null {
+	if (!navigation && !pastASCII(value)) return null;
 	const parts = parameters(value);
 	let hasExtended = false;
 	let plain = -1;
