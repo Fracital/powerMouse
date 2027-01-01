@@ -6016,16 +6016,17 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get options(): VirtualElement[] {
 		if (this.localName !== 'select') return [];
-		const ver = this._ownerDocument
-			? this._ownerDocument._layoutMutationVersion
-			: this._childListVer;
-		if (this._optionsCache !== null && this._optionsCacheVer === ver) {
-			return this._optionsCache;
+		if (this._ownerDocument && this.isConnected) {
+			const ver = this._ownerDocument._layoutMutationVersion;
+			if (this._optionsCache !== null && this._optionsCacheVer === ver) {
+				return this._optionsCache;
+			}
+			const opts = getElementsByTagNameIn(this, 'option');
+			this._optionsCache = opts;
+			this._optionsCacheVer = ver;
+			return opts;
 		}
-		const opts = getElementsByTagNameIn(this, 'option');
-		this._optionsCache = opts;
-		this._optionsCacheVer = ver;
-		return opts;
+		return getElementsByTagNameIn(this, 'option');
 	}
 
 	get selectedIndex(): number {
