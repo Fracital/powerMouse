@@ -97,14 +97,17 @@ export function compileDomainMatcher(
 	const exact = new Set<string>();
 	const suffixes: string[] = [];
 	for (const raw of patterns) {
+		const trimmed = raw.trim().toLowerCase();
+		if (trimmed.startsWith('*.')) {
+			const rest = normalizeHost(trimmed.slice(2));
+			if (rest) suffixes.push(`.${rest}`);
+			continue;
+		}
 		const norm = normalizeHost(raw);
 		if (!norm) continue;
 		if (norm === '*')
 			return (hostname: string) => normalizeHost(hostname) !== '';
-		if (norm.startsWith('*.')) {
-			const rest = norm.slice(1);
-			if (rest.length > 1) suffixes.push(rest);
-		} else if (norm.startsWith('.')) {
+		if (norm.startsWith('.')) {
 			if (norm.length > 1) suffixes.push(norm);
 		} else {
 			exact.add(norm);
