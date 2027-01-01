@@ -707,6 +707,7 @@ function hostOf(url: string): string {
 
 /** a URL, or null when the string is not one (for the shields key, computed per request) */
 function urlOrNull(value: string): URL | null {
+	if (!value || value.indexOf(':') === -1) return null;
 	try {
 		return new URL(value);
 	} catch (error) {
@@ -10570,7 +10571,7 @@ export function registerRewrites(
 		// the referrer names. The redirect here is the worker's own, like the
 		// link route's (HOPS_MARKER)
 		let location = target;
-		if (serverRequest.method === 'GET')
+		if (serverRequest.method === 'GET' && serverRequest.referrer)
 			try {
 				const from = new URL(serverRequest.referrer);
 				if (
