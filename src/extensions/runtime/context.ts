@@ -6,7 +6,7 @@
 // where every context lived in the host page; here each is in its own
 // document and they meet on a BroadcastChannel.
 import { EXTENSION_BUS_PREFIX } from '../../transport/messages';
-import { canonicalHttpSpan } from '../../urlShape';
+import { canonicalHttpSpan, fastCanonicalOrigin } from '../../urlShape';
 import { displayExtensionURL } from '../origin';
 import {
 	EXTENSION_API_ROUTE,
@@ -638,10 +638,15 @@ export class Context {
 			this.#displayUrl = displayExtensionURL(this.url);
 		if (this.#senderOrigin === undefined) {
 			if (this.kind === 'content') {
-				try {
-					this.#senderOrigin = new URL(this.url).origin;
-				} catch (error) {
-					this.#senderOrigin = 'null';
+				const fast = fastCanonicalOrigin(this.url);
+				if (fast !== null) {
+					this.#senderOrigin = fast;
+				} else {
+					try {
+						this.#senderOrigin = new URL(this.url).origin;
+					} catch (error) {
+						this.#senderOrigin = 'null';
+					}
 				}
 			} else {
 				this.#senderOrigin = `chrome-extension://${this.ext.id}`;

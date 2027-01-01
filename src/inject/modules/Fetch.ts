@@ -5,6 +5,7 @@ import {
 	routeXHR,
 } from '../../routeURL';
 import StompURL, { urlLike } from '../../StompURL';
+import { fastCanonicalOrigin } from '../../urlShape';
 import {
 	ABORT_HEADER,
 	BYTES_MARKER,
@@ -738,6 +739,8 @@ export default class FetchModule extends Module<Client> {
 							Reflect.apply(nativeEventTarget, that, []) as EventSource,
 						);
 						if (url === undefined) return origin;
+						const fast = fastCanonicalOrigin(url);
+						if (fast !== null) return fast;
 						try {
 							return new URL(url).origin;
 						} catch {
@@ -1105,10 +1108,15 @@ export default class FetchModule extends Module<Client> {
 				// went through another origin (a redirect back is tainted too)
 				const own = client.opaqueRequests ? 'null' : client.url.url.origin;
 				let finalOrigin = 'null';
-				try {
-					finalOrigin = new URL(pageURL).origin;
-				} catch (error) {
-					// no URL: as another origin's
+				const fastFinal = fastCanonicalOrigin(pageURL);
+				if (fastFinal !== null) {
+					finalOrigin = fastFinal;
+				} else {
+					try {
+						finalOrigin = new URL(pageURL).origin;
+					} catch (error) {
+						// no URL: as another origin's
+					}
 				}
 				const type = Reflect.apply(nativeResponseType, res, []);
 				const effectiveBasic =

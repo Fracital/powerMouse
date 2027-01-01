@@ -200,13 +200,15 @@ export function fastCanonicalHost(url: string): string | null {
 
 /**
  * Return the origin for a canonical lowercase `http://`, `https://`, `ws://`,
- * or `wss://` URL without allocating a `URL` instance, or `null` when full
- * `URL` parsing is required (ports, uppercase, IPv4/numeric/hex, userinfo,
- * other schemes).
+ * or `wss://` URL (including valid numeric ports 0..65535, stripping default
+ * ports 80/443) without allocating a `URL` instance, or `null` when full
+ * `URL` parsing is required (uppercase, IPv4/numeric/hex, IPv6, userinfo,
+ * leading-zero non-default ports, invalid/empty ports, other schemes).
  */
 export function fastCanonicalOrigin(url: string): string | null {
 	const len = url.length;
 	let hostStart = 0;
+	let defaultPort = 0;
 	const c0 = url.charCodeAt(0);
 	if (
 		c0 === 104 &&
@@ -220,32 +222,58 @@ export function fastCanonicalOrigin(url: string): string | null {
 			url.charCodeAt(5) === 58 &&
 			url.charCodeAt(6) === 47 &&
 			url.charCodeAt(7) === 47
-		)
+		) {
 			hostStart = 8;
-		else if (
+			defaultPort = 443;
+		} else if (
 			url.charCodeAt(4) === 58 &&
 			url.charCodeAt(5) === 47 &&
 			url.charCodeAt(6) === 47
-		)
+		) {
 			hostStart = 7;
+			defaultPort = 80;
+		}
 	} else if (c0 === 119 && len > 6 && url.charCodeAt(1) === 115) {
 		if (
 			url.charCodeAt(2) === 115 &&
 			url.charCodeAt(3) === 58 &&
 			url.charCodeAt(4) === 47 &&
 			url.charCodeAt(5) === 47
-		)
+		) {
 			hostStart = 6;
-		else if (
+			defaultPort = 443;
+		} else if (
 			url.charCodeAt(2) === 58 &&
 			url.charCodeAt(3) === 47 &&
 			url.charCodeAt(4) === 47
-		)
+		) {
 			hostStart = 5;
+			defaultPort = 80;
+		}
 	}
 	if (!hostStart) return null;
-	const end = canonicalHostEnd(url, hostStart);
+	const end = canonicalHostEnd(url, hostStart, true);
 	if (!end) return null;
+	if (end < len && url.charCodeAt(end) === 58) {
+		let p = end + 1;
+		if (p >= len) return null;
+		const firstDigit = url.charCodeAt(p);
+		let port = 0;
+		let digits = 0;
+		while (p < len) {
+			const c = url.charCodeAt(p);
+			if (c === 47 || c === 63 || c === 35) break;
+			if (c < 48 || c > 57) return null;
+			port = port * 10 + (c - 48);
+			if (port > 65535) return null;
+			digits++;
+			p++;
+		}
+		if (digits === 0) return null;
+		if (port === defaultPort) return url.slice(0, end);
+		if (firstDigit === 48) return null;
+		return p === len ? url : url.slice(0, p);
+	}
 	return end === len ? url : url.slice(0, end);
 }
 
