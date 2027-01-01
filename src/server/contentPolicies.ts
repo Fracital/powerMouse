@@ -187,19 +187,20 @@ export function workerReportAllowed(
 		return false;
 	}
 	if (typeof report !== 'object' || report === null) return false;
-	const keys = Object.keys(report);
-	const members = (report as Record<string, unknown>)['csp-report'];
-	if (
-		keys.length !== 1 ||
-		typeof members !== 'object' ||
-		members === null ||
-		Array.isArray(members)
-	)
+	const reportRecord = report as Record<string, unknown>;
+	const members = reportRecord['csp-report'];
+	if (typeof members !== 'object' || members === null || Array.isArray(members))
 		return false;
+	for (const key in reportRecord) {
+		if (
+			Object.prototype.hasOwnProperty.call(reportRecord, key) &&
+			key !== 'csp-report'
+		)
+			return false;
+	}
 	const memberRecord = members as Record<string, unknown>;
-	const memberKeys = Object.keys(memberRecord);
-	for (let i = 0; i < memberKeys.length; i++) {
-		const key = memberKeys[i];
+	for (const key in memberRecord) {
+		if (!Object.prototype.hasOwnProperty.call(memberRecord, key)) continue;
 		const value = memberRecord[key];
 		if (
 			!isWorkerReportMember(key) ||

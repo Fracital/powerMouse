@@ -65,9 +65,8 @@ async function accountsOf(
 	const kept = record(await keptValue(accountsKey(top, rp, idp)));
 	const out: Record<string, number> = Object.create(null);
 	if (kept !== EMPTY_RECORD) {
-		const keys = Object.keys(kept);
-		for (let i = 0; i < keys.length; i++) {
-			const id = keys[i];
+		for (const id in kept) {
+			if (!Object.prototype.hasOwnProperty.call(kept, id)) continue;
 			const at = kept[id];
 			if (typeof at === 'number' && Number.isFinite(at)) out[id] = at;
 		}

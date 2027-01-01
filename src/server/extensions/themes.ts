@@ -58,12 +58,14 @@ export function themeManifest(manifest: Manifest): {
 } {
 	const kept: Record<string, unknown> = {};
 	const warnings: string[] = [];
-	for (const key of Object.keys(manifest))
+	for (const key in manifest) {
+		if (!Object.prototype.hasOwnProperty.call(manifest, key)) continue;
 		if (isThemeKey(key)) kept[key] = manifest[key];
 		else
 			warnings.push(
 				`"${key}" is ignored: a theme runs no code and has no permissions`,
 			);
+	}
 	return { manifest: kept as Manifest, warnings };
 }
 
