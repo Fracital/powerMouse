@@ -14476,13 +14476,20 @@ function parseHTMLInto(
 					pos += 6;
 					continue;
 				}
-				const end = html.indexOf('-->', pos + 4);
+				const endNormal = html.indexOf('-->', pos + 4);
+				const endBang = html.indexOf('--!>', pos + 4);
+				let end = endNormal;
+				let closeLen = 3;
+				if (endBang >= 0 && (endNormal < 0 || endBang < endNormal)) {
+					end = endBang;
+					closeLen = 4;
+				}
 				if (end < 0) {
 					target.appendChild(commentDoc.createComment(html.slice(pos + 4)));
 					break;
 				}
 				target.appendChild(commentDoc.createComment(html.slice(pos + 4, end)));
-				pos = end + 3;
+				pos = end + closeLen;
 				continue;
 			}
 
