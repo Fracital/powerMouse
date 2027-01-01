@@ -13250,6 +13250,20 @@ export class VirtualCanvasRenderingContext2D {
 						lutB[d] = blendChannel(compOp, dn, sbN) * 255;
 					}
 				}
+				const opaqueNoClip = srcAlpha === 1 && !clipMask;
+				let lutRu8: Uint8Array | null = null;
+				let lutGu8: Uint8Array | null = null;
+				let lutBu8: Uint8Array | null = null;
+				if (opaqueNoClip) {
+					lutRu8 = new Uint8Array(256);
+					lutGu8 = new Uint8Array(256);
+					lutBu8 = new Uint8Array(256);
+					for (let d = 0; d < 256; d++) {
+						lutRu8[d] = clampByte(lutR[d]);
+						lutGu8[d] = clampByte(lutG[d]);
+						lutBu8[d] = clampByte(lutB[d]);
+					}
+				}
 				for (let y = yStart; y <= yEnd; y++) {
 					const sy = y + 0.5;
 					crossX.length = 0;
@@ -13290,6 +13304,22 @@ export class VirtualCanvasRenderingContext2D {
 							if (clipRect[2] < xEnd) xEnd = clipRect[2];
 						}
 						if (xStart > xEnd) continue;
+						if (lutRu8 && lutGu8 && lutBu8) {
+							let x = xStart;
+							for (; x <= xEnd; x++) {
+								const pIdx = rowBase + x;
+								const dp = dstU32[pIdx];
+								if (dp >>> 24 !== 255) break;
+								dstU32[pIdx] =
+									(0xff000000 |
+										(lutBu8[(dp >>> 16) & 255] << 16) |
+										(lutGu8[(dp >>> 8) & 255] << 8) |
+										lutRu8[dp & 255]) >>>
+									0;
+							}
+							if (x > xEnd) continue;
+							xStart = x;
+						}
 						for (let x = xStart; x <= xEnd; x++) {
 							const pIdx = rowBase + x;
 							if (clipMask && clipMask[pIdx] === 0) continue;
