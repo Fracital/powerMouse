@@ -16088,6 +16088,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2966_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2966_2966;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<summary><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s466\"></slot></template></dialog></summary>",
+			"<abbr data-m765=\"&#xD83E;&#xE037;&#xE0B4;&amp;&lt;&gt;&quot;&apos;\" data-n765=\"\u{02fc}\u{280e}\u{1f837}\"></abbr>",
+			"<col/><time datetime=\"2027-01-03\">v466</time><link rel=\"alternate\" href=\"/atom.xml\"/><input type=\"tel\"/><meta name=\"twitter:title\"/>",
+			"<svg><g><polygon points=\"0,1 4,0 7,5\" stroke=\"lime\" fill=\"none\"/></g></svg>",
+			"<script>const r1366=\"</script><noscript></noscript>\";</script><style>ol{content:\"</style>\"}</style>",
+			"<textarea><dfn>raw1366</dfn></textarea><title>t466</title><iframe srcdoc=\"<rt>s1366</rt>\"></iframe>",
+			"<source type=\"open&#x466",
+			"</summary",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
