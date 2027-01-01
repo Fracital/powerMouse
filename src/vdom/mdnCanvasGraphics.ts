@@ -11080,6 +11080,82 @@ export class VirtualCanvasRenderingContext2D {
 						0;
 					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				}
+			} else if (drawOp === 'darken') {
+				for (; col < spanW; col++) {
+					const ix = ixLut[col];
+					if (ix < 0) continue;
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + ix];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = sr < dr ? sr : dr;
+					const g = sg < dg ? sg : dg;
+					const b = sb < db ? sb : db;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (drawOp === 'lighten') {
+				for (; col < spanW; col++) {
+					const ix = ixLut[col];
+					if (ix < 0) continue;
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + ix];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = sr > dr ? sr : dr;
+					const g = sg > dg ? sg : dg;
+					const b = sb > db ? sb : db;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (drawOp === 'difference') {
+				for (; col < spanW; col++) {
+					const ix = ixLut[col];
+					if (ix < 0) continue;
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + ix];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = sr > dr ? sr - dr : dr - sr;
+					const g = sg > dg ? sg - dg : dg - sg;
+					const b = sb > db ? sb - db : db - sb;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (drawOp === 'exclusion') {
+				for (; col < spanW; col++) {
+					const ix = ixLut[col];
+					if (ix < 0) continue;
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + ix];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+					const g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+					const b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
 			}
 		}
 		for (; col < spanW; col++) {
@@ -11478,7 +11554,15 @@ export class VirtualCanvasRenderingContext2D {
 						? 1
 						: drawOp === 'overlay'
 							? 2
-							: -1
+							: drawOp === 'darken'
+								? 3
+								: drawOp === 'lighten'
+									? 4
+									: drawOp === 'difference'
+										? 5
+										: drawOp === 'exclusion'
+											? 6
+											: -1
 				: -1;
 		for (let row = clipY0; row < clipY1; row++) {
 			let col = 0;
@@ -11546,6 +11630,74 @@ export class VirtualCanvasRenderingContext2D {
 							: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
 							0.5) |
 						0;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (fastOp === 3) {
+				for (; col < copyW; col++) {
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + col];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = sr < dr ? sr : dr;
+					const g = sg < dg ? sg : dg;
+					const b = sb < db ? sb : db;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (fastOp === 4) {
+				for (; col < copyW; col++) {
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + col];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = sr > dr ? sr : dr;
+					const g = sg > dg ? sg : dg;
+					const b = sb > db ? sb : db;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (fastOp === 5) {
+				for (; col < copyW; col++) {
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + col];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = sr > dr ? sr - dr : dr - sr;
+					const g = sg > dg ? sg - dg : dg - sg;
+					const b = sb > db ? sb - db : db - sb;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (fastOp === 6) {
+				for (; col < copyW; col++) {
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + col];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+					const g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+					const b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
 					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				}
 			}
