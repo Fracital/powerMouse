@@ -217,7 +217,13 @@ import {
 	type EncodedBytes,
 	type ResponseFacts,
 } from '../transport/responseFacts';
-import { fragmentOf, queryOf, withQuery } from '../urlShape';
+import {
+	fastCanonicalOrigin,
+	fastHttpStripHash,
+	fragmentOf,
+	queryOf,
+	withQuery,
+} from '../urlShape';
 import {
 	normalizeHeadlessUA,
 	userAgentIdentity,
@@ -995,6 +1001,8 @@ const REDIRECT_HOP_TTL = 60_000;
 const REDIRECT_HOPS_KEPT = 512;
 
 function redirectKey(client: string, referrer: string, target: string): string {
+	const stripped = fastHttpStripHash(target);
+	if (stripped !== null) return `${client}\n${referrer}\n${stripped}`;
 	const url = new URL(target);
 	url.hash = '';
 	return `${client}\n${referrer}\n${url.href}`;
@@ -1011,7 +1019,9 @@ function rememberRedirect(
 	for (const [key, entry] of redirectHops)
 		if (now - entry.at > REDIRECT_HOP_TTL) redirectHops.delete(key);
 	try {
-		const key = redirectKey(client, referrer, new URL(location, base).href);
+		const target = new URL(location, base);
+		target.hash = '';
+		const key = `${client}\n${referrer}\n${target.href}`;
 		redirectHops.delete(key);
 		if (redirectHops.size >= REDIRECT_HOPS_KEPT) {
 			const oldest = redirectHops.keys().next().value;
@@ -1143,7 +1153,7 @@ export async function siteDeparture(
 			: '';
 	const policy = returned?.policy ?? request.referrerPolicy;
 	const hop = takeRedirect('', referrer, returned?.url ?? request.url);
-	const own = `${new URL(request.url).origin}/`;
+	const own = `${fastCanonicalOrigin(request.url) ?? new URL(request.url).origin}/`;
 	const hint =
 		takeNavigationHint(real) ??
 		(referrer || hop ? null : await awaitNavigationHint(real, hintWait));
@@ -1220,7 +1230,7 @@ export function siteArrived(
 	real: string,
 	arrival: SiteArrival,
 ) {
-	const origin = new URL(request.url).origin;
+	const origin = fastCanonicalOrigin(request.url) ?? new URL(request.url).origin;
 	const referrer = arrival.referrer ? `${origin}${arrival.referrer}` : '';
 	rememberReturn(request.url, {
 		referrer,
@@ -10348,7 +10358,7 @@ export function registerRewrites(
 	router.routes.set(
 		new RegExp(`^/${FRESH_RETURN_ROUTE}$`),
 		async (request, _resolved, context) => {
-			const origin = new URL(request.url).origin;
+			const origin = fastCanonicalOrigin(request.url) ?? new URL(request.url).origin;
 			const prefix = `${origin}${rewriter.directory}`;
 			try {
 				const to = request.method === 'POST' ? await request.text() : '';
