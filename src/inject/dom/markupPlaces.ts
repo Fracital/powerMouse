@@ -37,7 +37,7 @@ const normalizeCR = (s: string): string => {
  * tag's rest and text (scripting on: a noscript's is text)
  */
 const MARKUP_TEXTS =
-	/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(?:<\/\1(?=[\s/>])[^>]*>|$)/gi;
+	/<!--(?:>|->|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(?:<\/\1(?=[\s/>])[^>]*>|$)/gi;
 /**
  * How far a client's markup is read for its scripts or the handlers of a
  * name: where the next search starts, and the place lines are counted to,
@@ -134,7 +134,7 @@ export function codePlace(
 
 /** a comment, or a start tag: its name and attributes */
 const TAGS =
-	/<!--[\s\S]*?(?:-->|$)|<([a-zA-Z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+	/<!--(?:>|->|[\s\S]*?(?:--!?>|$))|<([a-zA-Z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
 /** the closing tag of each element whose text holds no tags */
 const RAW_CLOSE: Record<string, RegExp> = {
 	script: /<\/script(?=[\s/>])/gi,

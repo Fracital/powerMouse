@@ -394,7 +394,7 @@ function rawCloseRe(tag: string): RegExp {
 
 /** what holds no tags: a comment, or a raw text element's start tag (its text follows) */
 const UNTAGGED =
-	/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+	/<!--(?:>|->|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
 /** what may start a handler attribute */
 const HANDLER_LIKE = /[\s/"']on[a-z]+\s*=/gi;
 /** an attribute and its value, quoted or not */

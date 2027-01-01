@@ -148,7 +148,7 @@ export function noteFormSite(
  * is text) and its <base> start tags, in order
  */
 const MARKUP_BASES =
-	/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/\1(?=[\s/>])[^>]*>|$)|<base(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+	/<!--(?:>|->|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/\1(?=[\s/>])[^>]*>|$)|<base(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
 
 /**
  * Where the page's markup's first <base href> ends (the parsed `base` the

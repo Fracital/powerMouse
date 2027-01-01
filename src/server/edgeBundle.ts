@@ -456,7 +456,7 @@ const HTML_ATTR_ENTITIES: Record<string, string> = Object.assign(
 const HTML_ATTR_ENTITY_RE = /&(?:amp|quot|#39|apos|lt|gt);/gi;
 
 const HTML_SCRIPT_SCAN_RE =
-	/<!--[\s\S]*?-->|<textarea\b[^>]*>[\s\S]*?<\/textarea>|<title\b[^>]*>[\s\S]*?<\/title>|<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+	/<!--(?:>|->|[\s\S]*?(?:--!?>|$))|<textarea\b[^>]*>[\s\S]*?<\/textarea>|<title\b[^>]*>[\s\S]*?<\/title>|<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
 const GLOBAL_ENV_ASSIGN_RE = /\bGLOBAL_ENV\s*=/;
 const CRLF_RE = /\r\n/g;
 const SCRIPT_HAS_TYPE_ATTR_RE = /(?:^|\s)type\s*=/i;
