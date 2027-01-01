@@ -4675,7 +4675,8 @@ function parseAttrDimension(
 }
 
 export class VirtualStyleDeclaration {
-	private props = new Map<string, StylePropertyEntry>();
+	/** @internal */
+	props = new Map<string, StylePropertyEntry>();
 	private syncing = false;
 	private cachedCssText: string | null = null;
 	private _attrDirty = false;
@@ -4864,13 +4865,23 @@ export class VirtualStyleDeclaration {
 	}
 
 	getPropertyValue(name: string): string {
-		const prop = name.startsWith('--') ? name : name.toLowerCase();
-		return this.props.get(prop)?.value ?? '';
+		const hit = this.props.get(name);
+		if (hit !== undefined) return hit.value;
+		if (name.startsWith('--')) return '';
+		const lower = name.toLowerCase();
+		return lower === name ? '' : (this.props.get(lower)?.value ?? '');
 	}
 
 	getPropertyPriority(name: string): string {
-		const prop = name.startsWith('--') ? name : name.toLowerCase();
-		return this.props.get(prop)?.important ? 'important' : '';
+		const hit = this.props.get(name);
+		if (hit !== undefined) return hit.important ? 'important' : '';
+		if (name.startsWith('--')) return '';
+		const lower = name.toLowerCase();
+		return lower === name
+			? ''
+			: this.props.get(lower)?.important
+				? 'important'
+				: '';
 	}
 
 	removeProperty(name: string): string {
@@ -4903,7 +4914,7 @@ function createStyleProxy(element: VirtualElement): VirtualStyleDeclaration {
 	return new Proxy(target, {
 		get(obj, prop, receiver) {
 			if (typeof prop === 'string' && !(prop in obj)) {
-				return obj.getPropertyValue(camelToKebab(prop));
+				return obj.props.get(camelToKebab(prop))?.value ?? '';
 			}
 			const value = Reflect.get(obj, prop, receiver);
 			if (typeof value === 'function') {
