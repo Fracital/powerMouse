@@ -1175,18 +1175,19 @@ function createElementStyleSheet(
 			cssSheet.removeRule(index);
 			syncToElement();
 		},
-		replaceSync(text: string): void {
-			cssSheet.replaceSync(text);
-			syncToElement();
+		replaceSync(_text: string): void {
+			throw new DOMException(
+				"Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets.",
+				'NotAllowedError',
+			);
 		},
-		replace(text: string): Promise<VirtualStyleSheet> {
-			try {
-				cssSheet.replaceSync(text);
-				syncToElement();
-				return Promise.resolve(sheet);
-			} catch (err) {
-				return Promise.reject(err);
-			}
+		replace(_text: string): Promise<VirtualStyleSheet> {
+			return Promise.reject(
+				new DOMException(
+					"Failed to execute 'replace' on 'CSSStyleSheet': Can't call replace on non-constructed CSSStyleSheets.",
+					'NotAllowedError',
+				),
+			);
 		},
 	};
 	Object.setPrototypeOf(sheet, VirtualCSSStyleSheet.prototype);
