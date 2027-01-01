@@ -37,12 +37,34 @@ export function formSubmitted(
 	event?: Event,
 ): (() => void) | null {
 	const global = client.global;
+	const readFormProp = (
+		prop: 'action' | 'method',
+		raw: unknown,
+	): string | null => {
+		if (typeof raw === 'string') return raw;
+		const proto = (global as { HTMLFormElement?: { prototype?: object } })
+			.HTMLFormElement?.prototype;
+		const getter = proto
+			? Reflect.getOwnPropertyDescriptor(proto, prop)?.get
+			: undefined;
+		if (typeof getter === 'function') {
+			try {
+				const value = Reflect.apply(getter, form, []);
+				if (typeof value === 'string') return value;
+			} catch (error) {
+				// fall through to getAttribute
+			}
+		}
+		return nativeElement.getAttribute.call(form, prop);
+	};
 	const hasFormAction = !!submitter?.hasAttribute('formaction');
-	const action = hasFormAction ? submitter!.formAction : form.action;
+	const action = hasFormAction
+		? submitter!.formAction
+		: (readFormProp('action', form.action) ?? '');
 	const method = (
 		(submitter?.hasAttribute('formmethod')
 			? submitter.formMethod
-			: form.method) || 'get'
+			: readFormProp('method', form.method)) || 'get'
 	).toLowerCase();
 	if (method === 'dialog') return null;
 	const actionOwner: Element = hasFormAction ? submitter! : form;
