@@ -2410,15 +2410,40 @@ export interface VirtualXMLHttpRequestOptions {
 
 class VirtualEventEmitter {
 	readonly #listeners = new Map<string, Set<VirtualEventListener>>();
+	readonly #onceListeners = new Map<string, Set<VirtualEventListener>>();
 
-	addEventListener(type: string, listener: VirtualEventListener | null): void {
+	addEventListener(
+		type: string,
+		listener: VirtualEventListener | null,
+		options?: boolean | { once?: boolean; signal?: AbortSignal },
+	): void {
 		if (!listener) return;
+		const opts = options && typeof options === 'object' ? options : undefined;
+		const signal = opts?.signal;
+		if (signal?.aborted) return;
 		let set = this.#listeners.get(type);
 		if (!set) {
 			set = new Set();
 			this.#listeners.set(type, set);
 		}
 		set.add(listener);
+		if (opts?.once) {
+			let onceSet = this.#onceListeners.get(type);
+			if (!onceSet) {
+				onceSet = new Set();
+				this.#onceListeners.set(type, onceSet);
+			}
+			onceSet.add(listener);
+		}
+		if (signal) {
+			signal.addEventListener(
+				'abort',
+				() => {
+					this.removeEventListener(type, listener);
+				},
+				{ once: true },
+			);
+		}
 	}
 
 	removeEventListener(
@@ -2427,6 +2452,7 @@ class VirtualEventEmitter {
 	): void {
 		if (!listener) return;
 		this.#listeners.get(type)?.delete(listener);
+		this.#onceListeners.get(type)?.delete(listener);
 	}
 
 	dispatchEvent(event: VirtualEventLike): boolean {
@@ -2439,8 +2465,12 @@ class VirtualEventEmitter {
 			propHandler.call(this, event);
 		}
 		const set = this.#listeners.get(event.type);
+		const onceSet = this.#onceListeners.get(event.type);
 		if (set) {
 			for (const listener of [...set]) {
+				if (onceSet?.delete(listener)) {
+					set.delete(listener);
+				}
 				if (typeof listener === 'function') {
 					listener.call(this, event);
 				} else {
@@ -2460,6 +2490,39 @@ export class VirtualXMLHttpRequestUpload extends VirtualEventEmitter {
 	onload: ((event: VirtualEventLike) => void) | null = null;
 	ontimeout: ((event: VirtualEventLike) => void) | null = null;
 	onloadend: ((event: VirtualEventLike) => void) | null = null;
+}
+
+const FORBIDDEN_XHR_REQUEST_HEADERS = new Set([
+	'accept-charset',
+	'accept-encoding',
+	'access-control-request-headers',
+	'access-control-request-method',
+	'connection',
+	'content-length',
+	'cookie',
+	'cookie2',
+	'date',
+	'dnt',
+	'expect',
+	'host',
+	'keep-alive',
+	'origin',
+	'referer',
+	'set-cookie',
+	'te',
+	'trailer',
+	'transfer-encoding',
+	'upgrade',
+	'via',
+]);
+
+function isForbiddenXhrRequestHeader(name: string): boolean {
+	const lower = name.toLowerCase();
+	return (
+		FORBIDDEN_XHR_REQUEST_HEADERS.has(lower) ||
+		lower.startsWith('proxy-') ||
+		lower.startsWith('sec-')
+	);
 }
 
 const VALID_XHR_RESPONSE_TYPES = new Set<VirtualXHRResponseType>([
@@ -2662,6 +2725,7 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 				'InvalidStateError',
 			);
 		}
+		if (isForbiddenXhrRequestHeader(String(name))) return;
 		this.#requestHeaders.append(name, value);
 	}
 
