@@ -9889,21 +9889,24 @@ export function registerRewrites(
 				// whether code made from a string runs, under the headers' policies
 				// and the metas' of the head (src/csp.ts ScriptFacts)
 				const factsOf = (metas: Policy[]) => {
-					const texts = [
-						...policies.texts.map(([browser]) => browser).filter(Boolean),
-						...metas
-							.map((policy) => browserContentPolicy(policy, sourcesMatch))
-							.filter((text) => text !== null),
-					];
+					const texts: string[] = [];
 					// the page's own policies (headers' and the head's metas'), which
 					// the inject enforces against the page's code (the browser never
 					// gets their script/style/Trusted-Types directives, src/csp.ts)
-					const ownPolicies = [
-						...policies.texts.flatMap(([, page, disposition]) =>
-							parsePolicies(page, disposition, 'header'),
-						),
-						...metas,
-					];
+					const ownPolicies: Policy[] = [];
+					const policyTexts = policies.texts;
+					for (let i = 0; i < policyTexts.length; i++) {
+						const entry = policyTexts[i];
+						if (entry[0]) texts.push(entry[0]);
+						const parsed = parsePolicies(entry[1], entry[2], 'header');
+						for (let j = 0; j < parsed.length; j++) ownPolicies.push(parsed[j]);
+					}
+					for (let i = 0; i < metas.length; i++) {
+						const policy = metas[i];
+						const text = browserContentPolicy(policy, sourcesMatch);
+						if (text !== null) texts.push(text);
+						ownPolicies.push(policy);
+					}
 					return scriptFacts(texts, nonce, ownPolicies);
 				};
 				// (a head still coming: its metas so far, and the client is told
