@@ -133,8 +133,8 @@ export class VirtualStorage {
 	}
 
 	key(index: number): string | null {
-		const idx = Math.trunc(Number(index));
-		if (!Number.isFinite(idx) || idx < 0 || idx >= this.#map.size) return null;
+		const idx = Number(index) >>> 0;
+		if (idx >= this.#map.size) return null;
 		if (this.#keysCache === null) {
 			this.#keysCache = Array.from(this.#map.keys());
 		}
