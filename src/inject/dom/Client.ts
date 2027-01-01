@@ -1416,14 +1416,13 @@ export default class DocumentClient extends Client {
 	 */
 	get cacheMark(): string {
 		if (this.sandboxedOpaque) return OPAQUE_MARK;
-		if (
-			this.pagePolicies().some(({ policy }) =>
-				MARK_DIRECTIVES.some(
-					(directive) => governing(policy, directive) !== null,
-				),
-			)
-		)
-			return '';
+		const policies = this.pagePolicies();
+		for (let i = 0; i < policies.length; i++) {
+			const policy = policies[i].policy;
+			for (let j = 0; j < MARK_DIRECTIVES.length; j++) {
+				if (governing(policy, MARK_DIRECTIVES[j]) !== null) return '';
+			}
+		}
 		const document = this.global.document;
 		const own = this.#cacheMark;
 		if (own && own.document === document) return own.mark;

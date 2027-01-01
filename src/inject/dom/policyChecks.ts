@@ -942,15 +942,20 @@ export const policyChecks = {
 	},
 	/** what a blob: or data: worker the document makes inherits of its policies (DocumentClient.connectInheritance) */
 	connectInheritance(client: DocumentClient): WorkerPolicies | null {
-		const policies = client
-			.pagePolicies()
-			.filter(({ policy }) => governsWorkerRequests(policy))
-			.map(({ policy, self }): WorkerPolicies['policies'][number] => [
-				policy.text,
-				policy.disposition,
-				self.href,
-			]);
-		return policies.length
+		const pagePolicies = client.pagePolicies();
+		let policies: WorkerPolicies['policies'] | null = null;
+		for (let i = 0; i < pagePolicies.length; i++) {
+			const entry = pagePolicies[i];
+			if (!governsWorkerRequests(entry.policy)) continue;
+			const item: WorkerPolicies['policies'][number] = [
+				entry.policy.text,
+				entry.policy.disposition,
+				entry.self.href,
+			];
+			if (policies === null) policies = [item];
+			else policies.push(item);
+		}
+		return policies
 			? { policies, named: 'blob', browser: client.browserPolicies() }
 			: null;
 	},
@@ -964,23 +969,34 @@ export const policyChecks = {
 		hop: string | undefined,
 	) {
 		const refusals = client.pageRefusals(directive, url, hop !== undefined);
-		// an enforced refusal is the browser's to report, every policy's
-		if (refusals.some(({ policy }) => policy.disposition === 'enforce')) return;
-		const reporting = refusals.filter(
-			({ policy }) =>
-				policy.disposition === 'report' &&
-				// a base-uri that allows nothing is the browser's as written
-				// (src/csp.ts browserPolicy): its report-only copy refuses the
-				// base's route as well, and reports it itself, trusted, as
-				// natively (a second event here was one too many)
-				!(
-					directive === 'base-uri' &&
-					policy.directives
-						.get('base-uri')!
-						.every((source) => source.toLowerCase() === "'none'")
-				),
-		);
-		if (!reporting.length) return;
+		const n = refusals.length;
+		if (!n) return;
+		let reporting: typeof refusals | null = null;
+		for (let i = 0; i < n; i++) {
+			const refusal = refusals[i];
+			const policy = refusal.policy;
+			// an enforced refusal is the browser's to report, every policy's
+			if (policy.disposition === 'enforce') return;
+			if (policy.disposition !== 'report') continue;
+			// a base-uri that allows nothing is the browser's as written
+			// (src/csp.ts browserPolicy): its report-only copy refuses the
+			// base's route as well, and reports it itself, trusted, as
+			// natively (a second event here was one too many)
+			if (directive === 'base-uri') {
+				const sources = policy.directives.get('base-uri')!;
+				let allNone = true;
+				for (let j = 0; j < sources.length; j++) {
+					if (sources[j].toLowerCase() !== "'none'") {
+						allNone = false;
+						break;
+					}
+				}
+				if (allNone) continue;
+			}
+			if (reporting === null) reporting = [refusal];
+			else reporting.push(refusal);
+		}
+		if (!reporting) return;
 		const global = client.global as typeof globalThis;
 		const Event = global.SecurityPolicyViolationEvent;
 		if (typeof Event !== 'function') return;
