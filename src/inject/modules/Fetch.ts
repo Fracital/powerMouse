@@ -5,7 +5,6 @@ import {
 	routeXHR,
 } from '../../routeURL';
 import StompURL, { urlLike } from '../../StompURL';
-import { fastCanonicalOrigin } from '../../urlShape';
 import {
 	ABORT_HEADER,
 	BYTES_MARKER,
@@ -458,6 +457,38 @@ export function opaqueMarked(response: Response): boolean {
 	return hasMark(response, OPAQUE_MARKER);
 }
 
+const isMetricWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+
+/** whether a Server-Timing header value carries a metric named `mark` */
+function hasMetricName(value: string, mark: string): boolean {
+	if (value.indexOf(mark) === -1) return false;
+	const len = value.length;
+	const markLen = mark.length;
+	let pos = 0;
+	while (pos <= len) {
+		const comma = value.indexOf(',', pos);
+		const partEnd = comma === -1 ? len : comma;
+		const semi = value.indexOf(';', pos);
+		const nameEndRaw = semi !== -1 && semi < partEnd ? semi : partEnd;
+		let s = pos;
+		let e = nameEndRaw;
+		while (s < e && isMetricWs(value.charCodeAt(s))) s++;
+		while (e > s && isMetricWs(value.charCodeAt(e - 1))) e--;
+		if (
+			e - s > markLen &&
+			(value.charCodeAt(s) > 127 || value.charCodeAt(e - 1) > 127)
+		) {
+			if (value.slice(s, e).trim() === mark) return true;
+		} else if (e - s === markLen && value.indexOf(mark, s) === s) {
+			return true;
+		}
+		if (comma === -1) break;
+		pos = comma + 1;
+	}
+	return false;
+}
+
 /** whether the worker's answer carries its Server-Timing mark `mark` */
 function hasMark(response: Response, mark: string): boolean {
 	try {
@@ -467,25 +498,7 @@ function hasMark(response: Response, mark: string): boolean {
 			headers,
 			SERVER_TIMING_ARG,
 		) as string | null;
-		if (timing === null || !timing.includes(mark)) return false;
-		const len = timing.length;
-		const markLen = mark.length;
-		let pos = 0;
-		for (;;) {
-			const comma = timing.indexOf(',', pos);
-			const segEnd = comma === -1 ? len : comma;
-			const semi = timing.indexOf(';', pos);
-			const nameEnd = semi !== -1 && semi < segEnd ? semi : segEnd;
-			let start = pos;
-			let end = nameEnd;
-			while (start < end && timing.charCodeAt(start) <= 32) start++;
-			while (end > start && timing.charCodeAt(end - 1) <= 32) end--;
-			if (end - start === markLen && timing.startsWith(mark, start)) {
-				return true;
-			}
-			if (comma === -1) return false;
-			pos = comma + 1;
-		}
+		return timing !== null && hasMetricName(timing, mark);
 	} catch (error) {
 		return false;
 	}
@@ -715,8 +728,6 @@ export default class FetchModule extends Module<Client> {
 							Reflect.apply(nativeEventTarget, that, EMPTY) as EventSource,
 						);
 						if (url === undefined) return origin;
-						const fast = fastCanonicalOrigin(url);
-						if (fast !== null) return fast;
 						try {
 							return new URL(url).origin;
 						} catch {
@@ -1083,14 +1094,11 @@ export default class FetchModule extends Module<Client> {
 				// another origin's response, after any redirects, or one that
 				// went through another origin (a redirect back is tainted too)
 				const own = client.opaqueRequests ? 'null' : client.url.url.origin;
-				let finalOrigin = fastCanonicalOrigin(pageURL);
-				if (finalOrigin === null) {
-					finalOrigin = 'null';
-					try {
-						finalOrigin = new URL(pageURL).origin;
-					} catch (error) {
-						// no URL: as another origin's
-					}
+				let finalOrigin = 'null';
+				try {
+					finalOrigin = new URL(pageURL).origin;
+				} catch (error) {
+					// no URL: as another origin's
 				}
 				const type = Reflect.apply(nativeResponseType, res, EMPTY);
 				const effectiveBasic =
