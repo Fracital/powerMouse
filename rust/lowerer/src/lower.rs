@@ -20446,4 +20446,45 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave2735_async_gen_optchain_nullish_destr_static_err_fuzz() {
+		let mut state: u32 = 0x2735_2735;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 1487) + 1;
+			let b = (next() % 1267) + 1;
+			let programs = [
+				format!("async function ag2735_{i}(a78) {{ return (await a78?.b78?.c78) ?? {a}; }}"),
+				format!("function* gen2735_{i}(b78) {{ yield b78 ?? {a}; yield {b} * 1103; }}"),
+				format!("class S2735_{i} {{ static #b78 = {a}; static {{ this.#b78 += {b}; }} static get() {{ return S2735_{i}.#b78; }} }}"),
+				if i % 4 == 0 {
+					format!("async function bad2735_{i}({{ a78 = {a} }} = ) {{ return await a78?.(")
+				} else {
+					format!("function d2735_{i}({{ a78 = {a}, b78 = {b} }} = {{}}) {{ return (a78 ?? 0) + (b78 ?? 727); }}")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
