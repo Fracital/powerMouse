@@ -9752,6 +9752,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1778_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1778_1778;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><details><summary>Item</summary><template shadowrootmode=\"closed\" shadowrootserializable shadowrootslotassignment=\"named\"><slot name=\"s278\"></slot></template></details></main>",
+			"<span data-r187=\"&#xD83D;&#xDE3A;&#xDFFE;&#x11001A;&amp;&lt;&gt;&quot;&apos;\" data-s187=\"\u{00fc}\u{2622}\u{1f63a}\"></span>",
+			"<area/><meter value=\"0.15\">15%</meter><link rel=\"stylesheet\" href=\"s278.css\"/><input type=\"month\"/><wbr/>",
+			"<svg><defs><ellipse cx=\"8\" cy=\"6\" rx=\"7\" ry=\"4\" stroke=\"navy\" fill=\"none\"/></defs></svg>",
+			"<script>const t178=\"</script><noframes></noframes>\";</script><style>tbody{content:\"</style>\"}</style>",
+			"<textarea><time>raw178</time></textarea><title>t278</title><xmp><time>t178</time></xmp>",
+			"<input type=\"email\" value=\"open&#x278",
+			"</summary",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
