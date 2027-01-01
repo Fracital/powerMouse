@@ -97,7 +97,7 @@ export function unresolvable(value: string, base: string): boolean {
  * userinfo). Returns `[hostStart, end]` packed as `hostStart * 0x100000 + end`
  * or `0` when full `URL` parsing is required.
  */
-function canonicalHttpSpan(url: string): number {
+export function canonicalHttpSpan(url: string): number {
 	const len = url.length;
 	let hostStart = 0;
 	if (

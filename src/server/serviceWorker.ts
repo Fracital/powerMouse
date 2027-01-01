@@ -1,7 +1,7 @@
 import { BareCompatibleClient } from '@mercuryworkshop/proxy-transports';
 import type { SiteShields } from '../blocker/types';
 import { utf8Bytes } from '../byteString';
-import { fastCanonicalOrigin } from '../urlShape';
+import { canonicalHttpSpan, fastCanonicalOrigin } from '../urlShape';
 import type GenericCodec from '../Codecs';
 import {
 	assetName,
@@ -3247,48 +3247,39 @@ async function slotOf(
 
 /** zero-alloc pathname extraction for canonical URLs, falling back to URL */
 function pathnameOf(url: string): string {
-	const hostStart = canonicalHostStart(url);
-	if (hostStart === 7 || hostStart === 8) {
+	const span = canonicalHttpSpan(url);
+	if (span !== 0) {
+		const slash = span & 0xfffff;
 		const len = url.length;
-		let slash = hostStart;
-		for (; slash < len; slash++) {
-			const c = url.charCodeAt(slash);
-			if (c === 47) break;
-			if (c === 63 || c === 35 || c === 92) {
-				slash = -1;
+		if (slash >= len || url.charCodeAt(slash) !== 47) return '/';
+		let end = slash;
+		let safe = true;
+		let prevSlash = false;
+		for (; end < len; end++) {
+			const c = url.charCodeAt(end);
+			if (c === 63 || c === 35) break;
+			if (
+				c <= 32 ||
+				c >= 127 ||
+				c === 92 ||
+				c === 37 ||
+				c === 34 ||
+				c === 60 ||
+				c === 62 ||
+				c === 96 ||
+				c === 123 ||
+				c === 125
+			) {
+				safe = false;
 				break;
 			}
-		}
-		if (slash !== -1 && slash < len) {
-			let end = slash;
-			let safe = true;
-			let prevSlash = false;
-			for (; end < len; end++) {
-				const c = url.charCodeAt(end);
-				if (c === 63 || c === 35) break;
-				if (
-					c <= 32 ||
-					c >= 127 ||
-					c === 92 ||
-					c === 37 ||
-					c === 34 ||
-					c === 60 ||
-					c === 62 ||
-					c === 96 ||
-					c === 123 ||
-					c === 125
-				) {
-					safe = false;
-					break;
-				}
-				if (c === 46 && prevSlash) {
-					safe = false;
-					break;
-				}
-				prevSlash = c === 47;
+			if (c === 46 && prevSlash) {
+				safe = false;
+				break;
 			}
-			if (safe) return url.slice(slash, end);
+			prevSlash = c === 47;
 		}
+		if (safe) return url.slice(slash, end);
 	}
 	return new URL(url).pathname;
 }

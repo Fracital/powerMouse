@@ -9,21 +9,28 @@ const ts = require('typescript');
 const rootDir = fileURLToPath(new URL('../..', import.meta.url));
 
 function loadPathnameOf() {
+	const urlShapeSrc = readFileSync(`${rootDir}/src/urlShape.ts`, 'utf8');
 	const src = readFileSync(`${rootDir}/src/server/serviceWorker.ts`, 'utf8');
 	const start = src.indexOf('function pathnameOf(url: string)');
 	assert.ok(start > 0, 'pathnameOf not found');
 	const end = src.indexOf('\n}', start);
 	assert.ok(end > start, 'end of pathnameOf not found');
+	const urlShapeJs = ts.transpileModule(urlShapeSrc, {
+		compilerOptions: {
+			module: ts.ModuleKind.CommonJS,
+			target: ts.ScriptTarget.ES2022,
+		},
+	}).outputText;
 	const js = ts.transpileModule(src.slice(start, end + 2), {
 		compilerOptions: {
 			module: ts.ModuleKind.CommonJS,
 			target: ts.ScriptTarget.ES2022,
 		},
 	}).outputText;
-	const canonicalHostStart = (url) =>
-		url.startsWith('https://') ? 8 : url.startsWith('http://') ? 7 : -1;
-	return new Function('canonicalHostStart', `${js}; return pathnameOf;`)(
-		canonicalHostStart,
+	const exports = {};
+	new Function('exports', urlShapeJs)(exports);
+	return new Function('canonicalHttpSpan', `${js}; return pathnameOf;`)(
+		exports.canonicalHttpSpan,
 	);
 }
 
