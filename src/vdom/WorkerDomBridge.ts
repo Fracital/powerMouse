@@ -9815,7 +9815,8 @@ export function installWorkerDomGlobals(
 		}
 
 		_hasZeroSizedTargets(): boolean {
-			for (const el of Array.from(this.zeroSizedTargets)) {
+			if (this.zeroSizedTargets.size === 0) return false;
+			for (const el of this.zeroSizedTargets) {
 				if (!el.isConnected) {
 					this.zeroSizedTargets.delete(el);
 					this.lastSizes.delete(el);
@@ -9826,6 +9827,7 @@ export function installWorkerDomGlobals(
 
 		_checkChanges(onlyZeroSized = false): void {
 			if (disposed || this.targets.size === 0) return;
+			if (onlyZeroSized && this.zeroSizedTargets.size === 0) return;
 			const targets = onlyZeroSized
 				? Array.from(this.zeroSizedTargets)
 				: Array.from(this.targets);
