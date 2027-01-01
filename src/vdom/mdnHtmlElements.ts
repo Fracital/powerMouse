@@ -1522,7 +1522,7 @@ export class VirtualHTMLAnchorElement extends VirtualHTMLElement {
 	}
 
 	get protocol(): string {
-		return this.getParsedUrl()?.protocol ?? '';
+		return this.getParsedUrl()?.protocol ?? ':';
 	}
 
 	set protocol(value: string) {
@@ -1739,7 +1739,7 @@ const KNOWN_INPUT_TYPES = new Set([
 	'button',
 ]);
 
-const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)*$/;
 
 export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	get [Symbol.toStringTag](): string {
