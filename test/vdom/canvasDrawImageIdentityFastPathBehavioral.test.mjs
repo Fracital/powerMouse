@@ -231,3 +231,31 @@ test('drawImage 1:1 identity Uint32Array word copy matches fallback and beats by
 		`256x128: expected wordCopy p50 (${tw[7].toFixed(2)}us) < byteCopy p50 (${tb[7].toFixed(2)}us)`,
 	);
 });
+
+test('drawImage 1:1 identity translucent fast path (0 < globalAlpha < 1) matches clipped fallback on opaque, empty, and translucent dst', async () => {
+	const { VirtualOffscreenCanvas, VirtualImageData } = await loadModule();
+	const src = makePatternCanvas(
+		VirtualOffscreenCanvas,
+		VirtualImageData,
+		64,
+		64,
+		true,
+	);
+	const run = (useFallback) => {
+		const dst = new VirtualOffscreenCanvas(64, 64);
+		const ctx = dst.getContext('2d');
+		ctx.fillStyle = '#204080';
+		ctx.fillRect(0, 0, 32, 64);
+		ctx.fillStyle = 'rgba(200, 100, 40, 0.5)';
+		ctx.fillRect(32, 0, 16, 64);
+		if (useFallback) {
+			ctx.beginPath();
+			ctx.rect(0, 0, 64, 64);
+			ctx.clip();
+		}
+		ctx.globalAlpha = 0.5;
+		ctx.drawImage(src, 0, 0);
+		return dst.getPixelBuffer();
+	};
+	assert.deepEqual(run(false), run(true));
+});

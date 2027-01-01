@@ -5389,7 +5389,8 @@ export class VirtualCanvasRenderingContext2D {
 		if (
 			!clipMask &&
 			this._state.globalCompositeOperation === 'source-over' &&
-			globalAlpha === 1 &&
+			globalAlpha > 0 &&
+			globalAlpha <= 1 &&
 			isIdentity2D(this._state.matrix) &&
 			sw > 0 &&
 			sh > 0 &&
@@ -5429,21 +5430,82 @@ export class VirtualCanvasRenderingContext2D {
 						);
 						let srcRowPx = (sy + clipY0) * imgW + (sx + clipX0);
 						let dstRowPx = (dy + clipY0) * cw + (dx + clipX0);
-						for (let row = clipY0; row < clipY1; row++) {
-							for (let col = 0; col < copyW; col++) {
-								const si = srcRowPx + col;
-								const sp = srcU32[si];
-								const sa = sp >>> 24;
-								if (sa === 255) {
-									dstU32[dstRowPx + col] = sp;
-								} else if (sa !== 0) {
+						if (globalAlpha === 1) {
+							for (let row = clipY0; row < clipY1; row++) {
+								for (let col = 0; col < copyW; col++) {
+									const si = srcRowPx + col;
+									const sp = srcU32[si];
+									const sa = sp >>> 24;
+									if (sa === 255) {
+										dstU32[dstRowPx + col] = sp;
+									} else if (sa !== 0) {
+										const di = dstRowPx + col;
+										const dp = dstU32[di];
+										const da = dp >>> 24;
+										if (da === 0) {
+											dstU32[di] = sp;
+										} else {
+											const srcA = sa / 255;
+											const dstA = da / 255;
+											const invSrcA = 1 - srcA;
+											const outA = srcA + dstA * invSrcA;
+											const invOutA = 1 / outA;
+											const dstW = dstA * invSrcA;
+											const r = clampByte(
+												((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+											);
+											const g = clampByte(
+												(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
+													invOutA,
+											);
+											const b = clampByte(
+												(((sp >>> 16) & 255) * srcA +
+													((dp >>> 16) & 255) * dstW) *
+													invOutA,
+											);
+											dstU32[di] =
+												((clampByte(outA * 255) << 24) |
+													(b << 16) |
+													(g << 8) |
+													r) >>>
+												0;
+										}
+									}
+								}
+								srcRowPx += imgW;
+								dstRowPx += cw;
+							}
+						} else {
+							const invGa = 1 - globalAlpha;
+							for (let row = clipY0; row < clipY1; row++) {
+								for (let col = 0; col < copyW; col++) {
+									const si = srcRowPx + col;
+									const sp = srcU32[si];
+									const sa = sp >>> 24;
+									if (sa === 0) continue;
 									const di = dstRowPx + col;
 									const dp = dstU32[di];
 									const da = dp >>> 24;
-									if (da === 0) {
-										dstU32[di] = sp;
+									if (sa === 255 && da === 255) {
+										const r =
+											((sp & 255) * globalAlpha + (dp & 255) * invGa + 0.5) | 0;
+										const g =
+											(((sp >>> 8) & 255) * globalAlpha +
+												((dp >>> 8) & 255) * invGa +
+												0.5) |
+											0;
+										const b =
+											(((sp >>> 16) & 255) * globalAlpha +
+												((dp >>> 16) & 255) * invGa +
+												0.5) |
+											0;
+										dstU32[di] = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+									} else if (da === 0) {
+										const srcA = (sa / 255) * globalAlpha;
+										dstU32[di] =
+											((clampByte(srcA * 255) << 24) | (sp & 0xffffff)) >>> 0;
 									} else {
-										const srcA = sa / 255;
+										const srcA = (sa / 255) * globalAlpha;
 										const dstA = da / 255;
 										const invSrcA = 1 - srcA;
 										const outA = srcA + dstA * invSrcA;
@@ -5469,51 +5531,55 @@ export class VirtualCanvasRenderingContext2D {
 											0;
 									}
 								}
+								srcRowPx += imgW;
+								dstRowPx += cw;
 							}
-							srcRowPx += imgW;
-							dstRowPx += cw;
 						}
 						return;
 					}
-					const srcStride = imgW * 4;
-					const dstStride = cw * 4;
-					let srcRowOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
-					let dstRowOff = (dy + clipY0) * dstStride + (dx + clipX0) * 4;
-					for (let row = clipY0; row < clipY1; row++) {
-						let sOff = srcRowOff;
-						let dOff = dstRowOff;
-						for (let col = 0; col < copyW; col++) {
-							const sa = srcBuf[sOff + 3];
-							if (sa === 255 || (sa !== 0 && dstBuf[dOff + 3] === 0)) {
-								dstBuf[dOff] = srcBuf[sOff];
-								dstBuf[dOff + 1] = srcBuf[sOff + 1];
-								dstBuf[dOff + 2] = srcBuf[sOff + 2];
-								dstBuf[dOff + 3] = sa;
-							} else if (sa !== 0) {
-								const srcA = sa / 255;
-								const dstA = dstBuf[dOff + 3] / 255;
-								const invSrcA = 1 - srcA;
-								const outA = srcA + dstA * invSrcA;
-								const invOutA = 1 / outA;
-								const dstW = dstA * invSrcA;
-								dstBuf[dOff] = clampByte(
-									(srcBuf[sOff] * srcA + dstBuf[dOff] * dstW) * invOutA,
-								);
-								dstBuf[dOff + 1] = clampByte(
-									(srcBuf[sOff + 1] * srcA + dstBuf[dOff + 1] * dstW) * invOutA,
-								);
-								dstBuf[dOff + 2] = clampByte(
-									(srcBuf[sOff + 2] * srcA + dstBuf[dOff + 2] * dstW) * invOutA,
-								);
-								dstBuf[dOff + 3] = clampByte(outA * 255);
+					if (globalAlpha === 1) {
+						const srcStride = imgW * 4;
+						const dstStride = cw * 4;
+						let srcRowOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
+						let dstRowOff = (dy + clipY0) * dstStride + (dx + clipX0) * 4;
+						for (let row = clipY0; row < clipY1; row++) {
+							let sOff = srcRowOff;
+							let dOff = dstRowOff;
+							for (let col = 0; col < copyW; col++) {
+								const sa = srcBuf[sOff + 3];
+								if (sa === 255 || (sa !== 0 && dstBuf[dOff + 3] === 0)) {
+									dstBuf[dOff] = srcBuf[sOff];
+									dstBuf[dOff + 1] = srcBuf[sOff + 1];
+									dstBuf[dOff + 2] = srcBuf[sOff + 2];
+									dstBuf[dOff + 3] = sa;
+								} else if (sa !== 0) {
+									const srcA = sa / 255;
+									const dstA = dstBuf[dOff + 3] / 255;
+									const invSrcA = 1 - srcA;
+									const outA = srcA + dstA * invSrcA;
+									const invOutA = 1 / outA;
+									const dstW = dstA * invSrcA;
+									dstBuf[dOff] = clampByte(
+										(srcBuf[sOff] * srcA + dstBuf[dOff] * dstW) * invOutA,
+									);
+									dstBuf[dOff + 1] = clampByte(
+										(srcBuf[sOff + 1] * srcA + dstBuf[dOff + 1] * dstW) *
+											invOutA,
+									);
+									dstBuf[dOff + 2] = clampByte(
+										(srcBuf[sOff + 2] * srcA + dstBuf[dOff + 2] * dstW) *
+											invOutA,
+									);
+									dstBuf[dOff + 3] = clampByte(outA * 255);
+								}
+								sOff += 4;
+								dOff += 4;
 							}
-							sOff += 4;
-							dOff += 4;
+							srcRowOff += srcStride;
+							dstRowOff += dstStride;
 						}
-						srcRowOff += srcStride;
-						dstRowOff += dstStride;
+						return;
 					}
-					return;
 				}
 			} else {
 				return;
