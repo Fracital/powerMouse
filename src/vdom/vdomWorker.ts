@@ -8,6 +8,7 @@
 
 import { fnv1a64UrlHash } from '../edgeBundleHash';
 import type { StateHydratePayload } from '../edgeBundleWire';
+import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
 import {
 	hydratePersistentLowerCache,
 	initCompartmentLowererWasm,
@@ -630,6 +631,8 @@ function decodeJavascriptUrlBody(raw: string): string {
 
 function deriveOrigin(url: string, explicitOrigin?: string): string {
 	if (explicitOrigin) return explicitOrigin;
+	const fast = fastCanonicalOrigin(url);
+	if (fast !== null) return fast;
 	try {
 		const parsed = new URL(url);
 		if (parsed.origin && parsed.origin !== 'null') {
@@ -4476,6 +4479,12 @@ function isSameDocumentHashLink(
 ): boolean {
 	if (rawHref.startsWith('#')) return true;
 	if (!rawHref.includes('#')) return false;
+	const fastNext = fastHttpStripHash(resolvedHref);
+	const fastCur = fastHttpStripHash(currentUrl);
+	if (fastNext !== null && fastCur !== null) {
+		if (fastNext === fastCur) return true;
+		if (!fastNext.endsWith('?') && !fastCur.endsWith('?')) return false;
+	}
 	try {
 		const nextU = new URL(resolvedHref);
 		const curU = new URL(currentUrl);
