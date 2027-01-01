@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import esbuild from 'esbuild';
+
+async function loadWebGl() {
+	const result = await esbuild.build({
+		entryPoints: ['src/vdom/mdnWebGlSvg.ts'],
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		write: false,
+		logLevel: 'silent',
+	});
+	const url =
+		'data:text/javascript;base64,' +
+		Buffer.from(result.outputFiles[0].contents).toString('base64');
+	return import(url);
+}
+
+test('WebGL clear and readPixels fast paths preserve scissor, colorMask, and OOB parity', async () => {
+	const { VirtualWebGLRenderingContext } = await loadWebGl();
+	const gl = new VirtualWebGLRenderingContext({ width: 8, height: 6 });
+
+	// Full clear.
+	gl.clearColor(1, 0.5, 0, 1);
+	gl.clear(gl.COLOR_BUFFER_BIT);
+	const full = new Uint8Array(8 * 6 * 4);
+	gl.readPixels(0, 0, 8, 6, gl.RGBA, gl.UNSIGNED_BYTE, full);
+	assert.deepEqual([...full.slice(0, 4)], [255, 128, 0, 255]);
+	assert.deepEqual([...full.slice(full.length - 4)], [255, 128, 0, 255]);
+
+	// Scissored clear.
+	gl.enable(gl.SCISSOR_TEST);
+	gl.scissor(2, 1, 3, 2);
+	gl.clearColor(0, 0, 1, 1);
+	gl.clear(gl.COLOR_BUFFER_BIT);
+	gl.disable(gl.SCISSOR_TEST);
+	const sc = new Uint8Array(4);
+	gl.readPixels(2, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+	assert.deepEqual([...sc], [0, 0, 255, 255]);
+	gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+	assert.deepEqual([...sc], [255, 128, 0, 255]);
+	gl.readPixels(5, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+	assert.deepEqual([...sc], [255, 128, 0, 255]);
+
+	// colorMask fallback preserves masked channels.
+	gl.colorMask(true, false, false, false);
+	gl.clearColor(0, 1, 1, 0);
+	gl.clear(gl.COLOR_BUFFER_BIT);
+	gl.colorMask(true, true, true, true);
+	gl.readPixels(2, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+	assert.deepEqual([...sc], [0, 0, 255, 255]);
+	gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+	assert.deepEqual([...sc], [0, 128, 0, 255]);
+
+	// OOB readPixels zeroes uncovered pixels and copies in-bounds overlap.
+	const oob = new Uint8Array(4 * 3 * 4).fill(99);
+	gl.readPixels(-1, -1, 4, 3, gl.RGBA, gl.UNSIGNED_BYTE, oob);
+	assert.deepEqual([...oob.slice(0, 4)], [0, 0, 0, 0]);
+	const px11 = (1 * 4 + 1) * 4;
+	assert.deepEqual([...oob.slice(px11, px11 + 4)], [0, 128, 0, 255]);
+});

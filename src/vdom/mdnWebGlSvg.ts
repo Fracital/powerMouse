@@ -19,6 +19,8 @@ import { VirtualDOMException, VirtualDOMRect } from './mdnDomCore';
 import { VirtualSVGElement } from './mdnHtmlElements';
 import { VirtualDocument, VirtualElement } from './VirtualDOM';
 
+const IS_LITTLE_ENDIAN =
+	new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
 const SCRATCH_F32_BYTES = new Uint8Array(4);
 const SCRATCH_F32_VIEW = new DataView(SCRATCH_F32_BYTES.buffer);
 
@@ -1822,13 +1824,49 @@ export class VirtualWebGLRenderingContext {
 					? Math.min(surface.height, this._scissor[1] + this._scissor[3])
 					: surface.height;
 
-				for (let y = y0; y < y1; y++) {
-					for (let x = x0; x < x1; x++) {
-						const idx = (y * surface.width + x) * 4;
-						if (mr) surface.pixels[idx] = r;
-						if (mg) surface.pixels[idx + 1] = g;
-						if (mb) surface.pixels[idx + 2] = b;
-						if (ma) surface.pixels[idx + 3] = a;
+				if (mr && mg && mb && ma) {
+					const pixels = surface.pixels;
+					if (IS_LITTLE_ENDIAN && (pixels.byteOffset & 3) === 0) {
+						const packed = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+						const u32 = new Uint32Array(
+							pixels.buffer,
+							pixels.byteOffset,
+							pixels.byteLength >>> 2,
+						);
+						if (x0 === 0 && x1 === surface.width && y0 === 0 && y1 === surface.height) {
+							u32.fill(packed);
+						} else if (x1 > x0 && y1 > y0) {
+							const w = surface.width;
+							for (let y = y0; y < y1; y++) {
+								const rowStart = y * w;
+								u32.fill(packed, rowStart + x0, rowStart + x1);
+							}
+						}
+					} else {
+						const w = surface.width;
+						for (let y = y0; y < y1; y++) {
+							let idx = (y * w + x0) * 4;
+							for (let x = x0; x < x1; x++) {
+								pixels[idx] = r;
+								pixels[idx + 1] = g;
+								pixels[idx + 2] = b;
+								pixels[idx + 3] = a;
+								idx += 4;
+							}
+						}
+					}
+				} else {
+					const pixels = surface.pixels;
+					const w = surface.width;
+					for (let y = y0; y < y1; y++) {
+						let idx = (y * w + x0) * 4;
+						for (let x = x0; x < x1; x++) {
+							if (mr) pixels[idx] = r;
+							if (mg) pixels[idx + 1] = g;
+							if (mb) pixels[idx + 2] = b;
+							if (ma) pixels[idx + 3] = a;
+							idx += 4;
+						}
 					}
 				}
 			}
@@ -3966,6 +4004,37 @@ export class VirtualWebGLRenderingContext {
 			type === GL_CONSTANTS.FLOAT && pixels instanceof Float32Array;
 		const outBytes = isFloat ? null : toUint8View(pixels);
 		const outFloats = isFloat ? (pixels as Float32Array) : null;
+
+		if (outBytes && format === GL_CONSTANTS.RGBA) {
+			const src = surface.pixels;
+			const sw = surface.width;
+			const sh = surface.height;
+			const rowBytes = width * 4;
+			const sxStart = Math.max(0, x);
+			const sxEnd = Math.min(sw, x + width);
+			const syStart = Math.max(0, y);
+			const syEnd = Math.min(sh, y + height);
+			const copyW = sxEnd - sxStart;
+			const hasFullCoverage =
+				copyW === width && syStart === y && syEnd === y + height;
+
+			if (!hasFullCoverage) {
+				outBytes.fill(0, 0, Math.min(outBytes.length, height * rowBytes));
+			}
+			if (copyW > 0 && syEnd > syStart) {
+				const copyBytes = copyW * 4;
+				const dstXOff = (sxStart - x) * 4;
+				const srcXOff = sxStart * 4;
+				for (let sy = syStart; sy < syEnd; sy++) {
+					const row = sy - y;
+					const srcOff = sy * sw * 4 + srcXOff;
+					const dstOff = row * rowBytes + dstXOff;
+					if (dstOff + copyBytes > outBytes.length) break;
+					outBytes.set(src.subarray(srcOff, srcOff + copyBytes), dstOff);
+				}
+			}
+			return;
+		}
 
 		for (let row = 0; row < height; row++) {
 			const sy = y + row;
