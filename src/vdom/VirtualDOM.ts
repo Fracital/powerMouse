@@ -6095,7 +6095,57 @@ function createDatasetProxy(element: VirtualElement): Record<string, string> {
 	});
 }
 
+function stripCssComments(raw: string): string {
+	if (!raw.includes('/*')) return raw;
+	let out = '';
+	let last = 0;
+	let quote = '';
+	let inUnquotedUrl = false;
+	const len = raw.length;
+	for (let i = 0; i < len; i++) {
+		const ch = raw.charCodeAt(i);
+		if (quote) {
+			if (ch === 92) i++;
+			else if (ch === quote.charCodeAt(0)) quote = '';
+			continue;
+		}
+		if (inUnquotedUrl) {
+			if (ch === 41) inUnquotedUrl = false;
+			else if (ch === 34 || ch === 39) quote = raw[i];
+			continue;
+		}
+		if (ch === 34 || ch === 39) {
+			quote = raw[i];
+			continue;
+		}
+		if (
+			ch === 40 &&
+			i >= 3 &&
+			(raw.charCodeAt(i - 3) | 32) === 117 &&
+			(raw.charCodeAt(i - 2) | 32) === 114 &&
+			(raw.charCodeAt(i - 1) | 32) === 108 &&
+			(i === 3 || !/[a-zA-Z0-9_-]/.test(raw[i - 4]))
+		) {
+			let j = i + 1;
+			while (j < len && raw.charCodeAt(j) <= 32) j++;
+			if (j < len && raw.charCodeAt(j) !== 34 && raw.charCodeAt(j) !== 39) {
+				inUnquotedUrl = true;
+			}
+			continue;
+		}
+		if (ch === 47 && i + 1 < len && raw.charCodeAt(i + 1) === 42) {
+			out += raw.slice(last, i);
+			const end = raw.indexOf('*/', i + 2);
+			if (end < 0) return out;
+			i = end + 1;
+			last = i + 1;
+		}
+	}
+	return last === 0 ? raw : out + raw.slice(last);
+}
+
 function splitCssDeclarations(raw: string): string[] {
+	raw = stripCssComments(raw);
 	const out: string[] = [];
 	let start = 0;
 	let quote = '';
