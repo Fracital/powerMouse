@@ -754,7 +754,51 @@ export class VirtualCSSStyleSheet {
 	insertRule(rule: string, index = 0): number {
 		const idx = assertRuleIndex(index, this.cssRules.length, true);
 		const parsed = parseSingleRule(rule, this, null);
-		this.cssRules.splice(idx, 0, parsed);
+		const rules = this.cssRules;
+		const newType = parsed.type;
+		const hierarchyError = () =>
+			new DOMException(
+				"Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.",
+				'HierarchyRequestError',
+			);
+		if (newType === VirtualCSSRule.IMPORT_RULE) {
+			for (let i = 0; i < idx; i++) {
+				const t = rules[i].type;
+				if (
+					t !== VirtualCSSRule.IMPORT_RULE &&
+					t !== VirtualCSSRule.CHARSET_RULE
+				) {
+					throw hierarchyError();
+				}
+			}
+		} else if (newType === VirtualCSSRule.NAMESPACE_RULE) {
+			for (let i = 0; i < idx; i++) {
+				const t = rules[i].type;
+				if (
+					t !== VirtualCSSRule.IMPORT_RULE &&
+					t !== VirtualCSSRule.CHARSET_RULE &&
+					t !== VirtualCSSRule.NAMESPACE_RULE
+				) {
+					throw hierarchyError();
+				}
+			}
+			for (let i = idx; i < rules.length; i++) {
+				if (rules[i].type === VirtualCSSRule.IMPORT_RULE) {
+					throw hierarchyError();
+				}
+			}
+		} else if (newType !== VirtualCSSRule.CHARSET_RULE) {
+			for (let i = idx; i < rules.length; i++) {
+				const t = rules[i].type;
+				if (
+					t === VirtualCSSRule.IMPORT_RULE ||
+					t === VirtualCSSRule.NAMESPACE_RULE
+				) {
+					throw hierarchyError();
+				}
+			}
+		}
+		rules.splice(idx, 0, parsed);
 		this._rawCssText = null;
 		return idx;
 	}
