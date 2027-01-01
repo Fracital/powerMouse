@@ -6499,6 +6499,23 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 	}
 
 	assign(...nodes: VirtualNode[]): void {
+		const root = this.getRootNode();
+		if (root instanceof VirtualShadowRoot) {
+			if (root.slotAssignment !== 'manual') {
+				throw new DOMException(
+					'Cannot call assign() on a slot in a shadow root with slotAssignment !== "manual".',
+					'NotAllowedError',
+				);
+			}
+			for (const n of nodes) {
+				if (n instanceof VirtualNode && n.parentNode !== root.host) {
+					throw new DOMException(
+						'Cannot assign a node that is not a child of the shadow host.',
+						'NotAllowedError',
+					);
+				}
+			}
+		}
 		const prev = slotManualNodes.get(this) ?? [];
 		const next: VirtualNode[] = [];
 		const seen = new Set<VirtualNode>();
