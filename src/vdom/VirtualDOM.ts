@@ -7609,6 +7609,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	set outerHTML(html: string) {
 		if (!this.parentNode) return;
+		if (this.parentNode.nodeType === NODE_TYPE.DOCUMENT_NODE) {
+			throw createDOMException(
+				"Failed to set the 'outerHTML' property on 'Element': This element's parent is of type '#document', so it cannot be modified.",
+				'NoModificationAllowedError',
+			);
+		}
 		const ctxEl =
 			this.parentNode instanceof VirtualElement ? this.parentNode : null;
 		const ctxNs = ctxEl
@@ -7625,43 +7631,17 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const rawPos = String(position);
 		const pos = rawPos.toLowerCase();
 		const markup = String(html);
-		if (markup === '') {
+		if (pos === 'beforebegin' || pos === 'afterend') {
 			if (
-				pos === 'beforebegin' ||
-				pos === 'afterbegin' ||
-				pos === 'beforeend' ||
-				pos === 'afterend'
+				!this.parentNode ||
+				this.parentNode.nodeType === NODE_TYPE.DOCUMENT_NODE
 			) {
-				return;
+				throw createDOMException(
+					`Failed to execute 'insertAdjacentHTML' on 'Element': The element has no parent.`,
+					'NoModificationAllowedError',
+				);
 			}
-		}
-		const doc = this._ownerDocument!;
-		if (pos === 'beforebegin') {
-			if (!this.parentNode) return;
-			const ctxEl =
-				this.parentNode instanceof VirtualElement ? this.parentNode : null;
-			const ctxNs = ctxEl
-				? ctxEl.localName === 'foreignobject'
-					? HTML_NS
-					: ctxEl.namespaceURI
-				: null;
-			this.parentNode.insertBefore(parseHTMLFragment(markup, doc, ctxNs), this);
-			return;
-		}
-		if (pos === 'afterbegin') {
-			const ctxNs =
-				this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-			this.insertBefore(parseHTMLFragment(markup, doc, ctxNs), this.firstChild);
-			return;
-		}
-		if (pos === 'beforeend') {
-			const ctxNs =
-				this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-			this.appendChild(parseHTMLFragment(markup, doc, ctxNs));
-			return;
-		}
-		if (pos === 'afterend') {
-			if (!this.parentNode) return;
+			if (markup === '') return;
 			const ctxEl =
 				this.parentNode instanceof VirtualElement ? this.parentNode : null;
 			const ctxNs = ctxEl
@@ -7670,8 +7650,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					: ctxEl.namespaceURI
 				: null;
 			this.parentNode.insertBefore(
-				parseHTMLFragment(markup, doc, ctxNs),
-				this.nextSibling,
+				parseHTMLFragment(markup, this._ownerDocument!, ctxNs),
+				pos === 'beforebegin' ? this : this.nextSibling,
+			);
+			return;
+		}
+		if (pos === 'afterbegin' || pos === 'beforeend') {
+			if (markup === '') return;
+			const ctxNs =
+				this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
+			this.insertBefore(
+				parseHTMLFragment(markup, this._ownerDocument!, ctxNs),
+				pos === 'afterbegin' ? this.firstChild : null,
 			);
 			return;
 		}
@@ -7687,6 +7677,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	): VirtualElement | null {
 		const rawPos = String(position);
 		const pos = rawPos.toLowerCase();
+		if (
+			!element ||
+			typeof element !== 'object' ||
+			element.nodeType !== NODE_TYPE.ELEMENT_NODE
+		) {
+			throw new TypeError(
+				"Failed to execute 'insertAdjacentElement' on 'Element': parameter 2 is not of type 'Element'.",
+			);
+		}
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return null;
 			return this.parentNode.insertBefore(element, this);
