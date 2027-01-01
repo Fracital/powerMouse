@@ -37,6 +37,13 @@ test('fieldset.elements lists descendant listed form controls and output uses Vi
 	const fs = make('fieldset');
 	assert.equal(fs instanceof VirtualHTMLFieldSetElement, true);
 	assert.equal(fs.type, 'fieldset');
+	assert.equal(fs.willValidate, false);
+	assert.equal(fs.validity.valid, true);
+	assert.equal(fs.checkValidity(), true);
+	assert.equal(fs.reportValidity(), true);
+	fs.setCustomValidity('note');
+	assert.equal(fs.validationMessage, 'note');
+	fs.setCustomValidity('');
 
 	const legend = make('legend');
 	const input = make('input');

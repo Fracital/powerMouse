@@ -7352,8 +7352,38 @@ export class VirtualHTMLAreaElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLFieldSetElement extends VirtualHTMLElement {
+	private _customValidity = '';
+	private _validity: VirtualValidityState | null = null;
+
 	override get type(): string {
 		return 'fieldset';
+	}
+
+	get willValidate(): boolean {
+		return false;
+	}
+
+	get validity(): VirtualValidityState {
+		if (!this._validity) {
+			this._validity = new VirtualValidityState(() => emptyValidityFlags());
+		}
+		return this._validity;
+	}
+
+	get validationMessage(): string {
+		return this._customValidity;
+	}
+
+	checkValidity(): boolean {
+		return true;
+	}
+
+	reportValidity(): boolean {
+		return true;
+	}
+
+	setCustomValidity(message: string): void {
+		this._customValidity = String(message);
 	}
 
 	get disabled(): boolean {
