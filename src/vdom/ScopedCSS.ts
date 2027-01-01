@@ -3716,6 +3716,12 @@ const SCOPE_CSS_CACHE_MAX_BYTES = 4 * 1024 * 1024; // 4 MiB
 interface ScopeCSSCacheEntry {
 	css: string;
 	optsKey: string;
+	flags: number;
+	prefix: string;
+	htmlClass: string;
+	bodyClass: string;
+	baseUrl: string;
+	simpleOpts: boolean;
 	cacheKey: string;
 	result: ScopedCSSResult;
 	bytes: number;
@@ -3734,6 +3740,7 @@ export interface ScopeCSSCacheStats {
 
 const scopeCssCache = new Map<string, ScopeCSSCacheEntry>();
 const scopeCssByText = new Map<string, ScopeCSSCacheEntry>();
+let scopeCssMruKey: string | null = null;
 let scopeCssCacheBytes = 0;
 let scopeCssCacheHits = 0;
 let scopeCssCacheMisses = 0;
@@ -3935,6 +3942,7 @@ function estimateScopedCSSBytes(css: string, result: ScopedCSSResult): number {
 export function clearScopedCSSCache(): void {
 	scopeCssCache.clear();
 	scopeCssByText.clear();
+	scopeCssMruKey = null;
 	scopeCssCacheBytes = 0;
 	scopeCssCacheHits = 0;
 	scopeCssCacheMisses = 0;
@@ -3954,11 +3962,29 @@ export function getScopedCSSCacheStats(): ScopeCSSCacheStats {
 	};
 }
 
+function scopeCssFlags(options: ScopeCSSOptions, wasmReady: boolean): number {
+	return (
+		(options.namespaceCustomProps === true ? 1 : 0) |
+		(options.scopeViewportUnits === true ? 2 : 0) |
+		(options.scopeRemUnits !== false ? 4 : 0) |
+		(options.hoistFontFaces === true ? 8 : 0) |
+		(options.hoistProperties === true ? 16 : 0) |
+		(options.shadowRootMode === true ? 32 : 0) |
+		(wasmReady ? 64 : 0)
+	);
+}
+
 function storeScopedCSSCache(
 	cacheKey: string,
 	optsKey: string,
 	css: string,
 	result: ScopedCSSResult,
+	flags: number,
+	prefix: string,
+	htmlClass: string,
+	bodyClass: string,
+	baseUrl: string,
+	simpleOpts: boolean,
 ): void {
 	const bytes = estimateScopedCSSBytes(css, result);
 	if (bytes > SCOPE_CSS_CACHE_MAX_BYTES) return;
@@ -3992,6 +4018,12 @@ function storeScopedCSSCache(
 	const entry: ScopeCSSCacheEntry = {
 		css,
 		optsKey,
+		flags,
+		prefix,
+		htmlClass,
+		bodyClass,
+		baseUrl,
+		simpleOpts,
 		cacheKey,
 		result: cloneScopedCSSResult(
 			result,
@@ -4004,6 +4036,7 @@ function storeScopedCSSCache(
 	};
 	scopeCssCache.set(cacheKey, entry);
 	scopeCssByText.set(css, entry);
+	scopeCssMruKey = cacheKey;
 	scopeCssCacheBytes += bytes;
 }
 
@@ -4027,12 +4060,47 @@ export function scopeCSS(
 	let cacheKey: string | null = null;
 	let optsKey: string | null = null;
 	let wasmReadyAtLookup = false;
+	let lookupFlags = 0;
+	let lookupHtmlClass = 'vdom-html';
+	let lookupBodyClass = 'vdom-body';
+	let lookupBaseUrl = '';
+	let lookupSimpleOpts = false;
 	if (canCache) {
 		wasmReadyAtLookup = isScopedCssWasmReady();
-		optsKey = buildScopeCssOptsKey(prefix, options, wasmReadyAtLookup);
+		lookupFlags = scopeCssFlags(options, wasmReadyAtLookup);
+		lookupHtmlClass = options.htmlClass ?? 'vdom-html';
+		lookupBodyClass = options.bodyClass ?? 'vdom-body';
+		lookupBaseUrl = options.baseUrl ?? '';
+		lookupSimpleOpts =
+			options.mediaEnv === undefined &&
+			options.sharedKeyframes === undefined &&
+			options.sharedFonts === undefined;
 		const fast = scopeCssByText.get(css);
+		if (fast && lookupSimpleOpts && fast.simpleOpts) {
+			if (
+				fast.flags === lookupFlags &&
+				fast.prefix === prefix &&
+				fast.htmlClass === lookupHtmlClass &&
+				fast.bodyClass === lookupBodyClass &&
+				fast.baseUrl === lookupBaseUrl
+			) {
+				scopeCssCacheHits += 1;
+				if (scopeCssMruKey !== fast.cacheKey) {
+					scopeCssCache.delete(fast.cacheKey);
+					scopeCssCache.set(fast.cacheKey, fast);
+					scopeCssMruKey = fast.cacheKey;
+				}
+				return cloneScopedCSSResult(fast.result);
+			}
+		}
+		optsKey = buildScopeCssOptsKey(prefix, options, wasmReadyAtLookup);
 		if (fast && fast.optsKey === optsKey) {
 			scopeCssCacheHits += 1;
+			if (scopeCssMruKey !== fast.cacheKey) {
+				scopeCssCache.delete(fast.cacheKey);
+				scopeCssCache.set(fast.cacheKey, fast);
+				scopeCssMruKey = fast.cacheKey;
+			}
 			return cloneScopedCSSResult(
 				fast.result,
 				options.sharedKeyframes,
@@ -4045,6 +4113,11 @@ export function scopeCSS(
 		if (cached && cached.css === css && cached.optsKey === optsKey) {
 			scopeCssCacheHits += 1;
 			scopeCssByText.set(css, cached);
+			if (scopeCssMruKey !== cacheKey) {
+				scopeCssCache.delete(cacheKey);
+				scopeCssCache.set(cacheKey, cached);
+				scopeCssMruKey = cacheKey;
+			}
 			return cloneScopedCSSResult(
 				cached.result,
 				options.sharedKeyframes,
@@ -4074,7 +4147,20 @@ export function scopeCSS(
 				wasmReadyNow === wasmReadyAtLookup
 					? cacheKey
 					: buildScopeCssCacheKey(css, prefix, options, wasmReadyNow);
-			storeScopedCSSCache(storeKey, storeOptsKey, css, wasmResult);
+			storeScopedCSSCache(
+				storeKey,
+				storeOptsKey,
+				css,
+				wasmResult,
+				wasmReadyNow === wasmReadyAtLookup
+					? lookupFlags
+					: scopeCssFlags(options, wasmReadyNow),
+				prefix,
+				lookupHtmlClass,
+				lookupBodyClass,
+				lookupBaseUrl,
+				lookupSimpleOpts,
+			);
 		}
 		return wasmResult;
 	}
@@ -4526,7 +4612,18 @@ export function scopeCSS(
 		hasMediaRules,
 	};
 	if (cacheKey !== null && optsKey !== null) {
-		storeScopedCSSCache(cacheKey, optsKey, css, result);
+		storeScopedCSSCache(
+			cacheKey,
+			optsKey,
+			css,
+			result,
+			lookupFlags,
+			prefix,
+			lookupHtmlClass,
+			lookupBodyClass,
+			lookupBaseUrl,
+			lookupSimpleOpts,
+		);
 	}
 	return result;
 }
