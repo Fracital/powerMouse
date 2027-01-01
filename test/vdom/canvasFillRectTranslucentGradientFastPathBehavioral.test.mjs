@@ -82,7 +82,7 @@ test('translucent linear, radial, and conic gradient fillRect u32 fast paths mat
 			fast.ctx.fillRect(0, 0, cw, ch);
 
 			const ref = make();
-			const clipMask = ref.ctx._state.clipMask;
+			const clipMask = ref.ctx._ensureClipMask();
 			for (let py = 0; py < ch; py++) {
 				for (let px = 0; px < cw; px++) {
 					const pIdx = py * cw + px;

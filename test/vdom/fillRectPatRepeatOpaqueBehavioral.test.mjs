@@ -67,7 +67,7 @@ test('_fillRectPatRepeatOpaque matches per-pixel pattern tiling across offsets, 
 			if (!useRef) {
 				ctx.fillRect(tc.x, tc.y, tc.rw, tc.rh);
 			} else {
-				const clipMask = ctx._state.clipMask;
+				const clipMask = ctx._ensureClipMask();
 				for (let py = tc.y; py < tc.y + tc.rh; py++) {
 					const sy = py % 8;
 					for (let px = tc.x; px < tc.x + tc.rw; px++) {

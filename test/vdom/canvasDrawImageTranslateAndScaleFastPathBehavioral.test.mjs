@@ -239,7 +239,7 @@ test('drawImage 1:1 copy composite row-memcpy fast path matches pixel copy and l
 		const ref = make();
 		const sBuf = src.getPixelBuffer();
 		const rBuf = ref.c.getPixelBuffer();
-		const clipMask = ref.ctx._state.clipMask;
+		const clipMask = ref.ctx._ensureClipMask();
 		for (let sy = 0; sy < sh; sy++) {
 			const dy = 6 + ty + sy;
 			if (dy < 0 || dy >= ch) continue;
@@ -405,7 +405,7 @@ test('rotated translucent drawImage u32 fast path matches inverse-mapped _blendP
 		const ref = make();
 		const inv = ref.ctx._ctmMatrix().inverse();
 		const sBuf = src.getPixelBuffer();
-		const clipMask = ref.ctx._state.clipMask;
+		const clipMask = ref.ctx._ensureClipMask();
 		for (let py = 0; py < ch; py++) {
 			for (let px = 0; px < cw; px++) {
 				const pIdx = py * cw + px;

@@ -65,7 +65,7 @@ test('_rasterizeStrokeSegmentPat matches _blendPixel across repeat modes, ops, c
 					ctx.lineTo(p1.x, p1.y);
 					ctx.stroke();
 				} else {
-					const clipMask = ctx._state.clipMask;
+					const clipMask = ctx._ensureClipMask();
 					const halfW = 4;
 					const dx = p1.x - p0.x;
 					const dy = p1.y - p0.y;

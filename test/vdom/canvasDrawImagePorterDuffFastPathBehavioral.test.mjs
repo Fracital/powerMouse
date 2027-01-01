@@ -216,7 +216,7 @@ test('drawImage scaled ixLut copy, destination-out, and destination-in u32 fast 
 
 		const ref = make();
 		const sBuf = src.getPixelBuffer();
-		const clipMask = ref.ctx._state.clipMask;
+		const clipMask = ref.ctx._ensureClipMask();
 		for (let py = 6; py < 60; py++) {
 			for (let px = 8; px < 80; px++) {
 				const pIdx = py * cw + px;
@@ -347,7 +347,7 @@ test('drawImage rotated copy, destination-out, and lighter u32 fast paths match 
 
 		const ref = make();
 		const sBuf = src.getPixelBuffer();
-		const clipMask = ref.ctx._state.clipMask;
+		const clipMask = ref.ctx._ensureClipMask();
 		const inv = ref.ctx._ctmMatrix().inverse();
 		for (let py = 0; py < ch; py++) {
 			for (let px = 0; px < cw; px++) {

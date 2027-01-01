@@ -183,7 +183,7 @@ test('translucent-stop linear, radial, and conic fillRect u32 fast paths match s
 				fast.ctx.fillRect(8, 6, 80, 60);
 
 				const ref = make();
-				const clipMask = ref.ctx._state.clipMask;
+				const clipMask = ref.ctx._ensureClipMask();
 				for (let py = 6; py < 66; py++) {
 					for (let px = 8; px < 88; px++) {
 						const pIdx = py * w + px;
@@ -240,7 +240,7 @@ test('2-stop translucent linear, radial, and conic fillRect u32 fast paths match
 				fast.ctx.fillRect(8, 6, 80, 60);
 
 				const ref = make();
-				const clipMask = ref.ctx._state.clipMask;
+				const clipMask = ref.ctx._ensureClipMask();
 				for (let py = 6; py < 66; py++) {
 					for (let px = 8; px < 88; px++) {
 						const pIdx = py * w + px;

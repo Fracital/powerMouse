@@ -82,7 +82,7 @@ test('_fillRectGradConicMultiLutOp matches reference for multiply, screen, and o
 				if (!useRef) {
 					ctx.fillRect(2, 2, 44, 32);
 				} else {
-					const clipMask = ctx._state.clipMask;
+					const clipMask = ctx._ensureClipMask();
 					for (let py = 2; py < 34; py++) {
 						for (let px = 2; px < 46; px++) {
 							const pIdx = py * w + px;

@@ -103,7 +103,7 @@ test('transformed patterns match sample + _blendPixel in _fillRectGradPatOp, fil
 						ctx.rect(3, 2, 34, 28);
 						ctx.fill();
 					} else {
-						const clipMask = ctx._state.clipMask;
+						const clipMask = ctx._ensureClipMask();
 						for (let py = 2; py < 30; py++) {
 							for (let px = 3; px < 37; px++) {
 								const pIdx = py * w + px;

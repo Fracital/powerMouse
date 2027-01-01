@@ -66,7 +66,7 @@ test('fillRect copy composite u32 fast path matches _blendPixel for opaque, tran
 		const ref = make();
 		const fc = ref.ctx._state.fillColor;
 		const sa = fc.a * tc.ga;
-		const clipMask = ref.ctx._state.clipMask;
+		const clipMask = ref.ctx._ensureClipMask();
 		for (let py = 8; py < 68; py++) {
 			for (let px = 10; px < 86; px++) {
 				const pIdx = py * w + px;

@@ -64,7 +64,7 @@ test('fillRect pattern u32 fast path matches sample() across repeat, repeat-x, r
 			const origSample = ref.pat.sample.bind(ref.pat);
 			const origAlpha = ref.ctx._state.globalAlpha;
 			// Compare against direct pat.sample() + _blendPixel across the rect.
-			const clipMask = ref.ctx._state.clipMask;
+			const clipMask = ref.ctx._ensureClipMask();
 			for (let py = 0; py < ch; py++) {
 				for (let px = 0; px < cw; px++) {
 					const pIdx = py * cw + px;
@@ -133,7 +133,7 @@ test('fillRect translucent pattern u32 fast path matches sample() across all 4 r
 			fast.ctx.fillRect(0, 0, cw, ch);
 
 			const ref = make();
-			const clipMask = ref.ctx._state.clipMask;
+			const clipMask = ref.ctx._ensureClipMask();
 			for (let py = 0; py < ch; py++) {
 				for (let px = 0; px < cw; px++) {
 					const pIdx = py * cw + px;

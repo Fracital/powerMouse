@@ -85,7 +85,7 @@ test('_drawImageScaledSepBlend matches _blendPixel across all 11 separable blend
 					if (!useRef) {
 						ctx.drawImage(src, dx, dy, dw, dh);
 					} else {
-						const clipMask = ctx._state.clipMask;
+						const clipMask = ctx._ensureClipMask();
 						for (let py = dy; py < dy + dh; py++) {
 							const v = (py + 0.5 - dy) / dh;
 							const iy = Math.floor(v * sh);
@@ -149,7 +149,7 @@ test('_drawImageRotatedSepBlend matches inverse-mapped _blendPixel across all 11
 					if (!useRef) {
 						ctx.drawImage(src, -18, -14, 36, 28);
 					} else {
-						const clipMask = ctx._state.clipMask;
+						const clipMask = ctx._ensureClipMask();
 						const inv = ctx._ctmMatrix().inverse();
 						for (let py = 0; py < ch; py++) {
 							for (let px = 0; px < cw; px++) {

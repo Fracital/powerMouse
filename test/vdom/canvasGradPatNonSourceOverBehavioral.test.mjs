@@ -81,7 +81,7 @@ test('fillRect non-source-over gradient matches _blendPixel across linear, radia
 						if (!useRef) {
 							ctx.fillRect(4, 4, 32, 24);
 						} else {
-							const clipMask = ctx._state.clipMask;
+							const clipMask = ctx._ensureClipMask();
 							for (let py = 4; py < 28; py++) {
 								for (let px = 4; px < 36; px++) {
 									const pIdx = py * w + px;

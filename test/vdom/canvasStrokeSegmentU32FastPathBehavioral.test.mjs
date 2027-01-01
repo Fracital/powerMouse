@@ -287,7 +287,7 @@ test('_rasterizeStrokeSegment Porter-Duff u32 fast paths match _blendPixel for c
 
 					const ref = make();
 					const sc = ref.ctx._state.strokeColor;
-					const clipMask = ref.ctx._state.clipMask;
+					const clipMask = ref.ctx._ensureClipMask();
 					const p0 = { x: 15, y: 20 };
 					const p1 = { x: 105, y: 58 };
 					const dx = p1.x - p0.x;

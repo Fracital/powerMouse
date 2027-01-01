@@ -55,7 +55,7 @@ test('_drawImageScaledSourceOverGa1 matches _blendPixel across opaque, zero, mix
 			if (!useRef) {
 				ctx.drawImage(src, dx, dy, dw, dh);
 			} else {
-				const clipMask = ctx._state.clipMask;
+				const clipMask = ctx._ensureClipMask();
 				for (let py = dy; py < dy + dh; py++) {
 					const v = (py + 0.5 - dy) / dh;
 					const iy = Math.floor(v * sh);

@@ -67,7 +67,7 @@ test('buildGradLut256Alpha matches reference for 4-stop semi-transparent linear,
 					} else {
 						for (let py = 2; py < 34; py++) {
 							for (let px = 2; px < 46; px++) {
-								if (ctx._state.clipMask[py * w + px] === 0) continue;
+								if (ctx._ensureClipMask()[py * w + px] === 0) continue;
 								const s = grad.sample(px + 0.5, py + 0.5);
 								ctx._blendPixel((py * w + px) * 4, s.r, s.g, s.b, s.a * ga);
 							}
@@ -119,7 +119,7 @@ test('allOpaque multi-stop fillRect with ga<1 and clipMask reuses LUT cleanly', 
 			} else {
 				for (let py = 2; py < 34; py++) {
 					for (let px = 2; px < 46; px++) {
-						if (ctx._state.clipMask[py * w + px] === 0) continue;
+						if (ctx._ensureClipMask()[py * w + px] === 0) continue;
 						const s = grad.sample(px + 0.5, py + 0.5);
 						ctx._blendPixel((py * w + px) * 4, s.r, s.g, s.b, s.a * 0.8);
 					}

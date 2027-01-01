@@ -55,7 +55,7 @@ test('_drawImageRotatedCopyGa1 incremental affine DDA matches inverse-mapped cop
 			if (!useRef) {
 				ctx.drawImage(src, -24, -18, 48, 36);
 			} else {
-				const clipMask = ctx._state.clipMask;
+				const clipMask = ctx._ensureClipMask();
 				const inv = ctx._ctmMatrix().inverse();
 				for (let py = 0; py < ch; py++) {
 					for (let px = 0; px < cw; px++) {

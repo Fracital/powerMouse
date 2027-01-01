@@ -64,7 +64,7 @@ test('fillRect destination-out and destination-in u32 fast paths match _blendPix
 				const ref = make();
 				const fc = ref.ctx._state.fillColor;
 				const sa = fc.a * ga;
-				const clipMask = ref.ctx._state.clipMask;
+				const clipMask = ref.ctx._ensureClipMask();
 				for (let py = 6; py < 66; py++) {
 					for (let px = 8; px < 88; px++) {
 						const pIdx = py * w + px;
@@ -128,7 +128,7 @@ test('fillRect 256-LUT CSS blend mode u32 fast path matches _blendPixel across a
 				const ref = make();
 				const fc = ref.ctx._state.fillColor;
 				const sa = fc.a * ga;
-				const clipMask = ref.ctx._state.clipMask;
+				const clipMask = ref.ctx._ensureClipMask();
 				for (let py = 6; py < 66; py++) {
 					for (let px = 8; px < 88; px++) {
 						const pIdx = py * w + px;
@@ -263,7 +263,7 @@ test('fillRect zero-alloc HSL blend mode u32 fast path matches _blendPixel acros
 				const ref = make();
 				const fc = ref.ctx._state.fillColor;
 				const sa = fc.a * ga;
-				const clipMask = ref.ctx._state.clipMask;
+				const clipMask = ref.ctx._ensureClipMask();
 				for (let py = 6; py < 66; py++) {
 					for (let px = 8; px < 88; px++) {
 						const pIdx = py * w + px;
