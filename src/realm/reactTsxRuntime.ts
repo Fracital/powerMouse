@@ -3109,6 +3109,28 @@ export function transformReactTsx(
 	const isTsx = opts.isTsx ?? true;
 
 	const bodySource = source.slice(directiveScan.prologueEnd);
+	if (
+		!stripTypes &&
+		!opts.fastRefresh &&
+		(!isTsx || bodySource.indexOf('<') === -1)
+	) {
+		return {
+			code: source,
+			runtime,
+			pragma,
+			pragmaFrag,
+			importSource,
+			directives: directiveScan.directives,
+			isClientModule: directiveScan.directives.includes('use client'),
+			isServerModule: directiveScan.directives.includes('use server'),
+			usedJsx: false,
+			usedJsxs: false,
+			usedJsxDev: false,
+			usedFragment: false,
+			registeredComponents: [],
+			hookSignatures: {},
+		};
+	}
 	const transformer = new TsxTransformer(bodySource, {
 		filename,
 		runtime,
