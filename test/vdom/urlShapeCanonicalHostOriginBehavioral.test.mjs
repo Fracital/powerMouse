@@ -47,6 +47,15 @@ test('fastCanonicalHost and fastCanonicalOrigin match URL parser for canonical U
 			`expected null origin for ${url}`,
 		);
 	}
+	const wsOrigins = ['ws://example.com/sock', 'wss://example.com/sock'];
+	for (const url of wsOrigins) {
+		assert.equal(fastCanonicalHost(url), null, `expected null host for ${url}`);
+		assert.equal(
+			fastCanonicalOrigin(url),
+			new URL(url).origin,
+			`origin for ${url}`,
+		);
+	}
 	const fallbacks = [
 		'https://EXAMPLE.COM/path',
 		'http://127.0.0.1:8080/path',
@@ -55,7 +64,6 @@ test('fastCanonicalHost and fastCanonicalOrigin match URL parser for canonical U
 		'https://user:pass@example.com/path',
 		'https://example.com./path',
 		'https:///missing-host',
-		'wss://example.com/sock',
 		'data:text/plain,hello',
 		'not-a-url',
 		'',
