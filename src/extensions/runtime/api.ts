@@ -291,23 +291,27 @@ export function runtimeApi(ctx: Context) {
 			restart: () => {},
 			restartAfterDelay: m(() => undefined, { voidResult: true }),
 			getContexts: m((filter: { contextTypes?: string[] } | null = {}) => {
-				const f = filter ?? {};
-				return [{ ...ctx.presence() }, ...[...ctx.peers.values()]]
-					.filter((presence) => presence.kind !== 'content')
-					.map((presence) => ({
-						contextType: types[presence.kind] ?? 'TAB',
+				const contextTypes = filter?.contextTypes;
+				const origin = `chrome-extension://${ext.id}`;
+				const out: Record<string, unknown>[] = [];
+				const pushIf = (presence: ReturnType<typeof ctx.presence>) => {
+					if (presence.kind === 'content') return;
+					const contextType = types[presence.kind] ?? 'TAB';
+					if (contextTypes && !contextTypes.includes(contextType)) return;
+					out.push({
+						contextType,
 						contextId: presence.ctx,
 						tabId: presence.tabId,
 						windowId: presence.tabId >= 0 ? 1 : -1,
 						frameId: presence.frameId,
 						documentUrl: displayExtensionURL(presence.url),
-						documentOrigin: `chrome-extension://${ext.id}`,
+						documentOrigin: origin,
 						incognito: false,
-					}))
-					.filter(
-						(info) =>
-							!f.contextTypes || f.contextTypes.includes(info.contextType),
-					);
+					});
+				};
+				pushIf(ctx.presence());
+				for (const presence of ctx.peers.values()) pushIf(presence);
+				return out;
 			}),
 		});
 	}
@@ -1414,7 +1418,11 @@ export function alarmsApi(ctx: Context) {
 			const alarm = alarms.get(String(name));
 			return alarm ? info(alarm) : undefined;
 		}),
-		getAll: m(() => [...alarms.values()].map(info)),
+		getAll: m(() => {
+			const out: ReturnType<typeof info>[] = [];
+			for (const alarm of alarms.values()) out.push(info(alarm));
+			return out;
+		}),
 		clear: m((name = '') => clear(String(name))),
 		clearAll: m(() => {
 			for (const name of [...alarms.keys()]) clear(name);

@@ -1908,9 +1908,16 @@ export class ExtensionHub {
 					const ids = new Set(added.map((rule) => rule.id));
 					next = [...rules.filter((rule) => !ids.has(rule.id)), ...added];
 					answer = added;
+				} else if (Array.isArray(given)) {
+					const ids = new Set<string>();
+					for (let i = 0; i < given.length; i++) ids.add(String(given[i]));
+					next = [];
+					for (let i = 0; i < rules.length; i++) {
+						const rule = rules[i];
+						if (!ids.has(rule.id)) next.push(rule);
+					}
 				} else {
-					const ids = Array.isArray(given) ? given.map(String) : null;
-					next = ids ? rules.filter((rule) => !ids.includes(rule.id)) : [];
+					next = [];
 				}
 				ext.contentRules = next;
 				await this.command({

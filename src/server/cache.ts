@@ -1301,10 +1301,9 @@ export class HttpCache {
 		try {
 			const cache = await this.open();
 			if (!cache) return;
-			for (const url of [...listing.entries.keys()]) {
-				if (listing.bytes <= BUDGET * EVICT_TO) break;
-				// (one a write replaced meanwhile is the newest now: it stays)
-				if (listing.entries.keys().next().value !== url) continue;
+			while (listing.bytes > BUDGET * EVICT_TO && listing.entries.size > 0) {
+				const url = listing.entries.keys().next().value;
+				if (url === undefined) break;
 				listed(url, null);
 				await cache.delete(url).catch(() => false);
 			}
@@ -1323,11 +1322,11 @@ export class HttpCache {
 		try {
 			const cache = await this.open();
 			if (!cache) return;
-			const keys = [...listing.entries.keys()];
-			const toDrop = Math.max(1, Math.ceil(keys.length / 2));
+			const toDrop = Math.max(1, Math.ceil(listing.entries.size / 2));
 			let dropped = 0;
-			for (const url of keys) {
-				if (dropped >= toDrop) break;
+			while (dropped < toDrop && listing.entries.size > 0) {
+				const url = listing.entries.keys().next().value;
+				if (url === undefined) break;
 				listed(url, null);
 				await cache.delete(url).catch(() => false);
 				dropped++;
