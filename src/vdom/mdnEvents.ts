@@ -25,6 +25,14 @@ function readUint(v: unknown, fallback = 0): number {
 	return Math.trunc(n) || 0;
 }
 
+function readUint(v: unknown, fallback = 0): number {
+	return v !== undefined ? Number(v) >>> 0 : fallback;
+}
+
+function readUshort(v: unknown, fallback = 0): number {
+	return v !== undefined ? Number(v) & 0xffff : fallback;
+}
+
 function readStr(v: unknown, fallback = ''): string {
 	return v !== undefined ? String(v) : fallback;
 }
@@ -111,7 +119,7 @@ export class VirtualUIEvent extends VirtualEvent {
 		super(type, opts);
 		this._view = opts.view ?? null;
 		this._detail = readInt(opts.detail);
-		this._which = readInt(opts.which);
+		this._which = readUint(opts.which);
 	}
 
 	get view(): unknown | null {
@@ -207,7 +215,7 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 		this._altKey = Boolean(opts.altKey);
 		this._metaKey = Boolean(opts.metaKey);
 		this._button = readInt(opts.button);
-		this._buttons = readInt(opts.buttons);
+		this._buttons = readUshort(opts.buttons);
 		this._relatedTarget = opts.relatedTarget ?? null;
 		this._modifiers = buildModifierSet(
 			opts,
@@ -413,15 +421,15 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 		super(type, opts);
 		this._key = readStr(opts.key);
 		this._code = readStr(opts.code);
-		this._location = readInt(opts.location);
+		this._location = readUint(opts.location);
 		this._ctrlKey = Boolean(opts.ctrlKey);
 		this._shiftKey = Boolean(opts.shiftKey);
 		this._altKey = Boolean(opts.altKey);
 		this._metaKey = Boolean(opts.metaKey);
 		this._repeat = Boolean(opts.repeat);
 		this._isComposing = Boolean(opts.isComposing);
-		this._charCode = readInt(opts.charCode);
-		this._keyCode = readInt(opts.keyCode);
+		this._charCode = readUint(opts.charCode);
+		this._keyCode = readUint(opts.keyCode);
 		this._keyIdentifier = readStr(opts.keyIdentifier);
 		this._modifiers = buildModifierSet(
 			opts,
@@ -622,7 +630,7 @@ export class VirtualPointerEvent extends VirtualMouseEvent {
 		this.tangentialPressure = readNum(opts.tangentialPressure);
 		this.tiltX = readInt(opts.tiltX);
 		this.tiltY = readInt(opts.tiltY);
-		this.twist = readInt(opts.twist);
+		this.twist = readUshort(opts.twist);
 		this.altitudeAngle = readNum(opts.altitudeAngle, Math.PI / 2);
 		this.azimuthAngle = readNum(opts.azimuthAngle);
 		this.pointerType = readStr(opts.pointerType);
@@ -684,7 +692,7 @@ export class VirtualWheelEvent extends VirtualMouseEvent {
 		this.deltaX = readNum(opts.deltaX);
 		this.deltaY = readNum(opts.deltaY);
 		this.deltaZ = readNum(opts.deltaZ);
-		this.deltaMode = readInt(opts.deltaMode);
+		this.deltaMode = readUint(opts.deltaMode);
 		this.wheelDeltaX = this.deltaX === 0 ? 0 : Math.trunc(-this.deltaX * 3);
 		this.wheelDeltaY = this.deltaY === 0 ? 0 : Math.trunc(-this.deltaY * 3);
 		this.wheelDelta =
@@ -794,8 +802,8 @@ export class VirtualErrorEvent extends VirtualEvent {
 		super(type, opts);
 		this.message = readStr(opts.message);
 		this.filename = readStr(opts.filename);
-		this.lineno = readInt(opts.lineno);
-		this.colno = readInt(opts.colno);
+		this.lineno = readUint(opts.lineno);
+		this.colno = readUint(opts.colno);
 		this.error = opts.error ?? null;
 	}
 }
@@ -851,7 +859,7 @@ export class VirtualCloseEvent extends VirtualEvent {
 		const opts = init ?? {};
 		super(type, opts);
 		this.wasClean = Boolean(opts.wasClean);
-		this.code = readInt(opts.code);
+		this.code = readUshort(opts.code);
 		this.reason = readStr(opts.reason);
 	}
 }
