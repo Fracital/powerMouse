@@ -88,16 +88,16 @@ export function openerFacts(
 ): Facts | undefined {
 	if (opening !== undefined && opening !== true) {
 		const [target, modifier] = opening;
-		const name = (
+		const rawName =
 			target ||
 			client.global.document
 				.querySelector('base[target]')
 				?.getAttribute('target') ||
-			''
-		).toLowerCase();
+			'';
 		opening =
 			modifier ||
-			(!SAME_FRAME.includes(name) && !client.hasFrameNamed(name)) ||
+			(!SAME_FRAME.includes(rawName.toLowerCase()) &&
+				!client.hasFrameNamed(rawName)) ||
 			undefined;
 	}
 	if (opening) return creatorFacts(client);
