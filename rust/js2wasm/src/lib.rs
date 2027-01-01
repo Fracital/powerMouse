@@ -21375,4 +21375,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave2832_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x2832_2832;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 1583) + 1;
+			let b = (next() % 1417) + 1;
+			let programs = [
+				format!("function cf2832_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1085 === 0) s += k; else continue; }} return s + {a}; }} cf2832_{i}({b});"),
+				format!("function cl2832_{i}(x = {a}) {{ let g = (y) => x * 1085 + y + {b}; return g(1086); }} cl2832_{i}();"),
+				format!("function tb2832_{i}() {{ let u = new Uint8Array([{a}, {b}]); try {{ if ({a} > 1416) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb2832_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad2832_{i}() {{ let {{ w152 = {a} = {{ w152: {b} /* trunc")
+				} else {
+					format!("function ds2832_{i}() {{ let {{ w152, y152: yv }} = {{ w152: {a}, y152: {b} }}; let [a153, c153] = [w152 + 690, yv + 691]; return a153 * c153; }} ds2832_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w2832_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
