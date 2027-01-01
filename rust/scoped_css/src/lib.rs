@@ -27040,4 +27040,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4003_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4003_4003;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ":is(.a4003, #b4003) > .c4003 { width: calc(100% - 12px); color: var(--fg-4003, #123); }",
+            "@media (prefers-color-scheme: dark) { .d4003 { background: url(\"https://cdn.example/4003.svg\"); } }",
+            "@keyframes kf4003 { from { transform: translateX(0); } to { transform: translateX(4rem); } }",
+            "@layer base { .e4003::before { content: \"\\03e8\\27c4\"; } }",
+            "/* unclosed comment 4003",
+            ".eof4003 { background: url('eof4003",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4003-{i} {{ row-gap: 40.5rem;")
+            } else {
+                format!("{r1} {r2} .w4003-{i} {{ font-variant-numeric: tabular-nums; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
