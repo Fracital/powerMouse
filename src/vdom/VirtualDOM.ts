@@ -2438,6 +2438,8 @@ type VirtualAttrNode = {
 	name: string;
 	nodeName: string;
 	localName: string;
+	namespaceURI?: string | null;
+	prefix?: string | null;
 	value: string;
 	nodeValue: string;
 	textContent: string;
@@ -2469,6 +2471,12 @@ function createAttributesProxy(
 		},
 		getNamedItem(name: string): VirtualAttrNode | null {
 			return owner.getAttributeNode(String(name));
+		},
+		getNamedItemNS(
+			namespace: string | null,
+			localName: string,
+		): VirtualAttrNode | null {
+			return owner.getAttributeNodeNS(namespace, String(localName));
 		},
 		get(name: string): string | undefined {
 			return owner._attrMap.get(name);
@@ -7614,6 +7622,66 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				detachedValue = s;
 				if (this.ownerElement) {
 					this.ownerElement.setAttribute(key, s);
+				}
+			},
+			get nodeValue(): string {
+				return this.value;
+			},
+			set nodeValue(v: string) {
+				this.value = v;
+			},
+			get textContent(): string {
+				return this.value;
+			},
+			set textContent(v: string) {
+				this.value = v;
+			},
+			specified: true as const,
+			ownerElement: this,
+			ownerDocument: this._ownerDocument,
+		};
+		if (!this._attrNodes) this._attrNodes = new Map();
+		this._attrNodes.set(key, node);
+		return node;
+	}
+
+	getAttributeNodeNS(
+		namespace: string | null,
+		localName: string,
+	): VirtualAttrNode | null {
+		const key = this._findAttrKeyNS(namespace, localName);
+		if (key === null) return null;
+		const cached = this._attrNodes?.get(key);
+		if (cached && cached.ownerElement === this) return cached;
+		const value = this._getAttributeInternal(key);
+		if (value === null) return null;
+		const ns = this._attrNamespaces?.get(key) ?? null;
+		const colon = key.indexOf(':');
+		const prefix = colon >= 0 ? key.slice(0, colon) : null;
+		const local = colon >= 0 ? key.slice(colon + 1) : key;
+		let detachedValue = value;
+		const node: VirtualAttrNode = {
+			nodeType: 2 as const,
+			name: key,
+			nodeName: key,
+			localName: local,
+			namespaceURI: ns,
+			prefix,
+			get value(): string {
+				if (this.ownerElement) {
+					detachedValue = this.ownerElement._getAttributeInternal(key) ?? '';
+				}
+				return detachedValue;
+			},
+			set value(v: string) {
+				const s = String(v);
+				detachedValue = s;
+				if (this.ownerElement) {
+					if (ns !== null) {
+						this.ownerElement.setAttributeNS(ns, key, s);
+					} else {
+						this.ownerElement.setAttribute(key, s);
+					}
 				}
 			},
 			get nodeValue(): string {
