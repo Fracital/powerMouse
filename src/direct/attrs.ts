@@ -464,6 +464,8 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 	const out: SrcsetCandidate[] = [];
 	const n = raw.length;
 	let i = 0;
+	let baseOrigin: string | null | undefined;
+	let baseScheme: string | null | undefined;
 	while (i < n) {
 		while (i < n && (raw.charCodeAt(i) <= 32 || raw.charCodeAt(i) === 44)) i++;
 		if (i >= n) break;
@@ -495,7 +497,37 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 			if (i < n && raw.charCodeAt(i) === 44) i++;
 		}
 		if (!rawUrl) continue;
-		const resolved = resolveMaybe(rawUrl, baseUrl);
+		// rawUrl already has no ASCII whitespace; hoist base origin/scheme across candidates.
+		let resolved: string | null = null;
+		const c0 = rawUrl.charCodeAt(0);
+		if (c0 === 104 && isCanonicalHttpUrl(rawUrl)) {
+			resolved = rawUrl;
+		} else if (c0 === 47) {
+			if (rawUrl.length === 1 || rawUrl.charCodeAt(1) !== 47) {
+				if (isSafeUrlTail(rawUrl, 1)) {
+					if (baseOrigin === undefined) baseOrigin = fastHttpOriginOf(baseUrl);
+					if (baseOrigin !== null) resolved = baseOrigin + rawUrl;
+				}
+			} else {
+				if (baseScheme === undefined) {
+					baseScheme =
+						baseUrl.length > 7 && baseUrl.charCodeAt(0) === 104
+							? baseUrl.startsWith('https://')
+								? 'https:'
+								: baseUrl.startsWith('http://')
+									? 'http:'
+									: null
+							: null;
+				}
+				if (baseScheme !== null) {
+					const candidate = baseScheme + rawUrl;
+					if (isCanonicalHttpUrl(candidate)) resolved = candidate;
+				}
+			}
+		}
+		if (resolved === null) {
+			resolved = resolveMaybe(rawUrl, baseUrl);
+		}
 		out.push({ url: resolved ?? rawUrl, descriptor });
 	}
 	return out;
