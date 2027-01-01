@@ -6076,7 +6076,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			return idx >= 0 && idx < opts.length ? opts[idx].value : '';
 		}
 		if (this.localName === 'option') {
-			return this.hasAttribute('value')
+			return this.attrs?.has('value')
 				? this.getAttribute('value')!
 				: this.textContent;
 		}
@@ -6188,7 +6188,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	get checked(): boolean {
 		return this._liveCheckedDirty
 			? this._liveChecked
-			: this.hasAttribute('checked');
+			: (this.attrs?.has('checked') ?? false);
 	}
 
 	set checked(val: boolean) {
@@ -6204,7 +6204,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	get selected(): boolean {
 		return this._liveSelectedDirty
 			? this._liveSelected
-			: this.hasAttribute('selected');
+			: (this.attrs?.has('selected') ?? false);
 	}
 
 	set selected(val: boolean) {
@@ -6218,7 +6218,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get disabled(): boolean {
-		return this.hasAttribute('disabled');
+		return this.attrs?.has('disabled') ?? false;
 	}
 
 	set disabled(val: boolean) {
@@ -6227,7 +6227,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get hidden(): boolean {
-		return this.hasAttribute('hidden');
+		return this.attrs?.has('hidden') ?? false;
 	}
 
 	set hidden(val: boolean) {
@@ -6236,7 +6236,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get readOnly(): boolean {
-		return this.hasAttribute('readonly');
+		return this.attrs?.has('readonly') ?? false;
 	}
 
 	set readOnly(val: boolean) {
@@ -6251,7 +6251,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this.localName === 'button') return 'submit';
 		if (this.localName === 'textarea') return 'textarea';
 		if (this.localName === 'select') {
-			return this.hasAttribute('multiple') ? 'select-multiple' : 'select-one';
+			return this.attrs?.has('multiple') ? 'select-multiple' : 'select-one';
 		}
 		return '';
 	}
@@ -6309,7 +6309,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		if (
 			(this.localName === 'a' || this.localName === 'area') &&
-			this.hasAttribute('href')
+			this.attrs?.has('href')
 		) {
 			return 0;
 		}
@@ -6356,7 +6356,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		if (
 			opts.length > 0 &&
-			!this.hasAttribute('multiple') &&
+			!this.attrs?.has('multiple') &&
 			!this._liveSelectedIndexExplicit
 		) {
 			for (let i = 0; i < opts.length; i++) {
@@ -8339,7 +8339,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	private _capturedPointers: Set<number> | null = null;
 
 	get popover(): 'auto' | 'manual' | null {
-		if (!this.hasAttribute('popover')) return null;
+		if (!this.attrs?.has('popover')) return null;
 		const raw = (this.getAttribute('popover') ?? '').toLowerCase();
 		if (raw === '' || raw === 'auto') return 'auto';
 		return 'manual';
