@@ -360,6 +360,8 @@ export class VirtualTextDecoder {
 		let bytes: Uint8Array;
 		if (input === undefined) {
 			bytes = new Uint8Array(0);
+		} else if (input instanceof Uint8Array) {
+			bytes = input;
 		} else if (input instanceof ArrayBuffer) {
 			bytes = new Uint8Array(input);
 		} else if (ArrayBuffer.isView(input)) {
