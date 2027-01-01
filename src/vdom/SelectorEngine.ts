@@ -1168,12 +1168,28 @@ function elementIndexFromEnd(el: SelectorElement): number {
 	return idx;
 }
 
+function compoundUsesScope(compound: CompoundSelector): boolean {
+	for (let i = 0; i < compound.pseudos.length; i++) {
+		const p = compound.pseudos[i];
+		if (p.kind === 'scope') return true;
+		if ('selectors' in p && p.selectors) {
+			for (let j = 0; j < p.selectors.length; j++) {
+				const sub = p.selectors[j].compounds;
+				for (let k = 0; k < sub.length; k++) {
+					if (compoundUsesScope(sub[k])) return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 function hasPrecedingSiblingMatch(
 	el: SelectorElement,
 	target: CompoundSelector,
 	scopeRoot?: SelectorElement | null,
 ): boolean {
-	if (!scopeRoot) {
+	if (!scopeRoot || !compoundUsesScope(target)) {
 		const cache = getParentSiblingCache(el);
 		if (cache) {
 			const elIdx = cache.indexMap.get(el);
@@ -1190,7 +1206,7 @@ function hasPrecedingSiblingMatch(
 					const raw = cache.rawIndices;
 					for (let i = 0; i < raw.length; i++) {
 						const child = childNodes[raw[i]] as unknown as SelectorElement;
-						if (matchCompound(child, target, scopeRoot)) {
+						if (matchCompound(child, target, null)) {
 							first = i + 1;
 							break;
 						}
@@ -1214,7 +1230,7 @@ function hasFollowingSiblingMatch(
 	target: CompoundSelector,
 	scopeRoot?: SelectorElement | null,
 ): boolean {
-	if (!scopeRoot) {
+	if (!scopeRoot || !compoundUsesScope(target)) {
 		const cache = getParentSiblingCache(el);
 		if (cache) {
 			const elIdx = cache.indexMap.get(el);
@@ -1231,7 +1247,7 @@ function hasFollowingSiblingMatch(
 					const raw = cache.rawIndices;
 					for (let i = raw.length - 1; i >= 0; i--) {
 						const child = childNodes[raw[i]] as unknown as SelectorElement;
-						if (matchCompound(child, target, scopeRoot)) {
+						if (matchCompound(child, target, null)) {
 							last = i + 1;
 							break;
 						}
