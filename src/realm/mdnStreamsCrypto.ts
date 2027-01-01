@@ -1476,11 +1476,11 @@ export class VirtualSubtleCrypto {
 	): Promise<ArrayBuffer> {
 		const hostSubtle = getHostSubtle();
 		const safeInput = cloneToFreshArrayBuffer(data);
-		const result = await hostSubtle.digest(
+		// hostSubtle.digest already allocates and returns a fresh ArrayBuffer.
+		return hostSubtle.digest(
 			sanitizeAlgorithmForHost(algorithm) as AlgorithmIdentifier,
 			safeInput,
 		);
-		return cloneToFreshArrayBuffer(result);
 	}
 
 	async generateKey(
