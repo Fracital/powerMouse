@@ -5323,6 +5323,14 @@ export class VirtualAnimation extends VirtualEventTarget {
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
+const MATHML_TEXT_INTEGRATION_POINTS = new Set([
+	'mi',
+	'mo',
+	'mn',
+	'ms',
+	'mtext',
+]);
 
 export class VirtualSVGAnimatedString {
 	readonly [Symbol.toStringTag] = 'SVGAnimatedString';
@@ -11615,10 +11623,19 @@ function parseHTMLTokensInto(
 							current.localName !== 'foreignobject' &&
 							current.localName !== 'foreignObject'
 						: current === container && contextNamespace === SVG_NS);
+				const inMathMl =
+					!inSvg &&
+					(tagName === 'math' ||
+						(current instanceof VirtualElement
+							? current.namespaceURI === MATHML_NS &&
+								(!MATHML_TEXT_INTEGRATION_POINTS.has(current.localName) ||
+									tagName === 'mglyph' ||
+									tagName === 'malignmark')
+							: current === container && contextNamespace === MATHML_NS));
 				// HTML5 §13.2.6.4.4 / §13.2.6.4.7: a duplicate <html> start tag merges
 				// any missing attributes onto the existing open <html> element instead
 				// of nesting a second <html> child.
-				if (tagName === 'html' && !inSvg) {
+				if (tagName === 'html' && !inSvg && !inMathMl) {
 					const existingHtml = findOpenHtmlElement(stack, container);
 					if (existingHtml) {
 						while (tok.nextAttr()) {
@@ -11640,7 +11657,7 @@ function parseHTMLTokensInto(
 					: tagName;
 				const el = elDoc._createElementTrusted(
 					adjustedTag,
-					inSvg ? SVG_NS : HTML_NS,
+					inSvg ? SVG_NS : inMathMl ? MATHML_NS : HTML_NS,
 				);
 				while (tok.nextAttr()) {
 					const rawAttrName = tok.attrKey;
@@ -11954,13 +11971,22 @@ function parseHTMLInto(
 						current.localName !== 'foreignobject' &&
 						current.localName !== 'foreignObject'
 					: current === container && contextNamespace === SVG_NS);
+			const inMathMl =
+				!inSvg &&
+				(tagName === 'math' ||
+					(current instanceof VirtualElement
+						? current.namespaceURI === MATHML_NS &&
+							(!MATHML_TEXT_INTEGRATION_POINTS.has(current.localName) ||
+								tagName === 'mglyph' ||
+								tagName === 'malignmark')
+						: current === container && contextNamespace === MATHML_NS));
 			const elDoc =
 				templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
 			// HTML5 §13.2.6.4.4 / §13.2.6.4.7: a duplicate <html> start tag merges
 			// any missing attributes onto the existing open <html> element instead
 			// of nesting a second <html> child.
 			const existingHtml =
-				tagName === 'html' && !inSvg
+				tagName === 'html' && !inSvg && !inMathMl
 					? findOpenHtmlElement(stack, container)
 					: null;
 			const adjustedTag = inSvg
@@ -11968,7 +11994,10 @@ function parseHTMLInto(
 				: tagName;
 			const el =
 				existingHtml ??
-				elDoc._createElementTrusted(adjustedTag, inSvg ? SVG_NS : HTML_NS);
+				elDoc._createElementTrusted(
+					adjustedTag,
+					inSvg ? SVG_NS : inMathMl ? MATHML_NS : HTML_NS,
+				);
 			let selfClosing = false;
 
 			while (p < len) {
