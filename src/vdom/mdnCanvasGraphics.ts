@@ -17209,13 +17209,11 @@ export class VirtualCanvasRenderingContext2D {
 				const sg = (sp >>> 8) & 255;
 				const sb = (sp >>> 16) & 255;
 				if (allOpaque && fullGa && da === 255) {
-					const r = clampByte(255 - (255 - sr) * (255 - (dp & 255)) * inv255);
-					const g = clampByte(
-						255 - (255 - sg) * (255 - ((dp >>> 8) & 255)) * inv255,
-					);
-					const b = clampByte(
-						255 - (255 - sb) * (255 - ((dp >>> 16) & 255)) * inv255,
-					);
+					const r = (255 - (255 - sr) * (255 - (dp & 255)) * inv255 + 0.5) | 0;
+					const g =
+						(255 - (255 - sg) * (255 - ((dp >>> 8) & 255)) * inv255 + 0.5) | 0;
+					const b =
+						(255 - (255 - sb) * (255 - ((dp >>> 16) & 255)) * inv255 + 0.5) | 0;
 					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				} else if (da === 0) {
 					dstU32[pIdx] =
@@ -17296,21 +17294,24 @@ export class VirtualCanvasRenderingContext2D {
 					const dr = dp & 255;
 					const dg = (dp >>> 8) & 255;
 					const db = (dp >>> 16) & 255;
-					const r = clampByte(
-						dr < 128
+					const r =
+						((dr < 128
 							? 2 * dr * sr * inv255
-							: 255 - 2 * (255 - dr) * (255 - sr) * inv255,
-					);
-					const g = clampByte(
-						dg < 128
+							: 255 - 2 * (255 - dr) * (255 - sr) * inv255) +
+							0.5) |
+						0;
+					const g =
+						((dg < 128
 							? 2 * dg * sg * inv255
-							: 255 - 2 * (255 - dg) * (255 - sg) * inv255,
-					);
-					const b = clampByte(
-						db < 128
+							: 255 - 2 * (255 - dg) * (255 - sg) * inv255) +
+							0.5) |
+						0;
+					const b =
+						((db < 128
 							? 2 * db * sb * inv255
-							: 255 - 2 * (255 - db) * (255 - sb) * inv255,
-					);
+							: 255 - 2 * (255 - db) * (255 - sb) * inv255) +
+							0.5) |
+						0;
 					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				} else if (da === 0) {
 					dstU32[pIdx] =
@@ -17458,13 +17459,11 @@ export class VirtualCanvasRenderingContext2D {
 				const sg = (sp >>> 8) & 255;
 				const sb = (sp >>> 16) & 255;
 				if (allOpaque && fullGa && da === 255) {
-					const r = clampByte(255 - (255 - sr) * (255 - (dp & 255)) * inv255);
-					const g = clampByte(
-						255 - (255 - sg) * (255 - ((dp >>> 8) & 255)) * inv255,
-					);
-					const b = clampByte(
-						255 - (255 - sb) * (255 - ((dp >>> 16) & 255)) * inv255,
-					);
+					const r = (255 - (255 - sr) * (255 - (dp & 255)) * inv255 + 0.5) | 0;
+					const g =
+						(255 - (255 - sg) * (255 - ((dp >>> 8) & 255)) * inv255 + 0.5) | 0;
+					const b =
+						(255 - (255 - sb) * (255 - ((dp >>> 16) & 255)) * inv255 + 0.5) | 0;
 					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				} else if (da === 0) {
 					dstU32[pIdx] =
@@ -17546,21 +17545,24 @@ export class VirtualCanvasRenderingContext2D {
 					const dr = dp & 255;
 					const dg = (dp >>> 8) & 255;
 					const db = (dp >>> 16) & 255;
-					const r = clampByte(
-						dr < 128
+					const r =
+						((dr < 128
 							? 2 * dr * sr * inv255
-							: 255 - 2 * (255 - dr) * (255 - sr) * inv255,
-					);
-					const g = clampByte(
-						dg < 128
+							: 255 - 2 * (255 - dr) * (255 - sr) * inv255) +
+							0.5) |
+						0;
+					const g =
+						((dg < 128
 							? 2 * dg * sg * inv255
-							: 255 - 2 * (255 - dg) * (255 - sg) * inv255,
-					);
-					const b = clampByte(
-						db < 128
+							: 255 - 2 * (255 - dg) * (255 - sg) * inv255) +
+							0.5) |
+						0;
+					const b =
+						((db < 128
 							? 2 * db * sb * inv255
-							: 255 - 2 * (255 - db) * (255 - sb) * inv255,
-					);
+							: 255 - 2 * (255 - db) * (255 - sb) * inv255) +
+							0.5) |
+						0;
 					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				} else if (da === 0) {
 					dstU32[pIdx] =
