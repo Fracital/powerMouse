@@ -1958,6 +1958,8 @@ function parseXMLDocument(
 	let pos = 0;
 	let rootCount = 0;
 	let rootEl: VirtualElement | null = null;
+	let docPisBefore: VirtualNode[] | null = null;
+	let docPisAfter: VirtualNode[] | null = null;
 	const prevSkipDetached = doc._skipDetachedRegister;
 	doc._skipDetachedRegister = true;
 	try {
@@ -2047,13 +2049,36 @@ function parseXMLDocument(
 				continue;
 			}
 
-		// Processing instruction: <? ... ?>
+		// Processing instruction: <?target data?>
 		if (xml.startsWith('<?', pos)) {
 			const end = xml.indexOf('?>', pos + 2);
 			if (end < 0) {
 				return createParserErrorDocument(
 					'XML parsing error: unterminated processing instruction',
 				);
+			}
+			const raw = xml.slice(pos + 2, end);
+			let targetEnd = 0;
+			while (targetEnd < raw.length && !isXmlWs(raw, targetEnd)) {
+				targetEnd++;
+			}
+			const target = raw.slice(0, targetEnd);
+			if (target && !(pos === 0 && target === 'xml')) {
+				let dataStart = targetEnd;
+				while (dataStart < raw.length && isXmlWs(raw, dataStart)) {
+					dataStart++;
+				}
+				const data = raw.slice(dataStart);
+				const pi = new VirtualProcessingInstruction(target, data, doc);
+				if (stack.length === 1) {
+					if (rootEl === null) {
+						(docPisBefore ??= []).push(pi);
+					} else {
+						(docPisAfter ??= []).push(pi);
+					}
+				} else {
+					stack[stack.length - 1]._appendParsedChild(pi, doc);
+				}
 			}
 			pos = end + 2;
 			continue;
@@ -2307,7 +2332,13 @@ function parseXMLDocument(
 			'XML parsing error: unclosed element or empty document',
 		);
 	}
+	if (docPisBefore) {
+		for (const pi of docPisBefore) doc.appendChild(pi);
+	}
 	doc.appendChild(rootEl);
+	if (docPisAfter) {
+		for (const pi of docPisAfter) doc.appendChild(pi);
+	}
 	return doc;
 }
 
@@ -2338,8 +2369,42 @@ export class VirtualDOMParser {
 	}
 }
 
+class VirtualProcessingInstruction extends VirtualNode {
+	readonly nodeType = 7;
+	readonly target: string;
+	readonly nodeName: string;
+	data: string;
+
+	constructor(target: string, data: string, ownerDocument: VirtualDocument) {
+		super(ownerDocument, ownerDocument.createDocumentFragment().nodeId);
+		this.target = target;
+		this.nodeName = target;
+		this.data = data;
+	}
+
+	get nodeValue(): string {
+		return this.data;
+	}
+
+	set nodeValue(value: string) {
+		this.data = String(value ?? '');
+	}
+
+	override cloneNode(): VirtualProcessingInstruction {
+		return new VirtualProcessingInstruction(
+			this.target,
+			this.data,
+			this._ownerDocument!,
+		);
+	}
+}
+
 export class VirtualXMLSerializer {
 	serializeToString(root: VirtualNode): string {
+		if (root.nodeType === 7) {
+			const pi = root as unknown as { target: string; data: string };
+			return pi.data ? `<?${pi.target} ${pi.data}?>` : `<?${pi.target}?>`;
+		}
 		if (root instanceof VirtualText) {
 			return escapeXmlText(root.data);
 		}
