@@ -2818,6 +2818,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (payload) this.insertBefore(payload, this.firstChild);
 	}
 
+	replaceChildren(...nodes: (VirtualNode | string)[]): void {
+		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		this._removeAllChildren();
+		if (payload) this.appendChild(payload);
+	}
+
 	before(...nodes: (VirtualNode | string)[]): void {
 		const parent = this._parentNode;
 		if (!parent) return;
