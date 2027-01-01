@@ -38,6 +38,7 @@ interface Served {
 
 const served = new Map<string, Served>();
 const KEPT = 512;
+const KEPT_EVICT_BATCH = Math.max(1, KEPT >> 3);
 const BLOCKED_DEST_KEY = 'blocked-destinations=(';
 const WS_CHAR_RE = /\s/;
 const isWsAt = (str: string, i: number): boolean => {
@@ -69,8 +70,11 @@ const withoutHash = (url: string) => {
 function remember(key: string, value: Served) {
 	served.delete(key);
 	if (served.size >= KEPT) {
-		const oldest = served.keys().next().value;
-		if (oldest !== undefined) served.delete(oldest);
+		let removed = 0;
+		for (const oldest of served.keys()) {
+			served.delete(oldest);
+			if (++removed >= KEPT_EVICT_BATCH) break;
+		}
 	}
 	served.set(key, value);
 }

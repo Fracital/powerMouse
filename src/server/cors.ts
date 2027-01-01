@@ -268,6 +268,7 @@ interface PreflightEntry {
 const DEFAULT_MAX_AGE = 5;
 const MAX_MAX_AGE = 7200;
 const PREFLIGHT_KEPT = 1024;
+const PREFLIGHT_EVICT_BATCH = Math.max(1, PREFLIGHT_KEPT >> 3);
 /** what earlier preflights allowed, by origin, URL and credentials */
 const preflights = new Map<string, PreflightEntry>();
 
@@ -376,8 +377,11 @@ export function preflightAllows(
 		const live = existing && existing.expires > now ? existing : undefined;
 		if (existing) preflights.delete(key);
 		else if (preflights.size >= PREFLIGHT_KEPT) {
-			const oldest = preflights.keys().next().value;
-			if (oldest !== undefined) preflights.delete(oldest);
+			let removed = 0;
+			for (const oldest of preflights.keys()) {
+				preflights.delete(oldest);
+				if (++removed >= PREFLIGHT_EVICT_BATCH) break;
+			}
 		}
 		if (live) {
 			for (const m of live.methods) methodSet.add(m);

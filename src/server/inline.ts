@@ -16,6 +16,7 @@ const TTL_MS = 10_000;
 const WAIT_MS = 3_000;
 /** maximum queued inline documents retained in memory */
 const MAX_ENTRIES = 64;
+const ENTRIES_EVICT_BATCH = Math.max(1, MAX_ENTRIES >> 3);
 /** maximum concurrent navigations waiting for a registration */
 const MAX_WAITING = 64;
 const RESOLVED_NULL: Promise<null> = Promise.resolve(null);
@@ -86,8 +87,11 @@ export function putInline(token: string, entry: InlineDocument) {
 	}
 	entries.delete(token);
 	if (entries.size >= MAX_ENTRIES) {
-		const oldest = entries.keys().next().value;
-		if (oldest !== undefined) entries.delete(oldest);
+		let removed = 0;
+		for (const oldest of entries.keys()) {
+			entries.delete(oldest);
+			if (++removed >= ENTRIES_EVICT_BATCH) break;
+		}
 	}
 	entries.set(token, { ...entry, expires: now + TTL_MS });
 }
