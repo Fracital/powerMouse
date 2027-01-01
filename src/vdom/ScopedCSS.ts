@@ -2854,7 +2854,7 @@ function resolveColorSchemeDual(
 export function scopeViewportUnitsInValue(value: string): string {
 	if (value.indexOf('v') < 0 && value.indexOf('V') < 0) return value;
 	if (!VIEWPORT_UNIT_HINT_RE.test(value)) return value;
-	const parts: string[] = [];
+	let out = '';
 	const len = value.length;
 	let lastCopy = 0;
 	let i = 0;
@@ -2974,17 +2974,22 @@ export function scopeViewportUnitsInValue(value: string): string {
 				}
 				const unitStart = j;
 				while (j < len && isAsciiAlphaCode(value.charCodeAt(j))) j++;
+				const unitLen = j - unitStart;
 				if (
-					j > unitStart &&
+					unitLen >= 2 &&
+					unitLen <= 5 &&
 					(j >= len || !isIdentCharCode(value.charCodeAt(j)))
 				) {
-					const unit = value.slice(unitStart, j).toLowerCase();
-					const mapped = VIEWPORT_UNIT_MAP[unit];
-					if (mapped) {
-						parts.push(value.slice(lastCopy, unitStart), mapped);
-						lastCopy = j;
-						i = j;
-						continue;
+					const u0 = value.charCodeAt(unitStart) | 32;
+					if (u0 === 118 || u0 === 100 || u0 === 115 || u0 === 108) {
+						const unit = value.slice(unitStart, j).toLowerCase();
+						const mapped = VIEWPORT_UNIT_MAP[unit];
+						if (mapped) {
+							out += value.slice(lastCopy, unitStart) + mapped;
+							lastCopy = j;
+							i = j;
+							continue;
+						}
 					}
 				}
 				i = j;
@@ -2995,9 +3000,8 @@ export function scopeViewportUnitsInValue(value: string): string {
 		i++;
 	}
 
-	if (parts.length === 0) return value;
-	if (lastCopy < len) parts.push(value.slice(lastCopy));
-	return parts.join('');
+	if (out.length === 0) return value;
+	return lastCopy < len ? out + value.slice(lastCopy) : out;
 }
 
 function formatPxNumber(px: number): string {
