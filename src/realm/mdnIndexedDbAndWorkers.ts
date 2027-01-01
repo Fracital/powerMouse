@@ -4070,9 +4070,18 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		const base = i << 6;
 		for (let j = 0; j < 64; j++) B64_PAIR[base + j] = ch + B64_CHARS[j];
 	}
+	const hasBtoa = typeof btoa === 'function';
 	function bytesToBase64(bytes) {
-		let out = '';
 		const len = bytes.length;
+		if (hasBtoa && len >= 192) {
+			let bin = '';
+			for (let i = 0; i < len; i += 8192) {
+				const end = i + 8192 < len ? i + 8192 : len;
+				bin += String.fromCharCode.apply(null, bytes.subarray(i, end));
+			}
+			return btoa(bin);
+		}
+		let out = '';
 		const full = len - (len % 3);
 		for (let i = 0; i < full; i += 3) {
 			const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
@@ -4198,6 +4207,35 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 			if (typeof v !== 'object') return ['u'];
 			const existing = seen.get(v);
 			if (existing !== undefined) return ['$', existing];
+			if (!externalTable) {
+				const proto = Object.getPrototypeOf(v);
+				if (
+					(proto === Object.prototype || proto === null) &&
+					!(Symbol.toStringTag in v)
+				) {
+					const id = nodes.length;
+					seen.set(v, id);
+					const keys = Object.keys(v);
+					const entries = new Array(keys.length);
+					nodes.push({ t: 'O', e: entries });
+					for (let i = 0; i < keys.length; i++) {
+						const k = keys[i];
+						entries[i] = [k, walk(v[k])];
+					}
+					return ['$', id];
+				}
+				if (Array.isArray(v) && !(Symbol.toStringTag in v)) {
+					const id = nodes.length;
+					seen.set(v, id);
+					const arrLen = v.length;
+					const elems = new Array(arrLen);
+					nodes.push({ t: 'A', e: elems });
+					for (let i = 0; i < arrLen; i++) {
+						elems[i] = i in v ? walk(v[i]) : ['h'];
+					}
+					return ['$', id];
+				}
+			}
 			const tag = Object.prototype.toString.call(v);
 			if (
 				externalTable &&
