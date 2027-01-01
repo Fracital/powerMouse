@@ -15800,6 +15800,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2912_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2912_2912;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<dialog open><aside><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s412\"></slot></template></aside></dialog>",
+			"<dfn data-m756=\"&#xD83D;&#xE02E;&#xE0AB;&amp;&lt;&gt;&quot;&apos;\" data-n756=\"\u{02f3}\u{2805}\u{1f82e}\"></dfn>",
+			"<wbr/><meter value=\"0.2\" min=\"0\" max=\"1\">v412</meter><link rel=\"icon\" href=\"/icon.svg\"/><input type=\"number\"/><meta name=\"application-name\"/>",
+			"<svg><g><ellipse cx=\"3\" cy=\"5\" rx=\"2\" ry=\"4\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r1312=\"</script><noscript></noscript>\";</script><style>nav{content:\"</style>\"}</style>",
+			"<textarea><small>raw1312</small></textarea><title>t412</title><iframe srcdoc=\"<rb>s1312</rb>\"></iframe>",
+			"<track label=\"open&#x412",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
