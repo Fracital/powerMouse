@@ -39,13 +39,16 @@ export function parseNoise(payload: Uint8Array): NoiseDescription | null {
 }
 
 /** the predictor of a filter given by its reflection coefficients (the step-up recursion) */
-function predictor(reflections: number[]): Float64Array {
-	const a = new Float64Array(reflections.length + 1);
+function predictor(
+	reflections: ArrayLike<number>,
+	a: Float64Array,
+	previous: Float64Array,
+): Float64Array {
+	const count = reflections.length;
 	a[0] = 1;
-	const previous = new Float64Array(reflections.length + 1);
-	for (let order = 1; order <= reflections.length; order++) {
+	for (let order = 1; order <= count; order++) {
 		const k = reflections[order - 1];
-		previous.set(a);
+		for (let i = 0; i < order; i++) previous[i] = a[i];
 		for (let i = 1; i < order; i++)
 			a[i] = previous[i] + k * previous[order - i];
 		a[order] = k;
@@ -64,8 +67,11 @@ export class ComfortNoise {
 	#rate: number;
 	#target: NoiseDescription | null = null;
 	/** what is being made now: the power and the coefficients, moving to the target's */
-	#used: { power: number; reflections: number[] } | null = null;
+	#used: { power: number; reflections: Float64Array } | null = null;
 	#state = new Float64Array(MAX_ORDER);
+	#targetRef = new Float64Array(MAX_ORDER);
+	#predA = new Float64Array(MAX_ORDER + 1);
+	#predPrev = new Float64Array(MAX_ORDER + 1);
 	/** a seeded generator: noise is noise, it needs no secret */
 	#seed = 0x2545f491;
 	#hasSpare = false;
@@ -122,32 +128,41 @@ export class ComfortNoise {
 		const target = this.#target;
 		if (!target) return out;
 		const power = 10 ** (-(target.level + PLAYED_BELOW) / 10);
-		const reflections = [...target.reflections];
-		while (reflections.length < MAX_ORDER) reflections.push(0);
+		const targetRef = this.#targetRef;
+		const srcRef = target.reflections;
+		const srcLen = srcRef.length < MAX_ORDER ? srcRef.length : MAX_ORDER;
+		for (let i = 0; i < srcLen; i++) targetRef[i] = srcRef[i];
+		for (let i = srcLen; i < MAX_ORDER; i++) targetRef[i] = 0;
 		const block = Math.max(1, Math.round(this.#rate / 100));
+		const predA = this.#predA;
+		const predPrev = this.#predPrev;
+		const state = this.#state;
 		for (let from = 0; from < frames; from += block) {
 			let keep = KEEP;
 			if (!this.#used) {
 				// a new period of noise starts at its description
-				this.#used = { power, reflections: [...reflections] };
+				this.#used = { power, reflections: new Float64Array(targetRef) };
 				keep = KEEP_NEW;
 			}
 			const used = this.#used;
-			used.power = used.power * keep + power * (1 - keep);
+			const usedRef = used.reflections;
+			const invKeep = 1 - keep;
+			used.power = used.power * keep + power * invKeep;
 			for (let i = 0; i < MAX_ORDER; i++)
-				used.reflections[i] =
-					used.reflections[i] * keep + reflections[i] * (1 - keep);
-			const a = predictor(used.reflections);
+				usedRef[i] = usedRef[i] * keep + targetRef[i] * invKeep;
+			predictor(usedRef, predA, predPrev);
 			// white noise through the filter comes out with its power
 			// divided by the prediction gain
 			let gain = 1;
-			for (const k of used.reflections) gain *= 1 - k * k;
+			for (let i = 0; i < MAX_ORDER; i++) {
+				const k = usedRef[i];
+				gain *= 1 - k * k;
+			}
 			const scale = Math.sqrt(used.power * gain);
-			const state = this.#state;
 			const end = Math.min(frames, from + block);
 			for (let at = from; at < end; at++) {
 				let sample = scale * this.#gauss();
-				for (let i = 1; i < a.length; i++) sample -= a[i] * state[i - 1];
+				for (let i = 1; i <= MAX_ORDER; i++) sample -= predA[i] * state[i - 1];
 				for (let i = MAX_ORDER - 1; i > 0; i--) state[i] = state[i - 1];
 				state[0] = sample;
 				out[at] = sample > 1 ? 1 : sample < -1 ? -1 : sample;
