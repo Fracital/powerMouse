@@ -15720,6 +15720,17 @@ export class VirtualCanvasRenderingContext2D {
 					: gradMultiLut && op === 'overlay'
 						? 2
 						: -1;
+		const patOpId =
+			pat && ga === 1
+				? op === 'multiply'
+					? 0
+					: op === 'screen'
+						? 1
+						: op === 'overlay'
+							? 2
+							: -1
+				: -1;
+		const inv255 = 1 / 255;
 		const linScale = gLenSq > 0 ? 255 / gLenSq : 0;
 		const radScale = gdr !== 0 ? 255 / gdr : 0;
 		const conicScale = 255 / twoPi;
@@ -15811,11 +15822,72 @@ export class VirtualCanvasRenderingContext2D {
 								continue;
 							}
 							const sp = patSrcU32[syP * patW + sx];
+							const dp = dstU32[pIdx];
+							if (patOpId >= 0 && ((dp & sp) >>> 24) === 255) {
+								if (patOpId === 0) {
+									const r = ((sp & 255) * (dp & 255) * inv255 + 0.5) | 0;
+									const g =
+										(((sp >>> 8) & 255) * ((dp >>> 8) & 255) * inv255 + 0.5) |
+										0;
+									const b =
+										(((sp >>> 16) & 255) * ((dp >>> 16) & 255) * inv255 + 0.5) |
+										0;
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else if (patOpId === 1) {
+									const r =
+										(255 -
+											(255 - (sp & 255)) * (255 - (dp & 255)) * inv255 +
+											0.5) |
+										0;
+									const g =
+										(255 -
+											(255 - ((sp >>> 8) & 255)) *
+												(255 - ((dp >>> 8) & 255)) *
+												inv255 +
+											0.5) |
+										0;
+									const b =
+										(255 -
+											(255 - ((sp >>> 16) & 255)) *
+												(255 - ((dp >>> 16) & 255)) *
+												inv255 +
+											0.5) |
+										0;
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const sr = sp & 255;
+									const sg = (sp >>> 8) & 255;
+									const sb = (sp >>> 16) & 255;
+									const dr = dp & 255;
+									const dg = (dp >>> 8) & 255;
+									const db = (dp >>> 16) & 255;
+									const r =
+										((dr <= 127
+											? 2 * sr * dr * inv255
+											: 255 - 2 * (255 - sr) * (255 - dr) * inv255) +
+											0.5) |
+										0;
+									const g =
+										((dg <= 127
+											? 2 * sg * dg * inv255
+											: 255 - 2 * (255 - sg) * (255 - dg) * inv255) +
+											0.5) |
+										0;
+									const b =
+										((db <= 127
+											? 2 * sb * db * inv255
+											: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
+											0.5) |
+										0;
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								}
+								continue;
+							}
 							const saByte = sp >>> 24;
 							if (!skipTransparentSrc || saByte !== 0) {
 								dstU32[pIdx] = blendPackedOpU32(
 									op,
-									dstU32[pIdx],
+									dp,
 									sp & 255,
 									(sp >>> 8) & 255,
 									(sp >>> 16) & 255,
@@ -15833,16 +15905,77 @@ export class VirtualCanvasRenderingContext2D {
 						const pIdx = dstRow + px;
 						if (!clipMask || clipMask[pIdx] !== 0) {
 							const sp = patSrcU32[patRow + sx];
-							const saByte = sp >>> 24;
-							if (!skipTransparentSrc || saByte !== 0) {
-								dstU32[pIdx] = blendPackedOpU32(
-									op,
-									dstU32[pIdx],
-									sp & 255,
-									(sp >>> 8) & 255,
-									(sp >>> 16) & 255,
-									saByte * patGaScale,
-								);
+							const dp = dstU32[pIdx];
+							if (patOpId >= 0 && ((dp & sp) >>> 24) === 255) {
+								if (patOpId === 0) {
+									const r = ((sp & 255) * (dp & 255) * inv255 + 0.5) | 0;
+									const g =
+										(((sp >>> 8) & 255) * ((dp >>> 8) & 255) * inv255 + 0.5) |
+										0;
+									const b =
+										(((sp >>> 16) & 255) * ((dp >>> 16) & 255) * inv255 + 0.5) |
+										0;
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else if (patOpId === 1) {
+									const r =
+										(255 -
+											(255 - (sp & 255)) * (255 - (dp & 255)) * inv255 +
+											0.5) |
+										0;
+									const g =
+										(255 -
+											(255 - ((sp >>> 8) & 255)) *
+												(255 - ((dp >>> 8) & 255)) *
+												inv255 +
+											0.5) |
+										0;
+									const b =
+										(255 -
+											(255 - ((sp >>> 16) & 255)) *
+												(255 - ((dp >>> 16) & 255)) *
+												inv255 +
+											0.5) |
+										0;
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const sr = sp & 255;
+									const sg = (sp >>> 8) & 255;
+									const sb = (sp >>> 16) & 255;
+									const dr = dp & 255;
+									const dg = (dp >>> 8) & 255;
+									const db = (dp >>> 16) & 255;
+									const r =
+										((dr <= 127
+											? 2 * sr * dr * inv255
+											: 255 - 2 * (255 - sr) * (255 - dr) * inv255) +
+											0.5) |
+										0;
+									const g =
+										((dg <= 127
+											? 2 * sg * dg * inv255
+											: 255 - 2 * (255 - sg) * (255 - dg) * inv255) +
+											0.5) |
+										0;
+									const b =
+										((db <= 127
+											? 2 * sb * db * inv255
+											: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
+											0.5) |
+										0;
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								}
+							} else {
+								const saByte = sp >>> 24;
+								if (!skipTransparentSrc || saByte !== 0) {
+									dstU32[pIdx] = blendPackedOpU32(
+										op,
+										dp,
+										sp & 255,
+										(sp >>> 8) & 255,
+										(sp >>> 16) & 255,
+										saByte * patGaScale,
+									);
+								}
 							}
 						}
 						sx++;
