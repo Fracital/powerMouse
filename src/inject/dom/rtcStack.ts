@@ -2067,17 +2067,24 @@ export default class WebRTCStack {
 					return [RealmTypeError, 'Illegal character in rid'];
 			}
 			if (encodings.length > 1) {
-				const named = encodings.filter(
-					(encoding) =>
-						encoding.rid !== undefined && String(encoding.rid) !== '',
-				);
-				if (named.length && named.length !== encodings.length)
+				let namedCount = 0;
+				let badRid = false;
+				for (let i = 0; i < encodings.length; i++) {
+					const rawRid = encodings[i].rid;
+					if (rawRid !== undefined) {
+						const rid = String(rawRid);
+						if (rid !== '') {
+							namedCount++;
+							if (!badRid && hasBadRid(rid, false)) badRid = true;
+						}
+					}
+				}
+				if (namedCount && namedCount !== encodings.length)
 					return [
 						Error,
 						'RIDs must be provided for either all or none of the send encodings.',
 					];
-				if (named.some((encoding) => hasBadRid(String(encoding.rid), false)))
-					return [Error, 'Invalid RID value provided.'];
+				if (badRid) return [Error, 'Invalid RID value provided.'];
 			}
 			return null;
 		};
@@ -2422,17 +2429,26 @@ export default class WebRTCStack {
 				// encoding without one beside one with one (measured)
 				if (section.codec && section.codec !== slot.sendCodec) {
 					slot.sendCodec = section.codec;
-					const moded = slot.encodings.some(
-						(encoding) => encoding.scalabilityMode !== undefined,
-					);
-					const bad = (encoding: Record<string, unknown>) =>
-						!goodMode(encoding, section.codec) ||
-						(moded && encoding.scalabilityMode === undefined);
-					if (slot.encodings.some(bad)) {
-						for (const encoding of slot.encodings)
-							if (bad(encoding)) encoding.scalabilityMode = 'L1T2';
-						sendEncoding(slot);
+					const encodings = slot.encodings;
+					let moded = false;
+					for (let i = 0; i < encodings.length; i++) {
+						if (encodings[i].scalabilityMode !== undefined) {
+							moded = true;
+							break;
+						}
 					}
+					let changed = false;
+					for (let i = 0; i < encodings.length; i++) {
+						const encoding = encodings[i];
+						if (
+							!goodMode(encoding, section.codec) ||
+							(moded && encoding.scalabilityMode === undefined)
+						) {
+							encoding.scalabilityMode = 'L1T2';
+							changed = true;
+						}
+					}
+					if (changed) sendEncoding(slot);
 				}
 				if (section.mid === null) continue;
 				if (section.stopped) {
