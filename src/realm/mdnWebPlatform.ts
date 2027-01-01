@@ -1840,6 +1840,9 @@ function normalizeHeaderName(name: string): string {
 	return str.toLowerCase();
 }
 
+// eslint-disable-next-line no-control-regex
+const INVALID_HEADER_VAL_RE = /[\x00\r\n\u0100-\uffff]/;
+
 function normalizeHeaderValue(value: string): string {
 	const str = String(value);
 	let start = 0;
@@ -1856,11 +1859,8 @@ function normalizeHeaderValue(value: string): string {
 	}
 	const trimmed =
 		start === 0 && end === str.length ? str : str.slice(start, end);
-	for (let i = 0; i < trimmed.length; i++) {
-		const c = trimmed.charCodeAt(i);
-		if (c === 0 || c === 0x0d || c === 0x0a || c > 0xff) {
-			throw new TypeError(`Invalid header value: '${str}'`);
-		}
+	if (INVALID_HEADER_VAL_RE.test(trimmed)) {
+		throw new TypeError(`Invalid header value: '${str}'`);
 	}
 	return trimmed;
 }
@@ -1883,8 +1883,11 @@ export class VirtualHeaders {
 			);
 		}
 		if (init instanceof VirtualHeaders) {
-			for (const [k, v] of init.entries()) {
-				this.append(k, v);
+			for (const [k, v] of init.#map) {
+				this.#map.set(k, v);
+			}
+			if (init.#setCookies.length > 0) {
+				this.#setCookies = init.#setCookies.slice();
 			}
 		} else if (Symbol.iterator in init) {
 			for (const pair of init as Iterable<string[]>) {
