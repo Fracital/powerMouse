@@ -1394,7 +1394,7 @@ export class VirtualEventTarget {
 					const stack = docAutoPopoverStacks.get(downDoc);
 					docPointerDownPopovers.set(
 						downDoc,
-						stack && stack.length > 0 ? new Set(stack) : new Set(),
+						stack && stack.length > 0 ? new Set(stack) : EMPTY_POPOVER_SET,
 					);
 				}
 			}
@@ -1434,7 +1434,7 @@ export class VirtualEventTarget {
 				const stack = docAutoPopoverStacks.get(downDoc);
 				docPointerDownPopovers.set(
 					downDoc,
-					stack && stack.length > 0 ? new Set(stack) : new Set(),
+					stack && stack.length > 0 ? new Set(stack) : EMPTY_POPOVER_SET,
 				);
 			}
 		}
@@ -2007,6 +2007,7 @@ function hitTestSubtreeElements(
 }
 
 const docAutoPopoverStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
+const EMPTY_POPOVER_SET = new Set<VirtualElement>();
 const docPointerDownPopovers = new WeakMap<
 	VirtualDocument,
 	Set<VirtualElement>
