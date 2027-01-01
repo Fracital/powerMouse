@@ -5863,6 +5863,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this.attrs ?? EMPTY_ATTRS_MAP;
 	}
 
+	hasAttributes(): boolean {
+		if (this._style?._hasDirtyAttribute()) {
+			this._style._flushToAttribute();
+		}
+		return this.attrs !== null && this.attrs.size > 0;
+	}
+
 	hasClass(token: string): boolean {
 		const raw = this.attrs?.get('class');
 		if (!raw || !token) return false;
@@ -8011,6 +8018,8 @@ export class VirtualDocument extends VirtualNode {
 	url: string;
 	origin: string;
 	readyState: 'loading' | 'interactive' | 'complete' = 'complete';
+	readonly characterSet = 'UTF-8';
+	readonly compatMode: 'CSS1Compat' | 'BackCompat' = 'CSS1Compat';
 	private _adoptedStyleSheets: unknown[] = [];
 
 	get adoptedStyleSheets(): unknown[] {
