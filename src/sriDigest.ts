@@ -51,12 +51,26 @@ function hexNibble(code: number): number {
 	return -1;
 }
 
+function binaryToBytes(binary: string): Uint8Array {
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+	return out;
+}
+
 export function dataURLBytes(url: string): Uint8Array | null {
 	const comma = url.indexOf(',');
 	if (!/^data:/i.test(url) || comma === -1) return null;
 	const header = url.slice(5, comma);
 	const hash = url.indexOf('#', comma + 1);
 	const body = hash === -1 ? url.slice(comma + 1) : url.slice(comma + 1, hash);
+	const isBase64 = /;\s*base64\s*$/i.test(header);
+	if (isBase64 && body.indexOf('%') === -1) {
+		try {
+			return binaryToBytes(atob(body.replace(/[\t\n\f\r ]/g, '')));
+		} catch {
+			return null;
+		}
+	}
 	const encoded = textEncoder.encode(body);
 	const bytes: number[] = [];
 	for (let i = 0; i < encoded.length; i++) {
@@ -72,16 +86,15 @@ export function dataURLBytes(url: string): Uint8Array | null {
 		}
 		bytes.push(b);
 	}
-	if (!/;\s*base64\s*$/i.test(header)) return Uint8Array.from(bytes);
+	if (!isBase64) return Uint8Array.from(bytes);
 	// forgiving-base64: ASCII whitespace goes, and padding is optional
 	let text = '';
 	for (let at = 0; at < bytes.length; at += 8192)
 		text += String.fromCharCode(...bytes.slice(at, at + 8192));
 	text = text.replace(/[\t\n\f\r ]/g, '');
 	try {
-		const binary = atob(text);
-		return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-	} catch (error) {
+		return binaryToBytes(atob(text));
+	} catch {
 		return null;
 	}
 }
