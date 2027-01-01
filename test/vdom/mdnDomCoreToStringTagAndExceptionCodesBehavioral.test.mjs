@@ -1,32 +1,15 @@
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
 import esbuild from 'esbuild';
 
 async function loadDomCore() {
-	const coreWasmFallback = execSync(
-		'git show origin/master:src/vdom/vdomCoreWasm.ts',
-		{ encoding: 'utf8' },
-	);
 	const built = await esbuild.build({
 		entryPoints: [path.resolve('src/vdom/mdnDomCore.ts')],
 		bundle: true,
 		format: 'esm',
 		platform: 'node',
 		write: false,
-		plugins: [
-			{
-				name: 'origin-vdom-core-wasm',
-				setup(build) {
-					build.onLoad({ filter: /vdomCoreWasm\.ts$/ }, () => ({
-						contents: coreWasmFallback,
-						loader: 'ts',
-						resolveDir: path.resolve('src/vdom'),
-					}));
-				},
-			},
-		],
 	});
 	const code = built.outputFiles[0].text;
 	const url =
