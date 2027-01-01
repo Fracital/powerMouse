@@ -1307,8 +1307,14 @@ export class SwEdgeBundleManager {
 		const wireHeaders: Array<[string, string]> = [];
 		const seenHeaders = new Set<string>();
 		opts.requestHeaders.forEach((value, name) => {
+			if (!value) return;
+			if (FORWARDED_NAV_HEADERS.has(name)) {
+				wireHeaders.push([name, value]);
+				seenHeaders.add(name);
+				return;
+			}
 			const lower = name.toLowerCase();
-			if (FORWARDED_NAV_HEADERS.has(lower) && value) {
+			if (FORWARDED_NAV_HEADERS.has(lower)) {
 				wireHeaders.push([name, value]);
 				seenHeaders.add(lower);
 			}
@@ -1327,9 +1333,10 @@ export class SwEdgeBundleManager {
 			screenWidth: vp?.screenWidth,
 			screenHeight: vp?.screenHeight,
 		})) {
-			if (!seenHeaders.has(hk.toLowerCase())) {
+			const hkLower = hk.toLowerCase();
+			if (!seenHeaders.has(hkLower)) {
 				wireHeaders.push([hk, hv]);
-				seenHeaders.add(hk.toLowerCase());
+				seenHeaders.add(hkLower);
 			}
 		}
 
