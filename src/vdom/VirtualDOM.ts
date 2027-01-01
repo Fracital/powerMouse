@@ -3825,7 +3825,7 @@ export class VirtualTokenList implements Iterable<string> {
 		const raw = this.element.getAttribute('class');
 		if (!raw) return false;
 		const str = String(token);
-		if (!str || /\s/.test(str)) return false;
+		if (!str || !raw.includes(str) || hasClassWhitespace(str)) return false;
 		return this.hasRawToken(raw, str);
 	}
 
