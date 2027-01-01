@@ -2778,43 +2778,43 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			const fragChildren = Array.isArray(node._childNodes)
 				? node._childNodes
 				: [];
+			const movingLen = fragChildren.length;
+			if (movingLen === 0) return node;
 			const moving = fragChildren.slice();
-			if (moving.length === 0) return node;
 			const prevSibling = refIndex > 0 ? this._childNodes[refIndex - 1] : null;
 			const nextSibling = referenceNode;
-
-			fragChildren.length = 0;
-			for (let i = 0; i < moving.length; i++) {
-				const child = moving[i];
-				child._parentNode = null;
-				child._prevSibling = null;
-				child._nextSibling = null;
-				child._childIndex = -1;
-				if (doc && child._getOwningDocument() !== doc) {
-					doc.adoptNode(child);
-				}
-			}
-			for (let i = 0; i < moving.length; i++) {
-				const child = moving[i];
-				child._parentNode = this;
-				child._prevSibling = i === 0 ? prevSibling : moving[i - 1];
-				child._nextSibling =
-					i === moving.length - 1 ? nextSibling : moving[i + 1];
-			}
-			if (prevSibling) prevSibling._nextSibling = moving[0];
-			if (nextSibling) nextSibling._prevSibling = moving[moving.length - 1];
 			const wasEmpty = this._childNodes.length === 0;
 			const children = this._ensureChildNodes();
-			if (refIndex === children.length) {
-				for (let i = 0; i < moving.length; i++) {
-					const child = moving[i];
+			const appendAtEnd = refIndex === children.length;
+			let hasElement = false;
+
+			fragChildren.length = 0;
+			for (let i = 0; i < movingLen; i++) {
+				const child = moving[i];
+				if (doc && child._getOwningDocument() !== doc) {
+					child._parentNode = null;
+					child._prevSibling = null;
+					child._nextSibling = null;
+					child._childIndex = -1;
+					doc.adoptNode(child);
+				}
+				child._parentNode = this;
+				child._prevSibling = i === 0 ? prevSibling : moving[i - 1];
+				child._nextSibling = i === movingLen - 1 ? nextSibling : moving[i + 1];
+				if (appendAtEnd) {
 					child._childIndex = refIndex + i;
 					children.push(child);
 				}
-			} else {
+				if (!hasElement && child.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					hasElement = true;
+				}
+			}
+			if (prevSibling) prevSibling._nextSibling = moving[0];
+			if (nextSibling) nextSibling._prevSibling = moving[movingLen - 1];
+			if (!appendAtEnd) {
 				const tail = children.slice(refIndex);
 				children.length = refIndex;
-				for (let i = 0; i < moving.length; i++) {
+				for (let i = 0; i < movingLen; i++) {
 					children.push(moving[i]);
 				}
 				for (let i = 0; i < tail.length; i++) {
@@ -2823,13 +2823,6 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				this._reindexChildren(refIndex);
 			}
 			this._childListVer++;
-			let hasElement = false;
-			for (let i = 0; i < moving.length; i++) {
-				if (moving[i].nodeType === NODE_TYPE.ELEMENT_NODE) {
-					hasElement = true;
-					break;
-				}
-			}
 			if (hasElement) {
 				if (this.isConnected) doc._bumpSelectorCache();
 				else {
@@ -2854,7 +2847,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				const emitLive = doc._hasLiveMutationSink();
 				doc._insertBatchDepth++;
 				try {
-					for (const child of moving) {
+					for (let i = 0; i < movingLen; i++) {
+						const child = moving[i];
 						doc._prepareSubtreeConnected(child, connectQueue);
 						if (emitLive) {
 							if (referenceNode) {
