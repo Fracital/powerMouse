@@ -5366,6 +5366,9 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 
 	/** @internal */
 	get _isModalOpen(): boolean {
+		if (this._isModal && !this.isConnected) {
+			this._clearModalState();
+		}
 		return this._isModal && this.open;
 	}
 
@@ -5403,12 +5406,13 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 
 	show(): void {
 		if (this.open) {
-			if (this._isModal) {
+			if (this._isModal && this.isConnected) {
 				throw new DOMException(
 					'The dialog is already open as a modal dialog, and therefore cannot be opened non-modally.',
 					'InvalidStateError',
 				);
 			}
+			this._clearModalState();
 			return;
 		}
 		this._isModal = false;
@@ -5417,7 +5421,7 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 
 	showModal(): void {
 		if (this.open) {
-			if (this._isModal) return;
+			if (this._isModal && this.isConnected) return;
 			throw new DOMException(
 				'The element already has an open attribute, and therefore cannot be opened modally.',
 				'InvalidStateError',
