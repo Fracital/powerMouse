@@ -5887,6 +5887,52 @@ Object.defineProperty(VirtualHTMLMetaElement.prototype, 'content', {
 	},
 });
 
+export class VirtualHTMLProgressElement extends VirtualHTMLElement {
+	get max(): number {
+		const raw = this.getAttribute('max');
+		if (raw === null) return 1;
+		const parsed = Number.parseFloat(raw);
+		return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+	}
+
+	set max(val: number) {
+		const next = Number(val);
+		if (!Number.isFinite(next) || next <= 0) return;
+		this.setAttribute('max', String(next));
+	}
+
+	get position(): number {
+		const raw = this.getAttribute('value');
+		if (raw === null) return -1;
+		const parsed = Number.parseFloat(raw);
+		if (!Number.isFinite(parsed)) return -1;
+		const maxVal = this.max;
+		const clamped = parsed < 0 ? 0 : parsed > maxVal ? maxVal : parsed;
+		return clamped / maxVal;
+	}
+}
+
+// VirtualHTMLElement declares `value: string`, so defining `value` on the
+// prototype exposes the numeric HTMLProgressElement getter/setter without TS2416.
+Object.defineProperty(VirtualHTMLProgressElement.prototype, 'value', {
+	configurable: true,
+	enumerable: true,
+	get(this: VirtualHTMLProgressElement): number {
+		const raw = this.getAttribute('value');
+		if (raw === null) return 0;
+		const parsed = Number.parseFloat(raw);
+		if (!Number.isFinite(parsed) || parsed < 0) return 0;
+		const maxVal = this.max;
+		return parsed > maxVal ? maxVal : parsed;
+	},
+	set(this: VirtualHTMLProgressElement, val: number): void {
+		const next = Number(val);
+		if (!Number.isFinite(next)) return;
+		const clamped = next < 0 ? 0 : next;
+		this.setAttribute('value', String(clamped));
+	},
+});
+
 export function createHtmlElementForTag(
 	doc: VirtualDocument,
 	tagName: string,
@@ -5912,6 +5958,8 @@ export function createHtmlElementForTag(
 			return new VirtualHTMLLinkElement(doc, id, lower);
 		case 'meta':
 			return new VirtualHTMLMetaElement(doc, id, lower);
+		case 'progress':
+			return new VirtualHTMLProgressElement(doc, id, lower);
 		case 'style':
 			return new VirtualHTMLStyleElement(doc, id, lower);
 		case 'template':
