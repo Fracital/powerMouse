@@ -119,7 +119,7 @@ export class VirtualUIEvent extends VirtualEvent {
 	}
 	private _view: unknown | null;
 	private _detail: number;
-	private _which: number;
+	protected _which: number;
 
 	constructor(type: string, init: VirtualUIEventInit | null = {}) {
 		const opts = init ?? {};
@@ -437,6 +437,9 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 		this._isComposing = Boolean(opts.isComposing);
 		this._charCode = readUint(opts.charCode);
 		this._keyCode = readUint(opts.keyCode);
+		if (opts.which === undefined && (this._keyCode || this._charCode)) {
+			this._which = this._keyCode || this._charCode;
+		}
 		this._keyIdentifier = readStr(opts.keyIdentifier);
 		this._modifiers = buildModifierSet(
 			opts,
