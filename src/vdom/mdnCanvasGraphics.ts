@@ -1616,17 +1616,35 @@ function appendEllipsePoints(
 	const maxR = Math.max(rx, ry, 1);
 	const arcLen = Math.abs(delta) * maxR;
 	const steps = Math.max(12, Math.min(256, Math.ceil(arcLen / 1.5)));
-	const cosRot = Math.cos(rotation);
-	const sinRot = Math.sin(rotation);
-
-	for (let i = 0; i <= steps; i++) {
-		const angle = startAngle + (delta * i) / steps;
-		const lx = Math.cos(angle) * rx;
-		const ly = Math.sin(angle) * ry;
-		target.push({
-			x: cx + lx * cosRot - ly * sinRot,
-			y: cy + lx * sinRot + ly * cosRot,
-		});
+	const dTheta = delta / steps;
+	const cosStep = Math.cos(dTheta);
+	const sinStep = Math.sin(dTheta);
+	let u = Math.cos(startAngle);
+	let v = Math.sin(startAngle);
+	if (rotation === 0) {
+		for (let i = 0; i <= steps; i++) {
+			target.push({
+				x: cx + u * rx,
+				y: cy + v * ry,
+			});
+			const nu = u * cosStep - v * sinStep;
+			v = u * sinStep + v * cosStep;
+			u = nu;
+		}
+	} else {
+		const cosRot = Math.cos(rotation);
+		const sinRot = Math.sin(rotation);
+		for (let i = 0; i <= steps; i++) {
+			const lx = u * rx;
+			const ly = v * ry;
+			target.push({
+				x: cx + lx * cosRot - ly * sinRot,
+				y: cy + lx * sinRot + ly * cosRot,
+			});
+			const nu = u * cosStep - v * sinStep;
+			v = u * sinStep + v * cosStep;
+			u = nu;
+		}
 	}
 }
 
@@ -20723,7 +20741,9 @@ export class VirtualCanvasRenderingContext2D {
 				const cx = px + 0.5;
 				let hit: boolean;
 				if (len === 0) {
-					hit = Math.hypot(cx - p0.x, cy - p0.y) <= halfW;
+					const dx = cx - p0.x;
+					const dy = cy - p0.y;
+					hit = dx * dx + dy * dy <= halfW * halfW;
 				} else {
 					const rx = cx - p0.x;
 					const ry = cy - p0.y;
