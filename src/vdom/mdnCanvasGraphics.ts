@@ -13755,6 +13755,28 @@ export class VirtualCanvasRenderingContext2D {
 				);
 				return true;
 			}
+			if (
+				multiLut &&
+				style.kind === 'conic' &&
+				(op === 'multiply' || op === 'screen' || op === 'overlay')
+			) {
+				const opCode = op === 'multiply' ? 0 : op === 'screen' ? 1 : 2;
+				this._fillRectGradConicMultiLutOp(
+					style,
+					multiLut,
+					allOpaque,
+					opCode,
+					dstU32,
+					cw,
+					xStart,
+					xEndRaw,
+					yStart,
+					yEndRaw,
+					ga,
+					clipMask,
+				);
+				return true;
+			}
 			const firstOff = first.offset;
 			const lastOff = last.offset;
 			const kind = style.kind;
@@ -14342,6 +14364,126 @@ export class VirtualCanvasRenderingContext2D {
 						db < 128
 							? 2 * db * sb * inv255
 							: 255 - 2 * (255 - db) * (255 - sb) * inv255;
+					const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) * invOutA);
+					const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) * invOutA);
+					const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) * invOutA);
+					dstU32[pIdx] =
+						((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			}
+		}
+	}
+
+	private _fillRectGradConicMultiLutOp(
+		grad: VirtualCanvasGradient,
+		lut: Uint32Array,
+		allOpaque: boolean,
+		opCode: number,
+		dstU32: Uint32Array,
+		cw: number,
+		xStart: number,
+		xEnd: number,
+		yStart: number,
+		yEnd: number,
+		ga: number,
+		clipMask: Uint8Array | null,
+	): void {
+		const [startAngle, cx, cy] = grad.params;
+		const twoPi = Math.PI * 2;
+		const tiScale = 255 / twoPi;
+		const inv255 = 1 / 255;
+		const gaScale = ga * inv255;
+		const fullGa = ga === 1;
+		for (let py = yStart; py <= yEnd; py++) {
+			const dstRow = py * cw;
+			const dy = py + 0.5 - cy;
+			for (let px = xStart; px <= xEnd; px++) {
+				const pIdx = dstRow + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				let raw = Math.atan2(dy, px + 0.5 - cx) - startAngle;
+				while (raw < 0) raw += twoPi;
+				while (raw >= twoPi) raw -= twoPi;
+				const ti = raw * tiScale;
+				const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+				const saByte = allOpaque ? 255 : sp >>> 24;
+				const srcA = allOpaque ? ga : saByte * gaScale;
+				if (srcA <= 0) continue;
+				const dp = dstU32[pIdx];
+				const da = dp >>> 24;
+				const sr = sp & 255;
+				const sg = (sp >>> 8) & 255;
+				const sb = (sp >>> 16) & 255;
+				if (allOpaque && fullGa && da === 255) {
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					let r: number;
+					let g: number;
+					let b: number;
+					if (opCode === 0) {
+						r = (sr * dr * inv255 + 0.5) | 0;
+						g = (sg * dg * inv255 + 0.5) | 0;
+						b = (sb * db * inv255 + 0.5) | 0;
+					} else if (opCode === 1) {
+						r = clampByte(255 - (255 - sr) * (255 - dr) * inv255);
+						g = clampByte(255 - (255 - sg) * (255 - dg) * inv255);
+						b = clampByte(255 - (255 - sb) * (255 - db) * inv255);
+					} else {
+						r = clampByte(
+							dr < 128
+								? 2 * dr * sr * inv255
+								: 255 - 2 * (255 - dr) * (255 - sr) * inv255,
+						);
+						g = clampByte(
+							dg < 128
+								? 2 * dg * sg * inv255
+								: 255 - 2 * (255 - dg) * (255 - sg) * inv255,
+						);
+						b = clampByte(
+							db < 128
+								? 2 * db * sb * inv255
+								: 255 - 2 * (255 - db) * (255 - sb) * inv255,
+						);
+					}
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				} else if (da === 0) {
+					dstU32[pIdx] =
+						((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+				} else {
+					const dstA = da * inv255;
+					const outA = srcA + dstA - srcA * dstA;
+					const invOutA = 1 / outA;
+					const kSrc = srcA * (1 - dstA);
+					const kDst = dstA * (1 - srcA);
+					const kBoth = srcA * dstA;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					let br: number;
+					let bg: number;
+					let bb: number;
+					if (opCode === 0) {
+						br = sr * dr * inv255;
+						bg = sg * dg * inv255;
+						bb = sb * db * inv255;
+					} else if (opCode === 1) {
+						br = 255 - (255 - sr) * (255 - dr) * inv255;
+						bg = 255 - (255 - sg) * (255 - dg) * inv255;
+						bb = 255 - (255 - sb) * (255 - db) * inv255;
+					} else {
+						br =
+							dr < 128
+								? 2 * dr * sr * inv255
+								: 255 - 2 * (255 - dr) * (255 - sr) * inv255;
+						bg =
+							dg < 128
+								? 2 * dg * sg * inv255
+								: 255 - 2 * (255 - dg) * (255 - sg) * inv255;
+						bb =
+							db < 128
+								? 2 * db * sb * inv255
+								: 255 - 2 * (255 - db) * (255 - sb) * inv255;
+					}
 					const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) * invOutA);
 					const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) * invOutA);
 					const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) * invOutA);
