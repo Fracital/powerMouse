@@ -1,4 +1,5 @@
 import { parseRoutedURL, ROUTE_PROTOCOLS } from '../../../routeURL';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
 import { routedPrefix } from '../../modules/Unroute';
@@ -205,12 +206,26 @@ export default class FramingModule extends Module<DocumentClient> {
 					const referrer = String(Reflect.apply(target, that, args));
 					if (!referrer) return '';
 					try {
-						const url = new URL(referrer);
 						// the proxy origin from the routed prefix, not from location:
 						// an about:blank or srcdoc document reads its location origin as
 						// "null", and an iframe's initial about:blank has its creator's
 						// full (routed) URL as its referrer whatever the policy
 						const prefix = routedPrefix(moduleClient);
+						const fastOrigin = fastCanonicalOrigin(referrer);
+						if (fastOrigin !== null) {
+							if (fastOrigin + moduleClient.directory !== prefix) return '';
+							if (
+								referrer.startsWith(`${moduleClient.directory}html`, fastOrigin.length)
+							) {
+								return parseRoutedURL(
+									referrer,
+									moduleClient.codec,
+									prefix,
+								).url.toString();
+							}
+							return '';
+						}
+						const url = new URL(referrer);
 						if (
 							url.origin + moduleClient.directory === prefix &&
 							ROUTE_PROTOCOLS.includes(url.protocol) &&

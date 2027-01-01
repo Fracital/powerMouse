@@ -1,4 +1,5 @@
 import { SITE_RUNS } from '../../../config';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import {
 	ACTIVATED,
 	CLIENT_ID,
@@ -196,7 +197,8 @@ export default class NavigateModule extends Module<DocumentClient> {
 				carried =
 					!moduleClient.sandboxedOpaque &&
 					!!referrer &&
-					new URL(referrer).origin === moduleClient.origin;
+					(fastCanonicalOrigin(referrer) ?? new URL(referrer).origin) ===
+						moduleClient.origin;
 			} catch (error) {
 				// no referrer to read
 			}

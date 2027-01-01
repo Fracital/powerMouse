@@ -645,7 +645,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 						if (!Reflect.apply(destinationSame, to, EMPTY)) {
 							const raw = String(Reflect.apply(destinationHref, to, EMPTY));
 							const real = unrouteURL(moduleClient, raw) ?? raw;
-							setOut = fastOrigin(real) ?? new URL(real).origin;
+							setOut = fastCanonicalOrigin(real) ?? new URL(real).origin;
 						}
 					} catch (error) {
 						setOut = 'null';
