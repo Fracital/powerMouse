@@ -2176,64 +2176,79 @@ function formatKeyframeName(mapped: string): string {
 	return needsKeyframeQuotes(mapped) ? `"${mapped}"` : mapped;
 }
 
+function rewriteSingleAnimationItem(
+	item: string,
+	keyframeMap: Map<string, string>,
+): string {
+	const trimmed = item.trim();
+	if (!trimmed) return trimmed;
+	// Tokenize by whitespace outside parentheses/quotes so functions like
+	// `cubic-bezier(0.4, 0, 0.2, 1)` and `steps(4, end)` stay intact.
+	let out = '';
+	let start = 0;
+	let depth = 0;
+	let quote = 0;
+	const len = trimmed.length;
+	for (let i = 0; i <= len; i++) {
+		const c = i < len ? trimmed.charCodeAt(i) : 32;
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i++;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			continue;
+		}
+		if (c === 92 && i + 1 < len) {
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			continue;
+		}
+		if (c === 40) {
+			depth++;
+			continue;
+		}
+		if (c === 41 && depth > 0) {
+			depth--;
+			continue;
+		}
+		if (depth === 0 && isCssSpaceCode(c)) {
+			if (i > start) {
+				const tok = trimmed.slice(start, i);
+				let nextTok = tok;
+				if (!CSS_ANIMATION_KEYWORDS.has(tok.toLowerCase())) {
+					const unquoted = unquoteFontFamily(tok);
+					const mapped = keyframeMap.get(unquoted);
+					if (mapped) {
+						nextTok = formatKeyframeName(mapped);
+					}
+				}
+				out = out ? `${out} ${nextTok}` : nextTok;
+			}
+			start = i + 1;
+		}
+	}
+	return out;
+}
+
 export function rewriteAnimationValue(
 	value: string,
 	keyframeMap: Map<string, string>,
 ): string {
 	if (keyframeMap.size === 0) return value;
-	return splitTopLevelByComma(value)
-		.map((item) => {
-			const trimmed = item.trim();
-			if (!trimmed) return trimmed;
-			// Tokenize by whitespace outside parentheses/quotes so functions like
-			// `cubic-bezier(0.4, 0, 0.2, 1)` and `steps(4, end)` stay intact.
-			const tokens: string[] = [];
-			let start = 0;
-			let depth = 0;
-			let quote = 0;
-			for (let i = 0; i <= trimmed.length; i++) {
-				const c = i < trimmed.length ? trimmed.charCodeAt(i) : 32;
-				if (quote !== 0) {
-					if (c === 92 && i + 1 < trimmed.length) {
-						i++;
-						continue;
-					}
-					if (c === quote) quote = 0;
-					continue;
-				}
-				if (c === 92 && i + 1 < trimmed.length) {
-					i++;
-					continue;
-				}
-				if (c === 34 || c === 39) {
-					quote = c;
-					continue;
-				}
-				if (c === 40) {
-					depth++;
-					continue;
-				}
-				if (c === 41 && depth > 0) {
-					depth--;
-					continue;
-				}
-				if (depth === 0 && isCssSpaceCode(c)) {
-					if (i > start) {
-						const tok = trimmed.slice(start, i);
-						if (CSS_ANIMATION_KEYWORDS.has(tok.toLowerCase())) {
-							tokens.push(tok);
-						} else {
-							const unquoted = unquoteFontFamily(tok);
-							const mapped = keyframeMap.get(unquoted);
-							tokens.push(mapped ? formatKeyframeName(mapped) : tok);
-						}
-					}
-					start = i + 1;
-				}
-			}
-			return tokens.join(' ');
-		})
-		.join(', ');
+	if (value.indexOf(',') === -1) {
+		return rewriteSingleAnimationItem(value, keyframeMap);
+	}
+	const items = splitTopLevelByComma(value);
+	let out = '';
+	for (let i = 0; i < items.length; i++) {
+		const rewritten = rewriteSingleAnimationItem(items[i], keyframeMap);
+		out = i === 0 ? rewritten : `${out}, ${rewritten}`;
+	}
+	return out;
 }
 
 function extractImportUrl(prelude: string): string | null {
@@ -6020,36 +6035,49 @@ function resolveNestedSelector(
 	childSelector: string,
 	isScope = false,
 ): string {
-	const rawParents = splitTopLevelByComma(parentSelector);
-	const parentList: string[] = [];
-	for (let i = 0; i < rawParents.length; i++) {
-		const t = rawParents[i].trim();
-		if (t) parentList.push(t);
+	let wrappedParent: string;
+	if (parentSelector.indexOf(',') === -1) {
+		const trimmedParent = parentSelector.trim();
+		if (!trimmedParent) return childSelector;
+		wrappedParent = trimmedParent;
+	} else {
+		const rawParents = splitTopLevelByComma(parentSelector);
+		const parentList: string[] = [];
+		for (let i = 0; i < rawParents.length; i++) {
+			const t = rawParents[i].trim();
+			if (t) parentList.push(t);
+		}
+		if (parentList.length === 0) return childSelector;
+		wrappedParent =
+			parentList.length > 1 ? `:is(${parentList.join(', ')})` : parentList[0];
 	}
-	if (parentList.length === 0) return childSelector;
-	const wrappedParent =
-		parentList.length > 1 ? `:is(${parentList.join(', ')})` : parentList[0];
+	if (childSelector.indexOf(',') === -1) {
+		const rawChild = childSelector.trim();
+		if (!rawChild) return '';
+		if (isScope && rawChild.includes(':')) {
+			const child = rawChild.replace(SCOPE_PSEUDO_RE, wrappedParent);
+			if (child !== rawChild) return child;
+		}
+		const amp = replaceAmpersand(rawChild, wrappedParent);
+		return amp.replaced ? amp.text : `${wrappedParent} ${rawChild}`;
+	}
 	const rawChildren = splitTopLevelByComma(childSelector);
-	const out: string[] = [];
+	let out = '';
 	for (let i = 0; i < rawChildren.length; i++) {
 		const rawChild = rawChildren[i].trim();
 		if (!rawChild) continue;
-		const child =
-			isScope && rawChild.includes(':')
-				? rawChild.replace(SCOPE_PSEUDO_RE, wrappedParent)
-				: rawChild;
-		if (child !== rawChild) {
-			out.push(child);
-			continue;
+		if (isScope && rawChild.includes(':')) {
+			const child = rawChild.replace(SCOPE_PSEUDO_RE, wrappedParent);
+			if (child !== rawChild) {
+				out = out ? `${out}, ${child}` : child;
+				continue;
+			}
 		}
-		const amp = replaceAmpersand(child, wrappedParent);
-		if (amp.replaced) {
-			out.push(amp.text);
-		} else {
-			out.push(`${wrappedParent} ${child}`);
-		}
+		const amp = replaceAmpersand(rawChild, wrappedParent);
+		const resolved = amp.replaced ? amp.text : `${wrappedParent} ${rawChild}`;
+		out = out ? `${out}, ${resolved}` : resolved;
 	}
-	return out.join(', ');
+	return out;
 }
 
 function compareMatchedRules(a: MatchedRule, b: MatchedRule): number {
