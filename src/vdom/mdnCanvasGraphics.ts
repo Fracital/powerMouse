@@ -5915,6 +5915,128 @@ export class VirtualCanvasRenderingContext2D {
 				const cy = kind === 'conic' ? gp[2] : 0;
 				const twoPi = Math.PI * 2;
 				const invTwoPi = 1 / twoPi;
+				if (stopCount === 2) {
+					const s0 = stops[0];
+					const s1 = stops[1];
+					const o0 = s0.offset;
+					const o1 = s1.offset;
+					const span01 = o1 - o0;
+					const invSpan01 = span01 > 0 ? 1 / span01 : 0;
+					const r0c = s0.color.r;
+					const g0c = s0.color.g;
+					const b0c = s0.color.b;
+					const a0c = s0.color.a * ga;
+					const r1c = s1.color.r;
+					const g1c = s1.color.g;
+					const b1c = s1.color.b;
+					const a1c = s1.color.a * ga;
+					const drS = r1c - r0c;
+					const dgS = g1c - g0c;
+					const dbS = b1c - b0c;
+					const daS = a1c - a0c;
+					const a0Clamped = clampUnit(a0c);
+					const a1Clamped = clampUnit(a1c);
+					const p0 =
+						((clampByte(a0Clamped * 255) << 24) |
+							((b0c & 255) << 16) |
+							((g0c & 255) << 8) |
+							(r0c & 255)) >>>
+						0;
+					const p1 =
+						((clampByte(a1Clamped * 255) << 24) |
+							((b1c & 255) << 16) |
+							((g1c & 255) << 8) |
+							(r1c & 255)) >>>
+						0;
+					for (let py = yStart; py <= yEnd; py++) {
+						const rowOff = py * cw;
+						const baseT = kind === 'linear' ? (py + 0.5 - gp[1]) * gdy : 0;
+						const dyR = kind === 'radial' ? py + 0.5 - ry1 : 0;
+						const dySq = dyR * dyR;
+						const dyC = kind === 'conic' ? py + 0.5 - cy : 0;
+						for (let px = xStart; px <= xEnd; px++) {
+							const di = rowOff + px;
+							if (clipMask && clipMask[di] === 0) continue;
+							let rawT: number;
+							if (kind === 'linear') {
+								rawT =
+									lenSq > 0 ? ((px + 0.5 - gp[0]) * gdx + baseT) / lenSq : 0;
+							} else if (kind === 'radial') {
+								const dxR = px + 0.5 - rx1;
+								const dist = Math.sqrt(dxR * dxR + dySq);
+								rawT = dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
+							} else {
+								const rawAngle =
+									(Math.atan2(dyC, px + 0.5 - cx) - startAngle) % twoPi;
+								rawT = (rawAngle < 0 ? rawAngle + twoPi : rawAngle) * invTwoPi;
+							}
+							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+							let r: number;
+							let g: number;
+							let bl: number;
+							let srcA: number;
+							let packed: number;
+							if (t <= o0) {
+								r = r0c;
+								g = g0c;
+								bl = b0c;
+								srcA = a0Clamped;
+								packed = p0;
+							} else if (t >= o1) {
+								r = r1c;
+								g = g1c;
+								bl = b1c;
+								srcA = a1Clamped;
+								packed = p1;
+							} else {
+								const f = (t - o0) * invSpan01;
+								r = (r0c + drS * f + 0.5) | 0;
+								g = (g0c + dgS * f + 0.5) | 0;
+								bl = (b0c + dbS * f + 0.5) | 0;
+								srcA = clampUnit(a0c + daS * f);
+								packed =
+									((clampByte(srcA * 255) << 24) |
+										((bl & 255) << 16) |
+										((g & 255) << 8) |
+										(r & 255)) >>>
+									0;
+							}
+							if (srcA <= 0) continue;
+							const dp = u32[di];
+							const da = dp >>> 24;
+							if (srcA >= 1 || da === 0) {
+								u32[di] = packed;
+							} else if (da === 255) {
+								const invA = 1 - srcA;
+								const outR = (r * srcA + (dp & 255) * invA + 0.5) | 0;
+								const outG = (g * srcA + ((dp >>> 8) & 255) * invA + 0.5) | 0;
+								const outB = (bl * srcA + ((dp >>> 16) & 255) * invA + 0.5) | 0;
+								u32[di] = (0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
+							} else {
+								const dstA = da / 255;
+								const dstW = dstA * (1 - srcA);
+								const outA = srcA + dstW;
+								const invOutA = 1 / outA;
+								const outR = clampByte(
+									(r * srcA + (dp & 255) * dstW) * invOutA,
+								);
+								const outG = clampByte(
+									(g * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+								);
+								const outB = clampByte(
+									(bl * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
+								);
+								u32[di] =
+									((clampByte(outA * 255) << 24) |
+										(outB << 16) |
+										(outG << 8) |
+										outR) >>>
+									0;
+							}
+						}
+					}
+					return;
+				}
 				for (let py = yStart; py <= yEnd; py++) {
 					const rowOff = py * cw;
 					const baseT = kind === 'linear' ? (py + 0.5 - gp[1]) * gdy : 0;

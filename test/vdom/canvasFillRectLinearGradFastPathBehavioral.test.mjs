@@ -202,3 +202,60 @@ test('translucent-stop linear, radial, and conic fillRect u32 fast paths match s
 		}
 	}
 });
+
+test('2-stop translucent linear, radial, and conic fillRect u32 fast paths match sample() + _blendPixel', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 96;
+	const h = 72;
+
+	for (const kind of ['linear', 'radial', 'conic']) {
+		for (const ga of [0.5, 1]) {
+			for (const clip of [false, true]) {
+				const make = () => {
+					const c = new VirtualOffscreenCanvas(w, h);
+					const ctx = c.getContext('2d');
+					ctx.fillStyle = '#224466';
+					ctx.fillRect(32, 0, 32, h);
+					ctx.fillStyle = 'rgba(200, 100, 50, 0.45)';
+					ctx.fillRect(64, 0, 32, h);
+					if (clip) {
+						ctx.beginPath();
+						ctx.rect(12, 10, 70, 52);
+						ctx.clip();
+					}
+					const g =
+						kind === 'linear'
+							? ctx.createLinearGradient(8, 6, 88, 66)
+							: kind === 'radial'
+								? ctx.createRadialGradient(48, 36, 4, 48, 36, 40)
+								: ctx.createConicGradient(0.4, 48, 36);
+					g.addColorStop(0.1, 'rgba(255, 60, 20, 0.2)');
+					g.addColorStop(0.9, 'rgba(20, 120, 255, 0.95)');
+					ctx.globalAlpha = ga;
+					ctx.fillStyle = g;
+					return { c, ctx, g };
+				};
+
+				const fast = make();
+				fast.ctx.fillRect(8, 6, 80, 60);
+
+				const ref = make();
+				const clipMask = ref.ctx._state.clipMask;
+				for (let py = 6; py < 66; py++) {
+					for (let px = 8; px < 88; px++) {
+						const pIdx = py * w + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const col = ref.g.sample(px + 0.5, py + 0.5);
+						ref.ctx._blendPixel(pIdx * 4, col.r, col.g, col.b, col.a * ga);
+					}
+				}
+
+				assert.deepEqual(
+					fast.c.getPixelBuffer(),
+					ref.c.getPixelBuffer(),
+					`2-stop ${kind} ga=${ga} clip=${clip}`,
+				);
+			}
+		}
+	}
+});
