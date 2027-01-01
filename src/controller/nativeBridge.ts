@@ -1,4 +1,4 @@
-import { encodeBase64 as encodeBase64Bytes } from '../base64';
+import { decodeBase64, encodeBase64 as encodeBase64Bytes } from '../base64';
 
 export interface NativePoolStats {
 	threads: number;
@@ -80,12 +80,7 @@ function encodeBase64(input: Uint8Array | string): string {
 
 export function decodeNativeBody(base64: string): Uint8Array {
 	if (!base64) return new Uint8Array(0);
-	const binary = atob(base64);
-	const out = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) {
-		out[i] = binary.charCodeAt(i);
-	}
-	return out;
+	return decodeBase64(base64);
 }
 
 function toWireRequest(
