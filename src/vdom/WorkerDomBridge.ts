@@ -6944,11 +6944,20 @@ export function installWorkerDomGlobals(
 				);
 			}
 			const rawObserved = ctor.observedAttributes as
-				Iterable<unknown> | undefined;
-			const observed =
-				rawObserved && typeof rawObserved[Symbol.iterator] === 'function'
-					? new Set(Array.from(rawObserved, (a) => String(a).toLowerCase()))
-					: new Set<string>();
+				| Iterable<unknown>
+				| undefined;
+			const observed = new Set<string>();
+			if (rawObserved && typeof rawObserved[Symbol.iterator] === 'function') {
+				if (Array.isArray(rawObserved)) {
+					for (let i = 0; i < rawObserved.length; i++) {
+						observed.add(String(rawObserved[i]).toLowerCase());
+					}
+				} else {
+					for (const a of rawObserved) {
+						observed.add(String(a).toLowerCase());
+					}
+				}
+			}
 			ensurePendingCustomElementsIndex();
 			customElementDefs.set(lower, ctor);
 			customElementObserved.set(lower, observed);

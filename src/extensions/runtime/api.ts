@@ -1904,13 +1904,20 @@ export function commandsApi(ctx: Context) {
 	return {
 		// (the shortcuts the user set on the extensions page, as the worker keeps them)
 		getAll: ctx.method(() =>
-			ctx.worker('commands', 'getAll').catch(() =>
-				Object.entries(commands).map(([name, command]) => ({
-					name,
-					description: command.description ?? '',
-					shortcut: shortcuts[name] ?? '',
-				})),
-			),
+			ctx.worker('commands', 'getAll').catch(() => {
+				const out: { name: string; description: string; shortcut: string }[] =
+					[];
+				for (const name in commands) {
+					if (Object.prototype.hasOwnProperty.call(commands, name)) {
+						out.push({
+							name,
+							description: commands[name].description ?? '',
+							shortcut: shortcuts[name] ?? '',
+						});
+					}
+				}
+				return out;
+			}),
 		),
 		onCommand: ctx.event('commands.onCommand').api,
 	};

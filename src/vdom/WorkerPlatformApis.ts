@@ -1563,18 +1563,21 @@ export function installWorkerPlatformApis(
 						bridgedPorts,
 						nativeToVirtualPorts,
 					);
-					const forwardedPorts = ev.ports
-						? Array.from(ev.ports, (port) =>
-								isNativeMessagePort(port)
-									? bridgeNativePortToVirtual(
-											port,
-											bridgedPorts,
-											nativeToVirtualPorts,
-										)
-									: port,
-							)
-						: [];
-					if (forwardedPorts.length > 0) {
+					const evPorts = ev.ports;
+					if (evPorts && evPorts.length > 0) {
+						const forwardedPorts: Array<
+							MessagePort | ReturnType<typeof bridgeNativePortToVirtual>
+						> = new Array(evPorts.length);
+						for (let pi = 0; pi < evPorts.length; pi++) {
+							const port = evPorts[pi];
+							forwardedPorts[pi] = isNativeMessagePort(port)
+								? bridgeNativePortToVirtual(
+										port,
+										bridgedPorts,
+										nativeToVirtualPorts,
+									)
+								: port;
+						}
 						vPort.postMessage(data, forwardedPorts);
 					} else {
 						vPort.postMessage(data);
@@ -1643,18 +1646,21 @@ export function installWorkerPlatformApis(
 						bridgedPorts,
 						nativeToVirtualPorts,
 					);
-					const forwardedPorts = ev.ports
-						? Array.from(ev.ports, (port) =>
-								isNativeMessagePort(port)
-									? bridgeNativePortToVirtual(
-											port,
-											bridgedPorts,
-											nativeToVirtualPorts,
-										)
-									: port,
-							)
-						: [];
-					if (forwardedPorts.length > 0) {
+					const evPorts = ev.ports;
+					if (evPorts && evPorts.length > 0) {
+						const forwardedPorts: Array<
+							MessagePort | ReturnType<typeof bridgeNativePortToVirtual>
+						> = new Array(evPorts.length);
+						for (let pi = 0; pi < evPorts.length; pi++) {
+							const port = evPorts[pi];
+							forwardedPorts[pi] = isNativeMessagePort(port)
+								? bridgeNativePortToVirtual(
+										port,
+										bridgedPorts,
+										nativeToVirtualPorts,
+									)
+								: port;
+						}
 						port1.postMessage(data, forwardedPorts);
 					} else {
 						port1.postMessage(data);
@@ -2457,17 +2463,25 @@ export function installWorkerPlatformApis(
 							this.bridgedPorts,
 							this.nativeToVirtualPorts,
 						);
-						const bridgedPorts = ev.ports
-							? Array.from(ev.ports, (port) =>
-									isNativeMessagePort(port)
-										? bridgeNativePortToVirtual(
-												port,
-												this.bridgedPorts,
-												this.nativeToVirtualPorts,
-											)
-										: port,
-								)
-							: [];
+						const evPorts = ev.ports;
+						let bridgedPorts: Array<
+							MessagePort | ReturnType<typeof bridgeNativePortToVirtual>
+						>;
+						if (evPorts && evPorts.length > 0) {
+							bridgedPorts = new Array(evPorts.length);
+							for (let pi = 0; pi < evPorts.length; pi++) {
+								const port = evPorts[pi];
+								bridgedPorts[pi] = isNativeMessagePort(port)
+									? bridgeNativePortToVirtual(
+											port,
+											this.bridgedPorts,
+											this.nativeToVirtualPorts,
+										)
+									: port;
+							}
+						} else {
+							bridgedPorts = [];
+						}
 						const msgEvent = new MessageEvent('message', {
 							data,
 							origin: ev.origin,

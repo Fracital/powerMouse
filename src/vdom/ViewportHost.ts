@@ -3043,8 +3043,15 @@ export class ViewportHost {
 				}
 			},
 			text: (el) => el.textContent ?? '',
-			attributes: (el) =>
-				Array.from(el.attributes, (a) => [a.name, a.value] as [string, string]),
+			attributes: (el) => {
+				const attrs = el.attributes;
+				const out: [string, string][] = new Array(attrs.length);
+				for (let i = 0; i < attrs.length; i++) {
+					const a = attrs[i];
+					out[i] = [a.name, a.value];
+				}
+				return out;
+			},
 			computed: (el, pseudo, prop) => {
 				try {
 					return globalThis.getComputedStyle(el, pseudo).getPropertyValue(prop);

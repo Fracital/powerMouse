@@ -7087,7 +7087,8 @@ function extractRootCustomPropRules(
 	}
 	if (blockMasks.size === 0) return [];
 
-	const openBraces = Array.from(blockMasks.keys()).sort((a, b) => a - b);
+	const openBraces = Array.from(blockMasks.keys());
+	if (openBraces.length > 1) openBraces.sort((a, b) => a - b);
 	const compiled: CompiledRule[] = [];
 	let totalDecls = 0;
 	for (let i = 0; i < openBraces.length; i++) {

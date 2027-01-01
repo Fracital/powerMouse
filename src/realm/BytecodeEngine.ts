@@ -2030,10 +2030,14 @@ function makeHoistedVarStub(
 	const names = new Set<string>();
 	collectDeadVarNames(dropped, names);
 	if (names.size === 0) return null;
+	const decls: Array<{ name: string; init: null }> = [];
+	for (const name of names) {
+		decls.push({ name, init: null });
+	}
 	return {
 		type: 'VarDecl',
 		kind: 'var',
-		decls: Array.from(names, (name) => ({ name, init: null })),
+		decls,
 		line,
 		col,
 	};

@@ -2601,20 +2601,28 @@ export class VirtualCache {
 				'VirtualCache.add/addAll requires a fetch implementation.',
 			);
 		}
-		const reqList = Array.from(requests, (r) =>
-			toVirtualRequest(r, this.#origin),
-		);
-		const responses = await Promise.all(
-			reqList.map(async (req) => {
-				const res = await this.#fetchFn!(req.clone());
-				if (!res.ok) {
-					throw new TypeError(
-						`Cache.addAll failed for ${req.url} with status ${res.status}.`,
-					);
-				}
-				return { req, res };
-			}),
-		);
+		const fetchFn = this.#fetchFn;
+		const origin = this.#origin;
+		const fetchOne = async (req: Request) => {
+			const res = await fetchFn(req.clone());
+			if (!res.ok) {
+				throw new TypeError(
+					`Cache.addAll failed for ${req.url} with status ${res.status}.`,
+				);
+			}
+			return { req, res };
+		};
+		const tasks: Promise<{ req: Request; res: Response }>[] = [];
+		if (Array.isArray(requests)) {
+			for (let i = 0; i < requests.length; i++) {
+				tasks.push(fetchOne(toVirtualRequest(requests[i], origin)));
+			}
+		} else {
+			for (const r of requests) {
+				tasks.push(fetchOne(toVirtualRequest(r, origin)));
+			}
+		}
+		const responses = await Promise.all(tasks);
 		for (const { req, res } of responses) {
 			await this.put(req, res);
 		}

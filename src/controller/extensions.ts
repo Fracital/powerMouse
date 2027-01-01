@@ -3916,15 +3916,13 @@ export class Extensions {
 		}
 		let packed: Awaited<ReturnType<typeof packExtension>>;
 		try {
-			packed = await packExtension(
-				Object.fromEntries(
-					Object.entries(files).map(([name, bytes]) => [
-						name,
-						new Uint8Array(bytes),
-					]),
-				),
-				opts.key,
-			);
+			const copied: Record<string, Uint8Array> = {};
+			for (const name in files) {
+				if (Object.prototype.hasOwnProperty.call(files, name)) {
+					copied[name] = new Uint8Array(files[name]);
+				}
+			}
+			packed = await packExtension(copied, opts.key);
 		} catch (error) {
 			throw new ExtensionError(
 				'bad-source',
