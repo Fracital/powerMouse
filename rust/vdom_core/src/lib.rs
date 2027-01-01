@@ -12216,6 +12216,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2240_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2240_2240;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s740\"></slot></template></dialog></article>",
+			"<div data-m354=\"&#xD83D;&#xDE91;&#xDFE9;&#x110067;&amp;&lt;&gt;&quot;&apos;\" data-n354=\"\u{0133}\u{2672}\u{1f691}\"></div>",
+			"<source media=\"(min-width:600px)\"/><time datetime=\"2027-01-01\">v740</time><link rel=\"modulepreload\" href=\"/n.js\"/><input type=\"month\"/><meta name=\"referrer\"/>",
+			"<svg><g><rect x=\"2\" y=\"3\" width=\"6\" height=\"5\" stroke=\"tan\" fill=\"none\"/></g></svg>",
+			"<script>const r640=\"</script><noscript></noscript>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><samp>raw640</samp></textarea><title>t740</title><iframe srcdoc=\"<i>s640</i>\"></iframe>",
+			"<audio src=\"open&#x740",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
