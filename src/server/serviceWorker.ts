@@ -258,6 +258,101 @@ interface ControllerRef {
 	transportClients?: boolean;
 }
 
+function canonicalHostStart(url: string): number {
+	const len = url.length;
+	if (
+		len > 8 &&
+		url.charCodeAt(0) === 104 &&
+		url.charCodeAt(1) === 116 &&
+		url.charCodeAt(2) === 116 &&
+		url.charCodeAt(3) === 112
+	) {
+		if (
+			url.charCodeAt(4) === 115 &&
+			url.charCodeAt(5) === 58 &&
+			url.charCodeAt(6) === 47 &&
+			url.charCodeAt(7) === 47
+		) {
+			return 8;
+		}
+		if (
+			url.charCodeAt(4) === 58 &&
+			url.charCodeAt(5) === 47 &&
+			url.charCodeAt(6) === 47
+		) {
+			return 7;
+		}
+		return -1;
+	}
+	if (len > 5 && url.charCodeAt(0) === 119 && url.charCodeAt(1) === 115) {
+		if (
+			len > 6 &&
+			url.charCodeAt(2) === 115 &&
+			url.charCodeAt(3) === 58 &&
+			url.charCodeAt(4) === 47 &&
+			url.charCodeAt(5) === 47
+		) {
+			return 6;
+		}
+		if (
+			url.charCodeAt(2) === 58 &&
+			url.charCodeAt(3) === 47 &&
+			url.charCodeAt(4) === 47
+		) {
+			return 5;
+		}
+		return -1;
+	}
+	return -1;
+}
+
+function canonicalHostEnd(url: string, hostStart: number): number {
+	const len = url.length;
+	let i = hostStart;
+	let lastLabelStart = hostStart;
+	let prevDot = false;
+	for (; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) {
+			if (i === hostStart || prevDot) return -1;
+			prevDot = true;
+			lastLabelStart = i + 1;
+			continue;
+		}
+		prevDot = false;
+		const isLowerAlpha = c >= 97 && c <= 122;
+		const isDigit = c >= 48 && c <= 57;
+		if (!isLowerAlpha && !isDigit && c !== 45) return -1;
+	}
+	if (i === hostStart || prevDot) return -1;
+	// Require the last label to start with [a-z] so IPv4/numeric/hex hosts use URL.
+	const lastStart = url.charCodeAt(lastLabelStart);
+	if (lastStart < 97 || lastStart > 122) return -1;
+	return i;
+}
+
+function isCanonicalSameOrigin(initiator: string, url: string): boolean {
+	const startA = canonicalHostStart(initiator);
+	if (startA === -1) return false;
+	const startB = canonicalHostStart(url);
+	if (startB === -1) return false;
+	// Even start offsets (8=https, 6=wss) are secure; odd (7=http, 5=ws) are not.
+	if ((startA & 1) !== (startB & 1)) return false;
+	const endA = canonicalHostEnd(initiator, startA);
+	if (endA === -1) return false;
+	const endB = canonicalHostEnd(url, startB);
+	if (endB === -1) return false;
+	const hostLen = endA - startA;
+	if (hostLen !== endB - startB) return false;
+	for (let i = 0; i < hostLen; i++) {
+		if (initiator.charCodeAt(startA + i) !== url.charCodeAt(startB + i)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * The fetch-metadata site of a request from `initiator` to `url`, which a
  * page's WebSocket handshake takes its SameSite cookies by: decided as for
@@ -267,6 +362,7 @@ function siteOf(
 	initiator: string,
 	url: string,
 ): 'same-origin' | 'same-site' | 'cross-site' {
+	if (isCanonicalSameOrigin(initiator, url)) return 'same-origin';
 	try {
 		const from = new URL(initiator);
 		const to = new URL(url);
