@@ -114,7 +114,7 @@ const NTH_AN_B_RE = /^([+-]?\d+)?n([+-]\d+)?$/;
 const NTH_OFFSET_RE = /^[+-]\d+$/;
 const NTH_INT_RE = /^[+-]?\d+$/;
 const WS_GLOBAL_RE = /\s+/g;
-const HAS_WS_RE = /\s/;
+const HAS_WS_RE = /[\t\n\f\r ]/;
 
 function isIdentStartCode(code: number): boolean {
 	return (
