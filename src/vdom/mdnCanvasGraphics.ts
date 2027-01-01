@@ -4966,52 +4966,54 @@ export class VirtualCanvasRenderingContext2D {
 		}
 
 		const srcBuf = image.getPixelBuffer();
-		const inv = this._ctmMatrix().inverse();
-		const corners = [
-			this._transformPoint(dx, dy),
-			this._transformPoint(dx + dw, dy),
-			this._transformPoint(dx + dw, dy + dh),
-			this._transformPoint(dx, dy + dh),
-		];
-		const minX = Math.max(
-			0,
-			Math.floor(Math.min(...corners.map((pt) => pt.x))),
-		);
-		const maxX = Math.min(
-			this.canvas.width - 1,
-			Math.ceil(Math.max(...corners.map((pt) => pt.x))),
-		);
-		const minY = Math.max(
-			0,
-			Math.floor(Math.min(...corners.map((pt) => pt.y))),
-		);
-		const maxY = Math.min(
-			this.canvas.height - 1,
-			Math.ceil(Math.max(...corners.map((pt) => pt.y))),
-		);
+		const imgW = image.width;
+		const imgH = image.height;
 		const cw = this.canvas.width;
+		const ch = this.canvas.height;
+		const inv = this._ctmMatrix().inverse();
+		const ia = inv.a;
+		const ib = inv.b;
+		const ic = inv.c;
+		const id = inv.d;
+		const ie = inv.e;
+		const if_ = inv.f;
+		const c0 = this._transformPoint(dx, dy);
+		const c1 = this._transformPoint(dx + dw, dy);
+		const c2 = this._transformPoint(dx + dw, dy + dh);
+		const c3 = this._transformPoint(dx, dy + dh);
+		const minX = Math.max(0, Math.floor(Math.min(c0.x, c1.x, c2.x, c3.x)));
+		const maxX = Math.min(cw - 1, Math.ceil(Math.max(c0.x, c1.x, c2.x, c3.x)));
+		const minY = Math.max(0, Math.floor(Math.min(c0.y, c1.y, c2.y, c3.y)));
+		const maxY = Math.min(ch - 1, Math.ceil(Math.max(c0.y, c1.y, c2.y, c3.y)));
 		const clipMask = this._state.clipMask;
+		const globalAlpha = this._state.globalAlpha;
 
 		for (let py = minY; py <= maxY; py++) {
+			const ty = py + 0.5;
+			const rowOff = py * cw;
+			const cty = ic * ty;
+			const dty = id * ty;
 			for (let px = minX; px <= maxX; px++) {
-				const pIdx = py * cw + px;
+				const pIdx = rowOff + px;
 				if (clipMask && clipMask[pIdx] === 0) continue;
-				const local = inv.transformPoint({ x: px + 0.5, y: py + 0.5 });
-				const u = (local.x - dx) / dw;
-				const v = (local.y - dy) / dh;
+				const tx = px + 0.5;
+				const lx = ia * tx + cty + ie;
+				const ly = ib * tx + dty + if_;
+				const u = (lx - dx) / dw;
+				const v = (ly - dy) / dh;
 				if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
 				const ix = Math.floor(sx + u * sw);
 				const iy = Math.floor(sy + v * sh);
-				if (ix < 0 || ix >= image.width || iy < 0 || iy >= image.height) {
+				if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) {
 					continue;
 				}
-				const sIdx = (iy * image.width + ix) * 4;
+				const sIdx = (iy * imgW + ix) * 4;
 				this._blendPixel(
 					pIdx * 4,
 					srcBuf[sIdx],
 					srcBuf[sIdx + 1],
 					srcBuf[sIdx + 2],
-					(srcBuf[sIdx + 3] / 255) * this._state.globalAlpha,
+					(srcBuf[sIdx + 3] / 255) * globalAlpha,
 				);
 			}
 		}
