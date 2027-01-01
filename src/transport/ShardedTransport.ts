@@ -832,40 +832,65 @@ class ShardedTransport implements ProxyTransport {
 
 	/** the running shard a group goes to now (`from`: the one it leaves, its busy group not counted) */
 	#best(now: number, from = -1): number {
-		const running = this.#meters
-			.map((_, index) => index)
-			.filter((index) => this.#running(index));
-		if (running.length === 1) return 0;
+		const count = this.#meters.length;
+		const running = new Uint8Array(count);
+		let runningCount = 0;
+		for (let i = 0; i < count; i++) {
+			if (this.#running(i)) running[runningCount++] = i;
+		}
+		if (runningCount === 1) return 0;
 		const busy = this.#busy(now);
 		if (from >= 0 && busy[from] > 0) busy[from]--;
-		const saturated = running.map((index) => (this.#saturated(index) ? 1 : 0));
-		const carried = this.#meters.map((meter) =>
-			Math.floor(meter.value / BUSY_STEP),
-		);
-		const inFlight = this.#meters.map(() => 0);
-		const justUsed = this.#meters.map(() => 0);
-		const lately = this.#meters.map(() => 0);
+		const inFlight = new Int32Array(count);
+		const justUsed = new Int32Array(count);
+		const lately = new Int32Array(count);
 		for (const { shard, used, flying } of this.#groups.values()) {
 			inFlight[shard] += flying;
-			if (now - used < JUST_MS) justUsed[shard]++;
-			if (now - used < LATELY_MS) lately[shard]++;
+			const age = now - used;
+			if (age < JUST_MS) justUsed[shard]++;
+			if (age < LATELY_MS) lately[shard]++;
 		}
 		// the first of these that differs decides
 		// shard 0's thread relays for the other shards (their bodies, and
 		// over a split connection their packets): while they run, it is the last place for a group
-		const relaying = this.#relaying(running.length);
-		const relays = running.map((index) => (index === 0 && relaying ? 1 : 0));
-		const order = (a: number, b: number) =>
-			relays[a] - relays[b] ||
-			saturated[a] - saturated[b] ||
-			busy[running[a]] - busy[running[b]] ||
-			inFlight[running[a]] - inFlight[running[b]] ||
-			justUsed[running[a]] - justUsed[running[b]] ||
-			carried[running[a]] - carried[running[b]] ||
-			lately[running[a]] - lately[running[b]];
-		let best = 0;
-		for (let i = 1; i < running.length; i++) if (order(i, best) < 0) best = i;
-		return running[best];
+		const relaying = this.#relaying(runningCount);
+		let best = running[0];
+		let bestRelays = best === 0 && relaying ? 1 : 0;
+		let bestSat = this.#saturated(best) ? 1 : 0;
+		let bestBusy = busy[best];
+		let bestFlight = inFlight[best];
+		let bestJust = justUsed[best];
+		let bestCarried = Math.floor(this.#meters[best].value / BUSY_STEP);
+		let bestLately = lately[best];
+		for (let i = 1; i < runningCount; i++) {
+			const idx = running[i];
+			const curRelays = idx === 0 && relaying ? 1 : 0;
+			const curSat = this.#saturated(idx) ? 1 : 0;
+			const curBusy = busy[idx];
+			const curFlight = inFlight[idx];
+			const curJust = justUsed[idx];
+			const curCarried = Math.floor(this.#meters[idx].value / BUSY_STEP);
+			const curLately = lately[idx];
+			const cmp =
+				curRelays - bestRelays ||
+				curSat - bestSat ||
+				curBusy - bestBusy ||
+				curFlight - bestFlight ||
+				curJust - bestJust ||
+				curCarried - bestCarried ||
+				curLately - bestLately;
+			if (cmp < 0) {
+				best = idx;
+				bestRelays = curRelays;
+				bestSat = curSat;
+				bestBusy = curBusy;
+				bestFlight = curFlight;
+				bestJust = curJust;
+				bestCarried = curCarried;
+				bestLately = curLately;
+			}
+		}
+		return best;
 	}
 
 	/** `group` placed, its shard ready, and held until `done` */
