@@ -623,6 +623,12 @@ function writeStrField(
 function writeStrFieldAuto(buf: Uint8Array, pos: number, s: string): number {
 	const len = s.length;
 	const start = pos + 4;
+	if (len >= 64) {
+		const res = textEncoder.encodeInto(s, buf.subarray(start));
+		const written = res.written ?? 0;
+		writeU32LE(buf, pos, written);
+		return start + written;
+	}
 	let i = 0;
 	for (; i < len; i++) {
 		const c = s.charCodeAt(i);

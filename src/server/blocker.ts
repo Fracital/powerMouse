@@ -304,8 +304,16 @@ function dataResource(
 			body = decodeBase64(match[2]);
 		} else {
 			const text = decodeURIComponent(match[2]);
-			body = new Uint8Array(text.length);
-			for (let i = 0; i < text.length; i++) body[i] = text.charCodeAt(i);
+			const len = text.length;
+			body = new Uint8Array(len);
+			if (len >= 64) {
+				const res = UTF8_ENCODER.encodeInto(text, body);
+				if (res.read !== len || res.written !== len) {
+					for (let i = 0; i < len; i++) body[i] = text.charCodeAt(i);
+				}
+			} else {
+				for (let i = 0; i < len; i++) body[i] = text.charCodeAt(i);
+			}
 		}
 		result = {
 			body,
