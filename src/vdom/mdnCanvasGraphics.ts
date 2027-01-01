@@ -4470,6 +4470,233 @@ export class VirtualCanvasRenderingContext2D {
 			m[1] === 0 &&
 			m[2] === 0 &&
 			typeof this._state.fillStyle === 'string' &&
+			(fillOp === 'hue' ||
+				fillOp === 'saturation' ||
+				fillOp === 'color' ||
+				fillOp === 'luminosity') &&
+			IS_LITTLE_ENDIAN
+		) {
+			const cw = this.canvas.width;
+			const ch = this.canvas.height;
+			if (cw <= 0 || ch <= 0) return;
+			const x0 = x * m[0] + m[4];
+			const y0 = y * m[3] + m[5];
+			const x1 = (x + w) * m[0] + m[4];
+			const y1 = (y + h) * m[3] + m[5];
+			if (x0 === x1 || y0 === y1) return;
+			const left = x0 < x1 ? x0 : x1;
+			const right = x0 < x1 ? x1 : x0;
+			const top = y0 < y1 ? y0 : y1;
+			const bottom = y0 < y1 ? y1 : y0;
+			const xStart = Math.max(0, Math.ceil(left - 0.5));
+			const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+			const yStart = Math.max(0, Math.ceil(top - 0.5));
+			const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			if (xStart > xEnd || yStart > yEnd) return;
+			const buf = this.canvas.getPixelBuffer();
+			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
+				const fc = this._state.fillColor;
+				const srcA = clampUnit(fc.a * this._state.globalAlpha);
+				const sr = fc.r;
+				const sg = fc.g;
+				const sb = fc.b;
+				const srN = sr / 255;
+				const sgN = sg / 255;
+				const sbN = sb / 255;
+				const sLum = 0.3 * srN + 0.59 * sgN + 0.11 * sbN;
+				const sMin = Math.min(srN, sgN, sbN);
+				const sMax = Math.max(srN, sgN, sbN);
+				const sSat = sMax - sMin;
+				let hMid = 1;
+				let hHi = 2;
+				let hSpan = 0;
+				let hMidDiff = 0;
+				if (fillOp === 'hue' && sSat > 0) {
+					let lo = 0;
+					let mid = 1;
+					let hi = 2;
+					let vLo = srN;
+					let vMid = sgN;
+					let vHi = sbN;
+					if (vMid < vLo) {
+						const ti = lo;
+						lo = mid;
+						mid = ti;
+						const tv = vLo;
+						vLo = vMid;
+						vMid = tv;
+					}
+					if (vHi < vMid) {
+						const ti = mid;
+						mid = hi;
+						hi = ti;
+						const tv = vMid;
+						vMid = vHi;
+						vHi = tv;
+						if (vMid < vLo) {
+							mid = lo;
+							const tv2 = vLo;
+							vLo = vMid;
+							vMid = tv2;
+						}
+					}
+					hMid = mid;
+					hHi = hi;
+					hSpan = vHi - vLo;
+					hMidDiff = vMid - vLo;
+				}
+				const invSrcA = 1 - srcA;
+				const saByte = clampByte(srcA * 255);
+				const packedSrc =
+					((saByte << 24) |
+						((sb & 255) << 16) |
+						((sg & 255) << 8) |
+						(sr & 255)) >>>
+					0;
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const clipMask = this._state.clipMask;
+				for (let py = yStart; py <= yEnd; py++) {
+					const row = py * cw;
+					for (let px = xStart; px <= xEnd; px++) {
+						const pIdx = row + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const dp = u32[pIdx];
+						const da = dp >>> 24;
+						if (da === 0) {
+							u32[pIdx] = srcA === 0 ? 0 : packedSrc;
+							continue;
+						}
+						const dr = dp & 255;
+						const dg = (dp >>> 8) & 255;
+						const db = (dp >>> 16) & 255;
+						const drN = dr / 255;
+						const dgN = dg / 255;
+						const dbN = db / 255;
+						const dLum = 0.3 * drN + 0.59 * dgN + 0.11 * dbN;
+						let r0 = 0;
+						let g0 = 0;
+						let b0 = 0;
+						let targetLum = dLum;
+						if (fillOp === 'hue') {
+							if (hSpan > 0) {
+								const dSat =
+									Math.max(drN, dgN, dbN) - Math.min(drN, dgN, dbN);
+								const midVal = (hMidDiff * dSat) / hSpan;
+								if (hMid === 0) r0 = midVal;
+								else if (hMid === 1) g0 = midVal;
+								else b0 = midVal;
+								if (hHi === 0) r0 = dSat;
+								else if (hHi === 1) g0 = dSat;
+								else b0 = dSat;
+							}
+						} else if (fillOp === 'saturation') {
+							let lo = 0;
+							let mid = 1;
+							let hi = 2;
+							let vLo = drN;
+							let vMid = dgN;
+							let vHi = dbN;
+							if (vMid < vLo) {
+								const ti = lo;
+								lo = mid;
+								mid = ti;
+								const tv = vLo;
+								vLo = vMid;
+								vMid = tv;
+							}
+							if (vHi < vMid) {
+								const ti = mid;
+								mid = hi;
+								hi = ti;
+								const tv = vMid;
+								vMid = vHi;
+								vHi = tv;
+								if (vMid < vLo) {
+									mid = lo;
+									const tv2 = vLo;
+									vLo = vMid;
+									vMid = tv2;
+								}
+							}
+							if (vHi > vLo) {
+								const midVal = ((vMid - vLo) * sSat) / (vHi - vLo);
+								if (mid === 0) r0 = midVal;
+								else if (mid === 1) g0 = midVal;
+								else b0 = midVal;
+								if (hi === 0) r0 = sSat;
+								else if (hi === 1) g0 = sSat;
+								else b0 = sSat;
+							}
+						} else if (fillOp === 'color') {
+							r0 = srN;
+							g0 = sgN;
+							b0 = sbN;
+						} else {
+							r0 = drN;
+							g0 = dgN;
+							b0 = dbN;
+							targetLum = sLum;
+						}
+						const d = targetLum - (0.3 * r0 + 0.59 * g0 + 0.11 * b0);
+						let cr = r0 + d;
+						let cg = g0 + d;
+						let cb = b0 + d;
+						const l = 0.3 * cr + 0.59 * cg + 0.11 * cb;
+						const n = Math.min(cr, cg, cb);
+						const xMax = Math.max(cr, cg, cb);
+						if (n < 0) {
+							const denom = l - n;
+							cr = l + ((cr - l) * l) / denom;
+							cg = l + ((cg - l) * l) / denom;
+							cb = l + ((cb - l) * l) / denom;
+						}
+						if (xMax > 1) {
+							const denom = xMax - l;
+							cr = l + ((cr - l) * (1 - l)) / denom;
+							cg = l + ((cg - l) * (1 - l)) / denom;
+							cb = l + ((cb - l) * (1 - l)) / denom;
+						}
+						const br = clampUnit(cr) * 255;
+						const bg = clampUnit(cg) * 255;
+						const bb = clampUnit(cb) * 255;
+						if (da === 255) {
+							const r = clampByte(invSrcA * dr + srcA * br);
+							const g = clampByte(invSrcA * dg + srcA * bg);
+							const b = clampByte(invSrcA * db + srcA * bb);
+							u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+						} else {
+							const dstA = da / 255;
+							const outA = srcA + dstA - srcA * dstA;
+							if (outA <= 0) {
+								u32[pIdx] = 0;
+								continue;
+							}
+							const kSrc = srcA * (1 - dstA);
+							const kDst = dstA * invSrcA;
+							const kBoth = srcA * dstA;
+							const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) / outA);
+							const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) / outA);
+							const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) / outA);
+							u32[pIdx] =
+								((clampByte(outA * 255) << 24) |
+									(b << 16) |
+									(g << 8) |
+									r) >>>
+								0;
+						}
+					}
+				}
+				return;
+			}
+		}
+		if (
+			m[1] === 0 &&
+			m[2] === 0 &&
+			typeof this._state.fillStyle === 'string' &&
 			fillOp === 'destination-atop' &&
 			IS_LITTLE_ENDIAN
 		) {
