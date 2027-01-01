@@ -7839,6 +7839,20 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		);
 	}
 
+	getElementsByTagNameNS(
+		namespaceURI: string | null,
+		localName: string,
+	): VirtualElement[] {
+		return createLiveElementsCollection(
+			this,
+			() => getElementsByTagNameNSIn(this, namespaceURI, localName),
+			(d) =>
+				this.isConnected
+					? d._tagCacheVersion
+					: d._tagCacheVersion + d._detachedChildVersion,
+		);
+	}
+
 	/** @internal */
 	_onInlineStylePropChange(prop: string, value: string): void {
 		if (
@@ -10969,6 +10983,17 @@ export class VirtualDocument extends VirtualNode {
 		);
 	}
 
+	getElementsByTagNameNS(
+		namespaceURI: string | null,
+		localName: string,
+	): VirtualElement[] {
+		return createLiveElementsCollection(
+			this,
+			() => getElementsByTagNameNSIn(this, namespaceURI, localName),
+			(d) => d._tagCacheVersion,
+		);
+	}
+
 	querySelector(selector: string): VirtualElement | null {
 		return querySelectorIn(this, selector);
 	}
@@ -13483,6 +13508,40 @@ const elementTagCache = new WeakMap<
 	VirtualNode,
 	{ ver: number; map: Map<string, VirtualElement[]> }
 >();
+
+function getElementsByTagNameNSIn(
+	root: VirtualNode,
+	namespaceURI: string | null,
+	localName: string,
+): VirtualElement[] {
+	const ns = namespaceURI === '' || namespaceURI === null ? null : namespaceURI;
+	const matchAnyNs = ns === '*';
+	const matchAnyName = localName === '*';
+	const results: VirtualElement[] = [];
+	const children = root._childNodes;
+	if (children.length === 0) return results;
+	const stack: VirtualNode[] = [];
+	for (let i = children.length - 1; i >= 0; i--) {
+		const ch = children[i];
+		if (ch.nodeType === NODE_TYPE.ELEMENT_NODE) stack.push(ch);
+	}
+	while (stack.length > 0) {
+		const el = stack.pop() as VirtualElement;
+		const elNs = el.namespaceURI ?? null;
+		if (
+			(matchAnyNs || elNs === ns) &&
+			(matchAnyName || el.localName === localName)
+		) {
+			results.push(el);
+		}
+		const sub = el._childNodes;
+		for (let i = sub.length - 1; i >= 0; i--) {
+			const ch = sub[i];
+			if (ch.nodeType === NODE_TYPE.ELEMENT_NODE) stack.push(ch);
+		}
+	}
+	return results;
+}
 
 function getElementsByTagNameIn(
 	root: VirtualNode,
