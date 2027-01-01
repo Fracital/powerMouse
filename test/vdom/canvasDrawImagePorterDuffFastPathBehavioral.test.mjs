@@ -378,3 +378,64 @@ test('drawImage rotated copy, destination-out, and lighter u32 fast paths match 
 		);
 	}
 });
+
+test('drawImage copy globalAlpha < 1 preserves RGB when sa === 0 across 1:1, scaled, and rotated paths', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const sw = 12;
+	const sh = 12;
+	const src = new VirtualOffscreenCanvas(sw, sh);
+	const sBuf = src.getPixelBuffer();
+	for (let i = 0; i < sBuf.length; i += 4) {
+		sBuf[i] = 254;
+		sBuf[i + 1] = 120;
+		sBuf[i + 2] = 60;
+		sBuf[i + 3] = 0;
+	}
+
+	const cw = 48;
+	const ch = 48;
+	for (const mode of ['1to1', 'scaled', 'rotated']) {
+		const run = (useRef) => {
+			const c = new VirtualOffscreenCanvas(cw, ch);
+			const ctx = c.getContext('2d');
+			ctx.fillStyle = '#112233';
+			ctx.fillRect(0, 0, cw, ch);
+			ctx.globalCompositeOperation = 'copy';
+			ctx.globalAlpha = 0.5;
+			if (mode === 'rotated') {
+				ctx.translate(24, 24);
+				ctx.rotate(0.4);
+			}
+			const dx = mode === 'rotated' ? -12 : 4;
+			const dy = mode === 'rotated' ? -12 : 4;
+			const dw = mode === 'scaled' ? 24 : mode === 'rotated' ? 24 : sw;
+			const dh = mode === 'scaled' ? 24 : mode === 'rotated' ? 24 : sh;
+			if (!useRef) {
+				ctx.drawImage(src, dx, dy, dw, dh);
+			} else {
+				const inv = ctx._ctmMatrix().inverse();
+				for (let py = 0; py < ch; py++) {
+					for (let px = 0; px < cw; px++) {
+						const tx = px + 0.5;
+						const ty = py + 0.5;
+						const u = (inv.a * tx + inv.c * ty + inv.e - dx) / dw;
+						const v = (inv.b * tx + inv.d * ty + inv.f - dy) / dh;
+						if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+						const ix = Math.floor(u * sw);
+						const iy = Math.floor(v * sh);
+						const sOff = (iy * sw + ix) * 4;
+						ctx._blendPixel(
+							(py * cw + px) * 4,
+							sBuf[sOff],
+							sBuf[sOff + 1],
+							sBuf[sOff + 2],
+							(sBuf[sOff + 3] / 255) * 0.5,
+						);
+					}
+				}
+			}
+			return c.getPixelBuffer();
+		};
+		assert.deepEqual(run(false), run(true), `copy sa=0 RGB parity (${mode})`);
+	}
+});

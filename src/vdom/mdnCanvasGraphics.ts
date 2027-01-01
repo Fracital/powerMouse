@@ -7358,13 +7358,9 @@ export class VirtualCanvasRenderingContext2D {
 								for (let col = 0; col < copyW; col++) {
 									const sp = srcU32[srcRowPx + col];
 									const sa = sp >>> 24;
-									if (sa === 0) {
-										dstU32[dstRowPx + col] = 0;
-									} else {
-										const na = clampByte((sa / 255) * globalAlpha * 255);
-										dstU32[dstRowPx + col] =
-											((na << 24) | (sp & 0x00ffffff)) >>> 0;
-									}
+									const na = clampByte((sa / 255) * globalAlpha * 255);
+									dstU32[dstRowPx + col] =
+										((na << 24) | (sp & 0x00ffffff)) >>> 0;
 								}
 								srcRowPx += imgW;
 								dstRowPx += cw;
@@ -8836,13 +8832,9 @@ export class VirtualCanvasRenderingContext2D {
 								if (ix < 0) continue;
 								const sp = srcU32[srcRowPx + ix];
 								const sa = sp >>> 24;
-								if (sa === 0) {
-									dstU32[dstRowPx + col] = 0;
-								} else {
-									const na = clampByte((sa / 255) * globalAlpha * 255);
-									dstU32[dstRowPx + col] =
-										((na << 24) | (sp & 0x00ffffff)) >>> 0;
-								}
+								const na = clampByte((sa / 255) * globalAlpha * 255);
+								dstU32[dstRowPx + col] =
+									((na << 24) | (sp & 0x00ffffff)) >>> 0;
 							}
 						}
 					}
@@ -9135,12 +9127,8 @@ export class VirtualCanvasRenderingContext2D {
 							if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
 							const sp = srcU32[iy * imgW + ix];
 							const sa = sp >>> 24;
-							if (sa === 0) {
-								dstU32[pIdx] = 0;
-							} else {
-								const na = clampByte((sa / 255) * globalAlpha * 255);
-								dstU32[pIdx] = ((na << 24) | (sp & 0x00ffffff)) >>> 0;
-							}
+							const na = clampByte((sa / 255) * globalAlpha * 255);
+							dstU32[pIdx] = ((na << 24) | (sp & 0x00ffffff)) >>> 0;
 						}
 					}
 				}
