@@ -262,11 +262,7 @@ export class RemoteBlocker implements BlockerLike {
 		const key = `${request.url}\t${request.source}\t${request.destination}\t${request.method}\t${request.navigation ? '1' : '0'}${request.topLevel ? '1' : '0'}${request.ping ? '1' : '0'}${request.firstParty ? '1' : '0'}`;
 		if (this.#ready) {
 			const cached = this.#decideCache.get(key);
-			if (cached !== undefined) {
-				this.#decideCache.delete(key);
-				this.#decideCache.set(key, cached);
-				return cached;
-			}
+			if (cached !== undefined) return cached;
 		}
 		const res =
 			((await this.#ask('decide', [request])) as Decision | null) ?? null;
