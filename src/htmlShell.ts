@@ -39,6 +39,7 @@ let libraryDecls = '';
 
 function safeJson(value: unknown): string {
 	const json = JSON.stringify(value);
+	if (json === undefined) return 'undefined';
 	return json.includes('<') ? json.replace(LT_RE, '\\u003c') : json;
 }
 

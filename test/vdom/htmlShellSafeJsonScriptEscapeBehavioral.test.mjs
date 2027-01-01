@@ -83,6 +83,18 @@ test('htmlShell modifyHTML escapes config and codec key inside createClient via 
 		const call = out.slice(start, start + 300);
 		assert.equal(call.includes('</script>'), false);
 		assert.ok(call.includes('\\u003c/script>'));
+
+		// P656: undefined codec.key / config fields must not throw inside safeJson.
+		const defaultCodec = new Base64Codec();
+		defaultCodec.key = undefined;
+		const undefOut = modifyHTML(
+			'<!doctype html><html><head></head><body>ok</body></html>',
+			new StompURL('https://example.com/', defaultCodec, '/stomp/tab2/'),
+			{ directory: '/stomp/tab2/', scope: '/stomp/', codec: defaultCodec },
+			{},
+		);
+		assert.ok(undefOut.includes('createClient('));
+		assert.ok(undefOut.includes('undefined'));
 	} finally {
 		cleanup();
 	}
