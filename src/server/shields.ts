@@ -28,7 +28,8 @@ const lowerHost = (host: string) =>
 	UPPER_ASCII_RE.test(host) ? host.toLowerCase() : host;
 
 function isOnion(host: string): boolean {
-	const len = host.length;
+	let len = host.length;
+	while (len > 0 && host.charCodeAt(len - 1) === 46) len--;
 	if (len < 6) return false;
 	return (
 		host.charCodeAt(len - 6) === 46 &&
