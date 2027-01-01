@@ -21031,9 +21031,14 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 
 	// Single final fixed-Huffman DEFLATE block: BFINAL=1, BTYPE=01 (seeded above).
 
+	let nextCheck = 1024;
 	let pos = 0;
 	while (pos < len) {
 		if (outPos >= bailAt) return zlibStore(raw);
+		if (pos >= nextCheck) {
+			if (outPos >= pos + (pos >>> 5) + 16) return zlibStore(raw);
+			nextCheck = pos + 1024;
+		}
 		let bestLen = 0;
 		let bestDist = 0;
 
