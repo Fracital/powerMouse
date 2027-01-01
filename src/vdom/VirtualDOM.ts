@@ -11897,13 +11897,13 @@ function createLiveElementsCollection(
 	collect: () => VirtualElement[],
 	versionOf: (doc: VirtualDocument) => number = (d) => d._layoutMutationVersion,
 ): VirtualElement[] {
-	const getDoc = (): VirtualDocument | null =>
-		root instanceof VirtualDocument ? root : root.ownerDocument;
+	const doc = root.nodeType === NODE_TYPE.DOCUMENT_NODE
+		? (root as VirtualDocument)
+		: root._ownerDocument;
 	let cachedVersion = -1;
 	let cachedList: VirtualElement[] = [];
 	const sync = (): VirtualElement[] => {
-		const doc = getDoc();
-		if (doc) {
+		if (doc !== null) {
 			const ver = versionOf(doc);
 			if (ver === cachedVersion) return cachedList;
 			cachedList = collect();
@@ -11915,35 +11915,43 @@ function createLiveElementsCollection(
 	};
 	return new Proxy([] as VirtualElement[], {
 		get(_target, prop, receiver) {
-			const list = sync();
+			const list =
+				doc !== null && versionOf(doc) === cachedVersion
+					? cachedList
+					: sync();
 			if (prop === 'length') return list.length;
-			if (prop === 'item') {
-				return (index: number): VirtualElement | null => {
-					const cur = sync();
-					const i = Math.trunc(Number(index));
-					return i >= 0 && i < cur.length ? cur[i] : null;
-				};
-			}
-			if (prop === 'namedItem') {
-				return (name: string): VirtualElement | null => {
-					const cur = sync();
-					for (let i = 0; i < cur.length; i++) {
-						if (cur[i].id === name) return cur[i];
-					}
-					for (let i = 0; i < cur.length; i++) {
-						if (cur[i].getAttribute('name') === name) return cur[i];
-					}
-					return null;
-				};
-			}
-			if (prop === Symbol.iterator) {
-				return () => list[Symbol.iterator]();
-			}
 			if (typeof prop === 'string') {
-				const idx = Number(prop);
-				if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
-					return list[idx];
+				const c0 = prop.charCodeAt(0);
+				if (c0 >= 48 && c0 <= 57) {
+					const idx = +prop;
+					if (idx >= 0 && idx < list.length && (idx | 0) === idx) {
+						return list[idx];
+					}
+					if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+						return list[idx];
+					}
 				}
+				if (prop === 'item') {
+					return (index: number): VirtualElement | null => {
+						const cur = sync();
+						const i = Math.trunc(Number(index));
+						return i >= 0 && i < cur.length ? cur[i] : null;
+					};
+				}
+				if (prop === 'namedItem') {
+					return (name: string): VirtualElement | null => {
+						const cur = sync();
+						for (let i = 0; i < cur.length; i++) {
+							if (cur[i].id === name) return cur[i];
+						}
+						for (let i = 0; i < cur.length; i++) {
+							if (cur[i].getAttribute('name') === name) return cur[i];
+						}
+						return null;
+					};
+				}
+			} else if (prop === Symbol.iterator) {
+				return () => list[Symbol.iterator]();
 			}
 			const val = Reflect.get(list, prop, list);
 			return typeof val === 'function' ? val.bind(list) : val ?? Reflect.get(_target, prop, receiver);
