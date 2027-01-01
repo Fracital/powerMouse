@@ -6450,29 +6450,45 @@ function resolveLabelControl(
 }
 
 function collectLabelsForTarget(
-	root: VirtualNode,
+	node: VirtualNode,
 	target: VirtualHTMLElement,
+	targetId: string,
 	out: VirtualHTMLElement[],
+	isFirstWithId: () => boolean,
 ): void {
-	if (root.nodeType === 1) {
-		const el = root as VirtualHTMLElement;
-		if (el.localName.toLowerCase() === 'label') {
-			const label = el as VirtualHTMLLabelElement;
-			const control = resolveLabelControl(label);
-			if (control === target) out.push(label);
+	if (node.nodeType === 1) {
+		const el = node as VirtualHTMLElement;
+		if (el.localName === 'label' || el.localName.toLowerCase() === 'label') {
+			const forId = el.getAttribute('for');
+			if (forId !== null) {
+				if (forId && forId === targetId && isFirstWithId()) {
+					out.push(el);
+				}
+			} else if (findFirstLabelableDescendant(el) === target) {
+				out.push(el);
+			}
 		}
 	}
-	let child = root.firstChild;
+	let child = node.firstChild;
 	while (child) {
-		collectLabelsForTarget(child, target, out);
+		collectLabelsForTarget(child, target, targetId, out, isFirstWithId);
 		child = child.nextSibling;
 	}
 }
 
 function findLabelsForElement(el: VirtualHTMLElement): VirtualHTMLElement[] {
 	if (!isLabelableElement(el)) return [];
+	const root = getTreeRoot(el);
+	const targetId = el.getAttribute('id') || '';
+	let idState: 0 | 1 | 2 = 0;
+	const isFirstWithId = (): boolean => {
+		if (idState === 0) {
+			idState = findElementByIdInTree(root, targetId) === el ? 1 : 2;
+		}
+		return idState === 1;
+	};
 	const out: VirtualHTMLElement[] = [];
-	collectLabelsForTarget(getTreeRoot(el), el, out);
+	collectLabelsForTarget(root, el, targetId, out, isFirstWithId);
 	return out;
 }
 
