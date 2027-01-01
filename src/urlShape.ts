@@ -135,6 +135,8 @@ function canonicalHttpSpan(url: string): number {
 	if (end <= hostStart || lastDot + 1 >= end) return 0;
 	const tld0 = url.charCodeAt(lastDot + 1);
 	if (tld0 < 97 || tld0 > 122) return 0;
+	const xn = url.indexOf('xn--', hostStart);
+	if (xn !== -1 && xn < end) return 0;
 	return hostStart * 0x100000 + end;
 }
 
