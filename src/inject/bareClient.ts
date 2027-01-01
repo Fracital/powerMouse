@@ -272,16 +272,29 @@ function sendable(
 	return wellFormed(domString(global, data, SEND));
 }
 
+// eslint-disable-next-line no-control-regex
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+let utf8LenEncoder: TextEncoder | null = null;
+let utf8LenScratch: Uint8Array | null = null;
+
 /** the UTF-8 byte length of `str` (lone surrogates count as 3-byte U+FFFD) */
 function utf8ByteLength(str: string): number {
+	const len = str.length;
+	if (len === 0 || !NON_ASCII_RE.test(str)) return len;
+	if (len * 3 <= 8192 && typeof TextEncoder === 'function') {
+		const enc = (utf8LenEncoder ??= new TextEncoder());
+		const scratch = (utf8LenScratch ??= new Uint8Array(8192));
+		const res = enc.encodeInto(str, scratch);
+		if (res.read === len) return res.written;
+	}
 	let bytes = 0;
-	for (let i = 0; i < str.length; i++) {
+	for (let i = 0; i < len; i++) {
 		const code = str.charCodeAt(i);
 		if (code < 0x80) {
 			bytes += 1;
 		} else if (code < 0x800) {
 			bytes += 2;
-		} else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+		} else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
 			const next = str.charCodeAt(i + 1);
 			if (next >= 0xdc00 && next <= 0xdfff) {
 				bytes += 4;

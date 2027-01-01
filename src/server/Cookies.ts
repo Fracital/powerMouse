@@ -174,8 +174,20 @@ const MAX_ATTRIBUTE_BYTES = 1024;
 /** RFC 6265bis 5.5: cookies live at most 400 days */
 const MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000;
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+// eslint-disable-next-line no-control-regex
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+let utf8LenEncoder: TextEncoder | null = null;
+let utf8LenScratch: Uint8Array | null = null;
+
 function utf8ByteLength(s: string): number {
 	const len = s.length;
+	if (len === 0 || !NON_ASCII_RE.test(s)) return len;
+	if (len * 3 <= 8192 && typeof TextEncoder === 'function') {
+		const enc = (utf8LenEncoder ??= new TextEncoder());
+		const scratch = (utf8LenScratch ??= new Uint8Array(8192));
+		const res = enc.encodeInto(s, scratch);
+		if (res.read === len) return res.written;
+	}
 	let bytes = 0;
 	for (let i = 0; i < len; i++) {
 		const c = s.charCodeAt(i);
