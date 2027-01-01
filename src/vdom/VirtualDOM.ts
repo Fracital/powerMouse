@@ -11623,7 +11623,7 @@ function decodeEntities(text: string, isAttr = false): string {
 	let ampIdx = text.indexOf('&');
 	if (ampIdx < 0) return text;
 	const len = text.length;
-	let out: string[] | null = null;
+	let out = '';
 	let lastCopy = 0;
 
 	while (ampIdx >= 0) {
@@ -11712,16 +11712,14 @@ function decodeEntities(text: string, isAttr = false): string {
 		}
 
 		if (decoded !== null) {
-			if (out === null) out = [];
-			if (ampIdx > lastCopy) out.push(text.slice(lastCopy, ampIdx));
-			out.push(decoded);
+			if (ampIdx > lastCopy) out += text.slice(lastCopy, ampIdx);
+			out += decoded;
 			lastCopy = consumeEnd;
 		}
 		ampIdx = nextAmp;
 	}
-	if (out === null) return text;
-	if (lastCopy < len) out.push(text.slice(lastCopy));
-	return out.join('');
+	if (lastCopy === 0) return text;
+	return lastCopy < len ? out + text.slice(lastCopy) : out;
 }
 
 function escapeText(text: string): string {
