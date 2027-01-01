@@ -4938,6 +4938,27 @@ const DOMStringMapPrototype: Record<PropertyKey, unknown> = Object.create(
 	},
 );
 
+const DATASET_ATTR_CACHE_MAX = 256;
+const DATASET_INVALID_PROP_RE = /-[a-z]/;
+const DATASET_INVALID_ATTR_RE = /[\s"=/>]/;
+const datasetAttrCache = new Map<string, string>();
+
+function datasetAttrName(prop: string): string {
+	let attr = datasetAttrCache.get(prop);
+	if (attr !== undefined) return attr;
+	attr = `data-${camelToKebab(prop)}`;
+	if (
+		!DATASET_INVALID_PROP_RE.test(prop) &&
+		!DATASET_INVALID_ATTR_RE.test(attr)
+	) {
+		if (datasetAttrCache.size >= DATASET_ATTR_CACHE_MAX) {
+			datasetAttrCache.clear();
+		}
+		datasetAttrCache.set(prop, attr);
+	}
+	return attr;
+}
+
 function createDatasetProxy(element: VirtualElement): Record<string, string> {
 	// Inherit from Object.prototype with DOMStringMap toStringTag so methods like
 	// dataset.hasOwnProperty(...) work without breaking Object.keys or ownKeys.
@@ -4945,40 +4966,45 @@ function createDatasetProxy(element: VirtualElement): Record<string, string> {
 	return new Proxy<Record<string, string>>(target, {
 		get(obj, prop, receiver) {
 			if (typeof prop === 'string') {
-				const attr = `data-${camelToKebab(prop)}`;
-				const val = element.getAttribute(attr);
+				const val = element.getAttribute(datasetAttrName(prop));
 				if (val !== null) return val;
 			}
 			return Reflect.get(obj, prop, receiver);
 		},
 		set(_target, prop, value) {
 			if (typeof prop !== 'string') return false;
-			if (/-[a-z]/.test(prop)) {
-				throw createDOMException(
-					`Failed to set the '${prop}' property on 'DOMStringMap': '${prop}' is not a valid property name.`,
-					'SyntaxError',
-				);
-			}
-			const attr = `data-${camelToKebab(prop)}`;
-			if (/[\s"=/>]/.test(attr)) {
-				throw createDOMException(
-					`Failed to set the '${prop}' property on 'DOMStringMap': '${attr}' is not a valid attribute name.`,
-					'InvalidCharacterError',
-				);
+			let attr = datasetAttrCache.get(prop);
+			if (attr === undefined) {
+				if (DATASET_INVALID_PROP_RE.test(prop)) {
+					throw createDOMException(
+						`Failed to set the '${prop}' property on 'DOMStringMap': '${prop}' is not a valid property name.`,
+						'SyntaxError',
+					);
+				}
+				attr = `data-${camelToKebab(prop)}`;
+				if (DATASET_INVALID_ATTR_RE.test(attr)) {
+					throw createDOMException(
+						`Failed to set the '${prop}' property on 'DOMStringMap': '${attr}' is not a valid attribute name.`,
+						'InvalidCharacterError',
+					);
+				}
+				if (datasetAttrCache.size >= DATASET_ATTR_CACHE_MAX) {
+					datasetAttrCache.clear();
+				}
+				datasetAttrCache.set(prop, attr);
 			}
 			element.setAttribute(attr, String(value));
 			return true;
 		},
 		deleteProperty(_target, prop) {
 			if (typeof prop !== 'string') return false;
-			const attr = `data-${camelToKebab(prop)}`;
-			element.removeAttribute(attr);
+			element.removeAttribute(datasetAttrName(prop));
 			return true;
 		},
 		has(obj, prop) {
 			if (
 				typeof prop === 'string' &&
-				element.hasAttribute(`data-${camelToKebab(prop)}`)
+				element.hasAttribute(datasetAttrName(prop))
 			) {
 				return true;
 			}
@@ -4992,7 +5018,7 @@ function createDatasetProxy(element: VirtualElement): Record<string, string> {
 		},
 		getOwnPropertyDescriptor(_target, prop) {
 			if (typeof prop !== 'string') return undefined;
-			const val = element.getAttribute(`data-${camelToKebab(prop)}`);
+			const val = element.getAttribute(datasetAttrName(prop));
 			if (val === null) return undefined;
 			return {
 				enumerable: true,
