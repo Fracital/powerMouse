@@ -334,39 +334,59 @@ function detectInContainer(
 	container: ParentNode,
 	form: HTMLFormElement | null,
 ): DetectedForm | null {
-	const inputs = Array.from(container.querySelectorAll('input'));
-	const passwordInputs = inputs.filter(
-		(i) => isVisibleInput(i) && i.type.toLowerCase() === 'password',
-	);
-	const usernameInputs = inputs.filter(isUsernameCandidate);
+	const inputs = container.querySelectorAll('input');
+	let passwordInput: HTMLInputElement | null = null;
+	let confirmPasswordInput: HTMLInputElement | null = null;
+	let passwordCount = 0;
+	let passwordIdx = -1;
+	let firstUsernameInput: HTMLInputElement | null = null;
 
-	if (passwordInputs.length === 0 && usernameInputs.length === 0) {
-		return null;
+	for (let i = 0; i < inputs.length; i++) {
+		const el = inputs[i];
+		const t = el.type;
+		if (
+			isVisibleInput(el) &&
+			(t === 'password' ||
+				(t.length === 8 && t.toLowerCase() === 'password'))
+		) {
+			if (passwordCount === 0) {
+				passwordInput = el;
+				passwordIdx = i;
+			} else if (passwordCount === 1) {
+				confirmPasswordInput = el;
+			}
+			passwordCount++;
+		}
+		if (!firstUsernameInput && isUsernameCandidate(el)) {
+			firstUsernameInput = el;
+		}
 	}
 
-	const passwordInput = passwordInputs[0] ?? null;
-	const confirmPasswordInput = passwordInputs[1] ?? null;
+	if (passwordCount === 0 && !firstUsernameInput) {
+		return null;
+	}
 
 	// Pick the username input closest before the first password input, or the first username candidate
 	let usernameInput: HTMLInputElement | null = null;
 	if (passwordInput) {
-		const pwIdx = inputs.indexOf(passwordInput);
-		for (let i = pwIdx - 1; i >= 0; i--) {
+		for (let i = passwordIdx - 1; i >= 0; i--) {
 			const cand = inputs[i];
+			const ct = cand.type || 'text';
 			if (
 				isUsernameCandidate(cand) ||
 				(isVisibleInput(cand) &&
-					['text', 'email', 'tel'].includes(
-						(cand.type || 'text').toLowerCase(),
-					))
+					(ct === 'text' ||
+						ct === 'email' ||
+						ct === 'tel' ||
+						['text', 'email', 'tel'].includes(ct.toLowerCase())))
 			) {
 				usernameInput = cand;
 				break;
 			}
 		}
 	}
-	if (!usernameInput && usernameInputs.length > 0) {
-		usernameInput = usernameInputs[0];
+	if (!usernameInput && firstUsernameInput) {
+		usernameInput = firstUsernameInput;
 	}
 
 	const pwAutocomplete = (
@@ -376,7 +396,7 @@ function detectInContainer(
 		? `${form.id} ${form.name} ${form.className} ${form.getAttribute('action') ?? ''}`
 		: '';
 	const isSignup =
-		passwordInputs.length >= 2 ||
+		passwordCount >= 2 ||
 		pwAutocomplete.includes('new-password') ||
 		SIGNUP_HINTS.test(formMeta);
 
@@ -413,13 +433,20 @@ export function detectLoginForms(
 	}
 
 	// Also handle SPA forms that have no enclosing <form> element
-	const orphanPasswords = Array.from(
-		root.querySelectorAll('input[type="password"]'),
-	).filter(
-		(i): i is HTMLInputElement =>
-			i instanceof HTMLInputElement && !seenInputs.has(i) && isVisibleInput(i),
-	);
-	if (orphanPasswords.length > 0) {
+	const pwNodes = root.querySelectorAll('input[type="password"]');
+	let hasOrphanPassword = false;
+	for (let i = 0; i < pwNodes.length; i++) {
+		const el = pwNodes[i];
+		if (
+			el instanceof HTMLInputElement &&
+			!seenInputs.has(el) &&
+			isVisibleInput(el)
+		) {
+			hasOrphanPassword = true;
+			break;
+		}
+	}
+	if (hasOrphanPassword) {
 		const detected = detectInContainer(root, null);
 		if (detected) results.push(detected);
 	}

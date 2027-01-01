@@ -451,7 +451,10 @@ export function buildBareResponseFromEntry(
 	}
 
 	const isEmpty =
-		(method.length === 4 && method.toUpperCase() === 'HEAD') ||
+		method === 'HEAD' ||
+		(method.length === 4 &&
+			method !== 'POST' &&
+			method.toUpperCase() === 'HEAD') ||
 		isEmptyStatus(safeStatus);
 	let body: Uint8Array<ArrayBuffer> | undefined;
 	if (!isEmpty) {
@@ -1274,10 +1277,11 @@ export class SwEdgeBundleManager {
 		if (!this.enabled) {
 			return null;
 		}
-		const methodUpper = opts.method.toUpperCase();
-		if (methodUpper !== 'GET') {
+		const m = opts.method;
+		if (m !== 'GET' && (m.length !== 3 || m.toUpperCase() !== 'GET')) {
 			return null;
 		}
+		const methodUpper = 'GET';
 		if (opts.url.protocol !== 'http:' && opts.url.protocol !== 'https:') {
 			return null;
 		}
