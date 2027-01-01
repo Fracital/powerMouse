@@ -74,7 +74,14 @@ export function routeHTML(
 		// a document of its mime: an XML one gets the XML shell (the HTML one
 		// is no well-formed XML), one that is no document (an image, text)
 		// runs nothing and goes as it is (no type is text/plain)
-		const essence = mime.trim().toLowerCase();
+		const essence =
+			mime === '' ||
+			mime === 'text/html' ||
+			mime === 'image/svg+xml' ||
+			mime === 'image/png' ||
+			mime === 'text/plain'
+				? mime
+				: mime.trim().toLowerCase();
 		const xml = isXMLDocumentMime(essence)
 			? (documentShell?.('modifyXML') as typeof modifyXML | undefined)
 			: undefined;

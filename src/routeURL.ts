@@ -792,9 +792,11 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function isBase64DataUri(attributes: string[]): boolean {
+	const len = attributes.length;
+	if (len === 0) return false;
+	const last = attributes[len - 1];
 	return (
-		attributes.length > 0 &&
-		attributes[attributes.length - 1].toLowerCase() === 'base64'
+		last.length === 6 && (last === 'base64' || last.toLowerCase() === 'base64')
 	);
 }
 
@@ -832,13 +834,14 @@ export function parseDataURI(pathname: string): DataURI {
 		// Latin-1
 		try {
 			const bytes = decodeBase64Strict(data);
-			if (bytes === null) throw new Error('Invalid base64');
-			if (!sharedDataDecoder) sharedDataDecoder = new TextDecoder();
-			data = sharedDataDecoder.decode(bytes);
+			if (bytes !== null) {
+				if (!sharedDataDecoder) sharedDataDecoder = new TextDecoder();
+				data = sharedDataDecoder.decode(bytes);
+			}
 		} catch {
 			// not valid base64, keep the raw body
 		}
-	} else {
+	} else if (data.includes('%')) {
 		// RFC 2397 bodies are percent-encoded (Reddit ships scripts as
 		// data:text/javascript,%7B...); the parser needs the real text
 		try {

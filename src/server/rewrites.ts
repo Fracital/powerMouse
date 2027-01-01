@@ -6868,7 +6868,6 @@ function includesASCII(bytes: Uint8Array, text: string): boolean {
 	return false;
 }
 
-const htmlMimes = ['text/html', ''];
 
 /**
  * Rewritten outputs a document was just given, by what it asked for, so the
@@ -9911,8 +9910,8 @@ export function registerRewrites(
 				// browser then reads as HTML would run its scripts unrewritten
 				let sniffed = false;
 				if (
-					(!htmlMimes.includes(mime) && !isXMLDocumentMime(mime)) ||
-					mime === ''
+					mime === '' ||
+					(mime !== 'text/html' && !isXMLDocumentMime(mime))
 				) {
 					if (!unknownMime(mime)) return false;
 					// nosniff: no sniff, and the browser is told so (it would
