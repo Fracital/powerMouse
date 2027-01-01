@@ -9,6 +9,7 @@ import {
 	type CompiledFilter,
 	type Dom as ProceduralDom,
 } from '../blocker/procedural';
+import { fastCanonicalOrigin } from '../urlShape';
 import {
 	coalesceMutationBatch,
 	decodeMutationBatch,
@@ -44,6 +45,33 @@ import {
 	copyIframePresentationAttributes,
 	syncIframePresentationAttribute,
 } from './workerWidgetBridge';
+
+function isSafeCssUrlTail(raw: string, start: number, end: number): boolean {
+	if (end <= start || raw.charCodeAt(start) !== 47) return false;
+	let prevSlash = true;
+	for (let i = start + 1; i < end; i++) {
+		const c = raw.charCodeAt(i);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 || // "
+			c === 37 || // %
+			c === 39 || // '
+			c === 60 || // <
+			c === 62 || // >
+			c === 92 || // \
+			c === 94 || // ^
+			c === 96 || // `
+			c === 123 || // {
+			c === 124 || // |
+			c === 125 // }
+		)
+			return false;
+		if (c === 46 && prevSlash) return false;
+		prevSlash = c === 47;
+	}
+	return true;
+}
 
 export interface ForwardedTouchPoint {
 	identifier: number;
@@ -5325,6 +5353,35 @@ export class ViewportHost {
 	): (rawUrl: string, base?: string) => string {
 		const fallbackBase = baseUrlOverride || this.baseUrl;
 		return (rawUrl: string, base?: string): string => {
+			const fastOrigin = fastCanonicalOrigin(rawUrl);
+			if (fastOrigin !== null) {
+				const restStart = fastOrigin.length;
+				const hashIdx = rawUrl.indexOf('#', restStart);
+				const end = hashIdx === -1 ? rawUrl.length : hashIdx;
+				if (isSafeCssUrlTail(rawUrl, restStart, end)) {
+					if (isFont && LEGACY_FONT_URL_RE.test(rawUrl)) {
+						return 'data:,';
+					}
+					if (this.loadAssetBlobUrl) {
+						const baseUrl = hashIdx === -1 ? rawUrl : rawUrl.slice(0, hashIdx);
+						const cached = this.resolvedBlobUrls.get(baseUrl);
+						if (cached) {
+							return hashIdx === -1
+								? cached
+								: `${cached}${rawUrl.slice(hashIdx)}`;
+						}
+						if (!this.isBlobUrlFailed(baseUrl)) {
+							pendingUrls?.add(baseUrl);
+						}
+						return 'data:,';
+					}
+					if (this.resolveUrl) {
+						const mapped = this.resolveUrl(rawUrl, base || fallbackBase);
+						return mapped && mapped !== 'about:invalid' ? mapped : 'data:,';
+					}
+					return 'data:,';
+				}
+			}
 			const compactLower = stripAsciiControlAndSpace(rawUrl).toLowerCase();
 			if (
 				!compactLower ||
