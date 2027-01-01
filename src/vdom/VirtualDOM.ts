@@ -3761,26 +3761,43 @@ export class VirtualDocumentFragment extends VirtualNode {
 
 	getElementById(id: string): VirtualElement | null {
 		if (!id) return null;
-		const doc = this.ownerDocument;
+		const doc = this._ownerDocument;
 		const ver = doc ? doc._fragmentIdCacheVer : -1;
 		let cache = this._idCache;
 		if (!cache || ver < 0 || this._idCacheVer !== ver) {
 			cache = new Map();
-			const stack: VirtualNode[] = [];
-			const rootKids = this._childNodes;
-			for (let i = rootKids.length - 1; i >= 0; i--) {
-				stack.push(rootKids[i]);
-			}
-			while (stack.length > 0) {
-				const node = stack.pop()!;
-				if (node.nodeType === NODE_TYPE.ELEMENT_NODE) {
-					const el = node as VirtualElement;
-					const elId = el.id;
-					if (elId && !cache.has(elId)) cache.set(elId, el);
+			const useScratch = !queryScratchInUse;
+			const stack = useScratch ? queryScratchStack : [];
+			if (useScratch) queryScratchInUse = true;
+			try {
+				const rootKids = this._childNodes;
+				for (let i = rootKids.length - 1; i >= 0; i--) {
+					const c = rootKids[i];
+					if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+						stack.push(c as VirtualElement);
+					}
+				}
+				while (stack.length > 0) {
+					const el = stack.pop()!;
+					const rawAttrs = (
+						el as unknown as { attrs: Map<string, string> | null }
+					).attrs;
+					if (rawAttrs !== null) {
+						const elId = rawAttrs.get('id');
+						if (elId && !cache.has(elId)) cache.set(elId, el);
+					}
 					const kids = el._childNodes;
 					for (let i = kids.length - 1; i >= 0; i--) {
-						stack.push(kids[i]);
+						const c = kids[i];
+						if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+							stack.push(c as VirtualElement);
+						}
 					}
+				}
+			} finally {
+				if (useScratch) {
+					stack.length = 0;
+					queryScratchInUse = false;
 				}
 			}
 			if (ver >= 0) {
