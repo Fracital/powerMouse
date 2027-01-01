@@ -9780,6 +9780,14 @@ function querySelectorIn(
 				}
 				return null;
 			}
+		} else if (root instanceof VirtualDocument) {
+			if (kind === 2) {
+				const cached = root._classQueryCache.get(val);
+				if (cached !== undefined) return cached.length > 0 ? cached[0] : null;
+			} else if (kind === 3) {
+				const cached = root._tagQueryCache.get(val);
+				if (cached !== undefined) return cached.length > 0 ? cached[0] : null;
+			}
 		}
 		const kids = root._childNodes;
 		if (kids.length === 0) return null;
@@ -9827,6 +9835,39 @@ function querySelectorIn(
 			: root instanceof VirtualDocument
 				? root.documentElement
 				: null;
+	if (root instanceof VirtualDocument && parsed.length === 1) {
+		const subject = parsed[0].compounds[0];
+		if (subject.ids.length > 0) {
+			const list = root._getIdMatches(subject.ids[0]);
+			if (list && list.length > 0) {
+				for (let i = 0; i < list.length; i++) {
+					const el = list[i];
+					if (matchesParsedList(el, parsed, scopeRoot)) return el;
+				}
+				return null;
+			}
+		}
+		if (subject.classes.length > 0) {
+			const cached = root._classQueryCache.get(subject.classes[0]);
+			if (cached !== undefined) {
+				for (let i = 0; i < cached.length; i++) {
+					const el = cached[i];
+					if (matchesParsedList(el, parsed, scopeRoot)) return el;
+				}
+				return null;
+			}
+		}
+		if (subject.tag !== null) {
+			const cached = root._tagQueryCache.get(subject.tag);
+			if (cached !== undefined) {
+				for (let i = 0; i < cached.length; i++) {
+					const el = cached[i];
+					if (matchesParsedList(el, parsed, scopeRoot)) return el;
+				}
+				return null;
+			}
+		}
+	}
 	const useScratch = !queryScratchInUse;
 	const stack = useScratch ? queryScratchStack : [];
 	if (useScratch) queryScratchInUse = true;
@@ -9936,6 +9977,42 @@ function querySelectorAllIn(
 			: root instanceof VirtualDocument
 				? root.documentElement
 				: null;
+	if (root instanceof VirtualDocument && parsed.length === 1) {
+		const subject = parsed[0].compounds[0];
+		if (subject.ids.length > 0) {
+			const list = root._getIdMatches(subject.ids[0]);
+			if (list !== undefined) {
+				const out: VirtualElement[] = [];
+				for (let i = 0; i < list.length; i++) {
+					const el = list[i];
+					if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
+				}
+				return out;
+			}
+		}
+		if (subject.classes.length > 0) {
+			const cached = root._classQueryCache.get(subject.classes[0]);
+			if (cached !== undefined) {
+				const out: VirtualElement[] = [];
+				for (let i = 0; i < cached.length; i++) {
+					const el = cached[i];
+					if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
+				}
+				return out;
+			}
+		}
+		if (subject.tag !== null) {
+			const cached = root._tagQueryCache.get(subject.tag);
+			if (cached !== undefined) {
+				const out: VirtualElement[] = [];
+				for (let i = 0; i < cached.length; i++) {
+					const el = cached[i];
+					if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
+				}
+				return out;
+			}
+		}
+	}
 	const out: VirtualElement[] = [];
 	const useScratch = !queryScratchInUse;
 	const stack = useScratch ? queryScratchStack : [];
