@@ -89,3 +89,76 @@ export function unresolvable(value: string, base: string): boolean {
 	}
 	return true;
 }
+
+/**
+ * Scan the end index of a canonical lowercase `http://` or `https://` origin
+ * (scheme + `://` + lowercase `[a-z0-9.-]` DNS host whose last label starts
+ * with `[a-z]`, excluding ports, IPv4/numeric/hex hosts, uppercase, and
+ * userinfo). Returns `[hostStart, end]` packed as `hostStart * 0x100000 + end`
+ * or `0` when full `URL` parsing is required.
+ */
+function canonicalHttpSpan(url: string): number {
+	const len = url.length;
+	let hostStart = 0;
+	if (
+		len > 8 &&
+		url.charCodeAt(0) === 104 &&
+		url.charCodeAt(1) === 116 &&
+		url.charCodeAt(2) === 116 &&
+		url.charCodeAt(3) === 112
+	) {
+		if (
+			url.charCodeAt(4) === 115 &&
+			url.charCodeAt(5) === 58 &&
+			url.charCodeAt(6) === 47 &&
+			url.charCodeAt(7) === 47
+		)
+			hostStart = 8;
+		else if (
+			url.charCodeAt(4) === 58 &&
+			url.charCodeAt(5) === 47 &&
+			url.charCodeAt(6) === 47
+		)
+			hostStart = 7;
+	}
+	if (!hostStart) return 0;
+	let end = hostStart;
+	let lastDot = hostStart - 1;
+	while (end < len) {
+		const c = url.charCodeAt(end);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) lastDot = end;
+		else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45))
+			return 0;
+		end++;
+	}
+	if (end <= hostStart || lastDot + 1 >= end) return 0;
+	const tld0 = url.charCodeAt(lastDot + 1);
+	if (tld0 < 97 || tld0 > 122) return 0;
+	return hostStart * 0x100000 + end;
+}
+
+/**
+ * Return the hostname for a canonical lowercase `http://` or `https://` URL
+ * without allocating a `URL` instance, or `null` when full `URL` parsing is
+ * required (ports, uppercase, IPv4/numeric/hex, userinfo, non-http schemes).
+ */
+export function fastCanonicalHost(url: string): string | null {
+	const span = canonicalHttpSpan(url);
+	if (!span) return null;
+	const hostStart = (span / 0x100000) | 0;
+	const end = span & 0xfffff;
+	return url.slice(hostStart, end);
+}
+
+/**
+ * Return the origin for a canonical lowercase `http://` or `https://` URL
+ * without allocating a `URL` instance, or `null` when full `URL` parsing is
+ * required (ports, uppercase, IPv4/numeric/hex, userinfo, non-http schemes).
+ */
+export function fastCanonicalOrigin(url: string): string | null {
+	const span = canonicalHttpSpan(url);
+	if (!span) return null;
+	const end = span & 0xfffff;
+	return end === url.length ? url : url.slice(0, end);
+}
