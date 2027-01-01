@@ -2372,16 +2372,31 @@ const isDocumentDestination = (destination: RequestDestination): boolean =>
 	destination === 'iframe' ||
 	destination === 'frame';
 
-const HTML_ESC_RE = /[&<>"]/g;
-const escapeHTMLChar = (c: string) =>
-	c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;';
-const escapeHTML = (text: string) =>
-	text.includes('&') ||
-	text.includes('<') ||
-	text.includes('>') ||
-	text.includes('"')
-		? text.replace(HTML_ESC_RE, escapeHTMLChar)
-		: text;
+const escapeHTML = (text: string): string => {
+	if (
+		!text.includes('&') &&
+		!text.includes('<') &&
+		!text.includes('>') &&
+		!text.includes('"')
+	) {
+		return text;
+	}
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		let rep: string | null = null;
+		if (c === 38) rep = '&amp;';
+		else if (c === 60) rep = '&lt;';
+		else if (c === 62) rep = '&gt;';
+		else if (c === 34) rep = '&quot;';
+		if (rep !== null) {
+			out += text.slice(last, i) + rep;
+			last = i + 1;
+		}
+	}
+	return last === 0 ? text : out + text.slice(last);
+};
 
 async function timedOut(
 	request: Request,

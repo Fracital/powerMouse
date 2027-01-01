@@ -7470,17 +7470,26 @@ export function getMime(contentType: string): string {
  * `markup` with a `<meta http-equiv="refresh">` carrying `value` as the first
  * thing after its doctype (before it, the page would lose standards mode).
  */
-const REFRESH_ESC_RE = /[&"<]/g;
-const refreshEscChar = (ch: string) =>
-	ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : '&lt;';
-
 const REFRESH_DOCTYPE_RE = /^(\uFEFF?(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>)/i;
 
 export function withRefreshMeta(markup: string, value: string): string {
-	const escaped =
-		!value.includes('&') && !value.includes('"') && !value.includes('<')
-			? value
-			: value.replace(REFRESH_ESC_RE, refreshEscChar);
+	let escaped = value;
+	if (value.includes('&') || value.includes('"') || value.includes('<')) {
+		let out = '';
+		let last = 0;
+		for (let i = 0; i < value.length; i++) {
+			const c = value.charCodeAt(i);
+			let rep: string | null = null;
+			if (c === 38) rep = '&amp;';
+			else if (c === 34) rep = '&quot;';
+			else if (c === 60) rep = '&lt;';
+			if (rep !== null) {
+				out += value.slice(last, i) + rep;
+				last = i + 1;
+			}
+		}
+		escaped = last === 0 ? value : out + value.slice(last);
+	}
 	const meta = `<meta http-equiv="refresh" content="${escaped}">`;
 	let doctypeEnd = -1;
 	const len = markup.length;
