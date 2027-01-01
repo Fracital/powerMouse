@@ -991,10 +991,8 @@ export function installDirectShim(
 
 		getAllResponseHeaders(): string {
 			let out = '';
-			const rh = this.respHeaders;
-			for (const k in rh) {
-				if (!Object.prototype.hasOwnProperty.call(rh, k)) continue;
-				out += `${k}: ${rh[k]}\r\n`;
+			for (const k of Object.keys(this.respHeaders)) {
+				out += `${k}: ${this.respHeaders[k]}\r\n`;
 			}
 			return out;
 		}

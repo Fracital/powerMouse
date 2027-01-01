@@ -1792,9 +1792,12 @@ function handleMessage(event: ExtendableMessageEvent) {
 				Array.isArray(coop) &&
 				coop.length === 4 &&
 				typeof coop[0] === 'boolean' &&
-				coop
-					.slice(1)
-					.every((part) => typeof part === 'string' && part.length <= 2048)
+				typeof coop[1] === 'string' &&
+				coop[1].length <= 2048 &&
+				typeof coop[2] === 'string' &&
+				coop[2].length <= 2048 &&
+				typeof coop[3] === 'string' &&
+				coop[3].length <= 2048
 					? (coop as OpenerFacts)
 					: undefined;
 			if (csp || opener)

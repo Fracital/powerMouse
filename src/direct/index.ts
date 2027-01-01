@@ -431,8 +431,7 @@ function normalizeHeaders(
 		return { headers, setCookies };
 	}
 	const rec = raw as Record<string, string | string[]>;
-	for (const k in rec) {
-		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+	for (const k of Object.keys(rec)) {
 		const val = rec[k];
 		if (val === undefined) continue;
 		if (
