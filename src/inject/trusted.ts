@@ -222,13 +222,27 @@ export const ownScripts = new WeakSet<object>();
  * alive after its injector replaced itself.
  */
 const ownInjectorMarkup = new Set<number>();
+const ownInjectorLengths = new Map<number, number>();
+const ownInjectorHashLengths = new Map<number, number>();
 const MAX_OWN_INJECTOR_MARKUP = 256;
+
+function addInjectorLength(len: number): void {
+	ownInjectorLengths.set(len, (ownInjectorLengths.get(len) ?? 0) + 1);
+}
+
+function removeInjectorLength(len: number): void {
+	const count = ownInjectorLengths.get(len);
+	if (count === undefined) return;
+	if (count <= 1) ownInjectorLengths.delete(len);
+	else ownInjectorLengths.set(len, count - 1);
+}
 
 // the browser's own encoder, taken before any page script ran (markupHash;
 // made at first use: a realm with none loads this module too)
 const NativeEncoder = globalThis.TextEncoder;
 const encodeInto = NativeEncoder?.prototype.encodeInto;
 let hashEncoder: TextEncoder | undefined;
+let hashBytes: Uint8Array | undefined;
 
 /**
  * FNV-1a of the text's UTF-8, which the browser's encoder makes: a loop of
@@ -236,7 +250,9 @@ let hashEncoder: TextEncoder | undefined;
  * over CNN's 3 MB style, and the hash is taken twice for each
  */
 function markupHash(text: string): number {
-	const bytes = new Uint8Array(text.length * 3);
+	const need = text.length * 3;
+	if (!hashBytes || hashBytes.length < need) hashBytes = new Uint8Array(need);
+	const bytes = hashBytes;
 	hashEncoder ??= new NativeEncoder();
 	const { written } = Reflect.apply(encodeInto!, hashEncoder, [
 		text,
@@ -250,18 +266,43 @@ function markupHash(text: string): number {
 
 /** register `markup` as an own style injector's write (markOwnInjector) */
 export function markOwnInjector(markup: string): void {
+	const len = markup.length;
 	const hash = markupHash(markup);
-	if (ownInjectorMarkup.has(hash)) ownInjectorMarkup.delete(hash);
+	const had = ownInjectorMarkup.has(hash);
+	const oldestBefore =
+		!had && ownInjectorMarkup.size >= MAX_OWN_INJECTOR_MARKUP
+			? ownInjectorMarkup.values().next().value
+			: undefined;
+	if (had) ownInjectorMarkup.delete(hash);
 	else if (ownInjectorMarkup.size >= MAX_OWN_INJECTOR_MARKUP) {
 		const oldest = ownInjectorMarkup.values().next().value;
 		if (oldest !== undefined) ownInjectorMarkup.delete(oldest);
 	}
+	if (had) {
+		const prevLen = ownInjectorHashLengths.get(hash);
+		if (prevLen !== undefined && prevLen !== len) {
+			removeInjectorLength(prevLen);
+			addInjectorLength(len);
+		}
+		ownInjectorHashLengths.delete(hash);
+	} else {
+		if (oldestBefore !== undefined) {
+			const oldLen = ownInjectorHashLengths.get(oldestBefore);
+			if (oldLen !== undefined) {
+				removeInjectorLength(oldLen);
+				ownInjectorHashLengths.delete(oldestBefore);
+			}
+		}
+		addInjectorLength(len);
+	}
 	ownInjectorMarkup.add(hash);
+	ownInjectorHashLengths.set(hash, len);
 }
 
 /** whether `markup` is an own style injector's write (ownScripts, across the written page's re-parse) */
 export function isOwnInjector(markup: string): boolean {
 	if (!ownInjectorMarkup.size) return false;
+	if (!ownInjectorLengths.has(markup.length)) return false;
 	return ownInjectorMarkup.has(markupHash(markup));
 }
 
