@@ -280,7 +280,10 @@ function patternHost(
 	if (!parts) return null;
 	const scheme = parts[1].toLowerCase();
 	// (a host with a port: the port says nothing here)
-	const host = parts[2].replace(PORT_RE, '').toLowerCase();
+	const hostPart = parts[2];
+	const host = (
+		hostPart.indexOf(':') !== -1 ? hostPart.replace(PORT_RE, '') : hostPart
+	).toLowerCase();
 	if (scheme === 'file') return { scheme, host: '' };
 	if (host === '*' || (host === '' && scheme !== 'chrome')) return ALL_PATTERN;
 	return { scheme, host };

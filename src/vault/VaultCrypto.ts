@@ -1792,17 +1792,67 @@ export function evaluatePasswordStrength(password: string): {
 	score: number;
 	label: 'weak' | 'fair' | 'good' | 'strong';
 } {
-	if (!password) return { score: 0, label: 'weak' };
-	let charset = 0;
-	if (/[a-z]/.test(password)) charset += 26;
-	if (/[A-Z]/.test(password)) charset += 26;
-	if (/[0-9]/.test(password)) charset += 10;
-	if (/[^a-zA-Z0-9]/.test(password)) charset += 32;
-	const uniqueChars = new Set(password).size;
+	const len = password.length;
+	if (len === 0) return { score: 0, label: 'weak' };
+	let hasLower = false;
+	let hasUpper = false;
+	let hasDigit = false;
+	let hasOther = false;
+	let loMask = 0;
+	let hiMask = 0;
+	let m2 = 0;
+	let m3 = 0;
+	let uniqueChars = 0;
+	let nonAscii = false;
+	for (let i = 0; i < len; i++) {
+		const c = password.charCodeAt(i);
+		if (c >= 128) {
+			nonAscii = true;
+			hasOther = true;
+			continue;
+		}
+		if (c >= 97 && c <= 122) hasLower = true;
+		else if (c >= 65 && c <= 90) hasUpper = true;
+		else if (c >= 48 && c <= 57) hasDigit = true;
+		else hasOther = true;
+		if (!nonAscii) {
+			if (c < 32) {
+				const bit = 1 << c;
+				if ((loMask & bit) === 0) {
+					loMask |= bit;
+					uniqueChars++;
+				}
+			} else if (c < 64) {
+				const bit = 1 << (c - 32);
+				if ((hiMask & bit) === 0) {
+					hiMask |= bit;
+					uniqueChars++;
+				}
+			} else if (c < 96) {
+				const bit = 1 << (c - 64);
+				if ((m2 & bit) === 0) {
+					m2 |= bit;
+					uniqueChars++;
+				}
+			} else {
+				const bit = 1 << (c - 96);
+				if ((m3 & bit) === 0) {
+					m3 |= bit;
+					uniqueChars++;
+				}
+			}
+		}
+	}
+	if (nonAscii) uniqueChars = new Set(password).size;
+	const charset =
+		(hasLower ? 26 : 0) +
+		(hasUpper ? 26 : 0) +
+		(hasDigit ? 10 : 0) +
+		(hasOther ? 32 : 0);
 	const entropy =
-		password.length *
+		len *
 		Math.log2(Math.max(charset, 1)) *
-		Math.min(1, uniqueChars / Math.min(password.length, 8));
+		Math.min(1, uniqueChars / Math.min(len, 8));
 	const score = Math.max(0, Math.min(100, Math.round((entropy / 85) * 100)));
 	const label =
 		score < 35 ? 'weak' : score < 60 ? 'fair' : score < 80 ? 'good' : 'strong';

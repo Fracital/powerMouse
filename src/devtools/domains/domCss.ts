@@ -396,7 +396,7 @@ function toCDPStyle(
 	styleSheetId?: string,
 ): CDPCSSStyle {
 	const cssProperties: CDPCSSProperty[] = [];
-	const parts: string[] = [];
+	let cssText = '';
 	for (const name in styleMap) {
 		if (!Object.prototype.hasOwnProperty.call(styleMap, name)) continue;
 		const rawVal = styleMap[name];
@@ -405,21 +405,19 @@ function toCDPStyle(
 		const value = important
 			? rawVal.replace(CSS_IMPORTANT_END_RE, '').trim()
 			: rawVal.trim();
-		const text = `${name}: ${value}${important ? ' !important' : ''};`;
-		cssProperties.push({
-			name,
-			value,
-			...(important ? { important: true } : {}),
-			text,
-		});
-		parts.push(text);
+		const text = important
+			? `${name}: ${value} !important;`
+			: `${name}: ${value};`;
+		cssProperties.push(
+			important
+				? { name, value, important: true, text }
+				: { name, value, text },
+		);
+		cssText = cssText ? `${cssText} ${text}` : text;
 	}
-	return {
-		...(styleSheetId !== undefined ? { styleSheetId } : {}),
-		cssProperties,
-		shorthandEntries: [],
-		cssText: parts.join(' '),
-	};
+	return styleSheetId !== undefined
+		? { styleSheetId, cssProperties, shorthandEntries: [], cssText }
+		: { cssProperties, shorthandEntries: [], cssText };
 }
 
 function applyTextRangeEdit(

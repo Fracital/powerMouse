@@ -419,7 +419,9 @@ export type {
 	RequestInfo,
 } from '../transport/messages';
 
-const HEX_CHARS = '0123456789abcdef';
+const HEX_BYTES = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 const BCP47_LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
@@ -447,8 +449,7 @@ function buildAcceptLanguage(): string {
 function bytesToHex(bytes: Uint8Array): string {
 	let out = '';
 	for (let i = 0; i < bytes.length; i++) {
-		const b = bytes[i]!;
-		out += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
+		out += HEX_BYTES[bytes[i]!];
 	}
 	return out;
 }

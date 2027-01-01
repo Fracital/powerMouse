@@ -1092,10 +1092,22 @@ export function tabsApi(ctx: Context) {
 		return tab.id;
 	};
 	const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
-	const EXT_URL_RE = /^chrome-extension:\/\/([a-p]{32})\//;
 	const resolve = (url: string) => {
 		if (url.startsWith('chrome-extension://')) {
-			return url.replace(EXT_URL_RE, 'https://$1.invalid/');
+			if (url.length >= 52 && url.charCodeAt(51) === 47) {
+				let valid = true;
+				for (let i = 19; i < 51; i++) {
+					const c = url.charCodeAt(i);
+					if (c < 97 || c > 112) {
+						valid = false;
+						break;
+					}
+				}
+				if (valid) {
+					return `https://${url.slice(19, 51)}.invalid/${url.slice(52)}`;
+				}
+			}
+			return url;
 		}
 		if (SCHEME_RE.test(url)) return url;
 		return new URL(url, ctx.url).href;

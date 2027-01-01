@@ -7,8 +7,6 @@ import { EXTENSION_HOST_SUFFIX } from './types';
 
 const CHROME_URL = /^chrome-extension:\/\/([a-p]{32})(?:\/(.*))?$/i;
 const EXTENSION_SUFFIX_RE = /\.invalid(?:[/?#:]|$)/i;
-const LEADING_SLASHES_RE = /^\/+/;
-
 /** `https://<id>.invalid` */
 export function extensionOrigin(id: string): string {
 	return `https://${id}${EXTENSION_HOST_SUFFIX}`;
@@ -16,7 +14,10 @@ export function extensionOrigin(id: string): string {
 
 /** the URL of a file of the extension */
 export function extensionURL(id: string, path = ''): string {
-	const clean = String(path).replace(LEADING_SLASHES_RE, '');
+	const raw = String(path);
+	let start = 0;
+	while (start < raw.length && raw.charCodeAt(start) === 47) start++;
+	const clean = start === 0 ? raw : raw.slice(start);
 	return `${extensionOrigin(id)}/${clean}`;
 }
 
