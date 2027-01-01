@@ -3069,7 +3069,7 @@ export class VirtualWebGLRenderingContext {
 		pixels?: ArrayBufferView | null,
 	): void {
 		const tex = this._getBoundTexture(target);
-		if (!tex) {
+		if (!tex || tex._immutable) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
@@ -6146,7 +6146,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			return;
 		}
 		const tex = this._getBoundTexture(target);
-		if (!tex) {
+		if (!tex || tex._immutable) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
@@ -6191,7 +6191,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			return;
 		}
 		const tex = this._getBoundTexture(target);
-		if (!tex) {
+		if (!tex || tex._immutable) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
@@ -6244,7 +6244,7 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			return;
 		}
 		const tex = this._getBoundTexture(target);
-		if (!tex) {
+		if (!tex || tex._immutable) {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
