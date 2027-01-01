@@ -3161,6 +3161,47 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 			visiting,
 		);
 		const out: Float32Array[] = [];
+		if (
+			!this.frequency._hasEvents() &&
+			!this.detune._hasEvents() &&
+			!this.Q._hasEvents() &&
+			!this.gain._hasEvents()
+		) {
+			const detuneVal = this.detune._getValueAtTime(startTime);
+			const f =
+				detuneVal === 0
+					? this.frequency._getValueAtTime(startTime)
+					: this.frequency._getValueAtTime(startTime) *
+						Math.pow(2, detuneVal / 1200);
+			const q = this.Q._getValueAtTime(startTime);
+			const g = this.gain._getValueAtTime(startTime);
+			const { b0, b1, b2, a1, a2 } = computeBiquadCoeffs(
+				this.#type,
+				f,
+				sampleRate,
+				q,
+				g,
+			);
+			for (let ch = 0; ch < numChannels; ch++) {
+				const src = inputs[ch];
+				const dst = new Float32Array(length);
+				let x1 = 0;
+				let x2 = 0;
+				let y1 = 0;
+				let y2 = 0;
+				for (let i = 0; i < length; i++) {
+					const x0 = src[i];
+					const y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+					dst[i] = y0;
+					x2 = x1;
+					x1 = x0;
+					y2 = y1;
+					y1 = y0;
+				}
+				out.push(dst);
+			}
+			return out;
+		}
 		for (let ch = 0; ch < numChannels; ch++) {
 			const src = inputs[ch];
 			const dst = new Float32Array(length);
