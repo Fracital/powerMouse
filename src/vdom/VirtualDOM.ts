@@ -1284,12 +1284,6 @@ export class VirtualEventTarget {
 		const eventKey = eventType.toLowerCase();
 		const selfIsNode = self instanceof VirtualNode;
 		const composed = event.composed;
-		const hasShadowRoots =
-			selfIsNode &&
-			(self._ownerDocument?._shadowRoots.size ??
-				(self.nodeType === NODE_TYPE.DOCUMENT_NODE
-					? (self as VirtualDocument)._shadowRoots.size
-					: 0)) > 0;
 
 		let hasListeners = false;
 		let onAttrName: string | null = null;
@@ -1300,7 +1294,6 @@ export class VirtualEventTarget {
 			node: VirtualNode,
 		): VirtualNode | null => {
 			if (
-				hasShadowRoots &&
 				node.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE &&
 				node instanceof VirtualShadowRoot
 			) {
@@ -1314,7 +1307,6 @@ export class VirtualEventTarget {
 			}
 			const parent = node._parentNode;
 			if (
-				hasShadowRoots &&
 				parent !== null &&
 				parent.nodeType === NODE_TYPE.ELEMENT_NODE &&
 				(parent as VirtualElement)._vdomShadowRoot !== null
