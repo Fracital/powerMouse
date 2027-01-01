@@ -30,10 +30,19 @@ function isTrailingComma(text: string, start: number): boolean {
 	return false;
 }
 
+const TRAILING_COMMA_RE = /,\s*[}\]]/;
+
 /** JSON as extension authors write it: comments, trailing commas and a BOM are allowed */
 export function parseLooseJson(text: string): unknown {
 	const len = text.length;
 	const start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+	if (
+		text.indexOf('//', start) < 0 &&
+		text.indexOf('/*', start) < 0 &&
+		!TRAILING_COMMA_RE.test(text)
+	) {
+		return JSON.parse(start === 0 ? text : text.slice(start));
+	}
 	let out = '';
 	let changed = false;
 	let sliceStart = start;
