@@ -98,3 +98,101 @@ test('drawImage 1:1 u32 fast path honors integer translate (positive, negative, 
 		assert.deepEqual(fast.c.getPixelBuffer(), ref.getPixelBuffer(), tc.name);
 	}
 });
+
+test('drawImage scaled u32 fast path honors axis-aligned scale+translate (DPR=2, flip, alpha, and clip)', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const cw = 128;
+	const ch = 100;
+	const sw = 24;
+	const sh = 20;
+
+	const src = new VirtualOffscreenCanvas(sw, sh);
+	const sCtx = src.getContext('2d');
+	sCtx.fillStyle = '#e05030';
+	sCtx.fillRect(0, 0, 12, 10);
+	sCtx.fillStyle = 'rgba(40, 180, 230, 0.5)';
+	sCtx.fillRect(12, 0, 12, 20);
+	sCtx.fillStyle = 'rgba(90, 220, 100, 0.7)';
+	sCtx.fillRect(0, 10, 12, 10);
+
+	const cases = [
+		{
+			name: 'dpr2_opaque',
+			sx: 2,
+			sy: 2,
+			tx: 6,
+			ty: 8,
+			dx: 4,
+			dy: 3,
+			ga: 1,
+			clip: false,
+		},
+		{
+			name: 'dpr2_alpha05_clip',
+			sx: 2,
+			sy: 2,
+			tx: 4,
+			ty: 4,
+			dx: 5,
+			dy: 4,
+			ga: 0.5,
+			clip: true,
+		},
+		{
+			name: 'neg_flip',
+			sx: -2,
+			sy: 1.5,
+			tx: 96,
+			ty: 10,
+			dx: 4,
+			dy: 4,
+			ga: 0.8,
+			clip: false,
+		},
+	];
+
+	for (const tc of cases) {
+		const fast = new VirtualOffscreenCanvas(cw, ch);
+		const fCtx = fast.getContext('2d');
+		fCtx.fillStyle = '#182838';
+		fCtx.fillRect(0, 0, 64, ch);
+		fCtx.fillStyle = 'rgba(200, 100, 50, 0.4)';
+		fCtx.fillRect(64, 0, 64, ch);
+		if (tc.clip) {
+			fCtx.beginPath();
+			fCtx.rect(20, 16, 70, 60);
+			fCtx.clip();
+		}
+		fCtx.translate(tc.tx, tc.ty);
+		fCtx.scale(tc.sx, tc.sy);
+		fCtx.globalAlpha = tc.ga;
+		fCtx.drawImage(src, tc.dx, tc.dy);
+
+		const ref = new VirtualOffscreenCanvas(cw, ch);
+		const rCtx = ref.getContext('2d');
+		rCtx.fillStyle = '#182838';
+		rCtx.fillRect(0, 0, 64, ch);
+		rCtx.fillStyle = 'rgba(200, 100, 50, 0.4)';
+		rCtx.fillRect(64, 0, 64, ch);
+		if (tc.clip) {
+			rCtx.beginPath();
+			rCtx.rect(20, 16, 70, 60);
+			rCtx.clip();
+		}
+		rCtx.globalAlpha = tc.ga;
+		// Compute direct inverse-mapped reference with identity matrix (tdx, tdy, tdw, tdh).
+		rCtx.drawImage(
+			src,
+			0,
+			0,
+			sw,
+			sh,
+			tc.dx * tc.sx + tc.tx,
+			tc.dy * tc.sy + tc.ty,
+			sw * tc.sx,
+			sh * tc.sy,
+		);
+
+		assert.deepEqual(fast.getPixelBuffer(), ref.getPixelBuffer(), tc.name);
+	}
+});

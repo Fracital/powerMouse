@@ -6108,7 +6108,10 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.globalCompositeOperation === 'source-over' &&
 			globalAlpha > 0 &&
 			globalAlpha <= 1 &&
-			isIdentity2D(this._state.matrix) &&
+			m[1] === 0 &&
+			m[2] === 0 &&
+			m[0] !== 0 &&
+			m[3] !== 0 &&
 			IS_LITTLE_ENDIAN &&
 			srcBuf !== dstBufScaled &&
 			(srcBuf.byteOffset & 3) === 0 &&
@@ -6116,15 +6119,19 @@ export class VirtualCanvasRenderingContext2D {
 			(dstBufScaled.byteOffset & 3) === 0 &&
 			(dstBufScaled.byteLength & 3) === 0
 		) {
-			const minX = Math.max(0, Math.floor(Math.min(dx, dx + dw)));
-			const maxX = Math.min(cw - 1, Math.ceil(Math.max(dx, dx + dw)));
-			const minY = Math.max(0, Math.floor(Math.min(dy, dy + dh)));
-			const maxY = Math.min(ch - 1, Math.ceil(Math.max(dy, dy + dh)));
+			const tdx = dx * m[0] + m[4];
+			const tdy = dy * m[3] + m[5];
+			const tdw = dw * m[0];
+			const tdh = dh * m[3];
+			const minX = Math.max(0, Math.floor(Math.min(tdx, tdx + tdw)));
+			const maxX = Math.min(cw - 1, Math.ceil(Math.max(tdx, tdx + tdw)));
+			const minY = Math.max(0, Math.floor(Math.min(tdy, tdy + tdh)));
+			const maxY = Math.min(ch - 1, Math.ceil(Math.max(tdy, tdy + tdh)));
 			if (minX <= maxX && minY <= maxY) {
 				const spanW = maxX - minX + 1;
 				const ixLut = new Int32Array(spanW);
 				for (let col = 0; col < spanW; col++) {
-					const u = (minX + col + 0.5 - dx) / dw;
+					const u = (minX + col + 0.5 - tdx) / tdw;
 					if (u < 0 || u >= 1) {
 						ixLut[col] = -1;
 						continue;
@@ -6144,7 +6151,7 @@ export class VirtualCanvasRenderingContext2D {
 				);
 				if (globalAlpha === 1) {
 					for (let py = minY; py <= maxY; py++) {
-						const v = (py + 0.5 - dy) / dh;
+						const v = (py + 0.5 - tdy) / tdh;
 						if (v < 0 || v >= 1) continue;
 						const iy = Math.floor(sy + v * sh);
 						if (iy < 0 || iy >= imgH) continue;
@@ -6195,7 +6202,7 @@ export class VirtualCanvasRenderingContext2D {
 				} else {
 					const invGa = 1 - globalAlpha;
 					for (let py = minY; py <= maxY; py++) {
-						const v = (py + 0.5 - dy) / dh;
+						const v = (py + 0.5 - tdy) / tdh;
 						if (v < 0 || v >= 1) continue;
 						const iy = Math.floor(sy + v * sh);
 						if (iy < 0 || iy >= imgH) continue;

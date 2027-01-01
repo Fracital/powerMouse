@@ -144,7 +144,7 @@ test('scaled identity drawImage fast path beats general matrix path on 64->128 (
 	const ctxFast = dstFast.getContext('2d');
 	const dstSlow = new VirtualOffscreenCanvas(128, 128);
 	const ctxSlow = dstSlow.getContext('2d');
-	ctxSlow.translate(1e-9, 0);
+	ctxSlow.transform(1, 1e-9, 0, 1, 0, 0);
 
 	const bufF = dstFast.getPixelBuffer();
 	const bufS = dstSlow.getPixelBuffer();
