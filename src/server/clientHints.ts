@@ -41,8 +41,6 @@ import { collectMetaTags, metaAttr } from './metaScan';
  * and media preferences each proxied document reports (CLIENT_HINTS).
  */
 
-const MEMBER_RE = /^\s*([a-z][a-z0-9_\-.*]*)\s*=\s*(.*?)\s*$/;
-const ITEM_RE = /"(?:[^"\\]|\\.)*"|[^\s"]+/g;
 const WS_RE = /\s+/;
 const HINT_NAMES = Object.keys(HINT_FEATURES);
 const DEFAULT_HINT_NAMES = HINT_NAMES.filter((n) => isSentByDefault(n));
@@ -159,35 +157,121 @@ export function allowlistMatches(
 	return false;
 }
 
-function parsePolicyMember(policy: Map<string, Allowlist>, member: string) {
-	const match = MEMBER_RE.exec(member);
-	if (!match) return;
-	const [, feature, raw] = match;
-	let items: string[];
-	if (raw.startsWith('(')) {
-		const last = raw.charCodeAt(raw.length - 1);
-		let inner: string;
-		if (last === 41) {
-			inner = raw.slice(1, -1);
-		} else {
-			const close = raw.indexOf(');', 1);
-			inner = close !== -1 ? raw.slice(1, close) : raw.slice(1);
-		}
-		items = inner.match(ITEM_RE) ?? [];
-	} else {
-		const semi = raw.indexOf(';');
-		items = [semi === -1 ? raw : raw.slice(0, semi)];
+const isAsciiSpace = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+
+const isSpace = (c: number): boolean =>
+	isAsciiSpace(c) || (c >= 128 && WS_RE.test(String.fromCharCode(c)));
+
+const isFeatureRest = (c: number): boolean =>
+	(c >= 97 && c <= 122) ||
+	(c >= 48 && c <= 57) ||
+	c === 95 ||
+	c === 45 ||
+	c === 46 ||
+	c === 42;
+
+function addPolicyItem(
+	list: Allowlist,
+	value: string,
+	start: number,
+	end: number,
+) {
+	const len = end - start;
+	if (len === 1 && value.charCodeAt(start) === 42) {
+		list.all = true;
+	} else if (
+		len === 4 &&
+		value.charCodeAt(start) === 115 &&
+		value.charCodeAt(start + 1) === 101 &&
+		value.charCodeAt(start + 2) === 108 &&
+		value.charCodeAt(start + 3) === 102
+	) {
+		list.self = true;
+	} else if (len > 0 && value.charCodeAt(start) === 34) {
+		const origin = originPattern(value.slice(start + 1, end - 1));
+		if (origin) list.origins.push(origin);
 	}
+}
+
+function parsePolicyMember(
+	policy: Map<string, Allowlist>,
+	value: string,
+	memberStart: number,
+	memberEnd: number,
+) {
+	let i = memberStart;
+	while (i < memberEnd && isSpace(value.charCodeAt(i))) i++;
+	const featStart = i;
+	if (i >= memberEnd) return;
+	const first = value.charCodeAt(i);
+	if (first < 97 || first > 122) return;
+	i++;
+	while (i < memberEnd && isFeatureRest(value.charCodeAt(i))) i++;
+	const featEnd = i;
+	while (i < memberEnd && isSpace(value.charCodeAt(i))) i++;
+	if (i >= memberEnd || value.charCodeAt(i) !== 61) return;
+	i++;
+	while (i < memberEnd && isSpace(value.charCodeAt(i))) i++;
+	let rawEnd = memberEnd;
+	while (rawEnd > i && isSpace(value.charCodeAt(rawEnd - 1))) rawEnd--;
+	const rawStart = i;
 	const list: Allowlist = { all: false, self: false, origins: [] };
-	for (const item of items) {
-		if (item === '*') list.all = true;
-		else if (item === 'self') list.self = true;
-		else if (item.startsWith('"')) {
-			const origin = originPattern(item.slice(1, -1));
-			if (origin) list.origins.push(origin);
+	if (rawStart < rawEnd && value.charCodeAt(rawStart) === 40) {
+		const innerStart = rawStart + 1;
+		let innerEnd: number;
+		if (value.charCodeAt(rawEnd - 1) === 41) {
+			innerEnd = rawEnd - 1;
+		} else {
+			const close = value.indexOf(');', innerStart);
+			innerEnd = close !== -1 && close < rawEnd ? close : rawEnd;
 		}
+		let j = innerStart;
+		while (j < innerEnd) {
+			const c = value.charCodeAt(j);
+			if (isSpace(c)) {
+				j++;
+				continue;
+			}
+			if (c === 34) {
+				let k = j + 1;
+				let closed = false;
+				while (k < innerEnd) {
+					const ch = value.charCodeAt(k);
+					if (ch === 92) {
+						k += 2;
+						continue;
+					}
+					if (ch === 34) {
+						closed = true;
+						break;
+					}
+					k++;
+				}
+				if (closed) {
+					const origin = originPattern(value.slice(j + 1, k));
+					if (origin) list.origins.push(origin);
+					j = k + 1;
+				} else {
+					j++;
+				}
+			} else {
+				const itemStart = j;
+				j++;
+				while (j < innerEnd) {
+					const ch = value.charCodeAt(j);
+					if (ch === 34 || isSpace(ch)) break;
+					j++;
+				}
+				addPolicyItem(list, value, itemStart, j);
+			}
+		}
+	} else {
+		const semi = value.indexOf(';', rawStart);
+		const itemEnd = semi !== -1 && semi < rawEnd ? semi : rawEnd;
+		addPolicyItem(list, value, rawStart, itemEnd);
 	}
-	policy.set(feature, list);
+	policy.set(value.slice(featStart, featEnd), list);
 }
 
 /**
@@ -204,20 +288,21 @@ export function parsePermissionsPolicy(
 	let depth = 0;
 	let quoted = false;
 	let start = 0;
-	for (let i = 0; i < value.length; i++) {
-		const c = value[i];
+	const len = value.length;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
 		if (quoted) {
-			if (c === '\\') i++;
-			else if (c === '"') quoted = false;
-		} else if (c === '"') quoted = true;
-		else if (c === '(') depth++;
-		else if (c === ')') depth--;
-		else if (c === ',' && depth === 0) {
-			parsePolicyMember(policy, value.slice(start, i));
+			if (c === 92) i++;
+			else if (c === 34) quoted = false;
+		} else if (c === 34) quoted = true;
+		else if (c === 40) depth++;
+		else if (c === 41) depth--;
+		else if (c === 44 && depth === 0) {
+			parsePolicyMember(policy, value, start, i);
 			start = i + 1;
 		}
 	}
-	parsePolicyMember(policy, value.slice(start));
+	parsePolicyMember(policy, value, start, len);
 	return policy;
 }
 
