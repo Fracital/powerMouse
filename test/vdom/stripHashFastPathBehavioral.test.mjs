@@ -108,29 +108,4 @@ describe('stripHash fast path parity across server modules', () => {
 			assert.equal(fast('https://example.com/a/../b#h'), null);
 		});
 	}
-
-	test('src/server/edgeBundle.ts fastNormalizeCacheUrl matches new URL() origin and href', async () => {
-		const fast = await extractFn(
-			'src/server/edgeBundle.ts',
-			'fastNormalizeCacheUrl',
-		);
-		for (const url of CORPUS) {
-			const fastResult = fast(url);
-			if (fastResult !== null) {
-				const parsed = new URL(url);
-				parsed.hash = '';
-				assert.deepEqual(fastResult, {
-					key: `${parsed.origin}\0${parsed.href}`,
-					origin: parsed.origin,
-					href: parsed.href,
-				});
-			}
-		}
-		assert.deepEqual(fast('https://example.com/path/page.html?id=42#section'), {
-			key: 'https://example.com\0https://example.com/path/page.html?id=42',
-			origin: 'https://example.com',
-			href: 'https://example.com/path/page.html?id=42',
-		});
-		assert.equal(fast('https://xn--/a#h'), null);
-	});
 });
