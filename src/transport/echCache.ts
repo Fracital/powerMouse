@@ -154,12 +154,17 @@ function flushPuts() {
 	});
 }
 
+const ECH_EVICT_BATCH = Math.max(1, ECH_KEPT >> 3);
+
 function put({ key, ech, until, answer }: EchCacheEntry) {
 	if (!(until > Date.now())) return;
 	pendingPuts.delete(key);
 	if (pendingPuts.size >= ECH_KEPT) {
-		const oldest = pendingPuts.keys().next().value;
-		if (oldest !== undefined) pendingPuts.delete(oldest);
+		let evicted = 0;
+		for (const oldest of pendingPuts.keys()) {
+			pendingPuts.delete(oldest);
+			if (++evicted >= ECH_EVICT_BATCH) break;
+		}
 	}
 	const copiedEch = ech ? new Uint8Array(ech) : null;
 	// (a copy: epoxy keeps its own)

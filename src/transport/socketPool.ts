@@ -478,8 +478,14 @@ export class SocketPool {
 		if (at < 0) {
 			// it may not have reached the line yet
 			if (this.#raised.has(id)) this.#raised.delete(id);
-			else if (this.#raised.size >= EARLY_KEPT)
-				this.#raised.delete(this.#raised.keys().next().value!);
+			else if (this.#raised.size >= EARLY_KEPT) {
+				let evicted = 0;
+				const batch = Math.max(1, EARLY_KEPT >> 3);
+				for (const oldest of this.#raised.keys()) {
+					this.#raised.delete(oldest);
+					if (++evicted >= batch) break;
+				}
+			}
 			this.#raised.set(id, urgency);
 			return;
 		}
@@ -555,10 +561,14 @@ export class SocketPool {
 					const multiplexed = isMultiplexed(version);
 					if (this.#knownMultiplexed.has(group.origin))
 						this.#knownMultiplexed.delete(group.origin);
-					else if (this.#knownMultiplexed.size >= GROUPS_KEPT)
-						this.#knownMultiplexed.delete(
-							this.#knownMultiplexed.keys().next().value!,
-						);
+					else if (this.#knownMultiplexed.size >= GROUPS_KEPT) {
+						let evicted = 0;
+						const batch = Math.max(1, GROUPS_KEPT >> 3);
+						for (const oldest of this.#knownMultiplexed.keys()) {
+							this.#knownMultiplexed.delete(oldest);
+							if (++evicted >= batch) break;
+						}
+					}
 					this.#knownMultiplexed.set(group.origin, multiplexed);
 					if (multiplexed !== group.multiplexed) {
 						group.multiplexed = multiplexed;

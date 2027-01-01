@@ -250,11 +250,15 @@ const LANE_REFUSED = 1;
 const LANE_REPLAY_MAX = 4 * 1024 * 1024;
 /** FIFO cap for per-relay in-memory caches */
 const MAX_RELAY_CACHE = 256;
+const RELAY_CACHE_EVICT_BATCH = Math.max(1, MAX_RELAY_CACHE >> 3);
 function capMapSet<V>(map: Map<string, V>, key: string, value: V): void {
 	if (map.has(key)) map.delete(key);
 	else if (map.size >= MAX_RELAY_CACHE) {
-		const oldest = map.keys().next().value;
-		if (oldest !== undefined) map.delete(oldest);
+		let evicted = 0;
+		for (const oldest of map.keys()) {
+			map.delete(oldest);
+			if (++evicted >= RELAY_CACHE_EVICT_BATCH) break;
+		}
 	}
 	map.set(key, value);
 }

@@ -810,8 +810,14 @@ class ShardedTransport implements ProxyTransport {
 			multiplexed: null,
 		};
 		this.#groups.set(group, placed);
-		if (this.#groups.size > GROUPS_KEPT)
-			this.#groups.delete(this.#groups.keys().next().value!);
+		if (this.#groups.size > GROUPS_KEPT) {
+			let evicted = 0;
+			const batch = Math.max(1, GROUPS_KEPT >> 3);
+			for (const oldest of this.#groups.keys()) {
+				this.#groups.delete(oldest);
+				if (++evicted >= batch) break;
+			}
+		}
 		if (transportLog.on)
 			logTransport(
 				`${this.#named(group)} runs on transport shard ${best + 1} of ${this.#plan.count}`,
