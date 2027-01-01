@@ -14104,6 +14104,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2594_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2594_2594;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<header><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s094\"></slot></template></dialog></header>",
+			"<span data-m488=\"&#xD83D;&#xDF22;&#xDFF3;&#x1100ED;&amp;&lt;&gt;&quot;&apos;\" data-n488=\"\u{01e7}\u{26f9}\u{1f722}\"></span>",
+			"<wbr/><data value=\"2594\">v094</data><link rel=\"preload\" href=\"/c.js\"/><input type=\"checkbox\"/><meta name=\"robots\"/>",
+			"<svg><g><circle cx=\"5\" cy=\"7\" r=\"6\" stroke=\"olive\" fill=\"none\"/></g></svg>",
+			"<script>const r994=\"</script><noscript></noscript>\";</script><style>col{content:\"</style>\"}</style>",
+			"<textarea><sub>raw994</sub></textarea><title>t094</title><iframe srcdoc=\"<sup>s994</sup>\"></iframe>",
+			"<embed src=\"open&#x094",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
