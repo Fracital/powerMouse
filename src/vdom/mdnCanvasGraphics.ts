@@ -2785,6 +2785,165 @@ function blendRgb(
 	];
 }
 
+function blendPackedOpU32(
+	op: string,
+	dp: number,
+	sr: number,
+	sg: number,
+	sb: number,
+	sa: number,
+): number {
+	const srcA = clampUnit(sa);
+	if (op === 'copy') {
+		return (
+			((clampByte(srcA * 255) << 24) |
+				((clampByte(sb) & 255) << 16) |
+				((clampByte(sg) & 255) << 8) |
+				(clampByte(sr) & 255)) >>>
+			0
+		);
+	}
+	const dr = dp & 255;
+	const dg = (dp >>> 8) & 255;
+	const db = (dp >>> 16) & 255;
+	const dstA = (dp >>> 24) / 255;
+	if (op === 'multiply') {
+		const outA = srcA + dstA - srcA * dstA;
+		if (outA <= 0) return 0;
+		const invOutA = 1 / outA;
+		const kSrc = srcA * (1 - dstA);
+		const kDst = dstA * (1 - srcA);
+		const kBoth = srcA * dstA;
+		const r = clampByte(
+			(kSrc * sr + kDst * dr + kBoth * ((sr * dr) / 255)) * invOutA,
+		);
+		const g = clampByte(
+			(kSrc * sg + kDst * dg + kBoth * ((sg * dg) / 255)) * invOutA,
+		);
+		const b = clampByte(
+			(kSrc * sb + kDst * db + kBoth * ((sb * db) / 255)) * invOutA,
+		);
+		return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+	}
+	if (op === 'screen') {
+		const outA = srcA + dstA - srcA * dstA;
+		if (outA <= 0) return 0;
+		const invOutA = 1 / outA;
+		const kSrc = srcA * (1 - dstA);
+		const kDst = dstA * (1 - srcA);
+		const kBoth = srcA * dstA;
+		const r = clampByte(
+			(kSrc * sr +
+				kDst * dr +
+				kBoth * (255 - ((255 - sr) * (255 - dr)) / 255)) *
+				invOutA,
+		);
+		const g = clampByte(
+			(kSrc * sg +
+				kDst * dg +
+				kBoth * (255 - ((255 - sg) * (255 - dg)) / 255)) *
+				invOutA,
+		);
+		const b = clampByte(
+			(kSrc * sb +
+				kDst * db +
+				kBoth * (255 - ((255 - sb) * (255 - db)) / 255)) *
+				invOutA,
+		);
+		return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+	}
+	let fa: number;
+	let fb: number;
+	switch (op) {
+		case 'source-in':
+			fa = dstA;
+			fb = 0;
+			break;
+		case 'source-out':
+			fa = 1 - dstA;
+			fb = 0;
+			break;
+		case 'source-atop':
+			fa = dstA;
+			fb = 1 - srcA;
+			break;
+		case 'destination-over':
+			fa = 1 - dstA;
+			fb = 1;
+			break;
+		case 'destination-in':
+			fa = 0;
+			fb = srcA;
+			break;
+		case 'destination-out':
+			fa = 0;
+			fb = 1 - srcA;
+			break;
+		case 'destination-atop':
+			fa = 1 - dstA;
+			fb = srcA;
+			break;
+		case 'lighter':
+			fa = 1;
+			fb = 1;
+			break;
+		case 'xor':
+			fa = 1 - dstA;
+			fb = 1 - srcA;
+			break;
+		case 'overlay':
+		case 'darken':
+		case 'lighten':
+		case 'color-dodge':
+		case 'color-burn':
+		case 'hard-light':
+		case 'soft-light':
+		case 'difference':
+		case 'exclusion':
+		case 'hue':
+		case 'saturation':
+		case 'color':
+		case 'luminosity': {
+			const outA = srcA + dstA - srcA * dstA;
+			if (outA <= 0) return 0;
+			const [br, bg, bb] = blendRgb(
+				op,
+				sr / 255,
+				sg / 255,
+				sb / 255,
+				dr / 255,
+				dg / 255,
+				db / 255,
+			);
+			const invOutA = 1 / outA;
+			const kSrc = srcA * (1 - dstA);
+			const kDst = dstA * (1 - srcA);
+			const kBoth = srcA * dstA;
+			const r = clampByte(
+				(kSrc * sr + kDst * dr + kBoth * br * 255) * invOutA,
+			);
+			const g = clampByte(
+				(kSrc * sg + kDst * dg + kBoth * bg * 255) * invOutA,
+			);
+			const b = clampByte(
+				(kSrc * sb + kDst * db + kBoth * bb * 255) * invOutA,
+			);
+			return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+		}
+		default:
+			fa = 1;
+			fb = 1 - srcA;
+			break;
+	}
+	const outA = clampUnit(srcA * fa + dstA * fb);
+	if (outA <= 0) return 0;
+	const invOutA = 1 / outA;
+	const r = clampByte((sr * srcA * fa + dr * dstA * fb) * invOutA);
+	const g = clampByte((sg * srcA * fa + dg * dstA * fb) * invOutA);
+	const b = clampByte((sb * srcA * fa + db * dstA * fb) * invOutA);
+	return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+}
+
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 	const hue = (((h % 360) + 360) % 360) / 360;
 	if (s === 0) {
@@ -6307,6 +6466,19 @@ export class VirtualCanvasRenderingContext2D {
 				return;
 			}
 		}
+		if (
+			this._state.globalCompositeOperation !== 'source-over' &&
+			this._state.globalAlpha > 0 &&
+			this._state.globalAlpha <= 1 &&
+			isIdentity2D(m) &&
+			IS_LITTLE_ENDIAN &&
+			(this._state.fillStyle instanceof VirtualCanvasGradient ||
+				(this._state.fillStyle instanceof VirtualCanvasPattern &&
+					this._state.fillStyle._isIdentityTransform() &&
+					this._state.fillStyle.source !== this.canvas))
+		) {
+			if (this._fillRectGradPatOp(x, y, w, h)) return;
+		}
 		const p = new VirtualPath2D();
 		p.rect(x, y, w, h);
 		this.fill(p);
@@ -6646,6 +6818,28 @@ export class VirtualCanvasRenderingContext2D {
 					fillStyle,
 					this._state.globalAlpha,
 				);
+				return;
+			}
+		}
+		if (
+			this._state.globalCompositeOperation !== 'source-over' &&
+			this._state.globalAlpha > 0 &&
+			this._state.globalAlpha <= 1 &&
+			IS_LITTLE_ENDIAN &&
+			(fillStyle instanceof VirtualCanvasGradient ||
+				(fillStyle instanceof VirtualCanvasPattern &&
+					fillStyle._isIdentityTransform() &&
+					fillStyle.source !== this.canvas))
+		) {
+			if (
+				this._rasterizeFillGradPatOp(
+					subpaths,
+					rule,
+					transform,
+					fillStyle instanceof VirtualCanvasGradient ? fillStyle : null,
+					fillStyle instanceof VirtualCanvasPattern ? fillStyle : null,
+				)
+			) {
 				return;
 			}
 		}
@@ -11532,6 +11726,410 @@ export class VirtualCanvasRenderingContext2D {
 				}
 			}
 		}
+	}
+
+	private _fillRectGradPatOp(
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+	): boolean {
+		const cw = this.canvas.width;
+		const ch = this.canvas.height;
+		if (cw <= 0 || ch <= 0) return true;
+		const dstBuf = this.canvas.getPixelBuffer();
+		if ((dstBuf.byteOffset & 3) !== 0 || (dstBuf.byteLength & 3) !== 0) {
+			return false;
+		}
+		const style = this._state.fillStyle;
+		const op = this._state.globalCompositeOperation;
+		const ga = this._state.globalAlpha;
+		const clipMask = this._state.clipMask;
+		const left = w < 0 ? x + w : x;
+		const right = w < 0 ? x : x + w;
+		const top = h < 0 ? y + h : y;
+		const bottom = h < 0 ? y : y + h;
+		const xStart = Math.max(0, Math.ceil(left - 0.5));
+		const xEndRaw = Math.min(cw - 1, Math.floor(right - 0.5));
+		const yStart = Math.max(0, Math.ceil(top - 0.5));
+		const yEndRaw = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+		if (xStart > xEndRaw || yStart > yEndRaw) return true;
+		const dstU32 = new Uint32Array(
+			dstBuf.buffer,
+			dstBuf.byteOffset,
+			dstBuf.byteLength >>> 2,
+		);
+		if (style instanceof VirtualCanvasPattern) {
+			const src = style.source;
+			const sw = src.width;
+			const sh = src.height;
+			const srcBuf = src.getPixelBuffer();
+			if (
+				sw <= 0 ||
+				sh <= 0 ||
+				srcBuf === dstBuf ||
+				(srcBuf.byteOffset & 3) !== 0 ||
+				(srcBuf.byteLength & 3) !== 0
+			) {
+				return false;
+			}
+			const rep = style.repetition;
+			const repeatX = rep === 'repeat' || rep === 'repeat-x';
+			const repeatY = rep === 'repeat' || rep === 'repeat-y';
+			const xEnd = repeatX ? xEndRaw : Math.min(xEndRaw, sw - 1);
+			const yEnd = repeatY ? yEndRaw : Math.min(yEndRaw, sh - 1);
+			if (xStart > xEnd || yStart > yEnd) return true;
+			const srcU32 = new Uint32Array(
+				srcBuf.buffer,
+				srcBuf.byteOffset,
+				srcBuf.byteLength >>> 2,
+			);
+			const sxStart = repeatX ? ((xStart % sw) + sw) % sw : xStart;
+			for (let py = yStart; py <= yEnd; py++) {
+				const sy = repeatY ? ((py % sh) + sh) % sh : py;
+				const srcRow = sy * sw;
+				const dstRow = py * cw;
+				let sx = sxStart;
+				for (let px = xStart; px <= xEnd; px++) {
+					const pIdx = dstRow + px;
+					if (!clipMask || clipMask[pIdx] !== 0) {
+						const sp = srcU32[srcRow + sx];
+						const sr = sp & 255;
+						const sg = (sp >>> 8) & 255;
+						const sb = (sp >>> 16) & 255;
+						const sa = ((sp >>> 24) / 255) * ga;
+						dstU32[pIdx] = blendPackedOpU32(op, dstU32[pIdx], sr, sg, sb, sa);
+					}
+					sx++;
+					if (sx === sw) sx = 0;
+				}
+			}
+			return true;
+		}
+		if (style instanceof VirtualCanvasGradient) {
+			const stops = style._getStops();
+			const stopCount = stops.length;
+			if (stopCount === 0) return false;
+			const first = stops[0];
+			const last = stops[stopCount - 1];
+			const firstOff = first.offset;
+			const lastOff = last.offset;
+			const kind = style.kind;
+			const twoPi = Math.PI * 2;
+			const gx0 = kind === 'linear' ? style.params[0] : 0;
+			const gy0 = kind === 'linear' ? style.params[1] : 0;
+			const gdx = kind === 'linear' ? style.params[2] - gx0 : 0;
+			const gdy = kind === 'linear' ? style.params[3] - gy0 : 0;
+			const gLenSq = gdx * gdx + gdy * gdy;
+			const invLenSq = gLenSq > 0 ? 1 / gLenSq : 0;
+			const gr0 = kind === 'radial' ? style.params[2] : 0;
+			const grx1 = kind === 'radial' ? style.params[3] : 0;
+			const gry1 = kind === 'radial' ? style.params[4] : 0;
+			const gr1 = kind === 'radial' ? style.params[5] : 0;
+			const gdr = gr1 - gr0;
+			const invDr = gdr !== 0 ? 1 / gdr : 0;
+			const startAngle = kind === 'conic' ? style.params[0] : 0;
+			const gcx = kind === 'conic' ? style.params[1] : 0;
+			const gcy = kind === 'conic' ? style.params[2] : 0;
+			const invTwoPi = 1 / twoPi;
+			for (let py = yStart; py <= yEndRaw; py++) {
+				const cy = py + 0.5;
+				const dstRow = py * cw;
+				const linRow = (cy - gy0) * gdy;
+				const radDy = cy - gry1;
+				const conicDy = cy - gcy;
+				for (let px = xStart; px <= xEndRaw; px++) {
+					const pIdx = dstRow + px;
+					if (clipMask && clipMask[pIdx] === 0) continue;
+					const cx = px + 0.5;
+					let t: number;
+					if (kind === 'linear') {
+						t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
+					} else if (kind === 'radial') {
+						const dist = Math.hypot(cx - grx1, radDy);
+						t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
+					} else {
+						let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
+						while (raw < 0) raw += twoPi;
+						while (raw >= twoPi) raw -= twoPi;
+						t = raw * invTwoPi;
+					}
+					if (t <= 0) t = 0;
+					else if (t >= 1) t = 1;
+					let sr: number;
+					let sg: number;
+					let sb: number;
+					let sa: number;
+					if (t <= firstOff) {
+						sr = first.color.r;
+						sg = first.color.g;
+						sb = first.color.b;
+						sa = first.color.a * ga;
+					} else if (t >= lastOff) {
+						sr = last.color.r;
+						sg = last.color.g;
+						sb = last.color.b;
+						sa = last.color.a * ga;
+					} else {
+						sr = last.color.r;
+						sg = last.color.g;
+						sb = last.color.b;
+						sa = last.color.a * ga;
+						for (let s = 0; s < stopCount - 1; s++) {
+							const a = stops[s];
+							const b = stops[s + 1];
+							if (t >= a.offset && t <= b.offset) {
+								const span = b.offset - a.offset;
+								const f = span > 0 ? (t - a.offset) / span : 0;
+								sr = Math.round(a.color.r + (b.color.r - a.color.r) * f);
+								sg = Math.round(a.color.g + (b.color.g - a.color.g) * f);
+								sb = Math.round(a.color.b + (b.color.b - a.color.b) * f);
+								sa = (a.color.a + (b.color.a - a.color.a) * f) * ga;
+								break;
+							}
+						}
+					}
+					dstU32[pIdx] = blendPackedOpU32(op, dstU32[pIdx], sr, sg, sb, sa);
+				}
+			}
+			return true;
+		}
+		return false;
+	}
+
+	private _rasterizeFillGradPatOp(
+		subpaths: Subpath[],
+		rule: VirtualCanvasFillRule,
+		transform: Float64Array | null,
+		grad: VirtualCanvasGradient | null,
+		pat: VirtualCanvasPattern | null,
+	): boolean {
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		if (w <= 0 || h <= 0) return true;
+		const dstBuf = this.canvas.getPixelBuffer();
+		if ((dstBuf.byteOffset & 3) !== 0 || (dstBuf.byteLength & 3) !== 0) {
+			return false;
+		}
+		let patSrcU32: Uint32Array | null = null;
+		let patW = 0;
+		let patH = 0;
+		let patRepeatX = true;
+		let patRepeatY = true;
+		if (pat) {
+			const sBuf = pat.source.getPixelBuffer();
+			if (
+				pat.source.width <= 0 ||
+				pat.source.height <= 0 ||
+				sBuf === dstBuf ||
+				(sBuf.byteOffset & 3) !== 0 ||
+				(sBuf.byteLength & 3) !== 0
+			) {
+				return false;
+			}
+			patSrcU32 = new Uint32Array(
+				sBuf.buffer,
+				sBuf.byteOffset,
+				sBuf.byteLength >>> 2,
+			);
+			patW = pat.source.width;
+			patH = pat.source.height;
+			const rep = pat.repetition;
+			patRepeatX = rep === 'repeat' || rep === 'repeat-x';
+			patRepeatY = rep === 'repeat' || rep === 'repeat-y';
+		}
+		const stops = grad ? grad._getStops() : null;
+		const stopCount = stops ? stops.length : 0;
+		if (grad && stopCount === 0) return false;
+		const dstU32 = new Uint32Array(
+			dstBuf.buffer,
+			dstBuf.byteOffset,
+			dstBuf.byteLength >>> 2,
+		);
+		const op = this._state.globalCompositeOperation;
+		const ga = this._state.globalAlpha;
+		const clipMask = this._state.clipMask;
+		const isEvenOdd = rule === 'evenodd';
+		const edgeX0: number[] = [];
+		const edgeY0: number[] = [];
+		const edgeY1: number[] = [];
+		const edgeSlope: number[] = [];
+		const edgeDir: number[] = [];
+		let minY = h;
+		let maxY = -1;
+		const ma = transform ? transform[0] : 1;
+		const mb = transform ? transform[1] : 0;
+		const mc = transform ? transform[2] : 0;
+		const md = transform ? transform[3] : 1;
+		const me = transform ? transform[4] : 0;
+		const mf = transform ? transform[5] : 0;
+		for (let s = 0; s < subpaths.length; s++) {
+			const pts = subpaths[s].points;
+			const len = pts.length;
+			if (len < 2) continue;
+			for (let i = 0; i < len; i++) {
+				const a = pts[i];
+				const b = pts[(i + 1) % len];
+				const ax = transform ? a.x * ma + a.y * mc + me : a.x;
+				const ay = transform ? a.x * mb + a.y * md + mf : a.y;
+				const bx = transform ? b.x * ma + b.y * mc + me : b.x;
+				const by = transform ? b.x * mb + b.y * md + mf : b.y;
+				if (ay === by) continue;
+				const dir = by > ay ? 1 : -1;
+				const y0 = dir === 1 ? ay : by;
+				const x0 = dir === 1 ? ax : bx;
+				const y1 = dir === 1 ? by : ay;
+				const x1 = dir === 1 ? bx : ax;
+				if (y1 <= 0 || y0 >= h) continue;
+				edgeX0.push(x0);
+				edgeY0.push(y0);
+				edgeY1.push(y1);
+				edgeSlope.push((x1 - x0) / (y1 - y0));
+				edgeDir.push(dir);
+				if (y0 < minY) minY = y0;
+				if (y1 > maxY) maxY = y1;
+			}
+		}
+		const edgeCount = edgeX0.length;
+		if (edgeCount === 0) return true;
+		const yStart = Math.max(0, Math.floor(minY));
+		const yEnd = Math.min(h - 1, Math.ceil(maxY));
+		const crossX: number[] = [];
+		const crossDir: number[] = [];
+		const first = stops ? stops[0] : null;
+		const last = stops ? stops[stopCount - 1] : null;
+		const kind = grad ? grad.kind : '';
+		const twoPi = Math.PI * 2;
+		const invTwoPi = 1 / twoPi;
+		const gx0 = grad && kind === 'linear' ? grad.params[0] : 0;
+		const gy0 = grad && kind === 'linear' ? grad.params[1] : 0;
+		const gdx = grad && kind === 'linear' ? grad.params[2] - gx0 : 0;
+		const gdy = grad && kind === 'linear' ? grad.params[3] - gy0 : 0;
+		const gLenSq = gdx * gdx + gdy * gdy;
+		const invLenSq = gLenSq > 0 ? 1 / gLenSq : 0;
+		const gr0 = grad && kind === 'radial' ? grad.params[2] : 0;
+		const grx1 = grad && kind === 'radial' ? grad.params[3] : 0;
+		const gry1 = grad && kind === 'radial' ? grad.params[4] : 0;
+		const gr1 = grad && kind === 'radial' ? grad.params[5] : 0;
+		const gdr = gr1 - gr0;
+		const invDr = gdr !== 0 ? 1 / gdr : 0;
+		const startAngle = grad && kind === 'conic' ? grad.params[0] : 0;
+		const gcx = grad && kind === 'conic' ? grad.params[1] : 0;
+		const gcy = grad && kind === 'conic' ? grad.params[2] : 0;
+		for (let py = yStart; py <= yEnd; py++) {
+			const sy = py + 0.5;
+			crossX.length = 0;
+			crossDir.length = 0;
+			for (let e = 0; e < edgeCount; e++) {
+				if (edgeY0[e] <= sy && edgeY1[e] > sy) {
+					crossX.push(edgeX0[e] + (sy - edgeY0[e]) * edgeSlope[e]);
+					crossDir.push(edgeDir[e]);
+				}
+			}
+			const cLen = crossX.length;
+			if (cLen < 2) continue;
+			for (let i = 1; i < cLen; i++) {
+				const kx = crossX[i];
+				const kd = crossDir[i];
+				let j = i - 1;
+				while (j >= 0 && crossX[j] > kx) {
+					crossX[j + 1] = crossX[j];
+					crossDir[j + 1] = crossDir[j];
+					j--;
+				}
+				crossX[j + 1] = kx;
+				crossDir[j + 1] = kd;
+			}
+			const dstRow = py * w;
+			const linRow = (sy - gy0) * gdy;
+			const radDy = sy - gry1;
+			const conicDy = sy - gcy;
+			const patY = pat
+				? patRepeatY
+					? ((py % patH) + patH) % patH
+					: py < patH
+						? py
+						: -1
+				: -1;
+			const patRow = patY >= 0 ? patY * patW : -1;
+			let winding = 0;
+			for (let i = 0; i < cLen - 1; i++) {
+				winding += crossDir[i];
+				const inside = isEvenOdd ? (winding & 1) !== 0 : winding !== 0;
+				if (!inside) continue;
+				const xs = Math.max(0, Math.ceil(crossX[i] - 0.5));
+				const xe = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				if (xs > xe) continue;
+				if (pat && patSrcU32) {
+					if (patRow < 0) continue;
+					const xEnd = patRepeatX ? xe : Math.min(xe, patW - 1);
+					if (xs > xEnd) continue;
+					let sx = patRepeatX ? ((xs % patW) + patW) % patW : xs;
+					for (let px = xs; px <= xEnd; px++) {
+						const pIdx = dstRow + px;
+						if (!clipMask || clipMask[pIdx] !== 0) {
+							const sp = patSrcU32[patRow + sx];
+							dstU32[pIdx] = blendPackedOpU32(
+								op,
+								dstU32[pIdx],
+								sp & 255,
+								(sp >>> 8) & 255,
+								(sp >>> 16) & 255,
+								((sp >>> 24) / 255) * ga,
+							);
+						}
+						sx++;
+						if (sx === patW) sx = 0;
+					}
+				} else if (grad && stops && first && last) {
+					for (let px = xs; px <= xe; px++) {
+						const pIdx = dstRow + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const cx = px + 0.5;
+						let t: number;
+						if (kind === 'linear') {
+							t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
+						} else if (kind === 'radial') {
+							const dist = Math.hypot(cx - grx1, radDy);
+							t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
+						} else {
+							let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
+							while (raw < 0) raw += twoPi;
+							while (raw >= twoPi) raw -= twoPi;
+							t = raw * invTwoPi;
+						}
+						if (t <= 0) t = 0;
+						else if (t >= 1) t = 1;
+						let sr = last.color.r;
+						let sg = last.color.g;
+						let sb = last.color.b;
+						let sa = last.color.a * ga;
+						if (t <= first.offset) {
+							sr = first.color.r;
+							sg = first.color.g;
+							sb = first.color.b;
+							sa = first.color.a * ga;
+						} else if (t < last.offset) {
+							for (let st = 0; st < stopCount - 1; st++) {
+								const a = stops[st];
+								const b = stops[st + 1];
+								if (t >= a.offset && t <= b.offset) {
+									const span = b.offset - a.offset;
+									const f = span > 0 ? (t - a.offset) / span : 0;
+									sr = Math.round(a.color.r + (b.color.r - a.color.r) * f);
+									sg = Math.round(a.color.g + (b.color.g - a.color.g) * f);
+									sb = Math.round(a.color.b + (b.color.b - a.color.b) * f);
+									sa = (a.color.a + (b.color.a - a.color.a) * f) * ga;
+									break;
+								}
+							}
+						}
+						dstU32[pIdx] = blendPackedOpU32(op, dstU32[pIdx], sr, sg, sb, sa);
+					}
+				}
+			}
+		}
+		return true;
 	}
 
 	private _rasterizeFillSubpaths(
