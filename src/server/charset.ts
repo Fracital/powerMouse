@@ -180,14 +180,19 @@ export function xmlEncoding(
 ): string {
 	const bom = bomEncoding(bytes);
 	if (bom) return bom;
+	const resolve = (raw: string | null): string | null => {
+		if (!raw) return null;
+		const trimmed = raw.trim();
+		if (isUserDefinedLabel(trimmed)) return 'windows-1252';
+		return labelEncoding(trimmed);
+	};
 	const encoding =
-		labelEncoding(headerCharset(contentType) ?? undefined) ??
+		resolve(headerCharset(contentType)) ??
 		(bytes.length >= 2 && bytes[0] === 60 && bytes[1] === 63
-			? labelEncoding(xmlEncodingLabel(prescanHead(bytes)) ?? undefined)
+			? resolve(xmlEncodingLabel(prescanHead(bytes)))
 			: null) ??
 		'utf-8';
 	if (encoding === 'utf-16le' || encoding === 'utf-16be') return 'utf-8';
-	if (encoding === 'x-user-defined') return 'windows-1252';
 	return encoding;
 }
 

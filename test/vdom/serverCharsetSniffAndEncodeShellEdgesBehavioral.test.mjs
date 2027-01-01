@@ -136,10 +136,16 @@ test('documentEncoding, xmlEncoding, and decodeText normalize special labels', a
 		xmlEncoding(enc.encode('<?xml encoding="utf-16be"?><r/>'), null),
 		'utf-8',
 	);
-	// Node's TextDecoder does not recognize x-user-defined, so xmlEncoding falls back to utf-8.
 	assert.equal(
 		xmlEncoding(enc.encode('<r/>'), 'application/xml; charset=x-user-defined'),
-		'utf-8',
+		'windows-1252',
+	);
+	assert.equal(
+		xmlEncoding(
+			enc.encode('<?xml version="1.0" encoding="x-user-defined"?><r/>'),
+			null,
+		),
+		'windows-1252',
 	);
 
 	// Unsupported encoding label in decodeText falls back to utf-8.
