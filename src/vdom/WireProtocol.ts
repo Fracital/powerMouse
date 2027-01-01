@@ -328,7 +328,7 @@ function writeStringInterned(s: string): void {
 	const byteLen = utf8ByteLength(s);
 	writeVarUint(byteLen);
 	ensureScratch(wPos + byteLen);
-	if (byteLen === len) {
+	if (byteLen === len && len < 64) {
 		for (let i = 0; i < len; i++) {
 			scratchBuf[wPos + i] = s.charCodeAt(i);
 		}
