@@ -42,6 +42,7 @@ let W256: Uint32Array | null = null;
 let H256: Uint32Array | null = null;
 let W512: Uint32Array | null = null;
 let TAIL256: Uint8Array | null = null;
+let TAIL512: Uint8Array | null = null;
 
 const rotr32 = (x: number, n: number) => (x >>> n) | (x << (32 - n));
 
@@ -60,18 +61,6 @@ function writeU32BE(buf: Uint8Array, offset: number, value: number): void {
 	buf[offset + 1] = (value >>> 16) & 0xff;
 	buf[offset + 2] = (value >>> 8) & 0xff;
 	buf[offset + 3] = value & 0xff;
-}
-
-function padded(bytes: Uint8Array, block: number): Uint8Array {
-	const lengthBytes = block === 64 ? 8 : 16;
-	const total = Math.ceil((bytes.length + 1 + lengthBytes) / block) * block;
-	const buffer = new Uint8Array(total);
-	buffer.set(bytes);
-	buffer[bytes.length] = 0x80;
-	const bits = bytes.length * 8;
-	writeU32BE(buffer, total - 4, bits >>> 0);
-	writeU32BE(buffer, total - 8, Math.floor(bits / 2 ** 32));
-	return buffer;
 }
 
 let B64_BUF: Uint8Array | null = null;
@@ -242,11 +231,29 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 					0x137e2179,
 				],
 	);
-	const data = padded(bytes, 128);
+	const dataLen = bytes.length;
+	const fullBytes = dataLen & ~127;
+	const rem = dataLen - fullBytes;
+	const tailLen = rem + 17 <= 128 ? 128 : 256;
+	const tail = (TAIL512 ??= new Uint8Array(256));
+	for (let i = 0; i < rem; i++) tail[i] = bytes[fullBytes + i];
+	tail[rem] = 0x80;
+	tail.fill(0, rem + 1, tailLen - 8);
+	const bits = dataLen * 8;
+	writeU32BE(tail, tailLen - 4, bits >>> 0);
+	writeU32BE(tail, tailLen - 8, Math.floor(bits / 2 ** 32));
+	const totalBlocks = (fullBytes + tailLen) >>> 7;
 	const k512 = constants();
 	const w = (W512 ??= new Uint32Array(160));
-	for (let offset = 0; offset < data.byteLength; offset += 128) {
-		for (let i = 0; i < 32; i++) w[i] = readU32BE(data, offset + i * 4);
+	let buf = bytes;
+	let offset = 0;
+	for (let blk = 0; blk < totalBlocks; blk++) {
+		if (offset === fullBytes && buf !== tail) {
+			buf = tail;
+			offset = 0;
+		}
+		for (let i = 0; i < 32; i++) w[i] = readU32BE(buf, offset + i * 4);
+		offset += 128;
 		for (let i = 16; i < 80; i++) {
 			const j = i * 2;
 			const ah = w[j - 30];
