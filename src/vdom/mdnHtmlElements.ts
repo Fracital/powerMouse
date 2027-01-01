@@ -2215,7 +2215,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get willValidate(): boolean {
-		if (this.disabled || this.readOnly) return false;
+		if (this.disabled || this.readOnly || isInsideDatalist(this)) return false;
 		const t = this.type;
 		return t !== 'hidden' && t !== 'reset' && t !== 'button';
 	}
@@ -2733,7 +2733,7 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	}
 
 	get willValidate(): boolean {
-		return !this.disabled && this.type === 'submit';
+		return !this.disabled && this.type === 'submit' && !isInsideDatalist(this);
 	}
 
 	private computeValidity(): ValidityFlags {
@@ -4242,7 +4242,7 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	}
 
 	get willValidate(): boolean {
-		return !this.disabled;
+		return !this.disabled && !isInsideDatalist(this);
 	}
 
 	private computeValidity(): ValidityFlags {
@@ -4460,7 +4460,7 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	get willValidate(): boolean {
-		return !this.disabled && !this.readOnly;
+		return !this.disabled && !this.readOnly && !isInsideDatalist(this);
 	}
 
 	private computeValidity(): ValidityFlags {
@@ -5440,6 +5440,12 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 	}
 
 	showModal(): void {
+		if (!this.isConnected) {
+			throw new DOMException(
+				"Failed to execute 'showModal' on 'HTMLDialogElement': The element is not in a Document.",
+				'InvalidStateError',
+			);
+		}
 		if (this.open) {
 			if (this._isModal && this.isConnected) return;
 			throw new DOMException(
