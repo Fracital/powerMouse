@@ -363,3 +363,76 @@ test('destination-out preserves RGB when keep > 0 and da > 0 even if clampByte(d
 	assert.equal(fast.c.getPixelBuffer()[0], 185);
 	assert.equal(fast.c.getPixelBuffer()[3], 0);
 });
+
+test('rotated translucent drawImage u32 fast path matches inverse-mapped _blendPixel across empty, opaque, partial dst, and clip', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const cw = 96;
+	const ch = 80;
+	const sw = 32;
+	const sh = 24;
+
+	const src = new VirtualOffscreenCanvas(sw, sh);
+	const sCtx = src.getContext('2d');
+	sCtx.fillStyle = '#e05030';
+	sCtx.fillRect(0, 0, 16, 12);
+	sCtx.fillStyle = 'rgba(40, 180, 230, 0.5)';
+	sCtx.fillRect(16, 0, 16, 24);
+	sCtx.fillStyle = 'rgba(90, 220, 100, 0.7)';
+	sCtx.fillRect(0, 12, 16, 12);
+
+	for (const clip of [false, true]) {
+		const make = () => {
+			const c = new VirtualOffscreenCanvas(cw, ch);
+			const ctx = c.getContext('2d');
+			ctx.fillStyle = '#224466';
+			ctx.fillRect(32, 0, 32, ch);
+			ctx.fillStyle = 'rgba(200, 100, 50, 0.45)';
+			ctx.fillRect(64, 0, 32, ch);
+			if (clip) {
+				ctx.beginPath();
+				ctx.rect(18, 12, 60, 52);
+				ctx.clip();
+			}
+			ctx.translate(48, 40);
+			ctx.rotate(0.45);
+			ctx.globalAlpha = 0.5;
+			return { c, ctx };
+		};
+
+		const fast = make();
+		fast.ctx.drawImage(src, -16, -12);
+
+		const ref = make();
+		const inv = ref.ctx._ctmMatrix().inverse();
+		const sBuf = src.getPixelBuffer();
+		const clipMask = ref.ctx._state.clipMask;
+		for (let py = 0; py < ch; py++) {
+			for (let px = 0; px < cw; px++) {
+				const pIdx = py * cw + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const tx = px + 0.5;
+				const ty = py + 0.5;
+				const u = (inv.a * tx + inv.c * ty + inv.e + 16) / sw;
+				const v = (inv.b * tx + inv.d * ty + inv.f + 12) / sh;
+				if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+				const ix = Math.floor(u * sw);
+				const iy = Math.floor(v * sh);
+				if (ix < 0 || ix >= sw || iy < 0 || iy >= sh) continue;
+				const sOff = (iy * sw + ix) * 4;
+				ref.ctx._blendPixel(
+					pIdx * 4,
+					sBuf[sOff],
+					sBuf[sOff + 1],
+					sBuf[sOff + 2],
+					(sBuf[sOff + 3] / 255) * 0.5,
+				);
+			}
+		}
+
+		assert.deepEqual(
+			fast.c.getPixelBuffer(),
+			ref.c.getPixelBuffer(),
+			`rot_a05 clip=${clip}`,
+		);
+	}
+});
