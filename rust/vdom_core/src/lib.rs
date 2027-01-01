@@ -15480,6 +15480,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2852_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2852_2852;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<aside><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s352\"></slot></template></dialog></aside>",
+			"<em data-m746=\"&#xD83D;&#xE024;&#xE0A1;&amp;&lt;&gt;&quot;&apos;\" data-n746=\"\u{02e9}\u{27fb}\u{1f824}\"></em>",
+			"<hr/><data value=\"2852\">v352</data><link rel=\"icon\" href=\"/k.png\"/><input type=\"month\"/><meta name=\"apple-mobile-web-app-title\"/>",
+			"<svg><g><line x1=\"1\" y1=\"2\" x2=\"7\" y2=\"6\" stroke=\"lime\" fill=\"none\"/></g></svg>",
+			"<script>const r1252=\"</script><noscript></noscript>\";</script><style>col{content:\"</style>\"}</style>",
+			"<textarea><samp>raw1252</samp></textarea><title>t352</title><iframe srcdoc=\"<kbd>s1252</kbd>\"></iframe>",
+			"<track default kind=\"open&#x352",
+			"</aside",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
