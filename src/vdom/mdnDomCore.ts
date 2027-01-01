@@ -2362,13 +2362,37 @@ export type DOMParserSupportedType =
 	| 'application/xhtml+xml'
 	| 'image/svg+xml';
 
+function hasStandardsDoctype(html: string): boolean {
+	let i = 0;
+	const len = html.length;
+	while (i < len) {
+		const ch = html.charCodeAt(i);
+		if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12) {
+			i++;
+			continue;
+		}
+		if (html.startsWith('<!--', i)) {
+			const end = html.indexOf('-->', i + 4);
+			if (end < 0) return false;
+			i = end + 3;
+			continue;
+		}
+		break;
+	}
+	return /^<!doctype\s+html(?:\s|>)/i.test(html.slice(i, i + 20));
+}
+
 export class VirtualDOMParser {
 	parseFromString(str: string, type: DOMParserSupportedType): VirtualDocument {
 		const input = String(str);
 		const mime = String(type);
 		switch (mime) {
-			case 'text/html':
-				return parseHTMLDocument(input);
+			case 'text/html': {
+				const doc = parseHTMLDocument(input);
+				(doc as { compatMode: 'CSS1Compat' | 'BackCompat' }).compatMode =
+					hasStandardsDoctype(input) ? 'CSS1Compat' : 'BackCompat';
+				return doc;
+			}
 			case 'text/xml':
 			case 'application/xml':
 			case 'application/xhtml+xml':
