@@ -348,10 +348,15 @@ async function keyOf(init: AdblockInit): Promise<string> {
 		'SHA-256',
 		UTF8_ENCODER.encode(text),
 	);
-	return Array.from(new Uint8Array(digest), (byte) =>
-		byte.toString(16).padStart(2, '0'),
-	).join('');
+	const bytes = new Uint8Array(digest);
+	let hex = '';
+	for (let i = 0; i < bytes.length; i++) hex += HEX_LUT[bytes[i]!];
+	return hex;
 }
+
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 /**
  * What the request path asks of a blocker: the engine itself (Blocker), or,

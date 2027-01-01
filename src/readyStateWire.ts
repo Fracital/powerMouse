@@ -46,6 +46,10 @@ export interface ReadyStatePayload {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
+
 export async function readyBundleDigest(
 	snapshotBytes: Uint8Array,
 	stateBytes: Uint8Array,
@@ -65,7 +69,7 @@ export async function readyBundleDigest(
 		await globalThis.crypto.subtle.digest('SHA-256', joined),
 	);
 	let hex = '';
-	for (const b of hash) hex += b.toString(16).padStart(2, '0');
+	for (let i = 0; i < hash.length; i++) hex += HEX_LUT[hash[i]!];
 	return hex;
 }
 
