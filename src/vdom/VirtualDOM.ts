@@ -9387,20 +9387,28 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return anim;
 	}
 
-	getAnimations(options?: { subtree?: boolean }): VirtualAnimation[] {
-		const out = this._animations
-			? this._animations.filter((a) => a.playState !== 'idle')
-			: [];
-		if (options?.subtree) {
-			for (const child of this.childNodes) {
+	private _collectAnimations(subtree: boolean, out: VirtualAnimation[]): void {
+		const anims = this._animations;
+		if (anims) {
+			for (let i = 0; i < anims.length; i++) {
+				const a = anims[i];
+				if (a.playState !== 'idle') out.push(a);
+			}
+		}
+		if (subtree) {
+			const children = this._childNodes;
+			for (let i = 0; i < children.length; i++) {
+				const child = children[i];
 				if (child instanceof VirtualElement) {
-					const childAnims = child.getAnimations({ subtree: true });
-					for (let i = 0; i < childAnims.length; i++) {
-						out.push(childAnims[i]);
-					}
+					child._collectAnimations(true, out);
 				}
 			}
 		}
+	}
+
+	getAnimations(options?: { subtree?: boolean }): VirtualAnimation[] {
+		const out: VirtualAnimation[] = [];
+		this._collectAnimations(!!options?.subtree, out);
 		return out;
 	}
 

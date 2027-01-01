@@ -666,9 +666,11 @@ export default class UnrouteModule extends Module<Client> {
 						? Reflect.apply(getEntriesByType, that, [type])
 						: Reflect.apply(getEntries, that, []);
 					return withWaiting(
-						entries.filter(
-							(entry) => pageName(entry) === name && pageEntry(entry),
-						),
+						entries.length
+							? entries.filter(
+									(entry) => pageName(entry) === name && pageEntry(entry),
+								)
+							: entries,
 						that,
 						type,
 						name,
