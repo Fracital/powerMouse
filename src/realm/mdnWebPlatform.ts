@@ -1010,6 +1010,8 @@ function hexDigitVal(c: number): number {
 	return -1;
 }
 
+let formDecodeScratch: Uint8Array | null = null;
+
 function decodeFormUrlEncodedComponent(raw: string): string {
 	const len = raw.length;
 	let hasPlus = false;
@@ -1031,7 +1033,10 @@ function decodeFormUrlEncodedComponent(raw: string): string {
 		return hasPlus ? raw.replace(/\+/g, ' ') : raw;
 	}
 	if (!hasNonAscii) {
-		const bytes = new Uint8Array(len);
+		const bytes =
+			len <= 256
+				? (formDecodeScratch ??= new Uint8Array(256))
+				: new Uint8Array(len);
 		let outLen = 0;
 		for (let i = 0; i < len; i++) {
 			const c = raw.charCodeAt(i);
@@ -1051,7 +1056,7 @@ function decodeFormUrlEncodedComponent(raw: string): string {
 			}
 		}
 		return (formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(
-			outLen === len ? bytes : bytes.subarray(0, outLen),
+			outLen === bytes.length ? bytes : bytes.subarray(0, outLen),
 		);
 	}
 	const bytes: number[] = [];
