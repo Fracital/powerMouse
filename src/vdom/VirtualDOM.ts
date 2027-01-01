@@ -679,6 +679,7 @@ interface ListenerEntry {
 	once: boolean;
 	passive: boolean;
 	removed?: boolean;
+	handlerKey?: string;
 }
 
 function getContainingShadowRoot(
@@ -954,12 +955,45 @@ export class VirtualEventTarget {
 		if (!self) return;
 		const key = String(type).toLowerCase();
 		if (!self._eventHandlers) self._eventHandlers = new Map();
-		self._eventHandlers.set(
-			key,
+		const fn =
 			typeof handler === 'function'
 				? (handler as (event: VirtualEvent) => unknown)
-				: null,
-		);
+				: null;
+		self._eventHandlers.set(key, fn);
+		let byType = EVENT_LISTENERS_MAP.get(self);
+		let list = byType?.get(key);
+		if (fn === null) {
+			if (list) {
+				for (let i = list.length - 1; i >= 0; i--) {
+					if (list[i].handlerKey === key) {
+						list[i].removed = true;
+						list.splice(i, 1);
+					}
+				}
+			}
+			return;
+		}
+		if (!byType) {
+			byType = new Map();
+			EVENT_LISTENERS_MAP.set(self, byType);
+		}
+		if (!list) {
+			list = [];
+			byType.set(key, list);
+		}
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].handlerKey === key) {
+				list[i].listener = fn;
+				return;
+			}
+		}
+		list.push({
+			listener: fn,
+			capture: false,
+			once: false,
+			passive: false,
+			handlerKey: key,
+		});
 	}
 
 	/** @internal */
@@ -998,8 +1032,18 @@ export class VirtualEventTarget {
 	/** @internal */
 	_invokeListeners(event: VirtualEvent, phase: number): void {
 		const list = EVENT_LISTENERS_MAP.get(this)?.get(event.type);
+		const eventKey = event.type.toLowerCase();
+		let hasHandlerSlot = false;
+		if (list && phase !== EVENT_PHASE.CAPTURING_PHASE) {
+			for (let i = 0; i < list.length; i++) {
+				if (list[i].handlerKey === eventKey) {
+					hasHandlerSlot = true;
+					break;
+				}
+			}
+		}
 		const inlineHandler =
-			phase !== EVENT_PHASE.CAPTURING_PHASE
+			!hasHandlerSlot && phase !== EVENT_PHASE.CAPTURING_PHASE
 				? this._getEventHandler(event.type)
 				: null;
 		if ((!list || list.length === 0) && !inlineHandler) return;
@@ -1025,17 +1069,24 @@ export class VirtualEventTarget {
 			}
 			const prevPassive = event._inPassiveListener;
 			if (entry.passive) event._inPassiveListener = true;
+			const isHandlerSlot = entry.handlerKey !== undefined;
 			try {
 				if (HAS_V8_CAPTURE_STACK_TRACE) {
 					withScopedStackSanitizer(() => {
 						if (typeof entry.listener === 'function') {
-							entry.listener.call(currentTarget, event);
+							const result = entry.listener.call(currentTarget, event);
+							if (isHandlerSlot && result === false && event.type !== 'error') {
+								event.preventDefault();
+							}
 						} else {
 							entry.listener.handleEvent(event);
 						}
 					}, getPageUrl);
 				} else if (typeof entry.listener === 'function') {
-					entry.listener.call(currentTarget, event);
+					const result = entry.listener.call(currentTarget, event);
+					if (isHandlerSlot && result === false && event.type !== 'error') {
+						event.preventDefault();
+					}
 				} else {
 					entry.listener.handleEvent(event);
 				}
