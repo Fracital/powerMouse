@@ -9304,6 +9304,18 @@ export class VirtualDocument extends VirtualNode {
 			entries: Map<string, VirtualElement[]>;
 		}
 	> | null = null;
+	/** @internal Bounded per-root querySelector single-match result cache for cacheable selectors. */
+	_singleSelectorResultCache: WeakMap<
+		VirtualNode,
+		{
+			tagVer: number;
+			classVer: number;
+			idVer: number;
+			attrVer: number;
+			detVer: number;
+			entries: Map<string, VirtualElement | null>;
+		}
+	> | null = null;
 	/** @internal */
 	_tagQueryCache: Map<string, VirtualElement[]> = new Map();
 	/** @internal */
@@ -11439,6 +11451,49 @@ function getDetachedAttrMatches(
 	return out;
 }
 
+function storeSingleSelectorCache(
+	doc: VirtualDocument,
+	root: VirtualNode,
+	sel: string,
+	parsed: ReturnType<typeof parseSelectorList>,
+	result: VirtualElement | null,
+	detVer: number,
+): void {
+	if (sel.length > 256 || parsed.length === 0) return;
+	const attrNames: string[] = [];
+	if (!canCacheSelectorList(parsed, attrNames)) return;
+	for (let a = 0; a < attrNames.length; a++) {
+		doc._attrQueryNames.add(attrNames[a]);
+	}
+	let rCache = doc._singleSelectorResultCache;
+	if (rCache === null) {
+		rCache = new WeakMap();
+		doc._singleSelectorResultCache = rCache;
+	}
+	let entry = rCache.get(root);
+	if (
+		entry === undefined ||
+		entry.tagVer !== doc._tagCacheVersion ||
+		entry.classVer !== doc._classCacheVersion ||
+		entry.idVer !== doc._fragmentIdCacheVer ||
+		entry.attrVer !== doc._attrQueryVersion ||
+		entry.detVer !== detVer
+	) {
+		entry = {
+			tagVer: doc._tagCacheVersion,
+			classVer: doc._classCacheVersion,
+			idVer: doc._fragmentIdCacheVer,
+			attrVer: doc._attrQueryVersion,
+			detVer,
+			entries: new Map(),
+		};
+		rCache.set(root, entry);
+	}
+	if (entry.entries.size < 64) {
+		entry.entries.set(sel, result);
+	}
+}
+
 function querySelectorIn(
 	root: VirtualNode,
 	selector: string,
@@ -11514,6 +11569,48 @@ function querySelectorIn(
 			if (useScratch) {
 				stack.length = 0;
 				queryScratchInUse = false;
+			}
+		}
+	}
+	const cacheDoc =
+		root.nodeType === NODE_TYPE.DOCUMENT_NODE
+			? (root as VirtualDocument)
+			: root._ownerDocument;
+	const cacheDetVer =
+		cacheDoc !== null &&
+		root.nodeType !== NODE_TYPE.DOCUMENT_NODE &&
+		!(root as VirtualElement)._isInLightDocument()
+			? cacheDoc._detachedChildVersion
+			: 0;
+	if (cacheDoc !== null && sel.length <= 256) {
+		const sCache = cacheDoc._singleSelectorResultCache;
+		if (sCache !== null) {
+			const entry = sCache.get(root);
+			if (
+				entry !== undefined &&
+				entry.tagVer === cacheDoc._tagCacheVersion &&
+				entry.classVer === cacheDoc._classCacheVersion &&
+				entry.idVer === cacheDoc._fragmentIdCacheVer &&
+				entry.attrVer === cacheDoc._attrQueryVersion &&
+				entry.detVer === cacheDetVer
+			) {
+				const hit = entry.entries.get(sel);
+				if (hit !== undefined) return hit;
+			}
+		}
+		const rCache = cacheDoc._selectorResultCache;
+		if (rCache !== null) {
+			const entry = rCache.get(root);
+			if (
+				entry !== undefined &&
+				entry.tagVer === cacheDoc._tagCacheVersion &&
+				entry.classVer === cacheDoc._classCacheVersion &&
+				entry.idVer === cacheDoc._fragmentIdCacheVer &&
+				entry.attrVer === cacheDoc._attrQueryVersion &&
+				entry.detVer === cacheDetVer
+			) {
+				const hit = entry.entries.get(sel);
+				if (hit !== undefined) return hit.length > 0 ? hit[0] : null;
 			}
 		}
 	}
@@ -11714,7 +11811,29 @@ function querySelectorIn(
 		if (candidates !== null) {
 			for (let i = 0; i < candidates.length; i++) {
 				const el = candidates[i];
-				if (matchesParsedList(el, parsed, scopeRoot)) return el;
+				if (matchesParsedList(el, parsed, scopeRoot)) {
+					if (cacheDoc !== null) {
+						storeSingleSelectorCache(
+							cacheDoc,
+							root,
+							sel,
+							parsed,
+							el,
+							cacheDetVer,
+						);
+					}
+					return el;
+				}
+			}
+			if (cacheDoc !== null) {
+				storeSingleSelectorCache(
+					cacheDoc,
+					root,
+					sel,
+					parsed,
+					null,
+					cacheDetVer,
+				);
 			}
 			return null;
 		}
@@ -11730,7 +11849,19 @@ function querySelectorIn(
 		}
 		while (stack.length > 0) {
 			const el = stack.pop()!;
-			if (matchesParsedList(el, parsed, scopeRoot)) return el;
+			if (matchesParsedList(el, parsed, scopeRoot)) {
+				if (cacheDoc !== null) {
+					storeSingleSelectorCache(
+						cacheDoc,
+						root,
+						sel,
+						parsed,
+						el,
+						cacheDetVer,
+					);
+				}
+				return el;
+			}
 			const children = el._childNodes;
 			for (let i = children.length - 1; i >= 0; i--) {
 				const c = children[i];
@@ -11738,6 +11869,9 @@ function querySelectorIn(
 					stack.push(c as VirtualElement);
 				}
 			}
+		}
+		if (cacheDoc !== null) {
+			storeSingleSelectorCache(cacheDoc, root, sel, parsed, null, cacheDetVer);
 		}
 		return null;
 	} finally {
