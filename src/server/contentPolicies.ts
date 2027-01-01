@@ -453,7 +453,8 @@ export function metaPolicies(markup: string): Policy[] {
 	const head = body === -1 ? markup : markup.slice(0, body);
 	if (!META_CSP_HINT_RE.test(head)) return [];
 	const policies: Policy[] = [];
-	for (const tag of collectMetaTags(head)) {
+	for (const tag of collectMetaTags(head, true)) {
+		if (!META_CSP_HINT_RE.test(tag)) continue;
 		if (
 			metaAttr(tag, 'http-equiv')?.trim().toLowerCase() !==
 			'content-security-policy'
