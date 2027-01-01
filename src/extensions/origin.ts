@@ -49,7 +49,9 @@ const isCleanExtRest = (text: string, start: number): boolean => {
 			c === 60 ||
 			c === 62 ||
 			c === 92 ||
-			c === 96
+			c === 96 ||
+			c === 123 ||
+			c === 125
 		)
 			return false;
 		if (c === 46 && (i === start || text.charCodeAt(i - 1) === 47)) {
@@ -92,7 +94,6 @@ export function extensionOfURL(url: string): string | null {
 			if (url.length === 48) return url.slice(8, 40);
 			const sep = url.charCodeAt(48);
 			if (sep === 47 || sep === 63 || sep === 35) return url.slice(8, 40);
-			if (sep === 58) return null;
 		}
 	}
 	if ((c0 !== 104 && c0 !== 72) || !EXTENSION_SUFFIX_RE.test(url)) return null;
