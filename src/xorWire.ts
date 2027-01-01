@@ -78,6 +78,7 @@ export function bytesOf(text: string): Uint8Array {
 }
 
 let asciiDecoder: TextDecoder | null | undefined;
+let utf16beDecoder: TextDecoder | null | undefined;
 let b64Pairs: string[] | undefined;
 
 function getB64Pairs(): string[] {
@@ -164,19 +165,40 @@ export function textOf(bytes: Uint8Array, len = bytes.length): string | null {
 		return asciiText(bytes, len);
 	}
 	if (len % 2 === 0) return null;
-	let text = '';
 	let wide = false;
+	let hasSurrogate = false;
+	for (let at = 1; at < len; at += 2) {
+		const hi = bytes[at];
+		if (hi !== 0 || bytes[at + 1] > 0x7f) wide = true;
+		if (hi >= 0xd8 && hi <= 0xdf) hasSurrogate = true;
+	}
+	if (!wide) return null;
+	if (!hasSurrogate && len >= 65) {
+		if (utf16beDecoder === undefined) {
+			utf16beDecoder =
+				typeof TextDecoder === 'function'
+					? new TextDecoder('utf-16be', { ignoreBOM: true })
+					: null;
+		}
+		if (
+			utf16beDecoder !== null &&
+			!(
+				typeof SharedArrayBuffer === 'function' &&
+				bytes.buffer instanceof SharedArrayBuffer
+			)
+		) {
+			return utf16beDecoder.decode(bytes.subarray(1, len));
+		}
+	}
+	let text = '';
 	const units: number[] = [];
 	for (let at = 1; at < len; at += 2) {
-		const unit = (bytes[at] << 8) | bytes[at + 1];
-		if (unit > 0x7f) wide = true;
-		units.push(unit);
+		units.push((bytes[at] << 8) | bytes[at + 1]);
 		if (units.length === 8192) {
 			text += String.fromCharCode.apply(null, units);
 			units.length = 0;
 		}
 	}
-	if (!wide) return null;
 	return text + String.fromCharCode.apply(null, units);
 }
 
