@@ -56,6 +56,7 @@ export class DirectCookieJar {
 		const host = url.hostname.toLowerCase();
 		let domain = host;
 		let hostOnly = true;
+		let hasDomainAttr = false;
 		let path = defaultPath(url.pathname);
 		let secure = false;
 		let httpOnly = false;
@@ -74,6 +75,7 @@ export class DirectCookieJar {
 					start++;
 				const d = (start === 0 ? attrVal : attrVal.slice(start)).toLowerCase();
 				if (!d) continue;
+				hasDomainAttr = true;
 				if (host === d) {
 					domain = d;
 					hostOnly = isIpHost(host);
@@ -102,6 +104,14 @@ export class DirectCookieJar {
 				const parsed = Date.parse(attrVal);
 				if (!Number.isNaN(parsed)) expires = parsed;
 			}
+		}
+
+		// RFC 6265bis cookie prefix constraints (case-sensitive prefix match).
+		if (name.startsWith('__Secure-')) {
+			if (!secure || url.protocol !== 'https:') return;
+		} else if (name.startsWith('__Host-')) {
+			if (!secure || url.protocol !== 'https:' || hasDomainAttr || path !== '/')
+				return;
 		}
 
 		if (fromScript && httpOnly) return;
