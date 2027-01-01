@@ -71,10 +71,57 @@ export interface VirtualWindowHierarchy {
 const PARSED_ORIGIN_CACHE_MAX = 256;
 const PARSED_ORIGIN_CACHE = new Map<string, string>();
 
+function fastCanonicalOrigin(value: string): string | null {
+	const len = value.length;
+	let hostStart = 0;
+	if (
+		len > 8 &&
+		value.charCodeAt(0) === 104 &&
+		value.charCodeAt(1) === 116 &&
+		value.charCodeAt(2) === 116 &&
+		value.charCodeAt(3) === 112
+	) {
+		if (
+			value.charCodeAt(4) === 115 &&
+			value.charCodeAt(5) === 58 &&
+			value.charCodeAt(6) === 47 &&
+			value.charCodeAt(7) === 47
+		)
+			hostStart = 8;
+		else if (
+			value.charCodeAt(4) === 58 &&
+			value.charCodeAt(5) === 47 &&
+			value.charCodeAt(6) === 47
+		)
+			hostStart = 7;
+	}
+	if (!hostStart) return null;
+	let end = hostStart;
+	let lastDot = hostStart - 1;
+	while (end < len) {
+		const c = value.charCodeAt(end);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) {
+			lastDot = end;
+		} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45)) {
+			return null;
+		}
+		end++;
+	}
+	// Require non-empty host whose last label starts with [a-z] so IPv4
+	// and numeric/hex host edge cases stay on the URL parser fallback.
+	if (end <= hostStart || lastDot + 1 >= end) return null;
+	const tld0 = value.charCodeAt(lastDot + 1);
+	if (tld0 < 97 || tld0 > 122) return null;
+	return end === len ? value : value.slice(0, end);
+}
+
 function normalizeOrigin(origin: string): string {
 	if (!origin || origin === 'null') return 'null';
 	const cached = PARSED_ORIGIN_CACHE.get(origin);
 	if (cached !== undefined) return cached;
+	const fast = fastCanonicalOrigin(origin);
+	if (fast !== null) return fast;
 	try {
 		const normalized = new URL(origin).origin;
 		if (normalized && normalized !== 'null') {
@@ -93,6 +140,8 @@ function normalizeOrigin(origin: string): string {
 function resolveOriginTarget(targetOrigin: string): string {
 	const cached = PARSED_ORIGIN_CACHE.get(targetOrigin);
 	if (cached !== undefined) return cached;
+	const fast = fastCanonicalOrigin(targetOrigin);
+	if (fast !== null) return fast;
 	let parsed: URL;
 	try {
 		parsed = new URL(targetOrigin);
