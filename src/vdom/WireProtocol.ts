@@ -293,6 +293,40 @@ function writeStringInterned(s: string): void {
 			return;
 		}
 	}
+	if (len > SHORT_ASCII_MAX) {
+		// Encode directly into scratchBuf with worst-case UTF-8 reservation (len * 3)
+		// to skip the 2-pass JS charCodeAt length + copy loops.
+		const headerBytes = len * 3 < 0x80 ? 1 : len * 3 < 0x4000 ? 2 : 3;
+		const reserve = len * 3;
+		ensureScratch(wPos + 5 + reserve);
+		const headerPos = wPos;
+		const dataStart = headerPos + headerBytes;
+		const { written } = textEncoder.encodeInto(
+			s,
+			scratchBuf.subarray(dataStart, dataStart + reserve),
+		);
+		const actualHeaderBytes =
+			written < 0x80
+				? 1
+				: written < 0x4000
+					? 2
+					: written < 0x200000
+						? 3
+						: written < 0x10000000
+							? 4
+							: 5;
+		if (actualHeaderBytes !== headerBytes) {
+			scratchBuf.copyWithin(
+				headerPos + actualHeaderBytes,
+				dataStart,
+				dataStart + written,
+			);
+		}
+		wPos = headerPos;
+		writeVarUint(written);
+		wPos = headerPos + actualHeaderBytes + written;
+		return;
+	}
 	const byteLen = utf8ByteLength(s);
 	writeVarUint(byteLen);
 	ensureScratch(wPos + byteLen);
