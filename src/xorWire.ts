@@ -348,9 +348,21 @@ function hex32(w: number): string {
 	);
 }
 
+const KEY_POOL_WORDS = 256;
+let keyPool: Uint32Array<ArrayBuffer> | null = null;
+let keyPoolAt = KEY_POOL_WORDS;
+
 /** a new key, from the platform's random source */
 export function generateKey(): string {
-	const words = new Uint32Array(2);
-	crypto.getRandomValues(words);
-	return hex32(words[0]) + hex32(words[1]);
+	if (keyPool === null || keyPoolAt + 2 > KEY_POOL_WORDS) {
+		keyPool ??= new Uint32Array(KEY_POOL_WORDS);
+		crypto.getRandomValues(keyPool);
+		keyPoolAt = 0;
+	}
+	const w0 = keyPool[keyPoolAt];
+	const w1 = keyPool[keyPoolAt + 1];
+	keyPool[keyPoolAt] = 0;
+	keyPool[keyPoolAt + 1] = 0;
+	keyPoolAt += 2;
+	return hex32(w0) + hex32(w1);
 }
