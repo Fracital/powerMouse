@@ -17,9 +17,9 @@ const KEY_ALPN = 1;
 const KEY_PORT = 3;
 const encoder = new TextEncoder();
 
-/** the wire-format query for `name` IN HTTPS, id 0 as RFC 8484 asks */
-export function httpsQuery(name: string): Uint8Array {
-	const end = name.endsWith('.') ? name.length - 1 : name.length;
+const B64U = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function httpsQueryUtf8(name: string, end: number): Uint8Array {
 	const out: number[] = [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
 	let pos = 0;
 	for (;;) {
@@ -51,26 +51,59 @@ export function httpsQuery(name: string): Uint8Array {
 	return new Uint8Array(out);
 }
 
-export function base64url(bytes: Uint8Array): string {
-	let binary = '';
-	for (let i = 0; i < bytes.length; i++) {
-		binary += String.fromCharCode(bytes[i]);
-	}
-	const encoded = btoa(binary);
-	let end = encoded.length;
-	while (end > 0 && encoded.charCodeAt(end - 1) === 61) end--;
-	const trimmed = end === encoded.length ? encoded : encoded.slice(0, end);
-	let last = 0;
-	let out = '';
-	const len = trimmed.length;
-	for (let i = 0; i < len; i++) {
-		const c = trimmed.charCodeAt(i);
-		if (c === 43 || c === 47) {
-			out += trimmed.slice(last, i) + (c === 43 ? '-' : '_');
-			last = i + 1;
+/** the wire-format query for `name` IN HTTPS, id 0 as RFC 8484 asks */
+export function httpsQuery(name: string): Uint8Array {
+	const end =
+		name.length > 0 && name.charCodeAt(name.length - 1) === 46
+			? name.length - 1
+			: name.length;
+	const buf = new Uint8Array(end + 18);
+	buf[2] = 1;
+	buf[5] = 1;
+	let pos = 0;
+	let w = 12;
+	for (;;) {
+		const dot = name.indexOf('.', pos);
+		const segEnd = dot === -1 || dot > end ? end : dot;
+		const len = segEnd - pos;
+		if (len === 0) throw new Error('bad DNS name');
+		if (len > 63) return httpsQueryUtf8(name, end);
+		buf[w++] = len;
+		for (let i = pos; i < segEnd; i++) {
+			const c = name.charCodeAt(i);
+			if (c > 127) return httpsQueryUtf8(name, end);
+			buf[w++] = c;
 		}
+		if (segEnd === end) break;
+		pos = segEnd + 1;
 	}
-	return last === 0 ? trimmed : out + trimmed.slice(last);
+	buf[w + 2] = TYPE_HTTPS;
+	buf[w + 4] = 1;
+	return buf;
+}
+
+export function base64url(bytes: Uint8Array): string {
+	const len = bytes.length;
+	let out = '';
+	let i = 0;
+	const full = len - (len % 3);
+	for (; i < full; i += 3) {
+		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+		out +=
+			B64U[(n >> 18) & 63] +
+			B64U[(n >> 12) & 63] +
+			B64U[(n >> 6) & 63] +
+			B64U[n & 63];
+	}
+	const rem = len - full;
+	if (rem === 1) {
+		const n = bytes[i];
+		out += B64U[n >> 2] + B64U[(n & 3) << 4];
+	} else if (rem === 2) {
+		const n = (bytes[i] << 8) | bytes[i + 1];
+		out += B64U[n >> 10] + B64U[(n >> 4) & 63] + B64U[(n & 15) << 2];
+	}
+	return out;
 }
 
 /** offset just past the (possibly compressed) name at `offset`, or -1 */
