@@ -1860,7 +1860,12 @@ export class VirtualWebGLRenderingContext {
 							pixels.byteOffset,
 							pixels.byteLength >>> 2,
 						);
-						if (x0 === 0 && x1 === surface.width && y0 === 0 && y1 === surface.height) {
+						if (
+							x0 === 0 &&
+							x1 === surface.width &&
+							y0 === 0 &&
+							y1 === surface.height
+						) {
 							u32.fill(packed);
 						} else if (x1 > x0 && y1 > y0) {
 							const w = surface.width;
@@ -3126,10 +3131,18 @@ export class VirtualWebGLRenderingContext {
 			}
 		}
 
-		const rgba = new Uint8Array(w * h * 4);
+		const byteLen = w * h * 4;
+		const existing = tex._levels.get(level);
+		const reuse =
+			existing !== undefined && existing.pixels.byteLength === byteLen;
+		const rgba = reuse ? existing.pixels : new Uint8Array(byteLen);
 		if (srcBytes) {
-			if (fmt === GL_CONSTANTS.RGBA && srcBytes.length >= rgba.length) {
-				rgba.set(srcBytes.subarray(0, rgba.length));
+			if (fmt === GL_CONSTANTS.RGBA && srcBytes.length >= byteLen) {
+				rgba.set(
+					srcBytes.length === byteLen
+						? srcBytes
+						: srcBytes.subarray(0, byteLen),
+				);
 			} else if (fmt === GL_CONSTANTS.RGB) {
 				const pixelCount = w * h;
 				const fullCount = Math.min(pixelCount, (srcBytes.length / 3) | 0);
@@ -3170,8 +3183,15 @@ export class VirtualWebGLRenderingContext {
 					rgba[d + 3] = 255;
 				}
 			} else {
-				const copyLen = Math.min(rgba.length, srcBytes.length);
-				rgba.set(srcBytes.subarray(0, copyLen));
+				const copyLen = Math.min(byteLen, srcBytes.length);
+				rgba.set(
+					srcBytes.length === copyLen
+						? srcBytes
+						: srcBytes.subarray(0, copyLen),
+				);
+				if (reuse && copyLen < byteLen) {
+					rgba.fill(0, copyLen);
+				}
 			}
 			if (
 				h > 1 &&
@@ -3188,17 +3208,28 @@ export class VirtualWebGLRenderingContext {
 					rgba.set(tmp, botOff);
 				}
 			}
+		} else if (reuse) {
+			rgba.fill(0);
 		}
 
-		tex._levels.set(level, {
-			width: w,
-			height: h,
-			depth: 1,
-			internalFormat: internalformat,
-			format: fmt,
-			type: typ,
-			pixels: rgba,
-		});
+		if (reuse) {
+			existing.width = w;
+			existing.height = h;
+			existing.depth = 1;
+			existing.internalFormat = internalformat;
+			existing.format = fmt;
+			existing.type = typ;
+		} else {
+			tex._levels.set(level, {
+				width: w,
+				height: h,
+				depth: 1,
+				internalFormat: internalformat,
+				format: fmt,
+				type: typ,
+				pixels: rgba,
+			});
+		}
 	}
 
 	texSubImage2D(
@@ -3429,7 +3460,10 @@ export class VirtualWebGLRenderingContext {
 				dst.fill(0, dstRowOff, dstRowOff + validX0 * 4);
 			}
 			const srcOff = sy * srcStride + (sx0 + validX0) * 4;
-			dst.set(src.subarray(srcOff, srcOff + copyBytes), dstRowOff + validX0 * 4);
+			dst.set(
+				src.subarray(srcOff, srcOff + copyBytes),
+				dstRowOff + validX0 * 4,
+			);
 			if (validX1 < w) {
 				dst.fill(0, dstRowOff + validX1 * 4, dstRowOff + w * 4);
 			}
@@ -4188,8 +4222,7 @@ export class VirtualWebGLRenderingContext {
 			let i2: number;
 			if (eboData) {
 				const p0 = step === 0 ? eboOffset : eboOffset + t * step * elemSize;
-				const p1 =
-					step === 0 ? eboOffset + (t + 1) * elemSize : p0 + elemSize;
+				const p1 = step === 0 ? eboOffset + (t + 1) * elemSize : p0 + elemSize;
 				const p2 = p1 + elemSize;
 				if (p2 + elemSize > eboLen) break;
 				if (elemSize === 1) {
