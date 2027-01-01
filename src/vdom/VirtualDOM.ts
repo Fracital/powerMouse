@@ -6140,6 +6140,19 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._setAttributeInternal(name, value);
 	}
 
+	setAttributeNS(
+		namespace: string | null | undefined,
+		qualifiedName: string,
+		value: string,
+	): void {
+		const { qname } = validateAndExtractQName(
+			'setAttributeNS',
+			namespace,
+			qualifiedName,
+		);
+		this._setAttributeInternal(qname, value);
+	}
+
 	/** @internal */
 	_setAttributeInternal(name: string, value: string): void {
 		if (typeof name !== 'string' || !name.trim()) return;
