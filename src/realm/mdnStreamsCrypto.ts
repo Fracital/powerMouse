@@ -96,10 +96,7 @@ function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	const out: Record<string, unknown> = {};
 	map.set(value as object, out);
 	for (const key of Object.keys(value as Record<string, unknown>)) {
-		const cloned = clonePlainData(
-			(value as Record<string, unknown>)[key],
-			map,
-		);
+		const cloned = clonePlainData((value as Record<string, unknown>)[key], map);
 		if (key === '__proto__') {
 			Object.defineProperty(out, key, {
 				value: cloned,
@@ -247,6 +244,8 @@ export class VirtualReadableStreamDefaultReader<R = unknown> {
 	private _closedDeferred: Deferred<void>;
 	/** @internal */
 	_readRequests: Array<Deferred<VirtualReadableStreamReadResult<R>>> = [];
+	/** @internal */
+	_readRequestsHead = 0;
 
 	constructor(stream: VirtualReadableStream<R>) {
 		if (!(stream instanceof VirtualReadableStream)) {
@@ -297,10 +296,11 @@ export class VirtualReadableStreamDefaultReader<R = unknown> {
 		stream._detachReader(this);
 
 		const releaseErr = new TypeError('Reader lock was released');
-		for (const req of this._readRequests) {
-			req.reject(releaseErr);
+		for (let i = this._readRequestsHead; i < this._readRequests.length; i++) {
+			this._readRequests[i].reject(releaseErr);
 		}
 		this._readRequests.length = 0;
+		this._readRequestsHead = 0;
 
 		if (stream._state === 'readable') {
 			this._closedDeferred.reject(releaseErr);
@@ -702,8 +702,16 @@ export class VirtualReadableStream<R = unknown> {
 				'Cannot enqueue into a closed or errored ReadableStream',
 			);
 		}
-		if (this._reader && this._reader._readRequests.length > 0) {
-			const req = this._reader._readRequests.shift()!;
+		if (
+			this._reader &&
+			this._reader._readRequests.length > this._reader._readRequestsHead
+		) {
+			const reader = this._reader;
+			const req = reader._readRequests[reader._readRequestsHead++];
+			if (reader._readRequestsHead === reader._readRequests.length) {
+				reader._readRequests.length = 0;
+				reader._readRequestsHead = 0;
+			}
 			req.resolve({ value: chunk, done: false });
 		} else {
 			let chunkSize = 1;
@@ -738,11 +746,17 @@ export class VirtualReadableStream<R = unknown> {
 	private _finishClose(): void {
 		this._state = 'closed';
 		if (this._reader) {
-			for (const req of this._reader._readRequests) {
-				req.resolve({ value: undefined, done: true });
+			const reader = this._reader;
+			for (
+				let i = reader._readRequestsHead;
+				i < reader._readRequests.length;
+				i++
+			) {
+				reader._readRequests[i].resolve({ value: undefined, done: true });
 			}
-			this._reader._readRequests.length = 0;
-			this._reader._resolveClosed();
+			reader._readRequests.length = 0;
+			reader._readRequestsHead = 0;
+			reader._resolveClosed();
 		}
 	}
 
@@ -755,11 +769,17 @@ export class VirtualReadableStream<R = unknown> {
 		this._queueHead = 0;
 		this._queueTotalSize = 0;
 		if (this._reader) {
-			for (const req of this._reader._readRequests) {
-				req.reject(e);
+			const reader = this._reader;
+			for (
+				let i = reader._readRequestsHead;
+				i < reader._readRequests.length;
+				i++
+			) {
+				reader._readRequests[i].reject(e);
 			}
-			this._reader._readRequests.length = 0;
-			this._reader._rejectClosed(e);
+			reader._readRequests.length = 0;
+			reader._readRequestsHead = 0;
+			reader._rejectClosed(e);
 		}
 	}
 
@@ -821,7 +841,10 @@ export class VirtualReadableStream<R = unknown> {
 		if (!this._started || this._state !== 'readable' || this._closeRequested) {
 			return false;
 		}
-		if (this._reader && this._reader._readRequests.length > 0) {
+		if (
+			this._reader &&
+			this._reader._readRequests.length > this._reader._readRequestsHead
+		) {
 			return true;
 		}
 		const desired = this._getDesiredSize();
