@@ -36,15 +36,23 @@ pub const SEAL: usize = ROOM / 4 * 3;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
+const SIX_LUT: [u8; 128] = {
+	let mut table = [0xFFu8; 128];
+	let mut i = 0;
+	while i < 64 {
+		table[ALPHABET[i] as usize] = i as u8;
+		i += 1;
+	}
+	table
+};
+
 /// a character's six bits, or 0xFF for one outside the alphabet
+#[inline]
 const fn six(character: u8) -> u8 {
-	match character {
-		b'A'..=b'Z' => character - b'A',
-		b'a'..=b'z' => character - b'a' + 26,
-		b'0'..=b'9' => character - b'0' + 52,
-		b'-' => 62,
-		b'_' => 63,
-		_ => 0xFF,
+	if character < 128 {
+		SIX_LUT[character as usize]
+	} else {
+		0xFF
 	}
 }
 
@@ -106,81 +114,109 @@ pub const fn sealed_len(len: usize) -> usize {
 /// under the key `a`, `b`: how many characters were written, or None when
 /// `output` has no room for them
 pub fn seal(input: &[u8], output: &mut [u8], at: u32, a: u32, b: u32) -> Option<usize> {
+	let out_len = sealed_len(input.len());
+	let out = output.get_mut(..out_len)?;
 	let mut stream = Stream::new(a, b, at);
-	let mut slots = output.iter_mut();
-	let mut written = 0;
-	// (nothing here indexes: a slot that is not there ends the call, and
-	// the artifact carries no panic)
-	let mut put = |bits: u32, count: u32| -> Option<()> {
-		for nth in 0..count {
-			*slots.next()? = ALPHABET[(bits >> (18 - 6 * nth) & 63) as usize];
-			written += 1;
-		}
-		Some(())
-	};
-	let mut bits = 0u32;
-	let mut held = 0;
-	for &byte in input {
-		bits = bits << 8 | (byte ^ stream.next()) as u32;
-		held += 1;
-		if held == 3 {
-			put(bits, 4)?;
-			bits = 0;
-			held = 0;
-		}
+	let mut in_chunks = input.chunks_exact(3);
+	let mut out_chunks = out.chunks_exact_mut(4);
+	for (src, dst) in (&mut in_chunks).zip(&mut out_chunks) {
+		let b0 = (src[0] ^ stream.next()) as u32;
+		let b1 = (src[1] ^ stream.next()) as u32;
+		let b2 = (src[2] ^ stream.next()) as u32;
+		let bits = (b0 << 16) | (b1 << 8) | b2;
+		dst[0] = ALPHABET[(bits >> 18) as usize];
+		dst[1] = ALPHABET[((bits >> 12) & 63) as usize];
+		dst[2] = ALPHABET[((bits >> 6) & 63) as usize];
+		dst[3] = ALPHABET[(bits & 63) as usize];
 	}
-	match held {
-		1 => put(bits << 16, 2)?,
-		2 => put(bits << 8, 3)?,
+	let rem = in_chunks.remainder();
+	let dst = out_chunks.into_remainder();
+	match (rem, dst) {
+		(&[s0], &mut [ref mut d0, ref mut d1]) => {
+			let bits = ((s0 ^ stream.next()) as u32) << 16;
+			*d0 = ALPHABET[(bits >> 18) as usize];
+			*d1 = ALPHABET[((bits >> 12) & 63) as usize];
+		}
+		(&[s0, s1], &mut [ref mut d0, ref mut d1, ref mut d2]) => {
+			let b0 = (s0 ^ stream.next()) as u32;
+			let b1 = (s1 ^ stream.next()) as u32;
+			let bits = (b0 << 16) | (b1 << 8);
+			*d0 = ALPHABET[(bits >> 18) as usize];
+			*d1 = ALPHABET[((bits >> 12) & 63) as usize];
+			*d2 = ALPHABET[((bits >> 6) & 63) as usize];
+		}
 		_ => {}
 	}
-	Some(written)
+	Some(out_len)
 }
 
 /// The characters `input`, whose first byte stands at byte `at` of the
 /// text, opened into `output` under the key `a`, `b`: how many bytes were
 /// written, or None when `input` is no seal or `output` has no room
 pub fn open(input: &[u8], output: &mut [u8], at: u32, a: u32, b: u32) -> Option<usize> {
+	let groups = input.len() / 4;
+	let out_len = groups * 3
+		+ match input.len() % 4 {
+			0 => 0,
+			2 => 1,
+			3 => 2,
+			_ => return None,
+		};
+	let out = output.get_mut(..out_len)?;
 	let mut stream = Stream::new(a, b, at);
-	let mut slots = output.iter_mut();
-	let mut written = 0;
-	let mut put = |byte: u32| -> Option<()> {
-		*slots.next()? = byte as u8 ^ stream.next();
-		written += 1;
-		Some(())
-	};
 	// every character's six bits are OR-ed here: one outside the alphabet
 	// leaves a bit above them set
 	let mut seen = 0u8;
-	let mut bits = 0u32;
-	let mut held = 0;
-	for &character in input {
-		let value = six(character);
-		seen |= value;
-		bits = bits << 6 | (value & 63) as u32;
-		held += 1;
-		if held == 4 {
-			put(bits >> 16)?;
-			put(bits >> 8)?;
-			put(bits)?;
-			bits = 0;
-			held = 0;
-		}
+	let mut in_chunks = input.chunks_exact(4);
+	let mut out_chunks = out.chunks_exact_mut(3);
+	for (src, dst) in (&mut in_chunks).zip(&mut out_chunks) {
+		let v0 = six(src[0]);
+		let v1 = six(src[1]);
+		let v2 = six(src[2]);
+		let v3 = six(src[3]);
+		seen |= v0 | v1 | v2 | v3;
+		let bits = (((v0 & 63) as u32) << 18)
+			| (((v1 & 63) as u32) << 12)
+			| (((v2 & 63) as u32) << 6)
+			| ((v3 & 63) as u32);
+		dst[0] = (bits >> 16) as u8 ^ stream.next();
+		dst[1] = (bits >> 8) as u8 ^ stream.next();
+		dst[2] = bits as u8 ^ stream.next();
 	}
-	match held {
-		0 => {}
-		// the bits a seal leaves clear after its last byte
-		2 if bits & 0x0F == 0 => put(bits >> 4)?,
-		3 if bits & 0x03 == 0 => {
-			put(bits >> 10)?;
-			put(bits >> 2)?;
+	let rem = in_chunks.remainder();
+	let dst = out_chunks.into_remainder();
+	match (rem, dst) {
+		(&[], &mut []) => {}
+		(&[c0, c1], &mut [ref mut d0]) => {
+			let v0 = six(c0);
+			let v1 = six(c1);
+			seen |= v0 | v1;
+			let bits = (((v0 & 63) as u32) << 6) | ((v1 & 63) as u32);
+			if bits & 0x0F != 0 {
+				return None;
+			}
+			*d0 = (bits >> 4) as u8 ^ stream.next();
+		}
+		(&[c0, c1, c2], &mut [ref mut d0, ref mut d1]) => {
+			let v0 = six(c0);
+			let v1 = six(c1);
+			let v2 = six(c2);
+			seen |= v0 | v1 | v2;
+			let bits = (((v0 & 63) as u32) << 12)
+				| (((v1 & 63) as u32) << 6)
+				| ((v2 & 63) as u32);
+			if bits & 0x03 != 0 {
+				return None;
+			}
+			*d0 = (bits >> 10) as u8 ^ stream.next();
+			*d1 = (bits >> 2) as u8 ^ stream.next();
 		}
 		_ => return None,
 	}
 	if seen & 0xC0 != 0 {
 		return None;
 	}
-	Some(written)
+	Some(out_len)
 }
 
 /// The exports. The two buffers are statics, so the module is one page of
