@@ -14,6 +14,7 @@ import {
 	resolveExtensionURL,
 } from '../extensions/origin';
 import { packExtension } from '../extensions/pack';
+import { fastCanonicalHost, fastCanonicalOrigin } from '../urlShape';
 import {
 	BACKGROUND_PAGE,
 	CONTEXT_NAME_PREFIX,
@@ -2956,11 +2957,13 @@ export class ExtensionHub {
 
 /** a site access list grants `url`: an origin of it, or a match pattern (setSiteHosts') that matches it */
 function siteListed(sites: string[], url: string): boolean {
-	let origin: string;
-	try {
-		origin = new URL(url).origin;
-	} catch (error) {
-		return false;
+	let origin = fastCanonicalOrigin(url);
+	if (origin === null) {
+		try {
+			origin = new URL(url).origin;
+		} catch (error) {
+			return false;
+		}
 	}
 	return sites.some((site) => {
 		const colon = site.indexOf(':');
@@ -3024,6 +3027,8 @@ export interface MenuOptions {
 
 /** a URL no extension may read or change (PermissionsData::IsRestrictedUrl): not a web page, or the Web Store's */
 function restrictedURL(url: string): boolean {
+	const fastHost = fastCanonicalHost(url);
+	if (fastHost !== null) return fastHost === STORE_SITE;
 	try {
 		const parsed = new URL(url);
 		return (
