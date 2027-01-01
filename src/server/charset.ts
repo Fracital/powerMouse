@@ -142,19 +142,32 @@ const stripHtmlComments = (head: string): string => {
 	return out + head.slice(from);
 };
 
+const CHARSET_SKIP = new Uint8Array(256).fill(7);
+for (let k = 0; k < 6; k++) {
+	const lower = 'charset'.charCodeAt(k);
+	CHARSET_SKIP[lower] = 6 - k;
+	CHARSET_SKIP[lower - 32] = 6 - k;
+}
+
 /** case-insensitive ASCII byte scan for "charset" in bytes[0..end) */
 function hasAsciiCharset(bytes: Uint8Array, end: number): boolean {
-	for (let i = 0; i <= end - 7; i++) {
-		if (
-			(bytes[i] | 32) === 99 &&
-			(bytes[i + 1] | 32) === 104 &&
-			(bytes[i + 2] | 32) === 97 &&
-			(bytes[i + 3] | 32) === 114 &&
-			(bytes[i + 4] | 32) === 115 &&
-			(bytes[i + 5] | 32) === 101 &&
-			(bytes[i + 6] | 32) === 116
-		)
-			return true;
+	const limit = end - 7;
+	let i = 0;
+	while (i <= limit) {
+		const last = bytes[i + 6];
+		if ((last | 32) === 116) {
+			if (
+				(bytes[i] | 32) === 99 &&
+				(bytes[i + 1] | 32) === 104 &&
+				(bytes[i + 2] | 32) === 97 &&
+				(bytes[i + 3] | 32) === 114 &&
+				(bytes[i + 4] | 32) === 115 &&
+				(bytes[i + 5] | 32) === 101
+			) {
+				return true;
+			}
+		}
+		i += CHARSET_SKIP[last];
 	}
 	return false;
 }
