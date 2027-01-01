@@ -1132,9 +1132,10 @@ export class VirtualWritableStream<W = unknown> {
 			return this._closeDeferred.promise;
 		}
 		this._state = 'closing';
-		this._closeDeferred = createDeferred<void>();
+		const deferred = createDeferred<void>();
+		this._closeDeferred = deferred;
 		this._advanceQueue();
-		return this._closeDeferred.promise;
+		return deferred.promise;
 	}
 
 	/** @internal */
@@ -1214,6 +1215,7 @@ export class VirtualWritableStream<W = unknown> {
 				Promise.resolve(this._sink.close?.()).then(
 					() => {
 						this._inFlight = false;
+						if (this._state !== 'closing') return;
 						this._state = 'closed';
 						this._closeDeferred?.resolve(undefined);
 						this._closeDeferred = null;
