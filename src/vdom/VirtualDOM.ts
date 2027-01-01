@@ -6238,6 +6238,8 @@ function isValidShadowHost(
 	);
 }
 
+const elementPrefixes = new WeakMap<VirtualElement, string>();
+
 export class VirtualElement extends VirtualNode implements SelectorElement {
 	declare readonly nodeType: number;
 	readonly localName: string;
@@ -6283,6 +6285,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	) {
 		super(ownerDocument, nodeId);
 		const colon = tagName.indexOf(':');
+		if (colon > 0) {
+			elementPrefixes.set(this, tagName.slice(0, colon));
+		}
 		const local = colon >= 0 ? tagName.slice(colon + 1) : tagName;
 		this.localName = namespaceURI === HTML_NS ? local.toLowerCase() : local;
 		this.tagName = namespaceURI === HTML_NS ? tagName.toUpperCase() : tagName;
@@ -6296,6 +6301,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get nodeName(): string {
 		return this.tagName;
+	}
+
+	get prefix(): string | null {
+		return elementPrefixes.get(this) ?? null;
 	}
 
 	get namespaceURI(): string | null {
