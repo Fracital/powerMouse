@@ -285,14 +285,17 @@ export class DnrEngine {
 	}
 
 	private persist(installed: Installed) {
-		this.hooks.persist?.(installed.info.id, {
+		const persist = this.hooks.persist;
+		if (!persist) return;
+		const disabledRuleIds: Record<string, number[]> = {};
+		for (const [id, set] of installed.disabled) {
+			const arr = [...set];
+			if (arr.length > 1) arr.sort((a, b) => a - b);
+			disabledRuleIds[id] = arr;
+		}
+		persist(installed.info.id, {
 			enabledRulesets: [...installed.enabled],
-			disabledRuleIds: Object.fromEntries(
-				[...installed.disabled].map(([id, set]) => [
-					id,
-					[...set].sort((a, b) => a - b),
-				]),
-			),
+			disabledRuleIds,
 			dynamicRules: installed.dynamic.source,
 			useActionCountAsBadgeText: installed.badge,
 		});

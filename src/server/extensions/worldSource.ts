@@ -802,9 +802,11 @@ export function worldModule(source: string, url: string): string {
 		}
 	}
 	const body = applyEdits(source, edits);
-	const getters = [...exports]
-		.map(([exported, local]) => `${JSON.stringify(exported)}: () => ${local}`)
-		.join(', ');
+	let getters = '';
+	for (const [exported, local] of exports) {
+		if (getters) getters += ', ';
+		getters += `${JSON.stringify(exported)}: () => ${local}`;
+	}
 	const head = `$world$export({ ${getters} }); yield;`;
 	const run = `return async function* () { 'use strict'; ${head}\n${body}\n};`;
 	const fn = bindings.length
