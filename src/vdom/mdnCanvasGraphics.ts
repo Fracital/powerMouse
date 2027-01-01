@@ -2633,7 +2633,9 @@ const NAMED_COLORS: Record<string, [number, number, number, number]> = {
 };
 
 function clampByte(v: number): number {
-	return Number.isNaN(v) ? 0 : Math.max(0, Math.min(255, Math.round(v)));
+	if (!(v > 0)) return 0;
+	if (v >= 255) return 255;
+	return (v + 0.5) | 0;
 }
 
 function clampUnit(v: number): number {
