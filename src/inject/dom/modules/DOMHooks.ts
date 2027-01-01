@@ -2367,15 +2367,20 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		// (../attributeViewMethods.ts, a deferred part, at the first call),
 		// anything else on the map itself
 		let viewMethods: Record<string, ViewMethod> | null = null;
-		const VIEW_METHODS = [
-			'item',
-			'getNamedItem',
-			'getNamedItemNS',
-			'removeNamedItem',
-			'removeNamedItemNS',
-			'setNamedItem',
-			'setNamedItemNS',
-		];
+		const isViewMethod = (key: string): boolean => {
+			switch (key) {
+				case 'item':
+				case 'getNamedItem':
+				case 'getNamedItemNS':
+				case 'removeNamedItem':
+				case 'removeNamedItemNS':
+				case 'setNamedItem':
+				case 'setNamedItemNS':
+					return true;
+				default:
+					return false;
+			}
+		};
 		const namedNodeMap = realm.NamedNodeMap.prototype;
 		const nativeNamedNodeMap: Record<string, unknown> = {};
 		// one call for every method, which reads which one it is from the
@@ -2390,7 +2395,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 			if (!view || !args.length)
 				return Reflect.apply(target, view?.map ?? that, args);
 			const key: string = target.name;
-			return VIEW_METHODS.includes(key)
+			return isViewMethod(key)
 				? (viewMethods ??= deferred('attributeViewMethods')({
 						isMarkerOn,
 						isHiddenOn,

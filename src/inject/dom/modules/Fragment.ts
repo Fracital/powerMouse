@@ -5,7 +5,7 @@ import DocumentClient, { addDocumentOpenListener } from '../Client';
 import { deferred } from '../deferred';
 import type { DeferredParts } from '../deferredParts';
 import type { FragmentLinks } from '../fragmentLinks';
-import { baseTarget, clickedLink, SAME_FRAME } from '../links';
+import { baseTarget, clickedLink, isSameFrame } from '../links';
 import HistoryModule from './History';
 
 type Entry = object;
@@ -22,7 +22,6 @@ interface NavigateEventLike extends Event {
 		readonly sameDocument: boolean;
 	};
 }
-
 
 const baseOf = (s: string) => {
 	const at = s.indexOf('#');
@@ -154,9 +153,7 @@ export default class FragmentModule extends Module<DocumentClient> {
 			let navigationState: unknown;
 			try {
 				navigationState =
-					before && getState
-						? Reflect.apply(getState, before, [])
-						: undefined;
+					before && getState ? Reflect.apply(getState, before, []) : undefined;
 			} catch (error) {
 				navigationState = undefined;
 			}
@@ -328,10 +325,13 @@ export default class FragmentModule extends Module<DocumentClient> {
 				return;
 			const link = clickedLink(global, event);
 			if (!link || link.hasAttribute('download')) return;
-			const target = (
-				link.getAttribute('target') || baseTarget(global.document)
-			).toLowerCase();
-			if (!SAME_FRAME.includes(target) && !client.hasFrameNamed(target)) return;
+			const rawTarget =
+				link.getAttribute('target') || baseTarget(global.document);
+			if (
+				!isSameFrame(rawTarget) &&
+				!client.hasFrameNamed(rawTarget.toLowerCase())
+			)
+				return;
 			const routed = Reflect.apply(getAttribute, link, ['href']) as
 				string | null;
 			if (!routed || !routed.includes('#')) return;

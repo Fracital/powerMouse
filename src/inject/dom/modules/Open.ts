@@ -3,7 +3,7 @@ import DocumentClient, { addDocumentOpenListener } from '../Client';
 import { deferred } from '../deferred';
 import type { DeferredParts } from '../deferredParts';
 import { heldClicks } from '../heldClicks';
-import { baseTarget, clickedLink, SAME_FRAME } from '../links';
+import { baseTarget, clickedLink, isSameFrame } from '../links';
 
 /**
  * Links that would open a new browsing context (`target="_blank"`, a name
@@ -61,10 +61,10 @@ export default class OpenModule extends Module<DocumentClient> {
 				}
 			}
 			if (!link) return;
-			const target = effectiveTarget.toLowerCase();
 			const modifier =
 				!isClick || event.ctrlKey || event.metaKey || event.shiftKey;
-			if (!modifier && SAME_FRAME.includes(target)) return;
+			if (!modifier && isSameFrame(effectiveTarget)) return;
+			const target = effectiveTarget.toLowerCase();
 			// a frame of this page by that name: the browser navigates it; a
 			// frame of the tab by that name: the Sandbox module does; a popup
 			// the tab opened: the browser does (DocumentClient namedWindow)

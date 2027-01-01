@@ -812,9 +812,21 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		// The ones that load another file (an <image>, a <use> of an external
 		// sprite, an <feImage>) are copied in a document no worker controls,
 		// the fragment kept on the copy
-		const SVG_LOADS = ['image', 'use', 'feimage'];
 		// (each is called with the attribute's own name: an xlink:href by
 		// another prefix, x:href, is the same attribute)
+		const isSvgLoad = (name: string): boolean => {
+			if (
+				name === 'image' ||
+				name === 'use' ||
+				name === 'feImage' ||
+				name === 'feimage'
+			)
+				return true;
+			const len = name.length;
+			if (len !== 3 && len !== 5 && len !== 7) return false;
+			const lower = name.toLowerCase();
+			return lower === 'image' || lower === 'use' || lower === 'feimage';
+		};
 		const svgHook = (element: CustomElement, attribute: string) => {
 			element.restoreAttributesOG(attribute);
 			if (!element.hasAttribute(attribute)) return;
@@ -822,8 +834,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			if (value === '' || value.startsWith('#')) return;
 			element.setAttributeOG(attribute, value);
 			const routed = routeBinary(pageURL(value));
-			if (SVG_LOADS.includes(element.localName.toLowerCase()))
-				placeLoad(element, attribute, routed);
+			if (isSvgLoad(element.localName)) placeLoad(element, attribute, routed);
 			else element.setAttribute(attribute, routed);
 		};
 		for (const attribute of ['href', 'xlink:href'])

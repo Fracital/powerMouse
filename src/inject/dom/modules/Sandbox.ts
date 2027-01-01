@@ -9,16 +9,21 @@ import type { DeferredParts } from '../deferredParts';
 import { baseTarget, clickedLink } from '../links';
 import { Pool } from '../pool';
 
-const LOCATION_PARTS = [
-	'href',
-	'protocol',
-	'host',
-	'hostname',
-	'port',
-	'pathname',
-	'search',
-	'hash',
-];
+function isLocationPart(key: string): boolean {
+	switch (key) {
+		case 'href':
+		case 'protocol':
+		case 'host':
+		case 'hostname':
+		case 'port':
+		case 'pathname':
+		case 'search':
+		case 'hash':
+			return true;
+		default:
+			return false;
+	}
+}
 const AIMS_AWAY = /^(?:_(?:parent|top|unfencedtop)$|[^_])/i;
 
 /**
@@ -280,7 +285,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 						if (
 							hrefGetter &&
 							typeof key === 'string' &&
-							(key === 'origin' || LOCATION_PARTS.includes(key))
+							(key === 'origin' || isLocationPart(key))
 						) {
 							const url = shown();
 							if (url) return url[key as 'href'];
@@ -300,7 +305,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 							Reflect.apply(set, location, [url]);
 							return;
 						}
-						if (typeof key === 'string' && LOCATION_PARTS.includes(key)) {
+						if (typeof key === 'string' && isLocationPart(key)) {
 							const destination = new URL(location.href);
 							Reflect.set(destination, key, String(args[0]));
 							check(key, false, destination);

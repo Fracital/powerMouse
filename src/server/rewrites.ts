@@ -375,7 +375,6 @@ import {
 	filterNativeRequestHeaders,
 	filterResponseHeaders,
 	locationURL,
-	REDIRECT_STATUSES,
 	RouteTransform,
 } from './filterHeaders';
 import {
@@ -1429,7 +1428,9 @@ export function departingMixedContent(
 	return null;
 }
 
-const BODY_ILLEGAL = ['GET', 'HEAD'];
+const isRedirectStatus = (s: number): boolean =>
+	s === 301 || s === 302 || s === 303 || s === 307 || s === 308;
+const isBodyIllegal = (m: string): boolean => m === 'GET' || m === 'HEAD';
 // Firefox has no Request.prototype.body (Firefox 153): there `!request.body`
 // held for every request, and every POST and PUT went upstream empty (the
 // gateway of krunk.io's WebRTC signaling answered 400 "bad offer"). Where
@@ -3141,7 +3142,7 @@ function genericForward(
 			(initiator || opaque) &&
 			(((!sameOrigin || previousHop?.tainted) && loadMode === 'cors') ||
 				(loadMode === 'cors' && ORIGIN_ALWAYS.includes(destination)) ||
-				!BODY_ILLEGAL.includes(serverRequest.method))
+				!isBodyIllegal(serverRequest.method))
 		)
 			requestHeaders.set('origin', opaque ? 'null' : initiator!.origin);
 		// an extension's origin judges its web_accessible_resources by who
@@ -4181,7 +4182,7 @@ function genericForward(
 		// 411 Length Required: every Bing API call failed). Natively, only a
 		// page's own ReadableStream goes out without a length
 		const upload =
-			BODY_ILLEGAL.includes(serverRequest.method) ||
+			isBodyIllegal(serverRequest.method) ||
 			(BODY_GETTER && !serverRequest.body)
 				? Promise.resolve(undefined)
 				: serverRequest.blob();
@@ -5395,10 +5396,7 @@ function genericForward(
 			}
 			if (
 				navigation &&
-				!(
-					REDIRECT_STATUSES.includes(response.status) &&
-					response.headers.has('location')
-				)
+				!(isRedirectStatus(response.status) && response.headers.has('location'))
 			)
 				rewriter.dnr!.committed(dnrFlow, received.lines ?? lines);
 		} else if (dnrFlow && navigation) rewriter.dnr!.committed(dnrFlow, null);
@@ -5422,10 +5420,7 @@ function genericForward(
 		if (
 			navigation &&
 			isDocumentDestination(serverRequest.destination) &&
-			!(
-				REDIRECT_STATUSES.includes(response.status) &&
-				response.headers.has('location')
-			)
+			!(isRedirectStatus(response.status) && response.headers.has('location'))
 		) {
 			const top = hintsTop ?? url.url.origin;
 			const enabled = !hintsContext.secure
@@ -5469,7 +5464,7 @@ function genericForward(
 			fromNetwork &&
 			policyMode === 'cors' &&
 			policyOrigin !== null &&
-			REDIRECT_STATUSES.includes(response.status)
+			isRedirectStatus(response.status)
 		) {
 			const location = response.headers.get('location');
 			const to = location === null ? null : locationURL(location, url.url);
@@ -5510,7 +5505,7 @@ function genericForward(
 			fromNetwork &&
 			(serverRequest.destination === 'worker' ||
 				serverRequest.destination === 'sharedworker') &&
-			!REDIRECT_STATUSES.includes(response.status);
+			!isRedirectStatus(response.status);
 		const workerPolicy = workerScript
 			? await byEngine(rewriter.isolationEngine, (engine) =>
 					embedderPolicy(
@@ -5561,7 +5556,7 @@ function genericForward(
 			policyMode === 'no-cors' &&
 			(serverRequest.destination === 'script' || copiedLoad) &&
 			!identityRead &&
-			!REDIRECT_STATUSES.includes(response.status)
+			!isRedirectStatus(response.status)
 		) {
 			let verdict = orbByHeaders(response.headers, response.status);
 			// a video's or sound's copy keeps a URL the page's process can
@@ -5623,8 +5618,7 @@ function genericForward(
 		// of another origin than the embedder's still needs the resource
 		// policy (measured)
 		const navigationRedirect =
-			REDIRECT_STATUSES.includes(response.status) &&
-			response.headers.has('location');
+			isRedirectStatus(response.status) && response.headers.has('location');
 		// (each by the rules of the browser this runs in where engines differ:
 		// src/isolation.ts IsolationEngine)
 		const nestedEmbedder = () => {
@@ -5934,8 +5928,7 @@ function genericForward(
 		else if (responseHeaders.get(RESPONSE_TYPE_HEADER)?.startsWith('cors'))
 			responseHeaders.append('server-timing', CORS_MARKER);
 		const redirect =
-			REDIRECT_STATUSES.includes(response.status) &&
-			responseHeaders.has('location');
+			isRedirectStatus(response.status) && responseHeaders.has('location');
 		// a cors response of another origin shows the page only the headers
 		// the protocol exposes (a redirect keeps its Location for the browser
 		// to follow); a page's own no-cors fetch of another origin is opaque,

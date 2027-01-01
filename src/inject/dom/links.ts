@@ -51,3 +51,23 @@ export const baseTarget = (document: Document): string =>
 
 /** targets that navigate a document's own frame or an ancestor of it */
 export const SAME_FRAME = ['', '_self', '_top', '_parent', '_unfencedtop'];
+
+/** whether `raw` names a document's own frame or an ancestor of it (ASCII case-insensitive) */
+export const isSameFrame = (raw: string): boolean => {
+	if (raw === '') return true;
+	if (raw.charCodeAt(0) !== 95) return false;
+	if (
+		raw === '_self' ||
+		raw === '_top' ||
+		raw === '_parent' ||
+		raw === '_unfencedtop'
+	)
+		return true;
+	const lower = raw.toLowerCase();
+	return (
+		lower === '_self' ||
+		lower === '_top' ||
+		lower === '_parent' ||
+		lower === '_unfencedtop'
+	);
+};
