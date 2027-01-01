@@ -4171,23 +4171,110 @@ export class VirtualWebGLRenderingContext {
 			let e2Row = dx2 * (startPy - p2y) - dy2 * (startPx - p2x);
 
 			if (u32) {
-				for (let y = minY; y <= maxY; y++) {
-					let e0 = e0Row;
-					let e1 = e1Row;
-					let e2 = e2Row;
-					let rowIdx = y * w + minX;
-					for (let x = minX; x <= maxX; x++) {
-						if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
-							u32[rowIdx] = packed;
+				const maxK = maxX - minX;
+				if (maxK >= 8) {
+					const invDy0 = dy0 !== 0 ? 1 / dy0 : 0;
+					const invDy1 = dy1 !== 0 ? 1 / dy1 : 0;
+					const invDy2 = dy2 !== 0 ? 1 / dy2 : 0;
+					let rowBase = minY * w + minX;
+					for (let y = minY; y <= maxY; y++) {
+						let k0 = 0;
+						let k1 = maxK;
+						if (dy0 === 0) {
+							if (e0Row < 0) k1 = -1;
+						} else if (dy0 > 0) {
+							const hi = Math.floor(e0Row * invDy0);
+							if (hi < k1) k1 = hi;
+						} else {
+							const lo = Math.ceil(e0Row * invDy0);
+							if (lo > k0) k0 = lo;
 						}
-						e0 -= dy0;
-						e1 -= dy1;
-						e2 -= dy2;
-						rowIdx++;
+						if (k0 <= k1) {
+							if (dy1 === 0) {
+								if (e1Row < 0) k1 = -1;
+							} else if (dy1 > 0) {
+								const hi = Math.floor(e1Row * invDy1);
+								if (hi < k1) k1 = hi;
+							} else {
+								const lo = Math.ceil(e1Row * invDy1);
+								if (lo > k0) k0 = lo;
+							}
+						}
+						if (k0 <= k1) {
+							if (dy2 === 0) {
+								if (e2Row < 0) k1 = -1;
+							} else if (dy2 > 0) {
+								const hi = Math.floor(e2Row * invDy2);
+								if (hi < k1) k1 = hi;
+							} else {
+								const lo = Math.ceil(e2Row * invDy2);
+								if (lo > k0) k0 = lo;
+							}
+						}
+						if (k0 <= k1) {
+							// Guard 1-ULP rounding against exact incremental edge evaluation.
+							if (
+								k0 > 0 &&
+								e0Row - (k0 - 1) * dy0 >= 0 &&
+								e1Row - (k0 - 1) * dy1 >= 0 &&
+								e2Row - (k0 - 1) * dy2 >= 0
+							) {
+								k0--;
+							}
+							while (
+								k0 <= k1 &&
+								(e0Row - k0 * dy0 < 0 ||
+									e1Row - k0 * dy1 < 0 ||
+									e2Row - k0 * dy2 < 0)
+							) {
+								k0++;
+							}
+							if (k0 <= k1) {
+								if (
+									k1 < maxK &&
+									e0Row - (k1 + 1) * dy0 >= 0 &&
+									e1Row - (k1 + 1) * dy1 >= 0 &&
+									e2Row - (k1 + 1) * dy2 >= 0
+								) {
+									k1++;
+								}
+								while (
+									k1 >= k0 &&
+									(e0Row - k1 * dy0 < 0 ||
+										e1Row - k1 * dy1 < 0 ||
+										e2Row - k1 * dy2 < 0)
+								) {
+									k1--;
+								}
+								if (k0 <= k1) {
+									u32.fill(packed, rowBase + k0, rowBase + k1 + 1);
+								}
+							}
+						}
+						e0Row += dx0;
+						e1Row += dx1;
+						e2Row += dx2;
+						rowBase += w;
 					}
-					e0Row += dx0;
-					e1Row += dx1;
-					e2Row += dx2;
+				} else {
+					for (let y = minY; y <= maxY; y++) {
+						let e0 = e0Row;
+						let e1 = e1Row;
+						let e2 = e2Row;
+						let rowIdx = y * w + minX;
+						for (let x = minX; x <= maxX; x++) {
+							if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+								u32[rowIdx] = packed;
+							}
+							e0 -= dy0;
+							e1 -= dy1;
+							e2 -= dy2;
+							rowIdx++;
+						}
+						e0Row += dx0;
+						e1Row += dx1;
+						e2Row += dx2;
+					}
 				}
 			} else if (allMask) {
 				for (let y = minY; y <= maxY; y++) {
