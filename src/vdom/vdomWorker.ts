@@ -17,7 +17,6 @@ import {
 } from '../realm/compartmentLowerer';
 import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
-import { fastCanonicalOrigin } from '../urlShape';
 import {
 	buildSsrNodeMap,
 	installHeapSuspendRuntime,
