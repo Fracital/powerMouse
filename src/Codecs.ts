@@ -186,8 +186,11 @@ export class AESCodec extends GenericCodec {
 			iv: CryptoJS.lib.WordArray.create(derived.words.slice(8, 12), 16),
 		};
 		if (this.#derived.size >= 256) {
-			const oldest = this.#derived.keys().next().value;
-			if (oldest !== undefined) this.#derived.delete(oldest);
+			let drop = 32;
+			for (const oldest of this.#derived.keys()) {
+				this.#derived.delete(oldest);
+				if (--drop === 0) break;
+			}
 		}
 		this.#derived.set(saltKey, entry);
 		return entry;
