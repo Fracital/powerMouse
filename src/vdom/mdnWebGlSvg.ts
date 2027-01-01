@@ -2035,12 +2035,19 @@ export class VirtualWebGLRenderingContext {
 			const startByte = srcOffset * elemBytes;
 			const byteLen =
 				length > 0 ? length * elemBytes : sizeOrData.byteLength - startByte;
+			const len = Math.max(0, byteLen);
 			const slice = new Uint8Array(
 				sizeOrData.buffer,
 				sizeOrData.byteOffset + startByte,
-				Math.max(0, byteLen),
+				len,
 			);
-			buf._data = new Uint8Array(slice);
+			if (buf._data.byteLength === len) {
+				buf._data.set(slice);
+			} else {
+				buf._data = new Uint8Array(slice);
+			}
+		} else if (buf._data.byteLength === sizeOrData.byteLength) {
+			buf._data.set(new Uint8Array(sizeOrData));
 		} else {
 			buf._data = new Uint8Array(sizeOrData.slice(0));
 		}
