@@ -121,8 +121,10 @@ test('_rasterizeStrokeSegment translucent u32 fast path matches _blendPixel acro
 	for (const { cap, clip } of [
 		{ cap: 'butt', clip: false },
 		{ cap: 'square', clip: false },
+		{ cap: 'round', clip: false },
 		{ cap: 'butt', clip: true },
 		{ cap: 'square', clip: true },
+		{ cap: 'round', clip: true },
 	]) {
 		const run = (useRef) => {
 			const c = new VirtualOffscreenCanvas(w, h);
@@ -178,4 +180,45 @@ test('_rasterizeStrokeSegment translucent u32 fast path matches _blendPixel acro
 	bCtx.lineWidth = 6;
 	bCtx.strokeRect(20, 20, 80, 60);
 	assert.deepEqual(base.getPixelBuffer(), beforeZero);
+});
+
+test('_rasterizeStrokeSegment opaque round cap u32 fast path matches _blendPixel fallback', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 160;
+	const h = 120;
+
+	const run = (useRef, clip) => {
+		const c = new VirtualOffscreenCanvas(w, h);
+		const ctx = c.getContext('2d');
+		ctx.fillStyle = '#112233';
+		ctx.fillRect(0, 0, w, h);
+		if (clip) {
+			ctx.beginPath();
+			ctx.rect(25, 18, 110, 82);
+			ctx.clip();
+		}
+		ctx.strokeStyle = '#ff6633';
+		ctx.lineWidth = 8;
+		ctx.lineCap = 'round';
+		ctx.beginPath();
+		ctx.moveTo(20, 25);
+		ctx.lineTo(140, 35);
+		ctx.lineTo(130, 100);
+		ctx.closePath();
+		if (useRef) {
+			const origStyle = ctx._state.strokeStyle;
+			const color = ctx._state.strokeColor;
+			const origSample = ctx._sampleStyle.bind(ctx);
+			ctx._sampleStyle = () => color;
+			ctx._state.strokeStyle = { __ref: origStyle };
+			ctx.stroke();
+			ctx._sampleStyle = origSample;
+		} else {
+			ctx.stroke();
+		}
+		return c.getPixelBuffer();
+	};
+
+	assert.deepEqual(run(false, false), run(true, false));
+	assert.deepEqual(run(false, true), run(true, true));
 });
