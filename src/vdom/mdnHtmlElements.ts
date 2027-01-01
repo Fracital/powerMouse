@@ -269,11 +269,31 @@ export function collectFormEntries(
 ): Array<[string, string]> {
 	const root = getTreeRoot(form);
 	const entries: Array<[string, string]> = [];
-	for (const el of walkElements(root)) {
+	const rootKids = root._childNodes;
+	const stack: VirtualElement[] = [];
+	for (let i = rootKids.length - 1; i >= 0; i--) {
+		const c = rootKids[i];
+		if (c.nodeType === 1) stack.push(c as VirtualElement);
+	}
+	while (stack.length > 0) {
+		const el = stack.pop()!;
+		const children = el._childNodes;
+		for (let i = children.length - 1; i >= 0; i--) {
+			const c = children[i];
+			if (c.nodeType === 1) stack.push(c as VirtualElement);
+		}
+		const tag = el.localName;
+		if (
+			tag !== 'input' &&
+			tag !== 'textarea' &&
+			tag !== 'select' &&
+			tag !== 'button'
+		) {
+			continue;
+		}
 		if (resolveFormOwner(el) !== form) continue;
 		if (isFormControlDisabled(el) || isInsideDatalist(el)) continue;
 
-		const tag = el.localName;
 		const name = el.getAttribute('name') ?? '';
 
 		if (tag === 'input') {
