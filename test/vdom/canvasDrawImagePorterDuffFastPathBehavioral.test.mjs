@@ -134,6 +134,12 @@ test('drawImage scaled ixLut copy, destination-out, and destination-in u32 fast 
 		{ op: 'lighter', ga: 0.5, clip: true },
 		{ op: 'destination-over', ga: 1, clip: false },
 		{ op: 'destination-over', ga: 0.5, clip: true },
+		{ op: 'source-in', ga: 1, clip: false },
+		{ op: 'source-in', ga: 0.5, clip: true },
+		{ op: 'source-out', ga: 1, clip: false },
+		{ op: 'source-out', ga: 0.5, clip: true },
+		{ op: 'source-atop', ga: 1, clip: false },
+		{ op: 'source-atop', ga: 0.5, clip: true },
 	];
 
 	for (const tc of cases) {
