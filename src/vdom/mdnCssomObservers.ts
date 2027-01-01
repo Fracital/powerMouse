@@ -845,6 +845,56 @@ export class VirtualCSSContainerRule extends VirtualCSSRule {
 	}
 }
 
+export class VirtualCSSKeyframeRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSKeyframeRule';
+	}
+	readonly type = VirtualCSSRule.KEYFRAME_RULE;
+	private _keyText: string;
+	readonly style: VirtualCSSStyleDeclaration;
+
+	constructor(keyText = '', styleText = '') {
+		super();
+		this._keyText = String(keyText).trim();
+		this.style = new VirtualCSSStyleDeclaration(this, styleText, () => {
+			this.parentStyleSheet?._notifyMutated?.();
+		});
+	}
+
+	get keyText(): string {
+		return this._keyText;
+	}
+
+	set keyText(value: string) {
+		this._keyText = String(value).trim();
+		this.parentStyleSheet?._notifyMutated?.();
+	}
+
+	get cssText(): string {
+		const declText = this.style.cssText;
+		return declText ? `${this._keyText} { ${declText} }` : `${this._keyText} {}`;
+	}
+}
+
+function toKeyframeRule(
+	rule: VirtualCSSRule,
+	parent: VirtualCSSKeyframesRule,
+): VirtualCSSRule {
+	if (rule instanceof VirtualCSSKeyframeRule) {
+		rule.parentRule = parent;
+		rule.parentStyleSheet = parent.parentStyleSheet;
+		return rule;
+	}
+	if (rule instanceof VirtualCSSStyleRule) {
+		const kf = new VirtualCSSKeyframeRule(rule.selectorText, rule.style.cssText);
+		kf.parentRule = parent;
+		kf.parentStyleSheet = parent.parentStyleSheet;
+		return kf;
+	}
+	rule.parentRule = parent;
+	return rule;
+}
+
 export class VirtualCSSKeyframesRule extends VirtualCSSRule {
 	override get [Symbol.toStringTag](): string {
 		return 'CSSKeyframesRule';
@@ -857,8 +907,7 @@ export class VirtualCSSKeyframesRule extends VirtualCSSRule {
 		super();
 		this.name = String(name).trim();
 		for (const r of rules) {
-			r.parentRule = this;
-			this.cssRules.push(r);
+			this.cssRules.push(toKeyframeRule(r, this));
 		}
 	}
 
@@ -876,15 +925,19 @@ export class VirtualCSSKeyframesRule extends VirtualCSSRule {
 
 	appendRule(rule: string): void {
 		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
-		this.cssRules.push(parsed);
+		this.cssRules.push(toKeyframeRule(parsed, this));
 		this.parentStyleSheet?._notifyMutated();
 	}
 
 	deleteRule(select: string): void {
 		const key = String(select).trim();
 		for (let i = this.cssRules.length - 1; i >= 0; i--) {
-			const r = this.cssRules[i] as VirtualCSSStyleRule;
-			if (r.selectorText === key) {
+			const r = this.cssRules[i];
+			const ruleKey =
+				r instanceof VirtualCSSKeyframeRule
+					? r.keyText
+					: (r as VirtualCSSStyleRule).selectorText;
+			if (ruleKey === key) {
 				this.cssRules.splice(i, 1);
 				r.parentRule = null;
 				r.parentStyleSheet = null;
@@ -897,8 +950,12 @@ export class VirtualCSSKeyframesRule extends VirtualCSSRule {
 	findRule(select: string): VirtualCSSRule | null {
 		const key = String(select).trim();
 		for (let i = this.cssRules.length - 1; i >= 0; i--) {
-			const r = this.cssRules[i] as VirtualCSSStyleRule;
-			if (r.selectorText === key) return r;
+			const r = this.cssRules[i];
+			const ruleKey =
+				r instanceof VirtualCSSKeyframeRule
+					? r.keyText
+					: (r as VirtualCSSStyleRule).selectorText;
+			if (ruleKey === key) return r;
 		}
 		return null;
 	}
@@ -1062,7 +1119,10 @@ function astNodeToVirtualRule(
 			atNode.block ?? (atNode.rawBlock ? parseStylesheet(atNode.rawBlock) : []);
 		for (const child of kfNodes) {
 			keyframesRule.cssRules.push(
-				astNodeToVirtualRule(child, sheet, keyframesRule),
+				toKeyframeRule(
+					astNodeToVirtualRule(child, sheet, keyframesRule),
+					keyframesRule,
+				),
 			);
 		}
 		return keyframesRule;
