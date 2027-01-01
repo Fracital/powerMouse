@@ -179,7 +179,7 @@ describe('ScopedCSS parser and helper edge cases', () => {
 		);
 		assert.equal(
 			css.rewriteFontShorthandValue('medium Inter', fontMap),
-			'medium  "vdom_s1_inter"',
+			'medium "vdom_s1_inter"',
 		);
 
 		const kfMap = new Map([
