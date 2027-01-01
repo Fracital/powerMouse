@@ -16125,6 +16125,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wave2362_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u32 = 0x2362_2362;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let prefixes: [&[u8]; 5] = [
+            &[0x64, 0x79],
+            &[0x37, 0x81],
+            &[0x6a, 0xbd, 0x1f],
+            &[0xda, 0x42, 0xdf],
+            &[0x70, 0x20, 0xb7, 0x0c],
+        ];
+        let caps = [0usize, 1, 230, 231, 232, 638, 1123, 3097, 8192];
+        for i in 0..200 {
+            let mut buf = Vec::new();
+            if i % 5 == 0 {
+                buf.extend_from_slice(BROTLI_32_A);
+                let flips = 1 + (i % 4);
+                for _ in 0..flips {
+                    let idx = (next() as usize) % buf.len();
+                    buf[idx] ^= 1u8 << (next() % 8);
+                }
+                if i % 10 == 0 && buf.len() > 1 {
+                    buf.truncate(1 + ((next() as usize) % (buf.len() - 1)));
+                }
+            } else {
+                buf.extend_from_slice(prefixes[i % prefixes.len()]);
+                let tail = (next() >> 3) as usize % 64;
+                for _ in 0..tail {
+                    buf.push(next() as u8);
+                }
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
