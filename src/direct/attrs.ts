@@ -342,23 +342,16 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 		while (i < n && (raw.charCodeAt(i) <= 32 || raw.charCodeAt(i) === 44)) i++;
 		if (i >= n) break;
 		const urlStart = i;
-		const c0 = raw.charCodeAt(i) | 32;
-		const isData =
-			c0 === 100 &&
-			i + 5 <= n &&
-			(raw.charCodeAt(i + 1) | 32) === 97 &&
-			(raw.charCodeAt(i + 2) | 32) === 116 &&
-			(raw.charCodeAt(i + 3) | 32) === 97 &&
-			raw.charCodeAt(i + 4) === 58;
-		while (i < n && raw.charCodeAt(i) > 32) {
-			if (!isData && raw.charCodeAt(i) === 44) break;
-			i++;
+		while (i < n && raw.charCodeAt(i) > 32) i++;
+		let urlEnd = i;
+		let hadTrailingComma = false;
+		while (urlEnd > urlStart && raw.charCodeAt(urlEnd - 1) === 44) {
+			urlEnd--;
+			hadTrailingComma = true;
 		}
-		const rawUrl = raw.slice(urlStart, i);
+		const rawUrl = raw.slice(urlStart, urlEnd);
 		let descriptor = '';
-		if (i < n && raw.charCodeAt(i) === 44) {
-			i++;
-		} else {
+		if (!hadTrailingComma) {
 			while (i < n && raw.charCodeAt(i) <= 32) i++;
 			const descStart = i;
 			let inParens = false;
