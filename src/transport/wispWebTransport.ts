@@ -1245,16 +1245,27 @@ function pipeOf(
 	};
 	/** the quietest lane, then the one with the fewest streams, then the first */
 	const pick = (): Lane => {
-		if (lanes.length === 1) return lanes[0];
-		for (const lane of lanes) account(lane, 0);
-		const quietest = Math.min(...lanes.map((lane) => lane.recent));
+		const len = lanes.length;
+		if (len === 1) return lanes[0];
+		const now = performance.now();
+		let quietest = Infinity;
+		for (let i = 0; i < len; i++) {
+			const lane = lanes[i];
+			const recent = lane.recent * 2 ** ((lane.at - now) / LANE_HALF_LIFE_MS);
+			lane.recent = recent;
+			lane.at = now;
+			if (recent < quietest) quietest = recent;
+		}
+		const threshold = quietest + LANE_QUIET_BYTES;
 		let best = lanes[0];
 		let fewest = Infinity;
-		for (const lane of lanes)
-			if (lane.recent <= quietest + LANE_QUIET_BYTES && lane.open < fewest) {
+		for (let i = 0; i < len; i++) {
+			const lane = lanes[i];
+			if (lane.recent <= threshold && lane.open < fewest) {
 				best = lane;
 				fewest = lane.open;
 			}
+		}
 		return best;
 	};
 	const closed = (id: number) => {

@@ -2116,23 +2116,35 @@ export function rewriteFontFamilyValue(
 ): string {
 	if (fontMap.size === 0) return value;
 	const parts = splitTopLevelByComma(value);
-	return parts
-		.map((part) => {
-			const trimmed = part.trim();
-			if (!trimmed) return trimmed;
-			if (
+	let out = '';
+	for (let i = 0; i < parts.length; i++) {
+		const trimmed = parts[i].trim();
+		let piece = trimmed;
+		if (
+			trimmed &&
+			!(
 				trimmed.length >= 4 &&
 				(trimmed.charCodeAt(0) | 32) === 118 &&
 				(trimmed.charCodeAt(1) | 32) === 97 &&
 				(trimmed.charCodeAt(2) | 32) === 114 &&
 				trimmed.charCodeAt(3) === 40
 			)
-				return trimmed;
+		) {
 			const raw = unquoteFontFamily(trimmed);
-			const mapped = fontMap.get(raw.toLowerCase());
-			return mapped ? `"${mapped}"` : trimmed;
-		})
-		.join(', ');
+			let hasUpper = false;
+			for (let j = 0; j < raw.length; j++) {
+				const c = raw.charCodeAt(j);
+				if (c >= 65 && c <= 90) {
+					hasUpper = true;
+					break;
+				}
+			}
+			const mapped = fontMap.get(hasUpper ? raw.toLowerCase() : raw);
+			if (mapped) piece = `"${mapped}"`;
+		}
+		out = i === 0 ? piece : `${out}, ${piece}`;
+	}
+	return out;
 }
 
 function needsKeyframeQuotes(name: string): boolean {
