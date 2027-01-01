@@ -6,6 +6,7 @@ import {
 	createVirtualMessageChannel,
 	VirtualMessagePort,
 } from '../realm/mdnIndexedDbAndWorkers';
+import { fastCanonicalOrigin } from '../urlShape';
 
 export const WIDGET_BRIDGE_KIND = {
 	FRAME_POST_MESSAGE: 'WIDGET_FRAME_POST_MESSAGE',
@@ -111,6 +112,8 @@ interface BridgedPortRecord {
 
 export function normalizeOrigin(input: string): string {
 	if (!input || input === 'null') return 'null';
+	const fast = fastCanonicalOrigin(input);
+	if (fast !== null) return fast;
 	try {
 		const parsed = new URL(input);
 		return parsed.origin || 'null';
@@ -157,20 +160,25 @@ export function parsePostMessageArgs(
 	}
 
 	if (targetOrigin !== '*' && targetOrigin !== '/') {
-		let parsed: URL;
-		try {
-			parsed = new URL(targetOrigin);
-		} catch {
-			throw new SyntaxError(
-				`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
-			);
+		const fast = fastCanonicalOrigin(targetOrigin);
+		if (fast !== null) {
+			targetOrigin = fast;
+		} else {
+			let parsed: URL;
+			try {
+				parsed = new URL(targetOrigin);
+			} catch {
+				throw new SyntaxError(
+					`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
+				);
+			}
+			if (!parsed.origin || parsed.origin === 'null') {
+				throw new SyntaxError(
+					`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
+				);
+			}
+			targetOrigin = parsed.origin;
 		}
-		if (!parsed.origin || parsed.origin === 'null') {
-			throw new SyntaxError(
-				`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
-			);
-		}
-		targetOrigin = parsed.origin;
 	}
 
 	return { targetOrigin, transfer };
