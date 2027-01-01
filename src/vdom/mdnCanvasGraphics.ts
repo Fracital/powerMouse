@@ -4908,8 +4908,25 @@ export class VirtualCanvasRenderingContext2D {
 		this._rasterizeFillMaskSpan(nextMask, subpaths, rule, transform);
 		if (this._state.clipMask) {
 			const prev = this._state.clipMask;
-			for (let i = 0; i < nextMask.length; i++) {
-				nextMask[i] = nextMask[i] & prev[i];
+			const byteLen = nextMask.length;
+			const wordLen = byteLen >>> 2;
+			if (
+				wordLen > 0 &&
+				(nextMask.byteOffset & 3) === 0 &&
+				(prev.byteOffset & 3) === 0
+			) {
+				const dstU32 = new Uint32Array(nextMask.buffer, nextMask.byteOffset, wordLen);
+				const prevU32 = new Uint32Array(prev.buffer, prev.byteOffset, wordLen);
+				for (let i = 0; i < wordLen; i++) {
+					dstU32[i] &= prevU32[i];
+				}
+				for (let i = wordLen << 2; i < byteLen; i++) {
+					nextMask[i] &= prev[i];
+				}
+			} else {
+				for (let i = 0; i < byteLen; i++) {
+					nextMask[i] &= prev[i];
+				}
 			}
 		}
 		this._state.clipMask = nextMask;

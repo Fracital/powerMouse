@@ -79,4 +79,23 @@ test('clip() span mask fill handles rect, circle, evenodd, nested intersection, 
 	const b4 = c4.getPixelBuffer();
 	assert.equal(b4[(25 * 64 + 25) * 4 + 3], 255);
 	assert.equal(b4[(5 * 64 + 5) * 4 + 3], 0);
+
+	// 5. Nested clip intersection with odd non-multiple-of-4 size (tests word AND + tail bytes).
+	const c5 = new VirtualOffscreenCanvas(17, 17);
+	const ctx5 = c5.getContext('2d');
+	ctx5.beginPath();
+	ctx5.rect(2, 2, 13, 13);
+	ctx5.clip();
+	ctx5.beginPath();
+	ctx5.rect(5, 5, 11, 11);
+	ctx5.clip();
+	ctx5.fillStyle = '#00cc88';
+	ctx5.fillRect(0, 0, 17, 17);
+	const b5 = c5.getPixelBuffer();
+	for (let y = 0; y < 17; y++) {
+		for (let x = 0; x < 17; x++) {
+			const inside = x >= 5 && x < 15 && y >= 5 && y < 15;
+			assert.equal(b5[(y * 17 + x) * 4 + 3], inside ? 255 : 0);
+		}
+	}
 });
