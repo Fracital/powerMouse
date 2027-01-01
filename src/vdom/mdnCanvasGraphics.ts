@@ -6110,6 +6110,12 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 		contextId: string,
 		options?: Partial<VirtualContext2DAttributes>,
 	): VirtualCanvasRenderingContext2D | null {
+		if (this._transferred) {
+			throw new DOMException(
+				'Cannot get context after transferControlToOffscreen',
+				'InvalidStateError',
+			);
+		}
 		if (contextId !== '2d') return null;
 		if (!this._ctx2d) {
 			this._ctx2d = new VirtualCanvasRenderingContext2D(this, options);
