@@ -2976,30 +2976,66 @@ function siteListed(sites: string[], url: string): boolean {
 	});
 }
 
+const FILTER_REGEX_CACHE_MAX = 256;
+const URL_MATCH_CACHE_MAX = 256;
+const ALL_URLS_SCHEME_RE = /^(https?|wss?|ftp|file):/;
+const URL_PATTERN_PARTS_RE = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)?$/;
+const URL_PATTERN_ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
+const escapePatternPart = (text: string) =>
+	text.replace(URL_PATTERN_ESCAPE_RE, '\\$&');
+const filterRegexCache = new Map<string, RegExp | null>();
+const urlMatchRegexCache = new Map<string, RegExp | null>();
+
 function matchesFilterRegex(pattern: string, target: string): boolean {
-	try {
-		return new RegExp(pattern).test(target);
-	} catch {
-		return false;
+	let re = filterRegexCache.get(pattern);
+	if (re === undefined) {
+		try {
+			re = new RegExp(pattern);
+		} catch {
+			re = null;
+		}
+		if (filterRegexCache.size >= FILTER_REGEX_CACHE_MAX) {
+			const oldest = filterRegexCache.keys().next().value;
+			if (oldest !== undefined) filterRegexCache.delete(oldest);
+		}
+		filterRegexCache.set(pattern, re);
 	}
+	return re !== null && re.test(target);
+}
+
+function getCompiledUrlMatch(pattern: string): RegExp | null {
+	let re = urlMatchRegexCache.get(pattern);
+	if (re === undefined) {
+		const parts = URL_PATTERN_PARTS_RE.exec(pattern);
+		if (!parts) {
+			re = null;
+		} else {
+			const scheme = parts[1] === '*' ? 'https?' : escapePatternPart(parts[1]);
+			const host =
+				parts[2] === '*'
+					? '[^/]*'
+					: parts[2].startsWith('*.')
+						? `(?:[^/]*\\.)?${escapePatternPart(parts[2].slice(2))}`
+						: escapePatternPart(parts[2]);
+			const path = (parts[3] ?? '/')
+				.split('*')
+				.map(escapePatternPart)
+				.join('.*');
+			re = new RegExp(`^${scheme}:\\/\\/${host}(?::\\d+)?${path}$`);
+		}
+		if (urlMatchRegexCache.size >= URL_MATCH_CACHE_MAX) {
+			const oldest = urlMatchRegexCache.keys().next().value;
+			if (oldest !== undefined) urlMatchRegexCache.delete(oldest);
+		}
+		urlMatchRegexCache.set(pattern, re);
+	}
+	return re;
 }
 
 function urlMatches(pattern: string, url: string): boolean {
-	if (pattern === '<all_urls>') return /^(https?|wss?|ftp|file):/.test(url);
-	const parts = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)?$/.exec(pattern);
-	if (!parts) return false;
-	const escape = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-	const scheme = parts[1] === '*' ? 'https?' : escape(parts[1]);
-	const host =
-		parts[2] === '*'
-			? '[^/]*'
-			: parts[2].startsWith('*.')
-				? `(?:[^/]*\\.)?${escape(parts[2].slice(2))}`
-				: escape(parts[2]);
-	const path = (parts[3] ?? '/').split('*').map(escape).join('.*');
-	return new RegExp(`^${scheme}:\\/\\/${host}(?::\\d+)?${path}$`).test(
-		stripHash(url),
-	);
+	if (pattern === '<all_urls>') return ALL_URLS_SCHEME_RE.test(url);
+	const re = getCompiledUrlMatch(pattern);
+	return re !== null && re.test(stripHash(url));
 }
 
 /** what `ExtensionsBackend.toolbar` carries */
