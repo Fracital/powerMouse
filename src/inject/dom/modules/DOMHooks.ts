@@ -2218,16 +2218,25 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 						// an attribute a hook dropped is still the page's: a detached
 						// Attr with its name and value stands in, where it was written
 						const visible = () => {
-							const all = [...map];
-							const names = all.map((attr) => attr.name);
+							const len = nativeAttributesLength
+								? (Reflect.apply(nativeAttributesLength, map, []) as number)
+								: map.length;
 							const result: Attr[] = [];
-							for (const attr of all) {
-								if (!isMarker(attr.name)) {
-									if (!isHidden(owner, attr.name)) result.push(attr);
+							const prefixLen = markerPrefix().length;
+							for (let i = 0; i < len; i++) {
+								const attr = Reflect.apply(nativeNamedNodeMapItem, map, [
+									i,
+								]) as Attr | null;
+								if (!attr) continue;
+								const name = attr.name;
+								if (!isMarker(name)) {
+									if (!isHidden(owner, name)) result.push(attr);
 									continue;
 								}
-								const base = attr.name.slice(markerPrefix().length);
-								if (names.includes(base)) continue;
+								const base = name.slice(prefixLen);
+								if (Reflect.apply(nativeElement.hasAttribute, owner, [base])) {
+									continue;
+								}
 								let standIn = standIns.get(attr);
 								if (!standIn) {
 									standIn = Reflect.apply(

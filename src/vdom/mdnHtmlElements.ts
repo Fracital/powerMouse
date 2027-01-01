@@ -6489,6 +6489,24 @@ export class VirtualHTMLTableCellElement extends VirtualHTMLElement {
 	}
 }
 
+export class VirtualHTMLTableColElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLTableColElement';
+	}
+
+	get span(): number {
+		const n = parseNonNegativeInt(this.getAttribute('span'), 1);
+		if (n === 0) return 1;
+		return n > 1000 ? 1000 : n;
+	}
+
+	set span(value: number) {
+		const raw = Number(value);
+		const n = Number.isFinite(raw) && raw >= 1 ? Math.trunc(raw) : 1;
+		this.setAttribute('span', String(n > 1000 ? 1000 : n));
+	}
+}
+
 export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 	get [Symbol.toStringTag](): string {
 		return 'HTMLDialogElement';
@@ -7864,6 +7882,9 @@ export function createHtmlElementForTag(
 		case 'td':
 		case 'th':
 			return new VirtualHTMLTableCellElement(doc, id, lower);
+		case 'col':
+		case 'colgroup':
+			return new VirtualHTMLTableColElement(doc, id, lower);
 		case 'dialog':
 			return new VirtualHTMLDialogElement(doc, id, lower);
 		case 'details':
