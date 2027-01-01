@@ -12059,6 +12059,62 @@ function querySelectorIn(
 		}
 		const kids = root._childNodes;
 		if (kids.length === 0) return null;
+		const detDoc =
+			root.nodeType !== NODE_TYPE.DOCUMENT_NODE && sel.length <= 256
+				? root._ownerDocument
+				: null;
+		const detVer =
+			detDoc !== null
+				? detDoc._detachedChildVersion +
+					detDoc._detachedClassVersion * 1000003 +
+					detDoc._detachedAttrVersion * 1000033
+				: 0;
+		if (detDoc !== null) {
+			const sCache = detDoc._singleSelectorResultCache;
+			if (sCache !== null) {
+				const entry = sCache.get(root);
+				if (
+					entry !== undefined &&
+					entry.tagVer === detDoc._tagCacheVersion &&
+					entry.classVer === detDoc._classCacheVersion &&
+					entry.idVer === detDoc._fragmentIdCacheVer &&
+					entry.attrVer === detDoc._attrQueryVersion &&
+					entry.detVer === detVer
+				) {
+					const hit = entry.entries.get(sel);
+					if (hit !== undefined) return hit;
+				}
+			}
+		}
+		const storeDetSingle = (result: VirtualElement | null): void => {
+			if (detDoc === null) return;
+			let sCache = detDoc._singleSelectorResultCache;
+			if (sCache === null) {
+				sCache = new WeakMap();
+				detDoc._singleSelectorResultCache = sCache;
+			}
+			let entry = sCache.get(root);
+			if (
+				entry === undefined ||
+				entry.tagVer !== detDoc._tagCacheVersion ||
+				entry.classVer !== detDoc._classCacheVersion ||
+				entry.idVer !== detDoc._fragmentIdCacheVer ||
+				entry.attrVer !== detDoc._attrQueryVersion ||
+				entry.detVer !== detVer
+			) {
+				entry = {
+					tagVer: detDoc._tagCacheVersion,
+					classVer: detDoc._classCacheVersion,
+					idVer: detDoc._fragmentIdCacheVer,
+					attrVer: detDoc._attrQueryVersion,
+					detVer,
+					entries: new Map(),
+				};
+				sCache.set(root, entry);
+			}
+			if (entry.entries.size >= 64) entry.entries.clear();
+			entry.entries.set(sel, result);
+		};
 		const useScratch = !queryScratchInUse;
 		const stack = useScratch ? queryScratchStack : [];
 		if (useScratch) queryScratchInUse = true;
@@ -12080,6 +12136,7 @@ function querySelectorIn(
 								el.localName.length === val.length &&
 								el.localName.toLowerCase() === val)))
 				) {
+					storeDetSingle(el);
 					return el;
 				}
 				const children = el._childNodes;
@@ -12094,6 +12151,7 @@ function querySelectorIn(
 				const cache = kind === 2 ? root._classQueryCache : root._tagQueryCache;
 				if (cache.size < 256) cache.set(val, []);
 			}
+			storeDetSingle(null);
 			return null;
 		} finally {
 			if (useScratch) {
