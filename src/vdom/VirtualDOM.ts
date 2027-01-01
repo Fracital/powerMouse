@@ -2916,10 +2916,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			this._reindexChildren(refIndex);
 		}
 		this._childListVer++;
-		if (this.isConnected) doc._bumpSelectorCache();
-		else {
-			doc._fragmentIdCacheVer++;
-			doc._detachedChildVersion++;
+		if (node.nodeType === NODE_TYPE.ELEMENT_NODE) {
+			if (this.isConnected) doc._bumpSelectorCache();
+			else {
+				doc._fragmentIdCacheVer++;
+				doc._detachedChildVersion++;
+			}
 		}
 		if (wasEmpty) this._ownStyleVer++;
 
@@ -3027,10 +3029,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		child._parentNode = null;
 		this._reindexChildren(idx);
 		this._childListVer++;
-		if (wasConnected) doc._bumpSelectorCache();
-		else {
-			doc._fragmentIdCacheVer++;
-			doc._detachedChildVersion++;
+		if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
+			if (wasConnected) doc._bumpSelectorCache();
+			else {
+				doc._fragmentIdCacheVer++;
+				doc._detachedChildVersion++;
+			}
 		}
 		if (this._childNodes.length === 0) this._ownStyleVer++;
 
