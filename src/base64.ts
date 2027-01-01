@@ -12,19 +12,25 @@ for (let i = 0; i < ALPHABET.length; i++) {
 	VALUES[code] = i;
 }
 
-let alphabetPairs: string[] | null = null;
+const IS_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+const MAX_SCRATCH_BYTES = 262144;
+let alphabetPairU16: Uint16Array | null = null;
+let utf8Decoder: TextDecoder | null = null;
+let encodeScratch: Uint8Array | null = null;
+let encodeScratchU16: Uint16Array | null = null;
 
-function getAlphabetPairs(): string[] {
-	if (alphabetPairs) return alphabetPairs;
-	const pairs = new Array<string>(4096);
+function getAlphabetPairU16(): Uint16Array {
+	if (alphabetPairU16) return alphabetPairU16;
+	const pairs = new Uint16Array(4096);
 	for (let i = 0; i < 64; i++) {
-		const c0 = ALPHABET[i];
+		const c0 = ALPHABET_CODES[i];
 		const base = i << 6;
 		for (let j = 0; j < 64; j++) {
-			pairs[base | j] = c0 + ALPHABET[j];
+			const c1 = ALPHABET_CODES[j];
+			pairs[base | j] = IS_LE ? c0 | (c1 << 8) : (c0 << 8) | c1;
 		}
 	}
-	alphabetPairs = pairs;
+	alphabetPairU16 = pairs;
 	return pairs;
 }
 
@@ -87,24 +93,42 @@ export function encodeBase64(bytes: Uint8Array): string {
 		}
 		return result;
 	}
-	const pairs = getAlphabetPairs();
-	let result = '';
+	const outLen = Math.ceil(len / 3) * 4;
+	let outBytes: Uint8Array;
+	let outU16: Uint16Array;
+	if (encodeScratch && encodeScratch.length >= outLen) {
+		outBytes = encodeScratch;
+		outU16 = encodeScratchU16!;
+	} else {
+		const cap = Math.max(outLen, 1024);
+		outBytes = new Uint8Array(cap);
+		outU16 = new Uint16Array(outBytes.buffer);
+		if (cap <= MAX_SCRATCH_BYTES) {
+			encodeScratch = outBytes;
+			encodeScratchU16 = outU16;
+		}
+	}
+	const pairs = getAlphabetPairU16();
+	let o = 0;
 	for (let i = 0; i < full; i += 3) {
 		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-		result += pairs[n >> 12] + pairs[n & 4095];
+		outU16[o++] = pairs[n >> 12];
+		outU16[o++] = pairs[n & 4095];
 	}
 	if (rem === 1) {
 		const a = bytes[full];
-		result += pairs[((a >> 2) << 6) | ((a & 3) << 4)] + '==';
+		outU16[o++] = pairs[((a >> 2) << 6) | ((a & 3) << 4)];
+		outU16[o] = 0x3d3d;
 	} else if (rem === 2) {
 		const a = bytes[full];
 		const b = bytes[full + 1];
-		result +=
-			pairs[((a >> 2) << 6) | ((a & 3) << 4) | (b >> 4)] +
-			ALPHABET[(b & 15) << 2] +
-			'=';
+		outU16[o++] = pairs[((a >> 2) << 6) | ((a & 3) << 4) | (b >> 4)];
+		const c2 = ALPHABET_CODES[(b & 15) << 2];
+		outU16[o] = IS_LE ? c2 | (61 << 8) : (c2 << 8) | 61;
 	}
-	return result;
+	return (utf8Decoder ??= new TextDecoder('utf-8')).decode(
+		outBytes.subarray(0, outLen),
+	);
 }
 
 export function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
