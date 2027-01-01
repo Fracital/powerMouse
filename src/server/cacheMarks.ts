@@ -65,7 +65,13 @@ export function cacheMarkOf(site: string | null, controller = ''): string {
 		mark = digest('sha256', `${secretPrefix}${site}\n${controller}`)
 			.slice(0, MARK_LENGTH)
 			.replace(B64_URL_RE, toB64UrlChar);
-		if (marks.size >= MAX_MARKS) marks.delete(marks.keys().next().value!);
+		if (marks.size >= MAX_MARKS) {
+			let drop = Math.max(1, MAX_MARKS >> 3);
+			for (const oldest of marks.keys()) {
+				marks.delete(oldest);
+				if (--drop === 0) break;
+			}
+		}
 		marks.set(key, mark);
 	}
 	return mark;

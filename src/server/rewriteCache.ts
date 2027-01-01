@@ -226,8 +226,11 @@ export class RewriteCache {
 					throw err;
 				});
 				if (this.#partitionKeys.size >= 256) {
-					const oldest = this.#partitionKeys.keys().next().value;
-					if (oldest !== undefined) this.#partitionKeys.delete(oldest);
+					let drop = 32;
+					for (const oldest of this.#partitionKeys.keys()) {
+						this.#partitionKeys.delete(oldest);
+						if (--drop === 0) break;
+					}
 				}
 				this.#partitionKeys.set(partition, next);
 				madePromise = next;

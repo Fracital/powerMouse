@@ -186,8 +186,11 @@ function parseOriginURL(origin: string): URL | null {
 		parsed = null;
 	}
 	if (parsedOrigins.size >= MAX_PARSED_ORIGINS) {
-		const oldest = parsedOrigins.keys().next().value;
-		if (oldest !== undefined) parsedOrigins.delete(oldest);
+		let drop = Math.max(1, MAX_PARSED_ORIGINS >> 3);
+		for (const oldest of parsedOrigins.keys()) {
+			parsedOrigins.delete(oldest);
+			if (--drop === 0) break;
+		}
 	}
 	parsedOrigins.set(origin, parsed);
 	return parsed;
