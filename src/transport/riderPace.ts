@@ -65,6 +65,7 @@ export function paceRider(
 	enqueue: (packet: ArrayBuffer) => void,
 ): RiderPace {
 	const held: ArrayBuffer[] = [];
+	const heldTypes: number[] = [];
 	let heldHead = 0;
 	/**
 	 * the UDP streams epoxy opened: a datagram never waits for body readers
@@ -79,8 +80,8 @@ export function paceRider(
 	let quiet: ReturnType<typeof setTimeout> | undefined;
 	/** the relay's INFO comes through take, epoxy's through sent */
 	const credit = new StreamCreditWatch();
-	const hand = (packet: ArrayBuffer) => {
-		if (packet.byteLength > 5 && new Uint8Array(packet, 0, 1)[0] === DATA)
+	const hand = (packet: ArrayBuffer, type: number) => {
+		if (packet.byteLength > 5 && type === DATA)
 			delivered += packet.byteLength - 5;
 		untold += packet.byteLength;
 		enqueue(packet);
@@ -94,12 +95,14 @@ export function paceRider(
 				if (isQuiet) start = delivered - bodiesTaken.bytes;
 				else if (delivered - bodiesTaken.bytes - start >= limit) break;
 				const packet = held[heldHead];
+				const type = heldTypes[heldHead];
 				held[heldHead++] = undefined!;
 				if (heldHead === held.length) {
 					held.length = 0;
+					heldTypes.length = 0;
 					heldHead = 0;
 				}
-				hand(packet);
+				hand(packet, type);
 			}
 		}
 		const empty = heldHead === held.length;
@@ -122,18 +125,21 @@ export function paceRider(
 			if (over) return;
 			for (let i = 0; i < packets.length; i++) {
 				const packet = packets[i];
+				let type = -1;
 				if (packet.byteLength >= 5) {
 					const bytes = new Uint8Array(packet, 0, 5);
+					type = bytes[0];
 					const id = streamOf(bytes);
 					// (its first on stream 0: the relay's INFO, or a v1 relay's CONTINUE)
 					if (!id) credit.fromServer(new Uint8Array(packet));
 					else if (udp.size && udp.has(id)) {
-						if (bytes[0] === CLOSE) udp.delete(id);
-						hand(packet);
+						if (type === CLOSE) udp.delete(id);
+						hand(packet, type);
 						continue;
 					}
 				}
 				held.push(packet);
+				heldTypes.push(type);
 			}
 			pass();
 		},
@@ -156,6 +162,7 @@ export function paceRider(
 				if (handing) enqueue(packet);
 			}
 			held.length = 0;
+			heldTypes.length = 0;
 			heldHead = 0;
 		},
 	};
