@@ -1716,7 +1716,8 @@ function shellSites(
 	routed?: string,
 	directory?: string,
 ): SiteFacts[] {
-	const hosts = [url.url.hostname];
+	const host = url.url.hostname;
+	let topHost = '';
 	if (routed !== undefined && directory !== undefined) {
 		let pathname = fastPathnameOf(routed);
 		if (pathname === null) {
@@ -1728,16 +1729,15 @@ function shellSites(
 		}
 		if (pathname !== null) {
 			const top = nestedTopOf(pathname, directory, url.codec);
-			if (top) {
-				const topHost = hostOf(top);
-				if (topHost) hosts.push(topHost);
-			}
+			if (top) topHost = hostOf(top) ?? '';
 		}
 	}
 	const sites: SiteFacts[] = [];
-	for (const host of new Set(hosts)) {
-		const facts = siteFacts(host, { getDomain, getPublicSuffix });
-		if (facts) sites.push(facts);
+	const facts = siteFacts(host, { getDomain, getPublicSuffix });
+	if (facts) sites.push(facts);
+	if (topHost && topHost !== host) {
+		const topFacts = siteFacts(topHost, { getDomain, getPublicSuffix });
+		if (topFacts) sites.push(topFacts);
 	}
 	return sites;
 }
@@ -3048,7 +3048,7 @@ function genericForward(
 		const unauthorized = !!previousHop?.unauthorized;
 		if (unauthorized) requestHeaders.delete('authorization');
 		// the hosts whose cookies the chain changed the jar with (JAR_MARKER)
-		const jarHosts = [...(previousHop?.jar ?? [])];
+		const jarHosts = previousHop?.jar ? previousHop.jar.slice() : [];
 		const carried = previousHop?.referer;
 		// (a document of an opaque origin, one the page sandboxed without
 		// allow-same-origin, is no referrer of anything)

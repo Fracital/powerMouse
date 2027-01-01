@@ -13838,32 +13838,34 @@ export class VdomWorkerRuntime {
 				) {
 					const removedNode = this.doc?.getNodeById(ev.childId);
 					if (removedNode) {
-						const stack: VirtualNode[] = [...removedNode.childNodes];
-						if (
-							removedNode instanceof VirtualElement &&
-							removedNode._vdomShadowRoot
-						) {
-							for (
-								let i = 0;
-								i < removedNode._vdomShadowRoot.childNodes.length;
-								i++
-							) {
-								stack.push(removedNode._vdomShadowRoot.childNodes[i]);
+						const shadow =
+							removedNode instanceof VirtualElement
+								? removedNode._vdomShadowRoot
+								: null;
+						const childLen = removedNode.childNodes.length;
+						const shadowLen = shadow ? shadow.childNodes.length : 0;
+						if (childLen > 0 || shadowLen > 0) {
+							const stack: VirtualNode[] =
+								childLen > 0 ? removedNode.childNodes.slice() : [];
+							if (shadow && shadowLen > 0) {
+								for (let i = 0; i < shadowLen; i++) {
+									stack.push(shadow.childNodes[i]);
+								}
 							}
-						}
-						while (stack.length > 0) {
-							const cur = stack.pop()!;
-							cleanupRemovedNodeId(cur.nodeId);
-							for (let i = 0; i < cur.childNodes.length; i++) {
-								stack.push(cur.childNodes[i]);
-							}
-							if (cur instanceof VirtualElement && cur._vdomShadowRoot) {
-								for (
-									let i = 0;
-									i < cur._vdomShadowRoot.childNodes.length;
-									i++
-								) {
-									stack.push(cur._vdomShadowRoot.childNodes[i]);
+							while (stack.length > 0) {
+								const cur = stack.pop()!;
+								cleanupRemovedNodeId(cur.nodeId);
+								for (let i = 0; i < cur.childNodes.length; i++) {
+									stack.push(cur.childNodes[i]);
+								}
+								if (cur instanceof VirtualElement && cur._vdomShadowRoot) {
+									for (
+										let i = 0;
+										i < cur._vdomShadowRoot.childNodes.length;
+										i++
+									) {
+										stack.push(cur._vdomShadowRoot.childNodes[i]);
+									}
 								}
 							}
 						}
