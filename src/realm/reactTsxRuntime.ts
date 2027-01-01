@@ -349,9 +349,14 @@ function scanLeadingDirectives(source: string): DirectiveScanResult {
 		// Optional trailing spaces and semicolon.
 		while (j < n && (source.charCodeAt(j) === 32 || source.charCodeAt(j) === 9))
 			j++;
-		if (j < n && source.charCodeAt(j) === 59) j++;
-		// Must be followed by newline, comment, or EOF to be a directive statement.
+		let hadSemicolon = false;
+		if (j < n && source.charCodeAt(j) === 59) {
+			hadSemicolon = true;
+			j++;
+		}
+		// Without a semicolon, must be followed by newline, comment, or EOF (ASI).
 		if (
+			!hadSemicolon &&
 			j < n &&
 			source.charCodeAt(j) !== 10 &&
 			source.charCodeAt(j) !== 13 &&
