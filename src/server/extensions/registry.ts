@@ -2562,7 +2562,14 @@ export class ExtensionRegistry {
 					`storage.${call} is not a call.`,
 				);
 		}
-		if (Object.keys(changes).length) {
+		let hasChanges = false;
+		for (const k in changes) {
+			if (Object.prototype.hasOwnProperty.call(changes, k)) {
+				hasChanges = true;
+				break;
+			}
+		}
+		if (hasChanges) {
 			// the promise the extension awaits resolves once this committed,
 			// and onChanged is told after it
 			if (area !== 'session')

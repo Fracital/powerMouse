@@ -517,6 +517,13 @@ function readScriptAttr(attrs: string, attrName: string): string | null {
 	return m ? decodeBasicHtmlAttr(m[1] ?? m[2] ?? m[3] ?? '') : null;
 }
 
+function hasOwnKey(obj: object): boolean {
+	for (const k in obj) {
+		if (Object.prototype.hasOwnProperty.call(obj, k)) return true;
+	}
+	return false;
+}
+
 /**
  * Return false when `state.heap` holds closures, DOM event listeners, timers,
  * or non-JSON globals that SW iframe mode cannot resurrect directly.
@@ -541,7 +548,7 @@ export function swCanHydrateSsrState(
 	if (
 		heap.fnSources &&
 		typeof heap.fnSources === 'object' &&
-		Object.keys(heap.fnSources as Record<string, unknown>).length > 0
+		hasOwnKey(heap.fnSources)
 	) {
 		return false;
 	}
@@ -715,13 +722,11 @@ export function injectSwSsrHydrationBootstrap(
 		baseUrl,
 	);
 
-	const hasGlobals = state.globals && Object.keys(state.globals).length > 0;
+	const hasGlobals = state.globals && hasOwnKey(state.globals);
 	const hasLocal =
-		state.storage?.localStorage &&
-		Object.keys(state.storage.localStorage).length > 0;
+		state.storage?.localStorage && hasOwnKey(state.storage.localStorage);
 	const hasSession =
-		state.storage?.sessionStorage &&
-		Object.keys(state.storage.sessionStorage).length > 0;
+		state.storage?.sessionStorage && hasOwnKey(state.storage.sessionStorage);
 	const hasCookies = Array.isArray(state.cookies) && state.cookies.length > 0;
 	if (!hasGlobals && !hasLocal && !hasSession && !hasCookies) {
 		return neutralizedHtml;

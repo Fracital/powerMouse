@@ -13,16 +13,24 @@ import { rememberUpgradeInsecure, upgradesInsecure } from './insecureRequests';
  * navigations find it there too. `referrer`: the parent's routed URL on
  * this worker's origin; `top`: the main frame's origin (a nested route's).
  */
+function hasOwnKey(obj: object): boolean {
+	for (const k in obj) {
+		if (Object.prototype.hasOwnProperty.call(obj, k)) return true;
+	}
+	return false;
+}
+
 export async function contextDeparture(
 	referrer: string | null,
 	top: string | null,
 	directory: string,
 ): Promise<SiteContext | undefined> {
 	const hints = await departingHints(referrer, top, directory);
+	const hasHints = hasOwnKey(hints);
 	const upgradeInsecure = !!referrer && upgradesInsecure(undefined, referrer);
-	if (!Object.keys(hints).length && !upgradeInsecure) return undefined;
+	if (!hasHints && !upgradeInsecure) return undefined;
 	return {
-		...(Object.keys(hints).length ? { hints } : {}),
+		...(hasHints ? { hints } : {}),
 		...(upgradeInsecure ? { upgradeInsecure } : {}),
 	};
 }

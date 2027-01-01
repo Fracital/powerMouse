@@ -28,6 +28,13 @@ import { keepValue, keptValue } from './permissions';
 /** how long an automatic sign-in keeps the site from another (Chrome's embargo) */
 const QUIET_MS = 10 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
+
+function hasOwnKey(obj: object): boolean {
+	for (const k in obj) {
+		if (Object.prototype.hasOwnProperty.call(obj, k)) return true;
+	}
+	return false;
+}
 /** how long the site's requests fail after the first, second, ... chooser the user closed */
 const COOLDOWNS = [2 * HOUR, 24 * HOUR, 7 * 24 * HOUR, 28 * 24 * HOUR];
 /** maximum number of returning accounts kept per (top, rp, idp) */
@@ -145,7 +152,7 @@ export async function identityDone(
 			delete accounts[account];
 			await keepValue(
 				accountsKey(top, rp, idp),
-				Object.keys(accounts).length ? accounts : undefined,
+				hasOwnKey(accounts) ? accounts : undefined,
 			);
 			break;
 		}
