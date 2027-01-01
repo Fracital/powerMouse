@@ -53,6 +53,8 @@ test('drawImage 1:1 Porter-Duff u32 fast paths match _blendPixel across empty, o
 		'source-in',
 		'source-out',
 		'source-atop',
+		'destination-atop',
+		'xor',
 	]) {
 		for (const ga of [0.5, 1]) {
 			const make = () => {
