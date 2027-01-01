@@ -2003,8 +2003,12 @@ export class ShadowFrame {
 			const seeded = this.getInitialLocalStorage(origin);
 			if (seeded && typeof seeded === 'object') {
 				bucket = new Map<string, string>();
-				for (const [k, v] of Object.entries(seeded)) {
-					if (typeof v === 'string') bucket.set(k, v);
+				const hasOwn = Object.prototype.hasOwnProperty;
+				for (const k in seeded) {
+					if (hasOwn.call(seeded, k)) {
+						const v = seeded[k];
+						if (typeof v === 'string') bucket.set(k, v);
+					}
 				}
 				this.localStorageCache.set(origin, bucket);
 			}
@@ -2029,8 +2033,12 @@ export class ShadowFrame {
 				const seeded = this.getInitialLocalStorage(origin);
 				if (seeded && typeof seeded === 'object') {
 					bucket = new Map<string, string>();
-					for (const [k, v] of Object.entries(seeded)) {
-						if (typeof v === 'string') bucket.set(k, v);
+					const hasOwn = Object.prototype.hasOwnProperty;
+					for (const k in seeded) {
+						if (hasOwn.call(seeded, k)) {
+							const v = seeded[k];
+							if (typeof v === 'string') bucket.set(k, v);
+						}
 					}
 				}
 			}
@@ -2628,9 +2636,13 @@ export class ShadowFrame {
 			this.currentCookies = snapshotCookies;
 		}
 		if (snapshotLocalStorage && nextOrigin && nextOrigin !== 'null') {
-			for (const [k, v] of Object.entries(snapshotLocalStorage)) {
-				if (typeof v === 'string') {
-					this.recordLocalStorageEntry(nextOrigin, k, v);
+			const hasOwn = Object.prototype.hasOwnProperty;
+			for (const k in snapshotLocalStorage) {
+				if (hasOwn.call(snapshotLocalStorage, k)) {
+					const v = snapshotLocalStorage[k];
+					if (typeof v === 'string') {
+						this.recordLocalStorageEntry(nextOrigin, k, v);
+					}
 				}
 			}
 		}
@@ -2739,11 +2751,14 @@ export class ShadowFrame {
 			nextOrigin &&
 			nextOrigin !== 'null'
 		) {
-			for (const [k, v] of Object.entries(
-				snapshot.localStorage as Record<string, unknown>,
-			)) {
-				if (typeof v === 'string') {
-					this.recordLocalStorageEntry(nextOrigin, k, v);
+			const localStorage = snapshot.localStorage as Record<string, unknown>;
+			const hasOwn = Object.prototype.hasOwnProperty;
+			for (const k in localStorage) {
+				if (hasOwn.call(localStorage, k)) {
+					const v = localStorage[k];
+					if (typeof v === 'string') {
+						this.recordLocalStorageEntry(nextOrigin, k, v);
+					}
 				}
 			}
 		}

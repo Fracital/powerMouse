@@ -10667,30 +10667,31 @@ export class VdomWorkerRuntime {
 				scopes?: unknown;
 			};
 			if (!parsed || typeof parsed !== 'object') return;
+			const hasOwn = Object.prototype.hasOwnProperty;
 			if (parsed.imports && typeof parsed.imports === 'object') {
-				for (const [spec, target] of Object.entries(
-					parsed.imports as Record<string, unknown>,
-				)) {
+				const imports = parsed.imports as Record<string, unknown>;
+				for (const spec in imports) {
+					if (!hasOwn.call(imports, spec)) continue;
+					const target = imports[spec];
 					if (typeof target === 'string') {
 						this.importMap.imports[spec] = resolveUrlAgainst(target, this.url);
 					}
 				}
 			}
 			if (parsed.scopes && typeof parsed.scopes === 'object') {
-				for (const [scopePrefix, scopeEntries] of Object.entries(
-					parsed.scopes as Record<string, unknown>,
-				)) {
+				const scopes = parsed.scopes as Record<string, unknown>;
+				for (const scopePrefix in scopes) {
+					if (!hasOwn.call(scopes, scopePrefix)) continue;
+					const scopeEntries = scopes[scopePrefix];
 					if (!scopeEntries || typeof scopeEntries !== 'object') continue;
 					const resolvedScope = resolveUrlAgainst(scopePrefix, this.url);
-					const targetMap = Object.prototype.hasOwnProperty.call(
-						this.importMap.scopes,
-						resolvedScope,
-					)
+					const targetMap = hasOwn.call(this.importMap.scopes, resolvedScope)
 						? this.importMap.scopes[resolvedScope]
 						: (this.importMap.scopes[resolvedScope] = Object.create(null));
-					for (const [spec, target] of Object.entries(
-						scopeEntries as Record<string, unknown>,
-					)) {
+					const entries = scopeEntries as Record<string, unknown>;
+					for (const spec in entries) {
+						if (!hasOwn.call(entries, spec)) continue;
+						const target = entries[spec];
 						if (typeof target === 'string') {
 							targetMap[spec] = resolveUrlAgainst(target, this.url);
 						}
