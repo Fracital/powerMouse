@@ -55,14 +55,14 @@ test('sourceMatches enforces scheme upgrades, self WebSocket rules, and wildcard
 		false,
 	);
 
-	// Scheme-only sources: http upgrades to https (not ws/wss), ws upgrades to wss
+	// Scheme-only sources: http upgrades to https/ws/wss per CSP3, ws upgrades to wss
 	assert.equal(
 		sourceMatches('http:', new URL('https://other.example/x'), httpSelf),
 		true,
 	);
 	assert.equal(
 		sourceMatches('http:', new URL('ws://other.example/x'), httpSelf),
-		false,
+		true,
 	);
 	assert.equal(
 		sourceMatches('ws:', new URL('wss://other.example/x'), httpSelf),
