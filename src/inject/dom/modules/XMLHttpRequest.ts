@@ -37,6 +37,11 @@ import type { ResponseParser } from '../xhrParse';
 import BlobDocumentsModule from './BlobDocuments';
 import SyncModule from './Sync';
 
+function stripHash(href: string): string {
+	const at = href.indexOf('#');
+	return at === -1 ? href : href.slice(0, at);
+}
+
 function isInvalidByteHeaderName(name: string): boolean {
 	const len = name.length;
 	if (len === 0) return true;
@@ -956,16 +961,14 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 				this.#credentialed = null;
 				if (target.username !== '' || target.password !== '') {
 					const userinfo = `${target.username}:${target.password}`;
-					const shown = new URL(target.href);
-					shown.hash = '';
+					const shown = stripHash(target.href);
 					target.username = '';
 					target.password = '';
-					const plain = new URL(target.href);
-					plain.hash = '';
-					this.#credentialed = { shown: shown.href, plain: plain.href };
+					const plain = stripHash(target.href);
+					this.#credentialed = { shown, plain };
 					// with the URL they are for: the browser sends the header again
 					// on a redirect's next hop, which natively has none
-					this.#urlCredentials = `${userinfo} ${plain.href}`;
+					this.#urlCredentials = `${userinfo} ${plain}`;
 				}
 
 				// mixed content: a synchronous request reaches the worker without
@@ -989,9 +992,7 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 					if (mixed?.action === 'upgrade') sent = mixed.url;
 				}
 
-				const shown = new URL(sent.href);
-				shown.hash = '';
-				this.#sentURL = shown.href;
+				this.#sentURL = stripHash(sent.href);
 				reportOnly(that.client, sent, 1);
 				this.#fetch(routeXHR(new StompURL(sent, that.client.url)), options);
 			}
