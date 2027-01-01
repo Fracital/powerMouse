@@ -234,10 +234,11 @@ export default class ReflectionModule extends Module<Client> {
 		const inNativeOrder = (keys: PropertyKey[]) => {
 			for (const [name, after] of moduleClient.globalKeyAfter) {
 				const at = keys.indexOf(name);
+				if (at === -1) continue;
 				const before = keys.indexOf(after);
-				if (at === -1 || before === -1 || at === before + 1) continue;
+				if (before === -1 || at === before + 1) continue;
 				keys.splice(at, 1);
-				keys.splice(keys.indexOf(after) + 1, 0, name);
+				keys.splice(at < before ? before : before + 1, 0, name);
 			}
 			return keys;
 		};
@@ -348,16 +349,22 @@ export default class ReflectionModule extends Module<Client> {
 				(target, that, args) => {
 					const result = Reflect.apply(target, that, args) as unknown[];
 					if (!windowLike(args[0])) return result;
-					const keys = Object.keys(args[0] as object);
-					return result.map((entry, index) => {
-						const key =
-							name === 'entries'
-								? (entry as [string, unknown])[0]
-								: keys[index];
-						return name === 'entries'
-							? [key, api().get((entry as [string, unknown])[1], key, args[0])]
-							: api().get(entry, key, args[0]);
-					});
+					const len = result.length;
+					const out = new Array<unknown>(len);
+					const access = api();
+					const obj = args[0];
+					if (name === 'entries') {
+						for (let i = 0; i < len; i++) {
+							const entry = result[i] as [string, unknown];
+							const key = entry[0];
+							out[i] = [key, access.get(entry[1], key, obj)];
+						}
+					} else {
+						const keys = Object.keys(obj as object);
+						for (let i = 0; i < len; i++)
+							out[i] = access.get(result[i], keys[i], obj);
+					}
+					return out;
 				},
 			);
 
@@ -436,7 +443,18 @@ export default class ReflectionModule extends Module<Client> {
 				(target, that, args) => {
 					const keys = Reflect.apply(target, that, args) as PropertyKey[];
 					if (args[0] === global) inNativeOrder(keys);
-					return ours(args[0]) ? keys.filter((key) => !hidden.has(key)) : keys;
+					if (!ours(args[0])) return keys;
+					for (let i = 0; i < keys.length; i++) {
+						if (hidden.has(keys[i])) {
+							const out = keys.slice(0, i);
+							for (let j = i + 1; j < keys.length; j++) {
+								const key = keys[j];
+								if (!hidden.has(key)) out.push(key);
+							}
+							return out;
+						}
+					}
+					return keys;
 				},
 			);
 		for (const name of ['hasOwnProperty', 'propertyIsEnumerable'] as const)
