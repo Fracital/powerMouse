@@ -1192,6 +1192,9 @@ function defaultUniformValue(type: number): unknown {
 }
 
 function toUint8View(data: ArrayBufferView | ArrayBuffer): Uint8Array {
+	if (data instanceof Uint8Array) {
+		return data;
+	}
 	if (data instanceof ArrayBuffer) {
 		return new Uint8Array(data);
 	}
@@ -2041,11 +2044,14 @@ export class VirtualWebGLRenderingContext {
 			const byteLen =
 				length > 0 ? length * elemBytes : sizeOrData.byteLength - startByte;
 			const len = Math.max(0, byteLen);
-			const slice = new Uint8Array(
-				sizeOrData.buffer,
-				sizeOrData.byteOffset + startByte,
-				len,
-			);
+			const slice =
+				srcOffset === 0 && length === 0 && sizeOrData instanceof Uint8Array
+					? sizeOrData
+					: new Uint8Array(
+							sizeOrData.buffer,
+							sizeOrData.byteOffset + startByte,
+							len,
+						);
 			if (buf._data.byteLength === len) {
 				buf._data.set(slice);
 			} else {
@@ -2096,11 +2102,14 @@ export class VirtualWebGLRenderingContext {
 				this._setError(GL_CONSTANTS.INVALID_VALUE);
 				return;
 			}
-			bytes = new Uint8Array(
-				srcData.buffer,
-				srcData.byteOffset + startByte,
-				byteLen,
-			);
+			bytes =
+				srcOffset === 0 && length === 0 && srcData instanceof Uint8Array
+					? srcData
+					: new Uint8Array(
+							srcData.buffer,
+							srcData.byteOffset + startByte,
+							byteLen,
+						);
 		} else {
 			bytes = new Uint8Array(srcData);
 		}
