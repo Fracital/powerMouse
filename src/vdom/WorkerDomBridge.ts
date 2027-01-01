@@ -15376,24 +15376,52 @@ export function installWorkerDomGlobals(
 			viewportHeight = height;
 			if (dpr !== undefined) devicePixelRatio = dpr;
 			styleEngine.setMediaEnv({ width, height, dpr: devicePixelRatio });
-			for (const entry of Array.from(trackedMediaQueries)) {
-				const nextMatches = entry.evalMatches();
-				if (nextMatches === entry.lastMatches) continue;
-				entry.lastMatches = nextMatches;
-				const ev = new VirtualEvent('change');
-				Object.defineProperties(ev, {
-					media: { value: entry.mql.media, enumerable: true },
-					matches: { value: nextMatches, enumerable: true },
-				});
-				try {
-					entry.mqlEvents.dispatchEvent(ev);
-				} catch {
-					// Isolate MediaQueryList listener errors during viewport updates.
-				}
-				try {
-					entry.mql.onchange?.call(entry.mql, ev);
-				} catch {
-					// Isolate MediaQueryList onchange handler errors during viewport updates.
+			const mqSize = trackedMediaQueries.size;
+			if (mqSize > 0) {
+				if (mqSize === 1) {
+					const entry = trackedMediaQueries.values().next().value;
+					if (entry) {
+						const nextMatches = entry.evalMatches();
+						if (nextMatches !== entry.lastMatches) {
+							entry.lastMatches = nextMatches;
+							const ev = new VirtualEvent('change');
+							Object.defineProperties(ev, {
+								media: { value: entry.mql.media, enumerable: true },
+								matches: { value: nextMatches, enumerable: true },
+							});
+							try {
+								entry.mqlEvents.dispatchEvent(ev);
+							} catch {
+								// Isolate MediaQueryList listener errors during viewport updates.
+							}
+							try {
+								entry.mql.onchange?.call(entry.mql, ev);
+							} catch {
+								// Isolate MediaQueryList onchange handler errors during viewport updates.
+							}
+						}
+					}
+				} else {
+					for (const entry of Array.from(trackedMediaQueries)) {
+						const nextMatches = entry.evalMatches();
+						if (nextMatches === entry.lastMatches) continue;
+						entry.lastMatches = nextMatches;
+						const ev = new VirtualEvent('change');
+						Object.defineProperties(ev, {
+							media: { value: entry.mql.media, enumerable: true },
+							matches: { value: nextMatches, enumerable: true },
+						});
+						try {
+							entry.mqlEvents.dispatchEvent(ev);
+						} catch {
+							// Isolate MediaQueryList listener errors during viewport updates.
+						}
+						try {
+							entry.mql.onchange?.call(entry.mql, ev);
+						} catch {
+							// Isolate MediaQueryList onchange handler errors during viewport updates.
+						}
+					}
 				}
 			}
 			scheduleLayoutObserverPoll();
