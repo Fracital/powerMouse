@@ -55,7 +55,45 @@ export interface Allowlist {
 	origins: string[];
 }
 
+function fastHttpOrigin(text: string, allowWildcard: boolean): string | null {
+	let hostStart: number;
+	if (text.startsWith('https://')) hostStart = 8;
+	else if (text.startsWith('http://')) hostStart = 7;
+	else return null;
+	let i = hostStart;
+	if (
+		allowWildcard &&
+		text.charCodeAt(i) === 42 &&
+		text.charCodeAt(i + 1) === 46
+	)
+		i += 2;
+	const dnsStart = i;
+	const len = text.length;
+	let labelStart = i;
+	let prev = 0;
+	for (; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) {
+			if (i === labelStart || prev === 45) return null;
+			labelStart = i + 1;
+		} else if (c === 45) {
+			if (i === labelStart) return null;
+		} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) {
+			return null;
+		}
+		prev = c;
+	}
+	if (i === dnsStart || i === labelStart || prev === 45) return null;
+	const lastChar = text.charCodeAt(labelStart);
+	// Require final label to start with [a-z] so numeric/IPv4 hosts use URL parser.
+	if (lastChar < 97 || lastChar > 122) return null;
+	return i === len ? text : text.slice(0, i);
+}
+
 function originPattern(text: string): string | null {
+	const fast = fastHttpOrigin(text, true);
+	if (fast !== null) return fast;
 	try {
 		const hasWildcard = text.includes('://*.');
 		const url = new URL(
@@ -217,23 +255,36 @@ export function parseAllowAttribute(
 /** a `<meta http-equiv="delegate-ch">` content: each hint with the origins it is delegated to */
 export function parseDelegateCH(value: string): Map<string, string[]> {
 	const delegated = new Map<string, string[]>();
-	for (const entry of value.toLowerCase().split(';')) {
-		const parts = entry.trim().split(WS_RE);
+	const lower = value.toLowerCase();
+	let start = 0;
+	while (start <= lower.length) {
+		const semi = lower.indexOf(';', start);
+		const end = semi === -1 ? lower.length : semi;
+		const parts = lower.slice(start, end).trim().split(WS_RE);
 		const hint = parts[0];
-		if (!hint || !isHintName(hint)) continue;
-		const valid: string[] = [];
-		for (let i = 1; i < parts.length; i++) {
-			try {
-				const url = new URL(parts[i]);
-				if (url.protocol === 'http:' || url.protocol === 'https:')
-					valid.push(url.origin);
-			} catch (error) {
-				// an invalid origin is dropped
+		if (hint && isHintName(hint)) {
+			const valid: string[] = [];
+			for (let i = 1; i < parts.length; i++) {
+				const token = parts[i];
+				const fast = fastHttpOrigin(token, false);
+				if (fast !== null) {
+					valid.push(fast);
+					continue;
+				}
+				try {
+					const url = new URL(token);
+					if (url.protocol === 'http:' || url.protocol === 'https:')
+						valid.push(url.origin);
+				} catch (error) {
+					// an invalid origin is dropped
+				}
 			}
+			const existing = delegated.get(hint);
+			if (!existing) delegated.set(hint, valid);
+			else for (let i = 0; i < valid.length; i++) existing.push(valid[i]);
 		}
-		const existing = delegated.get(hint);
-		if (!existing) delegated.set(hint, valid);
-		else for (let i = 0; i < valid.length; i++) existing.push(valid[i]);
+		if (semi === -1) break;
+		start = semi + 1;
 	}
 	return delegated;
 }
