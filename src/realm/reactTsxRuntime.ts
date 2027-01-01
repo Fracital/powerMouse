@@ -2750,21 +2750,27 @@ class TsxTransformer {
 		extraProps: Array<{ name: string; value: string }>,
 		allowNullWhenEmpty: boolean,
 	): string {
-		const hasSpread = attrs.some((a) => a.kind === 'spread');
+		let body = '';
+		let hasSpread = false;
+		for (let i = 0; i < attrs.length; i++) {
+			const a = attrs[i];
+			if (a.kind === 'spread') {
+				hasSpread = true;
+				break;
+			}
+			const pair = `${this.formatPropKey(a.name)}: ${a.value}`;
+			body = body ? `${body}, ${pair}` : pair;
+		}
 		if (!hasSpread) {
-			const pairs: string[] = [];
-			for (const a of attrs) {
-				if (a.kind === 'prop') {
-					pairs.push(`${this.formatPropKey(a.name)}: ${a.value}`);
-				}
+			for (let i = 0; i < extraProps.length; i++) {
+				const ep = extraProps[i];
+				const pair = `${this.formatPropKey(ep.name)}: ${ep.value}`;
+				body = body ? `${body}, ${pair}` : pair;
 			}
-			for (const ep of extraProps) {
-				pairs.push(`${this.formatPropKey(ep.name)}: ${ep.value}`);
-			}
-			if (pairs.length === 0) {
+			if (!body) {
 				return allowNullWhenEmpty ? 'null' : '{}';
 			}
-			return `{ ${pairs.join(', ')} }`;
+			return `{ ${body} }`;
 		}
 
 		// Use Object.assign({}, ...) so output executes cleanly in BytecodeEngine Tier 1 & Tier 2 JIT.
@@ -2846,10 +2852,16 @@ class TsxTransformer {
 			}
 		}
 
-		const filteredAttrs =
-			keyIndex !== -1 && !spreadAfterKey
-				? attrs.filter((_, i) => i !== keyIndex)
-				: attrs;
+		let filteredAttrs = attrs;
+		if (keyIndex !== -1 && !spreadAfterKey) {
+			const n = attrs.length;
+			const next = new Array(n - 1);
+			let w = 0;
+			for (let i = 0; i < n; i++) {
+				if (i !== keyIndex) next[w++] = attrs[i];
+			}
+			filteredAttrs = next;
+		}
 
 		const extraProps: Array<{ name: string; value: string }> = [];
 		const isStaticChildren = children.length > 1;

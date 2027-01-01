@@ -1367,7 +1367,9 @@ export class VirtualURLSearchParams {
 	}
 
 	sort(): void {
-		this.#entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+		if (this.#entries.length > 1) {
+			this.#entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+		}
 		this.#notify();
 	}
 
@@ -2001,7 +2003,7 @@ export class VirtualHeaders {
 		if (this.#setCookies.length > 0) {
 			keys.push('set-cookie');
 		}
-		keys.sort();
+		if (keys.length > 1) keys.sort();
 		const pairs: Array<[string, string]> = [];
 		for (const key of keys) {
 			if (key === 'set-cookie') {
@@ -2127,7 +2129,11 @@ export class VirtualFormData {
 
 	has(name: string): boolean {
 		const target = String(name);
-		return this.#entries.some(([k]) => k === target);
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			if (entries[i][0] === target) return true;
+		}
+		return false;
 	}
 
 	set(name: string, value: string | VirtualBlob, filename?: string): void {

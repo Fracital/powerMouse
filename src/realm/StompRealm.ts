@@ -2838,26 +2838,32 @@ function transformClassicCompartmentScript(
 		return code;
 	}
 
-	edits.sort((a, b) => a.start - b.start);
+	const editLen = edits.length;
 	let rewritten: string;
-	if (edits.length === 0) {
+	if (editLen === 0) {
 		rewritten = body;
+	} else if (editLen === 1) {
+		const edit = edits[0];
+		rewritten =
+			(edit.start > 0 ? sliceCodeUnitView(body, bodyView, 0, edit.start) : '') +
+			edit.text +
+			(edit.end < n ? sliceCodeUnitView(body, bodyView, edit.end, n) : '');
 	} else {
-		const chunks: string[] = [];
+		edits.sort((a, b) => a.start - b.start);
+		rewritten = '';
 		let cursor = 0;
-		for (let ei = 0; ei < edits.length; ei++) {
+		for (let ei = 0; ei < editLen; ei++) {
 			const edit = edits[ei];
 			if (edit.start < cursor) continue;
 			if (edit.start > cursor) {
-				chunks.push(sliceCodeUnitView(body, bodyView, cursor, edit.start));
+				rewritten += sliceCodeUnitView(body, bodyView, cursor, edit.start);
 			}
-			if (edit.text.length > 0) chunks.push(edit.text);
+			if (edit.text.length > 0) rewritten += edit.text;
 			cursor = edit.end;
 		}
 		if (cursor < n) {
-			chunks.push(sliceCodeUnitView(body, bodyView, cursor, n));
+			rewritten += sliceCodeUnitView(body, bodyView, cursor, n);
 		}
-		rewritten = joinChunks(chunks);
 	}
 
 	const hoistPrefix =

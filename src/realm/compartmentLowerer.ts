@@ -3723,7 +3723,9 @@ export function lowerCompartmentScript(
 
 	// Sort all edits once and slice per range via binary search (O(log E + K))
 	// instead of O(E log E) filter+sort per hoisted function.
-	allEdits.sort((a, b) => a.start - b.start || a.end - b.end);
+	if (allEdits.length > 1) {
+		allEdits.sort((a, b) => a.start - b.start || a.end - b.end);
+	}
 
 	const lowerBoundEdits = (startOffset: number): number => {
 		let lo = 0;
@@ -4061,17 +4063,26 @@ export function rewriteTypeofDocumentAll(code: string): string {
 		});
 	}
 
-	if (edits.length === 0) return code;
+	const editLen = edits.length;
+	if (editLen === 0) return code;
+	if (editLen === 1) {
+		const edit = edits[0];
+		return (
+			code.slice(0, edit.start) +
+			edit.text +
+			(edit.end < code.length ? code.slice(edit.end) : '')
+		);
+	}
 	edits.sort((a, b) => a.start - b.start || a.end - b.end);
-	const out: string[] = [];
+	let out = '';
 	let cursor = 0;
-	for (let k = 0; k < edits.length; k++) {
+	for (let k = 0; k < editLen; k++) {
 		const edit = edits[k];
 		if (edit.start < cursor) continue;
-		if (edit.start > cursor) out.push(code.slice(cursor, edit.start));
-		out.push(edit.text);
+		if (edit.start > cursor) out += code.slice(cursor, edit.start);
+		out += edit.text;
 		cursor = edit.end;
 	}
-	if (cursor < code.length) out.push(code.slice(cursor));
-	return out.join('');
+	if (cursor < code.length) out += code.slice(cursor);
+	return out;
 }
