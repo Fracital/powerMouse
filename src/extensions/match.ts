@@ -48,14 +48,20 @@ export function patternToRegExp(pattern: string): RegExp | null {
 }
 
 const SIMPLE_URL_RE =
-	/^https?:\/\/(?:[a-z0-9-]+\.)*[a-z][a-z0-9-]*\/[a-zA-Z0-9\-._~:/?[\]@!$&'()*+,;=%]*$/;
+	/^https?:\/\/(?:[a-z0-9-]+\.)*[a-z][a-z0-9-]*(?::([1-9]\d{0,4}))?\/[a-zA-Z0-9\-._~:/?[\]@!$&'()*+,;=%]*$/;
 
 /** the URL as match patterns read it: no fragment, no credentials */
 function bare(url: string): string | null {
 	const hash = url.indexOf('#');
 	const candidate = hash === -1 ? url : url.slice(0, hash);
-	if (SIMPLE_URL_RE.test(candidate) && !candidate.includes('/.'))
-		return candidate;
+	const m = SIMPLE_URL_RE.exec(candidate);
+	if (m && !candidate.includes('/.')) {
+		const port = m[1];
+		if (!port) return candidate;
+		const n = +port;
+		if (n <= 65535 && n !== (candidate.charCodeAt(4) === 115 ? 443 : 80))
+			return candidate;
+	}
 	try {
 		const parsed = new URL(url);
 		return `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}`;
