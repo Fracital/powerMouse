@@ -2032,21 +2032,30 @@ function hitTestSubtreeElements(
 			) {
 				continue;
 			}
-			const display = child.style
-				.getPropertyValue('display')
-				.trim()
-				.toLowerCase();
-			if (display === 'none') continue;
+			const rawDisplay = child.style.getPropertyValue('display');
+			if (
+				rawDisplay.length >= 4 &&
+				(rawDisplay === 'none' || rawDisplay.trim().toLowerCase() === 'none')
+			) {
+				continue;
+			}
 			visit(child);
-			const pointerEvents = child.style
-				.getPropertyValue('pointer-events')
-				.trim()
-				.toLowerCase();
-			const visibility = child.style
-				.getPropertyValue('visibility')
-				.trim()
-				.toLowerCase();
-			if (pointerEvents === 'none' || visibility === 'hidden') continue;
+			const rawPointerEvents = child.style.getPropertyValue('pointer-events');
+			if (
+				rawPointerEvents.length >= 4 &&
+				(rawPointerEvents === 'none' ||
+					rawPointerEvents.trim().toLowerCase() === 'none')
+			) {
+				continue;
+			}
+			const rawVisibility = child.style.getPropertyValue('visibility');
+			if (
+				rawVisibility.length >= 6 &&
+				(rawVisibility === 'hidden' ||
+					rawVisibility.trim().toLowerCase() === 'hidden')
+			) {
+				continue;
+			}
 			const rect = child.getBoundingClientRect();
 			if (
 				rect.width > 0 &&
