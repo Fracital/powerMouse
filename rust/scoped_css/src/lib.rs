@@ -19840,4 +19840,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave2923_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x2923_2923;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (color-gamut: p3) { @supports (text-wrap-style: balance) { .z\\:500[data-q=\"\u{02f4}\u{2806}\"] { border-inline-start-color: currentcolor; background: url(\"a\\64 b.svg\"); scroll-snap-align: start end; } } }",
+            "@container shell777 (min-width: 651rem) { @layer comp777 { :is(.a777, .b777\\:777):where(.c777):has(> .d777) { scroll-snap-type: x mandatory; } } }",
+            "@font-face { font-family: 'U2923'; src: url('u2923.woff2') format('woff2'); unicode-range: U+0949-0958, U+2806-2816; }",
+            ".bad\\:913[title=\"</style>\" i][data-r= { scroll-snap-stop: always; }",
+            "/* unclosed </style> .skip913 { text-emphasis-position: over left; }",
+            ".eof[data-e=\"open { background: url('eof913",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w2923-{i} {{ touch-action: pan-y;")
+            } else {
+                format!("{r1} {r2} .w2923-{i} {{ font-variant-numeric: proportional-nums; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
