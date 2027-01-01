@@ -253,13 +253,21 @@ function qopAuth(qop: string | undefined): boolean {
 	}
 }
 
-const SEP_RE = /[\s,]*/y;
-const TOKEN_RE = /[!#$%&'*+.^_`|~0-9A-Za-z-]+/y;
-const WS_RE = /\s*/y;
-const QUOTED_RE = /"((?:[^"\\]|\\.)*)"?/y;
 const UNESCAPE_RE = /\\(.)/g;
-const UNQUOTED_RE = /[^\s,]*/y;
-const TOKEN68_RE = /\s+[A-Za-z0-9\-._~+/]+=*\s*(?=,|$)/y;
+const WS_CHAR_RE = /\s/;
+const isWsAt = (text: string, i: number): boolean => {
+	const c = text.charCodeAt(i);
+	if (c === 32 || (c >= 9 && c <= 13)) return true;
+	return c >= 127 && WS_CHAR_RE.test(text[i]);
+};
+const TOKEN_CHAR = new Uint8Array(128);
+for (const ch of "!#$%&'*+.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-") {
+	TOKEN_CHAR[ch.charCodeAt(0)] = 1;
+}
+const T68_CHAR = new Uint8Array(128);
+for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/') {
+	T68_CHAR[ch.charCodeAt(0)] = 1;
+}
 
 /**
  * The challenges of WWW-Authenticate values (each value may hold several),
@@ -270,50 +278,84 @@ function parseChallenges(
 	values: string[],
 ): { scheme: string; params: Map<string, string> }[] {
 	const challenges: { scheme: string; params: Map<string, string> }[] = [];
-	for (const value of values) {
+	for (let v = 0; v < values.length; v++) {
+		const value = values[v];
+		const len = value.length;
 		let current: { scheme: string; params: Map<string, string> } | null = null;
 		let i = 0;
-		while (i < value.length) {
-			SEP_RE.lastIndex = i;
-			if (SEP_RE.exec(value)) i = SEP_RE.lastIndex;
-			TOKEN_RE.lastIndex = i;
-			const token = TOKEN_RE.exec(value);
-			if (!token) {
-				if (i < value.length) i++;
+		while (i < len) {
+			while (i < len && (value.charCodeAt(i) === 44 || isWsAt(value, i))) i++;
+			const tokStart = i;
+			while (i < len) {
+				const c = value.charCodeAt(i);
+				if (c >= 128 || !TOKEN_CHAR[c]) break;
+				i++;
+			}
+			if (i === tokStart) {
+				if (i < len) i++;
 				continue;
 			}
-			i = TOKEN_RE.lastIndex;
-			const after = i;
-			WS_RE.lastIndex = i;
-			if (WS_RE.exec(value)) i = WS_RE.lastIndex;
-			if (current && value[i] === '=' && value[i + 1] !== '=') {
-				i++;
-				WS_RE.lastIndex = i;
-				if (WS_RE.exec(value)) i = WS_RE.lastIndex;
-				QUOTED_RE.lastIndex = i;
-				const quoted = QUOTED_RE.exec(value);
+			const tokEnd = i;
+			let j = i;
+			while (j < len && isWsAt(value, j)) j++;
+			if (
+				current &&
+				j < len &&
+				value.charCodeAt(j) === 61 &&
+				(j + 1 >= len || value.charCodeAt(j + 1) !== 61)
+			) {
+				i = j + 1;
+				while (i < len && isWsAt(value, i)) i++;
 				let text: string;
-				if (quoted) {
-					i = QUOTED_RE.lastIndex;
-					text = quoted[1].includes('\\')
-						? quoted[1].replace(UNESCAPE_RE, '$1')
-						: quoted[1];
+				if (i < len && value.charCodeAt(i) === 34) {
+					const qStart = i + 1;
+					i = qStart;
+					let hasEscape = false;
+					while (i < len) {
+						const c = value.charCodeAt(i);
+						if (c === 92) {
+							if (i + 1 >= len) break;
+							hasEscape = true;
+							i += 2;
+							continue;
+						}
+						if (c === 34) break;
+						i++;
+					}
+					const raw = value.slice(qStart, i);
+					if (i < len && value.charCodeAt(i) === 34) i++;
+					text = hasEscape ? raw.replace(UNESCAPE_RE, '$1') : raw;
 				} else {
-					UNQUOTED_RE.lastIndex = i;
-					const unquoted = UNQUOTED_RE.exec(value);
-					if (unquoted) i = UNQUOTED_RE.lastIndex;
-					text = unquoted?.[0] ?? '';
+					const uStart = i;
+					while (i < len && value.charCodeAt(i) !== 44 && !isWsAt(value, i))
+						i++;
+					text = value.slice(uStart, i);
 				}
-				const name = token[0].toLowerCase();
+				const name = value.slice(tokStart, tokEnd).toLowerCase();
 				if (!current.params.has(name)) current.params.set(name, text);
 				continue;
 			}
-			i = after;
-			current = { scheme: token[0].toLowerCase(), params: new Map() };
+			current = {
+				scheme: value.slice(tokStart, tokEnd).toLowerCase(),
+				params: new Map(),
+			};
 			challenges.push(current);
 			// a token68 (Negotiate's, NTLM's) is no auth-param
-			TOKEN68_RE.lastIndex = i;
-			if (TOKEN68_RE.exec(value)) i = TOKEN68_RE.lastIndex;
+			let k = tokEnd;
+			if (k < len && isWsAt(value, k)) {
+				while (k < len && isWsAt(value, k)) k++;
+				const t68Start = k;
+				while (k < len) {
+					const c = value.charCodeAt(k);
+					if (c >= 128 || !T68_CHAR[c]) break;
+					k++;
+				}
+				if (k > t68Start) {
+					while (k < len && value.charCodeAt(k) === 61) k++;
+					while (k < len && isWsAt(value, k)) k++;
+					if (k === len || value.charCodeAt(k) === 44) i = k;
+				}
+			}
 		}
 	}
 	return challenges;
