@@ -11160,6 +11160,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2042_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2042_2042;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><nav><template shadowrootmode=\"closed\" shadowrootserializable shadowrootslotassignment=\"named\"><slot name=\"s542\"></slot></template></nav></article>",
+			"<span data-m321=\"&#xD83D;&#xDE70;&#xDFDF;&#x110046;&amp;&lt;&gt;&quot;&apos;\" data-n321=\"\u{0108}\u{264e}\u{1f670}\"></span>",
+			"<wbr/><kbd>k542</kbd><link rel=\"preload\" as=\"font\" href=\"https://u.test/f.woff2\"/><input type=\"password\"/><col/>",
+			"<svg><defs><polyline points=\"0,8 6,0 12,8\" stroke=\"silver\" fill=\"none\"/></defs></svg>",
+			"<script>const r442=\"</script><noframes></noframes>\";</script><style>td{content:\"</style>\"}</style>",
+			"<textarea><samp>raw442</samp></textarea><title>t542</title><iframe srcdoc=\"<em>e442</em>\"></iframe>",
+			"<source src=\"open&#x542",
+			"</nav",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
