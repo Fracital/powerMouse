@@ -2123,32 +2123,28 @@ function safeClone<T>(
 	}
 	const out: Record<string, unknown> = {};
 	map.set(value as object, out);
-	let keys: string[];
+	const rec = value as Record<string, unknown>;
 	try {
-		keys = Object.keys(value as Record<string, unknown>);
+		for (const key in rec) {
+			if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+			try {
+				const cloned = safeClone(rec[key], map, false);
+				if (key === '__proto__') {
+					Object.defineProperty(out, key, {
+						value: cloned,
+						writable: true,
+						enumerable: true,
+						configurable: true,
+					});
+				} else {
+					out[key] = cloned;
+				}
+			} catch {
+				// Skip properties whose getter throws or cannot be cloned.
+			}
+		}
 	} catch {
 		return out as T;
-	}
-	for (const key of keys) {
-		try {
-			const cloned = safeClone(
-				(value as Record<string, unknown>)[key],
-				map,
-				false,
-			);
-			if (key === '__proto__') {
-				Object.defineProperty(out, key, {
-					value: cloned,
-					writable: true,
-					enumerable: true,
-					configurable: true,
-				});
-			} else {
-				out[key] = cloned;
-			}
-		} catch {
-			// Skip properties whose getter throws or cannot be cloned.
-		}
 	}
 	return out as T;
 }

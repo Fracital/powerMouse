@@ -664,20 +664,19 @@ export function suspendHeap(
 		if (objProto !== null && !isDefaultPlainProto && !builtinProtoName) {
 			rec.protoRef = encodeValue(objProto);
 		}
-		let keys: string[];
 		try {
-			keys = Object.keys(rawObj);
-		} catch {
-			keys = [];
-		}
-		for (const k of keys) {
-			let propVal: unknown;
-			try {
-				propVal = rawObj[k];
-			} catch {
-				continue;
+			for (const k in rawObj) {
+				if (!Object.prototype.hasOwnProperty.call(rawObj, k)) continue;
+				let propVal: unknown;
+				try {
+					propVal = rawObj[k];
+				} catch {
+					continue;
+				}
+				rec.props.push([k, encodeValue(propVal)]);
 			}
-			rec.props.push([k, encodeValue(propVal)]);
+		} catch {
+			// ignore throwing proxy enumeration
 		}
 		return { $tag: 'ref', id };
 	};
