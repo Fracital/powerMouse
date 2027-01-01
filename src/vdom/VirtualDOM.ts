@@ -301,12 +301,11 @@ export function formatGuestCallSites(
 		err && typeof (err as { message?: unknown }).message === 'string'
 			? (err as { message: string }).message
 			: '';
-	const header = message ? `${name}: ${message}` : name;
-	const lines: string[] = [header];
+	let out = message ? `${name}: ${message}` : name;
 	for (let i = 0; i < sites.length; i++) {
-		lines.push(`    at ${sites[i].toString()}`);
+		out += `\n    at ${sites[i].toString()}`;
 	}
-	return sanitizeGuestStackTrace(lines.join('\n'), getPageUrl);
+	return sanitizeGuestStackTrace(out, getPageUrl);
 }
 
 const HAS_V8_CAPTURE_STACK_TRACE =

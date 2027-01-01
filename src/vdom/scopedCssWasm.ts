@@ -610,7 +610,7 @@ function writeStrField(
 	writeU32LE(buf, pos, byteLen);
 	pos += 4;
 	if (byteLen === 0) return pos;
-	if (byteLen === s.length) {
+	if (byteLen === s.length && byteLen < 64) {
 		for (let i = 0; i < byteLen; i++) {
 			buf[pos + i] = s.charCodeAt(i);
 		}
