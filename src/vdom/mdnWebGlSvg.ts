@@ -4324,6 +4324,103 @@ export class VirtualWebGLRenderingContext {
 		}
 	}
 
+	private _drawPointsDirect(
+		first: number,
+		count: number,
+		eboData: Uint8Array | null,
+		elemSize: number,
+		eboOffset: number,
+	): void {
+		if (this._capabilities.get(GL2_CONSTANTS.RASTERIZER_DISCARD)) return;
+		const surface = this._getActiveColorSurface(false);
+		if (!surface) return;
+		const slot0 = this._boundVao._attribs[0];
+		if (!slot0.enabled || !slot0.buffer || slot0.type !== GL_CONSTANTS.FLOAT)
+			return;
+		const data = slot0.buffer._data;
+		const dataLen = data.byteLength;
+		const stride = slot0.stride > 0 ? slot0.stride : slot0.size * 4;
+		const minReadBytes = Math.min(slot0.size, 2) * 4;
+		const hasY = slot0.size >= 2;
+		const slotOffset = slot0.offset;
+		const useF32 =
+			IS_LITTLE_ENDIAN &&
+			(data.byteOffset & 3) === 0 &&
+			(slotOffset & 3) === 0 &&
+			(stride & 3) === 0;
+		const f32 = useF32
+			? new Float32Array(data.buffer, data.byteOffset, dataLen >>> 2)
+			: null;
+		const baseF32 = slotOffset >>> 2;
+		const strideF32 = stride >>> 2;
+		const [vx, vy, vw, vh] = this._viewport;
+		const halfVw = 0.5 * vw;
+		const halfVh = 0.5 * vh;
+		const w = surface.width;
+		const h = surface.height;
+		const color = this._resolveDrawColor();
+		const c0 = color[0];
+		const c1 = color[1];
+		const c2 = color[2];
+		const c3 = color[3];
+		const [mr, mg, mb, ma] = this._colorMask;
+		const allMask = mr && mg && mb && ma;
+		const pixels = surface.pixels;
+		const useU32 = allMask && IS_LITTLE_ENDIAN && (pixels.byteOffset & 3) === 0;
+		const u32 = useU32
+			? new Uint32Array(
+					pixels.buffer,
+					pixels.byteOffset,
+					pixels.byteLength >>> 2,
+				)
+			: null;
+		const packed = ((c3 << 24) | (c2 << 16) | (c1 << 8) | c0) >>> 0;
+		const eboLen = eboData ? eboData.byteLength : 0;
+		for (let i = 0; i < count; i++) {
+			let vi: number;
+			if (eboData) {
+				const p = eboOffset + i * elemSize;
+				if (p + elemSize > eboLen) break;
+				if (elemSize === 1) vi = eboData[p];
+				else if (elemSize === 2) vi = eboData[p] | (eboData[p + 1] << 8);
+				else
+					vi =
+						(eboData[p] |
+							(eboData[p + 1] << 8) |
+							(eboData[p + 2] << 16) |
+							(eboData[p + 3] << 24)) >>>
+						0;
+			} else {
+				vi = first + i;
+			}
+			const b = slotOffset + vi * stride;
+			if (b + minReadBytes > dataLen) continue;
+			let ax: number;
+			let ay: number;
+			if (f32) {
+				const fi = baseF32 + vi * strideF32;
+				ax = f32[fi];
+				ay = hasY ? f32[fi + 1] : 0;
+			} else {
+				ax = readFloat32LE(data, b);
+				ay = hasY ? readFloat32LE(data, b + 4) : 0;
+			}
+			const x = Math.floor(vx + (ax + 1) * halfVw);
+			const y = Math.floor(vy + (ay + 1) * halfVh);
+			if (x >= 0 && x < w && y >= 0 && y < h) {
+				if (u32) {
+					u32[y * w + x] = packed;
+				} else {
+					const idx = (y * w + x) * 4;
+					if (mr) pixels[idx] = c0;
+					if (mg) pixels[idx + 1] = c1;
+					if (mb) pixels[idx + 2] = c2;
+					if (ma) pixels[idx + 3] = c3;
+				}
+			}
+		}
+	}
+
 	drawArrays(mode: number, first: number, count: number): void {
 		if (!this._isValidDrawMode(mode)) {
 			this._setError(GL_CONSTANTS.INVALID_ENUM);
@@ -4368,6 +4465,10 @@ export class VirtualWebGLRenderingContext {
 						? 1
 						: 0,
 			);
+			return;
+		}
+		if (mode === GL_CONSTANTS.POINTS) {
+			this._drawPointsDirect(first, count, null, 0, 0);
 			return;
 		}
 		const indices: number[] = [];
@@ -4423,6 +4524,10 @@ export class VirtualWebGLRenderingContext {
 				: type === GL_CONSTANTS.UNSIGNED_SHORT
 					? 2
 					: 4;
+		if (mode === GL_CONSTANTS.POINTS) {
+			this._drawPointsDirect(0, count, eboData, elemSize, offset);
+			return;
+		}
 		if (
 			mode === GL_CONSTANTS.TRIANGLES ||
 			mode === GL_CONSTANTS.TRIANGLE_STRIP ||
