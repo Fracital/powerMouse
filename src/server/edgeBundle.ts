@@ -38,6 +38,7 @@ import {
 import { registrableDomain } from '../partition';
 import { decodeReadyStatePayload, verifyReadyBundle } from '../readyStateWire';
 import { getPublicSuffix } from '../suffix';
+import { fastCanonicalOrigin } from '../urlShape';
 import type Cookies from './Cookies';
 import type { CookieRequestContext, PublicSuffix } from './Cookies';
 
@@ -165,9 +166,49 @@ interface NavStreamState {
 	manifestWaiters: Array<() => void>;
 }
 
-function normalizeCacheUrl(
+function isSafeCacheTail(raw: string, start: number, end: number): boolean {
+	if (end <= start || raw.charCodeAt(start) !== 47) return false;
+	let prevSlash = true;
+	for (let i = start + 1; i < end; i++) {
+		const c = raw.charCodeAt(i);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 || // "
+			c === 37 || // %
+			c === 60 || // <
+			c === 62 || // >
+			c === 92 || // \
+			c === 94 || // ^
+			c === 96 || // `
+			c === 123 || // {
+			c === 124 || // |
+			c === 125 // }
+		)
+			return false;
+		if (c === 46 && prevSlash) return false;
+		prevSlash = c === 47;
+	}
+	return true;
+}
+
+export function normalizeCacheUrl(
 	raw: string,
 ): { key: string; origin: string; href: string } | null {
+	const origin = fastCanonicalOrigin(raw);
+	if (origin !== null) {
+		const restStart = origin.length;
+		const hash = raw.indexOf('#', restStart);
+		const end = hash === -1 ? raw.length : hash;
+		if (isSafeCacheTail(raw, restStart, end)) {
+			const href = hash === -1 ? raw : raw.slice(0, hash);
+			return {
+				key: `${origin}\0${href}`,
+				origin,
+				href,
+			};
+		}
+	}
 	try {
 		const parsed = new URL(raw);
 		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
