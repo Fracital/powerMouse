@@ -436,11 +436,38 @@ export default class HistoryModule extends Module<DocumentClient> {
 		// natively too)
 		const own = () =>
 			moduleClient.opaqueRequests ? 'null' : moduleClient.url.url.origin;
+		const fastOrigin = (url: string): string | null => {
+			let start: number;
+			if (url.startsWith('https://')) start = 8;
+			else if (url.startsWith('http://')) start = 7;
+			else return null;
+			const len = url.length;
+			let labelStart = start;
+			let i = start;
+			for (; i < len; i++) {
+				const c = url.charCodeAt(i);
+				if (c === 47 || c === 63 || c === 35) break;
+				if (c === 46) {
+					if (i === labelStart) return null;
+					labelStart = i + 1;
+					continue;
+				}
+				if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45))
+					return null;
+			}
+			if (i === start || i === labelStart) return null;
+			const lastFirst = url.charCodeAt(labelStart);
+			if (lastFirst < 97 || lastFirst > 122) return null;
+			return url.slice(0, i);
+		};
 		const originOf = (entry: Entry): string => {
 			const raw = Reflect.apply(nativeEntryURL, entry, EMPTY) as string | null;
 			if (raw === null) return 'null';
+			const real = unrouteURL(moduleClient, raw) ?? raw;
+			const fast = fastOrigin(real);
+			if (fast !== null) return fast;
 			try {
-				return new URL(unrouteURL(moduleClient, raw) ?? raw).origin;
+				return new URL(real).origin;
 			} catch (error) {
 				return 'null';
 			}
@@ -616,7 +643,8 @@ export default class HistoryModule extends Module<DocumentClient> {
 						const to = Reflect.apply(destinationOf, event, EMPTY);
 						if (!Reflect.apply(destinationSame, to, EMPTY)) {
 							const raw = String(Reflect.apply(destinationHref, to, EMPTY));
-							setOut = new URL(unrouteURL(moduleClient, raw) ?? raw).origin;
+							const real = unrouteURL(moduleClient, raw) ?? raw;
+							setOut = fastOrigin(real) ?? new URL(real).origin;
 						}
 					} catch (error) {
 						setOut = 'null';
