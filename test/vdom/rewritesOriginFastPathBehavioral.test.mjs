@@ -42,7 +42,7 @@ describe('src/server/rewrites fastCanonicalOrigin reuse', () => {
 			'https://site.example',
 		);
 		assert.equal(fastCanonicalOrigin('https://site.example:8443/a'), null);
-		assert.equal(fastCanonicalOrigin('wss://site.example/ws'), null);
+		assert.equal(fastCanonicalOrigin('wss://site.example/ws'), 'wss://site.example');
 	});
 
 	test('uses fastCanonicalOrigin for nestedRoute and hoisted reqOrigin in rewrites.ts', () => {
