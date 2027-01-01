@@ -6040,7 +6040,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			!this.hasAttribute('multiple') &&
 			!this._liveSelectedIndexExplicit
 		) {
-			return 0;
+			for (let i = 0; i < opts.length; i++) {
+				if (!opts[i].disabled) return i;
+			}
 		}
 		return -1;
 	}
@@ -6050,7 +6052,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const n = Number(val);
 		const idx = Number.isFinite(n) ? Math.trunc(n) : 0;
 		const opts = this.options;
-		this._liveSelectedIndexExplicit = true;
+		this._liveSelectedIndexExplicit = idx < 0 || idx >= opts.length;
 		for (let i = 0; i < opts.length; i++) {
 			opts[i].selected = i === idx;
 		}
