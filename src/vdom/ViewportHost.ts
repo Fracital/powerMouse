@@ -73,6 +73,18 @@ function isSafeCssUrlTail(raw: string, start: number, end: number): boolean {
 	return true;
 }
 
+function fastRootRelativeUrl(raw: string, base: string): string | null {
+	const len = raw.length;
+	if (len === 0 || raw.charCodeAt(0) !== 47) return null;
+	if (len > 1 && raw.charCodeAt(1) === 47) return null;
+	const hashIdx = raw.indexOf('#');
+	if (hashIdx !== -1) return null;
+	if (!isSafeCssUrlTail(raw, 0, len)) return null;
+	const origin = fastCanonicalOrigin(base);
+	if (origin === null) return null;
+	return origin + raw;
+}
+
 export interface ForwardedTouchPoint {
 	identifier: number;
 	clientX?: number;
@@ -5321,6 +5333,8 @@ export class ViewportHost {
 	private resolveAbsUrl(rawUrl: string): string {
 		const trimmed = rawUrl.trim();
 		if (!trimmed) return '';
+		const fast = fastRootRelativeUrl(trimmed, this.baseUrl);
+		if (fast !== null) return fast;
 		try {
 			return new URL(trimmed, this.baseUrl).href;
 		} catch {
@@ -5402,11 +5416,14 @@ export class ViewportHost {
 				return 'data:,';
 			}
 			const effectiveBase = base || fallbackBase;
-			let abs = rawUrl;
-			try {
-				abs = new URL(rawUrl, effectiveBase).href;
-			} catch {
-				// Leave unparseable strings untouched.
+			let abs = fastRootRelativeUrl(rawUrl, effectiveBase);
+			if (abs === null) {
+				abs = rawUrl;
+				try {
+					abs = new URL(rawUrl, effectiveBase).href;
+				} catch {
+					// Leave unparseable strings untouched.
+				}
 			}
 			if (isFont && LEGACY_FONT_URL_RE.test(abs)) {
 				return 'data:,';
