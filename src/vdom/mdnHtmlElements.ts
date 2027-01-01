@@ -2710,7 +2710,17 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 		return this._relList;
 	}
 
+	private _cachedControls: VirtualElement[] | null = null;
+	private _cachedControlsVer = -1;
+
 	private _collectFormControls(): VirtualElement[] {
+		const doc = this._ownerDocument;
+		if (this.isConnected && doc) {
+			const ver = doc._layoutMutationVersion;
+			if (this._cachedControls !== null && this._cachedControlsVer === ver) {
+				return this._cachedControls;
+			}
+		}
 		const root = getTreeRoot(this);
 		const result: VirtualElement[] = [];
 		for (const el of walkElements(root)) {
@@ -2724,6 +2734,13 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 			if (resolveFormOwner(el) === this) {
 				result.push(el);
 			}
+		}
+		if (this.isConnected && doc) {
+			this._cachedControls = result;
+			this._cachedControlsVer = doc._layoutMutationVersion;
+		} else {
+			this._cachedControls = null;
+			this._cachedControlsVer = -1;
 		}
 		return result;
 	}
@@ -3739,18 +3756,39 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		return resolveFormOwner(this);
 	}
 
-	get options(): VirtualHTMLOptionElement[] {
+	private _cachedOptions: VirtualHTMLOptionElement[] | null = null;
+	private _cachedOptionsVer = -1;
+
+	private _getOptionsInternal(): VirtualHTMLOptionElement[] {
+		const doc = this._ownerDocument;
+		if (this.isConnected && doc) {
+			const ver = doc._layoutMutationVersion;
+			if (this._cachedOptions !== null && this._cachedOptionsVer === ver) {
+				return this._cachedOptions;
+			}
+		}
 		const opts: VirtualHTMLOptionElement[] = [];
 		for (const el of walkElements(this)) {
 			if (el instanceof VirtualHTMLOptionElement || el.localName === 'option') {
 				opts.push(el as VirtualHTMLOptionElement);
 			}
 		}
+		if (this.isConnected && doc) {
+			this._cachedOptions = opts;
+			this._cachedOptionsVer = doc._layoutMutationVersion;
+		} else {
+			this._cachedOptions = null;
+			this._cachedOptionsVer = -1;
+		}
 		return opts;
 	}
 
+	get options(): VirtualHTMLOptionElement[] {
+		return this._getOptionsInternal().slice();
+	}
+
 	get length(): number {
-		return this.options.length;
+		return this._getOptionsInternal().length;
 	}
 
 	set length(nextLen: number) {
@@ -3770,17 +3808,7 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		}
 	}
 
-	get selectedOptions(): VirtualHTMLOptionElement[] {
-		const opts = this.options;
-		if (this.multiple) {
-			return opts.filter((o) => o.selected);
-		}
-		const idx = this.selectedIndex;
-		return idx >= 0 && idx < opts.length ? [opts[idx]] : [];
-	}
-
-	get selectedIndex(): number {
-		const opts = this.options;
+	private _selectedIndexOf(opts: VirtualHTMLOptionElement[]): number {
 		if (opts.length === 0) return -1;
 		for (let i = 0; i < opts.length; i++) {
 			if (opts[i].selected) return i;
@@ -3793,10 +3821,23 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		return -1;
 	}
 
+	get selectedOptions(): VirtualHTMLOptionElement[] {
+		const opts = this._getOptionsInternal();
+		if (this.multiple) {
+			return opts.filter((o) => o.selected);
+		}
+		const idx = this._selectedIndexOf(opts);
+		return idx >= 0 && idx < opts.length ? [opts[idx]] : [];
+	}
+
+	get selectedIndex(): number {
+		return this._selectedIndexOf(this._getOptionsInternal());
+	}
+
 	set selectedIndex(index: number) {
 		const raw = Number(index);
 		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
-		const opts = this.options;
+		const opts = this._getOptionsInternal();
 		for (let i = 0; i < opts.length; i++) {
 			opts[i]._setSelectedInternal(i === idx);
 		}
@@ -3804,8 +3845,8 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	}
 
 	get value(): string {
-		const opts = this.options;
-		const idx = this.selectedIndex;
+		const opts = this._getOptionsInternal();
+		const idx = this._selectedIndexOf(opts);
 		return idx >= 0 && idx < opts.length ? opts[idx].value : '';
 	}
 
