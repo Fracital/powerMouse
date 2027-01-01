@@ -24,6 +24,18 @@ import {
 // Helpers: CSS property name normalization and rect math
 // ---------------------------------------------------------------------------
 
+const UPPER_ASCII_RE = /[A-Z]/;
+
+/**
+ * Normalizes a CSS property name for CSSOM string methods (sections 6.6.3-6.6.6):
+ * custom properties (`--*`) keep their case, while standard properties are
+ * ASCII-lowercased instead of camel-to-kebab converted.
+ */
+function normalizeCssPropertyName(name: string): string {
+	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
+	return UPPER_ASCII_RE.test(name) ? name.toLowerCase() : name;
+}
+
 const VENDOR_PREFIX_RE = /^(webkit|moz|ms|o)-/;
 const MAX_CSS_NAME_CACHE_SIZE = 512;
 const camelToKebabCache = new Map<string, string>();
@@ -326,17 +338,17 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	getPropertyValue(property: string): string {
-		const key = camelToKebabCSS(String(property));
+		const key = normalizeCssPropertyName(String(property));
 		return this._props.get(key)?.value ?? '';
 	}
 
 	getPropertyPriority(property: string): string {
-		const key = camelToKebabCSS(String(property));
+		const key = normalizeCssPropertyName(String(property));
 		return this._props.get(key)?.priority ?? '';
 	}
 
 	setProperty(property: string, value: string | null, priority = ''): void {
-		const key = camelToKebabCSS(String(property));
+		const key = normalizeCssPropertyName(String(property));
 		if (!key) return;
 		const trimmed =
 			value === null || value === undefined ? '' : String(value).trim();
@@ -356,7 +368,7 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	removeProperty(property: string): string {
-		const key = camelToKebabCSS(String(property));
+		const key = normalizeCssPropertyName(String(property));
 		const existing = this._props.get(key);
 		if (!existing) return '';
 		this._props.delete(key);
