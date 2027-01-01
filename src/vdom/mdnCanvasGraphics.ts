@@ -13454,6 +13454,232 @@ export class VirtualCanvasRenderingContext2D {
 		}
 	}
 
+	private _rasterizeStrokeSegmentGrad(
+		grad: VirtualCanvasGradient,
+		p0: Point2D,
+		p1: Point2D,
+		len: number,
+		ux: number,
+		uy: number,
+		halfW: number,
+		cap: VirtualCanvasLineCap,
+		w: number,
+		minX: number,
+		maxX: number,
+		minY: number,
+		maxY: number,
+		alpha: number,
+		strokeOp: string,
+		clipMask: Uint8Array | null,
+	): boolean {
+		const stops = grad._getStops();
+		const stopCount = stops.length;
+		if (stopCount === 0) return false;
+		const buf = this.canvas.getPixelBuffer();
+		if ((buf.byteOffset & 3) !== 0 || (buf.byteLength & 3) !== 0) return false;
+		const u32 = new Uint32Array(
+			buf.buffer,
+			buf.byteOffset,
+			buf.byteLength >>> 2,
+		);
+		const kind = grad.kind;
+		const twoPi = Math.PI * 2;
+		const invTwoPi = 1 / twoPi;
+		const gx0 = kind === 'linear' ? grad.params[0] : 0;
+		const gy0 = kind === 'linear' ? grad.params[1] : 0;
+		const gdx = kind === 'linear' ? grad.params[2] - gx0 : 0;
+		const gdy = kind === 'linear' ? grad.params[3] - gy0 : 0;
+		const gLenSq = gdx * gdx + gdy * gdy;
+		const invLenSq = gLenSq > 0 ? 1 / gLenSq : 0;
+		const gr0 = kind === 'radial' ? grad.params[2] : 0;
+		const grx1 = kind === 'radial' ? grad.params[3] : 0;
+		const gry1 = kind === 'radial' ? grad.params[4] : 0;
+		const gr1 = kind === 'radial' ? grad.params[5] : 0;
+		const gdr = gr1 - gr0;
+		const invDr = gdr !== 0 ? 1 / gdr : 0;
+		const startAngle = kind === 'conic' ? grad.params[0] : 0;
+		const gcx = kind === 'conic' ? grad.params[1] : 0;
+		const gcy = kind === 'conic' ? grad.params[2] : 0;
+		const first = stops[0];
+		const last = stops[stopCount - 1];
+		const isTwoStop = stopCount === 2;
+		const o0 = first.offset;
+		const o1 = last.offset;
+		const span01 = o1 - o0;
+		const invSpan01 = span01 > 0 ? 1 / span01 : 0;
+		const r0 = first.color.r;
+		const g0 = first.color.g;
+		const b0 = first.color.b;
+		const a0 = first.color.a * alpha;
+		const r1 = last.color.r;
+		const g1 = last.color.g;
+		const b1 = last.color.b;
+		const a1 = last.color.a * alpha;
+		const drS = r1 - r0;
+		const dgS = g1 - g0;
+		const dbS = b1 - b0;
+		const daS = a1 - a0;
+		const isSourceOver = strokeOp === 'source-over';
+		const isMultiply = strokeOp === 'multiply';
+		const inv255 = 1 / 255;
+		const isRound = cap === 'round';
+		const isSquare = cap === 'square';
+		const alongMin = isSquare ? -halfW : 0;
+		const alongMax = isSquare ? len + halfW : len;
+
+		for (let py = minY; py <= maxY; py++) {
+			const cy = py + 0.5;
+			const ry = cy - p0.y;
+			const dstRow = py * w;
+			const linRow = (cy - gy0) * gdy;
+			const radDy = cy - gry1;
+			const conicDy = cy - gcy;
+			for (let px = minX; px <= maxX; px++) {
+				const pIdx = dstRow + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const cx = px + 0.5;
+				let hit: boolean;
+				if (isRound) {
+					hit =
+						pointToSegmentDistance(cx, cy, p0.x, p0.y, p1.x, p1.y) <= halfW;
+				} else {
+					const rx = cx - p0.x;
+					const along = rx * ux + ry * uy;
+					const perp = Math.abs(-rx * uy + ry * ux);
+					hit = along >= alongMin && along <= alongMax && perp <= halfW;
+				}
+				if (!hit) continue;
+				let t: number;
+				if (kind === 'linear') {
+					t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
+				} else if (kind === 'radial') {
+					const dist = Math.hypot(cx - grx1, radDy);
+					t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
+				} else {
+					let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
+					while (raw < 0) raw += twoPi;
+					while (raw >= twoPi) raw -= twoPi;
+					t = raw * invTwoPi;
+				}
+				let sr: number;
+				let sg: number;
+				let sb: number;
+				let sa: number;
+				if (t <= o0) {
+					sr = r0;
+					sg = g0;
+					sb = b0;
+					sa = a0;
+				} else if (t >= o1) {
+					sr = r1;
+					sg = g1;
+					sb = b1;
+					sa = a1;
+				} else if (isTwoStop) {
+					const f = (t - o0) * invSpan01;
+					sr = (r0 + drS * f + 0.5) | 0;
+					sg = (g0 + dgS * f + 0.5) | 0;
+					sb = (b0 + dbS * f + 0.5) | 0;
+					sa = a0 + daS * f;
+				} else {
+					sr = r1;
+					sg = g1;
+					sb = b1;
+					sa = a1;
+					for (let s = 0; s < stopCount - 1; s++) {
+						const a = stops[s];
+						const b = stops[s + 1];
+						if (t >= a.offset && t <= b.offset) {
+							const span = b.offset - a.offset;
+							const f = span > 0 ? (t - a.offset) / span : 0;
+							sr = Math.round(a.color.r + (b.color.r - a.color.r) * f);
+							sg = Math.round(a.color.g + (b.color.g - a.color.g) * f);
+							sb = Math.round(a.color.b + (b.color.b - a.color.b) * f);
+							sa = (a.color.a + (b.color.a - a.color.a) * f) * alpha;
+							break;
+						}
+					}
+				}
+				if (isSourceOver) {
+					const srcA = sa <= 0 ? 0 : sa >= 1 ? 1 : sa;
+					if (srcA === 0) continue;
+					const dp = u32[pIdx];
+					const daByte = dp >>> 24;
+					if (srcA === 1 || daByte === 0) {
+						u32[pIdx] =
+							((clampByte(srcA * 255) << 24) |
+								((sb & 255) << 16) |
+								((sg & 255) << 8) |
+								(sr & 255)) >>>
+							0;
+					} else if (daByte === 255) {
+						const invSrcA = 1 - srcA;
+						const r = clampByte(sr * srcA + (dp & 255) * invSrcA);
+						const g = clampByte(sg * srcA + ((dp >>> 8) & 255) * invSrcA);
+						const b = clampByte(sb * srcA + ((dp >>> 16) & 255) * invSrcA);
+						u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+					} else {
+						const dstA = daByte * inv255;
+						const dstW = dstA * (1 - srcA);
+						const outA = srcA + dstW;
+						const invOutA = 1 / outA;
+						const r = clampByte((sr * srcA + (dp & 255) * dstW) * invOutA);
+						const g = clampByte(
+							(sg * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+						);
+						const b = clampByte(
+							(sb * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
+						);
+						u32[pIdx] =
+							((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+					}
+				} else if (isMultiply) {
+					const srcA = sa <= 0 ? 0 : sa >= 1 ? 1 : sa;
+					if (srcA === 0) continue;
+					const dp = u32[pIdx];
+					const daByte = dp >>> 24;
+					if (srcA === 1 && daByte === 255) {
+						const r = (sr * (dp & 255) * inv255 + 0.5) | 0;
+						const g = (sg * ((dp >>> 8) & 255) * inv255 + 0.5) | 0;
+						const b = (sb * ((dp >>> 16) & 255) * inv255 + 0.5) | 0;
+						u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+					} else if (daByte === 0) {
+						u32[pIdx] =
+							((clampByte(srcA * 255) << 24) |
+								((sb & 255) << 16) |
+								((sg & 255) << 8) |
+								(sr & 255)) >>>
+							0;
+					} else {
+						const dstA = daByte * inv255;
+						const outA = srcA + dstA - srcA * dstA;
+						const invOutA = 1 / outA;
+						const kSrc = srcA * (1 - dstA);
+						const kDst = dstA * (1 - srcA);
+						const kBoth = srcA * dstA;
+						const dr = dp & 255;
+						const dg = (dp >>> 8) & 255;
+						const db = (dp >>> 16) & 255;
+						const r = clampByte(
+							(kSrc * sr + kDst * dr + kBoth * (sr * dr * inv255)) * invOutA,
+						);
+						const g = clampByte(
+							(kSrc * sg + kDst * dg + kBoth * (sg * dg * inv255)) * invOutA,
+						);
+						const b = clampByte(
+							(kSrc * sb + kDst * db + kBoth * (sb * db * inv255)) * invOutA,
+						);
+						u32[pIdx] =
+							((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+					}
+				} else {
+					u32[pIdx] = blendPackedOpU32(strokeOp, u32[pIdx], sr, sg, sb, sa);
+				}
+			}
+		}
+		return true;
+	}
+
 	private _rasterizeStrokeSegment(
 		p0: Point2D,
 		p1: Point2D,
@@ -14181,6 +14407,35 @@ export class VirtualCanvasRenderingContext2D {
 						}
 					}
 				}
+				return;
+			}
+		}
+
+		if (
+			len > 0 &&
+			IS_LITTLE_ENDIAN &&
+			this._state.strokeStyle instanceof VirtualCanvasGradient
+		) {
+			if (
+				this._rasterizeStrokeSegmentGrad(
+					this._state.strokeStyle,
+					p0,
+					p1,
+					len,
+					ux,
+					uy,
+					halfW,
+					cap,
+					w,
+					minX,
+					maxX,
+					minY,
+					maxY,
+					alpha,
+					strokeOp,
+					clipMask,
+				)
+			) {
 				return;
 			}
 		}
