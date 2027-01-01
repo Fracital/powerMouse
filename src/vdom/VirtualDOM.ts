@@ -9552,6 +9552,7 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	private static readonly DETACHED_STRONG_CACHE_LIMIT = 512;
+	private nextDetachedPruneAt = 1024;
 
 	private registerDetachedNode(node: VirtualNode): void {
 		if (this._skipDetachedRegister) {
@@ -9592,7 +9593,7 @@ export class VirtualDocument extends VirtualNode {
 			return;
 		}
 		if (USE_NATIVE_WEAK_REF && this.detachedNodesById.delete(id)) {
-			this.detachedRegistry?.unregister(node);
+			// Pruned lazily in _flushPendingDetachedNodes; no FinalizationRegistry unregister.
 		}
 		this.nodesById.set(id, node);
 	}
@@ -9601,16 +9602,26 @@ export class VirtualDocument extends VirtualNode {
 	_flushPendingDetachedNodes(): void {
 		if (!USE_NATIVE_WEAK_REF || this.detachedStrongFallback.size === 0) return;
 		for (const node of this.detachedStrongFallback.values()) {
-			// Register only detached subtree roots in WeakRef/FinalizationRegistry
-			// so deep cloneNode/importNode avoids thousands of per-child allocations.
+			// Register only detached subtree roots in WeakRef so deep
+			// cloneNode/importNode avoids thousands of per-child allocations.
 			if (node._parentNode !== null) {
 				this._hasUnregisteredDetachedChildren = true;
 				continue;
 			}
 			this.detachedNodesById.set(node.nodeId, new WeakRef(node));
-			this.detachedRegistry?.register(node, node.nodeId, node);
 		}
 		this.detachedStrongFallback.clear();
+		if (this.detachedNodesById.size >= this.nextDetachedPruneAt) {
+			for (const [id, ref] of this.detachedNodesById) {
+				if (ref.deref() === undefined) {
+					this.detachedNodesById.delete(id);
+				}
+			}
+			this.nextDetachedPruneAt = Math.max(
+				1024,
+				this.detachedNodesById.size * 2,
+			);
+		}
 	}
 
 	private demoteNodeToDetached(node: VirtualNode): void {
