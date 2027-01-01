@@ -12263,10 +12263,21 @@ function querySelectorAllIn(
 				subj.pseudos.length === 0 &&
 				subj.classes.length > 0
 			) {
-				return getElementsByClassNameIn(
+				const out = getElementsByClassNameIn(
 					root,
 					subj.classes.length === 1 ? subj.classes[0] : subj.classes.join(' '),
 				);
+				if (cacheDoc !== null && subj.classes.length > 1) {
+					storeCombinatorSelectorCache(
+						cacheDoc,
+						root,
+						sel,
+						parsed,
+						out,
+						cacheDetVer,
+					);
+				}
+				return out;
 			}
 			if (
 				subj.tag === null &&
