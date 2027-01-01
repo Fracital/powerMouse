@@ -9496,6 +9496,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1730_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1730_1730;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><aside><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s230\"></slot></template></aside></main>",
+			"<span data-z139=\"&#xD83D;&#xDE2A;&#xDFFE;&#x110012;&amp;&lt;&gt;&quot;&apos;\" data-a139=\"\u{00f4}\u{261a}\u{1f62a}\"></span>",
+			"<hr/><progress value=\"0.65\" max=\"1\">65%</progress><link rel=\"modulepreload\" href=\"m230.js\"/><input type=\"password\"/><br/>",
+			"<svg><defs><polygon points=\"0,0 8,0 4,8\" fill=\"teal\"/></defs></svg>",
+			"<script>const j130=\"</script><xmp></xmp>\";</script><style>caption{content:\"</style>\"}</style>",
+			"<textarea><cite>raw130</cite></textarea><title>t230</title><noembed><cite>j130</cite></noembed>",
+			"<iframe srcdoc=\"open&#x230",
+			"</aside",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
