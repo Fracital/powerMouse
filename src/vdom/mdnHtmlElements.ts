@@ -2156,13 +2156,23 @@ function assertSelectionInputType(input: VirtualHTMLInputElement): void {
 	}
 }
 
-const ASCII_NEWLINE_RE = /[\r\n]/g;
+function stripAsciiNewlines(raw: string): string {
+	if (raw.indexOf('\r') === -1 && raw.indexOf('\n') === -1) return raw;
+	let out = '';
+	let last = 0;
+	const len = raw.length;
+	for (let i = 0; i < len; i++) {
+		const c = raw.charCodeAt(i);
+		if (c === 10 || c === 13) {
+			out += raw.slice(last, i);
+			last = i + 1;
+		}
+	}
+	return last === 0 ? raw : out + raw.slice(last);
+}
 
 function stripAsciiWhitespaceAndNewlines(raw: string): string {
-	const noNewlines =
-		raw.indexOf('\r') >= 0 || raw.indexOf('\n') >= 0
-			? raw.replace(ASCII_NEWLINE_RE, '')
-			: raw;
+	const noNewlines = stripAsciiNewlines(raw);
 	let start = 0;
 	let end = noNewlines.length;
 	while (start < end) {
@@ -2254,9 +2264,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	private _sanitizeInputValue(raw: string): string {
 		const t = this.type;
 		if (t === 'text' || t === 'search' || t === 'tel' || t === 'password') {
-			return raw.indexOf('\r') >= 0 || raw.indexOf('\n') >= 0
-				? raw.replace(/\r|\n/g, '')
-				: raw;
+			return stripAsciiNewlines(raw);
 		}
 		if (t === 'email' || t === 'url') {
 			return stripAsciiWhitespaceAndNewlines(raw);
