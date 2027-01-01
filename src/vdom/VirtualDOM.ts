@@ -10235,6 +10235,48 @@ function precedesInTreeOrder(a: VirtualNode, b: VirtualNode): boolean {
 }
 
 function parseOrigin(url: string): string {
+	let start: number;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	else start = 0;
+	if (start > 0) {
+		const len = url.length;
+		let i = start;
+		let lastLabelStart = start;
+		let prevDot = false;
+		let ok = true;
+		while (i < len) {
+			const c = url.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) break;
+			if (c === 46) {
+				if (i === start || prevDot) {
+					ok = false;
+					break;
+				}
+				prevDot = true;
+				lastLabelStart = i + 1;
+				i++;
+				continue;
+			}
+			if (
+				(c >= 97 && c <= 122) ||
+				(c >= 48 && c <= 57) ||
+				(c === 45 && i > start && !prevDot)
+			) {
+				prevDot = false;
+				i++;
+				continue;
+			}
+			ok = false;
+			break;
+		}
+		if (ok && i > start && !prevDot) {
+			const lastFirst = url.charCodeAt(lastLabelStart);
+			if (lastFirst >= 97 && lastFirst <= 122) {
+				return i === len ? url : url.slice(0, i);
+			}
+		}
+	}
 	try {
 		const parsed = new URL(url);
 		return parsed.origin === 'null' ? 'null' : parsed.origin;
