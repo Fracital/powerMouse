@@ -1077,6 +1077,13 @@ const IMPORTANT_SUFFIX_RE = /\s*!\s*important\s*$/i;
 function isValidFontFaceUrl(rawUrl: string): boolean {
 	const compact = stripAsciiControlAndSpace(rawUrl);
 	if (!compact) return false;
+	if (
+		compact.charCodeAt(0) === 47 ||
+		compact.startsWith('https:') ||
+		compact.startsWith('http:')
+	) {
+		return true;
+	}
 	const lower = compact.toLowerCase();
 	if (
 		lower === 'data:,' ||
@@ -1478,6 +1485,17 @@ function isSafeUrlAttrValue(raw: string): boolean {
 	if (compact.startsWith('https:') || compact.startsWith('http:')) {
 		return true;
 	}
+	// Relative URL: no colon before the first '/', '?', or '#'.
+	const colonIdx = compact.indexOf(':');
+	if (colonIdx === -1) return true;
+	const slashIdx = compact.indexOf('/');
+	const queryIdx = compact.indexOf('?');
+	const hashIdx = compact.indexOf('#');
+	let firstDelim = compact.length;
+	if (slashIdx !== -1 && slashIdx < firstDelim) firstDelim = slashIdx;
+	if (queryIdx !== -1 && queryIdx < firstDelim) firstDelim = queryIdx;
+	if (hashIdx !== -1 && hashIdx < firstDelim) firstDelim = hashIdx;
+	if (colonIdx > firstDelim) return true;
 	const lower = compact.toLowerCase();
 	if (
 		lower.startsWith('http:') ||
@@ -1498,17 +1516,7 @@ function isSafeUrlAttrValue(raw: string): boolean {
 	if (lower.startsWith('data:')) {
 		return isSafeDataImageUrl(compact, trimmed);
 	}
-	// Relative URL: no colon before the first '/', '?', or '#'.
-	const colonIdx = lower.indexOf(':');
-	if (colonIdx === -1) return true;
-	const slashIdx = lower.indexOf('/');
-	const queryIdx = lower.indexOf('?');
-	const hashIdx = lower.indexOf('#');
-	let firstDelim = lower.length;
-	if (slashIdx !== -1 && slashIdx < firstDelim) firstDelim = slashIdx;
-	if (queryIdx !== -1 && queryIdx < firstDelim) firstDelim = queryIdx;
-	if (hashIdx !== -1 && hashIdx < firstDelim) firstDelim = hashIdx;
-	return colonIdx > firstDelim;
+	return false;
 }
 
 interface ParsedSrcsetCandidate {

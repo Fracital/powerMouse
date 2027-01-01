@@ -590,7 +590,11 @@ function createInProcessPortPair(): {
 				if (onmessageHandler) {
 					onmessageHandler(event);
 				}
-				if (listeners.size > 0) {
+				const n = listeners.size;
+				if (n === 1) {
+					const first = listeners.values().next().value;
+					if (first) first(event);
+				} else if (n > 1) {
 					for (const fn of Array.from(listeners)) {
 						fn(event);
 					}
@@ -618,10 +622,14 @@ function createInProcessPortPair(): {
 			postMessage(message: unknown, transfer?: Transferable[]): void {
 				if (closed || !port._peer) return;
 				const peer = port._peer;
-				const transferredPorts: MessagePortLike[] = [];
+				let transferredPorts: MessagePortLike[] = [];
 				if (transfer) {
-					for (const item of transfer) {
-						if (isPortLike(item)) transferredPorts.push(item);
+					for (let i = 0; i < transfer.length; i++) {
+						const item = transfer[i];
+						if (isPortLike(item)) {
+							if (transferredPorts.length === 0) transferredPorts = [item];
+							else transferredPorts.push(item);
+						}
 					}
 				}
 				queueMicrotask(() => {
@@ -663,8 +671,14 @@ function createInProcessPortPair(): {
 				if (onmessageHandler) {
 					onmessageHandler(event);
 				}
-				for (const fn of Array.from(listeners)) {
-					fn(event);
+				const n = listeners.size;
+				if (n === 1) {
+					const first = listeners.values().next().value;
+					if (first) first(event);
+				} else if (n > 1) {
+					for (const fn of Array.from(listeners)) {
+						fn(event);
+					}
 				}
 			},
 		};
@@ -728,10 +742,14 @@ function defaultWorkerFactory(siteKey: string): PoolWorkerLike {
 	return {
 		postMessage(message: unknown, transfer?: Transferable[]): void {
 			if (terminated) return;
-			const ports: MessagePortLike[] = [];
+			let ports: MessagePortLike[] = [];
 			if (transfer) {
-				for (const item of transfer) {
-					if (isPortLike(item)) ports.push(item);
+				for (let i = 0; i < transfer.length; i++) {
+					const item = transfer[i];
+					if (isPortLike(item)) {
+						if (ports.length === 0) ports = [item];
+						else ports.push(item);
+					}
 				}
 			}
 			const event: PoolWorkerMessageEvent = {
@@ -741,8 +759,14 @@ function defaultWorkerFactory(siteKey: string): PoolWorkerLike {
 				ports,
 				transfer,
 			};
-			for (const fn of Array.from(listeners)) {
-				fn(event);
+			const n = listeners.size;
+			if (n === 1) {
+				const first = listeners.values().next().value;
+				if (first) first(event);
+			} else if (n > 1) {
+				for (const fn of Array.from(listeners)) {
+					fn(event);
+				}
 			}
 		},
 		onMessage(listener: (event: PoolWorkerMessageEvent) => void): () => void {
