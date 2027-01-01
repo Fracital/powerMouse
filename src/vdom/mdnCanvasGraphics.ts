@@ -22189,7 +22189,12 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	set width(value: number) {
 		const n = normalizeCanvasDim(value);
 		this._width = n;
-		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+		const byteLen = this._width * this._height * 4;
+		if (this._pixels.byteLength === byteLen) {
+			this._pixels.fill(0);
+		} else {
+			this._pixels = new Uint8ClampedArray(byteLen);
+		}
 		this._ctx2d?._resetOnResize();
 	}
 
@@ -22200,7 +22205,12 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 	set height(value: number) {
 		const n = normalizeCanvasDim(value);
 		this._height = n;
-		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+		const byteLen = this._width * this._height * 4;
+		if (this._pixels.byteLength === byteLen) {
+			this._pixels.fill(0);
+		} else {
+			this._pixels = new Uint8ClampedArray(byteLen);
+		}
 		this._ctx2d?._resetOnResize();
 	}
 
@@ -22289,7 +22299,12 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 	set width(value: number) {
 		const n = normalizeCanvasDim(value);
 		this._width = n;
-		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+		const byteLen = this._width * this._height * 4;
+		if (this._pixels.byteLength === byteLen) {
+			this._pixels.fill(0);
+		} else {
+			this._pixels = new Uint8ClampedArray(byteLen);
+		}
 		this._ctx2d?._resetOnResize();
 	}
 
@@ -22300,7 +22315,12 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 	set height(value: number) {
 		const n = normalizeCanvasDim(value);
 		this._height = n;
-		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+		const byteLen = this._width * this._height * 4;
+		if (this._pixels.byteLength === byteLen) {
+			this._pixels.fill(0);
+		} else {
+			this._pixels = new Uint8ClampedArray(byteLen);
+		}
 		this._ctx2d?._resetOnResize();
 	}
 
