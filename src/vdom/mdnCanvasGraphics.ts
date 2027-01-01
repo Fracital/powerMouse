@@ -5998,6 +5998,21 @@ export class VirtualCanvasRenderingContext2D {
 		const rByte = clampByte(r);
 		const gByte = clampByte(g);
 		const bByte = clampByte(b);
+		const useU32 =
+			!clipMask &&
+			IS_LITTLE_ENDIAN &&
+			(buf.byteOffset & 3) === 0 &&
+			(buf.byteLength & 3) === 0;
+		const u32 = useU32
+			? new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2)
+			: null;
+		const packed = useU32
+			? ((255 << 24) |
+					((bByte & 255) << 16) |
+					((gByte & 255) << 8) |
+					(rByte & 255)) >>>
+				0
+			: 0;
 		const crossX: number[] = [];
 		const crossDir: number[] = [];
 
@@ -6046,6 +6061,10 @@ export class VirtualCanvasRenderingContext2D {
 						buf[off + 1] = gByte;
 						buf[off + 2] = bByte;
 						buf[off + 3] = 255;
+					}
+				} else if (u32) {
+					if (xStart <= xEnd) {
+						u32.fill(packed, rowBase + xStart, rowBase + xEnd + 1);
 					}
 				} else {
 					let off = (rowBase + xStart) * 4;
