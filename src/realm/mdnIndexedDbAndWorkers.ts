@@ -8029,3 +8029,46 @@ export function createOriginWebPlatformAPIs(options: OriginWebPlatformOptions) {
 			}),
 	};
 }
+
+const INDEXED_DB_AND_WORKERS_TAGS: [object, string][] = [
+	[VirtualEvent.prototype, 'Event'],
+	[VirtualEventTarget.prototype, 'EventTarget'],
+	[VirtualDOMStringList.prototype, 'DOMStringList'],
+	[VirtualIDBKeyRange.prototype, 'IDBKeyRange'],
+	[VirtualIDBVersionChangeEvent.prototype, 'IDBVersionChangeEvent'],
+	[VirtualIDBRequest.prototype, 'IDBRequest'],
+	[VirtualIDBOpenDBRequest.prototype, 'IDBOpenDBRequest'],
+	[VirtualIDBCursor.prototype, 'IDBCursor'],
+	[VirtualIDBCursorWithValue.prototype, 'IDBCursorWithValue'],
+	[VirtualIDBIndex.prototype, 'IDBIndex'],
+	[VirtualIDBObjectStore.prototype, 'IDBObjectStore'],
+	[VirtualIDBTransaction.prototype, 'IDBTransaction'],
+	[VirtualIDBDatabase.prototype, 'IDBDatabase'],
+	[VirtualIDBFactory.prototype, 'IDBFactory'],
+	[VirtualCache.prototype, 'Cache'],
+	[VirtualCacheStorage.prototype, 'CacheStorage'],
+	[VirtualCookieChangeEvent.prototype, 'CookieChangeEvent'],
+	[VirtualCookieStore.prototype, 'CookieStore'],
+	[VirtualPermissionStatus.prototype, 'PermissionStatus'],
+	[VirtualPermissions.prototype, 'Permissions'],
+	[VirtualLock.prototype, 'Lock'],
+	[VirtualLockManager.prototype, 'LockManager'],
+	[VirtualNavigationHistoryEntry.prototype, 'NavigationHistoryEntry'],
+	[
+		VirtualNavigationCurrentEntryChangeEvent.prototype,
+		'NavigationCurrentEntryChangeEvent',
+	],
+	[VirtualNavigateEvent.prototype, 'NavigateEvent'],
+	[VirtualNavigation.prototype, 'Navigation'],
+	[VirtualMessageEvent.prototype, 'MessageEvent'],
+	[VirtualErrorEvent.prototype, 'ErrorEvent'],
+	[VirtualMessagePort.prototype, 'MessagePort'],
+	[VirtualWorker.prototype, 'Worker'],
+	[VirtualSharedWorker.prototype, 'SharedWorker'],
+];
+for (const [proto, tag] of INDEXED_DB_AND_WORKERS_TAGS) {
+	Object.defineProperty(proto, Symbol.toStringTag, {
+		value: tag,
+		configurable: true,
+	});
+}
