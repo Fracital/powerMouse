@@ -5067,15 +5067,29 @@ export class VirtualCanvasRenderingContext2D {
 		if (typeof fillStyle === 'string') {
 			const c = this._state.fillColor;
 			const alpha = c.a * this._state.globalAlpha;
-			if (alpha >= 1 && this._state.globalCompositeOperation === 'source-over') {
-				this._rasterizeFillSolidSpan(
-					subpaths,
-					rule,
-					c.r,
-					c.g,
-					c.b,
-					transform,
-				);
+			if (this._state.globalCompositeOperation === 'source-over') {
+				if (alpha <= 0) return;
+				if (alpha >= 1) {
+					this._rasterizeFillSolidSpan(
+						subpaths,
+						rule,
+						c.r,
+						c.g,
+						c.b,
+						transform,
+					);
+				} else {
+					this._rasterizeFillSolidSpan(
+						subpaths,
+						rule,
+						c.r,
+						c.g,
+						c.b,
+						transform,
+						clampByte(alpha * 255),
+						alpha,
+					);
+				}
 				return;
 			}
 			this._rasterizeFillSubpaths(
@@ -6475,6 +6489,7 @@ export class VirtualCanvasRenderingContext2D {
 		b: number,
 		transform: Float64Array | null = null,
 		aByte = 255,
+		srcAlpha = 1,
 	): void {
 		const w = this.canvas.width;
 		const h = this.canvas.height;
@@ -6534,8 +6549,9 @@ export class VirtualCanvasRenderingContext2D {
 		const gByte = clampByte(g);
 		const bByte = clampByte(b);
 		const aClamped = clampByte(aByte);
+		const isTranslucent = srcAlpha < 1;
 		const useU32 =
-			!clipMask &&
+			(isTranslucent || !clipMask) &&
 			IS_LITTLE_ENDIAN &&
 			(buf.byteOffset & 3) === 0 &&
 			(buf.byteLength & 3) === 0;
@@ -6549,6 +6565,10 @@ export class VirtualCanvasRenderingContext2D {
 					(rByte & 255)) >>>
 				0
 			: 0;
+		const invSrcA = 1 - srcAlpha;
+		const srA = r * srcAlpha;
+		const sgA = g * srcAlpha;
+		const sbA = b * srcAlpha;
 		const crossX: number[] = [];
 		const crossDir: number[] = [];
 
@@ -6588,7 +6608,45 @@ export class VirtualCanvasRenderingContext2D {
 				if (!inside) continue;
 				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
 				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
-				if (clipMask) {
+				if (isTranslucent) {
+					if (u32) {
+						for (let x = xStart; x <= xEnd; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const dp = u32[pIdx];
+							const da = dp >>> 24;
+							if (da === 0) {
+								u32[pIdx] = packed;
+							} else if (da === 255) {
+								const nr = clampByte(srA + (dp & 255) * invSrcA);
+								const ng = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+								const nb = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+								u32[pIdx] = (0xff000000 | (nb << 16) | (ng << 8) | nr) >>> 0;
+							} else {
+								const dstW = (da / 255) * invSrcA;
+								const outA = srcAlpha + dstW;
+								const invA = 1 / outA;
+								const nr = clampByte((srA + (dp & 255) * dstW) * invA);
+								const ng = clampByte((sgA + ((dp >>> 8) & 255) * dstW) * invA);
+								const nb = clampByte(
+									(sbA + ((dp >>> 16) & 255) * dstW) * invA,
+								);
+								u32[pIdx] =
+									((clampByte(outA * 255) << 24) |
+										(nb << 16) |
+										(ng << 8) |
+										nr) >>>
+									0;
+							}
+						}
+					} else {
+						for (let x = xStart; x <= xEnd; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							this._blendPixel(pIdx * 4, r, g, b, srcAlpha);
+						}
+					}
+				} else if (clipMask) {
 					for (let x = xStart; x <= xEnd; x++) {
 						const pIdx = rowBase + x;
 						if (clipMask[pIdx] === 0) continue;
