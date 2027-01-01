@@ -2042,14 +2042,26 @@ export function stopNavigation(routed: unknown, early = false) {
 	if (typeof routed !== 'string') return;
 	const url = withoutFragment(routed);
 	const stops = navigationStops.get(url);
-	if (stops)
-		for (const stop of [...stops]) {
-			try {
-				stop();
-			} catch {
-				// isolate navigation stop failure
+	if (stops) {
+		if (stops.size === 1) {
+			const only = stops.values().next().value;
+			if (only) {
+				try {
+					only();
+				} catch {
+					// isolate navigation stop failure
+				}
+			}
+		} else if (stops.size > 1) {
+			for (const stop of [...stops]) {
+				try {
+					stop();
+				} catch {
+					// isolate navigation stop failure
+				}
 			}
 		}
+	}
 	else if (early) {
 		const now = Date.now();
 		for (const [kept, until] of earlyStops)

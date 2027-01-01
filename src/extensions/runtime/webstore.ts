@@ -105,8 +105,10 @@ const enumOf = (values: string[]) => {
 	const made: Record<string, string> = {};
 	for (const value of [...values].sort((a, b) =>
 		a.toUpperCase() < b.toUpperCase() ? -1 : 1,
-	))
-		made[value.toUpperCase().replace(/-/g, '_')] = value;
+	)) {
+		const upper = value.toUpperCase();
+		made[upper.indexOf('-') === -1 ? upper : upper.replace(/-/g, '_')] = value;
+	}
 	return made;
 };
 

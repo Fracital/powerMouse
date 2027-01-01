@@ -136,7 +136,8 @@ export function localeChain(
 	defaultLocale: string | undefined,
 	language: string,
 ): string[] {
-	const ui = language.replace(/-/g, '_');
+	const ui =
+		language.indexOf('-') === -1 ? language : language.replace(/-/g, '_');
 	const sep = ui.indexOf('_');
 	const chain = sep === -1 ? [ui] : [ui, ui.slice(0, sep)];
 	if (defaultLocale) chain.push(defaultLocale);

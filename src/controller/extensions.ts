@@ -1222,8 +1222,10 @@ export class ExtensionHub {
 
 	/** a document's id as webNavigation gives it (32 upper-case hex digits) */
 	static documentId(client: string): string {
-		const hex = client.replace(/-/g, '').toUpperCase();
-		if (hex.length === 32) {
+		const raw =
+			client.indexOf('-') === -1 ? client : client.replace(/-/g, '');
+		if (raw.length === 32) {
+			const hex = raw.toUpperCase();
 			let valid = true;
 			for (let i = 0; i < 32; i++) {
 				const c = hex.charCodeAt(i);

@@ -966,7 +966,12 @@ function registerController(
 	);
 	if (sealedFromHost(config.codec)) sealedScope = true;
 	closed.delete(directory);
-	for (const wake of [...registrationWaiters]) wake();
+	if (registrationWaiters.size === 1) {
+		const only = registrationWaiters.values().next().value;
+		if (only) only();
+	} else if (registrationWaiters.size > 1) {
+		for (const wake of [...registrationWaiters]) wake();
+	}
 	// the controller's side of the port went away (it shook hands again over
 	// a new channel; Chrome does not fire this when the tab itself goes, the
 	// controller's close message covers that): forget it, unless the address
