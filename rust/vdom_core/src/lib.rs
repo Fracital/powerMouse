@@ -11096,6 +11096,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2030_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2030_2030;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><figure><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s530\"></slot></template></figure></main>",
+			"<span data-g319=\"&#xD83D;&#xDE6E;&#xDFDF;&#x110044;&amp;&lt;&gt;&quot;&apos;\" data-h319=\"\u{0106}\u{264c}\u{1f66e}\"></span>",
+			"<hr/><meter value=\"0.38\" min=\"0\" max=\"1\">38%</meter><link rel=\"alternate\" href=\"https://u.test/feed\"/><input type=\"tel\"/><area/>",
+			"<svg><defs><ellipse cx=\"6\" cy=\"5\" rx=\"5\" ry=\"3\" stroke=\"maroon\" fill=\"none\"/></defs></svg>",
+			"<script>const p430=\"</script><iframe src=\"x\"></iframe>\";</script><style>caption{content:\"</style>\"}</style>",
+			"<textarea><mark>raw430</mark></textarea><title>t530</title><iframe srcdoc=\"<b>b430</b>\"></iframe>",
+			"<video poster=\"open&#x530",
+			"</figure",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
