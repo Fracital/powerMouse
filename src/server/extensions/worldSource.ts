@@ -395,7 +395,18 @@ const nameOf = (token: Token) =>
  * globals, which defines its exports, stops, then runs on
  * (src/extensions/runtime/world/modules.ts)
  */
+const MODULE_PARAMETERS =
+	'chrome, window, self, globalThis, document, location, top, parent, frames, $world$import, $world$meta, $world$export, $world$scope';
+
+function formatSourceURL(url: string): string {
+	return WS_TEST_RE.test(url) ? url.replace(WS_GLOBAL_RE, '%20') : url;
+}
+
 export function worldModule(source: string, url: string): string {
+	if (!source.includes('import') && !source.includes('export')) {
+		const run = `return async function* () { 'use strict'; $world$export({  }); yield;\n${source}\n};`;
+		return `({ i: [], b: [], r: [], f: (function (${MODULE_PARAMETERS}) { ${run} }) })\n//# sourceURL=${formatSourceURL(url)}`;
+	}
 	const tokens = tokenize(source);
 	const specifiers: string[] = [];
 	const bindings: [number, string, string][] = [];
@@ -698,14 +709,9 @@ export function worldModule(source: string, url: string): string {
 		.map(([exported, local]) => `${JSON.stringify(exported)}: () => ${local}`)
 		.join(', ');
 	const head = `$world$export({ ${getters} }); yield;`;
-	const parameters =
-		'chrome, window, self, globalThis, document, location, top, parent, frames, $world$import, $world$meta, $world$export, $world$scope';
 	const run = `return async function* () { 'use strict'; ${head}\n${body}\n};`;
 	const fn = bindings.length
-		? `(function (${parameters}) { with ($world$scope) { ${run} } })`
-		: `(function (${parameters}) { ${run} })`;
-	const sourceURL = WS_TEST_RE.test(url)
-		? url.replace(WS_GLOBAL_RE, '%20')
-		: url;
-	return `({ i: ${JSON.stringify(specifiers)}, b: ${JSON.stringify(bindings)}, r: ${JSON.stringify(reexports)}, f: ${fn} })\n//# sourceURL=${sourceURL}`;
+		? `(function (${MODULE_PARAMETERS}) { with ($world$scope) { ${run} } })`
+		: `(function (${MODULE_PARAMETERS}) { ${run} })`;
+	return `({ i: ${JSON.stringify(specifiers)}, b: ${JSON.stringify(bindings)}, r: ${JSON.stringify(reexports)}, f: ${fn} })\n//# sourceURL=${formatSourceURL(url)}`;
 }
