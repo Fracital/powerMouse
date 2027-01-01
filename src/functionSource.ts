@@ -245,7 +245,7 @@ function trim(newest: string) {
 		fallen.set(key, new NativeWeakRef(entry));
 		if (fallen.size <= sweepAt) continue;
 		// (the keys of entries whose pins are all gone)
-		for (const [gone, ref] of [...fallen.entries()])
+		for (const [gone, ref] of fallen.entries())
 			if (!Reflect.apply(weakDeref, ref, [])) fallen.delete(gone);
 		sweepAt = Math.max(MAX_KEPT, fallen.size * 2);
 	}
