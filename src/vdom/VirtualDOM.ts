@@ -4078,14 +4078,15 @@ export class VirtualTokenList implements Iterable<string> {
 	add(...tokens: string[]): void {
 		if (tokens.length === 0) return;
 		if (tokens.length === 1) {
-			const str = String(tokens[0]);
+			const t0 = tokens[0];
+			const str = typeof t0 === 'string' ? t0 : String(t0);
 			this.validateToken(str, 'add');
-			const raw = this.element.getAttribute('class');
+			const raw = this.element._getClassAttr();
 			if (!raw) {
 				this.element.setAttribute('class', str);
 				return;
 			}
-			if (this.hasRawToken(raw, str)) return;
+			if (raw === str || this.hasRawToken(raw, str)) return;
 			this.element.setAttribute('class', `${raw} ${str}`);
 			return;
 		}
@@ -4105,10 +4106,11 @@ export class VirtualTokenList implements Iterable<string> {
 	remove(...tokens: string[]): void {
 		if (tokens.length === 0) return;
 		if (tokens.length === 1) {
-			const target = String(tokens[0]);
+			const t0 = tokens[0];
+			const target = typeof t0 === 'string' ? t0 : String(t0);
 			this.validateToken(target, 'remove');
-			const raw = this.element.getAttribute('class');
-			if (!raw || !this.hasRawToken(raw, target)) return;
+			const raw = this.element._getClassAttr();
+			if (!raw || (raw !== target && !this.hasRawToken(raw, target))) return;
 			this.removeSingleValidated(target, raw);
 			return;
 		}
@@ -4124,10 +4126,10 @@ export class VirtualTokenList implements Iterable<string> {
 	}
 
 	toggle(token: string, force?: boolean): boolean {
-		const str = String(token);
+		const str = typeof token === 'string' ? token : String(token);
 		this.validateToken(str, 'toggle');
-		const raw = this.element.getAttribute('class');
-		const has = Boolean(raw) && this.hasRawToken(raw!, str);
+		const raw = this.element._getClassAttr();
+		const has = raw ? raw === str || this.hasRawToken(raw, str) : false;
 		if (force !== undefined) {
 			if (force) {
 				if (!has) {
