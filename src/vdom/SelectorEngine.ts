@@ -52,6 +52,9 @@ export type PseudoSelector =
 	| { kind: 'disabled' }
 	| { kind: 'enabled' }
 	| { kind: 'checked' }
+	| { kind: 'indeterminate' }
+	| { kind: 'read-only' }
+	| { kind: 'read-write' }
 	| { kind: 'required' }
 	| { kind: 'optional' }
 	| { kind: 'link' }
@@ -71,6 +74,7 @@ export type PseudoSelector =
 	| { kind: 'is'; selectors: ComplexSelector[] }
 	| { kind: 'where'; selectors: ComplexSelector[] }
 	| { kind: 'has'; selectors: ComplexSelector[] }
+	| { kind: 'lang'; tags: string[] }
 	| { kind: 'unknown'; name: string };
 
 export interface CompoundSelector {
@@ -459,6 +463,22 @@ class SelectorParser {
 					selectors: parseSelectorListInternal(arg, this.depth + 1),
 				};
 			}
+			if (name === 'lang') {
+				const rawParts = arg.split(',');
+				const tags: string[] = [];
+				for (let i = 0; i < rawParts.length; i++) {
+					let t = rawParts[i].trim();
+					if (
+						t.length >= 2 &&
+						((t[0] === '"' && t[t.length - 1] === '"') ||
+							(t[0] === "'" && t[t.length - 1] === "'"))
+					) {
+						t = t.slice(1, -1).trim();
+					}
+					if (t.length > 0) tags.push(t.toLowerCase());
+				}
+				return { kind: 'lang', tags };
+			}
 			if (isStandardFuncPseudo(name) || isVendorPseudo(name)) {
 				return { kind: 'unknown', name };
 			}
@@ -479,6 +499,9 @@ class SelectorParser {
 			case 'disabled':
 			case 'enabled':
 			case 'checked':
+			case 'indeterminate':
+			case 'read-only':
+			case 'read-write':
 			case 'required':
 			case 'optional':
 			case 'link':
@@ -1683,6 +1706,40 @@ function isDisableableElement(tag: string): boolean {
 	);
 }
 
+function isReadWriteElement(el: SelectorElement): boolean {
+	const tag = el.localName;
+	if (tag === 'textarea') {
+		return !isDisabledElement(el) && !el.hasAttribute('readonly');
+	}
+	if (tag === 'input') {
+		if (isDisabledElement(el) || el.hasAttribute('readonly')) return false;
+		const rawType = el.getAttribute('type') ?? 'text';
+		const type = rawType.toLowerCase();
+		return (
+			type !== 'hidden' &&
+			type !== 'range' &&
+			type !== 'color' &&
+			type !== 'checkbox' &&
+			type !== 'radio' &&
+			type !== 'file' &&
+			type !== 'submit' &&
+			type !== 'image' &&
+			type !== 'reset' &&
+			type !== 'button'
+		);
+	}
+	let cur: SelectorElement | null = el;
+	while (cur !== null) {
+		const ce = cur.getAttribute('contenteditable');
+		if (ce !== null) {
+			const lower = ce.toLowerCase();
+			return lower === '' || lower === 'true' || lower === 'plaintext-only';
+		}
+		cur = cur.parentElement;
+	}
+	return false;
+}
+
 function isDisabledElement(el: SelectorElement): boolean {
 	const tag = el.localName;
 	if (!isDisableableElement(tag)) return false;
@@ -1837,6 +1894,138 @@ function matchPseudo(
 				if (rawType === 'checkbox' || rawType === 'radio') return true;
 				const lower = rawType.toLowerCase();
 				return lower === 'checkbox' || lower === 'radio';
+			}
+			return false;
+		}
+		case 'indeterminate': {
+			const tag = el.localName;
+			if (tag === 'progress') {
+				return !el.hasAttribute('value');
+			}
+			if (tag === 'input') {
+				const live = el as {
+					indeterminate?: boolean;
+					checked?: boolean;
+					type?: string;
+					name?: string;
+					form?: SelectorElement | null;
+					getRootNode?: () => { readonly nodeType: number };
+				};
+				const rawType =
+					typeof live.type === 'string'
+						? live.type
+						: (el.getAttribute('type') ?? 'text');
+				const type =
+					rawType === 'checkbox' || rawType === 'radio'
+						? rawType
+						: rawType.toLowerCase();
+				if (type === 'checkbox') {
+					return live.indeterminate === true;
+				}
+				if (type === 'radio') {
+					if (
+						live.checked === true ||
+						(live.checked === undefined && el.hasAttribute('checked'))
+					) {
+						return false;
+					}
+					const name =
+						typeof live.name === 'string'
+							? live.name
+							: (el.getAttribute('name') ?? '');
+					if (!name) return true;
+					type WalkNode = {
+						readonly nodeType: number;
+						readonly childNodes?: readonly WalkNode[];
+					};
+					const liveRoot = el as { getRootNode?: () => WalkNode };
+					const scope: WalkNode | null =
+						live.form ?? (liveRoot.getRootNode ? liveRoot.getRootNode() : null);
+					if (!scope) return true;
+					const stack: WalkNode[] = [scope];
+					while (stack.length > 0) {
+						const cur = stack.pop()!;
+						if (cur.nodeType === 1) {
+							const curEl = cur as SelectorElement;
+							if (curEl.localName === 'input') {
+								const curLive = curEl as {
+									checked?: boolean;
+									type?: string;
+									name?: string;
+									form?: SelectorElement | null;
+								};
+								const curType = (
+									typeof curLive.type === 'string'
+										? curLive.type
+										: (curEl.getAttribute('type') ?? '')
+								).toLowerCase();
+								if (curType === 'radio') {
+									const curName =
+										typeof curLive.name === 'string'
+											? curLive.name
+											: (curEl.getAttribute('name') ?? '');
+									const sameForm =
+										live.form !== undefined
+											? curLive.form === live.form
+											: true;
+									if (
+										curName === name &&
+										sameForm &&
+										(curLive.checked === true ||
+											(curLive.checked === undefined &&
+												curEl.hasAttribute('checked')))
+									) {
+										return false;
+									}
+								}
+							}
+						}
+						const ch = cur.childNodes;
+						if (ch) {
+							for (let i = ch.length - 1; i >= 0; i--) {
+								stack.push(ch[i]);
+							}
+						}
+					}
+					return true;
+				}
+			}
+			return false;
+		}
+		case 'read-write':
+			return isReadWriteElement(el);
+		case 'read-only':
+			return !isReadWriteElement(el);
+		case 'lang': {
+			const tags = pseudo.tags;
+			if (tags.length === 0) return false;
+			let lang = '';
+			let cur: SelectorElement | null = el;
+			while (cur !== null) {
+				const attr = cur.getAttribute('lang');
+				if (attr !== null) {
+					lang = attr.trim().toLowerCase();
+					break;
+				}
+				const xmlLang = cur.getAttribute('xml:lang');
+				if (xmlLang !== null) {
+					lang = xmlLang.trim().toLowerCase();
+					break;
+				}
+				cur = cur.parentElement;
+			}
+			if (!lang) return false;
+			for (let i = 0; i < tags.length; i++) {
+				const range = tags[i];
+				if (range === '*') return true;
+				if (
+					lang === range ||
+					(lang.length > range.length &&
+						lang.charCodeAt(range.length) === 45 &&
+						lang.startsWith(range))
+				) {
+					return true;
+				}
 			}
 			return false;
 		}
