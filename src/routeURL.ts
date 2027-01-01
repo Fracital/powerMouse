@@ -562,6 +562,18 @@ export function ownDocumentOrigin(): string {
 	return ownBundle?.origin ?? '';
 }
 
+const DOCUMENT_QUERY = DOCUMENT ? `?${encodeURIComponent(DOCUMENT)}` : '';
+const DOCUMENT_FULL_QUERY = DOCUMENT_FULL
+	? `?${encodeURIComponent(DOCUMENT_FULL)}`
+	: '';
+const WORKER_QUERY = WORKER ? `?${encodeURIComponent(WORKER)}` : '';
+const WORKER_FULL_QUERY = WORKER_FULL
+	? `?${encodeURIComponent(WORKER_FULL)}`
+	: '';
+const CORE_QUERY = `?${encodeURIComponent(CORE)}`;
+const LIBRARY_QUERY = `?${encodeURIComponent(LIBRARY)}`;
+const BUILD_QUERY = `?${encodeURIComponent(BUILD)}`;
+
 /**
  * The document bundle's file for `config`, as a shell names it
  * (injectDocumentJS): its name and its hash (version.ts DOCUMENT), which a
@@ -576,8 +588,8 @@ export function injectDocumentFile(config?: Config) {
 		full ? 'injectDocumentFull' : 'injectDocument',
 	);
 	if (ownBundle?.name === name) return `${name}${ownBundle.query}`;
-	const hash = full ? DOCUMENT_FULL : DOCUMENT;
-	return hash ? `${name}?${encodeURIComponent(hash)}` : name;
+	const query = full ? DOCUMENT_FULL_QUERY : DOCUMENT_QUERY;
+	return query ? `${name}${query}` : name;
 }
 
 /**
@@ -606,8 +618,8 @@ export function injectWorkerFile(config?: Config) {
 		config?.assets,
 		full ? 'injectWorkerFull' : 'injectWorker',
 	);
-	const hash = full ? WORKER_FULL : WORKER;
-	return hash ? `${name}?${encodeURIComponent(hash)}` : name;
+	const query = full ? WORKER_FULL_QUERY : WORKER_QUERY;
+	return query ? `${name}${query}` : name;
 }
 
 export function injectWorkerJS(url: StompURL, config?: Config) {
@@ -640,12 +652,12 @@ export function coreWasm(url: StompURL, config?: Config) {
  * revalidation round trip to the host
  */
 export function coreFile(assets?: Assets) {
-	return `${assetName(assets, 'core')}?${encodeURIComponent(CORE)}`;
+	return `${assetName(assets, 'core')}${CORE_QUERY}`;
 }
 
 /** the rewriter library's file as it is asked for: its name and its build's hash */
 export function libraryFile(assets?: Assets) {
-	return `${assetName(assets, 'rewriterLib')}?${encodeURIComponent(LIBRARY)}`;
+	return `${assetName(assets, 'rewriterLib')}${LIBRARY_QUERY}`;
 }
 
 /**
@@ -661,7 +673,7 @@ export function rtcModule(url: StompURL, config?: Config) {
 }
 /** the WebRTC stand-in library (src/inject/dom/rtcStack.ts), asked for by this build */
 export function rtcStackJS(url: StompURL, config?: Config) {
-	return `${assetBase(url, config)}${assetName(config?.assets, 'rtcStack')}?${encodeURIComponent(BUILD)}`;
+	return `${assetBase(url, config)}${assetName(config?.assets, 'rtcStack')}${BUILD_QUERY}`;
 }
 
 export function geckoXHR(url: StompURL) {
@@ -739,7 +751,9 @@ export function parseRoutedURL(
 	if (hashIndex !== -1) {
 		const fragment = routed.slice(hashIndex + 1);
 		url.hash = `#${isDocumentKind(resource) ? openFragment(codec, fragment) : fragment}`;
-	} else url.hash = '';
+	} else if (decoded.indexOf('#') !== -1) {
+		url.hash = '';
+	}
 
 	return {
 		resource,
