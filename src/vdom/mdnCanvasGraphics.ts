@@ -7535,6 +7535,10 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		const st = this._state;
 		const m = st.matrix;
+		const op = st.globalCompositeOperation;
+		const isSourceOver = op === 'source-over';
+		const isMul = op === 'multiply';
+		const isScreen = op === 'screen';
 		if (
 			w !== 0 &&
 			h !== 0 &&
@@ -7546,7 +7550,7 @@ export class VirtualCanvasRenderingContext2D {
 			!st.clipRect &&
 			st.lineDash.length === 0 &&
 			st.lineCap !== 'round' &&
-			st.globalCompositeOperation === 'source-over' &&
+			(isSourceOver || isMul || isScreen) &&
 			typeof st.strokeStyle === 'string' &&
 			IS_LITTLE_ENDIAN
 		) {
@@ -7589,6 +7593,7 @@ export class VirtualCanvasRenderingContext2D {
 				const bottom = (h < 0 ? y : y + h) + ty;
 				const halfW = st.lineWidth * 0.5;
 				const capExt = st.lineCap === 'square' ? halfW : 0;
+				const inv255 = 1 / 255;
 				const fillStrip = (
 					sx0: number,
 					sx1: number,
@@ -7600,14 +7605,61 @@ export class VirtualCanvasRenderingContext2D {
 					const ys = Math.max(0, Math.ceil(sy0 - 0.5));
 					const ye = Math.min(ch - 1, Math.floor(sy1 - 0.5));
 					if (xs > xe || ys > ye) return;
-					if (opaque) {
-						const endX = xe + 1;
-						for (let py = ys; py <= ye; py++) {
-							const row = py * cw;
-							u32.fill(packed, row + xs, row + endX);
+					if (isSourceOver) {
+						if (opaque) {
+							const endX = xe + 1;
+							for (let py = ys; py <= ye; py++) {
+								const row = py * cw;
+								u32.fill(packed, row + xs, row + endX);
+							}
+						} else {
+							let prevDp = 0;
+							let prevOut = 0;
+							let hasPrev = false;
+							for (let py = ys; py <= ye; py++) {
+								const row = py * cw;
+								for (let px = xs; px <= xe; px++) {
+									const pIdx = row + px;
+									const dp = u32[pIdx];
+									if (hasPrev && dp === prevDp) {
+										u32[pIdx] = prevOut;
+										continue;
+									}
+									const da = dp >>> 24;
+									let out: number;
+									if (da === 0) {
+										out = packed;
+									} else if (da === 255) {
+										const r = clampByte(srA + (dp & 255) * invSrcA);
+										const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+										const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+										out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+									} else {
+										const dstFactor = da * inv255 * invSrcA;
+										const outA = srcA + dstFactor;
+										const invA = 1 / outA;
+										const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
+										const g = clampByte(
+											(sgA + ((dp >>> 8) & 255) * dstFactor) * invA,
+										);
+										const b = clampByte(
+											(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
+										);
+										out =
+											((clampByte(outA * 255) << 24) |
+												(b << 16) |
+												(g << 8) |
+												r) >>>
+											0;
+									}
+									prevDp = dp;
+									prevOut = out;
+									hasPrev = true;
+									u32[pIdx] = out;
+								}
+							}
 						}
 					} else {
-						const inv255 = 1 / 255;
 						let prevDp = 0;
 						let prevOut = 0;
 						let hasPrev = false;
@@ -7620,32 +7672,26 @@ export class VirtualCanvasRenderingContext2D {
 									u32[pIdx] = prevOut;
 									continue;
 								}
-								const da = dp >>> 24;
 								let out: number;
-								if (da === 0) {
-									out = packed;
-								} else if (da === 255) {
-									const r = clampByte(srA + (dp & 255) * invSrcA);
-									const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
-									const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+								if (opaque && dp >>> 24 === 255) {
+									const dr = dp & 255;
+									const dg = (dp >>> 8) & 255;
+									const db = (dp >>> 16) & 255;
+									let r: number;
+									let g: number;
+									let b: number;
+									if (isMul) {
+										r = (sr * dr * inv255 + 0.5) | 0;
+										g = (sg * dg * inv255 + 0.5) | 0;
+										b = (sb * db * inv255 + 0.5) | 0;
+									} else {
+										r = (sr + dr - sr * dr * inv255 + 0.5) | 0;
+										g = (sg + dg - sg * dg * inv255 + 0.5) | 0;
+										b = (sb + db - sb * db * inv255 + 0.5) | 0;
+									}
 									out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 								} else {
-									const dstFactor = da * inv255 * invSrcA;
-									const outA = srcA + dstFactor;
-									const invA = 1 / outA;
-									const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
-									const g = clampByte(
-										(sgA + ((dp >>> 8) & 255) * dstFactor) * invA,
-									);
-									const b = clampByte(
-										(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
-									);
-									out =
-										((clampByte(outA * 255) << 24) |
-											(b << 16) |
-											(g << 8) |
-											r) >>>
-										0;
+									out = blendPackedOpU32(op, dp, sr, sg, sb, srcA);
 								}
 								prevDp = dp;
 								prevOut = out;
@@ -7655,15 +7701,33 @@ export class VirtualCanvasRenderingContext2D {
 						}
 					}
 				};
-				const hX0 = left - capExt;
-				const hX1 = right + capExt;
-				fillStrip(hX0, hX1, top - halfW, top + halfW);
-				fillStrip(hX0, hX1, bottom - halfW, bottom + halfW);
-				const vY0 = top - capExt;
-				const vY1 = bottom + capExt;
-				fillStrip(left - halfW, left + halfW, vY0, vY1);
-				fillStrip(right - halfW, right + halfW, vY0, vY1);
-				return;
+				if (isSourceOver) {
+					const hX0 = left - capExt;
+					const hX1 = right + capExt;
+					fillStrip(hX0, hX1, top - halfW, top + halfW);
+					fillStrip(hX0, hX1, bottom - halfW, bottom + halfW);
+					const vY0 = top - capExt;
+					const vY1 = bottom + capExt;
+					fillStrip(left - halfW, left + halfW, vY0, vY1);
+					fillStrip(right - halfW, right + halfW, vY0, vY1);
+					return;
+				}
+				if (bottom - top > st.lineWidth && right - left > st.lineWidth) {
+					const hX0 = left - capExt < left - halfW ? left - capExt : left - halfW;
+					const hX1 =
+						right + capExt > right + halfW ? right + capExt : right + halfW;
+					const topYe = Math.floor(top + halfW - 0.5);
+					const botYs = Math.ceil(bottom - halfW - 0.5);
+					fillStrip(hX0, hX1, top - halfW, top + halfW);
+					fillStrip(hX0, hX1, bottom - halfW, bottom + halfW);
+					const vY0 = topYe + 1 + 0.5;
+					const vY1 = botYs - 1 + 0.5;
+					if (vY0 <= vY1) {
+						fillStrip(left - halfW, left + halfW, vY0, vY1);
+						fillStrip(right - halfW, right + halfW, vY0, vY1);
+					}
+					return;
+				}
 			}
 		}
 		const p = new VirtualPath2D();
