@@ -3382,7 +3382,10 @@ export function isHttpOrHttpsUrl(raw: string): boolean {
 		}
 		if (valid && end > start && end > labelStart && prev !== 45) {
 			const lastFirst = raw.charCodeAt(labelStart);
-			if (lastFirst >= 97 && lastFirst <= 122) return true;
+			if (lastFirst >= 97 && lastFirst <= 122) {
+				const xn = raw.indexOf('xn--', start);
+				if (xn === -1 || xn >= end) return true;
+			}
 		}
 	}
 	try {
