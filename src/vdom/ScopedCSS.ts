@@ -3519,6 +3519,9 @@ const SCOPE_CSS_CACHE_MAX_ENTRIES = 64;
 const SCOPE_CSS_CACHE_MAX_BYTES = 4 * 1024 * 1024; // 4 MiB
 
 interface ScopeCSSCacheEntry {
+	css: string;
+	optsKey: string;
+	cacheKey: string;
 	result: ScopedCSSResult;
 	bytes: number;
 	rulesGetterDesc?: PropertyDescriptor;
@@ -3535,6 +3538,7 @@ export interface ScopeCSSCacheStats {
 }
 
 const scopeCssCache = new Map<string, ScopeCSSCacheEntry>();
+const scopeCssByText = new Map<string, ScopeCSSCacheEntry>();
 let scopeCssCacheBytes = 0;
 let scopeCssCacheHits = 0;
 let scopeCssCacheMisses = 0;
@@ -3637,8 +3641,7 @@ function fingerprintSharedMap(map: Map<string, string> | undefined): string {
 	return `${map.size}:${(h >>> 0).toString(36)}`;
 }
 
-function buildScopeCssCacheKey(
-	css: string,
+function buildScopeCssOptsKey(
 	prefix: string,
 	options: ScopeCSSOptions,
 	wasmReady: boolean,
@@ -3657,7 +3660,16 @@ function buildScopeCssCacheKey(
 	const mediaKey = serializeMediaEnvKey(options.mediaEnv);
 	const kfKey = fingerprintSharedMap(options.sharedKeyframes);
 	const fontKey = fingerprintSharedMap(options.sharedFonts);
-	return `${hashCssFnv1aPair(css)}|${flags}|${prefix}|${htmlClass}|${bodyClass}|${baseUrl}|${mediaKey}|${kfKey}|${fontKey}`;
+	return `${flags}|${prefix}|${htmlClass}|${bodyClass}|${baseUrl}|${mediaKey}|${kfKey}|${fontKey}`;
+}
+
+function buildScopeCssCacheKey(
+	css: string,
+	prefix: string,
+	options: ScopeCSSOptions,
+	wasmReady: boolean,
+): string {
+	return `${hashCssFnv1aPair(css)}|${buildScopeCssOptsKey(prefix, options, wasmReady)}`;
 }
 
 function cloneScopedCSSResult(
@@ -3727,6 +3739,7 @@ function estimateScopedCSSBytes(css: string, result: ScopedCSSResult): number {
 /** Clears the bounded `scopeCSS` LRU rewrite cache and resets its counters. */
 export function clearScopedCSSCache(): void {
 	scopeCssCache.clear();
+	scopeCssByText.clear();
 	scopeCssCacheBytes = 0;
 	scopeCssCacheHits = 0;
 	scopeCssCacheMisses = 0;
@@ -3748,6 +3761,7 @@ export function getScopedCSSCacheStats(): ScopeCSSCacheStats {
 
 function storeScopedCSSCache(
 	cacheKey: string,
+	optsKey: string,
 	css: string,
 	result: ScopedCSSResult,
 ): void {
@@ -3757,6 +3771,9 @@ function storeScopedCSSCache(
 	if (existing) {
 		scopeCssCacheBytes -= existing.bytes;
 		scopeCssCache.delete(cacheKey);
+		if (scopeCssByText.get(existing.css) === existing) {
+			scopeCssByText.delete(existing.css);
+		}
 	}
 	while (
 		scopeCssCache.size > 0 &&
@@ -3768,13 +3785,19 @@ function storeScopedCSSCache(
 		const oldest = scopeCssCache.get(oldestKey);
 		scopeCssCache.delete(oldestKey);
 		if (oldest) {
+			if (scopeCssByText.get(oldest.css) === oldest) {
+				scopeCssByText.delete(oldest.css);
+			}
 			scopeCssCacheBytes = Math.max(0, scopeCssCacheBytes - oldest.bytes);
 		}
 		scopeCssCacheEvictions += 1;
 	}
 	const rulesDesc = Object.getOwnPropertyDescriptor(result, 'rules');
 	const rulesGetterDesc = rulesDesc?.get ? rulesDesc : undefined;
-	scopeCssCache.set(cacheKey, {
+	const entry: ScopeCSSCacheEntry = {
+		css,
+		optsKey,
+		cacheKey,
 		result: cloneScopedCSSResult(
 			result,
 			undefined,
@@ -3783,7 +3806,9 @@ function storeScopedCSSCache(
 		),
 		bytes,
 		rulesGetterDesc,
-	});
+	};
+	scopeCssCache.set(cacheKey, entry);
+	scopeCssByText.set(css, entry);
 	scopeCssCacheBytes += bytes;
 }
 
@@ -3805,13 +3830,28 @@ export function scopeCSS(
 		(!hasCustomUrlResolver ||
 			(!URL_FUNC_RE.test(css) && !IMPORT_AT_RE.test(css)));
 	let cacheKey: string | null = null;
+	let optsKey: string | null = null;
 	let wasmReadyAtLookup = false;
 	if (canCache) {
 		wasmReadyAtLookup = isScopedCssWasmReady();
-		cacheKey = buildScopeCssCacheKey(css, prefix, options, wasmReadyAtLookup);
-		const cached = scopeCssCache.get(cacheKey);
-		if (cached) {
+		optsKey = buildScopeCssOptsKey(prefix, options, wasmReadyAtLookup);
+		const fast = scopeCssByText.get(css);
+		if (fast && fast.optsKey === optsKey) {
 			scopeCssCacheHits += 1;
+			// Refresh LRU position.
+			scopeCssCache.delete(fast.cacheKey);
+			scopeCssCache.set(fast.cacheKey, fast);
+			return cloneScopedCSSResult(
+				fast.result,
+				options.sharedKeyframes,
+				options.sharedFonts,
+			);
+		}
+		cacheKey = `${hashCssFnv1aPair(css)}|${optsKey}`;
+		const cached = scopeCssCache.get(cacheKey);
+		if (cached && cached.css === css && cached.optsKey === optsKey) {
+			scopeCssCacheHits += 1;
+			scopeCssByText.set(css, cached);
 			// Refresh LRU position.
 			scopeCssCache.delete(cacheKey);
 			scopeCssCache.set(cacheKey, cached);
@@ -3834,13 +3874,17 @@ export function scopeCSS(
 		parseStylesheet,
 	);
 	if (wasmResult !== null) {
-		if (cacheKey !== null) {
+		if (cacheKey !== null && optsKey !== null) {
 			const wasmReadyNow = isScopedCssWasmReady();
+			const storeOptsKey =
+				wasmReadyNow === wasmReadyAtLookup
+					? optsKey
+					: buildScopeCssOptsKey(prefix, options, wasmReadyNow);
 			const storeKey =
 				wasmReadyNow === wasmReadyAtLookup
 					? cacheKey
 					: buildScopeCssCacheKey(css, prefix, options, wasmReadyNow);
-			storeScopedCSSCache(storeKey, css, wasmResult);
+			storeScopedCSSCache(storeKey, storeOptsKey, css, wasmResult);
 		}
 		return wasmResult;
 	}
@@ -4285,8 +4329,8 @@ export function scopeCSS(
 		fonts,
 		hasMediaRules,
 	};
-	if (cacheKey !== null) {
-		storeScopedCSSCache(cacheKey, css, result);
+	if (cacheKey !== null && optsKey !== null) {
+		storeScopedCSSCache(cacheKey, optsKey, css, result);
 	}
 	return result;
 }
