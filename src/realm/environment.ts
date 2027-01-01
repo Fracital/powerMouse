@@ -575,6 +575,11 @@ export class VirtualLocation {
 	toURL(): URL {
 		return new URL(this.#url.href);
 	}
+
+	/** @internal Read-only access to the underlying URL without cloning. */
+	get internalUrl(): URL {
+		return this.#url;
+	}
 }
 
 function isCspWs(c: number): boolean {
@@ -708,13 +713,13 @@ export class RealmEnvironment {
 
 	/** Gets `document.cookie` string (excluding HttpOnly cookies). */
 	getDocumentCookie(): string {
-		return this.cookieJar.getCookieHeader(this.location.toURL(), false);
+		return this.cookieJar.getCookieHeader(this.location.internalUrl, false);
 	}
 
 	/** Sets a cookie as `document.cookie` (cannot set or overwrite HttpOnly). */
 	setDocumentCookie(value: string): void {
 		if (this.#disposed) return;
-		this.cookieJar.setCookie(String(value), this.location.toURL(), false);
+		this.cookieJar.setCookie(String(value), this.location.internalUrl, false);
 	}
 
 	/** Virtualized fetch bound to this realm's network, CSP, cookies, and abort tracker. */
