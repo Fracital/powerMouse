@@ -4261,6 +4261,21 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				return;
 			}
+			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				for (let py = yStart; py <= yEnd; py++) {
+					const row = py * cw;
+					for (let px = xStart; px <= xEnd; px++) {
+						const pIdx = row + px;
+						if (clipMask[pIdx] !== 0) u32[pIdx] = 0;
+					}
+				}
+				return;
+			}
 			for (let py = yStart; py <= yEnd; py++) {
 				const row = py * cw;
 				for (let px = xStart; px <= xEnd; px++) {

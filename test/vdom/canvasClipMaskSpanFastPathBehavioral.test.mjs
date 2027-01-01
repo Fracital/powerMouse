@@ -150,3 +150,35 @@ test('clipped opaque fillRect Uint32Array fast path matches exact RGBA bytes acr
 		}
 	}
 });
+
+test('clipped clearRect Uint32Array fast path clears only pixels inside clipMask', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 128;
+	const h = 128;
+	const c = new VirtualOffscreenCanvas(w, h);
+	const ctx = c.getContext('2d');
+	ctx.fillStyle = '#ff5500';
+	ctx.fillRect(0, 0, w, h);
+	ctx.beginPath();
+	ctx.rect(20, 24, 60, 50);
+	ctx.clip();
+	ctx.clearRect(0, 0, w, h);
+	const buf = c.getPixelBuffer();
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			const off = (y * w + x) * 4;
+			const inside = x >= 20 && x < 80 && y >= 24 && y < 74;
+			if (inside) {
+				assert.equal(buf[off], 0);
+				assert.equal(buf[off + 1], 0);
+				assert.equal(buf[off + 2], 0);
+				assert.equal(buf[off + 3], 0);
+			} else {
+				assert.equal(buf[off], 0xff);
+				assert.equal(buf[off + 1], 0x55);
+				assert.equal(buf[off + 2], 0x00);
+				assert.equal(buf[off + 3], 255);
+			}
+		}
+	}
+});
