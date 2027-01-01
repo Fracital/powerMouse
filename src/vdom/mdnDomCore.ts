@@ -1654,7 +1654,9 @@ export class VirtualRange {
 					? this._startContainer.parentNode
 					: null;
 		const ctxNs = ctxEl
-			? ctxEl.localName.toLowerCase() === 'foreignobject'
+			? ctxEl.localName.length === 13 &&
+				(ctxEl.localName === 'foreignobject' ||
+					ctxEl.localName.toLowerCase() === 'foreignobject')
 				? 'http://www.w3.org/1999/xhtml'
 				: ctxEl.namespaceURI
 			: null;

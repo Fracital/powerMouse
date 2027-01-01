@@ -1410,9 +1410,23 @@ const SVG_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
 // eslint-disable-next-line no-control-regex
 const SVG_CTRL_GLOBAL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]+/g;
 
+function isLazyLoadingAttr(raw: string | null | undefined): boolean {
+	return (
+		raw !== null &&
+		raw !== undefined &&
+		raw.length === 4 &&
+		(raw === 'lazy' || raw.toLowerCase() === 'lazy')
+	);
+}
+
 function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
 	if (!SAFE_DATA_IMAGE_RE.test(compact)) return false;
-	if (compact.slice(0, 18).toLowerCase() !== 'data:image/svg+xml') {
+	if (
+		compact.length < 18 ||
+		(compact.charCodeAt(11) | 32) !== 115 ||
+		(!compact.startsWith('data:image/svg+xml') &&
+			compact.slice(0, 18).toLowerCase() !== 'data:image/svg+xml')
+	) {
 		return true;
 	}
 	const commaIdx = rawTrimmed.indexOf(',');
@@ -5761,7 +5775,7 @@ export class ViewportHost {
 	}
 
 	private shouldDeferLazyImage(node: HostDOMElementLike): boolean {
-		if ((node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy') {
+		if (!isLazyLoadingAttr(node.getAttribute?.('loading'))) {
 			return false;
 		}
 		// When IntersectionObserver is available, always defer to lazyImgObserver
@@ -5999,7 +6013,7 @@ export class ViewportHost {
 				}
 				const isHighPrioritySrcset =
 					(nodeTag === 'img' || nodeTag === 'source') &&
-					(node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy' &&
+					!isLazyLoadingAttr(node.getAttribute?.('loading')) &&
 					(this.inflightBlobFetches.size <
 						resolveMaxHighPriorityImageFetches() ||
 						this.isRecentInteraction());
@@ -7435,9 +7449,7 @@ export class ViewportHost {
 											const isHighPriorityImg =
 												isSvgHref ||
 												(nodeTag === 'img' &&
-													(
-														node.getAttribute?.('loading') ?? ''
-													).toLowerCase() !== 'lazy' &&
+													!isLazyLoadingAttr(node.getAttribute?.('loading')) &&
 													(this.inflightBlobFetches.size <
 														resolveMaxHighPriorityImageFetches() ||
 														this.isRecentInteraction()));

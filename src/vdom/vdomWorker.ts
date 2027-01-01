@@ -4180,7 +4180,12 @@ function applyPrecompiledWasmModules(msg: {
 
 function wrapCssWithMedia(cssText: string, mediaAttr: string): string {
 	const media = mediaAttr.trim();
-	if (!media || media.toLowerCase() === 'all') return cssText;
+	if (
+		!media ||
+		(media.length === 3 &&
+			(media === 'all' || media.toLowerCase() === 'all'))
+	)
+		return cssText;
 	return `@media ${media} {\n${cssText}\n}`;
 }
 
@@ -7589,7 +7594,8 @@ export class VdomWorkerRuntime {
 			while (p) {
 				if (
 					typeof p.tagName === 'string' &&
-					p.tagName.toLowerCase() === 'noscript'
+					p.tagName.length === 8 &&
+					(p.tagName === 'noscript' || p.tagName.toLowerCase() === 'noscript')
 				) {
 					inNoscript = true;
 					break;
@@ -13054,14 +13060,19 @@ export class VdomWorkerRuntime {
 							const targetAttr = (anchor.getAttribute('target') ?? '').trim();
 							const openInNewTab =
 								Boolean(ev.ctrlKey || ev.metaKey) ||
-								targetAttr.toLowerCase() === '_blank';
+								targetAttr.length === 6 &&
+								(targetAttr === '_blank' ||
+									targetAttr.toLowerCase() === '_blank');
 							if (openInNewTab) {
 								this.emitNavigate(resolved, {
 									method: 'GET',
 									target: '_blank',
 								});
 							} else if (
-								(!targetAttr || targetAttr.toLowerCase() === '_self') &&
+								(!targetAttr ||
+									(targetAttr.length === 5 &&
+										(targetAttr === '_self' ||
+											targetAttr.toLowerCase() === '_self'))) &&
 								isSameDocumentHashLink(href, resolved, this.url)
 							) {
 								const winLoc = (
