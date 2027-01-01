@@ -39,24 +39,11 @@ for (let c = 0; c < 128; c++) {
 }
 
 const CODEC_URI_NEEDS_ESC_RE = /[^0-9A-Za-z\-_~:]/;
-const CODEC_URI_ESC_RE = /[^0-9A-Za-z\-_~:]/g;
 const NON_ASCII_RE = /[\u0080-\uffff]/;
 
 export function encodeCodecURI(input: string) {
 	const len = input.length;
-	if (len >= 128) {
-		if (!CODEC_URI_NEEDS_ESC_RE.test(input)) return input;
-		return input.replace(CODEC_URI_ESC_RE, (ch) => {
-			const code = ch.charCodeAt(0);
-			if (code < 128) return ASCII_ENC[code]!;
-			return (
-				encodeChar +
-				(code < 256
-					? HEX_CHARS[code >> 4] + HEX_CHARS[code & 15]
-					: 'u' + code.toString(16).padStart(4, '0'))
-			);
-		});
-	}
+	if (len >= 128 && !CODEC_URI_NEEDS_ESC_RE.test(input)) return input;
 	let result = '';
 	let runStart = 0;
 	for (let i = 0; i < len; i++) {
