@@ -218,3 +218,38 @@ test('scaled identity drawImage with globalAlpha=0.5 matches clipped fallback on
 	};
 	assert.deepEqual(run(false), run(true));
 });
+
+test('clipped scaled identity drawImage u32 fast path respects active clipMask for opaque and globalAlpha=0.5', async () => {
+	const { VirtualOffscreenCanvas, VirtualImageData } = await loadModule();
+	const src = makePattern(
+		VirtualOffscreenCanvas,
+		VirtualImageData,
+		64,
+		64,
+		true,
+	);
+	for (const alpha of [1, 0.5]) {
+		const dst = new VirtualOffscreenCanvas(192, 192);
+		const ctx = dst.getContext('2d');
+		ctx.fillStyle = '#102030';
+		ctx.fillRect(0, 0, 192, 192);
+		ctx.beginPath();
+		ctx.rect(24, 30, 120, 110);
+		ctx.clip();
+		ctx.globalAlpha = alpha;
+		ctx.drawImage(src, 0, 0, 192, 192);
+		const buf = dst.getPixelBuffer();
+
+		const ref = new VirtualOffscreenCanvas(192, 192);
+		const rCtx = ref.getContext('2d');
+		rCtx.fillStyle = '#102030';
+		rCtx.fillRect(0, 0, 192, 192);
+		rCtx.beginPath();
+		rCtx.rect(24, 30, 120, 110);
+		rCtx.clip();
+		rCtx.translate(1e-9, 0);
+		rCtx.globalAlpha = alpha;
+		rCtx.drawImage(src, 0, 0, 192, 192);
+		assert.deepEqual(buf, ref.getPixelBuffer());
+	}
+});

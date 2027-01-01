@@ -5705,7 +5705,6 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		const dstBufScaled = this.canvas.getPixelBuffer();
 		if (
-			!clipMask &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			globalAlpha > 0 &&
 			globalAlpha <= 1 &&
@@ -5752,6 +5751,7 @@ export class VirtualCanvasRenderingContext2D {
 						const srcRowPx = iy * imgW;
 						const dstRowPx = py * cw + minX;
 						for (let col = 0; col < spanW; col++) {
+							if (clipMask && clipMask[dstRowPx + col] === 0) continue;
 							const ix = ixLut[col];
 							if (ix < 0) continue;
 							const sp = srcU32[srcRowPx + ix];
@@ -5802,6 +5802,7 @@ export class VirtualCanvasRenderingContext2D {
 						const srcRowPx = iy * imgW;
 						const dstRowPx = py * cw + minX;
 						for (let col = 0; col < spanW; col++) {
+							if (clipMask && clipMask[dstRowPx + col] === 0) continue;
 							const ix = ixLut[col];
 							if (ix < 0) continue;
 							const sp = srcU32[srcRowPx + ix];
