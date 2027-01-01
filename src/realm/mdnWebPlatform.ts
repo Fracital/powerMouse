@@ -115,7 +115,13 @@ export interface VirtualTextEncoderEncodeIntoResult {
 	written: number;
 }
 
+const HOST_TEXT_ENCODER =
+	typeof TextEncoder === 'function' ? new TextEncoder() : null;
+
 function encodeUtf8(input: string): Uint8Array {
+	if (HOST_TEXT_ENCODER !== null) {
+		return HOST_TEXT_ENCODER.encode(input);
+	}
 	const out: number[] = [];
 	for (let i = 0; i < input.length; i++) {
 		let codePoint = input.charCodeAt(i);
@@ -1555,7 +1561,8 @@ export class VirtualBlob {
 			}
 		}
 
-		this.#bytes = concatUint8Arrays(chunks);
+		this.#bytes =
+			chunks.length === 1 ? chunks[0] : concatUint8Arrays(chunks);
 		const rawType = opts.type;
 		this.#type = rawType !== undefined ? normalizeMimeType(rawType) : '';
 	}
