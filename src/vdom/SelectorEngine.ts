@@ -402,6 +402,11 @@ class SelectorParser {
 			// Pseudo-elements (::before, ::after, etc.) do not match DOM elements directly.
 			this.pos++;
 			const name = this.readIdent().toLowerCase();
+			if (!name) {
+				throw new SyntaxError(
+					`Expected pseudo-element name in selector: ${this.input}`,
+				);
+			}
 			if (this.peek() === '(') this.readBalancedParens();
 			return { kind: 'unknown', name: `::${name}` };
 		}
