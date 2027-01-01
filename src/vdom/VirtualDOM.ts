@@ -3844,13 +3844,75 @@ export class VirtualTokenList implements Iterable<string> {
 		}
 	}
 
-	private removeSingleValidated(target: string): void {
-		const current = this.getTokens();
-		const next: string[] = [];
-		for (let i = 0; i < current.length; i++) {
-			if (current[i] !== target) next.push(current[i]);
+	private removeSingleValidated(target: string, raw: string): void {
+		if (raw === target) {
+			this.element.removeAttribute('class');
+			return;
 		}
-		this.setTokens(next);
+		const len = raw.length;
+		const tLen = target.length;
+		let out = '';
+		let i = 0;
+		let fallback = false;
+		while (i < len) {
+			let c = raw.charCodeAt(i);
+			if (c === 32 || (c >= 9 && c <= 13)) {
+				i++;
+				continue;
+			}
+			// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
+			if (c > 127) {
+				fallback = true;
+				break;
+			}
+			const start = i++;
+			while (i < len) {
+				c = raw.charCodeAt(i);
+				if (c === 32 || (c >= 9 && c <= 13)) break;
+				if (c > 127) {
+					fallback = true;
+					break;
+				}
+				i++;
+			}
+			if (fallback) break;
+			if (i - start === tLen && raw.startsWith(target, start)) continue;
+			const tok = raw.slice(start, i);
+			if (out === '') {
+				out = tok;
+			} else if (out !== tok) {
+				const oLen = out.length;
+				const tokLen = i - start;
+				let dup = false;
+				let pos = 0;
+				while ((pos = out.indexOf(tok, pos)) !== -1) {
+					const tEnd = pos + tokLen;
+					if (
+						(pos === 0 || out.charCodeAt(pos - 1) === 32) &&
+						(tEnd === oLen || out.charCodeAt(tEnd) === 32)
+					) {
+						dup = true;
+						break;
+					}
+					pos += 1;
+				}
+				if (!dup) out += ` ${tok}`;
+			}
+		}
+		if (fallback) {
+			const current = this.splitDedupTokens(raw);
+			const next: string[] = [];
+			for (let j = 0; j < current.length; j++) {
+				if (current[j] !== target) next.push(current[j]);
+			}
+			this.setTokens(next);
+			return;
+		}
+		if (out === '') {
+			this.element.removeAttribute('class');
+		} else {
+			this.element.setAttribute('class', out);
+		}
 	}
 
 	add(...tokens: string[]): void {
@@ -3887,7 +3949,7 @@ export class VirtualTokenList implements Iterable<string> {
 			this.validateToken(target, 'remove');
 			const raw = this.element.getAttribute('class');
 			if (!raw || !this.hasRawToken(raw, target)) return;
-			this.removeSingleValidated(target);
+			this.removeSingleValidated(target, raw);
 			return;
 		}
 		const coerced = tokens.map((token) => {
@@ -3913,11 +3975,11 @@ export class VirtualTokenList implements Iterable<string> {
 				}
 				return true;
 			}
-			if (has) this.removeSingleValidated(str);
+			if (has) this.removeSingleValidated(str, raw!);
 			return false;
 		}
 		if (has) {
-			this.removeSingleValidated(str);
+			this.removeSingleValidated(str, raw!);
 			return false;
 		}
 		this.element.setAttribute('class', raw ? `${raw} ${str}` : str);
