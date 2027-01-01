@@ -1220,14 +1220,64 @@ export class VirtualEventTarget {
 			return parent;
 		};
 		const dispatchPath: VirtualEventTarget[] = [self];
+		let hasListeners = false;
+		const eventType = event.type;
+		const checkHasListener = (node: VirtualEventTarget): void => {
+			if (hasListeners) return;
+			const list = EVENT_LISTENERS_MAP.get(node)?.get(eventType);
+			if (list && list.length > 0) {
+				hasListeners = true;
+				return;
+			}
+			if (node._getEventHandler(eventType)) {
+				hasListeners = true;
+			}
+		};
+		checkHasListener(self);
 		let current: VirtualNode | null =
 			self instanceof VirtualNode ? getEventParent(self) : null;
 		while (current) {
 			dispatchPath.push(current);
+			checkHasListener(current);
 			current = getEventParent(current);
 		}
 
 		const tail = dispatchPath[dispatchPath.length - 1];
+		if (
+			tail instanceof VirtualDocument &&
+			tail._windowEventTarget &&
+			eventType !== 'load'
+		) {
+			dispatchPath.push(tail._windowEventTarget);
+			checkHasListener(tail._windowEventTarget);
+			if (eventType === 'DOMContentLoaded') {
+				event._dispatchedOnWindow = true;
+			}
+		}
+
+		// Fast path when no node on the dispatch path has a listener or inline
+		// handler for this event type: skip exposedPath allocation, target
+		// retargeting, and capture/bubble loops.
+		if (!hasListeners) {
+			if (eventType === 'pointerdown' && dispatchPath[0] instanceof VirtualNode) {
+				const downDoc =
+					dispatchPath[0] instanceof VirtualDocument
+						? dispatchPath[0]
+						: dispatchPath[0]._ownerDocument;
+				if (downDoc) {
+					const stack = docAutoPopoverStacks.get(downDoc);
+					docPointerDownPopovers.set(
+						downDoc,
+						stack && stack.length > 0 ? new Set(stack) : new Set(),
+					);
+				}
+			}
+			if (!event.defaultPrevented && dispatchPath[0] instanceof VirtualNode) {
+				dispatchPath[0]._onDefaultEventAction(event);
+			}
+			return !event.defaultPrevented;
+		}
+
 		const exposedPath: VirtualEventTarget[] = dispatchPath.map((n) =>
 			n instanceof VirtualDocument && n._exposedDocument
 				? (n._exposedDocument as VirtualEventTarget)
@@ -1236,16 +1286,11 @@ export class VirtualEventTarget {
 		if (
 			tail instanceof VirtualDocument &&
 			tail._windowEventTarget &&
-			event.type !== 'load'
+			eventType !== 'load'
 		) {
-			dispatchPath.push(tail._windowEventTarget);
-			exposedPath.push(
+			exposedPath[exposedPath.length - 1] =
 				(tail._windowObject as VirtualEventTarget | null) ??
-					tail._windowEventTarget,
-			);
-			if (event.type === 'DOMContentLoaded') {
-				event._dispatchedOnWindow = true;
-			}
+				tail._windowEventTarget;
 		}
 
 		assignEventField(event, 'target', dispatchPath[0]);
