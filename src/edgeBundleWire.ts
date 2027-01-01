@@ -1655,6 +1655,7 @@ export async function inflatePageBundleEntry(
 export class PageBundleStreamDecoder {
 	private readonly responseKey: Uint8Array;
 	private chunks: Uint8Array[] = [];
+	private headIndex = 0;
 	private headOffset = 0;
 	private bufferedBytes = 0;
 
@@ -1667,47 +1668,65 @@ export class PageBundleStreamDecoder {
 		this.responseKey = new Uint8Array(responseKey);
 	}
 
-	private peekU32LE(): number {
-		const b0 = this.peekByte(0);
-		const b1 = this.peekByte(1);
-		const b2 = this.peekByte(2);
-		const b3 = this.peekByte(3);
-		return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+	private compactChunks(): void {
+		if (this.headIndex >= this.chunks.length) {
+			this.chunks.length = 0;
+			this.headIndex = 0;
+		} else if (
+			this.headIndex >= 64 &&
+			this.headIndex * 2 >= this.chunks.length
+		) {
+			this.chunks.splice(0, this.headIndex);
+			this.headIndex = 0;
+		}
 	}
 
-	private peekByte(index: number): number {
-		let rem = index;
-		for (let i = 0; i < this.chunks.length; i++) {
-			const c = this.chunks[i];
-			const start = i === 0 ? this.headOffset : 0;
-			const avail = c.byteLength - start;
-			if (rem < avail) {
-				return c[start + rem];
-			}
-			rem -= avail;
+	private peekU32LE(): number {
+		const headIdx = this.headIndex;
+		const head = this.chunks[headIdx];
+		const start = this.headOffset;
+		if (head.byteLength - start >= 4) {
+			return (
+				(head[start] |
+					(head[start + 1] << 8) |
+					(head[start + 2] << 16) |
+					(head[start + 3] << 24)) >>>
+				0
+			);
 		}
-		return 0;
+		let val = 0;
+		let shift = 0;
+		for (let i = headIdx; i < this.chunks.length && shift < 32; i++) {
+			const c = this.chunks[i];
+			const off = i === headIdx ? start : 0;
+			for (let j = off; j < c.byteLength && shift < 32; j++) {
+				val |= c[j] << shift;
+				shift += 8;
+			}
+		}
+		return val >>> 0;
 	}
 
 	private skip(count: number): void {
 		let rem = count;
 		this.bufferedBytes -= count;
-		while (rem > 0 && this.chunks.length > 0) {
-			const head = this.chunks[0];
+		while (rem > 0 && this.headIndex < this.chunks.length) {
+			const head = this.chunks[this.headIndex];
 			const avail = head.byteLength - this.headOffset;
 			if (rem < avail) {
 				this.headOffset += rem;
 				return;
 			}
 			rem -= avail;
-			this.chunks.shift();
+			this.headIndex++;
 			this.headOffset = 0;
 		}
+		this.compactChunks();
 	}
 
 	private readSlice(count: number): Uint8Array {
 		if (count === 0) return new Uint8Array(0);
-		const head = this.chunks[0];
+		const head = this.chunks[this.headIndex];
 		const headAvail = head.byteLength - this.headOffset;
 		if (headAvail >= count) {
 			const slice = head.subarray(this.headOffset, this.headOffset + count);
@@ -1717,21 +1736,22 @@ export class PageBundleStreamDecoder {
 		const out = new Uint8Array(count);
 		let outPos = 0;
 		let rem = count;
-		while (rem > 0 && this.chunks.length > 0) {
-			const c = this.chunks[0];
+		while (rem > 0 && this.headIndex < this.chunks.length) {
+			const c = this.chunks[this.headIndex];
 			const start = this.headOffset;
 			const take = Math.min(rem, c.byteLength - start);
 			out.set(c.subarray(start, start + take), outPos);
 			outPos += take;
 			rem -= take;
 			if (start + take >= c.byteLength) {
-				this.chunks.shift();
+				this.headIndex++;
 				this.headOffset = 0;
 			} else {
 				this.headOffset = start + take;
 			}
 		}
 		this.bufferedBytes -= count;
+		this.compactChunks();
 		return out;
 	}
 
