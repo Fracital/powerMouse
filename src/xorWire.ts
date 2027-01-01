@@ -100,6 +100,23 @@ const openScratch = new Uint8Array(SCRATCH_SIZE);
 /** ASCII bytes as a string */
 export function asciiText(bytes: Uint8Array, len = bytes.length): string {
 	if (len === 0) return '';
+	if (len >= 48) {
+		if (asciiDecoder === undefined) {
+			asciiDecoder =
+				typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
+		}
+		if (
+			asciiDecoder !== null &&
+			!(
+				typeof SharedArrayBuffer === 'function' &&
+				bytes.buffer instanceof SharedArrayBuffer
+			)
+		) {
+			return asciiDecoder.decode(
+				len === bytes.length ? bytes : bytes.subarray(0, len),
+			);
+		}
+	}
 	if (len <= SCRATCH_SIZE) {
 		let out = '';
 		let at = 0;
@@ -120,23 +137,6 @@ export function asciiText(bytes: Uint8Array, len = bytes.length): string {
 			else out += String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2]);
 		}
 		return out;
-	}
-	if (len >= 32) {
-		if (asciiDecoder === undefined) {
-			asciiDecoder =
-				typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
-		}
-		if (
-			asciiDecoder !== null &&
-			!(
-				typeof SharedArrayBuffer === 'function' &&
-				bytes.buffer instanceof SharedArrayBuffer
-			)
-		) {
-			return asciiDecoder.decode(
-				len === bytes.length ? bytes : bytes.subarray(0, len),
-			);
-		}
 	}
 	const src = len === bytes.length ? bytes : bytes.subarray(0, len);
 	if (len <= 8192)
