@@ -115,6 +115,7 @@ export class DirectCookieJar {
 		}
 
 		if (fromScript && httpOnly) return;
+		if (secure && url.protocol !== 'https:') return;
 
 		let bucket = this.domains.get(domain);
 		const key = `${name}\0${path}`;
@@ -147,7 +148,7 @@ export class DirectCookieJar {
 		const reqPath = url.pathname || '/';
 		const isSecure = url.protocol === 'https:';
 		const now = Date.now();
-		const out: string[] = [];
+		const matched: StoredCookie[] = [];
 
 		// Walk host and its parent domain suffixes
 		let candidate = host;
@@ -163,7 +164,7 @@ export class DirectCookieJar {
 					if (c.secure && !isSecure) continue;
 					if (!domainMatches(host, c)) continue;
 					if (!pathMatches(reqPath, c.path)) continue;
-					out.push(`${c.name}=${c.value}`);
+					matched.push(c);
 				}
 			}
 			const dot = candidate.indexOf('.');
@@ -171,7 +172,10 @@ export class DirectCookieJar {
 			candidate = candidate.slice(dot + 1);
 		}
 
-		return out.join('; ');
+		if (matched.length > 1) {
+			matched.sort((a, b) => b.path.length - a.path.length);
+		}
+		return matched.map((c) => `${c.name}=${c.value}`).join('; ');
 	}
 
 	clear(): void {
