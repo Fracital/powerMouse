@@ -177,24 +177,6 @@ export function orbMedia(bytes: Uint8Array): boolean {
 	);
 }
 
-const HTML_TAGS = [
-	'<!doctype html',
-	'<script',
-	'<html',
-	'<head',
-	'<iframe',
-	'<h1',
-	'<div',
-	'<font',
-	'<table',
-	'<a',
-	'<style',
-	'<title',
-	'<b',
-	'<body',
-	'<br',
-	'<p',
-];
 function isTagEnd(code: number): boolean {
 	return (
 		code === 0x20 || // ' '
@@ -206,27 +188,89 @@ function isTagEnd(code: number): boolean {
 		code === 0x2f // '/'
 	);
 }
+const lowerAscii = (code: number): number =>
+	code >= 0x41 && code <= 0x5a ? code | 0x20 : code;
+
+const matchHtmlTagAt = (
+	text: string,
+	pos: number,
+	len: number,
+	tag: string,
+): boolean => {
+	const tLen = tag.length;
+	const end = pos + tLen;
+	if (end > len) return false;
+	for (let i = 2; i < tLen; i++) {
+		if (lowerAscii(text.charCodeAt(pos + i)) !== tag.charCodeAt(i))
+			return false;
+	}
+	return end === len || isTagEnd(text.charCodeAt(end));
+};
+
 function html(text: string): boolean {
-	let rest = text.trimStart();
+	const len = text.length;
+	let pos = 0;
+	while (pos < len && isWsAt(text, pos)) pos++;
 	// comments before the first tag are skipped
-	while (rest.startsWith('<!--')) {
-		const end = rest.indexOf('-->');
+	while (
+		pos + 3 < len &&
+		text.charCodeAt(pos) === 0x3c &&
+		text.charCodeAt(pos + 1) === 0x21 &&
+		text.charCodeAt(pos + 2) === 0x2d &&
+		text.charCodeAt(pos + 3) === 0x2d
+	) {
+		const end = text.indexOf('-->', pos + 4);
 		if (end < 0) return false;
-		rest = rest.slice(end + 3).trimStart();
+		pos = end + 3;
+		while (pos < len && isWsAt(text, pos)) pos++;
 	}
-	if (rest.charCodeAt(0) !== 0x3c) return false;
-	const lower = rest.slice(0, 16).toLowerCase();
-	for (let i = 0; i < HTML_TAGS.length; i++) {
-		const tag = HTML_TAGS[i];
-		if (
-			lower.startsWith(tag) &&
-			(tag.length === lower.length || isTagEnd(lower.charCodeAt(tag.length)))
-		)
-			return true;
+	if (pos + 1 >= len || text.charCodeAt(pos) !== 0x3c) return false;
+	const second = lowerAscii(text.charCodeAt(pos + 1));
+	switch (second) {
+		case 0x21: // !
+			return matchHtmlTagAt(text, pos, len, '<!doctype html');
+		case 0x73: // s
+			return (
+				matchHtmlTagAt(text, pos, len, '<script') ||
+				matchHtmlTagAt(text, pos, len, '<style')
+			);
+		case 0x68: // h
+			return (
+				matchHtmlTagAt(text, pos, len, '<html') ||
+				matchHtmlTagAt(text, pos, len, '<head') ||
+				matchHtmlTagAt(text, pos, len, '<h1')
+			);
+		case 0x69: // i
+			return matchHtmlTagAt(text, pos, len, '<iframe');
+		case 0x64: // d
+			return matchHtmlTagAt(text, pos, len, '<div');
+		case 0x66: // f
+			return matchHtmlTagAt(text, pos, len, '<font');
+		case 0x74: // t
+			return (
+				matchHtmlTagAt(text, pos, len, '<table') ||
+				matchHtmlTagAt(text, pos, len, '<title')
+			);
+		case 0x61: // a
+			return matchHtmlTagAt(text, pos, len, '<a');
+		case 0x62: // b
+			return (
+				matchHtmlTagAt(text, pos, len, '<b') ||
+				matchHtmlTagAt(text, pos, len, '<body') ||
+				matchHtmlTagAt(text, pos, len, '<br')
+			);
+		case 0x70: // p
+			return matchHtmlTagAt(text, pos, len, '<p');
+		default:
+			return false;
 	}
-	return false;
 }
-const xml = (text: string) => text.trimStart().startsWith('<?xml');
+const xml = (text: string): boolean => {
+	const len = text.length;
+	let pos = 0;
+	while (pos < len && isWsAt(text, pos)) pos++;
+	return pos + 5 <= len && text.startsWith('<?xml', pos);
+};
 const WS_CHAR_RE = /\s/;
 const isWsAt = (text: string, i: number) => {
 	const c = text.charCodeAt(i);
