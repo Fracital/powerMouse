@@ -83,14 +83,66 @@ export function allowlistMatches(
 		const pattern = origins[i];
 		if (pattern === origin) return true;
 		const star = pattern.indexOf('://*.');
-		if (
-			star !== -1 &&
-			origin.startsWith(pattern.slice(0, star + 3)) &&
-			origin.endsWith(pattern.slice(star + 4))
-		)
-			return true;
+		if (star !== -1) {
+			const prefixLen = star + 3;
+			const suffixStart = star + 4;
+			const suffixLen = pattern.length - suffixStart;
+			if (origin.length >= prefixLen + suffixLen) {
+				let match = true;
+				for (let j = 0; j < prefixLen; j++) {
+					if (origin.charCodeAt(j) !== pattern.charCodeAt(j)) {
+						match = false;
+						break;
+					}
+				}
+				if (match) {
+					const offset = origin.length - suffixLen;
+					for (let j = 0; j < suffixLen; j++) {
+						if (
+							origin.charCodeAt(offset + j) !==
+							pattern.charCodeAt(suffixStart + j)
+						) {
+							match = false;
+							break;
+						}
+					}
+					if (match) return true;
+				}
+			}
+		}
 	}
 	return false;
+}
+
+function parsePolicyMember(policy: Map<string, Allowlist>, member: string) {
+	const match = MEMBER_RE.exec(member);
+	if (!match) return;
+	const [, feature, raw] = match;
+	let items: string[];
+	if (raw.startsWith('(')) {
+		const last = raw.charCodeAt(raw.length - 1);
+		let inner: string;
+		if (last === 41) {
+			inner = raw.slice(1, -1);
+		} else {
+			const close = raw.indexOf(');', 1);
+			inner = close !== -1 ? raw.slice(1, close) : raw.slice(1);
+		}
+		items = inner.match(ITEM_RE) ?? [];
+	} else {
+		const semi = raw.indexOf(';');
+		items = [semi === -1 ? raw : raw.slice(0, semi)];
+	}
+	const list: Allowlist = { all: false, self: false, origins: [] };
+	for (const item of items) {
+		if (item === '*') list.all = true;
+		else if (item === 'self') list.self = true;
+		else if (item.startsWith('"')) {
+			const origin = originPattern(item.slice(1, -1));
+			if (origin) list.origins.push(origin);
+		}
+	}
+	policy.set(feature, list);
 }
 
 /**
@@ -104,7 +156,6 @@ export function parsePermissionsPolicy(
 	const policy = new Map<string, Allowlist>();
 	if (!value) return policy;
 	// split on commas outside parentheses and quotes
-	const members: string[] = [];
 	let depth = 0;
 	let quoted = false;
 	let start = 0;
@@ -117,41 +168,11 @@ export function parsePermissionsPolicy(
 		else if (c === '(') depth++;
 		else if (c === ')') depth--;
 		else if (c === ',' && depth === 0) {
-			members.push(value.slice(start, i));
+			parsePolicyMember(policy, value.slice(start, i));
 			start = i + 1;
 		}
 	}
-	members.push(value.slice(start));
-	for (const member of members) {
-		const match = MEMBER_RE.exec(member);
-		if (!match) continue;
-		const [, feature, raw] = match;
-		let items: string[];
-		if (raw.startsWith('(')) {
-			const last = raw.charCodeAt(raw.length - 1);
-			let inner: string;
-			if (last === 41) {
-				inner = raw.slice(1, -1);
-			} else {
-				const close = raw.indexOf(');', 1);
-				inner = close !== -1 ? raw.slice(1, close) : raw.slice(1);
-			}
-			items = inner.match(ITEM_RE) ?? [];
-		} else {
-			const semi = raw.indexOf(';');
-			items = [semi === -1 ? raw : raw.slice(0, semi)];
-		}
-		const list: Allowlist = { all: false, self: false, origins: [] };
-		for (const item of items) {
-			if (item === '*') list.all = true;
-			else if (item === 'self') list.self = true;
-			else if (item.startsWith('"')) {
-				const origin = originPattern(item.slice(1, -1));
-				if (origin) list.origins.push(origin);
-			}
-		}
-		policy.set(feature, list);
-	}
+	parsePolicyMember(policy, value.slice(start));
 	return policy;
 }
 
