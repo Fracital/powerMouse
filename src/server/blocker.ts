@@ -395,7 +395,13 @@ export interface BlockerLike {
 /** the scriptlets of a document's cosmetic resources as one key (the crate writes them in any order) */
 export function scriptletKey(script: string): string {
 	if (!script.includes('\n')) return script;
-	return script.split('\n').sort().join('\n');
+	const lines = script.split('\n');
+	for (let i = 1; i < lines.length; i++) {
+		if (lines[i] < lines[i - 1]) {
+			return lines.sort().join('\n');
+		}
+	}
+	return script;
 }
 
 /**
@@ -1156,8 +1162,13 @@ export class Blocker implements BlockerLike {
 					console.warn('Stomp: the scriptlets could not be rewritten', error);
 					script = '';
 				}
-				if (this.#scripts.size >= SCRIPT_MEMO)
-					this.#scripts.delete(this.#scripts.keys().next().value!);
+				if (this.#scripts.size >= SCRIPT_MEMO) {
+					let drop = SCRIPT_MEMO >> 3;
+					for (const k of this.#scripts.keys()) {
+						this.#scripts.delete(k);
+						if (--drop === 0) break;
+					}
+				}
 				this.#scripts.set(key, script);
 			}
 		}
