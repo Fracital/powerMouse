@@ -6422,9 +6422,15 @@ function pointToSegmentDistance(
 	const dx = x1 - x0;
 	const dy = y1 - y0;
 	const lenSq = dx * dx + dy * dy;
-	if (lenSq === 0) return Math.hypot(px - x0, py - y0);
+	if (lenSq === 0) {
+		const ex = px - x0;
+		const ey = py - y0;
+		return Math.sqrt(ex * ex + ey * ey);
+	}
 	const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq));
-	return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+	const ex = px - (x0 + t * dx);
+	const ey = py - (y0 + t * dy);
+	return Math.sqrt(ex * ex + ey * ey);
 }
 
 function pointInSubpaths(
