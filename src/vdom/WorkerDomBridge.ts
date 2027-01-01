@@ -1101,10 +1101,45 @@ export class BridgeDataTransferItemList {
 	}
 }
 
+const VALID_DROP_EFFECTS = new Set(['none', 'copy', 'link', 'move']);
+const VALID_EFFECT_ALLOWED = new Set([
+	'none',
+	'copy',
+	'copyLink',
+	'copyMove',
+	'link',
+	'linkMove',
+	'move',
+	'all',
+	'uninitialized',
+]);
+
 export class BridgeDataTransfer {
-	dropEffect: 'none' | 'copy' | 'link' | 'move' = 'none';
-	effectAllowed = 'uninitialized';
+	private _dropEffect: 'none' | 'copy' | 'link' | 'move' = 'none';
+	private _effectAllowed = 'uninitialized';
 	readonly items: BridgeDataTransferItemList;
+
+	get dropEffect(): 'none' | 'copy' | 'link' | 'move' {
+		return this._dropEffect;
+	}
+
+	set dropEffect(value: string) {
+		const v = String(value);
+		if (VALID_DROP_EFFECTS.has(v)) {
+			this._dropEffect = v as 'none' | 'copy' | 'link' | 'move';
+		}
+	}
+
+	get effectAllowed(): string {
+		return this._effectAllowed;
+	}
+
+	set effectAllowed(value: string) {
+		const v = String(value);
+		if (VALID_EFFECT_ALLOWED.has(v)) {
+			this._effectAllowed = v;
+		}
+	}
 
 	constructor() {
 		this.items = new BridgeDataTransferItemList();
