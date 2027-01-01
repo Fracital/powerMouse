@@ -2049,9 +2049,7 @@ function codesToString(codes: ArrayLike<number>): string {
 	const len = codes.length;
 	if (len === 0) return '';
 	if (len < 4096) {
-		return Array.isArray(codes)
-			? String.fromCharCode(...codes)
-			: String.fromCharCode(...Array.from(codes));
+		return String.fromCharCode.apply(null, codes as unknown as number[]);
 	}
 	const units = new Uint16Array(len);
 	let hasSurrogate = false;
@@ -2065,11 +2063,11 @@ function codesToString(codes: ArrayLike<number>): string {
 		return utf16Decoder.decode(units);
 	}
 	let out = '';
-	for (let i = 0; i < len; i += 0x8000) {
-		const end = Math.min(i + 0x8000, len);
-		const chunk = new Array<number>(end - i);
-		for (let j = i; j < end; j++) chunk[j - i] = codes[j];
-		out += String.fromCharCode(...chunk);
+	for (let i = 0; i < len; i += 8192) {
+		out += String.fromCharCode.apply(
+			null,
+			units.subarray(i, Math.min(i + 8192, len)) as unknown as number[],
+		);
 	}
 	return out;
 }
