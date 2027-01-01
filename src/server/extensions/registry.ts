@@ -2457,13 +2457,15 @@ export class ExtensionRegistry {
 					const k = String(key);
 					if (Object.hasOwn(data, k)) out[k] = copy(data[k]);
 				}
-			} else if (typeof keys === 'object')
-				for (const [key, fallback] of Object.entries(
-					keys as Record<string, unknown>,
-				))
+			} else if (typeof keys === 'object') {
+				const keyRec = keys as Record<string, unknown>;
+				for (const key in keyRec) {
+					if (!Object.hasOwn(keyRec, key)) continue;
 					out[key] = Object.hasOwn(data, key)
 						? copy(data[key])
-						: copy(fallback);
+						: copy(keyRec[key]);
+				}
+			}
 			return out;
 		};
 		const changes: Record<string, { oldValue?: unknown; newValue?: unknown }> =
@@ -2484,8 +2486,10 @@ export class ExtensionRegistry {
 			case 'getBytesInUse': {
 				const chosen = select(args[0] ?? null) as Record<string, unknown>;
 				let bytes = 0;
-				for (const [key, value] of Object.entries(chosen))
-					bytes += key.length + JSON.stringify(value).length;
+				for (const key in chosen) {
+					if (!Object.hasOwn(chosen, key)) continue;
+					bytes += key.length + JSON.stringify(chosen[key]).length;
+				}
 				return bytes;
 			}
 			case 'set': {
@@ -2496,13 +2500,19 @@ export class ExtensionRegistry {
 						'bad-source',
 						'Error in invocation of storage.set: items must be an object.',
 					);
-				for (const [key, value] of Object.entries(
-					items as Record<string, unknown>,
-				)) {
+				const itemRec = items as Record<string, unknown>;
+				for (const key in itemRec) {
+					if (!Object.hasOwn(itemRec, key)) continue;
+					const value = itemRec[key];
 					if (value === undefined) continue;
 					const next = copy(value);
 					const previous = Object.hasOwn(data, key) ? data[key] : undefined;
-					if (JSON.stringify(previous) === JSON.stringify(next)) continue;
+					if (
+						(previous === next &&
+							(typeof next !== 'object' || next === null)) ||
+						JSON.stringify(previous) === JSON.stringify(next)
+					)
+						continue;
 					changes[key] =
 						previous === undefined
 							? { newValue: next }

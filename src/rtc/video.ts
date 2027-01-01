@@ -343,7 +343,13 @@ export class VideoSender {
 	/** the payload to send: the first the section negotiated that can be encoded here */
 	configure(payloads: Payload[]) {
 		const payload = payloads.find(sendable) ?? null;
-		if (JSON.stringify(payload) === JSON.stringify(this.#payload)) return;
+		if (payload === this.#payload) return;
+		if (
+			payload &&
+			this.#payload &&
+			JSON.stringify(payload) === JSON.stringify(this.#payload)
+		)
+			return;
 		this.#payload = payload;
 		this.#codec = payload && videoCodec(payload);
 		this.#restart();

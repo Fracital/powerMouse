@@ -4020,8 +4020,9 @@ export function setHostMseCodecs(
 	}
 	const exact: Record<string, boolean> = Object.create(null);
 	const families = new Map<string, boolean>();
-	for (const [rawMime, rawSupported] of Object.entries(codecs)) {
-		const supported = Boolean(rawSupported);
+	for (const rawMime in codecs) {
+		if (!Object.prototype.hasOwnProperty.call(codecs, rawMime)) continue;
+		const supported = Boolean(codecs[rawMime]);
 		exact[normalizeMimeLookupKey(rawMime)] = supported;
 		const parsed = extractMseCodecs(rawMime);
 		if (!parsed) continue;
@@ -5901,7 +5902,9 @@ function createExtendableEvent(
 		promises.push(Promise.resolve(p));
 	};
 	if (extra) {
-		for (const [k, v] of Object.entries(extra)) {
+		for (const k in extra) {
+			if (!Object.prototype.hasOwnProperty.call(extra, k)) continue;
+			const v = extra[k];
 			try {
 				Object.defineProperty(ev, k, {
 					value: v,

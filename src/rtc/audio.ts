@@ -322,7 +322,13 @@ export class AudioSender {
 							candidate.name.toLowerCase() === 'cn' && candidate.clock === 8000,
 					) ?? null)
 				: null;
-		if (JSON.stringify(payload) === JSON.stringify(this.#payload)) return;
+		if (payload === this.#payload) return;
+		if (
+			payload &&
+			this.#payload &&
+			JSON.stringify(payload) === JSON.stringify(this.#payload)
+		)
+			return;
 		this.#payload = payload;
 		this.#restart();
 	}

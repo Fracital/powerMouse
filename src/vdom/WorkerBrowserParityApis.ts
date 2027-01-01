@@ -1143,9 +1143,10 @@ function makeWebIdlCtor(
 			constructor(type: string, init?: Record<string, unknown>) {
 				super(type, init);
 				if (init && typeof init === 'object') {
-					for (const [k, v] of Object.entries(init)) {
+					for (const k in init) {
+						if (!Object.prototype.hasOwnProperty.call(init, k)) continue;
 						if (!(k in this)) {
-							(this as Record<string, unknown>)[k] = v;
+							(this as Record<string, unknown>)[k] = init[k];
 						}
 					}
 				}
@@ -3375,8 +3376,9 @@ export function installWorkerBrowserParityApis(
 		try {
 			Object.defineProperties(target, lazyBatch);
 		} catch {
-			for (const [k, d] of Object.entries(lazyBatch)) {
-				defineIfMissing(target, k, d);
+			for (const k in lazyBatch) {
+				if (!Object.prototype.hasOwnProperty.call(lazyBatch, k)) continue;
+				defineIfMissing(target, k, lazyBatch[k]);
 			}
 		}
 	}

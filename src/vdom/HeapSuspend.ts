@@ -1010,7 +1010,9 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 
 	// Register every serialized function factory inside the client realm.
 	let registeredFunctions = 0;
-	for (const [fnId, src] of Object.entries(heap.fnSources)) {
+	for (const fnId in heap.fnSources) {
+		if (!Object.prototype.hasOwnProperty.call(heap.fnSources, fnId)) continue;
+		const src = heap.fnSources[fnId];
 		try {
 			evalInRealm(
 				`${STOMP_REGISTER_FN_KEY}(${JSON.stringify(fnId)}, (${src}), ${JSON.stringify(src)});`,
@@ -1334,8 +1336,10 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 
 	// Hydrate user globals onto the client realm's globalThis.
 	let resurrectedGlobals = 0;
-	for (const [k, v] of Object.entries(heap.globals)) {
+	for (const k in heap.globals) {
+		if (!Object.prototype.hasOwnProperty.call(heap.globals, k)) continue;
 		if (k === '__proto__') continue;
+		const v = heap.globals[k];
 		try {
 			globalObject[k] = resolveValue(v);
 			resurrectedGlobals += 1;
