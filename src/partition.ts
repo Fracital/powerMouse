@@ -256,6 +256,18 @@ export function nestedMark(
 		: topOrigin;
 }
 
+const SIMPLE_ORIGIN_RE = /^https?:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]+)?$/;
+
+const originOfMark = (text: string): string | null => {
+	if (!text) return null;
+	try {
+		const { origin } = new URL(decodeURIComponent(text));
+		return origin === 'null' ? null : origin;
+	} catch (error) {
+		return null;
+	}
+};
+
 /** a nested route's marker as nestedMark made it, or null */
 export function parseNestedMark(mark: string): {
 	top: string;
@@ -267,34 +279,73 @@ export function parseNestedMark(mark: string): {
 	/** the credentialless partition's nonce, null for a frame that is none */
 	nonce: string | null;
 } | null {
+	if (SIMPLE_ORIGIN_RE.test(mark)) {
+		const colon = mark.indexOf(':', 8);
+		if (colon === -1) {
+			return {
+				top: mark,
+				crossAncestor: false,
+				topOpenerSameOrigin: false,
+				nonce: null,
+				sandbox: null,
+				embedder: {
+					origin: mark,
+					coep: false,
+					group: false,
+					delegates: 'none',
+					origins: [],
+					credentialless: false,
+					later: false,
+					apart: false,
+				},
+			};
+		}
+	}
 	try {
 		const url = new URL(mark);
-		const [flags = '', ...segments] = url.pathname.slice(1).split('/');
-		const sandboxed = segments.find((segment) => segment.startsWith('~'));
-		const nonce = segments.find((segment) => segment.startsWith('!'));
-		const [parent = '', ...others] = url.search.slice(1).split('&');
-		const originOf = (text: string): string | null => {
-			try {
-				const { origin } = new URL(decodeURIComponent(text));
-				return origin === 'null' ? null : origin;
-			} catch (error) {
-				return null;
+		const pathname = url.pathname;
+		let flags = '';
+		let sandbox: string[] | null = null;
+		let nonce: string | null = null;
+		if (pathname.length > 1) {
+			const segments = pathname.slice(1).split('/');
+			flags = segments[0] ?? '';
+			for (let i = 1; i < segments.length; i++) {
+				const seg = segments[i];
+				if (sandbox === null && seg.charCodeAt(0) === 126) {
+					sandbox = seg
+						.slice(1)
+						.split('.')
+						.filter((token) => token)
+						.map((token) => `allow-${token}`);
+				} else if (nonce === null && seg.charCodeAt(0) === 33) {
+					nonce = seg.slice(1);
+				}
 			}
-		};
+		}
+		const search = url.search;
+		let embedderOrigin = url.origin;
+		const origins: string[] = [];
+		if (search.length > 1) {
+			const parts = search.slice(1).split('&');
+			if (parts[0]) {
+				const parsed = originOfMark(parts[0]);
+				if (parsed !== null) embedderOrigin = parsed;
+			}
+			for (let i = 1; i < parts.length; i++) {
+				if (!parts[i]) continue;
+				const parsed = originOfMark(parts[i]);
+				if (parsed !== null) origins.push(parsed);
+			}
+		}
 		return {
 			top: url.origin,
 			crossAncestor: flags.includes('x'),
 			topOpenerSameOrigin: flags.includes('o'),
-			nonce: nonce ? nonce.slice(1) : null,
-			sandbox: sandboxed?.startsWith('~')
-				? sandboxed
-						.slice(1)
-						.split('.')
-						.filter((token) => token)
-						.map((token) => `allow-${token}`)
-				: null,
+			nonce,
+			sandbox,
 			embedder: {
-				origin: originOf(parent) ?? url.origin,
+				origin: embedderOrigin,
 				coep: flags.includes('c'),
 				group: flags.includes('g'),
 				delegates: flags.includes('a')
@@ -302,9 +353,7 @@ export function parseNestedMark(mark: string): {
 					: flags.includes('s')
 						? 'self'
 						: 'none',
-				origins: others
-					.map(originOf)
-					.filter((origin): origin is string => origin !== null),
+				origins,
 				credentialless: flags.includes('l'),
 				later: flags.includes('b'),
 				apart: flags.includes('d'),
