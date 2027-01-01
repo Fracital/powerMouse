@@ -5823,7 +5823,10 @@ export class VdomWorkerRuntime {
 			if (val === undefined || typeof val === 'function') continue;
 			if (!isPureJsonData(val)) continue;
 			try {
-				globals[key] = JSON.parse(JSON.stringify(val));
+				globals[key] =
+					val === null || typeof val !== 'object'
+						? val
+						: JSON.parse(JSON.stringify(val));
 			} catch {
 				// Skip non-JSON-serializable globals in the plain fallback map.
 			}
