@@ -2755,11 +2755,32 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		const prevChecked = this.checked;
 		const prevDirty = this._dirtyChecked;
 		const prevIndeterminate = this.indeterminate;
+		let prevCheckedRadio: VirtualHTMLInputElement | null = null;
+		let prevCheckedRadioDirty = false;
 
 		if (t === 'checkbox') {
 			this.checked = !prevChecked;
 			this.indeterminate = false;
 		} else if (t === 'radio') {
+			const targetName = this.name;
+			if (targetName) {
+				const ownerForm = this.form;
+				const scopeRoot = ownerForm ?? getTreeRoot(this);
+				visitElements(scopeRoot, (el) => {
+					if (
+						prevCheckedRadio === null &&
+						el !== this &&
+						el instanceof VirtualHTMLInputElement &&
+						el.type === 'radio' &&
+						el.name === targetName &&
+						el.form === ownerForm &&
+						el.checked
+					) {
+						prevCheckedRadio = el;
+						prevCheckedRadioDirty = el._dirtyChecked;
+					}
+				});
+			}
 			this.checked = true;
 		}
 
@@ -2778,6 +2799,11 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 			} else if (t === 'radio') {
 				this._dirtyChecked = prevDirty;
 				this._checked = prevChecked;
+				if (prevCheckedRadio !== null) {
+					const restoreRadio = prevCheckedRadio as VirtualHTMLInputElement;
+					restoreRadio._dirtyChecked = prevCheckedRadioDirty;
+					restoreRadio._checked = true;
+				}
 			}
 			return;
 		}
