@@ -108,11 +108,6 @@ const MEMBER_INFO = {
 	replaceWithHTMLUnsafe: ['replaceWith', true],
 } as unknown as Record<string, [Kind, boolean]>;
 const EMPTY: unknown[] = [];
-const TYPE_ARG = ['type'];
-const LANGUAGE_ARG = ['language'];
-const SRC_ARG = ['src'];
-const HREF_ARG = ['href'];
-const XLINK_HREF_ARG = [XLINK, 'href'];
 const OPEN_SHADOW = [{ mode: 'open' }];
 const SHADOW_ROOT_MODE_RE = /shadowrootmode/i;
 const noop = () => undefined;
@@ -500,9 +495,9 @@ export function markupMembers(shared: MarkupContext) {
 	 * nothing runs (left as it is)
 	 */
 	const scriptKindOf = (script: Element): ScriptKind | null => {
-		let type = call(getAttribute, script, TYPE_ARG) as string | null;
+		let type = call(getAttribute, script, ['type']) as string | null;
 		if (type === null) {
-			const language = call(getAttribute, script, LANGUAGE_ARG) as
+			const language = call(getAttribute, script, ['language']) as
 				string | null;
 			type = language ? `text/${language}` : '';
 		}
@@ -515,9 +510,9 @@ export function markupMembers(shared: MarkupContext) {
 	};
 	/** a script that may not run: no address, no text */
 	const neutralize = (script: Element) => {
-		call(removeAttribute, script, SRC_ARG);
-		call(removeAttribute, script, HREF_ARG);
-		call(removeAttributeNS, script, XLINK_HREF_ARG);
+		call(removeAttribute, script, ['src']);
+		call(removeAttribute, script, ['href']);
+		call(removeAttributeNS, script, [XLINK, 'href']);
 		setText(script, '');
 	};
 	/**
@@ -539,8 +534,8 @@ export function markupMembers(shared: MarkupContext) {
 		if (kind === null) return false;
 		const html = call(namespaceGet, script) === HTML;
 		const external =
-			call(hasAttribute, script, html ? SRC_ARG : HREF_ARG) ||
-			(!html && call(hasAttributeNS, script, XLINK_HREF_ARG));
+			call(hasAttribute, script, html ? ['src'] : ['href']) ||
+			(!html && call(hasAttributeNS, script, [XLINK, 'href']));
 		if (kind === 'other') {
 			if (!external && textOf(script) === '') return false;
 			neutralize(script);
@@ -549,10 +544,10 @@ export function markupMembers(shared: MarkupContext) {
 		if (external) {
 			const prefix = `${client.originOf(client.global.location)}${client.directory}`;
 			const addresses = html
-				? [call(getAttribute, script, SRC_ARG)]
+				? [call(getAttribute, script, ['src'])]
 				: [
-						call(getAttribute, script, HREF_ARG),
-						call(getAttributeNS, script, XLINK_HREF_ARG),
+						call(getAttribute, script, ['href']),
+						call(getAttributeNS, script, [XLINK, 'href']),
 					];
 			for (let i = 0; i < addresses.length; i++) {
 				const address = addresses[i] as string | null;

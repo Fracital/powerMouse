@@ -6,8 +6,6 @@ import type DocumentClient from '../Client';
 import CanvasTaintModule from './CanvasTaint';
 
 type Method = (this: unknown, ...args: unknown[]) => unknown;
-
-const FALSE_ARG: unknown[] = [false];
 const LOAD_START = ['loadstart', 'emptied'];
 const LOAD_READY = ['loadedmetadata', 'loadeddata', 'canplay', 'playing'];
 
@@ -171,7 +169,7 @@ export default class MediaTaintModule extends Module<DocumentClient> {
 							track,
 							Reflect.apply(enabled.get!, track, []) as boolean,
 						);
-						Reflect.apply(enabled.set!, track, FALSE_ARG);
+						Reflect.apply(enabled.set!, track, [false]);
 					}
 		};
 		/** the element has a load's data: its own flows on, another origin's does not */

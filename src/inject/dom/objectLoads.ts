@@ -51,7 +51,6 @@ const HELD = 'about:blank#';
 const IMAGE_TYPE = /^image\/(?!svg\+xml\s*(;|$))/i;
 const IMAGE_PATH =
 	/\.(png|jpe?g|jfif|pjp(eg)?|gif|webp|avif|apng|bmp|ico|cur)$/i;
-const TYPE_ARG: [string] = ['type'];
 const REPLACE_BLANK: [null, string, string] = [null, '', 'about:blank'];
 const HTML_BLOB_TYPE = { type: 'text/html' } as const;
 const B64_CHARS =
@@ -204,7 +203,7 @@ export function objectLoads({
 		// the page's type (the one it wrote, none for one it has none of),
 		// or with `real` the one Chrome goes by
 		const written = real
-			? (Reflect.apply(nativeElement.getAttribute, element, TYPE_ARG) as
+			? (Reflect.apply(nativeElement.getAttribute, element, ['type']) as
 					string | null)
 			: (element.getAttributeOG('type') ?? element.getAttribute('type'));
 		const type = !real && isHiddenValue(written) ? null : written;
@@ -285,7 +284,7 @@ export function objectLoads({
 			const type = Reflect.apply(
 				nativeElement.getAttribute,
 				element,
-				TYPE_ARG,
+				['type'],
 			) as string | null;
 			const page = element.getAttribute('type');
 			if (page !== null) element.setAttributeOG('type', page);

@@ -34,7 +34,6 @@ const CROSSED = 99;
  * with the browser's)
  */
 const TRIGGER_RATE = 0.4994798;
-const NAV_ARG: unknown[] = ['navigation'];
 const EMPTY: unknown[] = [];
 const UNLOAD = ['unloadEventStart', 'unloadEventEnd'];
 const TIMING_FIELDS = [
@@ -74,7 +73,7 @@ export default class NavigationTimingModule extends Module<DocumentClient> {
 			[entry] = Reflect.apply(
 				nativeEntriesByType,
 				client.global.performance,
-				NAV_ARG,
+				['navigation'],
 			) as object[];
 		} catch (error) {
 			// no timeline here

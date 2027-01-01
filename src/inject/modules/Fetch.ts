@@ -47,8 +47,6 @@ export const isStompHeader = (name: string) =>
 	(name.charCodeAt(6) | 32) === 112 &&
 	name.charCodeAt(7) === 45;
 
-const SERVER_TIMING_ARG: unknown[] = ['server-timing'];
-
 // The browser's own Headers and Request members, taken when the bundle runs
 // (before any page code): a page can replace the prototypes' iterators,
 // getters and methods, and the browser reads a request's headers through
@@ -378,7 +376,7 @@ export function adoptTypeMark(response: Response): boolean {
 	// the worker's Server-Timing metrics (resource timing's marks) are the
 	// proxy's: the page reads the response's headers without them, and a
 	// site's own metric named like one as the site named it
-	const timing = Reflect.apply(nativeHeadersGet, headers, SERVER_TIMING_ARG) as
+	const timing = Reflect.apply(nativeHeadersGet, headers, ['server-timing']) as
 		string | null;
 	if (timing?.includes('stomp-')) marked.add(response);
 	const mark = Reflect.apply(nativeHeadersGet, headers, [
@@ -409,7 +407,7 @@ export function jarChanges(response: Response): string[] {
 		const timing = Reflect.apply(
 			nativeHeadersGet,
 			headers,
-			SERVER_TIMING_ARG,
+			['server-timing'],
 		) as string | null;
 		if (timing === null) return [];
 		const at = timing.lastIndexOf(JAR_LEAD);
@@ -500,7 +498,7 @@ function hasMark(response: Response, mark: string): boolean {
 		const timing = Reflect.apply(
 			nativeHeadersGet,
 			headers,
-			SERVER_TIMING_ARG,
+			['server-timing'],
 		) as string | null;
 		return timing !== null && hasMetricName(timing, mark);
 	} catch (error) {
@@ -1200,7 +1198,7 @@ export default class FetchModule extends Module<Client> {
 					const real = Reflect.apply(target, that, args) as Headers;
 					// a value's bytes, which reached the browser encoded again
 					const bytes = sentBytes(
-						Reflect.apply(nativeHeadersGet, real, SERVER_TIMING_ARG),
+						Reflect.apply(nativeHeadersGet, real, ['server-timing']),
 					);
 					for (const [key, value] of entriesOf(real)) {
 						if (key === RESPONSE_TYPE_HEADER) continue;

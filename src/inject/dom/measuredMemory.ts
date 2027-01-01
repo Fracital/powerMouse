@@ -13,9 +13,6 @@ import { nativeElement } from './modules/DOMHooks';
 import { markerPrefix } from './modules/MutationObserver';
 
 const FRAME_SELECTOR: [string] = ['iframe,frame,object,embed'];
-const SRC_ARG: [string] = ['src'];
-const DATA_ARG: [string] = ['data'];
-const ID_ARG: [string] = ['id'];
 
 /** the result `measured` with only what is the page's, its URLs the page's */
 export function measuredMemory(
@@ -70,9 +67,9 @@ export function measuredMemory(
 						(Reflect.apply(
 							nativeElement.getAttribute,
 							element,
-							isObject ? DATA_ARG : SRC_ARG,
+							isObject ? ['data'] : ['src'],
 						) as string | null) !== routed ||
-						((Reflect.apply(nativeElement.getAttribute, element, ID_ARG) as
+						((Reflect.apply(nativeElement.getAttribute, element, ['id']) as
 							string | null) ?? '') !== id
 					)
 						continue;

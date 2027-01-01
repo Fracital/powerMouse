@@ -103,8 +103,6 @@ const Bytes = Uint8Array;
 const inWorker = typeof globalThis.document === 'undefined';
 const clock = globalThis.performance;
 const clockNow = clock?.now;
-const ARRAYBUFFER_ARG: unknown[] = ['arraybuffer'];
-const MIME_ARG: unknown[] = ['text/plain; charset=x-user-defined'];
 const now = (): number =>
 	clockNow ? (Reflect.apply(clockNow, clock, []) as number) : 0;
 const toSource = Function.prototype.toString;
@@ -472,8 +470,8 @@ function fetchCoreBytes(): Uint8Array {
 	const request = new XMLHttpRequest();
 	Reflect.apply(requestOpen, request, ['GET', url, false]);
 	const buffered = inWorker && !!requestTypeSet && !!requestResponse;
-	if (buffered) Reflect.apply(requestTypeSet, request, ARRAYBUFFER_ARG);
-	else Reflect.apply(requestOverrideMime, request, MIME_ARG);
+	if (buffered) Reflect.apply(requestTypeSet, request, ['arraybuffer']);
+	else Reflect.apply(requestOverrideMime, request, ['text/plain; charset=x-user-defined']);
 	Reflect.apply(requestSend, request, []);
 	const status: unknown = Reflect.apply(requestStatus, request, []);
 	if (status !== 200)

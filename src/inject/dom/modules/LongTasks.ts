@@ -21,9 +21,6 @@ const CONTAINER = [
 ];
 const EMPTY: [] = [];
 const FRAME_SELECTOR: [string] = ['iframe,frame,embed,object'];
-const SRC_ARG: [string] = ['src'];
-const ID_ARG: [string] = ['id'];
-const NAME_ARG: [string] = ['name'];
 
 /** what the page reads of one long task */
 interface TaskView {
@@ -115,9 +112,9 @@ export function longTasks(
 					const element = frames[i];
 					if (budget-- <= 0) return null;
 					if (
-						(attribute(element, SRC_ARG) ?? '') === src &&
-						(attribute(element, ID_ARG) ?? '') === id &&
-						(attribute(element, NAME_ARG) ?? '') === name
+						(attribute(element, ['src']) ?? '') === src &&
+						(attribute(element, ['id']) ?? '') === id &&
+						(attribute(element, ['name']) ?? '') === name
 					)
 						return element;
 					let inner: Document | null | undefined;
@@ -146,7 +143,7 @@ export function longTasks(
 	/** the `src` of a frame element as its page wrote it */
 	const writtenSource = (element: Element): string =>
 		attribute(element, [`${markerPrefix()}src`]) ??
-		(timing.pageURL(attribute(element, SRC_ARG) ?? '') as string);
+		(timing.pageURL(attribute(element, ['src']) ?? '') as string);
 
 	const view = (task: object): TaskView => {
 		let known = views.get(task);

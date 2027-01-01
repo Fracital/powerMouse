@@ -177,7 +177,6 @@ const OUTGOING_BUFFER = 4;
 const isObject = (value: unknown) =>
 	(typeof value === 'object' && value !== null) || typeof value === 'function';
 const EMPTY: [] = [];
-const NUMBER_ARG: [string] = ['number'];
 const PRIMITIVE_METHODS = ['valueOf', 'toString'] as const;
 const HOOK_PARTS = ['get', 'set', 'value'] as const;
 const CONGESTION_CONTROLS = ['default', 'throughput', 'low-latency'];
@@ -354,7 +353,7 @@ export function standIn(
 				}
 				throw failed(context, text);
 			}
-			const made: unknown = Reflect.apply(exotic, value, NUMBER_ARG);
+			const made: unknown = Reflect.apply(exotic, value, ['number']);
 			if (!isObject(made)) return made;
 		} else
 			for (const name of PRIMITIVE_METHODS) {

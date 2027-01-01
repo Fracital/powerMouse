@@ -4,9 +4,6 @@ import type DocumentClient from './Client';
 type Focusable = { focus(): void };
 
 const EMPTY: unknown[] = [];
-const AUTOFOCUS_ARG: unknown[] = ['[autofocus]'];
-const TARGET_ARG: unknown[] = [':target'];
-const STYLESHEET_ARG: unknown[] = ['link[rel~=stylesheet i]'];
 
 /**
  * A page's autofocus, which natively the browser runs for it: the proxied
@@ -63,7 +60,7 @@ export function autofocusFlush(client: DocumentClient): (() => void) | null {
 		const candidates = call(
 			all,
 			document,
-			AUTOFOCUS_ARG,
+			['[autofocus]'],
 		) as NodeListOf<Element>;
 		let first = -1;
 		for (let i = 0; i < candidates.length; i++) {
@@ -73,7 +70,7 @@ export function autofocusFlush(client: DocumentClient): (() => void) | null {
 			}
 		}
 		if (first === -1) return;
-		if (!unfocused() || call(one, document, TARGET_ARG)) {
+		if (!unfocused() || call(one, document, [':target'])) {
 			processed = true;
 			return;
 		}
@@ -82,7 +79,7 @@ export function autofocusFlush(client: DocumentClient): (() => void) | null {
 			const links = call(
 				all,
 				document,
-				STYLESHEET_ARG,
+				['link[rel~=stylesheet i]'],
 			) as NodeListOf<HTMLLinkElement>;
 			for (let i = 0; i < links.length; i++) {
 				const element = links[i];
@@ -109,11 +106,10 @@ export function autofocusFlush(client: DocumentClient): (() => void) | null {
 			}
 		}
 	};
-	const FLUSH_ARG: unknown[] = [flush];
 	const schedule = () => {
 		if (processed || scheduled) return;
 		scheduled = true;
-		call(frame, global, FLUSH_ARG);
+		call(frame, global, [flush]);
 	};
 	return schedule;
 }

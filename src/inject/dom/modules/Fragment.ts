@@ -23,7 +23,6 @@ interface NavigateEventLike extends Event {
 	};
 }
 
-const HREF_ARG: unknown[] = ['href'];
 
 const baseOf = (s: string) => {
 	const at = s.indexOf('#');
@@ -333,7 +332,7 @@ export default class FragmentModule extends Module<DocumentClient> {
 				link.getAttribute('target') || baseTarget(global.document)
 			).toLowerCase();
 			if (!SAME_FRAME.includes(target) && !client.hasFrameNamed(target)) return;
-			const routed = Reflect.apply(getAttribute, link, HREF_ARG) as
+			const routed = Reflect.apply(getAttribute, link, ['href']) as
 				string | null;
 			if (!routed || !routed.includes('#')) return;
 			// the rest is a deferred part (../fragmentLinks.ts), made at a

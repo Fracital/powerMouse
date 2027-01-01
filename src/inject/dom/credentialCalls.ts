@@ -6,7 +6,6 @@
 import type DocumentClient from './Client';
 import type { identityFlow } from './credentialFlows';
 
-const UNDEFINED_ARG: [undefined] = [undefined];
 const returnUndefined = () => undefined;
 
 /** what the module hands the calls, made before any page script ran */
@@ -131,5 +130,5 @@ export function preventSilentAccess(
 	} catch (error) {
 		return reject(error);
 	}
-	return Reflect.apply(PagePromise.resolve, PagePromise, UNDEFINED_ARG);
+	return Reflect.apply(PagePromise.resolve, PagePromise, [undefined]);
 }

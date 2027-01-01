@@ -26,7 +26,6 @@ interface ScriptView {
 /** an invoker that names an element by its `src` attribute: `IMG[src="..."].onload` */
 const BY_SOURCE = /^([^[\]]*\[src=")(.*)("\]\.[^[\]."]*)$/s;
 const SRC_SELECTOR: [string] = ['[src]'];
-const SRC_ARG: [string] = ['src'];
 const INLINE_SCRIPTS_SELECTOR: [string] = ['script:not([src])'];
 const SCRIPT_PROPS = [
 	'invokerType',
@@ -123,7 +122,7 @@ export function longFrames(
 			) as ArrayLike<Element>;
 			for (let i = 0; i < elements.length; i++) {
 				const element = elements[i]!;
-				if (Reflect.apply(nativeGetAttribute!, element, SRC_ARG) === routed) {
+				if (Reflect.apply(nativeGetAttribute!, element, ['src']) === routed) {
 					const written = Reflect.apply(nativeGetAttribute!, element, [
 						`${markerPrefix()}src`,
 					]) as string | null;

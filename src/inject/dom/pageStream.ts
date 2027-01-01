@@ -48,9 +48,6 @@ const uncurry = Function.prototype.bind.bind(Function.prototype.call) as <
 >(
 	fn: (this: This, ...args: Args) => Return,
 ) => (target: This, ...args: Args) => Return;
-
-const ALL_ARG: unknown[] = ['*'];
-const FALSE_ARG: unknown[] = [false];
 const STREAM_OPT = { stream: true };
 const NON_SPACE_RE = /\S/;
 
@@ -409,7 +406,7 @@ export default class PageStream {
 			this.#ended &&
 			(Reflect.apply(
 				collectionLength,
-				Reflect.apply(getElementsByTagName, root, ALL_ARG),
+				Reflect.apply(getElementsByTagName, root, ['*']),
 				[],
 			) as number) <=
 				RUN * 8
@@ -481,7 +478,7 @@ export default class PageStream {
 			) as string[];
 			if (names.length === count) continue;
 			this.#written.set(element, names.length);
-			const shallow = Reflect.apply(cloneNode, element, FALSE_ARG) as Element;
+			const shallow = Reflect.apply(cloneNode, element, [false]) as Element;
 			for (const name of names.slice(0, count))
 				Reflect.apply(removeAttribute, shallow, [name]);
 			out += startTag(
@@ -612,7 +609,7 @@ function large(element: Element): boolean {
 	return (
 		(Reflect.apply(
 			collectionLength,
-			Reflect.apply(getElementsByTagName, element, ALL_ARG),
+			Reflect.apply(getElementsByTagName, element, ['*']),
 			[],
 		) as number) >
 		RUN * 4
