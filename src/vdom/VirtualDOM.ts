@@ -7513,7 +7513,19 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._removeAllChildren();
 		const ctxNs =
 			this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-		const fragment = parseHTMLFragment(str, this._ownerDocument!, ctxNs);
+		const doc = this._ownerDocument!;
+		let fragment: VirtualDocumentFragment;
+		if (this.isConnected) {
+			const prevSkip = doc._skipDetachedRegister;
+			doc._skipDetachedRegister = true;
+			try {
+				fragment = parseHTMLFragment(str, doc, ctxNs, undefined, true);
+			} finally {
+				doc._skipDetachedRegister = prevSkip;
+			}
+		} else {
+			fragment = parseHTMLFragment(str, doc, ctxNs);
+		}
 		this.appendChild(fragment);
 	}
 
@@ -7534,7 +7546,19 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._removeAllChildren();
 		const ctxNs =
 			this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-		const fragment = parseHTMLFragment(html, this._ownerDocument!, ctxNs, this);
+		const doc = this._ownerDocument!;
+		let fragment: VirtualDocumentFragment;
+		if (this.isConnected) {
+			const prevSkip = doc._skipDetachedRegister;
+			doc._skipDetachedRegister = true;
+			try {
+				fragment = parseHTMLFragment(html, doc, ctxNs, this, true);
+			} finally {
+				doc._skipDetachedRegister = prevSkip;
+			}
+		} else {
+			fragment = parseHTMLFragment(html, doc, ctxNs, this);
+		}
 		this.appendChild(fragment);
 	}
 
@@ -13999,9 +14023,17 @@ export function parseHTMLFragment(
 	doc: VirtualDocument,
 	contextNamespace?: string | null,
 	shadowHost?: VirtualElement,
+	skipDetachedRegister?: boolean,
 ): VirtualDocumentFragment {
 	const fragment = doc.createDocumentFragment();
-	parseHTMLInto(html, fragment, doc, contextNamespace, shadowHost);
+	parseHTMLInto(
+		html,
+		fragment,
+		doc,
+		contextNamespace,
+		shadowHost,
+		skipDetachedRegister,
+	);
 	return fragment;
 }
 
@@ -14579,6 +14611,7 @@ function parseHTMLInto(
 	doc: VirtualDocument,
 	contextNamespace?: string | null,
 	shadowHost?: VirtualElement,
+	skipDetachedRegister?: boolean,
 ): void {
 	html = String(html ?? '');
 	const len = html.length;
@@ -14601,7 +14634,7 @@ function parseHTMLInto(
 			: 0;
 	let pos = 0;
 	const prevSkipDetached = doc._skipDetachedRegister;
-	const skipDetached = container.isConnected;
+	const skipDetached = skipDetachedRegister ?? container.isConnected;
 	if (skipDetached) doc._skipDetachedRegister = true;
 	doc._inHtmlParseDepth++;
 	try {
