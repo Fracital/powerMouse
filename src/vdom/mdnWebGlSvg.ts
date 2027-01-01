@@ -5440,24 +5440,70 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		}
 		const stepX = dstX1 >= dstX0 ? 1 : -1;
 		const stepY = dstY1 >= dstY0 ? 1 : -1;
+		const srcWBound = src.width;
+		const srcHBound = src.height;
+		const dstWBound = dst.width;
+		const dstHBound = dst.height;
+		const srcPx = src.pixels;
+		const dstPx = dst.pixels;
+		const sxLut = new Int32Array(dstW);
+		for (let i = 0; i < dstW; i++) {
+			const dx = dstX0 + i * stepX;
+			const sx = Math.floor(srcX0 + ((i + 0.5) / dstW) * srcW);
+			sxLut[i] =
+				dx < 0 || dx >= dstWBound || sx < 0 || sx >= srcWBound ? -1 : sx;
+		}
+		if (
+			srcPx !== dstPx &&
+			IS_LITTLE_ENDIAN &&
+			(srcPx.byteOffset & 3) === 0 &&
+			(dstPx.byteOffset & 3) === 0
+		) {
+			const srcU32 = new Uint32Array(
+				srcPx.buffer,
+				srcPx.byteOffset,
+				srcPx.byteLength >>> 2,
+			);
+			const dstU32 = new Uint32Array(
+				dstPx.buffer,
+				dstPx.byteOffset,
+				dstPx.byteLength >>> 2,
+			);
+			for (let j = 0; j < dstH; j++) {
+				const dy = dstY0 + j * stepY;
+				const sy = Math.floor(srcY0 + ((j + 0.5) / dstH) * srcH);
+				if (dy < 0 || dy >= dstHBound || sy < 0 || sy >= srcHBound) {
+					continue;
+				}
+				const srcRow = sy * srcWBound;
+				const dstRow = dy * dstWBound;
+				for (let i = 0; i < dstW; i++) {
+					const sx = sxLut[i];
+					if (sx < 0) continue;
+					const dx = dstX0 + i * stepX;
+					dstU32[dstRow + dx] = srcU32[srcRow + sx];
+				}
+			}
+			return;
+		}
 		for (let j = 0; j < dstH; j++) {
 			const dy = dstY0 + j * stepY;
 			const sy = Math.floor(srcY0 + ((j + 0.5) / dstH) * srcH);
-			if (dy < 0 || dy >= dst.height || sy < 0 || sy >= src.height) {
+			if (dy < 0 || dy >= dstHBound || sy < 0 || sy >= srcHBound) {
 				continue;
 			}
+			const srcRow = sy * srcWBound;
+			const dstRow = dy * dstWBound;
 			for (let i = 0; i < dstW; i++) {
+				const sx = sxLut[i];
+				if (sx < 0) continue;
 				const dx = dstX0 + i * stepX;
-				const sx = Math.floor(srcX0 + ((i + 0.5) / dstW) * srcW);
-				if (dx < 0 || dx >= dst.width || sx < 0 || sx >= src.width) {
-					continue;
-				}
-				const sIdx = (sy * src.width + sx) * 4;
-				const dIdx = (dy * dst.width + dx) * 4;
-				dst.pixels[dIdx] = src.pixels[sIdx];
-				dst.pixels[dIdx + 1] = src.pixels[sIdx + 1];
-				dst.pixels[dIdx + 2] = src.pixels[sIdx + 2];
-				dst.pixels[dIdx + 3] = src.pixels[sIdx + 3];
+				const sIdx = (srcRow + sx) * 4;
+				const dIdx = (dstRow + dx) * 4;
+				dstPx[dIdx] = srcPx[sIdx];
+				dstPx[dIdx + 1] = srcPx[sIdx + 1];
+				dstPx[dIdx + 2] = srcPx[sIdx + 2];
+				dstPx[dIdx + 3] = srcPx[sIdx + 3];
 			}
 		}
 	}
