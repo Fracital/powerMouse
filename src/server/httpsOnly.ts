@@ -18,6 +18,7 @@
  * navigates its frame.
  */
 import { CALLED_KEY } from '../transport/messages';
+import { fastCanonicalHost } from '../urlShape';
 import { errorReportScript } from './errorPage';
 
 /** the worker's route a "Continue to site" posts its token to, under the directory */
@@ -91,6 +92,8 @@ const withoutHash = (url: string) => {
 };
 
 function hostOf(from: string): string {
+	const fast = fastCanonicalHost(from);
+	if (fast !== null) return fast;
 	try {
 		return new URL(from).hostname;
 	} catch {
