@@ -5153,6 +5153,16 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			case GL2_CONSTANTS.MAX_ELEMENT_INDEX:
 				return 0xffffffff;
 			default:
+				if (
+					pname >= GL2_CONSTANTS.DRAW_BUFFER0 &&
+					pname < GL2_CONSTANTS.DRAW_BUFFER0 + 16
+				) {
+					const idx = pname - GL2_CONSTANTS.DRAW_BUFFER0;
+					if (this._drawFramebuffer) {
+						return this._drawFramebuffer._drawBuffers[idx] ?? GL_CONSTANTS.NONE;
+					}
+					return idx === 0 ? GL_CONSTANTS.BACK : GL_CONSTANTS.NONE;
+				}
 				return super.getParameter(pname);
 		}
 	}
