@@ -68,6 +68,10 @@ const WS_RE = /[\t\n\f\r ]+/;
  * The policies of a header value (comma-separated, each one a policy), or
  * of a <meta>'s content (one policy; Chrome splits it on commas too)
  */
+function isAsciiWs(c: number): boolean {
+	return c === 32 || (c >= 9 && c <= 13);
+}
+
 export function parsePolicies(
 	value: string | null,
 	disposition: Policy['disposition'],
@@ -80,21 +84,76 @@ export function parsePolicies(
 		const comma = value.indexOf(',', start);
 		const text = comma === -1 ? value.slice(start) : value.slice(start, comma);
 		const directives = new Map<string, string[]>();
-		for (const directive of text.split(';')) {
-			const trimmed = directive.trim();
-			if (!trimmed) continue;
-			const tokens = trimmed.split(WS_RE);
-			const name = tokens[0]?.toLowerCase();
-			// the first directive of a name counts; later ones are ignored
-			if (!name || directives.has(name)) continue;
-			if (
-				source === 'meta' &&
-				(name === 'frame-ancestors' ||
-					name === 'report-uri' ||
-					name === 'sandbox')
-			)
-				continue;
-			directives.set(name, tokens.slice(1));
+		let dStart = 0;
+		const textLen = text.length;
+		while (dStart < textLen) {
+			const semi = text.indexOf(';', dStart);
+			const dEnd = semi === -1 ? textLen : semi;
+			let i = dStart;
+			let j = dEnd;
+			let hasNonAscii = false;
+			while (i < j && isAsciiWs(text.charCodeAt(i))) i++;
+			while (j > i && isAsciiWs(text.charCodeAt(j - 1))) j--;
+			if (i < j) {
+				let name = '';
+				const values: string[] = [];
+				let pos = i;
+				while (pos < j) {
+					const tokStart = pos;
+					while (pos < j) {
+						const c = text.charCodeAt(pos);
+						if (c >= 128) {
+							hasNonAscii = true;
+							break;
+						}
+						if (isAsciiWs(c)) break;
+						pos++;
+					}
+					if (hasNonAscii) break;
+					const tok = text.slice(tokStart, pos);
+					if (!name) name = tok.toLowerCase();
+					else values.push(tok);
+					while (pos < j) {
+						const c = text.charCodeAt(pos);
+						if (c >= 128) {
+							hasNonAscii = true;
+							break;
+						}
+						if (!isAsciiWs(c)) break;
+						pos++;
+					}
+					if (hasNonAscii) break;
+				}
+				if (hasNonAscii) {
+					const tokens = text.slice(i, j).split(WS_RE);
+					name = tokens[0]?.toLowerCase() ?? '';
+					if (
+						name &&
+						!directives.has(name) &&
+						!(
+							source === 'meta' &&
+							(name === 'frame-ancestors' ||
+								name === 'report-uri' ||
+								name === 'sandbox')
+						)
+					) {
+						directives.set(name, tokens.slice(1));
+					}
+				} else if (
+					name &&
+					!directives.has(name) &&
+					!(
+						source === 'meta' &&
+						(name === 'frame-ancestors' ||
+							name === 'report-uri' ||
+							name === 'sandbox')
+					)
+				) {
+					directives.set(name, values);
+				}
+			}
+			if (semi === -1) break;
+			dStart = semi + 1;
 		}
 		if (directives.size)
 			policies.push({ text: text.trim(), disposition, source, directives });
@@ -654,8 +713,36 @@ export function policySandbox(policies: Policy[]): Set<string> | null {
 export function sandboxTokens(value: string): Set<string> {
 	const tokens = new Set<string>();
 	if (!value) return tokens;
-	for (const token of value.split(WS_RE)) {
-		if (token) tokens.add(token.toLowerCase());
+	const len = value.length;
+	let pos = 0;
+	while (pos < len) {
+		while (pos < len) {
+			const c = value.charCodeAt(pos);
+			if (c >= 128) {
+				tokens.clear();
+				for (const token of value.split(WS_RE)) {
+					if (token) tokens.add(token.toLowerCase());
+				}
+				return tokens;
+			}
+			if (!isAsciiWs(c)) break;
+			pos++;
+		}
+		if (pos >= len) break;
+		const tokStart = pos;
+		while (pos < len) {
+			const c = value.charCodeAt(pos);
+			if (c >= 128) {
+				tokens.clear();
+				for (const token of value.split(WS_RE)) {
+					if (token) tokens.add(token.toLowerCase());
+				}
+				return tokens;
+			}
+			if (isAsciiWs(c)) break;
+			pos++;
+		}
+		tokens.add(value.slice(tokStart, pos).toLowerCase());
 	}
 	return tokens;
 }

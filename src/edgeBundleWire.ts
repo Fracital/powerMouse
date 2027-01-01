@@ -632,10 +632,15 @@ export function decodeStateHydratePayload(
 	) as Partial<StateHydratePayload>;
 	const rawStorage =
 		raw.storage && typeof raw.storage === 'object' ? raw.storage : undefined;
+	const hasOwn = Object.prototype.hasOwnProperty;
 	const localStorage: Record<string, string> = {};
 	if (rawStorage?.localStorage && typeof rawStorage.localStorage === 'object') {
-		for (const [k, v] of Object.entries(rawStorage.localStorage)) {
-			localStorage[k] = String(v);
+		const src = rawStorage.localStorage;
+		for (const k in src) {
+			if (hasOwn.call(src, k)) {
+				const v = src[k];
+				localStorage[k] = typeof v === 'string' ? v : String(v);
+			}
 		}
 	}
 	const sessionStorage: Record<string, string> = {};
@@ -643,8 +648,12 @@ export function decodeStateHydratePayload(
 		rawStorage?.sessionStorage &&
 		typeof rawStorage.sessionStorage === 'object'
 	) {
-		for (const [k, v] of Object.entries(rawStorage.sessionStorage)) {
-			sessionStorage[k] = String(v);
+		const src = rawStorage.sessionStorage;
+		for (const k in src) {
+			if (hasOwn.call(src, k)) {
+				const v = src[k];
+				sessionStorage[k] = typeof v === 'string' ? v : String(v);
+			}
 		}
 	}
 	const rawStats =
@@ -2271,12 +2280,18 @@ export function buildBrowserIdentityHeaders(
 	const uad = nav?.userAgentData;
 	let secChUa = opts.secChUa?.trim() || '';
 	if (!secChUa && Array.isArray(uad?.brands) && uad.brands.length > 0) {
-		secChUa = uad.brands
-			.map(
-				(b) =>
-					`"${b.brand.replace(/"/g, '')}";v="${b.version.replace(/"/g, '')}"`,
-			)
-			.join(', ');
+		const brands = uad.brands;
+		let out = '';
+		for (let i = 0; i < brands.length; i++) {
+			const b = brands[i];
+			const brand = b.brand.includes('"') ? b.brand.replace(/"/g, '') : b.brand;
+			const version = b.version.includes('"')
+				? b.version.replace(/"/g, '')
+				: b.version;
+			const part = `"${brand}";v="${version}"`;
+			out = i === 0 ? part : `${out}, ${part}`;
+		}
+		secChUa = out;
 	}
 	if (!secChUa && derived.secChUa) secChUa = derived.secChUa;
 
