@@ -108,6 +108,7 @@ export interface StoredCookie {
 	secure: boolean;
 	httpOnly: boolean;
 	sameSite: 'Strict' | 'Lax' | 'None';
+	hostOnly: boolean;
 }
 
 export interface RealmEnvironmentStats {
@@ -281,7 +282,12 @@ export class VirtualCookieJar {
 
 		let domain = currentUrl.hostname.toLowerCase();
 		let hasDomainAttr = false;
-		let path = '/';
+		const reqPath = currentUrl.pathname;
+		const lastSlash = reqPath.lastIndexOf('/');
+		let path =
+			!reqPath || reqPath.charCodeAt(0) !== 47 || lastSlash === 0
+				? '/'
+				: reqPath.slice(0, lastSlash);
 		let expires: number | null = null;
 		let hasMaxAge = false;
 		let secure = false;
@@ -401,6 +407,7 @@ export class VirtualCookieJar {
 			secure,
 			httpOnly,
 			sameSite,
+			hostOnly: !hasDomainAttr,
 		};
 		this.#cookies.set(key, entry);
 		if (!existing) {
@@ -450,7 +457,13 @@ export class VirtualCookieJar {
 			}
 			if (!includeHttpOnly && cookie.httpOnly) continue;
 			if (cookie.secure && !isSecure) continue;
-			if (!this.#domainMatchesNorm(cookie.domain, normHost)) continue;
+			if (
+				cookie.hostOnly
+					? normHost !== cookie.domain
+					: !this.#domainMatchesNorm(cookie.domain, normHost)
+			) {
+				continue;
+			}
 			if (!this.#pathMatches(cookie.path, pathname)) continue;
 			const pLen = cookie.path.length;
 			if (first === null) {
