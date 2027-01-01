@@ -24089,4 +24089,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave3186_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x3186_3186;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 2039) + 1;
+			let b = (next() % 1823) + 1;
+			let programs = [
+				format!("function cf3186_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1523 === 0) s += k; else continue; }} return s + {a}; }} cf3186_{i}({b});"),
+				format!("function cl3186_{i}(x = {a}) {{ let g = (y) => x * 1523 + y + {b}; return g(1524); }} cl3186_{i}();"),
+				format!("function tb3186_{i}() {{ let u = new Uint8ClampedArray([{a}, {b}]); try {{ if ({a} > 1822) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb3186_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad3186_{i}() {{ let {{ y231 = {a} = {{ y231: {b} /* trunc")
+				} else {
+					format!("function ds3186_{i}() {{ let {{ y231, z232: zv }} = {{ y231: {a}, z232: {b} }}; let [a233, c233] = [y231 + 824, zv + 825]; return a233 * c233; }} ds3186_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w3186_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
