@@ -5596,6 +5596,7 @@ function evaluateSingleMedia(query: string, env: MediaQueryEnv): boolean {
 }
 
 const MEDIA_QUERY_CACHE_MAX = 256;
+const MEDIA_QUERY_CACHE_EVICT_BATCH = Math.max(1, MEDIA_QUERY_CACHE_MAX >> 3);
 interface EnvMediaCache {
 	width: number;
 	height: number;
@@ -5695,8 +5696,11 @@ export function evaluateMediaQuery(query: string, env: MediaQueryEnv): boolean {
 	if (!normalized || normalized === 'all') {
 		if (envCache) {
 			if (envCache.size >= MEDIA_QUERY_CACHE_MAX) {
-				const oldest = envCache.keys().next().value;
-				if (oldest !== undefined) envCache.delete(oldest);
+				let removed = 0;
+				for (const oldest of envCache.keys()) {
+					envCache.delete(oldest);
+					if (++removed >= MEDIA_QUERY_CACHE_EVICT_BATCH) break;
+				}
 			}
 			envCache.set(raw, true);
 		}
@@ -5714,8 +5718,11 @@ export function evaluateMediaQuery(query: string, env: MediaQueryEnv): boolean {
 	}
 	if (envCache) {
 		if (envCache.size >= MEDIA_QUERY_CACHE_MAX) {
-			const oldest = envCache.keys().next().value;
-			if (oldest !== undefined) envCache.delete(oldest);
+			let removed = 0;
+			for (const oldest of envCache.keys()) {
+				envCache.delete(oldest);
+				if (++removed >= MEDIA_QUERY_CACHE_EVICT_BATCH) break;
+			}
 		}
 		envCache.set(raw, result);
 	}

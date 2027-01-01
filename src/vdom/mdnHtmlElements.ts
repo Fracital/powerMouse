@@ -1749,6 +1749,10 @@ const KNOWN_INPUT_TYPES = new Set([
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)*$/;
 const INPUT_PATTERN_CACHE_MAX = 256;
+const INPUT_PATTERN_CACHE_EVICT_BATCH = Math.max(
+	1,
+	INPUT_PATTERN_CACHE_MAX >> 3,
+);
 const inputPatternRegexCache = new Map<string, RegExp | null>();
 
 function getCompiledInputPattern(pattern: string): RegExp | null {
@@ -1761,8 +1765,11 @@ function getCompiledInputPattern(pattern: string): RegExp | null {
 			re = null;
 		}
 		if (inputPatternRegexCache.size >= INPUT_PATTERN_CACHE_MAX) {
-			const oldest = inputPatternRegexCache.keys().next().value;
-			if (oldest !== undefined) inputPatternRegexCache.delete(oldest);
+			let removed = 0;
+			for (const oldest of inputPatternRegexCache.keys()) {
+				inputPatternRegexCache.delete(oldest);
+				if (++removed >= INPUT_PATTERN_CACHE_EVICT_BATCH) break;
+			}
 		}
 		inputPatternRegexCache.set(pattern, re);
 	}

@@ -1380,6 +1380,10 @@ const DEFAULT_MQ_ENV: MediaQueryEnv = {
 
 const mergedMqEnvCache = new Map<string, MediaQueryEnv>();
 const MERGED_MQ_ENV_CACHE_MAX = 64;
+const MERGED_MQ_ENV_CACHE_EVICT_BATCH = Math.max(
+	1,
+	MERGED_MQ_ENV_CACHE_MAX >> 3,
+);
 let lastMergedMqEnv: MediaQueryEnv = DEFAULT_MQ_ENV;
 
 function matchesMqEnv(
@@ -1427,7 +1431,11 @@ function resolveMediaQueryEnv(
 	let cached = mergedMqEnvCache.get(key);
 	if (!cached) {
 		if (mergedMqEnvCache.size >= MERGED_MQ_ENV_CACHE_MAX) {
-			mergedMqEnvCache.delete(mergedMqEnvCache.keys().next().value!);
+			let removed = 0;
+			for (const oldest of mergedMqEnvCache.keys()) {
+				mergedMqEnvCache.delete(oldest);
+				if (++removed >= MERGED_MQ_ENV_CACHE_EVICT_BATCH) break;
+			}
 		}
 		mergedMqEnvCache.set(key, merged);
 		cached = merged;
