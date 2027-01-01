@@ -160,6 +160,35 @@ import {
 } from './WorkerGraphicsMediaApis';
 import { installWorkerPlatformApis } from './WorkerPlatformApis';
 
+const sharedUtf8Encoder = new TextEncoder();
+const sharedUtf8Decoder = new TextDecoder();
+
+function utf8ByteLength(str: string): number {
+	let bytes = 0;
+	for (let i = 0; i < str.length; i++) {
+		const code = str.charCodeAt(i);
+		if (code < 0x80) {
+			bytes += 1;
+		} else if (code < 0x800) {
+			bytes += 2;
+		} else if (code >= 0xd800 && code <= 0xdbff) {
+			if (i + 1 < str.length) {
+				const next = str.charCodeAt(i + 1);
+				if (next >= 0xdc00 && next <= 0xdfff) {
+					bytes += 4;
+					i++;
+					continue;
+				}
+			}
+			// Lone high surrogate encodes as U+FFFD (3 bytes).
+			bytes += 3;
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
+}
+
 const COLLECTION_ITEM_WRAPPED = Symbol('stompCollectionItemWrapped');
 
 const COLLECTION_ITEM_FN = markNative(
@@ -4438,10 +4467,10 @@ class BridgeResponse {
 		this.consumeBody();
 		if (this._liveStream) {
 			const bytes = await this.readLiveStreamBytes();
-			return new TextDecoder().decode(bytes);
+			return sharedUtf8Decoder.decode(bytes);
 		}
 		if (this._decodedText === null) {
-			this._decodedText = new TextDecoder().decode(this._rawBytes);
+			this._decodedText = sharedUtf8Decoder.decode(this._rawBytes);
 		}
 		return this._decodedText;
 	}
@@ -10920,7 +10949,7 @@ export function installWorkerDomGlobals(
 				return null;
 			}
 			const decoded = decodeURIComponent(payload);
-			const bytes = getBridgeTextEncoder().encode(decoded);
+			const bytes = sharedUtf8Encoder.encode(decoded);
 			return { bytes, contentType };
 		} catch {
 			return null;
@@ -11050,7 +11079,7 @@ export function installWorkerDomGlobals(
 				bytes[0] === 0xef);
 		if (lowerType.includes('svg') || maybeXmlStart) {
 			try {
-				const text = new TextDecoder().decode(
+				const text = sharedUtf8Decoder.decode(
 					bytes.subarray(0, Math.min(len, 4096)),
 				);
 				if (lowerType.includes('svg') || BRIDGE_SVG_TAG_RE.test(text)) {
@@ -11211,7 +11240,7 @@ export function installWorkerDomGlobals(
 					bytes = new Uint8Array(await res.arrayBuffer());
 				} else {
 					const text = await res.text();
-					bytes = getBridgeTextEncoder().encode(text);
+					bytes = sharedUtf8Encoder.encode(text);
 				}
 			}
 
