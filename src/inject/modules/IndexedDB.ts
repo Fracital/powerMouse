@@ -18,7 +18,7 @@ export default class IndexedDBModule extends Module<Client> {
 			args: unknown[],
 		) => {
 			const [own, key] = redirected(that, client.nativeKey);
-			if (typeof args[0] === 'string') args[0] = `${args[0]}@${key}`;
+			if (args.length) args[0] = `${args[0]}@${key}`;
 			return Reflect.apply(target, own, args);
 		};
 
