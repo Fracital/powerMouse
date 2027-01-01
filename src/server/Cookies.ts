@@ -48,6 +48,43 @@ async function turnJar(): Promise<void> {
 	}
 }
 
+export function fastHostnameOf(origin: string): string {
+	const len = origin.length;
+	let start: number;
+	if (origin.startsWith('https://')) start = 8;
+	else if (origin.startsWith('http://')) start = 7;
+	else return new URL(origin).hostname;
+
+	let i = start;
+	let labelStart = start;
+	let prev = 0;
+	let end = len;
+	while (i < len) {
+		const c = origin.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) {
+			end = i;
+			break;
+		}
+		if (c === 46) {
+			// Reject empty labels and labels ending with '-'
+			if (i === labelStart || prev === 45) return new URL(origin).hostname;
+			labelStart = i + 1;
+		} else if (c === 45) {
+			// Reject labels starting with '-'
+			if (i === labelStart) return new URL(origin).hostname;
+		} else if ((c < 97 || c > 122) && (c < 48 || c > 57)) {
+			return new URL(origin).hostname;
+		}
+		prev = c;
+		i++;
+	}
+	if (end === start || end === labelStart || prev === 45)
+		return new URL(origin).hostname;
+	const lastFirst = origin.charCodeAt(labelStart);
+	if (lastFirst < 97 || lastFirst > 122) return new URL(origin).hostname;
+	return origin.slice(start, end);
+}
+
 /** a cookie as the jar stores it (and hands to the page through /cookies/get) */
 export interface JarCookie {
 	/** domain, path and name, so a re-set replaces */
@@ -1113,7 +1150,7 @@ export default class Cookies {
 	/** every stored cookie, or those a page of `origin` could receive */
 	async list(origin?: string): Promise<CookieRecord[]> {
 		await this.#settled();
-		const host = origin ? new URL(origin).hostname : null;
+		const host = origin ? fastHostnameOf(origin) : null;
 		const records: CookieRecord[] = [];
 		for (const cookie of (await this.db.getAll(STORE)) as JarCookie[]) {
 			if (host !== null && !coversHost(cookie, host)) continue;
@@ -1144,7 +1181,7 @@ export default class Cookies {
 			this.onChange?.('');
 			return;
 		}
-		const host = new URL(origin).hostname;
+		const host = fastHostnameOf(origin);
 		for (const cookie of (await this.db.getAll(STORE)) as JarCookie[])
 			if (coversHost(cookie, host)) await this.db.delete(STORE, cookie.id);
 		this.invalidateCache(host);
