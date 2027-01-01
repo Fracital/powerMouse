@@ -10904,6 +10904,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1994_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1994_1994;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><figure><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s494\"></slot></template></figure></main>",
+			"<span data-u313=\"&#xD83D;&#xDE68;&#xDFDE;&#x11003E;&amp;&lt;&gt;&quot;&apos;\" data-v313=\"\u{0100}\u{2646}\u{1f668}\"></span>",
+			"<wbr/><meter value=\"0.55\" min=\"0\" max=\"1\">55%</meter><link rel=\"dns-prefetch\" href=\"https://u.test\"/><input type=\"color\"/><param/>",
+			"<svg><defs><polygon points=\"2,2 10,2 6,9\" stroke=\"aqua\" fill=\"none\"/></defs></svg>",
+			"<script>const g394=\"</script><noembed></noembed>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><mark>raw394</mark></textarea><title>t494</title><iframe srcdoc=\"<b>b394</b>\"></iframe>",
+			"<video poster=\"open&#x494",
+			"</figure",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
