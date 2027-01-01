@@ -11622,17 +11622,22 @@ function querySelectorAllIn(
 				return out;
 			}
 		} else if (kind === 2 || kind === 3) {
-			if (root instanceof VirtualDocument) {
-				const cache = kind === 2 ? root._classQueryCache : root._tagQueryCache;
+			if (root.nodeType === NODE_TYPE.DOCUMENT_NODE) {
+				const doc = root as VirtualDocument;
+				const cache = kind === 2 ? doc._classQueryCache : doc._tagQueryCache;
 				const cached = cache.get(val);
 				if (cached !== undefined) return cached.slice();
 				return kind === 2
-					? getElementsByClassNameIn(root, val)
-					: getElementsByTagNameIn(root, val);
+					? getElementsByClassNameIn(doc, val)
+					: getElementsByTagNameIn(doc, val);
 			}
 			if (root._childNodes.length === 0) return [];
-			const found = getElementDocCachedMatches(root, kind, val);
-			if (found !== null) return found;
+			return kind === 2
+				? getElementsByClassNameIn(root, val)
+				: getElementsByTagNameIn(root, val);
+		} else if (kind === 4 && root.nodeType !== NODE_TYPE.DOCUMENT_NODE) {
+			if (root._childNodes.length === 0) return [];
+			return getElementsByTagNameIn(root, '*');
 		}
 		const kids = root._childNodes;
 		if (kids.length === 0) return [];
@@ -11648,12 +11653,7 @@ function querySelectorAllIn(
 			}
 			while (stack.length > 0) {
 				const el = stack.pop()!;
-				if (
-					kind === 4 ||
-					(kind === 1 && el.id === val) ||
-					(kind === 2 && el.hasClass(val)) ||
-					(kind === 3 && el.localName === val)
-				) {
+				if (kind === 4 || (kind === 1 && el.id === val)) {
 					out.push(el);
 				}
 				const children = el._childNodes;
