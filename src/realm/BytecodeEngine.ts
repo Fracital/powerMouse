@@ -3589,8 +3589,12 @@ function exprRefsAnyName(e: Expr, names: Set<string>): boolean {
 	switch (e.type) {
 		case 'Ident':
 			return names.has(e.name);
-		case 'Function':
-			return e.body.some((s) => stmtRefsAnyName(s, names));
+		case 'Function': {
+			for (let i = 0; i < e.body.length; i++) {
+				if (stmtRefsAnyName(e.body[i], names)) return true;
+			}
+			return false;
+		}
 		case 'Unary':
 		case 'Update':
 			return exprRefsAnyName(e.arg, names);
@@ -3606,15 +3610,25 @@ function exprRefsAnyName(e: Expr, names: Set<string>): boolean {
 			);
 		case 'Member':
 			return exprRefsAnyName(e.obj, names) || exprRefsAnyName(e.prop, names);
-		case 'Call':
-			return (
-				exprRefsAnyName(e.callee, names) ||
-				e.args.some((a) => exprRefsAnyName(a, names))
-			);
-		case 'Array':
-			return e.elements.some((el) => exprRefsAnyName(el, names));
-		case 'Object':
-			return e.props.some((p) => exprRefsAnyName(p.value, names));
+		case 'Call': {
+			if (exprRefsAnyName(e.callee, names)) return true;
+			for (let i = 0; i < e.args.length; i++) {
+				if (exprRefsAnyName(e.args[i], names)) return true;
+			}
+			return false;
+		}
+		case 'Array': {
+			for (let i = 0; i < e.elements.length; i++) {
+				if (exprRefsAnyName(e.elements[i], names)) return true;
+			}
+			return false;
+		}
+		case 'Object': {
+			for (let i = 0; i < e.props.length; i++) {
+				if (exprRefsAnyName(e.props[i].value, names)) return true;
+			}
+			return false;
+		}
 		default:
 			return false;
 	}
@@ -3622,16 +3636,27 @@ function exprRefsAnyName(e: Expr, names: Set<string>): boolean {
 
 function stmtRefsAnyName(s: Stmt, names: Set<string>): boolean {
 	switch (s.type) {
-		case 'FuncDecl':
-			return s.body.some((st) => stmtRefsAnyName(st, names));
+		case 'FuncDecl': {
+			for (let i = 0; i < s.body.length; i++) {
+				if (stmtRefsAnyName(s.body[i], names)) return true;
+			}
+			return false;
+		}
 		case 'ExprStmt':
 			return exprRefsAnyName(s.expr, names);
-		case 'VarDecl':
-			return s.decls.some(
-				(d) => d.init !== null && exprRefsAnyName(d.init, names),
-			);
-		case 'Block':
-			return s.body.some((st) => stmtRefsAnyName(st, names));
+		case 'VarDecl': {
+			for (let i = 0; i < s.decls.length; i++) {
+				const init = s.decls[i].init;
+				if (init !== null && exprRefsAnyName(init, names)) return true;
+			}
+			return false;
+		}
+		case 'Block': {
+			for (let i = 0; i < s.body.length; i++) {
+				if (stmtRefsAnyName(s.body[i], names)) return true;
+			}
+			return false;
+		}
 		case 'If':
 			return (
 				exprRefsAnyName(s.test, names) ||
@@ -3656,14 +3681,22 @@ function stmtRefsAnyName(s: Stmt, names: Set<string>): boolean {
 			return s.arg !== null && exprRefsAnyName(s.arg, names);
 		case 'Throw':
 			return exprRefsAnyName(s.arg, names);
-		case 'Try':
-			return (
-				s.block.some((st) => stmtRefsAnyName(st, names)) ||
-				(s.handlerBody !== null &&
-					s.handlerBody.some((st) => stmtRefsAnyName(st, names))) ||
-				(s.finalizer !== null &&
-					s.finalizer.some((st) => stmtRefsAnyName(st, names)))
-			);
+		case 'Try': {
+			for (let i = 0; i < s.block.length; i++) {
+				if (stmtRefsAnyName(s.block[i], names)) return true;
+			}
+			if (s.handlerBody !== null) {
+				for (let i = 0; i < s.handlerBody.length; i++) {
+					if (stmtRefsAnyName(s.handlerBody[i], names)) return true;
+				}
+			}
+			if (s.finalizer !== null) {
+				for (let i = 0; i < s.finalizer.length; i++) {
+					if (stmtRefsAnyName(s.finalizer[i], names)) return true;
+				}
+			}
+			return false;
+		}
 		default:
 			return false;
 	}
@@ -3723,12 +3756,25 @@ function exprContainsThis(e: Expr): boolean {
 			);
 		case 'Member':
 			return exprContainsThis(e.obj) || exprContainsThis(e.prop);
-		case 'Call':
-			return exprContainsThis(e.callee) || e.args.some(exprContainsThis);
-		case 'Array':
-			return e.elements.some(exprContainsThis);
-		case 'Object':
-			return e.props.some((p) => exprContainsThis(p.value));
+		case 'Call': {
+			if (exprContainsThis(e.callee)) return true;
+			for (let i = 0; i < e.args.length; i++) {
+				if (exprContainsThis(e.args[i])) return true;
+			}
+			return false;
+		}
+		case 'Array': {
+			for (let i = 0; i < e.elements.length; i++) {
+				if (exprContainsThis(e.elements[i])) return true;
+			}
+			return false;
+		}
+		case 'Object': {
+			for (let i = 0; i < e.props.length; i++) {
+				if (exprContainsThis(e.props[i].value)) return true;
+			}
+			return false;
+		}
 		default:
 			return false;
 	}
@@ -3740,10 +3786,19 @@ function stmtContainsThis(s: Stmt): boolean {
 			return false;
 		case 'ExprStmt':
 			return exprContainsThis(s.expr);
-		case 'VarDecl':
-			return s.decls.some((d) => d.init !== null && exprContainsThis(d.init));
-		case 'Block':
-			return s.body.some(stmtContainsThis);
+		case 'VarDecl': {
+			for (let i = 0; i < s.decls.length; i++) {
+				const init = s.decls[i].init;
+				if (init !== null && exprContainsThis(init)) return true;
+			}
+			return false;
+		}
+		case 'Block': {
+			for (let i = 0; i < s.body.length; i++) {
+				if (stmtContainsThis(s.body[i])) return true;
+			}
+			return false;
+		}
 		case 'If':
 			return (
 				exprContainsThis(s.test) ||
@@ -3768,12 +3823,22 @@ function stmtContainsThis(s: Stmt): boolean {
 			return s.arg !== null && exprContainsThis(s.arg);
 		case 'Throw':
 			return exprContainsThis(s.arg);
-		case 'Try':
-			return (
-				s.block.some(stmtContainsThis) ||
-				(s.handlerBody !== null && s.handlerBody.some(stmtContainsThis)) ||
-				(s.finalizer !== null && s.finalizer.some(stmtContainsThis))
-			);
+		case 'Try': {
+			for (let i = 0; i < s.block.length; i++) {
+				if (stmtContainsThis(s.block[i])) return true;
+			}
+			if (s.handlerBody !== null) {
+				for (let i = 0; i < s.handlerBody.length; i++) {
+					if (stmtContainsThis(s.handlerBody[i])) return true;
+				}
+			}
+			if (s.finalizer !== null) {
+				for (let i = 0; i < s.finalizer.length; i++) {
+					if (stmtContainsThis(s.finalizer[i])) return true;
+				}
+			}
+			return false;
+		}
 		default:
 			return false;
 	}
