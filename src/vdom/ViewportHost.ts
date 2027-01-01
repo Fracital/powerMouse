@@ -2076,6 +2076,7 @@ export class ViewportHost {
 		{
 			sb: SourceBuffer;
 			queue: Array<() => void>;
+			queueHead: number;
 			msId: number;
 			sbId: number;
 			cleanup: Array<() => void>;
@@ -3966,6 +3967,7 @@ export class ViewportHost {
 
 		for (const entry of this.sourceBuffers.values()) {
 			entry.queue.length = 0;
+			entry.queueHead = 0;
 			for (const unbind of entry.cleanup) {
 				try {
 					unbind();
@@ -11371,6 +11373,7 @@ export class ViewportHost {
 		const entry = {
 			sb,
 			queue: [] as Array<() => void>,
+			queueHead: 0,
 			msId,
 			sbId,
 			cleanup: [] as Array<() => void>,
@@ -11418,11 +11421,22 @@ export class ViewportHost {
 	private flushSourceBufferQueue(entry: {
 		sb: SourceBuffer;
 		queue: Array<() => void>;
+		queueHead: number;
 		msId: number;
 		sbId: number;
 	}): void {
-		while (entry.queue.length > 0 && !entry.sb.updating) {
-			const op = entry.queue.shift()!;
+		while (entry.queueHead < entry.queue.length && !entry.sb.updating) {
+			const op = entry.queue[entry.queueHead++]!;
+			if (entry.queueHead >= entry.queue.length) {
+				entry.queue.length = 0;
+				entry.queueHead = 0;
+			} else if (
+				entry.queueHead >= 64 &&
+				entry.queueHead * 2 >= entry.queue.length
+			) {
+				entry.queue.splice(0, entry.queueHead);
+				entry.queueHead = 0;
+			}
 			try {
 				op();
 			} catch (err) {
@@ -11491,6 +11505,7 @@ export class ViewportHost {
 				for (const [sbId, entry] of Array.from(this.sourceBuffers.entries())) {
 					if (entry.msId !== msId) continue;
 					entry.queue.length = 0;
+					entry.queueHead = 0;
 					for (const unbind of entry.cleanup) unbind();
 					this.sourceBuffers.delete(sbId);
 					this.pendingSbIds.delete(sbId);
@@ -11729,6 +11744,7 @@ export class ViewportHost {
 					return;
 				}
 				entry.queue.length = 0;
+				entry.queueHead = 0;
 				try {
 					entry.sb.abort();
 				} catch {
@@ -11745,6 +11761,7 @@ export class ViewportHost {
 				const ms = this.mediaSources.get(msId);
 				if (entry) {
 					entry.queue.length = 0;
+					entry.queueHead = 0;
 					for (const unbind of entry.cleanup) unbind();
 					this.sourceBuffers.delete(sbId);
 					if (ms && typeof ms.removeSourceBuffer === 'function') {
@@ -13853,6 +13870,7 @@ export class ViewportHost {
 
 		for (const entry of this.sourceBuffers.values()) {
 			entry.queue.length = 0;
+			entry.queueHead = 0;
 			for (const unbind of entry.cleanup) {
 				try {
 					unbind();
