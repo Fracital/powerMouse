@@ -1274,14 +1274,21 @@ export class VirtualStereoPannerNode extends VirtualAudioNode {
 		);
 		const left = inputs[0];
 		const right = inputs[1] ?? inputs[0];
+		const invSr = 1 / sampleRate;
+		let prevPan = NaN;
+		let gainL = 0;
+		let gainR = 0;
 		for (let i = 0; i < length; i++) {
 			const pan = Math.max(
 				-1,
-				Math.min(1, this.pan._getValueAtTime(startTime + i / sampleRate)),
+				Math.min(1, this.pan._getValueAtTime(startTime + i * invSr)),
 			);
-			const x = (pan + 1) * 0.5;
-			const gainL = Math.cos((x * Math.PI) / 2);
-			const gainR = Math.sin((x * Math.PI) / 2);
+			if (pan !== prevPan) {
+				prevPan = pan;
+				const x = (pan + 1) * 0.5;
+				gainL = Math.cos((x * Math.PI) / 2);
+				gainR = Math.sin((x * Math.PI) / 2);
+			}
 			const mono = (left[i] + right[i]) * 0.5;
 			left[i] = mono * gainL;
 			if (right !== left) {
@@ -1720,6 +1727,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 		}
 
 		const twoPi = 2 * Math.PI;
+		const halfTwoPi = Math.PI;
 		let phase = 0;
 		const mono = out[0];
 
@@ -1728,18 +1736,23 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 			if (t < this._startTime || t >= this._stopTime) {
 				continue;
 			}
+			const detuneVal = this.detune._getValueAtTime(t);
 			const freq =
-				this.frequency._getValueAtTime(t) *
-				Math.pow(2, this.detune._getValueAtTime(t) / 1200);
+				detuneVal === 0
+					? this.frequency._getValueAtTime(t)
+					: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
 			let sample = 0;
 
 			switch (this.#type) {
 				case 'sine':
 					sample = Math.sin(phase);
 					break;
-				case 'square':
-					sample = Math.sin(phase) >= 0 ? 1 : -1;
+				case 'square': {
+					let p = phase % twoPi;
+					if (p < 0) p += twoPi;
+					sample = p <= halfTwoPi ? 1 : -1;
 					break;
+				}
 				case 'sawtooth': {
 					const cyc = (phase / twoPi) % 1;
 					const norm = cyc < 0 ? cyc + 1 : cyc;
@@ -2776,20 +2789,36 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 			let x2 = 0;
 			let y1 = 0;
 			let y2 = 0;
+			let prevF = NaN;
+			let prevQ = NaN;
+			let prevG = NaN;
+			let b0 = 0;
+			let b1 = 0;
+			let b2 = 0;
+			let a1 = 0;
+			let a2 = 0;
 			for (let i = 0; i < length; i++) {
 				const t = startTime + i / sampleRate;
+				const detuneVal = this.detune._getValueAtTime(t);
 				const f =
-					this.frequency._getValueAtTime(t) *
-					Math.pow(2, this.detune._getValueAtTime(t) / 1200);
-				const c = computeBiquadCoeffs(
-					this.#type,
-					f,
-					sampleRate,
-					this.Q._getValueAtTime(t),
-					this.gain._getValueAtTime(t),
-				);
+					detuneVal === 0
+						? this.frequency._getValueAtTime(t)
+						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
+				const q = this.Q._getValueAtTime(t);
+				const g = this.gain._getValueAtTime(t);
+				if (f !== prevF || q !== prevQ || g !== prevG) {
+					prevF = f;
+					prevQ = q;
+					prevG = g;
+					const c = computeBiquadCoeffs(this.#type, f, sampleRate, q, g);
+					b0 = c.b0;
+					b1 = c.b1;
+					b2 = c.b2;
+					a1 = c.a1;
+					a2 = c.a2;
+				}
 				const x0 = src[i];
-				const y0 = c.b0 * x0 + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+				const y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
 				dst[i] = y0;
 				x2 = x1;
 				x1 = x0;
