@@ -76,6 +76,9 @@ export interface VirtualCanvasPixelSource {
 	getPixelBuffer(): Uint8ClampedArray;
 }
 
+const IS_LITTLE_ENDIAN =
+	new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
@@ -4275,6 +4278,33 @@ export class VirtualCanvasRenderingContext2D {
 			const buf = this.canvas.getPixelBuffer();
 			const clipMask = this._state.clipMask;
 			if (!clipMask && srcA === 1) {
+				if (
+					IS_LITTLE_ENDIAN &&
+					(buf.byteOffset & 3) === 0 &&
+					(buf.byteLength & 3) === 0
+				) {
+					const u32 = new Uint32Array(
+						buf.buffer,
+						buf.byteOffset,
+						buf.byteLength >>> 2,
+					);
+					const packed =
+						((255 << 24) |
+							((sb & 255) << 16) |
+							((sg & 255) << 8) |
+							(sr & 255)) >>>
+						0;
+					const xEndExcl = xEnd + 1;
+					if (xStart === 0 && xEndExcl === cw) {
+						u32.fill(packed, yStart * cw, (yEnd + 1) * cw);
+					} else {
+						for (let py = yStart; py <= yEnd; py++) {
+							const rowOff = py * cw;
+							u32.fill(packed, rowOff + xStart, rowOff + xEndExcl);
+						}
+					}
+					return;
+				}
 				const stride = cw * 4;
 				const rowStartOff = xStart * 4;
 				const rowEndOff = (xEnd + 1) * 4;
