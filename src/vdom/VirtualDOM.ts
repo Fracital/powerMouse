@@ -9897,11 +9897,15 @@ export class VirtualDocument extends VirtualNode {
 				: namespaceURI;
 		const el = new VirtualElement(this, id, localTagLower, ns);
 		this.registerDetachedNode(el);
-		this._emitMutation({
-			kind: 'createElement',
-			nodeId: id,
-			tagName: el.localName,
-		});
+		if (this._hasLiveMutationSink()) {
+			this._emitMutation({
+				kind: 'createElement',
+				nodeId: id,
+				tagName: el.localName,
+			});
+		} else {
+			this._layoutMutationVersion++;
+		}
 		if (this._deferredCloneElements && this._inertTemplateDepth === 0) {
 			this._deferredCloneElements.push(el);
 		}
@@ -10512,128 +10516,149 @@ export class VirtualDocument extends VirtualNode {
 			this.pendingRemovedFromHost.delete(node);
 		}
 		this.promoteNodeToConnected(node);
+		const isEl = node.nodeType === NODE_TYPE.ELEMENT_NODE;
 		const recreate = node._needsHostRecreate;
 		if (recreate) {
 			node._needsHostRecreate = false;
-			if (node instanceof VirtualElement) {
+			if (isEl) {
+				const el = node as VirtualElement;
 				this._emitMutation({
 					kind: 'createElement',
-					nodeId: node.nodeId,
-					tagName: node.localName,
+					nodeId: el.nodeId,
+					tagName: el.localName,
 				});
-				for (const k of node.getAttributeNames()) {
-					const v = node.getAttribute(k);
+				for (const k of el.getAttributeNames()) {
+					const v = el.getAttribute(k);
 					if (v !== null) {
 						this._emitMutation({
 							kind: 'setAttribute',
-							nodeId: node.nodeId,
+							nodeId: el.nodeId,
 							name: k,
 							value: v,
 						});
 					}
 				}
-				if (node._isCustomElementDefined) {
+				if (el._isCustomElementDefined) {
 					this._emitMutation({
 						kind: 'customElementDefined',
-						nodeId: node.nodeId,
+						nodeId: el.nodeId,
 					});
 				}
-			} else if (node instanceof VirtualText) {
+			} else if (node.nodeType === NODE_TYPE.TEXT_NODE) {
 				this._emitMutation({
 					kind: 'createText',
 					nodeId: node.nodeId,
-					data: node.data,
+					data: (node as VirtualText).data,
 				});
 			}
 		}
-		if (node instanceof VirtualElement) {
-			if (node._isInLightDocument()) {
-				const id = node.id;
-				if (id) this._updateIdIndex(node, null, id);
-				if (node.localName === 'base' && node.hasAttribute('href')) {
-					this._baseElementDirty = true;
+		if (isEl) {
+			const el = node as VirtualElement;
+			if (el._isInLightDocument()) {
+				const rawAttrs = (
+					el as unknown as { attrs: Map<string, string> | null }
+				).attrs;
+				if (rawAttrs !== null) {
+					const id = rawAttrs.get('id');
+					if (id) this._updateIdIndex(el, null, id);
+					if (el.localName === 'base' && rawAttrs.has('href')) {
+						this._baseElementDirty = true;
+					}
 				}
 			}
 			if (!this.disposed) {
 				if (recreate) {
 					const reconnectHooks = docReconnectHooks.get(this);
 					if (reconnectHooks) {
-						reconnectHooks.onObserveReconnect?.(node);
-						if (node.localName === 'video' || node.localName === 'audio') {
-							reconnectHooks.onMediaReconnect?.(node);
+						reconnectHooks.onObserveReconnect?.(el);
+						if (el.localName === 'video' || el.localName === 'audio') {
+							reconnectHooks.onMediaReconnect?.(el);
 						}
 					}
 				}
 				if (connectQueue !== null) {
 					// Queue parent before shadow and light descendants so connectedCallback
 					// runs in tree order (matching HTML Custom Elements spec & Lit context).
-					connectQueue.push(node);
+					connectQueue.push(el);
 				}
 			}
 		}
-		if (node._childNodes.length > 0) {
-			for (let i = 0; i < node._childNodes.length; i++) {
-				const child = node._childNodes[i]!;
+		const children = node._childNodes;
+		if (children.length > 0) {
+			const emitLive = this._hasLiveMutationSink();
+			for (let i = 0; i < children.length; i++) {
+				const child = children[i]!;
 				const childNeedsAppend =
 					recreate || child._needsHostRecreate || !child._hostChildSynced;
 				this._connectSubtreeNodes(child, connectQueue);
 				if (childNeedsAppend) {
-					this._emitMutation({
-						kind: 'append',
-						parentId: node.nodeId,
-						childId: child.nodeId,
-					});
+					if (emitLive) {
+						this._emitMutation({
+							kind: 'append',
+							parentId: node.nodeId,
+							childId: child.nodeId,
+						});
+					} else {
+						this._layoutMutationVersion++;
+					}
 					child._hostChildSynced = true;
 				}
 			}
 		}
-		if (node instanceof VirtualElement && node._vdomShadowRoot) {
-			this.pendingRemovedFromHost.delete(node._vdomShadowRoot);
-			this._shadowRoots.add(node._vdomShadowRoot);
-			this.promoteNodeToConnected(node._vdomShadowRoot);
-			const srRecreate = node._vdomShadowRoot._needsHostRecreate || recreate;
-			if (srRecreate) {
-				node._vdomShadowRoot._needsHostRecreate = false;
-				this._emitMutation({
-					kind: 'createElement',
-					nodeId: node._vdomShadowRoot.nodeId,
-					tagName: '#shadow-root',
-				});
-				this._emitMutation({
-					kind: 'append',
-					parentId: node.nodeId,
-					childId: node._vdomShadowRoot.nodeId,
-				});
-				node._vdomShadowRoot._hostChildSynced = true;
-			}
-			const initialShadowChildren =
-				node._vdomShadowRoot._childNodes.length > 0
-					? node._vdomShadowRoot._childNodes.slice()
-					: null;
-			if (initialShadowChildren) {
-				for (const shadowChild of initialShadowChildren) {
-					const shadowChildNeedsAppend =
-						srRecreate ||
-						shadowChild._needsHostRecreate ||
-						!shadowChild._hostChildSynced;
-					this._connectSubtreeNodes(shadowChild, connectQueue);
-					if (shadowChildNeedsAppend) {
-						this._emitMutation({
-							kind: 'append',
-							parentId: node._vdomShadowRoot.nodeId,
-							childId: shadowChild.nodeId,
-						});
-						shadowChild._hostChildSynced = true;
+		if (isEl) {
+			const sr = (node as VirtualElement)._vdomShadowRoot;
+			if (sr) {
+				if (this.pendingRemovedFromHost.size > 0) {
+					this.pendingRemovedFromHost.delete(sr);
+				}
+				this._shadowRoots.add(sr);
+				this.promoteNodeToConnected(sr);
+				const srRecreate = sr._needsHostRecreate || recreate;
+				if (srRecreate) {
+					sr._needsHostRecreate = false;
+					this._emitMutation({
+						kind: 'createElement',
+						nodeId: sr.nodeId,
+						tagName: '#shadow-root',
+					});
+					this._emitMutation({
+						kind: 'append',
+						parentId: node.nodeId,
+						childId: sr.nodeId,
+					});
+					sr._hostChildSynced = true;
+				}
+				const initialShadowChildren =
+					sr._childNodes.length > 0 ? sr._childNodes.slice() : null;
+				if (initialShadowChildren) {
+					const emitLive = this._hasLiveMutationSink();
+					for (let i = 0; i < initialShadowChildren.length; i++) {
+						const shadowChild = initialShadowChildren[i]!;
+						const shadowChildNeedsAppend =
+							srRecreate ||
+							shadowChild._needsHostRecreate ||
+							!shadowChild._hostChildSynced;
+						this._connectSubtreeNodes(shadowChild, connectQueue);
+						if (shadowChildNeedsAppend) {
+							if (emitLive) {
+								this._emitMutation({
+									kind: 'append',
+									parentId: sr.nodeId,
+									childId: shadowChild.nodeId,
+								});
+							} else {
+								this._layoutMutationVersion++;
+							}
+							shadowChild._hostChildSynced = true;
+						}
 					}
 				}
-			}
-			if (
-				(srRecreate || node._vdomShadowRoot.adoptedStyleSheets.length > 0) &&
-				!this.disposed
-			) {
-				docReconnectHooks
-					.get(this)
-					?.onShadowSheetReconnect?.(node._vdomShadowRoot);
+				if (
+					(srRecreate || sr.adoptedStyleSheets.length > 0) &&
+					!this.disposed
+				) {
+					docReconnectHooks.get(this)?.onShadowSheetReconnect?.(sr);
+				}
 			}
 		}
 	}
