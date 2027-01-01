@@ -12165,18 +12165,25 @@ function escapeText(text: string): string {
 	let i = 0;
 	for (; i < len; i++) {
 		const code = text.charCodeAt(i);
-		if (code <= 62 && (code === 38 || code === 60 || code === 62)) break;
+		if (
+			code === 38 ||
+			code === 60 ||
+			code === 62 ||
+			code === 160
+		)
+			break;
 	}
 	if (i === len) return text;
 	let out = text.slice(0, i);
 	let last = i;
 	for (; i < len; i++) {
 		const code = text.charCodeAt(i);
-		if (code > 62) continue;
+		if (code > 62 && code !== 160) continue;
 		let esc: string;
 		if (code === 38) esc = '&amp;';
 		else if (code === 60) esc = '&lt;';
 		else if (code === 62) esc = '&gt;';
+		else if (code === 160) esc = '&nbsp;';
 		else continue;
 		out += text.slice(last, i) + esc;
 		last = i + 1;
@@ -12189,19 +12196,27 @@ function escapeAttr(value: string): string {
 	let i = 0;
 	for (; i < len; i++) {
 		const code = value.charCodeAt(i);
-		if (code <= 62 && (code === 38 || code === 34 || code === 60 || code === 62)) break;
+		if (
+			code === 38 ||
+			code === 34 ||
+			code === 60 ||
+			code === 62 ||
+			code === 160
+		)
+			break;
 	}
 	if (i === len) return value;
 	let out = value.slice(0, i);
 	let last = i;
 	for (; i < len; i++) {
 		const code = value.charCodeAt(i);
-		if (code > 62) continue;
+		if (code > 62 && code !== 160) continue;
 		let esc: string;
 		if (code === 38) esc = '&amp;';
 		else if (code === 34) esc = '&quot;';
 		else if (code === 60) esc = '&lt;';
 		else if (code === 62) esc = '&gt;';
+		else if (code === 160) esc = '&nbsp;';
 		else continue;
 		out += value.slice(last, i) + esc;
 		last = i + 1;
