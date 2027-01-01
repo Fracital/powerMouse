@@ -6269,7 +6269,8 @@ export class ViewportHost {
 			this.scheduleFlush();
 		}
 		if (remainingPasses > 0 && (fontPending.size > 0 || pending.size > 0)) {
-			const allPending = new Set<string>([...fontPending, ...pending]);
+			const allPending = new Set<string>(fontPending);
+			for (const url of pending) allPending.add(url);
 			void this.fetchCssAssetBlobs(allPending, {
 				highPriority: true,
 				onAssetResolved: () => this.scheduleSheetRescope(sheetId),

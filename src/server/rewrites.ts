@@ -10165,8 +10165,10 @@ export function registerRewrites(
 							const upgrade =
 								!upgraded && metaUpgradesInsecureRequests(segment);
 							if (!more.length && !upgrade) return null;
-							headMetas = [...headMetas, ...more];
-							judged(headMetas);
+							if (more.length) {
+								headMetas = [...headMetas, ...more];
+								judged(headMetas);
+							}
 							if (upgrade) {
 								upgraded = true;
 								if (request.navigation)
