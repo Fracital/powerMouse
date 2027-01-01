@@ -2642,8 +2642,9 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 	ontimeout: ((event: VirtualEventLike) => void) | null = null;
 	onloadend: ((event: VirtualEventLike) => void) | null = null;
 
-	timeout = 0;
-	withCredentials = false;
+	#timeout = 0;
+	#withCredentials = false;
+	#async = true;
 
 	#transport: VirtualXHRTransport | null;
 	#baseURL: string | undefined;
@@ -2689,6 +2690,45 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 		return this.#responseURL;
 	}
 
+	get timeout(): number {
+		return this.#timeout;
+	}
+	set timeout(value: number) {
+		if (!this.#async) {
+			throw new VirtualDOMException(
+				'Timeouts cannot be set for synchronous requests made from a document.',
+				'InvalidAccessError',
+			);
+		}
+		const n = Number(value);
+		this.#timeout = Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+	}
+
+	get withCredentials(): boolean {
+		return this.#withCredentials;
+	}
+	set withCredentials(value: boolean) {
+		if (this.#readyState !== 0 && this.#readyState !== 1) {
+			throw new VirtualDOMException(
+				'The object state must be UNSENT or OPENED to set withCredentials.',
+				'InvalidStateError',
+			);
+		}
+		if (this.#sendFlag) {
+			throw new VirtualDOMException(
+				'The send() method has already been called.',
+				'InvalidStateError',
+			);
+		}
+		if (!this.#async) {
+			throw new VirtualDOMException(
+				'withCredentials cannot be set for synchronous requests made from a document.',
+				'InvalidAccessError',
+			);
+		}
+		this.#withCredentials = Boolean(value);
+	}
+
 	get responseType(): VirtualXHRResponseType {
 		return this.#responseType;
 	}
@@ -2697,6 +2737,12 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 			throw new VirtualDOMException(
 				'Cannot set responseType while loading or done.',
 				'InvalidStateError',
+			);
+		}
+		if (!this.#async) {
+			throw new VirtualDOMException(
+				'responseType cannot be changed for synchronous XMLHttpRequests made from a document.',
+				'InvalidAccessError',
 			);
 		}
 		const next = String(value);
@@ -2778,7 +2824,7 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 	open(
 		method: string,
 		url: string | VirtualURL | URL,
-		_async = true,
+		async = true,
 		user?: string | null,
 		password?: string | null,
 	): void {
@@ -2798,6 +2844,7 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 		}
 		this.#clearTimer();
 		this.#method = normalized;
+		this.#async = Boolean(async);
 		const resolved = this.#baseURL
 			? new VirtualURL(url, this.#baseURL).href
 			: url instanceof VirtualURL
