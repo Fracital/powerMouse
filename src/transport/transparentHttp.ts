@@ -440,7 +440,19 @@ export interface ParsedRespHead {
 function decodeHeaderName(buf: Uint8Array, off: number, len: number): string {
 	if (len <= 24) {
 		let s = '';
-		for (let i = 0; i < len; i++) {
+		const main = len & ~3;
+		let i = 0;
+		for (; i < main; i += 4) {
+			const b0 = buf[off + i];
+			const b1 = buf[off + i + 1];
+			const b2 = buf[off + i + 2];
+			const b3 = buf[off + i + 3];
+			if ((b0 | b1 | b2 | b3) >= 0x80) {
+				return textDecoder.decode(buf.subarray(off, off + len));
+			}
+			s += String.fromCharCode(b0, b1, b2, b3);
+		}
+		for (; i < len; i++) {
 			const c = buf[off + i];
 			if (c >= 0x80) return textDecoder.decode(buf.subarray(off, off + len));
 			s += String.fromCharCode(c);
