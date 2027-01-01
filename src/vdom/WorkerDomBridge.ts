@@ -108,6 +108,7 @@ import {
 } from './nativeSpoof';
 import {
 	evaluateMediaQuery,
+	type MediaQueryEnv,
 	ScopedStyleEngine,
 	type ComputedStyleResult,
 } from './ScopedCSS';
@@ -12162,18 +12163,32 @@ export function installWorkerDomGlobals(
 		lastMatches: boolean;
 	}
 	const trackedMediaQueries = new Set<TrackedMediaQueryEntry>();
-
-	const matchMedia = (query: string) => {
-		const media = String(query);
-		const mqlEvents = new VirtualEventTarget();
-		const evalMatches = (): boolean =>
-			evaluateMediaQuery(media, {
+	let cachedMediaEnv: MediaQueryEnv | null = null;
+	const currentMediaEnv = () => {
+		if (
+			!cachedMediaEnv ||
+			cachedMediaEnv.width !== viewportWidth ||
+			cachedMediaEnv.height !== viewportHeight ||
+			cachedMediaEnv.colorScheme !== colorScheme ||
+			cachedMediaEnv.dpr !== devicePixelRatio
+		) {
+			// Replace with a new object on change so evaluateMediaQuery's WeakMap cache invalidates.
+			cachedMediaEnv = {
 				width: viewportWidth,
 				height: viewportHeight,
 				colorScheme,
 				mediaType: 'screen',
 				dpr: devicePixelRatio,
-			});
+			};
+		}
+		return cachedMediaEnv;
+	};
+
+	const matchMedia = (query: string) => {
+		const media = String(query);
+		const mqlEvents = new VirtualEventTarget();
+		const evalMatches = (): boolean =>
+			evaluateMediaQuery(media, currentMediaEnv());
 		let onchangeHandler: ((ev: VirtualEvent) => void) | null = null;
 		const changeListeners = new Map<unknown, Set<boolean>>();
 		const syncTracked = () => {

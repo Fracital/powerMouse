@@ -48,6 +48,7 @@ import {
 import { markNative } from './nativeSpoof';
 import {
 	evaluateMediaQuery as evaluateCssMediaQuery,
+	type MediaQueryEnv,
 	ScopedStyleEngine,
 } from './ScopedCSS';
 import { initScopedCssWasm } from './scopedCssWasm';
@@ -8683,27 +8684,51 @@ export class VdomWorkerRuntime {
 		}
 	}
 
+	private cachedMediaEnv: MediaQueryEnv | null = null;
+
 	private evaluateMediaQuery(query: string): boolean {
 		const width = this.lastViewportWidth > 0 ? this.lastViewportWidth : 1280;
 		const height = this.lastViewportHeight > 0 ? this.lastViewportHeight : 720;
 		const dpr = this.lastViewportDpr > 0 ? this.lastViewportDpr : 1;
-		return evaluateCssMediaQuery(query, {
-			width,
-			height,
-			colorScheme: this.hostColorScheme,
-			mediaType: 'screen',
-			dpr,
-			reducedMotion: this.hostReducedMotion,
-			forcedColors: this.hostForcedColors,
-			prefersContrast: this.hostPrefersContrast,
-			prefersReducedTransparency: this.hostPrefersReducedTransparency,
-			invertedColors: this.hostInvertedColors,
-			colorGamut: this.hostColorGamut,
-			hover: this.hostHover,
-			anyHover: this.hostAnyHover,
-			pointer: this.hostPointer,
-			anyPointer: this.hostAnyPointer,
-		});
+		let env = this.cachedMediaEnv;
+		if (
+			!env ||
+			env.width !== width ||
+			env.height !== height ||
+			env.colorScheme !== this.hostColorScheme ||
+			env.dpr !== dpr ||
+			env.reducedMotion !== this.hostReducedMotion ||
+			env.forcedColors !== this.hostForcedColors ||
+			env.prefersContrast !== this.hostPrefersContrast ||
+			env.prefersReducedTransparency !== this.hostPrefersReducedTransparency ||
+			env.invertedColors !== this.hostInvertedColors ||
+			env.colorGamut !== this.hostColorGamut ||
+			env.hover !== this.hostHover ||
+			env.anyHover !== this.hostAnyHover ||
+			env.pointer !== this.hostPointer ||
+			env.anyPointer !== this.hostAnyPointer
+		) {
+			// Replace with a new object on change so evaluateMediaQuery's WeakMap cache invalidates.
+			env = {
+				width,
+				height,
+				colorScheme: this.hostColorScheme,
+				mediaType: 'screen',
+				dpr,
+				reducedMotion: this.hostReducedMotion,
+				forcedColors: this.hostForcedColors,
+				prefersContrast: this.hostPrefersContrast,
+				prefersReducedTransparency: this.hostPrefersReducedTransparency,
+				invertedColors: this.hostInvertedColors,
+				colorGamut: this.hostColorGamut,
+				hover: this.hostHover,
+				anyHover: this.hostAnyHover,
+				pointer: this.hostPointer,
+				anyPointer: this.hostAnyPointer,
+			};
+			this.cachedMediaEnv = env;
+		}
+		return evaluateCssMediaQuery(query, env);
 	}
 
 	private installMatchMedia(g: Record<string, unknown>): void {
