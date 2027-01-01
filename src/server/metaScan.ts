@@ -21,7 +21,7 @@ const isTagEndOrWs = (c: number): boolean =>
 	c === 13 ||
 	c === 47;
 
-type TagKind = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+type TagKind = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 
 const CLOSE_NAMES: Record<2 | 3 | 4 | 5 | 6 | 7 | 8 | 9, string> = {
 	2: 'style',
@@ -34,13 +34,20 @@ const CLOSE_NAMES: Record<2 | 3 | 4 | 5 | 6 | 7 | 8 | 9, string> = {
 	9: 'noframes',
 };
 
-const matchTagName = (markup: string, start: number, end: number): TagKind => {
+const matchTagName = (
+	markup: string,
+	start: number,
+	end: number,
+	stopAtBody: boolean,
+): TagKind => {
 	const nameLen = end - start;
 	if (nameLen === 3) {
 		return eqLower(markup, start, 'xmp') ? 6 : 0;
 	}
 	if (nameLen === 4) {
-		return eqLower(markup, start, 'meta') ? 1 : 0;
+		if (eqLower(markup, start, 'meta')) return 1;
+		if (stopAtBody && eqLower(markup, start, 'body')) return 12;
+		return 0;
 	}
 	if (nameLen === 5) {
 		if (eqLower(markup, start, 'style')) return 2;
@@ -69,7 +76,7 @@ const matchTagName = (markup: string, start: number, end: number): TagKind => {
 
 const HAS_META_G = /<meta(?:\s|\/|>|$)/gi;
 
-export function collectMetaTags(markup: string): string[] {
+export function collectMetaTags(markup: string, stopAtBody = false): string[] {
 	const tags: string[] = [];
 	const len = markup.length;
 	if (len === 0) return tags;
@@ -150,7 +157,7 @@ export function collectMetaTags(markup: string): string[] {
 				break;
 			}
 		}
-		const tagKind = matchTagName(markup, lt + 1, nameEnd);
+		const tagKind = matchTagName(markup, lt + 1, nameEnd, stopAtBody);
 		let j = nameEnd;
 		let quote = 0;
 		while (j < len) {
@@ -167,6 +174,11 @@ export function collectMetaTags(markup: string): string[] {
 		if (j >= len) break;
 		if (tagKind === 1) {
 			if (templateDepth === 0) tags.push(markup.slice(lt, j + 1));
+			i = j + 1;
+			continue;
+		}
+		if (tagKind === 12) {
+			if (templateDepth === 0) break;
 			i = j + 1;
 			continue;
 		}

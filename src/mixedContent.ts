@@ -36,7 +36,6 @@ const LOOPBACK_V4_RE = /^127(\.\d{1,3}){3}$/;
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 const UIR_DIRECTIVE_RE = /(?:^|[,;])\s*upgrade-insecure-requests(?:\s|[,;]|$)/i;
 const UIR_QUICK_RE = /upgrade-insecure-requests/i;
-const BODY_TAG_RE = /<body[\s>]/i;
 const CSP_EQUIV_RE =
 	/(?:^|[\s"'/])http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
 const CONTENT_ATTR_RE =
@@ -237,11 +236,8 @@ export function upgradesInsecureRequests(policy: string | null): boolean {
  * with upgrade-insecure-requests (a meta policy counts in the head only)
  */
 export function metaUpgradesInsecureRequests(markup: string): boolean {
-	// Bound the scan to <head> first so large <body> payloads never get scanned.
-	const body = markup.search(BODY_TAG_RE);
-	const head = body === -1 ? markup : markup.slice(0, body);
-	if (!UIR_QUICK_RE.test(head)) return false;
-	for (const tag of collectMetaTags(head)) {
+	if (!UIR_QUICK_RE.test(markup)) return false;
+	for (const tag of collectMetaTags(markup, true)) {
 		if (!CSP_EQUIV_RE.test(tag)) continue;
 		const content = CONTENT_ATTR_RE.exec(tag);
 		if (
