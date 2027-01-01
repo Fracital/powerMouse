@@ -190,3 +190,31 @@ test('scaled identity drawImage fast path beats general matrix path on 64->128 (
 		`64->128: expected fast scaled drawImage p50 (${tf[7].toFixed(2)}us) < general p50 (${ts[7].toFixed(2)}us)`,
 	);
 });
+
+test('scaled identity drawImage with globalAlpha=0.5 matches clipped fallback on opaque, empty, and translucent dst', async () => {
+	const { VirtualOffscreenCanvas, VirtualImageData } = await loadModule();
+	const src = makePattern(
+		VirtualOffscreenCanvas,
+		VirtualImageData,
+		64,
+		64,
+		true,
+	);
+	const run = (useFallback) => {
+		const dst = new VirtualOffscreenCanvas(192, 192);
+		const ctx = dst.getContext('2d');
+		ctx.fillStyle = '#224466';
+		ctx.fillRect(0, 0, 96, 192);
+		ctx.fillStyle = 'rgba(200, 120, 40, 0.5)';
+		ctx.fillRect(96, 0, 48, 192);
+		if (useFallback) {
+			ctx.beginPath();
+			ctx.rect(0, 0, 192, 192);
+			ctx.clip();
+		}
+		ctx.globalAlpha = 0.5;
+		ctx.drawImage(src, 0, 0, 192, 192);
+		return dst.getPixelBuffer();
+	};
+	assert.deepEqual(run(false), run(true));
+});
