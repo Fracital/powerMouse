@@ -14967,35 +14967,35 @@ function parseHTMLInto(
 	try {
 		while (pos < len) {
 			let current = stack[stack.length - 1];
+			const curEl = current.nodeType === 1 ? (current as VirtualElement) : null;
 			let target =
-				current instanceof VirtualElement &&
-				current.localName === 'template' &&
-				current.content
-					? current.content
+				curEl !== null && curEl.localName === 'template' && curEl.content
+					? curEl.content
 					: current;
 
 			if (
-				current instanceof VirtualElement &&
-				isRawTextElement(current.localName) &&
-				(current.namespaceURI !== SVG_NS || current.localName !== 'title')
+				curEl !== null &&
+				isRawTextElement(curEl.localName) &&
+				(curEl.namespaceURI !== SVG_NS || curEl.localName !== 'title')
 			) {
-				const endIdx = findRawTextEnd(html, pos, current.localName);
+				const endIdx = findRawTextEnd(html, pos, curEl.localName);
 				if (endIdx > pos) {
 					const raw = html.slice(pos, endIdx);
 					const data =
-						current.localName === 'textarea' || current.localName === 'title'
+						(curEl.localName === 'textarea' || curEl.localName === 'title') &&
+						raw.indexOf('&') >= 0
 							? decodeEntities(raw)
 							: raw;
-					if (current.localName === 'script') {
+					if (curEl.localName === 'script') {
 						const prevSuppress = doc._suppressTextMutations;
 						doc._suppressTextMutations = true;
 						try {
-							current.appendChild(doc.createTextNode(data));
+							curEl.appendChild(doc.createTextNode(data));
 						} finally {
 							doc._suppressTextMutations = prevSuppress;
 						}
 					} else {
-						current.appendChild(doc.createTextNode(data));
+						curEl.appendChild(doc.createTextNode(data));
 					}
 				}
 				if (endIdx < len) {
@@ -15010,13 +15010,17 @@ function parseHTMLInto(
 
 			const lt = html.indexOf('<', pos);
 			if (lt < 0) {
-				const text = decodeEntities(html.slice(pos));
+				const rawText = html.slice(pos);
+				const text =
+					rawText.indexOf('&') >= 0 ? decodeEntities(rawText) : rawText;
 				if (text) target.appendChild(doc.createTextNode(text));
 				break;
 			}
 
 			if (lt > pos) {
-				const text = decodeEntities(html.slice(pos, lt));
+				const rawText = html.slice(pos, lt);
+				const text =
+					rawText.indexOf('&') >= 0 ? decodeEntities(rawText) : rawText;
 				if (text) {
 					const textDoc =
 						templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
@@ -15094,10 +15098,18 @@ function parseHTMLInto(
 			if (nextCode === 47) {
 				const gt = html.indexOf('>', pos + 2);
 				const endPos = gt >= 0 ? gt : len;
-				const tagName = html
-					.slice(pos + 2, endPos)
-					.trim()
-					.toLowerCase();
+				let hasUpperOrSpace = false;
+				for (let ci = pos + 2; ci < endPos; ci++) {
+					const cc = html.charCodeAt(ci);
+					if ((cc >= 65 && cc <= 90) || cc <= 32 || cc >= 127) {
+						hasUpperOrSpace = true;
+						break;
+					}
+				}
+				const rawClose = html.slice(pos + 2, endPos);
+				const tagName = hasUpperOrSpace
+					? rawClose.trim().toLowerCase()
+					: rawClose;
 				pos = gt >= 0 ? gt + 1 : len;
 				if (
 					tagName === 'br' &&
