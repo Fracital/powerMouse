@@ -22,6 +22,16 @@ function readUint(v: unknown, fallback = 0): number {
 	return v !== undefined ? Number(v) >>> 0 : fallback;
 }
 
+function readUint64(v: unknown, fallback = 0): number {
+	if (v === undefined) return fallback;
+	const n = Number(v);
+	if (!Number.isFinite(n) || n === 0) return 0;
+	const t = Math.trunc(n);
+	if (t === 0) return 0;
+	if (t > 0 && t < 0x10000000000000000) return t;
+	return Number(BigInt.asUintN(64, BigInt(t)));
+}
+
 function readUshort(v: unknown, fallback = 0): number {
 	return v !== undefined ? Number(v) & 0xffff : fallback;
 }
@@ -879,8 +889,8 @@ export class VirtualProgressEvent extends VirtualEvent {
 		const opts = init ?? {};
 		super(type, opts);
 		this.lengthComputable = Boolean(opts.lengthComputable);
-		this.loaded = readUint(opts.loaded);
-		this.total = readUint(opts.total);
+		this.loaded = readUint64(opts.loaded);
+		this.total = readUint64(opts.total);
 	}
 }
 
