@@ -15136,6 +15136,9 @@ export class VirtualCanvasRenderingContext2D {
 		const fullAlpha = ga === 1;
 		const inv255 = 1 / 255;
 		const gaScale = ga * inv255;
+		let prevSp = 0;
+		let prevDp = 0;
+		let prevOut = 0;
 		for (let py = yStart; py <= yEnd; py++) {
 			const cy = py + 0.5;
 			const dstRow = py * cw;
@@ -15177,14 +15180,19 @@ export class VirtualCanvasRenderingContext2D {
 							if (fullAlpha && saByte === 255) {
 								dstU32[di] = sp;
 							} else {
+								const dp = dstU32[di];
+								if (sp === prevSp && dp === prevDp) {
+									dstU32[di] = prevOut;
+									continue;
+								}
 								const sr = sp & 255;
 								const sg = (sp >>> 8) & 255;
 								const sb = (sp >>> 16) & 255;
 								const srcA = fullAlpha ? saByte * inv255 : saByte * gaScale;
-								const dp = dstU32[di];
 								const da = dp >>> 24;
+								let out: number;
 								if (da === 0) {
-									dstU32[di] = fullAlpha
+									out = fullAlpha
 										? sp
 										: ((clampByte(srcA * 255) << 24) |
 												(sb << 16) |
@@ -15198,7 +15206,7 @@ export class VirtualCanvasRenderingContext2D {
 									const outB = clampByte(
 										sb * srcA + ((dp >>> 16) & 255) * invA,
 									);
-									dstU32[di] =
+									out =
 										(0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
 								} else {
 									const dstA = da * inv255;
@@ -15214,13 +15222,17 @@ export class VirtualCanvasRenderingContext2D {
 									const outB = clampByte(
 										(sb * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
 									);
-									dstU32[di] =
+									out =
 										((clampByte(outA * 255) << 24) |
 											(outB << 16) |
 											(outG << 8) |
 											outR) >>>
 										0;
 								}
+								prevSp = sp;
+								prevDp = dp;
+								prevOut = out;
+								dstU32[di] = out;
 							}
 						}
 					}
@@ -15314,6 +15326,9 @@ export class VirtualCanvasRenderingContext2D {
 		const sxStart = repeatX ? ((xStart % sw) + sw) % sw : xStart;
 		const gaScale = ga / 255;
 		const inv255 = 1 / 255;
+		let prevSp = 0;
+		let prevDp = 0;
+		let prevOut = 0;
 		for (let py = yStart; py <= yEnd; py++) {
 			const sy = repeatY ? ((py % sh) + sh) % sh : py;
 			const srcRow = sy * sw;
@@ -15326,18 +15341,25 @@ export class VirtualCanvasRenderingContext2D {
 					const saByte = sp >>> 24;
 					if (saByte !== 0) {
 						const dp = dstU32[pIdx];
+						if (sp === prevSp && dp === prevDp) {
+							dstU32[pIdx] = prevOut;
+							sx++;
+							if (sx === sw) sx = 0;
+							continue;
+						}
 						const daByte = dp >>> 24;
 						const sr = sp & 255;
 						const sg = (sp >>> 8) & 255;
 						const sb = (sp >>> 16) & 255;
+						let out: number;
 						if (saByte === 255 && ga === 1 && daByte === 255) {
 							const r = ((sr * (dp & 255)) * inv255 + 0.5) | 0;
 							const g = ((sg * ((dp >>> 8) & 255)) * inv255 + 0.5) | 0;
 							const b = ((sb * ((dp >>> 16) & 255)) * inv255 + 0.5) | 0;
-							dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+							out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 						} else if (daByte === 0) {
 							const outAByte = clampByte(saByte * ga);
-							dstU32[pIdx] = ((outAByte << 24) | (sp & 0x00ffffff)) >>> 0;
+							out = ((outAByte << 24) | (sp & 0x00ffffff)) >>> 0;
 						} else {
 							const srcA = saByte * gaScale;
 							const dstA = daByte * inv255;
@@ -15361,10 +15383,14 @@ export class VirtualCanvasRenderingContext2D {
 								(kSrc * sb + kDst * db + kBoth * ((sb * db) * inv255)) *
 									invOutA,
 							);
-							dstU32[pIdx] =
+							out =
 								((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>>
 								0;
 						}
+						prevSp = sp;
+						prevDp = dp;
+						prevOut = out;
+						dstU32[pIdx] = out;
 					}
 				}
 				sx++;
@@ -15489,6 +15515,9 @@ export class VirtualCanvasRenderingContext2D {
 		const inv255 = 1 / 255;
 		const gaScale = ga * inv255;
 		const startX = xStart + 0.5 - gx0;
+		let prevSp = -1;
+		let prevDp = -1;
+		let prevOut = 0;
 		for (let py = yStart; py <= yEnd; py++) {
 			const rowOff = py * cw;
 			let ti =
@@ -15533,15 +15562,21 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				const sp = lut[idx];
 				const saByte = sp >>> 24;
+				if (saByte === 0) continue;
+				const dp = u32[di];
+				if (sp === prevSp && dp === prevDp) {
+					u32[di] = prevOut;
+					continue;
+				}
 				const srcA = clampUnit(saByte * gaScale);
 				if (srcA <= 0) continue;
 				const r = sp & 255;
 				const g = (sp >>> 8) & 255;
 				const bl = (sp >>> 16) & 255;
-				const dp = u32[di];
 				const da = dp >>> 24;
+				let out: number;
 				if (srcA >= 1 || da === 0) {
-					u32[di] =
+					out =
 						ga === 1
 							? sp
 							: ((clampByte(srcA * 255) << 24) |
@@ -15554,7 +15589,7 @@ export class VirtualCanvasRenderingContext2D {
 					const outR = clampByte(r * srcA + (dp & 255) * invA);
 					const outG = clampByte(g * srcA + ((dp >>> 8) & 255) * invA);
 					const outB = clampByte(bl * srcA + ((dp >>> 16) & 255) * invA);
-					u32[di] = (0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
+					out = (0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
 				} else {
 					const dstA = da * inv255;
 					const dstW = dstA * (1 - srcA);
@@ -15567,13 +15602,17 @@ export class VirtualCanvasRenderingContext2D {
 					const outB = clampByte(
 						(bl * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
 					);
-					u32[di] =
+					out =
 						((clampByte(outA * 255) << 24) |
 							(outB << 16) |
 							(outG << 8) |
 							outR) >>>
 						0;
 				}
+				prevSp = sp;
+				prevDp = dp;
+				prevOut = out;
+				u32[di] = out;
 			}
 		}
 	}
@@ -15735,6 +15774,9 @@ export class VirtualCanvasRenderingContext2D {
 		invF: number,
 	): void {
 		const inv255 = 1 / 255;
+		let prevSp = 0;
+		let prevDp = 0;
+		let prevOut = 0;
 		if (opCode === 0) {
 			for (let py = yStart; py <= yEndRaw; py++) {
 				const cy = py + 0.5;
@@ -15747,26 +15789,34 @@ export class VirtualCanvasRenderingContext2D {
 					const sy = Math.floor(invB * cx + rowUy) & maskY;
 					const pIdx = dstRow + px;
 					const sp = srcU32[sy * sw + sx];
+					if (sp >>> 24 === 0) continue;
 					const dp = dstU32[pIdx];
+					if (sp === prevSp && dp === prevDp) {
+						dstU32[pIdx] = prevOut;
+						continue;
+					}
+					let out: number;
 					if (((dp & sp) >>> 24) === 255) {
 						const r = ((sp & 255) * (dp & 255) * inv255 + 0.5) | 0;
 						const g =
 							(((sp >>> 8) & 255) * ((dp >>> 8) & 255) * inv255 + 0.5) | 0;
 						const b =
 							(((sp >>> 16) & 255) * ((dp >>> 16) & 255) * inv255 + 0.5) | 0;
-						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+						out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 					} else {
-						const saByte = sp >>> 24;
-						if (saByte === 0) continue;
-						dstU32[pIdx] = blendPackedOpU32(
+						out = blendPackedOpU32(
 							op,
 							dp,
 							sp & 255,
 							(sp >>> 8) & 255,
 							(sp >>> 16) & 255,
-							saByte * inv255,
+							(sp >>> 24) * inv255,
 						);
 					}
+					prevSp = sp;
+					prevDp = dp;
+					prevOut = out;
+					dstU32[pIdx] = out;
 				}
 			}
 		} else if (opCode === 1) {
@@ -15781,7 +15831,13 @@ export class VirtualCanvasRenderingContext2D {
 					const sy = Math.floor(invB * cx + rowUy) & maskY;
 					const pIdx = dstRow + px;
 					const sp = srcU32[sy * sw + sx];
+					if (sp >>> 24 === 0) continue;
 					const dp = dstU32[pIdx];
+					if (sp === prevSp && dp === prevDp) {
+						dstU32[pIdx] = prevOut;
+						continue;
+					}
+					let out: number;
 					if (((dp & sp) >>> 24) === 255) {
 						const r =
 							(255 - (255 - (sp & 255)) * (255 - (dp & 255)) * inv255 + 0.5) |
@@ -15800,19 +15856,21 @@ export class VirtualCanvasRenderingContext2D {
 									inv255 +
 								0.5) |
 							0;
-						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+						out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 					} else {
-						const saByte = sp >>> 24;
-						if (saByte === 0) continue;
-						dstU32[pIdx] = blendPackedOpU32(
+						out = blendPackedOpU32(
 							op,
 							dp,
 							sp & 255,
 							(sp >>> 8) & 255,
 							(sp >>> 16) & 255,
-							saByte * inv255,
+							(sp >>> 24) * inv255,
 						);
 					}
+					prevSp = sp;
+					prevDp = dp;
+					prevOut = out;
+					dstU32[pIdx] = out;
 				}
 			}
 		} else if (opCode === 2) {
@@ -15827,7 +15885,13 @@ export class VirtualCanvasRenderingContext2D {
 					const sy = Math.floor(invB * cx + rowUy) & maskY;
 					const pIdx = dstRow + px;
 					const sp = srcU32[sy * sw + sx];
+					if (sp >>> 24 === 0) continue;
 					const dp = dstU32[pIdx];
+					if (sp === prevSp && dp === prevDp) {
+						dstU32[pIdx] = prevOut;
+						continue;
+					}
+					let out: number;
 					if (((dp & sp) >>> 24) === 255) {
 						const sr = sp & 255;
 						const sg = (sp >>> 8) & 255;
@@ -15853,19 +15917,21 @@ export class VirtualCanvasRenderingContext2D {
 								: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
 								0.5) |
 							0;
-						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+						out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 					} else {
-						const saByte = sp >>> 24;
-						if (saByte === 0) continue;
-						dstU32[pIdx] = blendPackedOpU32(
+						out = blendPackedOpU32(
 							op,
 							dp,
 							sp & 255,
 							(sp >>> 8) & 255,
 							(sp >>> 16) & 255,
-							saByte * inv255,
+							(sp >>> 24) * inv255,
 						);
 					}
+					prevSp = sp;
+					prevDp = dp;
+					prevOut = out;
+					dstU32[pIdx] = out;
 				}
 			}
 		} else {
@@ -15880,7 +15946,13 @@ export class VirtualCanvasRenderingContext2D {
 					const sy = Math.floor(invB * cx + rowUy) & maskY;
 					const pIdx = dstRow + px;
 					const sp = srcU32[sy * sw + sx];
+					if (sp >>> 24 === 0) continue;
 					const dp = dstU32[pIdx];
+					if (sp === prevSp && dp === prevDp) {
+						dstU32[pIdx] = prevOut;
+						continue;
+					}
+					let out: number;
 					if (((dp & sp) >>> 24) === 255) {
 						const sr = sp & 255;
 						const sg = (sp >>> 8) & 255;
@@ -15908,19 +15980,21 @@ export class VirtualCanvasRenderingContext2D {
 							g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
 							b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
 						}
-						dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+						out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 					} else {
-						const saByte = sp >>> 24;
-						if (saByte === 0) continue;
-						dstU32[pIdx] = blendPackedOpU32(
+						out = blendPackedOpU32(
 							op,
 							dp,
 							sp & 255,
 							(sp >>> 8) & 255,
 							(sp >>> 16) & 255,
-							saByte * inv255,
+							(sp >>> 24) * inv255,
 						);
 					}
+					prevSp = sp;
+					prevDp = dp;
+					prevOut = out;
+					dstU32[pIdx] = out;
 				}
 			}
 		}
