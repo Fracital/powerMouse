@@ -7929,6 +7929,50 @@ export interface VirtualDocumentOptions {
 	url?: string;
 }
 
+const CLASS_CACHE_PREV_SET = new Set<string>();
+const CLASS_CACHE_NEXT_SET = new Set<string>();
+const CLASS_CACHE_CHANGED_SET = new Set<string>();
+
+function isAsciiClassWs(code: number): boolean {
+	return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
+function hasClassTokenInString(str: string | null, token: string): boolean {
+	if (!str) return false;
+	const tLen = token.length;
+	if (tLen === 0) return false;
+	const sLen = str.length;
+	let pos = 0;
+	while (pos <= sLen - tLen) {
+		const idx = str.indexOf(token, pos);
+		if (idx === -1) return false;
+		const beforeOk = idx === 0 || isAsciiClassWs(str.charCodeAt(idx - 1));
+		const afterIdx = idx + tLen;
+		const afterOk =
+			afterIdx === sLen || isAsciiClassWs(str.charCodeAt(afterIdx));
+		if (beforeOk && afterOk) return true;
+		pos = idx + 1;
+	}
+	return false;
+}
+
+function addClassTokensToSet(str: string | null, out: Set<string>): void {
+	if (!str) return;
+	const len = str.length;
+	let start = -1;
+	for (let i = 0; i < len; i++) {
+		if (isAsciiClassWs(str.charCodeAt(i))) {
+			if (start !== -1) {
+				out.add(str.slice(start, i));
+				start = -1;
+			}
+		} else if (start === -1) {
+			start = i;
+		}
+	}
+	if (start !== -1) out.add(str.slice(start));
+}
+
 export class VirtualDocument extends VirtualNode {
 	readonly nodeType = NODE_TYPE.DOCUMENT_NODE;
 	readonly nodeName = '#document';
@@ -8376,41 +8420,61 @@ export class VirtualDocument extends VirtualNode {
 			cache.clear();
 			return;
 		}
-		const prevSet = new Set<string>();
-		const nextSet = new Set<string>();
-		const prevTokens = prev ? prev.trim().split(/\s+/) : [];
-		const nextTokens = next ? next.trim().split(/\s+/) : [];
-		for (let i = 0; i < prevTokens.length; i++) {
-			const t = prevTokens[i];
-			if (t) prevSet.add(t);
-		}
-		for (let i = 0; i < nextTokens.length; i++) {
-			const t = nextTokens[i];
-			if (t) nextSet.add(t);
-		}
-		const changed = new Set<string>();
-		for (const t of prevSet) {
-			if (!nextSet.has(t)) changed.add(t);
-		}
-		for (const t of nextSet) {
-			if (!prevSet.has(t)) changed.add(t);
-		}
-		if (changed.size === 0) return;
-		for (const key of cache.keys()) {
-			if (changed.has(key)) {
-				cache.delete(key);
-				continue;
+		if (cache.size <= 4) {
+			for (const key of cache.keys()) {
+				if (key.includes(' ')) {
+					const parts = key.split(' ');
+					let hit = false;
+					for (let i = 0; i < parts.length; i++) {
+						const token = parts[i];
+						if (
+							hasClassTokenInString(prev, token) !==
+							hasClassTokenInString(next, token)
+						) {
+							hit = true;
+							break;
+						}
+					}
+					if (hit) cache.delete(key);
+				} else if (
+					hasClassTokenInString(prev, key) !== hasClassTokenInString(next, key)
+				) {
+					cache.delete(key);
+				}
 			}
-			if (key.includes(' ')) {
-				const parts = key.split(' ');
-				for (let i = 0; i < parts.length; i++) {
-					if (changed.has(parts[i])) {
-						cache.delete(key);
-						break;
+			return;
+		}
+		CLASS_CACHE_PREV_SET.clear();
+		CLASS_CACHE_NEXT_SET.clear();
+		CLASS_CACHE_CHANGED_SET.clear();
+		addClassTokensToSet(prev, CLASS_CACHE_PREV_SET);
+		addClassTokensToSet(next, CLASS_CACHE_NEXT_SET);
+		for (const t of CLASS_CACHE_PREV_SET) {
+			if (!CLASS_CACHE_NEXT_SET.has(t)) CLASS_CACHE_CHANGED_SET.add(t);
+		}
+		for (const t of CLASS_CACHE_NEXT_SET) {
+			if (!CLASS_CACHE_PREV_SET.has(t)) CLASS_CACHE_CHANGED_SET.add(t);
+		}
+		if (CLASS_CACHE_CHANGED_SET.size > 0) {
+			for (const key of cache.keys()) {
+				if (CLASS_CACHE_CHANGED_SET.has(key)) {
+					cache.delete(key);
+					continue;
+				}
+				if (key.includes(' ')) {
+					const parts = key.split(' ');
+					for (let i = 0; i < parts.length; i++) {
+						if (CLASS_CACHE_CHANGED_SET.has(parts[i])) {
+							cache.delete(key);
+							break;
+						}
 					}
 				}
 			}
 		}
+		CLASS_CACHE_PREV_SET.clear();
+		CLASS_CACHE_NEXT_SET.clear();
+		CLASS_CACHE_CHANGED_SET.clear();
 	}
 
 	/** @internal */
