@@ -71,7 +71,6 @@ function fastHttpOrigin(text: string, allowWildcard: boolean): string | null {
 	const len = text.length;
 	let labelStart = i;
 	let prev = 0;
-	let hasDash = false;
 	for (; i < len; i++) {
 		const c = text.charCodeAt(i);
 		if (c === 47 || c === 63 || c === 35) break;
@@ -79,18 +78,20 @@ function fastHttpOrigin(text: string, allowWildcard: boolean): string | null {
 			if (i === labelStart || prev === 45) return null;
 			labelStart = i + 1;
 		} else if (c === 45) {
-			if (i === labelStart) return null;
-			hasDash = true;
+			if (
+				i === labelStart ||
+				(i === labelStart + 3 &&
+					text.charCodeAt(labelStart) === 120 &&
+					text.charCodeAt(labelStart + 1) === 110 &&
+					text.charCodeAt(labelStart + 2) === 45)
+			)
+				return null;
 		} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) {
 			return null;
 		}
 		prev = c;
 	}
 	if (i === dnsStart || i === labelStart || prev === 45) return null;
-	if (hasDash) {
-		const xn = text.indexOf('xn--', dnsStart);
-		if (xn !== -1 && xn < i) return null;
-	}
 	const lastChar = text.charCodeAt(labelStart);
 	// Require final label to start with [a-z] so numeric/IPv4 hosts use URL parser.
 	if (lastChar < 97 || lastChar > 122) return null;

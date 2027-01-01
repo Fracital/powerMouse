@@ -158,26 +158,30 @@ export function httpOriginOf(url: string): string {
 	if (hostStart) {
 		let end = hostStart;
 		let ok = true;
-		let hasDash = false;
 		let lastDot = hostStart - 1;
 		while (end < len) {
 			const c = url.charCodeAt(end);
 			if (c === 47 || c === 63 || c === 35) break;
 			if (c === 46) lastDot = end;
-			else if (c === 45) hasDash = true;
-			else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) {
+			else if (c === 45) {
+				if (
+					end === lastDot + 4 &&
+					url.charCodeAt(lastDot + 1) === 120 &&
+					url.charCodeAt(lastDot + 2) === 110 &&
+					url.charCodeAt(lastDot + 3) === 45
+				) {
+					ok = false;
+					break;
+				}
+			} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) {
 				ok = false;
 				break;
 			}
 			end++;
 		}
 		if (ok && end > hostStart && lastDot + 1 < end) {
-			if (hasDash) {
-				const xn = url.indexOf('xn--', hostStart);
-				if (xn !== -1 && xn < end) ok = false;
-			}
 			const tld0 = url.charCodeAt(lastDot + 1);
-			if (ok && tld0 >= 97 && tld0 <= 122)
+			if (tld0 >= 97 && tld0 <= 122)
 				return end === len ? url : url.slice(0, end);
 		}
 	}
@@ -282,12 +286,18 @@ function isCanonicalHttpUrl(s: string): boolean {
 			if (i === lastDot + 1) return false;
 			hasDot = true;
 			lastDot = i;
+		} else if (
+			c === 45 &&
+			i === lastDot + 4 &&
+			s.charCodeAt(lastDot + 1) === 120 &&
+			s.charCodeAt(lastDot + 2) === 110 &&
+			s.charCodeAt(lastDot + 3) === 45
+		) {
+			return false;
 		}
 		i++;
 	}
 	if (i === pos || i >= n || s.charCodeAt(i) !== 47) return false;
-	const xn = s.indexOf('xn--', pos);
-	if (xn !== -1 && xn < i) return false;
 	const lastLabelStart = lastDot + 1;
 	if (lastLabelStart >= i) return false;
 	const lc = s.charCodeAt(lastLabelStart);
@@ -333,12 +343,18 @@ function fastHttpOriginOf(base: string): string | null {
 		if (c === 46) {
 			if (i === lastDot + 1) return null;
 			lastDot = i;
+		} else if (
+			c === 45 &&
+			i === lastDot + 4 &&
+			base.charCodeAt(lastDot + 1) === 120 &&
+			base.charCodeAt(lastDot + 2) === 110 &&
+			base.charCodeAt(lastDot + 3) === 45
+		) {
+			return null;
 		}
 		i++;
 	}
 	if (i === pos || base.charCodeAt(pos) === 46) return null;
-	const xn = base.indexOf('xn--', pos);
-	if (xn !== -1 && xn < i) return null;
 	const lastLabelStart = lastDot + 1;
 	if (lastLabelStart >= i) return null;
 	const lc = base.charCodeAt(lastLabelStart);

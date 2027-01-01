@@ -1280,7 +1280,6 @@ function fastUrlHost(url: string): string {
 		let i = schemeEnd;
 		let lastDot = schemeEnd - 1;
 		let colon = -1;
-		let hasDash = false;
 		let ok = true;
 		while (i < len) {
 			const c = url.charCodeAt(i);
@@ -1299,7 +1298,15 @@ function fastUrlHost(url: string): string {
 			} else if (c === 46) {
 				lastDot = i;
 			} else if (c === 45) {
-				hasDash = true;
+				if (
+					i === lastDot + 4 &&
+					url.charCodeAt(lastDot + 1) === 120 &&
+					url.charCodeAt(lastDot + 2) === 110 &&
+					url.charCodeAt(lastDot + 3) === 45
+				) {
+					ok = false;
+					break;
+				}
 			} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) {
 				ok = false;
 				break;
@@ -1308,12 +1315,8 @@ function fastUrlHost(url: string): string {
 		}
 		const hostEnd = colon === -1 ? i : colon;
 		if (ok && hostEnd > schemeEnd && lastDot + 1 < hostEnd) {
-			if (hasDash) {
-				const xn = url.indexOf('xn--', schemeEnd);
-				if (xn !== -1 && xn < hostEnd) ok = false;
-			}
 			const tld0 = url.charCodeAt(lastDot + 1);
-			if (ok && tld0 >= 97 && tld0 <= 122) {
+			if (tld0 >= 97 && tld0 <= 122) {
 				if (colon === -1) return url.slice(schemeEnd, i);
 				if (colon + 1 < i && url.charCodeAt(colon + 1) !== 48) {
 					let port = 0;
