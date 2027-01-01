@@ -2336,11 +2336,26 @@ function getOwningDocumentSafe(node: VirtualNode): VirtualDocument | null {
 	return node._ownerDocument ?? null;
 }
 
-function isAncestorOf(ancestor: VirtualNode, descendant: VirtualNode): boolean {
+// Host-including inclusive ancestor check per DOM spec pre-insertion validity:
+// crosses ShadowRoot.host and <template>.content host without changing contains().
+function isHostIncludingInclusiveAncestor(
+	ancestor: VirtualNode,
+	descendant: VirtualNode,
+): boolean {
 	let cur: VirtualNode | null = descendant;
 	while (cur) {
 		if (cur === ancestor) return true;
-		cur = cur._parentNode;
+		if (cur._parentNode) {
+			cur = cur._parentNode;
+		} else if (cur.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE) {
+			const frag = cur as {
+				host?: VirtualNode | null;
+				_templateHost?: VirtualNode | null;
+			};
+			cur = frag.host ?? frag._templateHost ?? null;
+		} else {
+			return false;
+		}
 	}
 	return false;
 }
@@ -2708,7 +2723,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				'HierarchyRequestError',
 			);
 		}
-		if (child === this || isAncestorOf(child, this)) {
+		if (isHostIncludingInclusiveAncestor(child, this)) {
 			throw createDOMException(
 				'HierarchyRequestError: cannot insert an ancestor node',
 				'HierarchyRequestError',
@@ -4014,6 +4029,8 @@ export class VirtualComment extends VirtualNode {
 export class VirtualDocumentFragment extends VirtualNode {
 	readonly nodeType = NODE_TYPE.DOCUMENT_FRAGMENT_NODE;
 	readonly nodeName = '#document-fragment';
+	/** @internal Back-link to owning <template> element for host-including ancestor checks. */
+	_templateHost?: VirtualNode | null;
 	private _idCache: Map<string, VirtualElement> | null = null;
 	private _idCacheVer = -1;
 

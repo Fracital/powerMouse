@@ -3956,6 +3956,7 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 		this.content = ownerDocument
 			._getTemplateContentsOwnerDocument()
 			.createDocumentFragment();
+		this.content._templateHost = this;
 	}
 
 	override get innerHTML(): string {
