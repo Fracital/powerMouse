@@ -4699,7 +4699,6 @@ export class VirtualCanvasRenderingContext2D {
 			isIdentity2D(m) &&
 			IS_LITTLE_ENDIAN &&
 			this._state.fillStyle instanceof VirtualCanvasPattern &&
-			this._state.fillStyle.repetition === 'repeat' &&
 			this._state.fillStyle._isIdentityTransform() &&
 			this._state.fillStyle.source !== this.canvas
 		) {
@@ -4727,10 +4726,15 @@ export class VirtualCanvasRenderingContext2D {
 				const right = w < 0 ? x : x + w;
 				const top = h < 0 ? y + h : y;
 				const bottom = h < 0 ? y : y + h;
+				const rep = pat.repetition;
+				const repeatX = rep === 'repeat' || rep === 'repeat-x';
+				const repeatY = rep === 'repeat' || rep === 'repeat-y';
 				const xStart = Math.max(0, Math.ceil(left - 0.5));
-				const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+				const xEndRaw = Math.min(cw - 1, Math.floor(right - 0.5));
+				const xEnd = repeatX ? xEndRaw : Math.min(xEndRaw, sw - 1);
 				const yStart = Math.max(0, Math.ceil(top - 0.5));
-				const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				const yEndRaw = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				const yEnd = repeatY ? yEndRaw : Math.min(yEndRaw, sh - 1);
 				if (xStart > xEnd || yStart > yEnd) return;
 				const srcU32 = new Uint32Array(
 					srcBuf.buffer,
@@ -4742,9 +4746,9 @@ export class VirtualCanvasRenderingContext2D {
 					dstBuf.byteOffset,
 					dstBuf.byteLength >>> 2,
 				);
-				const sxStart = ((xStart % sw) + sw) % sw;
+				const sxStart = repeatX ? ((xStart % sw) + sw) % sw : xStart;
 				for (let py = yStart; py <= yEnd; py++) {
-					const sy = ((py % sh) + sh) % sh;
+					const sy = repeatY ? ((py % sh) + sh) % sh : py;
 					const srcRow = sy * sw;
 					const dstRow = py * cw;
 					let sx = sxStart;
