@@ -2363,7 +2363,30 @@ function isHostIncludingInclusiveAncestor(
 const EMPTY_CHILD_NODES: VirtualNode[] = Object.freeze(
 	[],
 ) as unknown as VirtualNode[];
-const EMPTY_ATTRS_MAP: ReadonlyMap<string, string> = new Map();
+class VirtualAttrMap extends Map<string, string> {
+	get length(): number {
+		return this.size;
+	}
+
+	item(index: number): { name: string; value: string } | null {
+		const i = index | 0;
+		if (i < 0 || i >= this.size) return null;
+		let idx = 0;
+		for (const [name, value] of this) {
+			if (idx === i) return { name, value };
+			idx++;
+		}
+		return null;
+	}
+
+	getNamedItem(name: string): { name: string; value: string } | null {
+		const key = String(name);
+		const value = this.get(key);
+		return value === undefined ? null : { name: key, value };
+	}
+}
+
+const EMPTY_ATTRS_MAP: ReadonlyMap<string, string> = new VirtualAttrMap();
 
 export abstract class VirtualNode extends VirtualEventTarget {
 	readonly nodeId: number;
@@ -7461,7 +7484,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 		let attrs = this.attrs;
 		if (!attrs) {
-			attrs = new Map();
+			attrs = new VirtualAttrMap();
 			this.attrs = attrs;
 		}
 		attrs.set(key, next);
