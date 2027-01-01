@@ -41,7 +41,7 @@ import {
 	type ResourceType,
 } from '../extensions/dnr';
 import { displayExtensionOrigin } from '../extensions/origin';
-import { fastCanonicalOrigin } from '../urlShape';
+import { fastCanonicalHost, fastCanonicalOrigin } from '../urlShape';
 
 /** one extension's rules, as the extensions layer hands them over */
 export interface DnrExtension {
@@ -295,6 +295,16 @@ function hiddenFromExtensions(
 	url: string,
 	extensionBase: string | undefined,
 ): boolean {
+	const fastHost = fastCanonicalHost(url);
+	if (fastHost !== null && fastHost !== 'chrome.google.com') {
+		if (fastHost === 'chromewebstore.google.com') return true;
+		if (
+			fastHost.endsWith('.invalid') &&
+			!(extensionBase && url.startsWith(extensionBase))
+		)
+			return true;
+		return false;
+	}
 	let parsed: URL;
 	try {
 		parsed = new URL(url);
