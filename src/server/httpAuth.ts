@@ -62,6 +62,10 @@ interface Entry {
 	nonceCount: number;
 	/** the directories sent ahead to, newest last */
 	paths: string[];
+	/** cached Basic Authorization header string */
+	basicHeader?: string;
+	/** cached Digest base HA1 = H(user:realm:password) */
+	digestHa1?: string;
 }
 
 /** what a request sent: an Authorization this module made, and from what */
@@ -101,19 +105,32 @@ export function requestIdentity(
 	const space = header.indexOf(' ');
 	const credentials = space < 0 ? header : header.slice(0, space);
 	if (space >= 0) {
-		let target: URL;
-		try {
-			target = new URL(header.slice(space + 1));
-		} catch (error) {
-			return null;
+		const rawTarget = header.slice(space + 1);
+		if (rawTarget !== url.href) {
+			const tail = `${url.host}${url.pathname}${url.search}`;
+			const schemeMatches =
+				(rawTarget.length === 8 + tail.length &&
+					rawTarget.startsWith('https://') &&
+					rawTarget.endsWith(tail)) ||
+				(rawTarget.length === 7 + tail.length &&
+					rawTarget.startsWith('http://') &&
+					rawTarget.endsWith(tail));
+			if (!schemeMatches) {
+				let target: URL;
+				try {
+					target = new URL(rawTarget);
+				} catch (error) {
+					return null;
+				}
+				// (the scheme aside: an upgrade to https keeps them, as natively)
+				if (
+					target.host !== url.host ||
+					target.pathname !== url.pathname ||
+					target.search !== url.search
+				)
+					return null;
+			}
 		}
-		// (the scheme aside: an upgrade to https keeps them, as natively)
-		if (
-			target.host !== url.host ||
-			target.pathname !== url.pathname ||
-			target.search !== url.search
-		)
-			return null;
 	}
 	const colon = credentials.indexOf(':');
 	return {
@@ -183,6 +200,7 @@ function digest(
 	method: string,
 	url: URL,
 	nonceCount: number,
+	cachedHa1?: string,
 ): string {
 	const { params, realm } = challenge;
 	const named = params.get('algorithm')?.toLowerCase();
@@ -203,7 +221,7 @@ function digest(
 				HEX_CHARS[(nonceCount >>> 4) & 15] +
 				HEX_CHARS[nonceCount & 15]
 			: nonceCount.toString(16).padStart(8, '0');
-	let ha1 = hash(`${user}:${realm}:${password}`);
+	let ha1 = cachedHa1 ?? hash(`${user}:${realm}:${password}`);
 	if (algorithm.endsWith('-sess')) ha1 = hash(`${ha1}:${nonce}:${cnonce}`);
 	const ha2 = hash(`${method}:${uri}`);
 	const response = qop
@@ -373,15 +391,40 @@ export function authorizationAhead(url: URL, method: string): Sent | null {
 			}
 	}
 	if (!found) return null;
-	if (found.scheme === 'digest') found.nonceCount++;
-	return answer(
-		found.identity,
-		found.challenge,
-		method,
-		url,
-		found.nonceCount,
-		true,
-	);
+	if (found.scheme === 'basic') {
+		if (found.basicHeader === undefined) {
+			found.basicHeader = basic(found.identity);
+		}
+		return {
+			authorization: found.basicHeader,
+			scheme: 'basic',
+			realm: found.realm,
+			identity: found.identity,
+			ahead: true,
+		};
+	}
+	found.nonceCount++;
+	if (found.digestHa1 === undefined) {
+		const named = found.challenge.params.get('algorithm')?.toLowerCase();
+		const [, hash] = ALGORITHMS[named ?? 'md5'];
+		found.digestHa1 = hash(
+			`${found.identity.user}:${found.challenge.realm}:${found.identity.password}`,
+		);
+	}
+	return {
+		authorization: digest(
+			found.identity,
+			found.challenge,
+			method,
+			url,
+			found.nonceCount,
+			found.digestHa1,
+		),
+		scheme: 'digest',
+		realm: found.realm,
+		identity: found.identity,
+		ahead: true,
+	};
 }
 
 /** `sent` answered `url`'s challenge: keep it for its realm and the URL's directory */
@@ -403,6 +446,8 @@ function remember(url: URL, sent: Sent, challenge: Challenge) {
 	entry.identity = sent.identity;
 	entry.challenge = challenge;
 	entry.nonceCount = 1;
+	entry.basicHeader = sent.scheme === 'basic' ? sent.authorization : undefined;
+	entry.digestHa1 = undefined;
 	const directory = directoryOf(url);
 	if (!entry.paths.some((path) => directory.startsWith(path))) {
 		entry.paths = entry.paths.filter((path) => !path.startsWith(directory));
@@ -491,6 +536,7 @@ export async function authenticate<R extends Answered>(
 					if (at >= 0) {
 						entries[at].challenge = challenge;
 						entries[at].nonceCount = 1;
+						entries[at].digestHa1 = undefined;
 					}
 				}
 				next = answer(sent.identity, challenge, method, url, 1, sent.ahead);
