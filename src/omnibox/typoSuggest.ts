@@ -456,10 +456,10 @@ export function suggestUrlTypo(
 	}
 
 	// Fuzzy match against known sites (Damerau-Levenshtein distance <= 2)
-	if (bareCleaned.includes('.') && bareCleaned.length >= 4) {
-		const cleanedParts = bareCleaned.split('.');
-		const cleanedSld = cleanedParts.slice(0, -1).join('.');
-		const cleanedTld = cleanedParts[cleanedParts.length - 1];
+	const cleanedDot = bareCleaned.lastIndexOf('.');
+	if (cleanedDot !== -1 && bareCleaned.length >= 4) {
+		const cleanedSld = bareCleaned.slice(0, cleanedDot);
+		const cleanedTld = bareCleaned.slice(cleanedDot + 1);
 
 		let bestHost: string | null = null;
 		let bestDist = Infinity;
@@ -469,9 +469,10 @@ export function suggestUrlTypo(
 			const dist = damerauLevenshtein(bareCleaned, candidate);
 			if (dist === 0 || dist > 2) continue;
 
-			const candParts = candidate.split('.');
-			const candSld = candParts.slice(0, -1).join('.');
-			const candTld = candParts[candParts.length - 1];
+			const candDot = candidate.lastIndexOf('.');
+			const candSld = candDot === -1 ? '' : candidate.slice(0, candDot);
+			const candTld =
+				candDot === -1 ? candidate : candidate.slice(candDot + 1);
 
 			// Avoid false positives on very short domains like `x.com`
 			if (candSld.length <= 2) {
