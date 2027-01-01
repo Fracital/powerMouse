@@ -76,19 +76,63 @@ function shellRuns(parts: string[]): boolean {
 	return hasInline && hasEval && hasSelf;
 }
 
+const CARRIED_CSP_CACHE_MAX = 64;
+const carriedCspCache = new Map<string, string | null>();
+
+function splitNormalizedTokens(trimmed: string): string[] {
+	// Avoid regex split when every separator is a single ASCII space.
+	if (trimmed.indexOf('  ') === -1 && !/[\t\n\r\f\v]/.test(trimmed)) {
+		return trimmed.indexOf(' ') === -1 ? [trimmed] : trimmed.split(' ');
+	}
+	return trimmed.split(WS);
+}
+
+function isSingleSpaced(trimmed: string): boolean {
+	return trimmed.indexOf('  ') === -1 && !/[\t\n\r\f\v]/.test(trimmed);
+}
+
+function formatNormalizedDirective(
+	trimmed: string,
+	parts: string[],
+	singleSpaced: boolean,
+): string {
+	return singleSpaced ? trimmed : parts.join(' ');
+}
+
 /** `directives` (the crate's comma-joined policies) reduced to what the proxy can apply, or null */
 export function carriedCsp(directives: string): string | null {
-	const kept: string[] = [];
-	for (const policy of directives.split(',')) {
-		const safe: string[] = [];
-		for (const directive of policy.split(';')) {
-			const trimmed = directive.trim();
+	const cached = carriedCspCache.get(directives);
+	if (cached !== undefined) return cached;
+
+	let kept = '';
+	let pStart = 0;
+	const dLen = directives.length;
+	while (pStart <= dLen) {
+		let pEnd = directives.indexOf(',', pStart);
+		if (pEnd === -1) pEnd = dLen;
+		let safe = '';
+		let sStart = pStart;
+		while (sStart <= pEnd) {
+			let sEnd = directives.indexOf(';', sStart);
+			if (sEnd === -1 || sEnd > pEnd) sEnd = pEnd;
+			const trimmed = directives.slice(sStart, sEnd).trim();
+			sStart = sEnd + 1;
 			if (!trimmed) continue;
-			const parts = trimmed.split(WS);
+			const singleSpaced = isSingleSpaced(trimmed);
+			const parts = singleSpaced
+				? trimmed.indexOf(' ') === -1
+					? [trimmed]
+					: trimmed.split(' ')
+				: trimmed.split(WS);
 			const name = parts[0].toLowerCase();
 			if (REFUSED.has(name)) continue;
 			if (PLAIN.has(name)) {
-				safe.push(parts.join(' '));
+				const formatted = formatNormalizedDirective(
+					trimmed,
+					parts,
+					singleSpaced,
+				);
+				safe = safe ? `${safe}; ${formatted}` : formatted;
 				continue;
 			}
 			let valid = true;
@@ -103,12 +147,25 @@ export function carriedCsp(directives: string): string | null {
 				valid &&
 				(!SCRIPTS.has(name) || shellRuns(parts)) &&
 				(!CONNECTS.has(name) || reachesSelf(parts))
-			)
-				safe.push(parts.join(' '));
+			) {
+				const formatted = formatNormalizedDirective(
+					trimmed,
+					parts,
+					singleSpaced,
+				);
+				safe = safe ? `${safe}; ${formatted}` : formatted;
+			}
 		}
-		if (safe.length) kept.push(safe.join('; '));
+		if (safe) kept = kept ? `${kept}, ${safe}` : safe;
+		pStart = pEnd + 1;
 	}
-	return kept.length ? kept.join(', ') : null;
+	const result = kept || null;
+	if (carriedCspCache.size >= CARRIED_CSP_CACHE_MAX) {
+		const oldest = carriedCspCache.keys().next().value;
+		if (oldest !== undefined) carriedCspCache.delete(oldest);
+	}
+	carriedCspCache.set(directives, result);
+	return result;
 }
 
 /** the directives a worker's script is judged by, in the order the browser looks for one */
@@ -133,43 +190,71 @@ const WORKER_DIRECTIVE_RE = /(?:worker|child|script|default)-src/i;
 
 export function withWorkerSource(policies: string, source: string): string {
 	if (!WORKER_DIRECTIVE_RE.test(policies)) {
-		return policies.includes(',')
-			? policies
-					.split(',')
-					.map((policy) => policy.trim())
-					.join(', ')
-			: policies.trim();
+		if (policies.indexOf(',') === -1) return policies.trim();
+		let out = '';
+		let pStart = 0;
+		const len = policies.length;
+		while (pStart <= len) {
+			let pEnd = policies.indexOf(',', pStart);
+			if (pEnd === -1) pEnd = len;
+			const part = policies.slice(pStart, pEnd).trim();
+			out = pStart === 0 ? part : `${out}, ${part}`;
+			pStart = pEnd + 1;
+		}
+		return out;
 	}
-	const out: string[] = [];
-	for (const policy of policies.split(',')) {
-		const rest: string[] = [];
+	let out = '';
+	let pStart = 0;
+	const pLen = policies.length;
+	while (pStart <= pLen) {
+		let pEnd = policies.indexOf(',', pStart);
+		if (pEnd === -1) pEnd = pLen;
+		let rest = '';
 		let named: string[] | undefined;
 		let bestRank = WORKER_FALLBACK.length;
-		for (const directive of policy.split(';')) {
-			const trimmed = directive.trim();
+		let sStart = pStart;
+		while (sStart <= pEnd) {
+			let sEnd = policies.indexOf(';', sStart);
+			if (sEnd === -1 || sEnd > pEnd) sEnd = pEnd;
+			const trimmed = policies.slice(sStart, sEnd).trim();
+			sStart = sEnd + 1;
 			if (!trimmed) continue;
-			const parts = trimmed.split(WS);
+			const singleSpaced = isSingleSpaced(trimmed);
+			const parts = singleSpaced
+				? trimmed.indexOf(' ') === -1
+					? [trimmed]
+					: trimmed.split(' ')
+				: splitNormalizedTokens(trimmed);
 			const name = parts[0].toLowerCase();
 			const rank = WORKER_FALLBACK.indexOf(name);
 			if (rank >= 0 && rank < bestRank) {
 				bestRank = rank;
 				named = parts;
 			}
-			if (name !== 'worker-src') rest.push(parts.join(' '));
+			if (name !== 'worker-src') {
+				const formatted = formatNormalizedDirective(
+					trimmed,
+					parts,
+					singleSpaced,
+				);
+				rest = rest ? `${rest}; ${formatted}` : formatted;
+			}
 		}
+		let policyOut: string;
 		if (!named) {
-			out.push(policy.trim());
-			continue;
+			policyOut = policies.slice(pStart, pEnd).trim();
+		} else {
+			let worker = 'worker-src';
+			for (let i = 1; i < named.length; i++) {
+				const value = named[i];
+				if (value.toLowerCase() === "'none'" || value === source) continue;
+				worker += ' ' + value;
+			}
+			worker += ' ' + source;
+			policyOut = rest ? `${rest}; ${worker}` : worker;
 		}
-		let worker = 'worker-src';
-		for (let i = 1; i < named.length; i++) {
-			const value = named[i];
-			if (value.toLowerCase() === "'none'" || value === source) continue;
-			worker += ' ' + value;
-		}
-		worker += ' ' + source;
-		rest.push(worker);
-		out.push(rest.join('; '));
+		out = pStart === 0 ? policyOut : `${out}, ${policyOut}`;
+		pStart = pEnd + 1;
 	}
-	return out.join(', ');
+	return out;
 }
