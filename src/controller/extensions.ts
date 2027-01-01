@@ -3111,14 +3111,37 @@ function rgbaOfHex(css: string): string | undefined {
 	return trimmed.slice(1);
 }
 
+function hexNibble(code: number): number {
+	return code <= 57 ? code - 48 : (code | 32) - 87;
+}
+
 function rgbaOf(css: string | null): [number, number, number, number] | null {
 	if (!css) return null;
 	const hex = rgbaOfHex(css);
 	if (hex) {
-		const full =
-			hex.length <= 4 ? [...hex].map((char) => char + char).join('') : hex;
-		const at = (index: number) => parseInt(full.slice(index, index + 2), 16);
-		return [at(0), at(2), at(4), full.length === 8 ? at(6) : 255];
+		const hlen = hex.length;
+		if (hlen === 3 || hlen === 4) {
+			const r = hexNibble(hex.charCodeAt(0));
+			const g = hexNibble(hex.charCodeAt(1));
+			const b = hexNibble(hex.charCodeAt(2));
+			const a = hlen === 4 ? hexNibble(hex.charCodeAt(3)) : 15;
+			return [(r << 4) | r, (g << 4) | g, (b << 4) | b, (a << 4) | a];
+		}
+		if (hlen === 6 || hlen === 8) {
+			const r =
+				(hexNibble(hex.charCodeAt(0)) << 4) | hexNibble(hex.charCodeAt(1));
+			const g =
+				(hexNibble(hex.charCodeAt(2)) << 4) | hexNibble(hex.charCodeAt(3));
+			const b =
+				(hexNibble(hex.charCodeAt(4)) << 4) | hexNibble(hex.charCodeAt(5));
+			const a =
+				hlen === 8
+					? (hexNibble(hex.charCodeAt(6)) << 4) | hexNibble(hex.charCodeAt(7))
+					: 255;
+			return [r, g, b, a];
+		}
+		const at = (index: number) => parseInt(hex.slice(index, index + 2), 16);
+		return [at(0), at(2), at(4), hlen === 8 ? at(6) : 255];
 	}
 	const parts = /rgba?\(([^)]+)\)/i
 		.exec(css)?.[1]
