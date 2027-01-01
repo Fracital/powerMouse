@@ -55,18 +55,35 @@ export interface HstsDirectives {
 	includeSubDomains: boolean;
 }
 
-const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"$/;
 const UNESCAPE_RE = /\\(.)/g;
-const isAsciiDigits = (value: string): boolean => {
-	const len = value.length;
-	if (len === 0) return false;
-	for (let i = 0; i < len; i++) {
-		const c = value.charCodeAt(i);
+const WS_CHAR_RE = /\s/;
+const isWsAt = (text: string, i: number): boolean => {
+	const c = text.charCodeAt(i);
+	if (c === 32 || (c >= 9 && c <= 13)) return true;
+	return c >= 127 && WS_CHAR_RE.test(text[i]);
+};
+const TOKEN_CHAR = new Uint8Array(128);
+for (const ch of "!#$%&'*+.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-") {
+	TOKEN_CHAR[ch.charCodeAt(0)] = 1;
+}
+const isTokenRange = (text: string, a: number, b: number): boolean => {
+	if (a >= b) return false;
+	for (let i = a; i < b; i++) {
+		const c = text.charCodeAt(i);
+		if (c >= 128 || !TOKEN_CHAR[c]) return false;
+	}
+	return true;
+};
+const isDigitsRange = (text: string, a: number, b: number): boolean => {
+	if (a >= b) return false;
+	for (let i = a; i < b; i++) {
+		const c = text.charCodeAt(i);
 		if (c < 48 || c > 57) return false;
 	}
 	return true;
 };
+const isAsciiDigits = (value: string): boolean =>
+	isDigitsRange(value, 0, value.length);
 const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
 const UPPER_ASCII_RE = /[A-Z]/;
 
@@ -81,31 +98,69 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 	while (start <= len) {
 		const semi = value.indexOf(';', start);
 		const end = semi === -1 ? len : semi;
-		const directive = value.slice(start, end).trim();
+		let a = start;
+		let b = end;
 		start = semi === -1 ? len + 1 : semi + 1;
-		if (!directive) continue;
-		const equals = directive.indexOf('=');
-		const name = (equals === -1 ? directive : directive.slice(0, equals))
-			.trim()
-			.toLowerCase();
-		let given: string | null =
-			equals === -1 ? null : directive.slice(equals + 1).trim();
-		if (!TOKEN.test(name)) return null;
-		if (given !== null) {
-			const quoted = QUOTED_RE.exec(given);
-			if (quoted)
-				given = quoted[1].includes('\\')
-					? quoted[1].replace(UNESCAPE_RE, '$1')
-					: quoted[1];
-			else if (!TOKEN.test(given)) return null;
-		}
-		if (name === 'max-age') {
-			if (maxAge !== null || given === null || !isAsciiDigits(given))
+		while (a < b && isWsAt(value, a)) a++;
+		while (b > a && isWsAt(value, b - 1)) b--;
+		if (a === b) continue;
+		const eq = value.indexOf('=', a);
+		const hasEq = eq !== -1 && eq < b;
+		let nEnd = hasEq ? eq : b;
+		while (nEnd > a && isWsAt(value, nEnd - 1)) nEnd--;
+		if (!isTokenRange(value, a, nEnd)) return null;
+		let vStart = 0;
+		let vEnd = 0;
+		let hasEscape = false;
+		if (hasEq) {
+			vStart = eq + 1;
+			vEnd = b;
+			while (vStart < vEnd && isWsAt(value, vStart)) vStart++;
+			if (
+				vEnd - vStart >= 2 &&
+				value.charCodeAt(vStart) === 34 &&
+				value.charCodeAt(vEnd - 1) === 34
+			) {
+				vStart++;
+				vEnd--;
+				for (let k = vStart; k < vEnd; k++) {
+					const c = value.charCodeAt(k);
+					if (c === 92) {
+						if (k + 1 >= vEnd) return null;
+						hasEscape = true;
+						k++;
+					} else if (c === 34) {
+						return null;
+					}
+				}
+			} else if (!isTokenRange(value, vStart, vEnd)) {
 				return null;
-			maxAge = Math.min(Number(given), MAX_AGE_SECONDS);
-		} else if (name === 'includesubdomains') {
-			if (includeSubDomains || given !== null) return null;
-			includeSubDomains = true;
+			}
+		}
+		const nLen = nEnd - a;
+		if (nLen === 7) {
+			if (
+				(value.charCodeAt(a) | 32) === 109 &&
+				value.slice(a, nEnd).toLowerCase() === 'max-age'
+			) {
+				if (maxAge !== null || !hasEq) return null;
+				if (!hasEscape) {
+					if (!isDigitsRange(value, vStart, vEnd)) return null;
+					maxAge = Math.min(Number(value.slice(vStart, vEnd)), MAX_AGE_SECONDS);
+				} else {
+					const unesc = value.slice(vStart, vEnd).replace(UNESCAPE_RE, '$1');
+					if (!isAsciiDigits(unesc)) return null;
+					maxAge = Math.min(Number(unesc), MAX_AGE_SECONDS);
+				}
+			}
+		} else if (nLen === 17) {
+			if (
+				(value.charCodeAt(a) | 32) === 105 &&
+				value.slice(a, nEnd).toLowerCase() === 'includesubdomains'
+			) {
+				if (includeSubDomains || hasEq) return null;
+				includeSubDomains = true;
+			}
 		}
 	}
 	return maxAge === null ? null : { maxAge, includeSubDomains };
