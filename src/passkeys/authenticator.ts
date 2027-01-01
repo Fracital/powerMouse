@@ -23,6 +23,7 @@
 // has them; the credentials are neither backup eligible nor backed up (BE
 // and BS are 0), which is true: they live in this browser's storage and
 // nowhere else.
+import { decodeBase64, encodeBase64 } from '../base64';
 import { closeOnDelete, storeName } from '../profile';
 import { PASSKEYS_DATABASE, PASSKEYS_STORE, type JarDB } from '../server/jarDB';
 import { concat, encodeCBOR, type CBORValue } from './cbor';
@@ -146,16 +147,15 @@ const B64_STD_RE = /[-_]/g;
 const toB64StdChar = (match: string): string => (match === '-' ? '+' : '/');
 
 export function toBase64URL(value: ArrayBuffer | Uint8Array): string {
-	let text = '';
-	for (const byte of bytes(value)) text += String.fromCharCode(byte);
-	return btoa(text).replace(B64_URL_RE, toB64UrlChar);
+	return encodeBase64(bytes(value)).replace(B64_URL_RE, toB64UrlChar);
 }
 
 function fromBase64URL(text: string): Uint8Array {
-	const binary = atob(text.replace(B64_STD_RE, toB64StdChar));
-	const out = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-	return out;
+	const normalized =
+		text.indexOf('-') === -1 && text.indexOf('_') === -1
+			? text
+			: text.replace(B64_STD_RE, toB64StdChar);
+	return decodeBase64(normalized);
 }
 
 /** the buffer of exactly these bytes */

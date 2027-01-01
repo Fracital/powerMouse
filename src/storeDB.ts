@@ -144,17 +144,26 @@ function compareIDBKeys(a: unknown, b: unknown): number {
 	return comparePrimitive(a, b);
 }
 
+function encodeByteView(view: Uint8Array): string {
+	const len = view.length;
+	if (len === 0) return 'b:';
+	let out = `b:${view[0]}`;
+	for (let i = 1; i < len; i++) out += `,${view[i]}`;
+	return out;
+}
+
 function encodeKey(key: unknown): string {
 	if (typeof key === 'string') return `s:${key}`;
 	if (typeof key === 'number') return `n:${key}`;
 	if (key instanceof Date) return `d:${key.getTime()}`;
 	if (Array.isArray(key)) return `a:[${key.map(encodeKey).join(',')}]`;
 	if (key instanceof ArrayBuffer) {
-		return `b:${Array.from(new Uint8Array(key)).join(',')}`;
+		return encodeByteView(new Uint8Array(key));
 	}
 	if (ArrayBuffer.isView(key)) {
-		const view = new Uint8Array(key.buffer, key.byteOffset, key.byteLength);
-		return `b:${Array.from(view).join(',')}`;
+		return encodeByteView(
+			new Uint8Array(key.buffer, key.byteOffset, key.byteLength),
+		);
 	}
 	return `o:${String(key)}`;
 }
