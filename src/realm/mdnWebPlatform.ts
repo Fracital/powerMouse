@@ -626,6 +626,9 @@ export class VirtualTextDecoder {
 // ---------------------------------------------------------------------------
 
 const B64_BODY_RE = /^[A-Za-z0-9+/]*$/;
+const B64_WS_RE = /[ \t\n\f\r]/;
+const B64_WS_STRIP_RE = /[ \t\n\f\r]+/g;
+let b64AsciiDecoder: TextDecoder | null | undefined;
 
 export function virtualBtoa(data: string): string {
 	const str = String(data);
@@ -646,21 +649,7 @@ export function virtualBtoa(data: string): string {
 
 export function virtualAtob(data: string): string {
 	const raw = String(data);
-	const rawLen = raw.length;
-	let cleaned = '';
-	let start = 0;
-	for (let i = 0; i < rawLen; i++) {
-		const c = raw.charCodeAt(i);
-		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
-			if (i > start) cleaned += raw.slice(start, i);
-			start = i + 1;
-		}
-	}
-	if (start !== 0) {
-		cleaned = start < rawLen ? cleaned + raw.slice(start) : cleaned;
-	} else {
-		cleaned = raw;
-	}
+	let cleaned = B64_WS_RE.test(raw) ? raw.replace(B64_WS_STRIP_RE, '') : raw;
 	if (cleaned.length % 4 === 0) {
 		if (cleaned.endsWith('==')) cleaned = cleaned.slice(0, -2);
 		else if (cleaned.endsWith('=')) cleaned = cleaned.slice(0, -1);
@@ -674,6 +663,23 @@ export function virtualAtob(data: string): string {
 	if (cleaned.length === 0) return '';
 	const bytes = decodeBase64(cleaned);
 	const len = bytes.length;
+	if (len >= 32) {
+		const main = len & ~3;
+		let hi = 0;
+		for (let i = 0; i < main; i += 4) {
+			hi |= bytes[i] | bytes[i + 1] | bytes[i + 2] | bytes[i + 3];
+		}
+		for (let i = main; i < len; i++) {
+			hi |= bytes[i];
+		}
+		if ((hi & 0x80) === 0) {
+			if (b64AsciiDecoder === undefined) {
+				b64AsciiDecoder =
+					typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
+			}
+			if (b64AsciiDecoder !== null) return b64AsciiDecoder.decode(bytes);
+		}
+	}
 	if (len <= 8192) {
 		return String.fromCharCode.apply(null, bytes as unknown as number[]);
 	}
