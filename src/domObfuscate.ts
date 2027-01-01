@@ -543,14 +543,27 @@ function rewriteHTMLCustomTags(
 		if (lt < 0) break;
 		if (lt + 1 >= n) break;
 
-		// HTML comment <!-- ... -->
+		// HTML comment <!-- ... --> (including abrupt <!-->, <!--->, and --!>)
 		if (
 			html.charCodeAt(lt + 1) === 33 &&
 			html.charCodeAt(lt + 2) === 45 &&
 			html.charCodeAt(lt + 3) === 45
 		) {
+			if (html.charCodeAt(lt + 4) === 62) {
+				i = lt + 5;
+				continue;
+			}
+			if (html.charCodeAt(lt + 4) === 45 && html.charCodeAt(lt + 5) === 62) {
+				i = lt + 6;
+				continue;
+			}
 			const end = html.indexOf('-->', lt + 4);
-			i = end < 0 ? n : end + 3;
+			const endBang = html.indexOf('--!>', lt + 4);
+			if (endBang >= 0 && (end < 0 || endBang < end)) {
+				i = endBang + 4;
+			} else {
+				i = end < 0 ? n : end + 3;
+			}
 			continue;
 		}
 		// Other <! ... > or <? ... >

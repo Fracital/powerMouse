@@ -45,7 +45,20 @@ function skipIgnorable(text: string, pos: number): number {
 			continue;
 		}
 		if (text.startsWith('<!--', pos)) {
+			if (text.charCodeAt(pos + 4) === 62) {
+				pos += 5;
+				continue;
+			}
+			if (text.charCodeAt(pos + 4) === 45 && text.charCodeAt(pos + 5) === 62) {
+				pos += 6;
+				continue;
+			}
 			const end = text.indexOf('-->', pos + 4);
+			const endBang = text.indexOf('--!>', pos + 4);
+			if (endBang >= 0 && (end < 0 || endBang < end)) {
+				pos = endBang + 4;
+				continue;
+			}
 			if (end < 0) return -1;
 			pos = end + 3;
 			continue;
