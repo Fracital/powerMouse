@@ -12824,6 +12824,7 @@ export class VirtualCanvasRenderingContext2D {
 			const dstRow = py * cw;
 			const linRow = (cy - gy0) * gdy;
 			const radDy = cy - gry1;
+			const radDySq = radDy * radDy;
 			const conicDy = cy - gcy;
 			for (let px = xStart; px <= xEnd; px++) {
 				const pIdx = dstRow + px;
@@ -12833,7 +12834,8 @@ export class VirtualCanvasRenderingContext2D {
 				if (kind === 'linear') {
 					t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
 				} else if (kind === 'radial') {
-					const dist = Math.hypot(cx - grx1, radDy);
+					const dxR = cx - grx1;
+					const dist = Math.sqrt(dxR * dxR + radDySq);
 					t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
 				} else {
 					let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
@@ -13042,6 +13044,7 @@ export class VirtualCanvasRenderingContext2D {
 				const dstRow = py * cw;
 				const linRow = (cy - gy0) * gdy;
 				const radDy = cy - gry1;
+				const radDySq = radDy * radDy;
 				const conicDy = cy - gcy;
 				for (let px = xStart; px <= xEndRaw; px++) {
 					const pIdx = dstRow + px;
@@ -13051,7 +13054,8 @@ export class VirtualCanvasRenderingContext2D {
 					if (kind === 'linear') {
 						t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
 					} else if (kind === 'radial') {
-						const dist = Math.hypot(cx - grx1, radDy);
+						const dxR = cx - grx1;
+					const dist = Math.sqrt(dxR * dxR + radDySq);
 						t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
 					} else {
 						let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
@@ -13248,6 +13252,7 @@ export class VirtualCanvasRenderingContext2D {
 			const dstRow = py * w;
 			const linRow = (sy - gy0) * gdy;
 			const radDy = sy - gry1;
+			const radDySq = radDy * radDy;
 			const conicDy = sy - gcy;
 			const patY = pat
 				? patRepeatY
@@ -13295,7 +13300,8 @@ export class VirtualCanvasRenderingContext2D {
 						if (kind === 'linear') {
 							t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
 						} else if (kind === 'radial') {
-							const dist = Math.hypot(cx - grx1, radDy);
+							const dxR = cx - grx1;
+					const dist = Math.sqrt(dxR * dxR + radDySq);
 							t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
 						} else {
 							let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
@@ -14330,6 +14336,7 @@ export class VirtualCanvasRenderingContext2D {
 			const dstRow = py * w;
 			const linRow = (cy - gy0) * gdy;
 			const radDy = cy - gry1;
+			const radDySq = radDy * radDy;
 			const conicDy = cy - gcy;
 			for (let px = minX; px <= maxX; px++) {
 				const pIdx = dstRow + px;
@@ -14350,7 +14357,8 @@ export class VirtualCanvasRenderingContext2D {
 				if (kind === 'linear') {
 					t = invLenSq > 0 ? ((cx - gx0) * gdx + linRow) * invLenSq : 0;
 				} else if (kind === 'radial') {
-					const dist = Math.hypot(cx - grx1, radDy);
+					const dxR = cx - grx1;
+					const dist = Math.sqrt(dxR * dxR + radDySq);
 					t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
 				} else {
 					let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
