@@ -14645,6 +14645,31 @@ export class VirtualCanvasRenderingContext2D {
 		const first = stops[0];
 		const last = stops[stopCount - 1];
 		const isTwoStop = stopCount === 2;
+		let multiLut: Uint32Array | null = null;
+		if (!isTwoStop) {
+			let allOpaque = true;
+			for (let s = 0; s < stopCount; s++) {
+				if (stops[s].color.a !== 1) {
+					allOpaque = false;
+					break;
+				}
+			}
+			if (allOpaque) {
+				multiLut = buildGradLut256(
+					stops,
+					(0xff000000 |
+						((first.color.b & 255) << 16) |
+						((first.color.g & 255) << 8) |
+						(first.color.r & 255)) >>>
+						0,
+					(0xff000000 |
+						((last.color.b & 255) << 16) |
+						((last.color.g & 255) << 8) |
+						(last.color.r & 255)) >>>
+						0,
+				);
+			}
+		}
 		const o0 = first.offset;
 		const o1 = last.offset;
 		const span01 = o1 - o0;
@@ -14735,6 +14760,13 @@ export class VirtualCanvasRenderingContext2D {
 					sg = (g0 + dgS * f + 0.5) | 0;
 					sb = (b0 + dbS * f + 0.5) | 0;
 					sa = a0 + daS * f;
+				} else if (multiLut) {
+					const ti = t * 255;
+					const sp = multiLut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+					sr = sp & 255;
+					sg = (sp >>> 8) & 255;
+					sb = (sp >>> 16) & 255;
+					sa = alpha;
 				} else {
 					sr = r1;
 					sg = g1;
