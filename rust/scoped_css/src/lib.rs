@@ -1517,6 +1517,7 @@ mod tests {
             assert!(out.css.contains(&format!(".cv-{i}")));
         }
     }
+
     #[test]
     fn deterministic_200_media_range_container_supports_prefers_fuzz() {
         let mut state: u32 = 0x2a3b_4c5d;
@@ -10824,6 +10825,126 @@ mod tests {
                 format!("{r1} .w1567-{i} {{ tab-size: calc(var(--ts, 0px) + 1rem);")
             } else {
                 format!("{r1} {r2} .w1567-{i} {{ font-kerning: normal; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_200_wave1573_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x1573_1573;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (forced-colors: active) { @supports (text-box-trim: both) { .k\\:9[data-n=\"\u{00f7}\u{263b}\"] { border-image-width: calc(var(--biw, calc(34px + 8px)) * 1); background: url(\"q\\27 r.svg\"); } } }",
+            "@container drawer33 (min-width: 360rem) { @layer skin33 { :is(.a33, .b33\\:33):where(.c33):has(> .d33) { outline-width: var(--ow, 22rem); } } }",
+            "@font-face { font-family: 'U1573'; src: url('u1573.woff2') format('woff2'); unicode-range: U+004F-0085, U+261F-2704; }",
+            ".bad\\:47[title=\"</style>\" i][data-t= { scroll-snap-margin: var(--ssm, calc(45vh + 33px)); }",
+            "/* unclosed </style> .skip45 { appearance: none; }",
+            ".eof[data-b=\"open { background: url('eof45",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w1573-{i} {{ scroll-snap-margin: calc(var(--ssm, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w1573-{i} {{ text-emphasis: dot; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_200_wave1579_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x1579_1579;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (prefers-contrast: more) { @supports (reading-flow: grid-rows) { .l\\:1[data-o=\"\u{00f8}\u{263c}\"] { border-inline-width: calc(var(--biw, calc(35px + 9px)) * 1); background: url(\"s\\27 t.svg\"); } } }",
+            "@container drawer34 (min-width: 368rem) { @layer skin34 { :is(.a34, .b34\\:34):where(.c34):has(> .d34) { outline-style: var(--os, solid); } } }",
+            "@font-face { font-family: 'U1579'; src: url('u1579.woff2') format('woff2'); unicode-range: U+0050-0086, U+2620-2705; }",
+            ".bad\\:48[title=\"</style>\" i][data-u= { scroll-margin-top: var(--smt, calc(46vh + 34px)); }",
+            "/* unclosed </style> .skip46 { isolation: isolate; }",
+            ".eof[data-c=\"open { background: url('eof46",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w1579-{i} {{ scroll-margin-top: calc(var(--smt, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w1579-{i} {{ line-break: strict; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_200_wave1585_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x1585_1585;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (prefers-reduced-motion: reduce) { @supports (scroll-timeline: --s) { .m\\:2[data-p=\"\u{00f9}\u{263d}\"] { border-block-width: calc(var(--bbw, calc(36px + 10px)) * 1); background: url(\"u\\27 v.svg\"); } } }",
+            "@container drawer35 (min-width: 376rem) { @layer skin35 { :is(.a35, .b35\\:35):where(.c35):has(> .d35) { outline-color: var(--oc, rebeccapurple); } } }",
+            "@font-face { font-family: 'U1585'; src: url('u1585.woff2') format('woff2'); unicode-range: U+0051-0087, U+2621-2706; }",
+            ".bad\\:49[title=\"</style>\" i][data-v= { scroll-margin-bottom: var(--smb, calc(47vh + 35px)); }",
+            "/* unclosed </style> .skip47 { contain: content; }",
+            ".eof[data-d=\"open { background: url('eof47",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w1585-{i} {{ scroll-margin-bottom: calc(var(--smb, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w1585-{i} {{ hyphens: auto; }}")
             };
             let mut cfg = default_cfg();
             cfg.scope_rem_units = (i & 1) == 0;
