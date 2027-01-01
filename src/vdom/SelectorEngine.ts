@@ -93,7 +93,7 @@ export interface ComplexSelector {
 
 export type Specificity = [number, number, number];
 
-const MAX_CACHE_SIZE = 512;
+const MAX_CACHE_SIZE = 2048;
 let selectorCache: Map<string, ComplexSelector[]> | null = null;
 
 const NTH_AN_B_RE = /^([+-]?\d+)?n([+-]\d+)?$/;
