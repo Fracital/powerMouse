@@ -2299,18 +2299,38 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 							// marker's for an attribute a hook dropped
 							ownKeys: (map) => {
 								const keys = Reflect.ownKeys(map);
-								return [
-									...new Set([
-										...visible().map((_, i) => String(i)),
-										...keys.flatMap((key): (string | symbol)[] => {
-											if (typeof key !== 'string') return [key];
-											if (isDigits(key) || isHidden(owner, key)) return [];
-											if (!isMarker(key)) return [key];
-											const base = key.slice(markerPrefix().length);
-											return keys.includes(base) ? [] : [base];
-										}),
-									]),
-								];
+								const visLen = visible().length;
+								const out: (string | symbol)[] = [];
+								const seen = new Set<string | symbol>();
+								for (let i = 0; i < visLen; i++) {
+									const idx = String(i);
+									seen.add(idx);
+									out.push(idx);
+								}
+								for (let i = 0; i < keys.length; i++) {
+									const key = keys[i];
+									if (typeof key !== 'string') {
+										if (!seen.has(key)) {
+											seen.add(key);
+											out.push(key);
+										}
+										continue;
+									}
+									if (isDigits(key) || isHidden(owner, key)) continue;
+									if (!isMarker(key)) {
+										if (!seen.has(key)) {
+											seen.add(key);
+											out.push(key);
+										}
+										continue;
+									}
+									const base = key.slice(markerPrefix().length);
+									if (!keys.includes(base) && !seen.has(base)) {
+										seen.add(base);
+										out.push(base);
+									}
+								}
+								return out;
 							},
 						});
 						views.set(view, { map, owner, visible, named });

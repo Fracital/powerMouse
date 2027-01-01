@@ -2077,16 +2077,22 @@ class DirectLoaderImpl implements DirectLoader {
 						{ url: resolvedUrl, method: 'GET', headers, signal },
 						async (entry) => {
 							const entryUrl = entry.finalUrl || bundleUrl;
+							let entryParsedUrl: URL | null | undefined;
 							for (const [hk, hv] of entry.headers) {
 								if (
 									hv &&
 									hk.length === 10 &&
 									(hk === 'set-cookie' || hk.toLowerCase() === 'set-cookie')
 								) {
-									try {
-										this.cookies.setFromHeader(new URL(entryUrl), hv, false);
-									} catch {
-										// ignore malformed cookie URL
+									if (entryParsedUrl === undefined) {
+										try {
+											entryParsedUrl = new URL(entryUrl);
+										} catch {
+											entryParsedUrl = null;
+										}
+									}
+									if (entryParsedUrl) {
+										this.cookies.setFromHeader(entryParsedUrl, hv, false);
 									}
 								}
 							}

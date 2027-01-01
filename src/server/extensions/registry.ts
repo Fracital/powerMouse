@@ -436,18 +436,33 @@ function siteAccessOf(kept: unknown): SiteAccess {
 
 /** the sites a manifest asks for: its host permissions and its content scripts' matches */
 function requestedHosts(manifest: Manifest): string[] {
-	const isHost = (pattern: unknown): pattern is string =>
-		typeof pattern === 'string' &&
-		(pattern === '<all_urls>' || pattern.includes('://'));
-	return [
-		...new Set([
-			...(manifest.host_permissions ?? []).filter(isHost),
-			...(manifest.permissions ?? []).filter(isHost),
-			...(manifest.content_scripts ?? []).flatMap((script) =>
-				(script.matches ?? []).filter(isHost),
-			),
-		]),
-	];
+	const seen = new Set<string>();
+	const addHost = (pattern: unknown) => {
+		if (
+			typeof pattern === 'string' &&
+			(pattern === '<all_urls>' || pattern.includes('://'))
+		) {
+			seen.add(pattern);
+		}
+	};
+	const hostPerms = manifest.host_permissions;
+	if (hostPerms) {
+		for (let i = 0; i < hostPerms.length; i++) addHost(hostPerms[i]);
+	}
+	const perms = manifest.permissions;
+	if (perms) {
+		for (let i = 0; i < perms.length; i++) addHost(perms[i]);
+	}
+	const scripts = manifest.content_scripts;
+	if (scripts) {
+		for (let i = 0; i < scripts.length; i++) {
+			const matches = scripts[i].matches;
+			if (matches) {
+				for (let j = 0; j < matches.length; j++) addHost(matches[j]);
+			}
+		}
+	}
+	return [...seen];
 }
 
 const STORAGE_AREAS = ['local', 'sync', 'session', 'managed'];

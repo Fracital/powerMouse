@@ -467,13 +467,25 @@ export function rankAndGroup(
 		{ key: 'default', rows: [defaultRow(query, opts)] },
 	];
 	const byKind = new Map<SuggestionKind, Suggestion[]>();
-	for (const r of rows) byKind.set(r.kind, [...(byKind.get(r.kind) ?? []), r]);
+	for (const r of rows) {
+		let bucket = byKind.get(r.kind);
+		if (!bucket) {
+			bucket = [];
+			byKind.set(r.kind, bucket);
+		}
+		bucket.push(r);
+	}
 	// Rows arrive best first, so a group's first row is its best; order the groups by it.
 	for (const [kind, list] of [...byKind.entries()].sort(
 		(a, b) => b[1][0].score - a[1][0].score,
 	))
 		groups.push({ key: kind, rows: list });
-	return { groups, rows: groups.flatMap((g) => g.rows) };
+	const flat: Suggestion[] = [];
+	for (let i = 0; i < groups.length; i++) {
+		const gr = groups[i].rows;
+		for (let j = 0; j < gr.length; j++) flat.push(gr[j]);
+	}
+	return { groups, rows: flat };
 }
 
 export interface PickParts {
@@ -513,5 +525,10 @@ export function topPicks(parts: PickParts): Ranked {
 		left -= rows.length;
 		if (rows.length) groups.push({ key, rows });
 	}
-	return { groups, rows: groups.flatMap((g) => g.rows) };
+	const flat: Suggestion[] = [];
+	for (let i = 0; i < groups.length; i++) {
+		const gr = groups[i].rows;
+		for (let j = 0; j < gr.length; j++) flat.push(gr[j]);
+	}
+	return { groups, rows: flat };
 }
