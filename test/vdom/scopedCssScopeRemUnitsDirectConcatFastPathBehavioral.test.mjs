@@ -41,19 +41,18 @@ test('ScopedCSS scopeRemUnitsInValue uses direct string concatenation with exact
 	assert.match(fnBody, /let out = '';/);
 	assert.doesNotMatch(fnBody, /const parts: string\[\] = \[\];/);
 
-	const oldSrc = newSrc
+	const oldFnBody = fnBody
+		.replace("let out = '';", 'const parts: string[] = [];')
 		.replace(
-			/(export function scopeRemUnitsInValue[\s\S]*?)let out = '';/,
-			'$1const parts: string[] = [];',
-		)
-		.replace(
-			/out \+=\s*value\.slice\(lastCopy, numStart\) \+\s*'calc\(' \+\s*numText \+\s*' \* ' \+\s*remBase \+\s*'\)';/,
+			/out\s*\+=\s*value\.slice\(lastCopy,\s*numStart\)\s*\+\s*'calc\('\s*\+\s*numText\s*\+\s*' \* '\s*\+\s*remBase\s*\+\s*'\)';/,
 			'parts.push(value.slice(lastCopy, numStart), `calc(${numText} * ${remBase})`);',
 		)
 		.replace(
 			/if \(lastCopy === 0\) return value;\s*return lastCopy < len \? out \+ value\.slice\(lastCopy\) : out;/,
 			"if (parts.length === 0) return value;\n\tif (lastCopy < len) parts.push(value.slice(lastCopy));\n\treturn parts.join('');",
 		);
+	assert.doesNotMatch(oldFnBody, /\bout\b/);
+	const oldSrc = newSrc.slice(0, fnStart) + oldFnBody + newSrc.slice(fnEnd);
 
 	const newFn = await loadFn(newSrc);
 	const oldFn = await loadFn(oldSrc);
