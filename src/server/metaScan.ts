@@ -117,16 +117,23 @@ const matchesCloseTag = (
 	);
 };
 
-const HAS_META_RE = /<meta(?:\s|\/|>|$)/i;
+const HAS_META_G = /<meta(?:\s|\/|>|$)/gi;
 
 export function collectMetaTags(markup: string): string[] {
 	const tags: string[] = [];
 	const len = markup.length;
-	if (len === 0 || !HAS_META_RE.test(markup)) return tags;
+	if (len === 0) return tags;
+	let lastMeta = -1;
+	HAS_META_G.lastIndex = 0;
+	let m: RegExpExecArray | null;
+	while ((m = HAS_META_G.exec(markup)) !== null) {
+		lastMeta = m.index;
+	}
+	if (lastMeta === -1) return tags;
 	let i = 0;
-	while (i < len) {
+	while (i <= lastMeta) {
 		const lt = markup.indexOf('<', i);
-		if (lt === -1) break;
+		if (lt === -1 || lt > lastMeta) break;
 		const c1 = markup.charCodeAt(lt + 1);
 		if (c1 === 33) {
 			if (
