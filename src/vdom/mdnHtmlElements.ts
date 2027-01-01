@@ -183,6 +183,25 @@ function normalizeCrossOrigin(raw: string | null): string | null {
 	return 'anonymous';
 }
 
+const REFERRER_POLICIES = new Set([
+	'no-referrer',
+	'no-referrer-when-downgrade',
+	'same-origin',
+	'origin',
+	'strict-origin',
+	'origin-when-cross-origin',
+	'strict-origin-when-cross-origin',
+	'unsafe-url',
+]);
+
+function getReferrerPolicy(raw: string | null): string {
+	if (!raw) return '';
+	const lower = raw.replace(/[A-Z]/g, (ch) =>
+		String.fromCharCode(ch.charCodeAt(0) + 32),
+	);
+	return REFERRER_POLICIES.has(lower) ? lower : '';
+}
+
 function setBooleanAttribute(
 	el: VirtualElement,
 	name: string,
@@ -1848,7 +1867,7 @@ export class VirtualHTMLAnchorElement extends VirtualHTMLElement {
 	}
 
 	get referrerPolicy(): string {
-		return this.getAttribute('referrerpolicy') ?? '';
+		return getReferrerPolicy(this.getAttribute('referrerpolicy'));
 	}
 
 	set referrerPolicy(value: string) {
@@ -3699,7 +3718,7 @@ export class VirtualHTMLImageElement extends VirtualHTMLElement {
 	}
 
 	get referrerPolicy(): string {
-		return this.getAttribute('referrerpolicy') ?? '';
+		return getReferrerPolicy(this.getAttribute('referrerpolicy'));
 	}
 
 	set referrerPolicy(value: string) {
@@ -3817,7 +3836,7 @@ export class VirtualHTMLScriptElement extends VirtualHTMLElement {
 	}
 
 	get referrerPolicy(): string {
-		return this._getAttributeInternal('referrerpolicy') ?? '';
+		return getReferrerPolicy(this._getAttributeInternal('referrerpolicy'));
 	}
 
 	set referrerPolicy(value: string) {
@@ -3901,7 +3920,7 @@ export class VirtualHTMLLinkElement extends VirtualHTMLElement {
 	}
 
 	get referrerPolicy(): string {
-		return this.getAttribute('referrerpolicy') ?? '';
+		return getReferrerPolicy(this.getAttribute('referrerpolicy'));
 	}
 
 	set referrerPolicy(value: string) {
@@ -4212,7 +4231,7 @@ export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
 	}
 
 	get referrerPolicy(): string {
-		return this._getAttributeInternal('referrerpolicy') ?? '';
+		return getReferrerPolicy(this._getAttributeInternal('referrerpolicy'));
 	}
 
 	set referrerPolicy(value: string) {

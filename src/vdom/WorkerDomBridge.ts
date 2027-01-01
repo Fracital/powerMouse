@@ -9736,12 +9736,17 @@ export function installWorkerDomGlobals(
 		observe(el: VirtualElement, observeOptions?: { box?: string }): void {
 			if (!el || !(el instanceof VirtualElement)) return;
 			const rawBox = observeOptions?.box;
-			const boxType =
-				rawBox === 'border-box' ||
-				rawBox === 'device-pixel-content-box' ||
-				rawBox === 'content-box'
-					? rawBox
-					: 'content-box';
+			if (
+				rawBox !== undefined &&
+				rawBox !== 'content-box' &&
+				rawBox !== 'border-box' &&
+				rawBox !== 'device-pixel-content-box'
+			) {
+				throw new TypeError(
+					`Failed to execute 'observe' on 'ResizeObserver': The provided value '${String(rawBox)}' is not a valid enum value of type ResizeObserverBoxOptions.`,
+				);
+			}
+			const boxType = rawBox ?? 'content-box';
 			this.targetBoxes.set(el, boxType);
 			const isNew = !this.targets.has(el);
 			this.targets.add(el);
