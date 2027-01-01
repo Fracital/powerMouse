@@ -14392,6 +14392,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2648_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2648_2648;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<nav><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s148\"></slot></template></dialog></nav>",
+			"<strong data-m542=\"&#xD83D;&#xDF58;&#xDFF3;&#x110123;&amp;&lt;&gt;&quot;&apos;\" data-n542=\"\u{021d}\u{272f}\u{1f758}\"></strong>",
+			"<area shape=\"circle\" coords=\"2,2,3\"/><data value=\"2648\">v148</data><link rel=\"icon\" href=\"/n.ico\"/><input type=\"url\"/><meta name=\"author\"/>",
+			"<svg><g><line x1=\"2\" y1=\"3\" x2=\"9\" y2=\"7\" stroke=\"olive\" fill=\"none\"/></g></svg>",
+			"<script>const r1048=\"</script><noscript></noscript>\";</script><style>td{content:\"</style>\"}</style>",
+			"<textarea><u>raw1048</u></textarea><title>t148</title><iframe srcdoc=\"<s>s1048</s>\"></iframe>",
+			"<param name=\"open&#x148",
+			"</nav",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
