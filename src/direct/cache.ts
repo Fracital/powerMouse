@@ -81,11 +81,18 @@ export class DirectCache {
 	}
 
 	private evictToBudget(reserve = 0): void {
-		while (this.totalBytes + reserve > this.maxBytes && this.entries.size) {
-			const oldest = this.entries.keys().next().value;
-			if (oldest === undefined) break;
-			this.delete(oldest);
+		if (this.totalBytes + reserve <= this.maxBytes || !this.entries.size) {
+			return;
 		}
+		for (const [oldest, entry] of this.entries) {
+			revokeSafe(entry.blobUrl);
+			revokeSafe(entry.scriptBlobUrl);
+			this.totalBytes -= entry.size;
+			this.entries.delete(oldest);
+			if (this.totalBytes + reserve <= this.maxBytes) break;
+		}
+		this.statsData.bytesCached = this.totalBytes;
+		this.statsData.entries = this.entries.size;
 	}
 
 	set(url: string, entry: CachedResponse, maxAgeMs?: number): void {

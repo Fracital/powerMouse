@@ -270,8 +270,12 @@ export function registerNetworkRuntimeDomains(
 
 	const storeRemoteObject = (value: unknown, group?: string): string => {
 		if (remoteObjects.size >= maxRemoteObjects) {
-			const oldest = remoteObjects.keys().next().value;
-			if (oldest !== undefined) remoteObjects.delete(oldest);
+			let evicted = 0;
+			const batch = Math.max(1, maxRemoteObjects >> 3);
+			for (const oldest of remoteObjects.keys()) {
+				remoteObjects.delete(oldest);
+				if (++evicted >= batch) break;
+			}
 		}
 		const objectId = `stomp-obj-${nextObjectSeq++}`;
 		remoteObjects.set(objectId, { value, group });
@@ -291,8 +295,12 @@ export function registerNetworkRuntimeDomains(
 
 	const cacheBody = (requestId: string, body: NetworkResponseBody) => {
 		if (cachedBodies.size >= maxCachedBodies && !cachedBodies.has(requestId)) {
-			const oldest = cachedBodies.keys().next().value;
-			if (oldest !== undefined) cachedBodies.delete(oldest);
+			let evicted = 0;
+			const batch = Math.max(1, maxCachedBodies >> 3);
+			for (const oldest of cachedBodies.keys()) {
+				cachedBodies.delete(oldest);
+				if (++evicted >= batch) break;
+			}
 		}
 		cachedBodies.set(requestId, body);
 	};

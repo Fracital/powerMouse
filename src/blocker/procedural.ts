@@ -56,8 +56,12 @@ function testOf(arg: string, whole = false): Test {
 				compiled = null;
 			}
 			if (testRegexCache.size >= TEST_REGEX_CACHE_MAX) {
-				const oldest = testRegexCache.keys().next().value;
-				if (oldest !== undefined) testRegexCache.delete(oldest);
+				let evicted = 0;
+				const batch = Math.max(1, TEST_REGEX_CACHE_MAX >> 3);
+				for (const oldest of testRegexCache.keys()) {
+					testRegexCache.delete(oldest);
+					if (++evicted >= batch) break;
+				}
 			}
 			testRegexCache.set(arg, compiled);
 			return compiled ? (text) => compiled.test(text) : () => false;

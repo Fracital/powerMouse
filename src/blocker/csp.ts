@@ -161,8 +161,12 @@ export function carriedCsp(directives: string): string | null {
 	}
 	const result = kept || null;
 	if (carriedCspCache.size >= CARRIED_CSP_CACHE_MAX) {
-		const oldest = carriedCspCache.keys().next().value;
-		if (oldest !== undefined) carriedCspCache.delete(oldest);
+		let evicted = 0;
+		const batch = Math.max(1, CARRIED_CSP_CACHE_MAX >> 3);
+		for (const oldest of carriedCspCache.keys()) {
+			carriedCspCache.delete(oldest);
+			if (++evicted >= batch) break;
+		}
 	}
 	carriedCspCache.set(directives, result);
 	return result;
