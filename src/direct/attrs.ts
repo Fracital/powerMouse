@@ -158,20 +158,26 @@ export function httpOriginOf(url: string): string {
 	if (hostStart) {
 		let end = hostStart;
 		let ok = true;
+		let hasDash = false;
 		let lastDot = hostStart - 1;
 		while (end < len) {
 			const c = url.charCodeAt(end);
 			if (c === 47 || c === 63 || c === 35) break;
 			if (c === 46) lastDot = end;
-			else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45)) {
+			else if (c === 45) hasDash = true;
+			else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) {
 				ok = false;
 				break;
 			}
 			end++;
 		}
 		if (ok && end > hostStart && lastDot + 1 < end) {
+			if (hasDash) {
+				const xn = url.indexOf('xn--', hostStart);
+				if (xn !== -1 && xn < end) ok = false;
+			}
 			const tld0 = url.charCodeAt(lastDot + 1);
-			if (tld0 >= 97 && tld0 <= 122)
+			if (ok && tld0 >= 97 && tld0 <= 122)
 				return end === len ? url : url.slice(0, end);
 		}
 	}
