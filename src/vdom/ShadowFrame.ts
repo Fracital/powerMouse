@@ -5382,7 +5382,11 @@ export class ShadowFrame {
 		let reqHref = '';
 		const cleanHeaders: Array<[string, string]> = [];
 		for (const [k, v] of entry.headers) {
-			if (k.length === 19 && k.toLowerCase() === 'x-stomp-request-url') {
+			if (
+				k.length === 19 &&
+				(k === 'x-stomp-request-url' ||
+					k.toLowerCase() === 'x-stomp-request-url')
+			) {
 				if (v && !reqHref) {
 					reqHref = normalizeEdgeBundleUrl(v, this.urlValue);
 				}

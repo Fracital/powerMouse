@@ -437,10 +437,20 @@ function isAdContainerId(id: string): boolean {
 		);
 	}
 	if (c0 === 100) {
-		return len >= 10 && id.slice(0, 10).toLowerCase() === 'div-gpt-ad';
+		return (
+			len >= 10 &&
+			(id.charCodeAt(1) | 32) === 105 &&
+			(id.startsWith('div-gpt-ad') ||
+				id.slice(0, 10).toLowerCase() === 'div-gpt-ad')
+		);
 	}
 	if (c0 === 103) {
-		return len >= 17 && id.slice(0, 17).toLowerCase() === 'google_ads_iframe';
+		return (
+			len >= 17 &&
+			(id.charCodeAt(1) | 32) === 111 &&
+			(id.startsWith('google_ads_iframe') ||
+				id.slice(0, 17).toLowerCase() === 'google_ads_iframe')
+		);
 	}
 	return false;
 }

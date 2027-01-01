@@ -7295,7 +7295,10 @@ export class VdomWorkerRuntime {
 			const part = meta.slice(start, end);
 			const trimmed = part.trim();
 			if (trimmed) {
-				if (trimmed.length === 6 && trimmed.toLowerCase() === 'base64') {
+				if (
+					trimmed.length === 6 &&
+					(trimmed === 'base64' || trimmed.toLowerCase() === 'base64')
+				) {
 					isBase64 = true;
 				} else {
 					contentType = contentType ? `${contentType};${part}` : part;
