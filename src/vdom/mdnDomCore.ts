@@ -611,9 +611,11 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 
 	getNamedItem(qualifiedName: string): VirtualAttr | null {
 		this._syncFromElement();
-		const key = this._element
-			? String(qualifiedName).toLowerCase()
-			: String(qualifiedName);
+		const raw = String(qualifiedName);
+		const isHtml =
+			this._element !== null &&
+			this._element.namespaceURI === 'http://www.w3.org/1999/xhtml';
+		const key = isHtml ? raw.toLowerCase() : raw;
 		return this._attrs.get(key) ?? null;
 	}
 
