@@ -187,13 +187,17 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 
 /** every extension, enabled ones first (getAll's order) */
 async function everyExtension(registry: ExtensionRegistry): Promise<Loaded[]> {
-	const loaded = (await registry.list())
-		.map((info) => registry.get(info.id))
-		.filter((item): item is Loaded => !!item);
-	return [
-		...loaded.filter((item) => item.record.enabled),
-		...loaded.filter((item) => !item.record.enabled),
-	];
+	const list = await registry.list();
+	const enabled: Loaded[] = [];
+	const disabled: Loaded[] = [];
+	for (let i = 0; i < list.length; i++) {
+		const item = registry.get(list[i].id);
+		if (!item) continue;
+		if (item.record.enabled) enabled.push(item);
+		else disabled.push(item);
+	}
+	for (let i = 0; i < disabled.length; i++) enabled.push(disabled[i]);
+	return enabled;
 }
 
 /** the registry ICANN suffix of a host, '' for none (permission_message_util GetDistinctHosts) */

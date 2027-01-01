@@ -181,20 +181,28 @@ function matchesAttr(arg: string): Step {
 
 function upward(arg: string): Step {
 	const levels = /^\d+$/.test(arg.trim()) ? Number(arg) : null;
-	return (nodes, dom) => {
-		const out = new Set<Element>();
-		for (const node of nodes ?? []) {
+	const find = (node: Element, dom: Dom): Element | null => {
+		if (levels !== null) {
 			let found: Element | null = node;
-			if (levels !== null)
-				for (let i = 0; i < levels && found; i++) found = dom.parent(found);
-			else {
-				const parent = dom.parent(node);
-				try {
-					found = parent ? dom.closest(parent, arg) : null;
-				} catch (error) {
-					found = null;
-				}
-			}
+			for (let i = 0; i < levels && found; i++) found = dom.parent(found);
+			return found;
+		}
+		const parent = dom.parent(node);
+		try {
+			return parent ? dom.closest(parent, arg) : null;
+		} catch (error) {
+			return null;
+		}
+	};
+	return (nodes, dom) => {
+		if (!nodes || nodes.length === 0) return [];
+		if (nodes.length === 1) {
+			const found = find(nodes[0], dom);
+			return found ? [found] : [];
+		}
+		const out = new Set<Element>();
+		for (let i = 0; i < nodes.length; i++) {
+			const found = find(nodes[i], dom);
 			if (found) out.add(found);
 		}
 		return [...out];

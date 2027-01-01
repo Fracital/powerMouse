@@ -7700,6 +7700,10 @@ export class VirtualHTMLOutputElement extends VirtualHTMLElement {
 	private _customValidity = '';
 	private _validity: VirtualValidityState | null = null;
 
+	get labels(): VirtualHTMLElement[] {
+		return findLabelsForElement(this);
+	}
+
 	get form(): VirtualHTMLFormElement | null {
 		return resolveFormOwner(this);
 	}
