@@ -465,7 +465,6 @@ function requestedHosts(manifest: Manifest): string[] {
 	return [...seen];
 }
 
-const STORAGE_AREAS = ['local', 'sync', 'session', 'managed'];
 const ICON_INLINE_MAX = 64 * 1024;
 /** permissions that let an extension's code into pages it has host access to */
 const INJECTING = ['scripting', 'tabs', 'activeTab'];
@@ -2570,7 +2569,12 @@ export class ExtensionRegistry {
 	): Promise<unknown> {
 		await this.ready();
 		const loaded = this.#found(id);
-		if (!STORAGE_AREAS.includes(area))
+		if (
+			area !== 'local' &&
+			area !== 'sync' &&
+			area !== 'session' &&
+			area !== 'managed'
+		)
 			throw new ExtensionError(
 				'bad-source',
 				`There is no storage area ${area}.`,

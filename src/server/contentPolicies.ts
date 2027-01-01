@@ -1,5 +1,4 @@
 import {
-	CODE_DIRECTIVES,
 	FALLBACK,
 	governing,
 	governsWorkerRequests,
@@ -434,7 +433,12 @@ export function refusingPolicies(
 		document = creator ? policiesOf(creator, null, creatorOf) : null;
 	}
 	if (!document) return { policies: EMPTY_POLICIES, worker };
-	const isCode = CODE_DIRECTIVES.includes(directive);
+	const isCode =
+		directive === 'script-src-elem' ||
+		directive === 'script-src-attr' ||
+		directive === 'style-src-elem' ||
+		directive === 'style-src-attr' ||
+		directive === 'script-src';
 	const list = document.policies;
 	let policies: Policy[] | null = null;
 	for (let i = 0; i < list.length; i++) {

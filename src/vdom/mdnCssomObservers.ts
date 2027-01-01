@@ -3005,6 +3005,9 @@ const SUPPORTED_PERFORMANCE_ENTRY_TYPES: readonly string[] = Object.freeze([
 	'paint',
 	'resource',
 ]);
+const SUPPORTED_PERFORMANCE_ENTRY_TYPES_SET = new Set<string>(
+	SUPPORTED_PERFORMANCE_ENTRY_TYPES,
+);
 
 export class VirtualPerformanceObserver {
 	get [Symbol.toStringTag](): string {
@@ -3055,7 +3058,7 @@ export class VirtualPerformanceObserver {
 			this._observedTypes.clear();
 			for (const t of entryTypes) {
 				const name = String(t);
-				if (SUPPORTED_PERFORMANCE_ENTRY_TYPES.includes(name)) {
+				if (SUPPORTED_PERFORMANCE_ENTRY_TYPES_SET.has(name)) {
 					this._observedTypes.add(name);
 				}
 			}
@@ -3067,7 +3070,7 @@ export class VirtualPerformanceObserver {
 			}
 			this._mode = 'single';
 			const name = String(type);
-			if (SUPPORTED_PERFORMANCE_ENTRY_TYPES.includes(name)) {
+			if (SUPPORTED_PERFORMANCE_ENTRY_TYPES_SET.has(name)) {
 				this._observedTypes.add(name);
 			}
 		}
