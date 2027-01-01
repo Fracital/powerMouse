@@ -28,14 +28,46 @@ export function extensionURL(id: string, path = ''): string {
  */
 export const EXTENSION_INITIATOR = 'x-stomp-extension-initiator';
 
+const isExtIdAt = (text: string, offset: number): boolean => {
+	if (text.length < offset + 32) return false;
+	for (let i = offset; i < offset + 32; i++) {
+		const c = text.charCodeAt(i);
+		if (c < 97 || c > 112) return false;
+	}
+	return true;
+};
+
+const isCleanExtRest = (text: string, start: number): boolean => {
+	const len = text.length;
+	for (let i = start; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96
+		)
+			return false;
+		if (c === 46 && (i === start || text.charCodeAt(i - 1) === 47)) {
+			const next = i + 1 < len ? text.charCodeAt(i + 1) : 47;
+			if (next === 47 || next === 63 || next === 35) return false;
+			if (next === 46) {
+				const next2 = i + 2 < len ? text.charCodeAt(i + 2) : 47;
+				if (next2 === 47 || next2 === 63 || next2 === 35) return false;
+			}
+		}
+	}
+	return true;
+};
+
 /** the extension a host is the origin of, or null */
 export function extensionOfHost(host: string): string | null {
 	if (host.length !== 40 || !host.endsWith(EXTENSION_HOST_SUFFIX)) return null;
-	for (let i = 0; i < 32; i++) {
-		const c = host.charCodeAt(i);
-		if (c < 97 || c > 112) return null;
-	}
-	return host.slice(0, 32);
+	return isExtIdAt(host, 0) ? host.slice(0, 32) : null;
 }
 
 /** the extension a URL (emulated or chrome-extension:) belongs to, or null */
@@ -44,8 +76,24 @@ export function extensionOfURL(url: string): string | null {
 	const c0 = url.charCodeAt(0);
 	if (c0 === 99 || c0 === 67) {
 		if (url.length < 51) return null;
+		if (
+			c0 === 99 &&
+			url.startsWith('chrome-extension://') &&
+			isExtIdAt(url, 19) &&
+			(url.length === 51 || url.charCodeAt(51) === 47)
+		) {
+			return url.slice(19, 51);
+		}
 		const chrome = CHROME_URL.exec(url);
 		return chrome ? chrome[1].toLowerCase() : null;
+	}
+	if (c0 === 104 && url.startsWith('https://') && isExtIdAt(url, 8)) {
+		if (url.startsWith(EXTENSION_HOST_SUFFIX, 40)) {
+			if (url.length === 48) return url.slice(8, 40);
+			const sep = url.charCodeAt(48);
+			if (sep === 47 || sep === 63 || sep === 35) return url.slice(8, 40);
+			if (sep === 58) return null;
+		}
 	}
 	if ((c0 !== 104 && c0 !== 72) || !EXTENSION_SUFFIX_RE.test(url)) return null;
 	try {
@@ -71,6 +119,17 @@ export function resolveExtensionURL(url: string): string {
 export function displayExtensionURL(url: string): string {
 	if (url.length < 48) return url;
 	const c0 = url.charCodeAt(0);
+	if (
+		c0 === 104 &&
+		url.startsWith('https://') &&
+		isExtIdAt(url, 8) &&
+		url.startsWith(EXTENSION_HOST_SUFFIX, 40)
+	) {
+		if (url.length === 48) return `chrome-extension://${url.slice(8, 40)}/`;
+		if (url.charCodeAt(48) === 47 && isCleanExtRest(url, 48)) {
+			return `chrome-extension://${url.slice(8, 40)}${url.slice(48)}`;
+		}
+	}
 	if ((c0 !== 104 && c0 !== 72) || !EXTENSION_SUFFIX_RE.test(url)) return url;
 	try {
 		const parsed = new URL(url);
@@ -101,6 +160,9 @@ export function displayExtensionOrigin(origin: string): string {
 export function chromeExtensionURL(id: string, path: unknown): string {
 	const raw = String(path ?? '');
 	const trimmed = raw.charCodeAt(0) === 47 ? raw.slice(1) : raw;
+	if (id.length === 32 && isExtIdAt(id, 0) && isCleanExtRest(trimmed, 0)) {
+		return `chrome-extension://${id}/${trimmed}`;
+	}
 	const url = `chrome-extension://${id}/${trimmed}`;
 	try {
 		return new URL(url).href;
