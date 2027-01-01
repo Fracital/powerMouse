@@ -117,6 +117,15 @@ function writeValue(w: CborBuf, value: CBORValue): void {
 	}
 	if (value instanceof Map) {
 		const base = w.pos;
+		if (value.size <= 1) {
+			w.writeHead(5, value.size);
+			if (value.size === 1) {
+				const [key, item] = value.entries().next().value!;
+				writeValue(w, key);
+				writeValue(w, item);
+			}
+			return;
+		}
 		const spans: [number, number, number][] = new Array(value.size);
 		let idx = 0;
 		for (const [key, item] of value) {

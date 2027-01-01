@@ -578,13 +578,20 @@ export type SourcesMatch = (
 export function markedPolicy(text: string, mark: string): string {
 	// (in a directive of 'none' the mark would void it, and Chrome says so:
 	// one of sources takes it where there is one)
-	const directives = text.split('; ');
-	const index = Math.max(
-		0,
-		directives.findIndex((directive) => !directive.endsWith(" 'none'")),
-	);
-	directives[index] += ` ${mark}:`;
-	return directives.join('; ');
+	let pos = 0;
+	const len = text.length;
+	let firstEnd = -1;
+	while (true) {
+		const sep = text.indexOf('; ', pos);
+		const end = sep === -1 ? len : sep;
+		if (firstEnd === -1) firstEnd = end;
+		if (!text.endsWith(" 'none'", end)) {
+			return `${text.slice(0, end)} ${mark}:${text.slice(end)}`;
+		}
+		if (sep === -1) break;
+		pos = sep + 2;
+	}
+	return `${text.slice(0, firstEnd)} ${mark}:${text.slice(firstEnd)}`;
 }
 
 /**
@@ -758,7 +765,56 @@ const NEEDED_TEXT = 'allow-same-origin allow-scripts';
  */
 export function realSandbox(value: string): string {
 	if (!value) return NEEDED_TEXT;
+	const len = value.length;
+	let first = '';
+	let seen: Set<string> | undefined;
+	let out = '';
+	let pos = 0;
+	while (pos < len) {
+		while (pos < len) {
+			const c = value.charCodeAt(pos);
+			if (c >= 128) return realSandboxSlow(value);
+			if (!isAsciiWs(c)) break;
+			pos++;
+		}
+		if (pos >= len) break;
+		const tokStart = pos;
+		while (pos < len) {
+			const c = value.charCodeAt(pos);
+			if (c >= 128) return realSandboxSlow(value);
+			if (isAsciiWs(c)) break;
+			pos++;
+		}
+		const token = value.slice(tokStart, pos).toLowerCase();
+		if (
+			token === 'allow-top-navigation' ||
+			token === 'allow-top-navigation-by-user-activation' ||
+			token === 'allow-top-navigation-to-custom-protocols' ||
+			token === 'allow-same-origin' ||
+			token === 'allow-scripts'
+		)
+			continue;
+		if (!first) {
+			first = token;
+			out = token + ' ';
+			continue;
+		}
+		if (token === first) continue;
+		if (seen) {
+			if (seen.has(token)) continue;
+		} else {
+			seen = new Set<string>();
+			seen.add(first);
+		}
+		seen.add(token);
+		out += token + ' ';
+	}
+	return out ? out + NEEDED_TEXT : NEEDED_TEXT;
+}
+
+function realSandboxSlow(value: string): string {
 	const parts = value.split(WS_RE);
+	let first = '';
 	let seen: Set<string> | undefined;
 	let out = '';
 	for (let i = 0; i < parts.length; i++) {
@@ -773,10 +829,17 @@ export function realSandbox(value: string): string {
 			token === 'allow-scripts'
 		)
 			continue;
+		if (!first) {
+			first = token;
+			out = token + ' ';
+			continue;
+		}
+		if (token === first) continue;
 		if (seen) {
 			if (seen.has(token)) continue;
 		} else {
 			seen = new Set<string>();
+			seen.add(first);
 		}
 		seen.add(token);
 		out += token + ' ';

@@ -746,13 +746,16 @@ export function runCeremony(
 		)
 			return refused();
 		const allowed = options.allow.map(toBase64URL);
-		const candidates = (await heldFor(ceremony.rpId))
-			.filter((credential) =>
-				allowed.length
-					? allowed.includes(credential.id)
-					: credential.discoverable,
-			)
-			.sort((a, b) => (b.lastUsed ?? b.created) - (a.lastUsed ?? a.created));
+		const candidates = (await heldFor(ceremony.rpId)).filter((credential) =>
+			allowed.length
+				? allowed.includes(credential.id)
+				: credential.discoverable,
+		);
+		if (candidates.length > 1) {
+			candidates.sort(
+				(a, b) => (b.lastUsed ?? b.created) - (a.lastUsed ?? a.created),
+			);
+		}
 		const answer = await ask({
 			type: 'get',
 			credentials: candidates.map(describe),
