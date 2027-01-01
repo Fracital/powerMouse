@@ -4977,7 +4977,12 @@ export class VirtualCanvasRenderingContext2D {
 			return;
 		}
 
-		const srcBuf = image.getPixelBuffer();
+		const rawSrcBuf = image.getPixelBuffer();
+		const dstBufCurrent = this.canvas.getPixelBuffer();
+		const srcBuf =
+			image === this.canvas || rawSrcBuf.buffer === dstBufCurrent.buffer
+				? rawSrcBuf.slice()
+				: rawSrcBuf;
 		const imgW = image.width;
 		const imgH = image.height;
 		const cw = this.canvas.width;
