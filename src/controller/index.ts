@@ -8751,9 +8751,14 @@ export class StompController extends EventTarget {
 									transportClose(closeCode, closeReason);
 									return;
 								}
-								while (pendingSends.length > 0) {
-									const next = pendingSends.shift()!;
-									transportSend(next);
+								let head = 0;
+								while (head < pendingSends.length) {
+									transportSend(pendingSends[head++]);
+								}
+								if (head >= pendingSends.length) {
+									pendingSends.length = 0;
+								} else if (head > 0) {
+									pendingSends.splice(0, head);
 								}
 								hot.onopen = onopen;
 								hot.onmessage = forwardWsMessage;
@@ -8787,9 +8792,14 @@ export class StompController extends EventTarget {
 							transportClose(closeCode, closeReason);
 							return;
 						}
-						while (pendingSends.length > 0) {
-							const next = pendingSends.shift()!;
-							transportSend(next);
+						let head = 0;
+						while (head < pendingSends.length) {
+							transportSend(pendingSends[head++]);
+						}
+						if (head >= pendingSends.length) {
+							pendingSends.length = 0;
+						} else if (head > 0) {
+							pendingSends.splice(0, head);
 						}
 					} catch (err) {
 						if (!closedEarly) {

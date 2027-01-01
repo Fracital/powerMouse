@@ -266,9 +266,14 @@ export function adoptWsHandoff(
 			return;
 		}
 		fallbackEntry = fb;
-		while (!closed && pendingSends.length > 0) {
-			const next = pendingSends.shift()!;
-			fb.send(next);
+		let head = 0;
+		while (!closed && head < pendingSends.length) {
+			fb.send(pendingSends[head++]);
+		}
+		if (head >= pendingSends.length) {
+			pendingSends.length = 0;
+		} else if (head > 0) {
+			pendingSends.splice(0, head);
 		}
 	};
 
@@ -291,13 +296,19 @@ export function adoptWsHandoff(
 			});
 			if (wasClose) return;
 		}
-		while (!closed && port && pendingSends.length > 0) {
-			const next = pendingSends.shift()!;
+		let head = 0;
+		while (!closed && port && head < pendingSends.length) {
+			const next = pendingSends[head++];
 			try {
 				sendFrameToPort(port, next);
 			} catch {
 				break;
 			}
+		}
+		if (head >= pendingSends.length) {
+			pendingSends.length = 0;
+		} else if (head > 0) {
+			pendingSends.splice(0, head);
 		}
 	};
 
