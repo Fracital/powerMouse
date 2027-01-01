@@ -8692,6 +8692,9 @@ export class VirtualSVGPathElement extends VirtualSVGGeometryElement {
 	get [Symbol.toStringTag](): string {
 		return 'SVGPathElement';
 	}
+	private _cachedD: string | null = null;
+	private _cachedSubpaths: Subpath[] = [];
+
 	constructor(
 		ownerDocument: VirtualDocument,
 		nodeId: number,
@@ -8702,8 +8705,16 @@ export class VirtualSVGPathElement extends VirtualSVGGeometryElement {
 
 	protected override _getGeometrySubpaths(): Subpath[] {
 		const d = this.getAttribute('d');
-		if (!d) return [];
-		return parseSvgPathData(d);
+		if (!d) {
+			this._cachedD = null;
+			this._cachedSubpaths = [];
+			return [];
+		}
+		if (d === this._cachedD) return this._cachedSubpaths;
+		const parsed = parseSvgPathData(d);
+		this._cachedD = d;
+		this._cachedSubpaths = parsed;
+		return parsed;
 	}
 }
 
