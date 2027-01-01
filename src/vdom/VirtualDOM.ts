@@ -6317,12 +6317,45 @@ function isValidShadowHost(
 const elementPrefixes = new WeakMap<VirtualElement, string>();
 
 /** @internal */
+const FOCUSABLE_TAGS = new Set([
+	'input',
+	'button',
+	'select',
+	'textarea',
+	'summary',
+	'iframe',
+]);
+
+function hasValidTabIndex(el: VirtualElement): boolean {
+	const raw = el.getAttribute('tabindex');
+	if (raw === null) return false;
+	return Number.isFinite(Number.parseInt(raw.trim(), 10));
+}
+
+function isNativelyFocusable(el: VirtualElement): boolean {
+	const tag = el.localName;
+	if (FOCUSABLE_TAGS.has(tag)) return true;
+	if ((tag === 'a' || tag === 'area') && el.hasAttribute('href')) return true;
+	if ((tag === 'audio' || tag === 'video') && el.hasAttribute('controls')) {
+		return true;
+	}
+	const ce = el.getAttribute('contenteditable');
+	if (ce !== null) {
+		const lower = ce.toLowerCase();
+		if (lower === '' || lower === 'true' || lower === 'plaintext-only') {
+			return true;
+		}
+	}
+	return false;
+}
+
 export function isElementUnfocusable(el: VirtualElement): boolean {
 	if (!el.isConnected || el.matches(':disabled')) return true;
-	if (
-		el.localName === 'input' &&
-		el.getAttribute('type')?.toLowerCase() === 'hidden'
-	) {
+	const tag = el.localName;
+	if (tag === 'input' && el.getAttribute('type')?.toLowerCase() === 'hidden') {
+		return true;
+	}
+	if (!hasValidTabIndex(el) && !isNativelyFocusable(el)) {
 		return true;
 	}
 	let cur: VirtualElement | null = el;
