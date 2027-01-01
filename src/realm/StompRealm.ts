@@ -1121,6 +1121,10 @@ const SHARED_PRELOWERED_FN_CACHE = new Map<
 	string,
 	{ fn: object; code: string; bytes: number }
 >();
+const SHARED_PRELOWERED_FN_BY_CODE = new Map<
+	string,
+	{ fn: object; sloppy: boolean; filename: string | undefined; key: string }
+>();
 let sharedPreloweredFnBytes = 0;
 
 function sharedPreloweredFnKey(
@@ -3253,9 +3257,30 @@ export function createRealmBackend(
 		if (!prelowerCompartment) return null;
 		const lowered = lowerCompartmentScript(code, { allowSloppy: sloppy });
 		if (!lowered.prelowered) return null;
+		const direct = SHARED_PRELOWERED_FN_BY_CODE.get(lowered.code);
+		if (
+			direct !== undefined &&
+			direct.sloppy === sloppy &&
+			direct.filename === filename
+		) {
+			const entry = SHARED_PRELOWERED_FN_CACHE.get(direct.key);
+			if (entry !== undefined) {
+				SHARED_PRELOWERED_FN_CACHE.delete(direct.key);
+				SHARED_PRELOWERED_FN_CACHE.set(direct.key, entry);
+			}
+			return direct.fn;
+		}
 		const key = sharedPreloweredFnKey(sloppy, filename, lowered.code);
 		const cached = SHARED_PRELOWERED_FN_CACHE.get(key);
 		if (cached !== undefined && cached.code === lowered.code) {
+			SHARED_PRELOWERED_FN_CACHE.delete(key);
+			SHARED_PRELOWERED_FN_CACHE.set(key, cached);
+			SHARED_PRELOWERED_FN_BY_CODE.set(lowered.code, {
+				fn: cached.fn,
+				sloppy,
+				filename,
+				key,
+			});
 			return cached.fn;
 		}
 		try {
@@ -3286,12 +3311,22 @@ export function createRealmBackend(
 							0,
 							sharedPreloweredFnBytes - oldest.bytes,
 						);
+						const byCode = SHARED_PRELOWERED_FN_BY_CODE.get(oldest.code);
+						if (byCode !== undefined && byCode.key === oldestKey) {
+							SHARED_PRELOWERED_FN_BY_CODE.delete(oldest.code);
+						}
 					}
 				}
 				SHARED_PRELOWERED_FN_CACHE.set(key, {
 					fn,
 					code: lowered.code,
 					bytes: entryBytes,
+				});
+				SHARED_PRELOWERED_FN_BY_CODE.set(lowered.code, {
+					fn,
+					sloppy,
+					filename,
+					key,
 				});
 				sharedPreloweredFnBytes += entryBytes;
 			}
