@@ -30,6 +30,7 @@ import type {
 	RequestRule,
 } from '../transport/messages';
 import { networkPartitionName } from '../transport/networkPartition';
+import { fastCanonicalHost, fastCanonicalOrigin } from '../urlShape';
 import {
 	contextText,
 	linkRoute,
@@ -679,7 +680,8 @@ export default async function createServer(
 					? pathname.slice(init.directory.length)
 					: pathname.slice(init.directory.length, kindEnd);
 			const partition = workerKindPartition(kind, init.codec);
-			return new URL(partition ? partition.slice(1) : realURL(url)).origin;
+			const target = partition ? partition.slice(1) : realURL(url);
+			return fastCanonicalOrigin(target) ?? new URL(target).origin;
 		} catch (error) {
 			return null;
 		}
@@ -820,7 +822,7 @@ export default async function createServer(
 			await forgetSiteStorage(origin, stores.storage);
 			try {
 				const domain = registrableDomain(
-					new URL(origin).hostname,
+					fastCanonicalHost(origin) ?? new URL(origin).hostname,
 					publicSuffix,
 				);
 				await forgetHstsOfSite(domain, (host) =>

@@ -12,6 +12,7 @@ import { hostsApply } from '../cspJudge';
 import { ancestorAllowed, hopRefusals, sourcesMatch } from '../cspSources';
 import { namedRefusal } from '../refusalName';
 import { CSP_REPORT } from '../transport/messages';
+import { fastCanonicalOrigin } from '../urlShape';
 import { collectMetaTags, metaAttr } from './metaScan';
 import type { NavigationChain } from './navigationHints';
 
@@ -535,7 +536,8 @@ export function hopRefusal(
 			try {
 				if (
 					directive === 'frame-src' &&
-					new URL(policy[3]).origin !== url.origin
+					(fastCanonicalOrigin(policy[3]) ?? new URL(policy[3]).origin) !==
+						url.origin
 				)
 					blocked = url.origin;
 			} catch (error) {
