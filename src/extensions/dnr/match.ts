@@ -244,13 +244,27 @@ class StageIndex {
 		this.count++;
 		this.pending.push(entry);
 		const rule = entry.rule;
-		const grams =
-			rule.regex !== undefined
-				? [...(rule.regexRequired ?? []), ...(rule.regexAtoms ?? [])].flatMap(
-						(atom) => patternNgrams(atom),
-					)
-				: patternNgrams(rule.pattern ?? '');
-		for (const gram of new Set(grams))
+		const seen = new Set<number>();
+		if (rule.regex !== undefined) {
+			const required = rule.regexRequired;
+			if (required) {
+				for (let i = 0; i < required.length; i++) {
+					const g = patternNgrams(required[i]);
+					for (let j = 0; j < g.length; j++) seen.add(g[j]);
+				}
+			}
+			const atoms = rule.regexAtoms;
+			if (atoms) {
+				for (let i = 0; i < atoms.length; i++) {
+					const g = patternNgrams(atoms[i]);
+					for (let j = 0; j < g.length; j++) seen.add(g[j]);
+				}
+			}
+		} else {
+			const g = patternNgrams(rule.pattern ?? '');
+			for (let j = 0; j < g.length; j++) seen.add(g[j]);
+		}
+		for (const gram of seen)
 			this.frequency.set(gram, (this.frequency.get(gram) ?? 0) + 1);
 	}
 
@@ -838,24 +852,40 @@ export class ExtensionMatcher {
 			this.pending = [];
 		}
 		let changed = false;
-		this.groups = this.groups.flatMap((group) => {
+		const groups = this.groups;
+		let next: Group[] | null = null;
+		for (let i = 0; i < groups.length; i++) {
+			const group = groups[i];
 			const live = group.live;
-			if (live === group.total) return [group];
+			if (live === group.total) {
+				if (next) next.push(group);
+				continue;
+			}
 			changed = true;
-			if (!live) return [];
-			if (live * 2 >= group.total) return [group];
-			return [new Group(group.rulesets.filter((ruleset) => ruleset.live))];
-		});
-		if (this.groups.length > MAX_GROUPS)
-			this.groups = [
-				new Group(
-					this.groups.flatMap((group) =>
-						group.rulesets.filter((ruleset) => ruleset.live),
-					),
-				),
-			];
-		else if (changed)
-			this.groups = this.groups.filter((group) => group.live > 0);
+			if (!next) next = groups.slice(0, i);
+			if (!live) continue;
+			if (live * 2 >= group.total) {
+				next.push(group);
+			} else {
+				const liveRulesets: RulesetState[] = [];
+				const rs = group.rulesets;
+				for (let j = 0; j < rs.length; j++) {
+					if (rs[j].live) liveRulesets.push(rs[j]);
+				}
+				next.push(new Group(liveRulesets));
+			}
+		}
+		if (changed && next) this.groups = next;
+		if (this.groups.length > MAX_GROUPS) {
+			const merged: RulesetState[] = [];
+			for (let i = 0; i < this.groups.length; i++) {
+				const rs = this.groups[i].rulesets;
+				for (let j = 0; j < rs.length; j++) {
+					if (rs[j].live) merged.push(rs[j]);
+				}
+			}
+			this.groups = [new Group(merged)];
+		}
 	}
 
 	private embedderMatches(rule: IndexedRule, p: Params): boolean {

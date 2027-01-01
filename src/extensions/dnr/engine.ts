@@ -843,9 +843,20 @@ export class DnrEngine {
 		if (!after.length) return report(before);
 		if (isAllow(before[0])) return report(after);
 		if (isAllow(after[0])) return report(before);
-		return report(
-			[...before, ...after].sort((a, b) => (actionGreaterTuple(a, b) ? -1 : 1)),
-		);
+		const merged: DnrAction[] = new Array(before.length + after.length);
+		let bi = 0;
+		let ai = 0;
+		let mi = 0;
+		while (bi < before.length && ai < after.length) {
+			if (actionGreaterTuple(before[bi], after[ai])) {
+				merged[mi++] = before[bi++];
+			} else {
+				merged[mi++] = after[ai++];
+			}
+		}
+		while (bi < before.length) merged[mi++] = before[bi++];
+		while (ai < after.length) merged[mi++] = after[ai++];
+		return report(merged);
 	}
 
 	// --- the request path ---
