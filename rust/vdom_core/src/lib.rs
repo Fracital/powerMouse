@@ -10296,6 +10296,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1880_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1880_1880;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<details open><summary><template shadowrootmode=\"open\" shadowrootclonable shadowrootslotassignment=\"manual\"><slot name=\"s380\"></slot></template></summary></details>",
+			"<div data-c289=\"&#xD83D;&#xDE55;&#xDFF1;&#x11002B;&amp;&lt;&gt;&quot;&apos;\" data-d289=\"\u{00ed}\u{2633}\u{1f655}\"></div>",
+			"<wbr/><progress value=\"0.65\" max=\"1\">65%</progress><link rel=\"stylesheet\" href=\"https://u.test/s.css\"/><input type=\"tel\"/><source/>",
+			"<svg><defs><ellipse cx=\"8\" cy=\"3\" rx=\"7\" ry=\"2\" stroke=\"olive\" fill=\"none\"/></defs></svg>",
+			"<script>const m280=\"</script><noframes></noframes>\";</script><style>caption{content:\"</style>\"}</style>",
+			"<textarea><samp>raw280</samp></textarea><title>t380</title><noembed><samp>w280</samp></noembed>",
+			"<picture><source srcset=\"open&#x380",
+			"</summary",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
