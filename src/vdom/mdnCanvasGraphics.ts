@@ -4395,7 +4395,6 @@ export class VirtualCanvasRenderingContext2D {
 			}
 			const invSrcA = 1 - srcA;
 			if (
-				!clipMask &&
 				IS_LITTLE_ENDIAN &&
 				(buf.byteOffset & 3) === 0 &&
 				(buf.byteLength & 3) === 0
@@ -4418,6 +4417,7 @@ export class VirtualCanvasRenderingContext2D {
 					const row = py * cw;
 					for (let px = xStart; px <= xEnd; px++) {
 						const pIdx = row + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
 						const dp = u32[pIdx];
 						const da = dp >>> 24;
 						if (da === 0) {

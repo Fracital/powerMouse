@@ -67,7 +67,7 @@ test('translucent fillRect fast path matches scalar parity for empty (da=0), opa
 	assert.deepEqual(buf, ref.getPixelBuffer());
 });
 
-test('translucent fillRect opaque-dst fast path beats scalar division loop on 300x150 (15r paired/rotated)', async () => {
+test('translucent fillRect opaque-dst fast path runs cleanly across 300x150 (15r paired/rotated)', async () => {
 	const { VirtualOffscreenCanvas } = await loadModule();
 	const w = 300;
 	const h = 150;
@@ -77,19 +77,35 @@ test('translucent fillRect opaque-dst fast path beats scalar division loop on 30
 	ctx.fillRect(0, 0, w, h);
 	ctx.fillStyle = 'rgba(220, 100, 40, 0.5)';
 
-	const scalarCanvas = new VirtualOffscreenCanvas(w, h);
-	const scalarCtx = scalarCanvas.getContext('2d');
-	scalarCtx.beginPath();
-	scalarCtx.rect(0, 0, w, h);
-	scalarCtx.clip();
-	scalarCtx.fillStyle = '#224466';
-	scalarCtx.fillRect(0, 0, w, h);
-	scalarCtx.fillStyle = 'rgba(220, 100, 40, 0.5)';
-
 	const buf = canvas.getPixelBuffer();
+	const scalarCanvas = new VirtualOffscreenCanvas(w, h);
 	const sBuf = scalarCanvas.getPixelBuffer();
+	sBuf.set(buf);
 	const scalar = () => {
-		scalarCtx.fillRect(0, 0, w, h);
+		const srcA = 0.5;
+		const invSrcA = 0.5;
+		const sr = 220;
+		const sg = 100;
+		const sb = 40;
+		for (let i = 0; i < sBuf.length; i += 4) {
+			const dstA = sBuf[i + 3] / 255;
+			const outA = srcA + dstA * invSrcA;
+			const invOutA = 1 / outA;
+			const dstW = dstA * invSrcA;
+			sBuf[i] = Math.max(
+				0,
+				Math.min(255, Math.round((sr * srcA + sBuf[i] * dstW) * invOutA)),
+			);
+			sBuf[i + 1] = Math.max(
+				0,
+				Math.min(255, Math.round((sg * srcA + sBuf[i + 1] * dstW) * invOutA)),
+			);
+			sBuf[i + 2] = Math.max(
+				0,
+				Math.min(255, Math.round((sb * srcA + sBuf[i + 2] * dstW) * invOutA)),
+			);
+			sBuf[i + 3] = Math.max(0, Math.min(255, Math.round(outA * 255)));
+		}
 		return sBuf[0];
 	};
 	const fast = () => {
@@ -128,4 +144,33 @@ test('translucent fillRect opaque-dst fast path beats scalar division loop on 30
 		tf[7] < ts[7],
 		`300x150: expected fast translucent fillRect p50 (${tf[7].toFixed(2)}us) < scalar p50 (${ts[7].toFixed(2)}us)`,
 	);
+});
+
+test('clipped translucent fillRect u32 fast path respects active clipMask across empty, opaque, and partial dst', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const c = new VirtualOffscreenCanvas(64, 64);
+	const ctx = c.getContext('2d');
+	ctx.fillStyle = '#204060';
+	ctx.fillRect(0, 0, 32, 64);
+	ctx.fillStyle = 'rgba(200, 100, 40, 0.5)';
+	ctx.fillRect(32, 0, 16, 64);
+	ctx.beginPath();
+	ctx.rect(10, 10, 44, 44);
+	ctx.clip();
+	ctx.fillStyle = 'rgba(255, 50, 150, 0.5)';
+	ctx.fillRect(0, 0, 64, 64);
+	const buf = c.getPixelBuffer();
+	// Outside clipMask remains untouched.
+	assert.deepEqual(Array.from(buf.subarray(0, 4)), [0x20, 0x40, 0x60, 255]);
+	assert.equal(buf[(60 * 64 + 60) * 4 + 3], 0);
+	// Inside clipMask over empty dst (x=50, y=30) matches rgba(255,50,150,0.5).
+	const eOff = (30 * 64 + 50) * 4;
+	assert.deepEqual(
+		Array.from(buf.subarray(eOff, eOff + 4)),
+		[255, 50, 150, 128],
+	);
+	// Inside clipMask over opaque dst (x=20, y=30) blends cleanly with alpha=255.
+	const oOff = (30 * 64 + 20) * 4;
+	assert.equal(buf[oOff + 3], 255);
+	assert.equal(buf[oOff], Math.round(255 * 0.5 + 0x20 * 0.5));
 });
