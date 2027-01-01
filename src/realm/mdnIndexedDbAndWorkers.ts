@@ -4334,12 +4334,11 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 				) {
 					const id = nodes.length;
 					seen.set(v, id);
-					const keys = Object.keys(v);
-					const entries = new Array(keys.length);
+					const entries = [];
 					nodes.push({ t: 'O', e: entries });
-					for (let i = 0; i < keys.length; i++) {
-						const k = keys[i];
-						entries[i] = [k, walk(v[k])];
+					for (const k in v) {
+						if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
+						entries.push([k, walk(v[k])]);
 					}
 					return ['$', id];
 				}
@@ -4425,7 +4424,8 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 			}
 			const node = { t: 'O', e: [] };
 			nodes.push(node);
-			for (const k of Object.keys(v)) {
+			for (const k in v) {
+				if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
 				node.e.push([k, walk(v[k])]);
 			}
 			return ['$', id];

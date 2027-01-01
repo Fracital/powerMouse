@@ -53,19 +53,20 @@ function applyMissingDescriptors(
 	obj: object,
 	descs: PropertyDescriptorMap,
 ): void {
-	const batch: PropertyDescriptorMap = {};
-	let hasAny = false;
-	for (const key of Object.keys(descs)) {
+	let batch: PropertyDescriptorMap | null = null;
+	for (const key in descs) {
+		if (!Object.prototype.hasOwnProperty.call(descs, key)) continue;
 		if (!Object.getOwnPropertyDescriptor(obj, key)) {
+			if (batch === null) batch = {};
 			batch[key] = descs[key];
-			hasAny = true;
 		}
 	}
-	if (!hasAny) return;
+	if (batch === null) return;
 	try {
 		Object.defineProperties(obj, batch);
 	} catch {
-		for (const key of Object.keys(batch)) {
+		for (const key in batch) {
+			if (!Object.prototype.hasOwnProperty.call(batch, key)) continue;
 			defineIfMissing(obj, key, batch[key]);
 		}
 	}
