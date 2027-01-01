@@ -874,7 +874,7 @@ interface RedirectHop {
 }
 
 /** the destinations and modes a LOAD_HEADER may name: a page's subresource loads, never a navigation */
-const LOAD_DESTINATIONS = [
+const LOAD_DESTINATION_SET = new Set([
 	'image',
 	'script',
 	'style',
@@ -896,17 +896,15 @@ const LOAD_DESTINATIONS = [
 	// and one to its report-to endpoint, which the inject hands to this
 	// worker to deliver (reportUploads.ts): never forwarded as it is
 	'reports',
-];
+]);
 // (`same-origin`: an SVG <use>'s external document, which Chrome loads as
 // an image of the document's own origin only)
-const LOAD_MODES = ['no-cors', 'cors', 'same-origin'];
 /**
  * A CORS load of these that an element or a stylesheet starts carries
  * Origin to its own origin too, where a fetch's does not: a crossorigin
  * image, script and stylesheet, a module script, a font (and a crossorigin
  * video does not; measured in Chrome 157, blank-load-metadata)
  */
-const ORIGIN_ALWAYS = ['image', 'script', 'style', 'font'];
 /** the longest FedCM endpoint body the worker reads for the inject (identityRead) */
 const IDENTITY_READ_MAX = 1 << 20;
 /**
@@ -916,7 +914,6 @@ const IDENTITY_READ_MAX = 1 << 20;
  * a site's isolation policy treats an object's or embed's navigation as
  * none, so a page that names it on a fetch of its own gains nothing
  */
-const LOAD_NAVIGATIONS = ['embed', 'object'];
 
 /**
  * The load a grant named (the value the inject announced for a request
@@ -969,10 +966,15 @@ function loadOf(
 		i++;
 	}
 	const mode = s.slice(modeStart);
-	if (!LOAD_DESTINATIONS.includes(destination)) return null;
+	if (!LOAD_DESTINATION_SET.has(destination)) return null;
 	if (
-		!LOAD_MODES.includes(mode) &&
-		!(mode === 'navigate' && LOAD_NAVIGATIONS.includes(destination))
+		mode !== 'no-cors' &&
+		mode !== 'cors' &&
+		mode !== 'same-origin' &&
+		!(
+			mode === 'navigate' &&
+			(destination === 'embed' || destination === 'object')
+		)
 	)
 		return null;
 	return { destination, mode };
@@ -3141,7 +3143,11 @@ function genericForward(
 		if (
 			(initiator || opaque) &&
 			(((!sameOrigin || previousHop?.tainted) && loadMode === 'cors') ||
-				(loadMode === 'cors' && ORIGIN_ALWAYS.includes(destination)) ||
+				(loadMode === 'cors' &&
+					(destination === 'image' ||
+						destination === 'script' ||
+						destination === 'style' ||
+						destination === 'font')) ||
 				!isBodyIllegal(serverRequest.method))
 		)
 			requestHeaders.set('origin', opaque ? 'null' : initiator!.origin);
@@ -6868,7 +6874,6 @@ function includesASCII(bytes: Uint8Array, text: string): boolean {
 	return false;
 }
 
-
 /**
  * Rewritten outputs a document was just given, by what it asked for, so the
  * same request from the same document a moment later gets the same answer
@@ -9909,10 +9914,7 @@ export function registerRewrites(
 				// body the worker passes through as not a document that the
 				// browser then reads as HTML would run its scripts unrewritten
 				let sniffed = false;
-				if (
-					mime === '' ||
-					(mime !== 'text/html' && !isXMLDocumentMime(mime))
-				) {
+				if (mime === '' || (mime !== 'text/html' && !isXMLDocumentMime(mime))) {
 					if (!unknownMime(mime)) return false;
 					// nosniff: no sniff, and the browser is told so (it would
 					// sniff what the worker passes on)
