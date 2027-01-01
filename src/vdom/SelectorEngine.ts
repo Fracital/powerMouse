@@ -62,6 +62,7 @@ export type PseudoSelector =
 	| { kind: 'in-range' }
 	| { kind: 'out-of-range' }
 	| { kind: 'default' }
+	| { kind: 'defined' }
 	| { kind: 'link' }
 	| { kind: 'any-link' }
 	| { kind: 'placeholder-shown' }
@@ -140,7 +141,6 @@ const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'blank',
 	'buffering',
 	'current',
-	'defined',
 	'fullscreen',
 	'future',
 	'focus-visible',
@@ -565,6 +565,7 @@ class SelectorParser {
 			case 'in-range':
 			case 'out-of-range':
 			case 'default':
+			case 'defined':
 			case 'link':
 			case 'any-link':
 			case 'placeholder-shown':
@@ -2298,6 +2299,31 @@ function matchPseudo(
 				}
 			}
 			return false;
+		}
+		case 'defined': {
+			const tag = el.localName;
+			if (!tag.includes('-')) return true;
+			const ceState = (el as { _customElementState?: string })
+				._customElementState;
+			if (ceState === 'defined' || ceState === 'precustomized') return true;
+			if (ceState === 'undefined' || ceState === 'failed') return false;
+			const owner = el as {
+				_ownerDocument?: {
+					_windowObject?: {
+						customElements?: { get?: (name: string) => unknown };
+					} | null;
+				} | null;
+				ownerDocument?: {
+					_windowObject?: {
+						customElements?: { get?: (name: string) => unknown };
+					} | null;
+				} | null;
+			};
+			const ce = (owner._ownerDocument ?? owner.ownerDocument)?._windowObject
+				?.customElements;
+			return typeof ce?.get === 'function'
+				? ce.get(tag) !== undefined
+				: false;
 		}
 		case 'link':
 		case 'any-link': {
