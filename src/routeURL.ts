@@ -275,6 +275,27 @@ function leadingId(rest: string): string | null {
 
 /** the controller id of the address `own` under `scope` (`<origin><scope>`), or null */
 function addressId(own: string, scope: string): string | null {
+	const scopeLen = scope.length;
+	const ownLen = own.length;
+	if (
+		scopeLen > 0 &&
+		scope.charCodeAt(scopeLen - 1) === 47 &&
+		ownLen > scopeLen + 1 &&
+		own.charCodeAt(ownLen - 1) === 47 &&
+		own.startsWith(scope) &&
+		!scope.includes('?') &&
+		!scope.includes('#')
+	) {
+		const slash = ownLen - 1;
+		let valid = true;
+		for (let i = scopeLen; i < slash; i++) {
+			if (!isSegmentChar(own.charCodeAt(i))) {
+				valid = false;
+				break;
+			}
+		}
+		if (valid) return own.slice(scopeLen, slash);
+	}
 	let path: string;
 	try {
 		path = new URL(own, scope).pathname;
