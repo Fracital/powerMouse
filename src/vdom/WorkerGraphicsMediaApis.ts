@@ -6479,6 +6479,24 @@ export class VirtualNetworkInformation extends VirtualEventTarget {
 }
 installIdlEventHandler(VirtualNetworkInformation.prototype, 'change');
 
+for (const [ctor, tag] of [
+	[VirtualBatteryManager, 'BatteryManager'],
+	[VirtualEventSource, 'EventSource'],
+	[VirtualMediaDevices, 'MediaDevices'],
+	[VirtualMediaSource, 'MediaSource'],
+	[VirtualNetworkInformation, 'NetworkInformation'],
+	[VirtualServiceWorker, 'ServiceWorker'],
+	[VirtualServiceWorkerContainer, 'ServiceWorkerContainer'],
+	[VirtualServiceWorkerRegistration, 'ServiceWorkerRegistration'],
+	[VirtualSourceBuffer, 'SourceBuffer'],
+	[VirtualSourceBufferList, 'SourceBufferList'],
+] as const) {
+	Object.defineProperty(ctor.prototype, Symbol.toStringTag, {
+		value: tag,
+		configurable: true,
+	});
+}
+
 // ---------------------------------------------------------------------------
 // Main installer
 // ---------------------------------------------------------------------------

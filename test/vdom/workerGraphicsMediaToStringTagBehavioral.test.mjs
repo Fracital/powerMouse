@@ -16,17 +16,37 @@ async function loadApis() {
 }
 
 const {
+	VirtualBatteryManager,
 	VirtualCredentialsContainer,
+	VirtualEventSource,
+	VirtualMediaDevices,
+	VirtualMediaSource,
+	VirtualNetworkInformation,
 	VirtualNodeIterator,
+	VirtualServiceWorker,
+	VirtualServiceWorkerContainer,
+	VirtualServiceWorkerRegistration,
+	VirtualSourceBuffer,
+	VirtualSourceBufferList,
 	VirtualVisualViewport,
 	VirtualXPathResult,
 } = await loadApis();
 
-describe('vdom/WorkerGraphicsMediaApis Symbol.toStringTag (E879/E883)', () => {
-	test('defines non-enumerable configurable Symbol.toStringTag on Virtual* prototypes', () => {
+describe('vdom/WorkerGraphicsMediaApis Symbol.toStringTag (E879/E883/E884)', () => {
+	test('defines non-enumerable configurable Symbol.toStringTag on all Virtual* prototypes', () => {
 		const cases = [
+			[VirtualBatteryManager, 'BatteryManager'],
 			[VirtualCredentialsContainer, 'CredentialsContainer'],
+			[VirtualEventSource, 'EventSource'],
+			[VirtualMediaDevices, 'MediaDevices'],
+			[VirtualMediaSource, 'MediaSource'],
+			[VirtualNetworkInformation, 'NetworkInformation'],
 			[VirtualNodeIterator, 'NodeIterator'],
+			[VirtualServiceWorker, 'ServiceWorker'],
+			[VirtualServiceWorkerContainer, 'ServiceWorkerContainer'],
+			[VirtualServiceWorkerRegistration, 'ServiceWorkerRegistration'],
+			[VirtualSourceBuffer, 'SourceBuffer'],
+			[VirtualSourceBufferList, 'SourceBufferList'],
 			[VirtualVisualViewport, 'VisualViewport'],
 			[VirtualXPathResult, 'XPathResult'],
 		];
