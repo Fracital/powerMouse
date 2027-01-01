@@ -164,7 +164,9 @@ interface Stun {
 	nominates: boolean;
 }
 
-const HEX_CHARS = '0123456789abcdef';
+const HEX_BYTES = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 const UTF8_DECODER = new TextDecoder();
 
 const readU16 = (bytes: Uint8Array, at: number): number =>
@@ -180,11 +182,19 @@ const readU32 = (bytes: Uint8Array, at: number): number =>
 function readStun(bytes: Uint8Array): Stun | null {
 	if (bytes.length < 20 || bytes[0] > 1) return null;
 	if (readU32(bytes, 4) !== STUN_COOKIE) return null;
-	let transaction = '';
-	for (let at = 8; at < 20; at++) {
-		const b = bytes[at]!;
-		transaction += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
-	}
+	const transaction =
+		HEX_BYTES[bytes[8]!] +
+		HEX_BYTES[bytes[9]!] +
+		HEX_BYTES[bytes[10]!] +
+		HEX_BYTES[bytes[11]!] +
+		HEX_BYTES[bytes[12]!] +
+		HEX_BYTES[bytes[13]!] +
+		HEX_BYTES[bytes[14]!] +
+		HEX_BYTES[bytes[15]!] +
+		HEX_BYTES[bytes[16]!] +
+		HEX_BYTES[bytes[17]!] +
+		HEX_BYTES[bytes[18]!] +
+		HEX_BYTES[bytes[19]!];
 	const stun: Stun = {
 		type: readU16(bytes, 0),
 		transaction,

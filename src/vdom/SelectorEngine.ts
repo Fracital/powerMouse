@@ -761,6 +761,16 @@ class SelectorParser {
 const WS_TEST_RE = /\s/;
 
 export function parseNthExpr(raw: string): NthExpr {
+	if (raw === 'odd') return { a: 2, b: 1 };
+	if (raw === 'even') return { a: 2, b: 0 };
+	if (raw.length === 1) {
+		const c0 = raw.charCodeAt(0);
+		if (c0 >= 48 && c0 <= 57) return { a: 0, b: c0 - 48 };
+	} else if (raw === '2n') {
+		return { a: 2, b: 0 };
+	} else if (raw === '2n+1') {
+		return { a: 2, b: 1 };
+	}
 	const s = (
 		WS_TEST_RE.test(raw) ? raw.replace(WS_GLOBAL_RE, '') : raw
 	).toLowerCase();
@@ -2312,7 +2322,29 @@ function matchPseudo(
 				validity?: { rangeUnderflow?: boolean; rangeOverflow?: boolean };
 			};
 			if (raw.willValidate === false) return false;
-			const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+			const rawType = el.getAttribute('type');
+			if (
+				!rawType ||
+				rawType === 'text' ||
+				rawType === 'password' ||
+				rawType === 'checkbox' ||
+				rawType === 'radio' ||
+				rawType === 'hidden' ||
+				rawType === 'email' ||
+				rawType === 'search'
+			) {
+				return false;
+			}
+			const type =
+				rawType === 'number' ||
+				rawType === 'range' ||
+				rawType === 'date' ||
+				rawType === 'month' ||
+				rawType === 'week' ||
+				rawType === 'time' ||
+				rawType === 'datetime-local'
+					? rawType
+					: rawType.toLowerCase();
 			if (
 				type !== 'number' &&
 				type !== 'range' &&
@@ -2360,14 +2392,26 @@ function matchPseudo(
 				return el.hasAttribute('selected');
 			}
 			if (tag === 'input') {
-				const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+				const rawType = el.getAttribute('type');
+				if (!rawType || rawType === 'text') return false;
+				if (rawType === 'checkbox' || rawType === 'radio') {
+					return el.hasAttribute('checked');
+				}
+				const type =
+					rawType === 'submit' || rawType === 'image'
+						? rawType
+						: rawType.toLowerCase();
 				if (type === 'checkbox' || type === 'radio') {
 					return el.hasAttribute('checked');
 				}
 				if (type !== 'submit' && type !== 'image') return false;
 			} else if (tag === 'button') {
-				const rawType = (el.getAttribute('type') ?? 'submit').toLowerCase();
-				if (rawType === 'reset' || rawType === 'button') return false;
+				const rawTypeAttr = el.getAttribute('type');
+				if (rawTypeAttr === 'reset' || rawTypeAttr === 'button') return false;
+				if (rawTypeAttr && rawTypeAttr !== 'submit') {
+					const rawType = rawTypeAttr.toLowerCase();
+					if (rawType === 'reset' || rawType === 'button') return false;
+				}
 			} else {
 				return false;
 			}
@@ -2387,11 +2431,17 @@ function matchPseudo(
 			if (!form) return false;
 			const isSubmitBtn = (cand: SelectorElement): boolean => {
 				if (cand.localName === 'button') {
-					const t = (cand.getAttribute('type') ?? 'submit').toLowerCase();
+					const rawT = cand.getAttribute('type');
+					if (!rawT || rawT === 'submit') return true;
+					if (rawT === 'reset' || rawT === 'button') return false;
+					const t = rawT.toLowerCase();
 					return t !== 'reset' && t !== 'button';
 				}
 				if (cand.localName === 'input') {
-					const t = (cand.getAttribute('type') ?? 'text').toLowerCase();
+					const rawT = cand.getAttribute('type');
+					if (!rawT || rawT === 'text') return false;
+					if (rawT === 'submit' || rawT === 'image') return true;
+					const t = rawT.toLowerCase();
 					return t === 'submit' || t === 'image';
 				}
 				return false;

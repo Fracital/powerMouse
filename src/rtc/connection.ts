@@ -131,18 +131,36 @@ const OPENING_QUEUE = 64;
 const LOCAL_NET = '198.51.100.';
 /** the addresses that stand for other documents' .local names (TEST-NET-3) */
 const BRIDGE_NET = '203.0.113.';
-const HEX = '0123456789abcdef';
+const HEX_BYTES = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 function uuid(): string {
 	const bytes = crypto.getRandomValues(new Uint8Array(16));
 	bytes[6] = (bytes[6] & 0x0f) | 0x40;
 	bytes[8] = (bytes[8] & 0x3f) | 0x80;
-	let out = '';
-	for (let i = 0; i < 16; i++) {
-		if (i === 4 || i === 6 || i === 8 || i === 10) out += '-';
-		out += HEX[bytes[i] >> 4] + HEX[bytes[i] & 15];
-	}
-	return out;
+	return (
+		HEX_BYTES[bytes[0]] +
+		HEX_BYTES[bytes[1]] +
+		HEX_BYTES[bytes[2]] +
+		HEX_BYTES[bytes[3]] +
+		'-' +
+		HEX_BYTES[bytes[4]] +
+		HEX_BYTES[bytes[5]] +
+		'-' +
+		HEX_BYTES[bytes[6]] +
+		HEX_BYTES[bytes[7]] +
+		'-' +
+		HEX_BYTES[bytes[8]] +
+		HEX_BYTES[bytes[9]] +
+		'-' +
+		HEX_BYTES[bytes[10]] +
+		HEX_BYTES[bytes[11]] +
+		HEX_BYTES[bytes[12]] +
+		HEX_BYTES[bytes[13]] +
+		HEX_BYTES[bytes[14]] +
+		HEX_BYTES[bytes[15]]
+	);
 }
 
 /** a bridge message between two documents' workers (BroadcastChannel, same proxy origin) */
