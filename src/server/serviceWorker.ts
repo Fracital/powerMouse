@@ -3340,6 +3340,53 @@ function pathnameAndSearch(url: string): string {
 	}
 	const { pathname, search } = new URL(url);
 	return `${pathname}${search}`;
+
+export function isHttpOrHttpsUrl(raw: string): boolean {
+	const len = raw.length;
+	let start = 0;
+	if (raw.startsWith('https://')) start = 8;
+	else if (raw.startsWith('http://')) start = 7;
+	if (start !== 0) {
+		let i = start;
+		let labelStart = start;
+		let prev = 0;
+		let end = len;
+		let valid = true;
+		while (i < len) {
+			const c = raw.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) {
+				end = i;
+				break;
+			}
+			if (c === 46) {
+				if (i === labelStart || prev === 45) {
+					valid = false;
+					break;
+				}
+				labelStart = i + 1;
+			} else if (c === 45) {
+				if (i === labelStart) {
+					valid = false;
+					break;
+				}
+			} else if ((c < 97 || c > 122) && (c < 48 || c > 57)) {
+				valid = false;
+				break;
+			}
+			prev = c;
+			i++;
+		}
+		if (valid && end > start && end > labelStart && prev !== 45) {
+			const lastFirst = raw.charCodeAt(labelStart);
+			if (lastFirst >= 97 && lastFirst <= 122) return true;
+		}
+	}
+	try {
+		const proto = new URL(raw).protocol;
+		return proto === 'http:' || proto === 'https:';
+	} catch {
+		return false;
+	}
 }
 
 /** the URL a link route of another slot's sends the browser on to (SiteArrival `visited.back`), taken */
@@ -3350,12 +3397,7 @@ function linkArrival(url: string): string | null {
 	if (typeof back !== 'string') return null;
 	arrivals.delete(key);
 	if (Date.now() - arrived!.at > ARRIVAL_TTL_MS) return null;
-	try {
-		const proto = new URL(back).protocol;
-		return proto === 'http:' || proto === 'https:' ? back : null;
-	} catch (error) {
-		return null;
-	}
+	return isHttpOrHttpsUrl(back) ? back : null;
 }
 
 /**
