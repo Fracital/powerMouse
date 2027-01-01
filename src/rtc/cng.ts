@@ -169,6 +169,7 @@ export class ComfortNoiseEncoder {
 	readonly reflections = new Int16Array(MAX_ORDER);
 	private readonly speech = new Int16Array(MAX_SAMPLES);
 	private readonly window = new Int16Array(MAX_SAMPLES);
+	private windowLen = 0;
 	private readonly corr = new Int32Array(MAX_ORDER + 1);
 	private readonly k = new Int16Array(MAX_ORDER);
 
@@ -211,8 +212,11 @@ export class ComfortNoiseEncoder {
 		}
 		e = divW32W16(e, factor);
 		if (e > 1) {
-			hanning(window, n >> 1);
-			for (let i = 0; i < n >> 1; i++) window[n - i - 1] = window[i];
+			if (this.windowLen !== n) {
+				hanning(window, n >> 1);
+				for (let i = 0; i < n >> 1; i++) window[n - i - 1] = window[i];
+				this.windowLen = n;
+			}
 			for (let i = 0; i < n; i++) speech[i] = (speech[i] * window[i]) >> 14;
 			autoCorrelation(speech, n, order, corr);
 			if (corr[0] === 0) corr[0] = 32767;
