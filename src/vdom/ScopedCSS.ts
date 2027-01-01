@@ -25,6 +25,8 @@ export {
 	setScopedCssWasmEnabled,
 };
 
+const FONT_CUSTOM_PROP_RE = /font/i;
+
 export interface CSSDeclaration {
 	property: string;
 	value: string;
@@ -4311,7 +4313,7 @@ export function scopeCSS(
 			} else if (
 				hasFonts &&
 				isCustomProp &&
-				prop.toLowerCase().includes('font')
+				FONT_CUSTOM_PROP_RE.test(prop)
 			) {
 				value = rewriteFontFamilyValue(value, fonts);
 			}
