@@ -15096,6 +15096,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2780_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2780_2780;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s280\"></slot></template></dialog></section>",
+			"<var data-m674=\"&#xD83D;&#xDFDC;&#xE059;&amp;&lt;&gt;&quot;&apos;\" data-n674=\"\u{02a1}\u{27b3}\u{1f7dc}\"></var>",
+			"<source src=\"/a.mp4\"/><data value=\"2780\">v280</data><link rel=\"canonical\" href=\"https://c.example/\"/><input type=\"url\"/><meta name=\"robots\"/>",
+			"<svg><g><rect x=\"3\" y=\"1\" width=\"5\" height=\"7\" stroke=\"olive\" fill=\"none\"/></g></svg>",
+			"<script>const r1180=\"</script><noscript></noscript>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><abbr>raw1180</abbr></textarea><title>t280</title><iframe srcdoc=\"<cite>s1180</cite>\"></iframe>",
+			"<track srclang=\"open&#x280",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
