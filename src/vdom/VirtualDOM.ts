@@ -13242,6 +13242,7 @@ function isRawTextElement(tag: string): boolean {
 		tag === 'style' ||
 		tag === 'textarea' ||
 		tag === 'title' ||
+		tag === 'iframe' ||
 		tag === 'noscript' ||
 		tag === 'noembed' ||
 		tag === 'noframes' ||
@@ -13254,6 +13255,7 @@ function isRawtextInnerHtmlTag(tag: string): boolean {
 		tag === 'STYLE' ||
 		tag === 'TEXTAREA' ||
 		tag === 'TITLE' ||
+		tag === 'IFRAME' ||
 		tag === 'XMP' ||
 		tag === 'NOEMBED' ||
 		tag === 'NOFRAMES' ||
