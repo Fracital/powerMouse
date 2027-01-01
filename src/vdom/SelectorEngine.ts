@@ -1905,7 +1905,33 @@ function isReadWriteElement(el: SelectorElement): boolean {
 	}
 	if (tag === 'input') {
 		if (isDisabledElement(el) || el.hasAttribute('readonly')) return false;
-		const rawType = el.getAttribute('type') ?? 'text';
+		const rawType = el.getAttribute('type');
+		if (
+			rawType === null ||
+			rawType === 'text' ||
+			rawType === 'search' ||
+			rawType === 'url' ||
+			rawType === 'tel' ||
+			rawType === 'email' ||
+			rawType === 'password' ||
+			rawType === 'number'
+		) {
+			return true;
+		}
+		if (
+			rawType === 'hidden' ||
+			rawType === 'range' ||
+			rawType === 'color' ||
+			rawType === 'checkbox' ||
+			rawType === 'radio' ||
+			rawType === 'file' ||
+			rawType === 'submit' ||
+			rawType === 'image' ||
+			rawType === 'reset' ||
+			rawType === 'button'
+		) {
+			return false;
+		}
 		const type = rawType.toLowerCase();
 		return (
 			type !== 'hidden' &&
@@ -1924,6 +1950,8 @@ function isReadWriteElement(el: SelectorElement): boolean {
 	while (cur !== null) {
 		const ce = cur.getAttribute('contenteditable');
 		if (ce !== null) {
+			if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+			if (ce === 'false') return false;
 			const lower = ce.toLowerCase();
 			return lower === '' || lower === 'true' || lower === 'plaintext-only';
 		}

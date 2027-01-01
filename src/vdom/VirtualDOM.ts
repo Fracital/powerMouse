@@ -6798,6 +6798,8 @@ function isNativelyFocusable(el: VirtualElement): boolean {
 	}
 	const ce = el.getAttribute('contenteditable');
 	if (ce !== null) {
+		if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+		if (ce === 'false') return false;
 		const lower = ce.toLowerCase();
 		if (lower === '' || lower === 'true' || lower === 'plaintext-only') {
 			return true;

@@ -347,10 +347,20 @@ function mintDirectKey(): string {
 
 function escapeAttrVal(v: string): string {
 	if (!v.includes('&') && !v.includes('"') && !v.includes("'")) return v;
-	return v
-		.replace(/&/g, '&amp;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
+	let out = '';
+	let last = 0;
+	const len = v.length;
+	for (let i = 0; i < len; i++) {
+		const c = v.charCodeAt(i);
+		let rep: string;
+		if (c === 38) rep = '&amp;';
+		else if (c === 34) rep = '&quot;';
+		else if (c === 39) rep = '&#39;';
+		else continue;
+		out += v.slice(last, i) + rep;
+		last = i + 1;
+	}
+	return last === 0 ? v : out + v.slice(last);
 }
 
 function unescapeAttrVal(v: string): string {
