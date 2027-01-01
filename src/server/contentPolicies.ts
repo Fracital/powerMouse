@@ -397,6 +397,8 @@ export function directiveOf(destination: string): string | null {
 	}
 }
 
+const EMPTY_POLICIES: Policy[] = [];
+
 /**
  * The policies of the document or worker that makes a request of
  * `destination` for `url` that refuse it, enforced and report-only (empty
@@ -418,7 +420,7 @@ export function refusingPolicies(
 ): { policies: Policy[]; worker: boolean } {
 	const directive = directiveOf(destination);
 	if (!directive || !FALLBACK[directive])
-		return { policies: [], worker: false };
+		return { policies: EMPTY_POLICIES, worker: false };
 	let document = policiesOf(clientId, referrer, creatorOf);
 	const worker = !!document?.worker;
 	if (
@@ -430,18 +432,25 @@ export function refusingPolicies(
 		const creator = ownerOf?.(clientId);
 		document = creator ? policiesOf(creator, null, creatorOf) : null;
 	}
-	if (!document) return { policies: [], worker };
-	const policies = document.policies.filter((policy) => {
+	if (!document) return { policies: EMPTY_POLICIES, worker };
+	const isCode = CODE_DIRECTIVES.includes(directive);
+	const list = document.policies;
+	let policies: Policy[] | null = null;
+	for (let i = 0; i < list.length; i++) {
+		const policy = list[i];
 		const governed = governing(policy, directive);
-		return (
+		if (
 			governed !== null &&
 			// a script or style list that decides by the element too is the
 			// browser's and the inject's (src/cspJudge.ts hostsApply)
-			(!CODE_DIRECTIVES.includes(directive) || hostsApply(governed.sources)) &&
-			!sourcesMatch(governed.sources, url, document!.url, redirected)
-		);
-	});
-	return { policies, worker };
+			(!isCode || hostsApply(governed.sources)) &&
+			!sourcesMatch(governed.sources, url, document.url, redirected)
+		) {
+			if (!policies) policies = [];
+			policies.push(policy);
+		}
+	}
+	return { policies: policies ?? EMPTY_POLICIES, worker };
 }
 
 /**

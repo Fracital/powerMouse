@@ -183,6 +183,52 @@ function sourceMatchesFacts(source: string, f: UrlFacts): boolean {
 	if (isPlainHostSource(source)) {
 		return hostSourceMatchesFacts(null, source.toLowerCase(), null, null, f);
 	}
+	const sep = source.indexOf('://');
+	if (sep > 0) {
+		const hostStart = sep + 3;
+		const scheme =
+			sep === 5 && source.startsWith('https')
+				? 'https'
+				: sep === 4 && source.startsWith('http')
+					? 'http'
+					: sep === 3 && source.startsWith('wss')
+						? 'wss'
+						: sep === 2 && source.startsWith('ws')
+							? 'ws'
+							: '';
+		if (scheme) {
+			let hasUpper = false;
+			const wildcard =
+				hostStart + 1 < len &&
+				source.charCodeAt(hostStart) === 42 &&
+				source.charCodeAt(hostStart + 1) === 46;
+			const checkStart = wildcard ? hostStart + 2 : hostStart;
+			let ok = checkStart < len;
+			for (let i = checkStart; i < len; i++) {
+				const c = source.charCodeAt(i);
+				if (c === 58 || c === 47 || c === 63 || c === 35 || c === 42) {
+					ok = false;
+					break;
+				}
+				if (c >= 65 && c <= 90) hasUpper = true;
+			}
+			if (ok) {
+				if (!schemeMatches(scheme, f.scheme) || !f.hostname) return false;
+				if (wildcard) {
+					const suffix = hasUpper
+						? source.slice(hostStart + 1).toLowerCase()
+						: source.slice(hostStart + 1);
+					if (!f.hostname.endsWith(suffix)) return false;
+				} else {
+					const host = hasUpper
+						? source.slice(hostStart).toLowerCase()
+						: source.slice(hostStart);
+					if (host !== f.hostname) return false;
+				}
+				return f.port === defaultPort(f.scheme);
+			}
+		}
+	}
 	const match = HOST_SOURCE.exec(source);
 	if (!match) return false;
 	return hostSourceMatchesFacts(
