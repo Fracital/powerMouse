@@ -11754,16 +11754,14 @@ function parseHTMLTokensInto(
 					SVG_BREAKOUT_TAGS.has(tagName) &&
 					current instanceof VirtualElement &&
 					current.namespaceURI === SVG_NS &&
-					current.localName !== 'foreignobject' &&
-					current.localName !== 'foreignObject'
+					!SVG_HTML_INTEGRATION_POINTS.has(current.localName)
 				) {
 					while (stack.length > 1) {
 						const top = stack[stack.length - 1];
 						if (
 							top instanceof VirtualElement &&
 							top.namespaceURI === SVG_NS &&
-							top.localName !== 'foreignobject' &&
-							top.localName !== 'foreignObject'
+							!SVG_HTML_INTEGRATION_POINTS.has(top.localName)
 						) {
 							stack.pop();
 						} else {
@@ -12135,16 +12133,14 @@ function parseHTMLInto(
 				SVG_BREAKOUT_TAGS.has(tagName) &&
 				current instanceof VirtualElement &&
 				current.namespaceURI === SVG_NS &&
-				current.localName !== 'foreignobject' &&
-				current.localName !== 'foreignObject'
+				!SVG_HTML_INTEGRATION_POINTS.has(current.localName)
 			) {
 				while (stack.length > 1) {
 					const top = stack[stack.length - 1];
 					if (
 						top instanceof VirtualElement &&
 						top.namespaceURI === SVG_NS &&
-						top.localName !== 'foreignobject' &&
-						top.localName !== 'foreignObject'
+						!SVG_HTML_INTEGRATION_POINTS.has(top.localName)
 					) {
 						stack.pop();
 					} else {
