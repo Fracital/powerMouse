@@ -201,12 +201,14 @@ function computeAdler32(data: Uint8Array): number {
 	return ((s2 << 16) | s1) >>> 0;
 }
 
-function deflateRawStored(input: Uint8Array): Uint8Array {
+function writeDeflateRawStored(
+	input: Uint8Array,
+	out: Uint8Array,
+	outOff: number,
+	blockCount: number,
+): number {
 	const maxBlock = 65535;
-	const blockCount = Math.max(1, Math.ceil(input.length / maxBlock));
-	const out = new Uint8Array(input.length + blockCount * 5);
 	let inOff = 0;
-	let outOff = 0;
 	for (let b = 0; b < blockCount; b++) {
 		const isFinal = b === blockCount - 1 ? 1 : 0;
 		const len = Math.min(maxBlock, input.length - inOff);
@@ -222,24 +224,26 @@ function deflateRawStored(input: Uint8Array): Uint8Array {
 			outOff += len;
 		}
 	}
-	return out;
+	return outOff;
 }
 
 function pureCompress(
 	input: Uint8Array,
 	format: VirtualCompressionFormat,
 ): Uint8Array {
-	const raw = deflateRawStored(input);
+	const blockCount = Math.max(1, Math.ceil(input.length / 65535));
+	const rawLen = input.length + blockCount * 5;
 	if (format === 'deflate-raw') {
-		return raw;
+		const out = new Uint8Array(rawLen);
+		writeDeflateRawStored(input, out, 0, blockCount);
+		return out;
 	}
 	if (format === 'deflate') {
-		const out = new Uint8Array(2 + raw.length + 4);
+		const out = new Uint8Array(2 + rawLen + 4);
 		out[0] = 0x78;
 		out[1] = 0x01;
-		out.set(raw, 2);
+		const tail = writeDeflateRawStored(input, out, 2, blockCount);
 		const adler = computeAdler32(input);
-		const tail = 2 + raw.length;
 		out[tail] = (adler >>> 24) & 0xff;
 		out[tail + 1] = (adler >>> 16) & 0xff;
 		out[tail + 2] = (adler >>> 8) & 0xff;
@@ -247,17 +251,16 @@ function pureCompress(
 		return out;
 	}
 	// gzip (RFC 1952)
-	const out = new Uint8Array(10 + raw.length + 8);
+	const out = new Uint8Array(10 + rawLen + 8);
 	out[0] = 0x1f;
 	out[1] = 0x8b;
 	out[2] = 0x08; // CM = deflate
 	out[3] = 0x00; // FLG
 	// MTIME = 0, XFL = 0
 	out[9] = 0xff; // OS = unknown
-	out.set(raw, 10);
+	const tail = writeDeflateRawStored(input, out, 10, blockCount);
 	const crc = computeCrc32(input);
 	const isize = input.length >>> 0;
-	const tail = 10 + raw.length;
 	out[tail] = crc & 0xff;
 	out[tail + 1] = (crc >>> 8) & 0xff;
 	out[tail + 2] = (crc >>> 16) & 0xff;
