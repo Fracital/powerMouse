@@ -3344,7 +3344,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			return;
 		}
 		const doc = this._getOwningDocument();
-		if (doc._activeObserverCount === 0) {
+		const isDoc = this.nodeType === NODE_TYPE.DOCUMENT_NODE;
+		if (!isDoc && doc._activeObserverCount === 0) {
 			let canDirect = true;
 			for (let i = 0; i < len; i++) {
 				const item = nodes[i];
@@ -3372,6 +3373,83 @@ export abstract class VirtualNode extends VirtualEventTarget {
 					);
 				}
 				return;
+			}
+		}
+		// Pre-validate hierarchy constraints before detaching existing children or building a fragment.
+		let docElCount = 0;
+		let docTypeCount = 0;
+		const validateItem = (node: VirtualNode): void => {
+			if (node === this) {
+				throw createDOMException(
+					"Failed to execute 'replaceChildren' on 'Node': The new child element contains the parent.",
+					'HierarchyRequestError',
+				);
+			}
+			for (
+				let cur: VirtualNode | null = this._parentNode;
+				cur;
+				cur = cur._parentNode
+			) {
+				if (cur === node) {
+					throw createDOMException(
+						"Failed to execute 'replaceChildren' on 'Node': The new child element contains the parent.",
+						'HierarchyRequestError',
+					);
+				}
+			}
+			if (isDoc) {
+				if (node.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					docElCount++;
+					if (docElCount > 1) {
+						throw createDOMException(
+							"Failed to execute 'replaceChildren' on 'Document': Only one element on document allowed.",
+							'HierarchyRequestError',
+						);
+					}
+				} else if (node.nodeType === NODE_TYPE.TEXT_NODE) {
+					throw createDOMException(
+						"Failed to execute 'replaceChildren' on 'Document': Nodes of type '#text' may not be inserted inside nodes of type '#document'.",
+						'HierarchyRequestError',
+					);
+				} else if (node.nodeType === 10) {
+					docTypeCount++;
+					if (docTypeCount > 1) {
+						throw createDOMException(
+							"Failed to execute 'replaceChildren' on 'Document': Only one doctype on document allowed.",
+							'HierarchyRequestError',
+						);
+					}
+				} else if (node.nodeType === NODE_TYPE.DOCUMENT_NODE) {
+					throw createDOMException(
+						"Failed to execute 'replaceChildren' on 'Document': Nodes of type '#document' may not be inserted inside nodes of type '#document'.",
+						'HierarchyRequestError',
+					);
+				}
+			} else if (node.nodeType === NODE_TYPE.DOCUMENT_NODE) {
+				throw createDOMException(
+					"Failed to execute 'replaceChildren' on 'Element': Nodes of type '#document' may not be inserted inside nodes of type.",
+					'HierarchyRequestError',
+				);
+			}
+		};
+		for (let i = 0; i < len; i++) {
+			const item = nodes[i];
+			if (typeof item === 'string') {
+				if (isDoc) {
+					throw createDOMException(
+						"Failed to execute 'replaceChildren' on 'Document': Nodes of type '#text' may not be inserted inside nodes of type '#document'.",
+						'HierarchyRequestError',
+					);
+				}
+				continue;
+			}
+			if (item.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE) {
+				const fragKids = item._childNodes;
+				for (let j = 0; j < fragKids.length; j++) {
+					validateItem(fragKids[j]);
+				}
+			} else {
+				validateItem(item);
 			}
 		}
 		const payload = nodesToFragment(nodes, doc);
