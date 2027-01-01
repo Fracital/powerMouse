@@ -1895,9 +1895,11 @@ export function installWorkerPlatformApis(
 					maxNewModules: number,
 				): Promise<void> => {
 					const queue: string[] = [rootUrl];
+					const queued = new Set<string>([rootUrl]);
+					let head = 0;
 					let fetchedCount = 0;
-					while (queue.length > 0) {
-						const targetUrl = queue.shift()!;
+					while (head < queue.length) {
+						const targetUrl = queue[head++];
 						if (sources.has(targetUrl)) continue;
 						if (fetchedCount >= maxNewModules) break;
 						const source = await loader(targetUrl);
@@ -1905,7 +1907,8 @@ export function installWorkerPlatformApis(
 						fetchedCount++;
 						const deps = discoverModuleWorkerDependencies(source, targetUrl);
 						for (const depUrl of deps) {
-							if (!sources.has(depUrl)) {
+							if (!sources.has(depUrl) && !queued.has(depUrl)) {
+								queued.add(depUrl);
 								queue.push(depUrl);
 							}
 						}
