@@ -1826,17 +1826,74 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		this.setAttribute('value', String(value));
 	}
 
-	get value(): string {
-		if (this._dirtyValue) return this._value;
-		const attr = this.getAttribute('value');
-		if (attr !== null) return attr;
+	private _sanitizeInputValue(raw: string): string {
 		const t = this.type;
+		if (
+			t === 'text' ||
+			t === 'search' ||
+			t === 'tel' ||
+			t === 'url' ||
+			t === 'password'
+		) {
+			return raw.indexOf('\r') >= 0 || raw.indexOf('\n') >= 0
+				? raw.replace(/\r|\n/g, '')
+				: raw;
+		}
+		if (t === 'email') {
+			const stripped = raw.replace(/\r|\n/g, '').trim();
+			return stripped;
+		}
+		if (t === 'color') {
+			return /^#[0-9a-fA-F]{6}$/.test(raw) ? raw.toLowerCase() : '#000000';
+		}
+		if (t === 'number') {
+			const trimmed = raw.trim();
+			if (!trimmed) return '';
+			const n = Number(trimmed);
+			return Number.isFinite(n) ? trimmed : '';
+		}
+		if (t === 'range') {
+			const minAttr = this.getAttribute('min');
+			const maxAttr = this.getAttribute('max');
+			const minVal =
+				minAttr !== null && Number.isFinite(Number(minAttr))
+					? Number(minAttr)
+					: 0;
+			const maxParsed =
+				maxAttr !== null && Number.isFinite(Number(maxAttr))
+					? Number(maxAttr)
+					: 100;
+			const maxVal = maxParsed < minVal ? minVal : maxParsed;
+			const defVal =
+				maxVal < minVal ? minVal : minVal + (maxVal - minVal) / 2;
+			const trimmed = raw.trim();
+			const n = trimmed ? Number(trimmed) : Number.NaN;
+			if (!Number.isFinite(n)) return String(defVal);
+			if (n < minVal) return String(minVal);
+			if (n > maxVal) return String(maxVal);
+			return String(n);
+		}
+		return raw;
+	}
+
+	get value(): string {
+		const t = this.type;
+		if (this._dirtyValue) {
+			return this._sanitizeInputValue(this._value);
+		}
+		const attr = this.getAttribute('value');
+		if (attr !== null) {
+			return this._sanitizeInputValue(attr);
+		}
 		if (t === 'checkbox' || t === 'radio') return 'on';
+		if (t === 'color' || t === 'range') {
+			return this._sanitizeInputValue('');
+		}
 		return '';
 	}
 
 	set value(val: string) {
-		const next = String(val);
+		const next = this._sanitizeInputValue(String(val));
 		this._dirtyValue = true;
 		this._value = next;
 		const len = next.length;
@@ -2311,8 +2368,8 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		const len = this.value.length;
 		const rawS = Math.trunc(start ?? 0);
 		const rawE = end === null || end === undefined ? len : Math.trunc(end);
-		const s = Number.isFinite(rawS) ? Math.max(0, Math.min(len, rawS)) : 0;
-		const e = Number.isFinite(rawE) ? Math.max(s, Math.min(len, rawE)) : s;
+		const e = Number.isFinite(rawE) ? Math.max(0, Math.min(len, rawE)) : 0;
+		const s = Number.isFinite(rawS) ? Math.max(0, Math.min(e, rawS)) : 0;
 		this._selectionStart = s;
 		this._selectionEnd = e;
 		this._selectionDirection =
@@ -4203,11 +4260,13 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	get value(): string {
-		return this._dirtyValue ? this._value : this.defaultValue;
+		const raw = this._dirtyValue ? this._value : this.defaultValue;
+		return raw.indexOf('\r') >= 0 ? raw.replace(/\r\n?/g, '\n') : raw;
 	}
 
 	set value(val: string) {
-		const next = String(val);
+		const raw = String(val);
+		const next = raw.indexOf('\r') >= 0 ? raw.replace(/\r\n?/g, '\n') : raw;
 		this._dirtyValue = true;
 		this._value = next;
 		const len = next.length;
@@ -4431,8 +4490,8 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 		const len = this.value.length;
 		const rawS = Math.trunc(start ?? 0);
 		const rawE = end === null || end === undefined ? len : Math.trunc(end);
-		const s = Number.isFinite(rawS) ? Math.max(0, Math.min(len, rawS)) : 0;
-		const e = Number.isFinite(rawE) ? Math.max(s, Math.min(len, rawE)) : s;
+		const e = Number.isFinite(rawE) ? Math.max(0, Math.min(len, rawE)) : 0;
+		const s = Number.isFinite(rawS) ? Math.max(0, Math.min(e, rawS)) : 0;
 		this._selectionStart = s;
 		this._selectionEnd = e;
 		this._selectionDirection =
