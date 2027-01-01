@@ -1312,10 +1312,15 @@ export function siteArrived(
 			chain.ancestors.every((origin) => typeof origin === 'string')
 				? chain.ancestors
 				: undefined;
-		const told = chain.policies.filter(
-			(entry): entry is [HopPolicy, boolean] =>
-				Array.isArray(entry) && isHopPolicy(entry[0]),
-		);
+		const ownPolicies: HopPolicy[] = [];
+		const parentPolicies: HopPolicy[] = [];
+		const rawPolicies = chain.policies;
+		for (let i = 0; i < rawPolicies.length; i++) {
+			const entry = rawPolicies[i];
+			if (!Array.isArray(entry) || !isHopPolicy(entry[0])) continue;
+			if (entry[1] === true) parentPolicies.push(entry[0]);
+			else ownPolicies.push(entry[0]);
+		}
 		const required =
 			typeof chain.required === 'string' && chain.required.length <= 4096
 				? chain.required
@@ -1334,21 +1339,26 @@ export function siteArrived(
 			judgedArrivals.add(request.url);
 			if (judgedArrivals.size > 256) evictSetBatch(judgedArrivals, 256);
 		}
-		for (const parent of [false, true]) {
-			const policies = told
-				.filter((entry) => (entry[1] === true) === parent)
-				.map(([policy]) => policy);
-			if (policies.length || (!parent && (ancestors || facts)))
-				recordNavigationChain(
-					chain.start,
-					policies,
-					ancestors,
-					undefined,
-					parent,
-					parent ? undefined : required,
-					parent ? undefined : facts,
-				);
-		}
+		if (ownPolicies.length || ancestors || facts)
+			recordNavigationChain(
+				chain.start,
+				ownPolicies,
+				ancestors,
+				undefined,
+				false,
+				required,
+				facts,
+			);
+		if (parentPolicies.length)
+			recordNavigationChain(
+				chain.start,
+				parentPolicies,
+				ancestors,
+				undefined,
+				true,
+				undefined,
+				undefined,
+			);
 	}
 }
 
@@ -3490,9 +3500,9 @@ function genericForward(
 							creatorOf,
 						)
 					: { policies: [], worker: false };
-			const refusing = refusals.filter(
-				(policy) => policy.disposition === 'enforce',
-			);
+			const refusing = refusals.length
+				? refusals.filter((policy) => policy.disposition === 'enforce')
+				: refusals;
 			// only a report-only policy refuses it: it goes out, and the
 			// document is told to report it (a request of its connect-src it
 			// reported itself, knowing which API made it, as a worker does
@@ -5329,14 +5339,24 @@ function genericForward(
 					statusText: response.statusText,
 					headers,
 				});
-				edited.rawHeaders = [
-					...(response.rawHeaders ?? []).filter(
-						([name]) =>
+				const mergedHeaders: [string, string][] = [];
+				const prevRaw = response.rawHeaders;
+				if (prevRaw) {
+					for (let i = 0; i < prevRaw.length; i++) {
+						const entry = prevRaw[i];
+						const name = entry[0];
+						if (
 							name.length !== 10 ||
-							(name !== 'set-cookie' && name.toLowerCase() !== 'set-cookie'),
-					),
-					...cookies,
-				];
+							(name !== 'set-cookie' && name.toLowerCase() !== 'set-cookie')
+						) {
+							mergedHeaders.push(entry);
+						}
+					}
+				}
+				for (let i = 0; i < cookies.length; i++) {
+					mergedHeaders.push(cookies[i]);
+				}
+				edited.rawHeaders = mergedHeaders;
 				response = edited;
 			}
 			if (
@@ -8574,11 +8594,14 @@ export function registerRewrites(
 		});
 		// where each handler's start tag ends, which V8 counts its positions
 		// from (the place handlerPlace finds in the page)
-		const ends = [
-			...new Set(
-				handlers.flatMap(([, , , places]) => places.map(([, e]) => e)),
-			),
-		].sort((a, b) => a - b);
+		const endSet = new Set<number>();
+		for (let i = 0; i < handlers.length; i++) {
+			const places = handlers[i][3];
+			for (let j = 0; j < places.length; j++) {
+				endSet.add(places[j][1]);
+			}
+		}
+		const ends = Array.from(endSet).sort((a, b) => a - b);
 		const tagPlaces = new Map<number, [number, number]>();
 		{
 			let [lines, lineStart] = [at[0], -at[1]];
@@ -8603,13 +8626,17 @@ export function registerRewrites(
 				const entry = (
 					output: string,
 					map: string,
-				): NonNullable<Prewritten['handlers']>[number] => [
-					start,
-					end,
-					output,
-					map,
-					places.map(([name, tagEnd]) => [name, ...tagPlaces.get(tagEnd)!]),
-				];
+				): NonNullable<Prewritten['handlers']>[number] => {
+					const mappedPlaces: [string, number, number][] = new Array(
+						places.length,
+					);
+					for (let i = 0; i < places.length; i++) {
+						const [name, tagEnd] = places[i];
+						const pos = tagPlaces.get(tagEnd)!;
+						mappedPlaces[i] = [name, pos[0], pos[1]];
+					}
+					return [start, end, output, map, mappedPlaces];
+				};
 				let sent!: () => void;
 				dispatches.push(new Promise((resolve) => (sent = resolve)));
 				try {
