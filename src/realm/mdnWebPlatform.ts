@@ -2634,6 +2634,10 @@ class VirtualEventEmitter {
 }
 
 export class VirtualXMLHttpRequestUpload extends VirtualEventEmitter {
+	get [Symbol.toStringTag](): string {
+		return 'XMLHttpRequestUpload';
+	}
+
 	onloadstart: ((event: VirtualEventLike) => void) | null = null;
 	onprogress: ((event: VirtualEventLike) => void) | null = null;
 	onabort: ((event: VirtualEventLike) => void) | null = null;
@@ -2688,6 +2692,10 @@ const VALID_XHR_RESPONSE_TYPES = new Set<VirtualXHRResponseType>([
 ]);
 
 export class VirtualXMLHttpRequest extends VirtualEventEmitter {
+	get [Symbol.toStringTag](): string {
+		return 'XMLHttpRequest';
+	}
+
 	static readonly UNSENT = 0;
 	static readonly OPENED = 1;
 	static readonly HEADERS_RECEIVED = 2;
@@ -3172,6 +3180,10 @@ export interface VirtualStorageManagerOptions {
 }
 
 export class VirtualStorageManager {
+	get [Symbol.toStringTag](): string {
+		return 'StorageManager';
+	}
+
 	readonly #quota: number;
 	readonly #usage: number | (() => number);
 	#persisted: boolean;
@@ -3207,6 +3219,10 @@ export class VirtualStorageManager {
 }
 
 export class VirtualClipboard {
+	get [Symbol.toStringTag](): string {
+		return 'Clipboard';
+	}
+
 	#text = '';
 
 	async readText(): Promise<string> {
@@ -3322,6 +3338,10 @@ export type VirtualOrientationType =
 	| 'portrait-secondary';
 
 export class VirtualScreenOrientation extends VirtualEventEmitter {
+	get [Symbol.toStringTag](): string {
+		return 'ScreenOrientation';
+	}
+
 	#type: VirtualOrientationType;
 	#angle: number;
 	onchange: ((event: VirtualEventLike) => void) | null = null;
@@ -3399,6 +3419,10 @@ export interface VirtualScreenOptions {
 }
 
 export class VirtualScreen {
+	get [Symbol.toStringTag](): string {
+		return 'Screen';
+	}
+
 	readonly width: number;
 	readonly height: number;
 	readonly availWidth: number;
@@ -3449,6 +3473,10 @@ interface HistoryEntry {
 }
 
 export class VirtualHistory {
+	get [Symbol.toStringTag](): string {
+		return 'History';
+	}
+
 	#entries: HistoryEntry[];
 	#index = 0;
 	#scrollRestoration: VirtualScrollRestoration = 'auto';
@@ -3846,6 +3874,10 @@ export interface VirtualPerformanceOptions {
 }
 
 export class VirtualPerformance {
+	get [Symbol.toStringTag](): string {
+		return 'Performance';
+	}
+
 	readonly timeOrigin: number;
 	readonly #clock: () => number;
 	readonly #baseTick: number;
