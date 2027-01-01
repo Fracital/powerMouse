@@ -11149,9 +11149,16 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 				rememberWorkerPolicies(
 					context.resultingClientId,
 					url.url,
-					found.policies.policies.flatMap(([text, disposition]) =>
-						parsePolicies(text, disposition, 'header'),
-					),
+					(() => {
+						const out: Policy[] = [];
+						const list = found.policies.policies;
+						for (let i = 0; i < list.length; i++) {
+							const [text, disposition] = list[i];
+							const parsed = parsePolicies(text, disposition, 'header');
+							for (let j = 0; j < parsed.length; j++) out.push(parsed[j]);
+						}
+						return out;
+					})(),
 				);
 			const client = helperNames(rewriter.config).client;
 			const rewrite = () =>

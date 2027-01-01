@@ -1254,15 +1254,32 @@ export class ExtensionRegistry {
 				});
 		const kept = async (key: string) =>
 			theme ? undefined : extensionState.get(record.id, key);
-		const registered = (
-			((await kept('scripts')) as Record<string, unknown>[] | undefined) ?? []
-		).flatMap((script) => {
-			try {
-				return [registrationEntry(script)];
-			} catch (error) {
-				return [];
+		const rawRegistered = (await kept('scripts')) as
+			| Record<string, unknown>[]
+			| undefined;
+		const registered: ScriptEntry[] = [];
+		if (rawRegistered) {
+			for (let i = 0; i < rawRegistered.length; i++) {
+				try {
+					registered.push(registrationEntry(rawRegistered[i]));
+				} catch (error) {
+					// malformed stored entry: skip
+				}
 			}
-		});
+		}
+		const rawUserScripts = (await kept('userScripts')) as
+			| Record<string, unknown>[]
+			| undefined;
+		const userScripts: ReturnType<typeof userScriptEntry>[] = [];
+		if (rawUserScripts) {
+			for (let i = 0; i < rawUserScripts.length; i++) {
+				try {
+					userScripts.push(userScriptEntry(rawUserScripts[i]));
+				} catch (error) {
+					// malformed stored entry: skip
+				}
+			}
+		}
 		const loaded: Loaded = {
 			theme,
 			record,
@@ -1273,16 +1290,7 @@ export class ExtensionRegistry {
 			blocking,
 			entries: manifestEntries(raw),
 			registered,
-			userScripts: (
-				((await kept('userScripts')) as
-					Record<string, unknown>[] | undefined) ?? []
-			).flatMap((script) => {
-				try {
-					return [userScriptEntry(script)];
-				} catch (error) {
-					return [];
-				}
-			}),
+			userScripts,
 			worlds:
 				((await kept('userScriptWorlds')) as
 					Record<string, unknown>[] | undefined) ?? [],
