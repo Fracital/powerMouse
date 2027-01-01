@@ -79,9 +79,36 @@ const PUNCTUATORS = [
 	'>>',
 ];
 
-const PUNCTUATOR_START = new Uint8Array(128);
-for (let i = 0; i < PUNCTUATORS.length; i++)
-	PUNCTUATOR_START[PUNCTUATORS[i].charCodeAt(0)] = 1;
+const PUNCT_BY_FIRST: (string[] | null)[] = Array.from(
+	{ length: 128 },
+	() => null,
+);
+for (let i = 0; i < PUNCTUATORS.length; i++) {
+	const p = PUNCTUATORS[i];
+	const c = p.charCodeAt(0);
+	let group = PUNCT_BY_FIRST[c];
+	if (!group) {
+		group = [];
+		PUNCT_BY_FIRST[c] = group;
+	}
+	group.push(p);
+}
+const ASCII_CHAR: string[] = Array.from({ length: 128 }, (_, i) =>
+	String.fromCharCode(i),
+);
+const ID_START_ASCII = new Uint8Array(128);
+const ID_PART_ASCII = new Uint8Array(128);
+for (let c = 65; c <= 90; c++) {
+	ID_START_ASCII[c] = 1;
+	ID_PART_ASCII[c] = 1;
+}
+for (let c = 97; c <= 122; c++) {
+	ID_START_ASCII[c] = 1;
+	ID_PART_ASCII[c] = 1;
+}
+for (let c = 48; c <= 57; c++) ID_PART_ASCII[c] = 1;
+ID_START_ASCII[95] = ID_START_ASCII[36] = ID_START_ASCII[92] = 1;
+ID_PART_ASCII[95] = ID_PART_ASCII[36] = ID_PART_ASCII[92] = 1;
 
 const ID_START_RE = /[\p{ID_Start}$_\\]/u;
 const ID_PART_RE = /[\p{ID_Continue}$\\\u200c\u200d]/u;
@@ -99,105 +126,136 @@ const isLineBreak = (code: number) =>
 	code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
 const isDigit = (code: number) => code >= 48 && code <= 57;
 
-const isNameStart = (source: string, at: number): boolean => {
-	const code = source.charCodeAt(at);
-	if (code < 128)
-		return (
-			(code >= 65 && code <= 90) ||
-			(code >= 97 && code <= 122) ||
-			code === 95 ||
-			code === 36 ||
-			code === 92
-		);
-	return ID_START_RE.test(source[at]);
-};
-
-const isNamePart = (source: string, at: number): boolean => {
-	const code = source.charCodeAt(at);
-	if (code < 128)
-		return (
-			(code >= 65 && code <= 90) ||
-			(code >= 97 && code <= 122) ||
-			(code >= 48 && code <= 57) ||
-			code === 95 ||
-			code === 36 ||
-			code === 92
-		);
-	return ID_PART_RE.test(source[at]);
-};
-
 /** the tokens of `source` (comments and white space are none) */
 export function tokenize(source: string): Token[] {
 	const tokens: Token[] = [];
+	let tLen = 0;
 	/** the brace depths a template's substitution opened at */
 	const templates: number[] = [];
 	let braces = 0;
 	let at = 0;
 	let line = false;
 	const length = source.length;
-	const regexAllowed = () => {
-		const last = tokens[tokens.length - 1];
-		if (!last) return true;
-		if (last.kind === 'n') return isBeforeExpression(last.text);
-		if (last.kind === 't') return last.text.endsWith('${');
-		if (last.kind === 'p')
-			return last.text !== ')' && last.text !== ']' && last.text !== '}';
-		return false;
-	};
-	const push = (kind: Token['kind'], start: number) => {
-		tokens.push({ kind, text: source.slice(start, at), start, end: at, line });
-		line = false;
-	};
-	/** a template's characters from `at` to its end or a substitution */
-	const template = (start: number) => {
-		for (; at < length; at++) {
-			const c = source.charCodeAt(at);
-			if (c === 92) at++;
-			else if (c === 96) {
-				at++;
-				break;
-			} else if (c === 36 && source.charCodeAt(at + 1) === 123) {
-				at += 2;
-				templates.push(braces);
-				braces++;
-				break;
-			}
-		}
-		push('t', start);
-	};
 	while (at < length) {
 		const code = source.charCodeAt(at);
 		const start = at;
-		if (isLineBreak(code)) {
+		if (code === 32 || code === 9 || code === 11 || code === 12) {
+			at++;
+			continue;
+		}
+		if (code === 10 || code === 13 || code === 0x2028 || code === 0x2029) {
 			line = true;
 			at++;
 			continue;
 		}
-		if (
-			code < 128
-				? code === 32 || code === 9 || code === 11 || code === 12
-				: WS_RE.test(source[at])
-		) {
+		if (code >= 128 && WS_RE.test(source[at])) {
 			at++;
 			continue;
 		}
-		if (code === 47 && source.charCodeAt(at + 1) === 47) {
-			at += 2;
-			while (at < length && !isLineBreak(source.charCodeAt(at))) at++;
-			continue;
-		}
-		if (code === 47 && source.charCodeAt(at + 1) === 42) {
-			at += 2;
+		if (code < 128 && ID_START_ASCII[code]) {
+			at++;
 			while (at < length) {
 				const c = source.charCodeAt(at);
-				if (c === 42 && source.charCodeAt(at + 1) === 47) {
-					at += 2;
+				if (c < 128) {
+					if (!ID_PART_ASCII[c]) break;
+				} else if (!ID_PART_RE.test(source[at])) {
 					break;
 				}
-				if (!line && isLineBreak(c)) line = true;
 				at++;
 			}
+			tokens[tLen++] = {
+				kind: 'n',
+				text: source.slice(start, at),
+				start,
+				end: at,
+				line,
+			};
+			line = false;
 			continue;
+		}
+		if (code >= 48 && code <= 57) {
+			at++;
+			while (at < length) {
+				const c = source.charCodeAt(at);
+				if (c >= 128 || (!ID_PART_ASCII[c] && c !== 46)) break;
+				if (c === 101 || c === 69) {
+					const sign = source.charCodeAt(at + 1);
+					if (sign === 43 || sign === 45) at++;
+				}
+				at++;
+			}
+			tokens[tLen++] = {
+				kind: 'o',
+				text: source.slice(start, at),
+				start,
+				end: at,
+				line,
+			};
+			line = false;
+			continue;
+		}
+		if (code === 47) {
+			const c1 = source.charCodeAt(at + 1);
+			if (c1 === 47) {
+				at += 2;
+				while (at < length && !isLineBreak(source.charCodeAt(at))) at++;
+				continue;
+			}
+			if (c1 === 42) {
+				at += 2;
+				while (at < length) {
+					const c = source.charCodeAt(at);
+					if (c === 42 && source.charCodeAt(at + 1) === 47) {
+						at += 2;
+						break;
+					}
+					if (!line && isLineBreak(c)) line = true;
+					at++;
+				}
+				continue;
+			}
+			let allowRe = true;
+			if (tLen > 0) {
+				const last = tokens[tLen - 1];
+				const lk = last.kind;
+				if (lk === 'n') allowRe = isBeforeExpression(last.text);
+				else if (lk === 't') allowRe = last.text.endsWith('${');
+				else if (lk === 'p') {
+					const lt = last.text;
+					allowRe = lt !== ')' && lt !== ']' && lt !== '}';
+				} else allowRe = false;
+			}
+			if (allowRe) {
+				let klass = false;
+				for (at++; at < length; at++) {
+					const next = source.charCodeAt(at);
+					if (next === 92) at++;
+					else if (next === 91) klass = true;
+					else if (next === 93) klass = false;
+					else if (next === 47 && !klass) {
+						at++;
+						break;
+					} else if (isLineBreak(next)) break;
+				}
+				while (at < length) {
+					const c = source.charCodeAt(at);
+					if (c < 128) {
+						if (!ID_PART_ASCII[c]) break;
+					} else if (!ID_PART_RE.test(source[at])) {
+						break;
+					}
+					at++;
+				}
+				tokens[tLen++] = {
+					kind: 'o',
+					text: source.slice(start, at),
+					start,
+					end: at,
+					line,
+				};
+				line = false;
+				continue;
+			}
 		}
 		if (code === 34 || code === 39) {
 			for (at++; at < length; at++) {
@@ -208,66 +266,89 @@ export function tokenize(source: string): Token[] {
 					break;
 				}
 			}
-			push('s', start);
-			continue;
-		}
-		if (code === 96) {
-			at++;
-			template(start);
+			tokens[tLen++] = {
+				kind: 's',
+				text: source.slice(start, at),
+				start,
+				end: at,
+				line,
+			};
+			line = false;
 			continue;
 		}
 		if (
-			code === 125 &&
-			templates.length &&
-			templates[templates.length - 1] === braces - 1
+			code === 96 ||
+			(code === 125 &&
+				templates.length &&
+				templates[templates.length - 1] === braces - 1)
 		) {
-			templates.pop();
-			braces--;
-			at++;
-			template(start);
-			continue;
-		}
-		if (code === 47 && regexAllowed()) {
-			let klass = false;
+			if (code === 125) {
+				templates.pop();
+				braces--;
+			}
 			for (at++; at < length; at++) {
-				const next = source.charCodeAt(at);
-				if (next === 92) at++;
-				else if (next === 91) klass = true;
-				else if (next === 93) klass = false;
-				else if (next === 47 && !klass) {
+				const c = source.charCodeAt(at);
+				if (c === 92) at++;
+				else if (c === 96) {
 					at++;
 					break;
-				} else if (isLineBreak(next)) break;
+				} else if (c === 36 && source.charCodeAt(at + 1) === 123) {
+					at += 2;
+					templates.push(braces);
+					braces++;
+					break;
+				}
 			}
-			while (at < length && isNamePart(source, at)) at++;
-			push('o', start);
+			tokens[tLen++] = {
+				kind: 't',
+				text: source.slice(start, at),
+				start,
+				end: at,
+				line,
+			};
+			line = false;
 			continue;
 		}
-		if (isNameStart(source, at) || code === 35) {
-			at++;
-			while (at < length && isNamePart(source, at)) at++;
-			push('n', start);
-			continue;
-		}
-		if (isDigit(code) || (code === 46 && isDigit(source.charCodeAt(at + 1)))) {
+		if ((code >= 128 && ID_START_RE.test(source[at])) || code === 35) {
 			at++;
 			while (at < length) {
 				const c = source.charCodeAt(at);
-				if (!(
-					isDigit(c) ||
-					(c >= 65 && c <= 90) ||
-					(c >= 97 && c <= 122) ||
-					c === 95 ||
-					c === 46
-				))
+				if (c < 128) {
+					if (!ID_PART_ASCII[c]) break;
+				} else if (!ID_PART_RE.test(source[at])) {
 					break;
+				}
+				at++;
+			}
+			tokens[tLen++] = {
+				kind: 'n',
+				text: source.slice(start, at),
+				start,
+				end: at,
+				line,
+			};
+			line = false;
+			continue;
+		}
+		if (code === 46 && isDigit(source.charCodeAt(at + 1))) {
+			at++;
+			while (at < length) {
+				const c = source.charCodeAt(at);
+				if (c >= 128 || (!ID_PART_ASCII[c] && c !== 46)) break;
 				if (c === 101 || c === 69) {
 					const sign = source.charCodeAt(at + 1);
 					if (sign === 43 || sign === 45) at++;
 				}
 				at++;
 			}
-			push('o', start);
+			tokens[tLen++] = {
+				kind: 'o',
+				text: source.slice(start, at),
+				start,
+				end: at,
+				line,
+			};
+			line = false;
 			continue;
 		}
 		if (
@@ -276,17 +357,22 @@ export function tokenize(source: string): Token[] {
 			isDigit(source.charCodeAt(at + 2))
 		) {
 			at++;
-			push('p', start);
+			tokens[tLen++] = {
+				kind: 'p',
+				text: '?',
+				start,
+				end: at,
+				line,
+			};
+			line = false;
 			continue;
 		}
 		let step = 1;
-		if (code < 128 && PUNCTUATOR_START[code]) {
-			for (let i = 0; i < PUNCTUATORS.length; i++) {
-				const candidate = PUNCTUATORS[i];
-				if (
-					candidate.charCodeAt(0) === code &&
-					source.startsWith(candidate, at)
-				) {
+		const group = code < 128 ? PUNCT_BY_FIRST[code] : null;
+		if (group !== null) {
+			for (let i = 0; i < group.length; i++) {
+				const candidate = group[i];
+				if (source.startsWith(candidate, at)) {
 					step = candidate.length;
 					break;
 				}
@@ -295,7 +381,15 @@ export function tokenize(source: string): Token[] {
 		at += step;
 		if (code === 123) braces++;
 		else if (code === 125) braces--;
-		push('p', start);
+		tokens[tLen++] = {
+			kind: 'p',
+			text:
+				step === 1 && code < 128 ? ASCII_CHAR[code] : source.slice(start, at),
+			start,
+			end: at,
+			line,
+		};
+		line = false;
 	}
 	return tokens;
 }
