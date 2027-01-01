@@ -22240,4 +22240,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave3283_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x3283_3283;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (any-hover: hover) { @supports (tab-size: 4) { .z\\:560[data-d=\"\u{0330}\u{2842}\"] { lighting-color: currentcolor; background: url(\"q\\67 r.svg\"); place-content: center end; } } }",
+            "@container shell837 (min-width: 745rem) { @layer comp837 { :is(.a837, .b837\\:837):where(.c837):has(> .d837) { place-items: start stretch; } } }",
+            "@font-face { font-family: 'U3283'; src: url('u3283.woff2') format('woff2'); unicode-range: U+0BCE-0BDD, U+2842-2852; }",
+            ".bad\\:973[title=\"</style>\" i][data-e= { column-gap: 14rem; }",
+            "/* unclosed </style> .skip973 { text-emphasis-position: over left; }",
+            ".eof[data-u=\"open { background: url('eof973",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w3283-{i} {{ row-gap: 13.5rem;")
+            } else {
+                format!("{r1} {r2} .w3283-{i} {{ font-variant-ligatures: common-ligatures; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
