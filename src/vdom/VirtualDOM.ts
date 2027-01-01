@@ -9281,12 +9281,26 @@ export class VirtualDocument extends VirtualNode {
 	_detachedChildVersion = 0;
 	/** @internal */
 	_detachedAttrVersion = 0;
+	/** @internal */
+	_attrQueryVersion = 0;
 	/** @internal Bounded per-root attribute selector cache for detached elements. */
 	_detachedAttrCache: WeakMap<
 		VirtualElement,
 		{
 			childVer: number;
 			attrVer: number;
+			entries: Map<string, VirtualElement[]>;
+		}
+	> | null = null;
+	/** @internal Bounded per-root querySelectorAll result cache for non-pseudo combinator/compound selectors. */
+	_selectorResultCache: WeakMap<
+		VirtualNode,
+		{
+			tagVer: number;
+			classVer: number;
+			idVer: number;
+			attrVer: number;
+			detVer: number;
 			entries: Map<string, VirtualElement[]>;
 		}
 	> | null = null;
@@ -9826,6 +9840,7 @@ export class VirtualDocument extends VirtualNode {
 		if (this._detachedAttrCache !== null) {
 			this._detachedAttrVersion++;
 		}
+		this._attrQueryVersion++;
 		names.delete(name);
 	}
 
@@ -11742,6 +11757,63 @@ function querySelectorIn(
 	}
 }
 
+function storeCombinatorSelectorCache(
+	doc: VirtualDocument,
+	root: VirtualNode,
+	sel: string,
+	parsed: ReturnType<typeof parseSelectorList>,
+	out: VirtualElement[],
+	detVer: number,
+): void {
+	if (sel.length > 256 || parsed.length === 0) return;
+	for (let p = 0; p < parsed.length; p++) {
+		const compounds = parsed[p].compounds;
+		for (let c = 0; c < compounds.length; c++) {
+			const comp = compounds[c];
+			if (comp.pseudos.length > 0) return;
+			for (let a = 0; a < comp.attrs.length; a++) {
+				if (comp.attrs[a].name === 'style') return;
+			}
+		}
+	}
+	for (let p = 0; p < parsed.length; p++) {
+		const compounds = parsed[p].compounds;
+		for (let c = 0; c < compounds.length; c++) {
+			const attrs = compounds[c].attrs;
+			for (let a = 0; a < attrs.length; a++) {
+				doc._attrQueryNames.add(attrs[a].name);
+			}
+		}
+	}
+	let rCache = doc._selectorResultCache;
+	if (rCache === null) {
+		rCache = new WeakMap();
+		doc._selectorResultCache = rCache;
+	}
+	let entry = rCache.get(root);
+	if (
+		entry === undefined ||
+		entry.tagVer !== doc._tagCacheVersion ||
+		entry.classVer !== doc._classCacheVersion ||
+		entry.idVer !== doc._fragmentIdCacheVer ||
+		entry.attrVer !== doc._attrQueryVersion ||
+		entry.detVer !== detVer
+	) {
+		entry = {
+			tagVer: doc._tagCacheVersion,
+			classVer: doc._classCacheVersion,
+			idVer: doc._fragmentIdCacheVer,
+			attrVer: doc._attrQueryVersion,
+			detVer,
+			entries: new Map(),
+		};
+		rCache.set(root, entry);
+	}
+	if (entry.entries.size < 64) {
+		entry.entries.set(sel, out.slice());
+	}
+}
+
 function querySelectorAllIn(
 	root: VirtualNode,
 	selector: string,
@@ -11815,6 +11887,33 @@ function querySelectorAllIn(
 			if (useScratch) {
 				stack.length = 0;
 				queryScratchInUse = false;
+			}
+		}
+	}
+	const cacheDoc =
+		root.nodeType === NODE_TYPE.DOCUMENT_NODE
+			? (root as VirtualDocument)
+			: root._ownerDocument;
+	const cacheDetVer =
+		cacheDoc !== null &&
+		root.nodeType !== NODE_TYPE.DOCUMENT_NODE &&
+		!(root as VirtualElement)._isInLightDocument()
+			? cacheDoc._detachedChildVersion
+			: 0;
+	if (cacheDoc !== null && sel.length <= 256) {
+		const rCache = cacheDoc._selectorResultCache;
+		if (rCache !== null) {
+			const entry = rCache.get(root);
+			if (
+				entry !== undefined &&
+				entry.tagVer === cacheDoc._tagCacheVersion &&
+				entry.classVer === cacheDoc._classCacheVersion &&
+				entry.idVer === cacheDoc._fragmentIdCacheVer &&
+				entry.attrVer === cacheDoc._attrQueryVersion &&
+				entry.detVer === cacheDetVer
+			) {
+				const hit = entry.entries.get(sel);
+				if (hit !== undefined) return hit.slice();
 			}
 		}
 	}
@@ -12142,6 +12241,16 @@ function querySelectorAllIn(
 						}
 					}
 				}
+				if (cacheDoc !== null) {
+					storeCombinatorSelectorCache(
+						cacheDoc,
+						root,
+						sel,
+						parsed,
+						out,
+						cacheDetVer,
+					);
+				}
 				return out;
 			}
 		}
@@ -12222,6 +12331,16 @@ function querySelectorAllIn(
 					root._classQueryCache.set(seedClasses[i], seedClassBuckets[i]);
 				}
 			}
+		}
+		if (cacheDoc !== null) {
+			storeCombinatorSelectorCache(
+				cacheDoc,
+				root,
+				sel,
+				parsed,
+				out,
+				cacheDetVer,
+			);
 		}
 		return out;
 	} finally {
