@@ -3882,13 +3882,11 @@ export function scopeCSS(
 		const fast = scopeCssByText.get(css);
 		if (fast && fast.optsKey === optsKey) {
 			scopeCssCacheHits += 1;
-			// Refresh LRU position.
-			scopeCssCache.delete(fast.cacheKey);
-			scopeCssCache.set(fast.cacheKey, fast);
 			return cloneScopedCSSResult(
 				fast.result,
 				options.sharedKeyframes,
 				options.sharedFonts,
+				fast.rulesGetterDesc,
 			);
 		}
 		cacheKey = `${hashCssFnv1aPair(css)}|${optsKey}`;
@@ -3896,9 +3894,6 @@ export function scopeCSS(
 		if (cached && cached.css === css && cached.optsKey === optsKey) {
 			scopeCssCacheHits += 1;
 			scopeCssByText.set(css, cached);
-			// Refresh LRU position.
-			scopeCssCache.delete(cacheKey);
-			scopeCssCache.set(cacheKey, cached);
 			return cloneScopedCSSResult(
 				cached.result,
 				options.sharedKeyframes,
