@@ -6200,7 +6200,7 @@ export class VirtualCanvasRenderingContext2D {
 
 		const dx = p1.x - p0.x;
 		const dy = p1.y - p0.y;
-		const len = Math.hypot(dx, dy);
+		const len = Math.sqrt(dx * dx + dy * dy);
 		const pad = halfW + 1;
 		const minX = Math.max(0, Math.floor(Math.min(p0.x, p1.x) - pad));
 		const maxX = Math.min(w - 1, Math.ceil(Math.max(p0.x, p1.x) + pad));
@@ -6212,6 +6212,52 @@ export class VirtualCanvasRenderingContext2D {
 		const cap = this._state.lineCap;
 		const clipMask = this._state.clipMask;
 		const alpha = this._state.globalAlpha;
+
+		if (
+			len > 0 &&
+			cap !== 'round' &&
+			!clipMask &&
+			this._state.globalCompositeOperation === 'source-over' &&
+			typeof this._state.strokeStyle === 'string' &&
+			this._state.strokeColor.a * alpha >= 1 &&
+			IS_LITTLE_ENDIAN
+		) {
+			const buf = this.canvas.getPixelBuffer();
+			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const sc = this._state.strokeColor;
+				const packed =
+					((255 << 24) |
+						((clampByte(sc.b) & 255) << 16) |
+						((clampByte(sc.g) & 255) << 8) |
+						(clampByte(sc.r) & 255)) >>>
+					0;
+				const p0x = p0.x;
+				const p0y = p0.y;
+				const alongMin = cap === 'square' ? -halfW : 0;
+				const alongMax = cap === 'square' ? len + halfW : len;
+				for (let py = minY; py <= maxY; py++) {
+					const ry = py + 0.5 - p0y;
+					const ryUy = ry * uy;
+					const ryUx = ry * ux;
+					const rowBase = py * w;
+					for (let px = minX; px <= maxX; px++) {
+						const rx = px + 0.5 - p0x;
+						const along = rx * ux + ryUy;
+						if (along < alongMin || along > alongMax) continue;
+						const perp = -rx * uy + ryUx;
+						if (perp >= -halfW && perp <= halfW) {
+							u32[rowBase + px] = packed;
+						}
+					}
+				}
+				return;
+			}
+		}
 
 		for (let py = minY; py <= maxY; py++) {
 			const cy = py + 0.5;
