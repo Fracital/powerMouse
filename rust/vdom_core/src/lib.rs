@@ -12248,6 +12248,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2246_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2246_2246;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s746\"></slot></template></dialog></section>",
+			"<div data-m355=\"&#xD83D;&#xDE92;&#xDFEA;&#x110068;&amp;&lt;&gt;&quot;&apos;\" data-n355=\"\u{0135}\u{2673}\u{1f692}\"></div>",
+			"<track kind=\"metadata\"/><cite>v746</cite><link rel=\"dns-prefetch\" href=\"//c.example\"/><input type=\"week\"/><meta name=\"generator\"/>",
+			"<svg><g><circle cx=\"4\" cy=\"4\" r=\"3\" stroke=\"teal\" fill=\"none\"/></g></svg>",
+			"<script>const r646=\"</script><noframes></noframes>\";</script><style>tbody{content:\"</style>\"}</style>",
+			"<textarea><code>raw646</code></textarea><title>t746</title><iframe srcdoc=\"<mark>s646</mark>\"></iframe>",
+			"<canvas width=\"open&#x746",
+			"</main",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
