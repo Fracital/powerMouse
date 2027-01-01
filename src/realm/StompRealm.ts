@@ -3296,17 +3296,19 @@ export function createRealmBackend(
 			PRELOWERED_COMPARTMENT_3ARG_FNS.add(fn);
 			const entryBytes = lowered.code.length;
 			if (entryBytes <= SHARED_PRELOWERED_FN_MAX_BYTES) {
-				while (
+				if (
 					SHARED_PRELOWERED_FN_CACHE.size >= SHARED_PRELOWERED_FN_MAX_ENTRIES ||
 					(SHARED_PRELOWERED_FN_CACHE.size > 0 &&
 						sharedPreloweredFnBytes + entryBytes >
 							SHARED_PRELOWERED_FN_MAX_BYTES)
 				) {
-					const oldestKey = SHARED_PRELOWERED_FN_CACHE.keys().next().value;
-					if (oldestKey === undefined) break;
-					const oldest = SHARED_PRELOWERED_FN_CACHE.get(oldestKey);
-					SHARED_PRELOWERED_FN_CACHE.delete(oldestKey);
-					if (oldest) {
+					const targetSize =
+						SHARED_PRELOWERED_FN_CACHE.size >= SHARED_PRELOWERED_FN_MAX_ENTRIES
+							? SHARED_PRELOWERED_FN_MAX_ENTRIES -
+								Math.max(1, SHARED_PRELOWERED_FN_MAX_ENTRIES >> 3)
+							: SHARED_PRELOWERED_FN_MAX_ENTRIES - 1;
+					for (const [oldestKey, oldest] of SHARED_PRELOWERED_FN_CACHE) {
+						SHARED_PRELOWERED_FN_CACHE.delete(oldestKey);
 						sharedPreloweredFnBytes = Math.max(
 							0,
 							sharedPreloweredFnBytes - oldest.bytes,
@@ -3314,6 +3316,13 @@ export function createRealmBackend(
 						const byCode = SHARED_PRELOWERED_FN_BY_CODE.get(oldest.code);
 						if (byCode !== undefined && byCode.key === oldestKey) {
 							SHARED_PRELOWERED_FN_BY_CODE.delete(oldest.code);
+						}
+						if (
+							SHARED_PRELOWERED_FN_CACHE.size <= targetSize &&
+							sharedPreloweredFnBytes + entryBytes <=
+								SHARED_PRELOWERED_FN_MAX_BYTES
+						) {
+							break;
 						}
 					}
 				}
@@ -3569,21 +3578,30 @@ export function createRealmBackend(
 						);
 						compartmentFnCache.delete(cacheKey);
 					}
-					while (
+					if (
 						compartmentFnCache.size >= COMPARTMENT_FN_CACHE_MAX ||
 						(compartmentFnCache.size > 0 &&
 							compartmentFnCacheBytes + totalLen >
 								COMPARTMENT_FN_CACHE_MAX_TOTAL_BYTES)
 					) {
-						const oldestKey = compartmentFnCache.keys().next().value;
-						if (oldestKey === undefined) break;
-						const oldest = compartmentFnCache.get(oldestKey);
-						compartmentFnCache.delete(oldestKey);
-						if (oldest) {
+						const targetSize =
+							compartmentFnCache.size >= COMPARTMENT_FN_CACHE_MAX
+								? COMPARTMENT_FN_CACHE_MAX -
+									Math.max(1, COMPARTMENT_FN_CACHE_MAX >> 3)
+								: COMPARTMENT_FN_CACHE_MAX - 1;
+						for (const [oldestKey, oldest] of compartmentFnCache) {
+							compartmentFnCache.delete(oldestKey);
 							compartmentFnCacheBytes = Math.max(
 								0,
 								compartmentFnCacheBytes - oldest.bytes,
 							);
+							if (
+								compartmentFnCache.size <= targetSize &&
+								compartmentFnCacheBytes + totalLen <=
+									COMPARTMENT_FN_CACHE_MAX_TOTAL_BYTES
+							) {
+								break;
+							}
 						}
 					}
 					compartmentFnCache.set(cacheKey, {
@@ -4849,8 +4867,11 @@ export class StompRealm {
 				throw this.#membrane.toHostError(thrown);
 			}
 			if (this.#l1EvalCache.size >= this.#maxCacheEntries) {
-				const oldest = this.#l1EvalCache.keys().next().value;
-				if (oldest !== undefined) this.#l1EvalCache.delete(oldest);
+				let drop = Math.max(1, this.#maxCacheEntries >> 3);
+				for (const oldest of this.#l1EvalCache.keys()) {
+					this.#l1EvalCache.delete(oldest);
+					if (--drop === 0) break;
+				}
 			}
 			this.#l1EvalCache.set(sourceText, compiled);
 			let fastRes: unknown;
@@ -4897,8 +4918,11 @@ export class StompRealm {
 			}
 			if (sourceText.length <= 4096) {
 				if (this.#l1EvalCache.size >= this.#maxCacheEntries) {
-					const oldest = this.#l1EvalCache.keys().next().value;
-					if (oldest !== undefined) this.#l1EvalCache.delete(oldest);
+					let drop = Math.max(1, this.#maxCacheEntries >> 3);
+					for (const oldest of this.#l1EvalCache.keys()) {
+						this.#l1EvalCache.delete(oldest);
+						if (--drop === 0) break;
+					}
 				}
 				this.#l1EvalCache.set(sourceText, entry.compiled);
 			}
@@ -5163,17 +5187,18 @@ export class StompRealm {
 					this.#compileCacheBySource.delete(prev.sourceText);
 				}
 			}
-			while (
+			if (
 				this.#compileCache.size >= this.#maxCacheEntries ||
 				(this.#compileCache.size > 0 &&
 					this.#compileCacheBytes + entryBytes >
 						StompRealm.#COMPILE_CACHE_MAX_TOTAL_BYTES)
 			) {
-				const oldestKey = this.#compileCache.keys().next().value;
-				if (oldestKey === undefined) break;
-				const oldest = this.#compileCache.get(oldestKey);
-				this.#compileCache.delete(oldestKey);
-				if (oldest) {
+				const targetSize =
+					this.#compileCache.size >= this.#maxCacheEntries
+						? this.#maxCacheEntries - Math.max(1, this.#maxCacheEntries >> 3)
+						: this.#maxCacheEntries - 1;
+				for (const [oldestKey, oldest] of this.#compileCache) {
+					this.#compileCache.delete(oldestKey);
 					this.#compileCacheBytes = Math.max(
 						0,
 						this.#compileCacheBytes - oldest.bytes,
@@ -5181,6 +5206,13 @@ export class StompRealm {
 					const bySrc = this.#compileCacheBySource.get(oldest.sourceText);
 					if (bySrc !== undefined && bySrc.key === oldestKey) {
 						this.#compileCacheBySource.delete(oldest.sourceText);
+					}
+					if (
+						this.#compileCache.size <= targetSize &&
+						this.#compileCacheBytes + entryBytes <=
+							StompRealm.#COMPILE_CACHE_MAX_TOTAL_BYTES
+					) {
+						break;
 					}
 				}
 			}
