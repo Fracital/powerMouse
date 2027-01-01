@@ -88,8 +88,13 @@ export function bindingRequest(): { bytes: Uint8Array; id: Uint8Array } {
 /** whether `bytes` is a STUN message with this transaction id */
 export function isAnswerTo(bytes: Uint8Array, id: Uint8Array): boolean {
 	if (bytes.length < 20) return false;
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	if (view.getUint32(4) !== MAGIC) return false;
+	if (
+		bytes[4] !== 0x21 ||
+		bytes[5] !== 0x12 ||
+		bytes[6] !== 0xa4 ||
+		bytes[7] !== 0x42
+	)
+		return false;
 	for (let at = 0; at < 12; at++) if (bytes[8 + at] !== id[at]) return false;
 	return true;
 }
@@ -105,24 +110,29 @@ export interface StunMessage {
 /** a STUN message's parts, `null` for bytes that are not one */
 export function parseStun(bytes: Uint8Array): StunMessage | null {
 	if (bytes.length < 20 || bytes[0] & 0xc0) return null;
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	if (view.getUint32(4) !== MAGIC) return null;
-	const end = Math.min(bytes.length, 20 + view.getUint16(2));
+	if (
+		bytes[4] !== 0x21 ||
+		bytes[5] !== 0x12 ||
+		bytes[6] !== 0xa4 ||
+		bytes[7] !== 0x42
+	)
+		return null;
+	const end = Math.min(bytes.length, 20 + ((bytes[2] << 8) | bytes[3]));
 	const attributes: Attribute[] = [];
 	const offsets: number[] = [];
 	let at = 20;
 	while (at + 4 <= end) {
-		const size = view.getUint16(at + 2);
+		const size = (bytes[at + 2] << 8) | bytes[at + 3];
 		if (at + 4 + size > end) break;
 		attributes.push([
-			view.getUint16(at),
+			(bytes[at] << 8) | bytes[at + 1],
 			bytes.subarray(at + 4, at + 4 + size),
 		]);
 		offsets.push(at);
 		at += 4 + ((size + 3) & ~3);
 	}
 	return {
-		type: view.getUint16(0),
+		type: (bytes[0] << 8) | bytes[1],
 		id: bytes.slice(8, 20),
 		attributes,
 		offsets,
@@ -148,7 +158,10 @@ export function errorOf(message: StunMessage): number | null {
 /** the mask an XOR address is folded with: the magic cookie, then the transaction id */
 function mask(id: Uint8Array): Uint8Array {
 	const out = new Uint8Array(16);
-	new DataView(out.buffer).setUint32(0, MAGIC);
+	out[0] = 0x21;
+	out[1] = 0x12;
+	out[2] = 0xa4;
+	out[3] = 0x42;
 	out.set(id, 4);
 	return out;
 }
