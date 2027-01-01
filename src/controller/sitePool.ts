@@ -424,7 +424,9 @@ async function keepLegacy(db: IDBPDatabase, storage: Storage | null) {
 		await Promise.all(
 			[...given].map(async ([site, origins]) => {
 				const had = empty ? [] : slotList(await sites.get(site));
-				const more = origins.filter((origin) => !had.includes(origin));
+				const more = had.length
+					? origins.filter((origin) => !had.includes(origin))
+					: origins;
 				if (!more.length) return;
 				sites.put([...had, ...more], site).catch(ignore);
 				for (const origin of more)
@@ -466,6 +468,12 @@ export function slotAllow(
 	if (given) {
 		named = new Set<string>();
 		const lowerOwn = own.toLowerCase();
+		const normalizedSlots =
+			slots.length > 0
+				? slots.map((slot) =>
+						(slot.endsWith('/') ? slot.slice(0, -1) : slot).toLowerCase(),
+					)
+				: null;
 		for (const entry of given.split(';')) {
 			const [feature, ...allowlist] = entry.trim().split(WS_RE);
 			if (!feature) continue;
@@ -481,15 +489,13 @@ export function slotAllow(
 				normalized.has("'self'") ||
 				normalized.has(lowerOwn);
 			const base = `${feature} ${list.join(' ')}`;
-			if (!ownToo || normalized.has('*')) {
+			if (!ownToo || normalized.has('*') || !normalizedSlots) {
 				entries.push(base);
 			} else {
-				const extra = slots.filter(
-					(slot) =>
-						!normalized.has(
-							(slot.endsWith('/') ? slot.slice(0, -1) : slot).toLowerCase(),
-						),
-				);
+				const extra: string[] = [];
+				for (let i = 0; i < slots.length; i++) {
+					if (!normalized.has(normalizedSlots[i])) extra.push(slots[i]);
+				}
 				entries.push(extra.length ? `${base} ${extra.join(' ')}` : base);
 			}
 		}

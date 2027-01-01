@@ -7465,9 +7465,27 @@ export function withRefreshMeta(markup: string, value: string): string {
 			? value
 			: value.replace(REFRESH_ESC_RE, refreshEscChar);
 	const meta = `<meta http-equiv="refresh" content="${escaped}">`;
-	const doctype = REFRESH_DOCTYPE_RE.exec(markup);
-	return doctype
-		? `${doctype[1]}${meta}${markup.slice(doctype[1].length)}`
+	let doctypeEnd = -1;
+	const len = markup.length;
+	const start = len > 0 && markup.charCodeAt(0) === 0xfeff ? 1 : 0;
+	if (start + 10 <= len) {
+		const c0 = markup.charCodeAt(start);
+		const c1 = markup.charCodeAt(start + 1);
+		if (c0 === 60 && c1 === 33) {
+			if (markup.slice(start + 2, start + 9).toLowerCase() === 'doctype') {
+				const gt = markup.indexOf('>', start + 9);
+				if (gt !== -1) doctypeEnd = gt + 1;
+			} else if (markup.charCodeAt(start + 2) === 45) {
+				const doctype = REFRESH_DOCTYPE_RE.exec(markup);
+				if (doctype) doctypeEnd = doctype[1].length;
+			}
+		} else if (c0 !== 60) {
+			const doctype = REFRESH_DOCTYPE_RE.exec(markup);
+			if (doctype) doctypeEnd = doctype[1].length;
+		}
+	}
+	return doctypeEnd !== -1
+		? `${markup.slice(0, doctypeEnd)}${meta}${markup.slice(doctypeEnd)}`
 		: `${meta}${markup}`;
 }
 
