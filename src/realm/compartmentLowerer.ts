@@ -40,6 +40,7 @@ const lowerCacheBySource = new Map<
 	{ allowSloppy: boolean; cacheKey: string; result: CompartmentLowerResult }
 >();
 let lowerCacheBytes = 0;
+let lastLowerCacheKey = '';
 let persistentCacheHydration: Promise<void> | null = null;
 let persistentLowerCachePromise: Promise<Cache | null> | null = null;
 
@@ -231,6 +232,7 @@ export function clearCompartmentLowerCache(): void {
 	lowerCache.clear();
 	lowerCacheBySource.clear();
 	lowerCacheBytes = 0;
+	lastLowerCacheKey = '';
 }
 
 export function getCompartmentLowerCacheSize(): number {
