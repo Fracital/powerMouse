@@ -3361,7 +3361,11 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
-		const pixels = new Uint8Array(w * h * 4);
+		const byteLen = w * h * 4;
+		const existing = tex._levels.get(level);
+		const reuse =
+			existing !== undefined && existing.pixels.byteLength === byteLen;
+		const pixels = reuse ? existing.pixels : new Uint8Array(byteLen);
 		this.readPixels(
 			x,
 			y,
@@ -3371,15 +3375,24 @@ export class VirtualWebGLRenderingContext {
 			GL_CONSTANTS.UNSIGNED_BYTE,
 			pixels,
 		);
-		tex._levels.set(level, {
-			width: w,
-			height: h,
-			depth: 1,
-			internalFormat: internalformat,
-			format: GL_CONSTANTS.RGBA,
-			type: GL_CONSTANTS.UNSIGNED_BYTE,
-			pixels,
-		});
+		if (reuse) {
+			existing.width = w;
+			existing.height = h;
+			existing.depth = 1;
+			existing.internalFormat = internalformat;
+			existing.format = GL_CONSTANTS.RGBA;
+			existing.type = GL_CONSTANTS.UNSIGNED_BYTE;
+		} else {
+			tex._levels.set(level, {
+				width: w,
+				height: h,
+				depth: 1,
+				internalFormat: internalformat,
+				format: GL_CONSTANTS.RGBA,
+				type: GL_CONSTANTS.UNSIGNED_BYTE,
+				pixels,
+			});
+		}
 	}
 
 	copyTexSubImage2D(
@@ -6294,20 +6307,39 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 			this._setError(GL_CONSTANTS.INVALID_OPERATION);
 			return;
 		}
-		const rgba = new Uint8Array(width * height * depth * 4);
+		const byteLen = width * height * depth * 4;
+		const existing = tex._levels.get(level);
+		const reuse =
+			existing !== undefined && existing.pixels.byteLength === byteLen;
+		const rgba = reuse ? existing.pixels : new Uint8Array(byteLen);
 		if (source) {
 			const bytes = toUint8View(source);
-			rgba.set(bytes.subarray(0, Math.min(bytes.length, rgba.length)));
+			const copyLen = Math.min(bytes.length, byteLen);
+			rgba.set(bytes.length === copyLen ? bytes : bytes.subarray(0, copyLen));
+			if (reuse && copyLen < byteLen) {
+				rgba.fill(0, copyLen);
+			}
+		} else if (reuse) {
+			rgba.fill(0);
 		}
-		tex._levels.set(level, {
-			width,
-			height,
-			depth,
-			internalFormat: internalformat,
-			format,
-			type,
-			pixels: rgba,
-		});
+		if (reuse) {
+			existing.width = width;
+			existing.height = height;
+			existing.depth = depth;
+			existing.internalFormat = internalformat;
+			existing.format = format;
+			existing.type = type;
+		} else {
+			tex._levels.set(level, {
+				width,
+				height,
+				depth,
+				internalFormat: internalformat,
+				format,
+				type,
+				pixels: rgba,
+			});
+		}
 	}
 
 	texSubImage3D(
