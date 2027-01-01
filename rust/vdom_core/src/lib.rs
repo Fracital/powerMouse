@@ -13464,6 +13464,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2474_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2474_2474;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<details open><summary>s974</summary><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s974\"></slot></template></details>",
+			"<div data-m393=\"&#xD83D;&#xDEB8;&#xDFFE;&#x11008e;&amp;&lt;&gt;&quot;&apos;\" data-n393=\"\u{0183}\u{269a}\u{1f6b8}\"></div>",
+			"<param name=\"p\" value=\"v\"/><data value=\"2474\">v974</data><link rel=\"alternate\" href=\"/g.xml\"/><input type=\"date\"/><meta name=\"application-name\"/>",
+			"<svg><g><use href=\"#s974\" stroke=\"lime\" fill=\"none\"/></g></svg>",
+			"<script>const r874=\"</script><noscript></noscript>\";</script><style>th{content:\"</style>\"}</style>",
+			"<textarea><em>raw874</em></textarea><title>t974</title><iframe srcdoc=\"<a>s874</a>\"></iframe>",
+			"<embed src=\"open&#x974",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
