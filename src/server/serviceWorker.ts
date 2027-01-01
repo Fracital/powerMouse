@@ -1510,7 +1510,10 @@ async function orphanError(
 
 /** the address (`directory`) a page's message names, if it names one */
 function addressNamed(data: Record<string, unknown>): string | null {
-	for (const value of Object.values(data)) {
+	const hasOwn = Object.prototype.hasOwnProperty;
+	for (const key in data) {
+		if (!hasOwn.call(data, key)) continue;
+		const value = data[key];
 		const directory =
 			typeof value === 'object' && value !== null
 				? (value as { directory?: unknown }).directory

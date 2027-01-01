@@ -623,8 +623,16 @@ export class SiteHub {
 				try {
 					if (!slots.origins.some((origin) => slots.usedHere(origin)))
 						wanted.push(await slots.next(this.#dead), slots.last(this.#dead));
-					else if ([...this.#agents.keys()].every((o) => slots.usedHere(o)))
-						wanted.push(await slots.next(this.#dead));
+					else {
+						let allUsed = true;
+						for (const o of this.#agents.keys()) {
+							if (!slots.usedHere(o)) {
+								allUsed = false;
+								break;
+							}
+						}
+						if (allUsed) wanted.push(await slots.next(this.#dead));
+					}
 				} finally {
 					this.#warming = false;
 				}
