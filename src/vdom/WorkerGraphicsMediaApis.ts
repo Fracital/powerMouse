@@ -4639,7 +4639,11 @@ function ensureMediaProtoHooksInstalled(): void {
 		const rawName = String(name);
 		const rawVal = String(value);
 		origSetAttr.call(this, rawName, rawVal);
-		if (!insideSrcSetter && rawName.toLowerCase() === 'src') {
+		if (
+			!insideSrcSetter &&
+			rawName.length === 3 &&
+			(rawName === 'src' || rawName.toLowerCase() === 'src')
+		) {
 			dispatchSrcUpdate(this, rawVal);
 		}
 	};
@@ -4650,7 +4654,11 @@ function ensureMediaProtoHooksInstalled(): void {
 	): void {
 		const rawName = String(name);
 		origRemoveAttr.call(this, rawName);
-		if (!insideSrcSetter && rawName.toLowerCase() === 'src') {
+		if (
+			!insideSrcSetter &&
+			rawName.length === 3 &&
+			(rawName === 'src' || rawName.toLowerCase() === 'src')
+		) {
 			dispatchSrcUpdate(this, '');
 		}
 	};

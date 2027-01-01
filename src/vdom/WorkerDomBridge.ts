@@ -4510,7 +4510,8 @@ function hasHeaderCaseInsensitive(
 	for (const k in headers) {
 		if (
 			Object.prototype.hasOwnProperty.call(headers, k) &&
-			k.toLowerCase() === target
+			k.length === target.length &&
+			(k === target || k.toLowerCase() === target)
 		) {
 			return true;
 		}
@@ -11592,7 +11593,8 @@ export function installWorkerDomGlobals(
 					for (const k in resHeaders) {
 						if (
 							Object.prototype.hasOwnProperty.call(resHeaders, k) &&
-							k.toLowerCase() === 'content-type'
+							k.length === 12 &&
+							(k === 'content-type' || k.toLowerCase() === 'content-type')
 						) {
 							contentType = String(resHeaders[k]);
 							break;

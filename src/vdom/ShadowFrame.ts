@@ -4043,7 +4043,11 @@ export class ShadowFrame {
 				): string[] => {
 					const out: string[] = [];
 					for (const [k, v] of headers) {
-						if (k.length === 10 && k.toLowerCase() === 'set-cookie' && v) {
+						if (
+							k.length === 10 &&
+							(k === 'set-cookie' || k.toLowerCase() === 'set-cookie') &&
+							v
+						) {
 							out.push(v);
 						}
 					}
@@ -4501,7 +4505,7 @@ export class ShadowFrame {
 									for (const [hk, hv] of entry.headers) {
 										if (
 											hk.length === 8 &&
-											hk.toLowerCase() === 'location' &&
+											(hk === 'location' || hk.toLowerCase() === 'location') &&
 											hv
 										) {
 											redirectLocation = hv.trim();

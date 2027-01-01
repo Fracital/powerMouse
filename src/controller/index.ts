@@ -7428,7 +7428,8 @@ export class StompController extends EventTarget {
 				const loopbackHeaders: Record<string, string> = Object.create(null);
 				let hasHostHeader = false;
 				for (const [k, v] of headers) {
-					if (k.toLowerCase() === 'host') hasHostHeader = true;
+					if (k.length === 4 && (k === 'host' || k.toLowerCase() === 'host'))
+						hasHostHeader = true;
 					loopbackHeaders[k] = v;
 				}
 				// Always preserve the original Host header when routing through loopback.
@@ -7467,7 +7468,12 @@ export class StompController extends EventTarget {
 							? getSetCookie.call(localResp.headers)
 							: null;
 					localResp.headers.forEach((v, k) => {
-						if (multiCookies && k.toLowerCase() === 'set-cookie') return;
+						if (
+						multiCookies &&
+						k.length === 10 &&
+						(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+					)
+						return;
 						rawLocalHeaders.push([k, v]);
 					});
 					if (multiCookies) {
@@ -7497,7 +7503,10 @@ export class StompController extends EventTarget {
 					const existing = nativeHeaders[k];
 					if (existing === undefined) {
 						nativeHeaders[k] = v;
-					} else if (k.toLowerCase() === 'cookie') {
+					} else if (
+						k.length === 6 &&
+						(k === 'cookie' || k.toLowerCase() === 'cookie')
+					) {
 						nativeHeaders[k] = `${existing}; ${v}`;
 					} else {
 						nativeHeaders[k] = `${existing}, ${v}`;
@@ -7512,7 +7521,10 @@ export class StompController extends EventTarget {
 					nativeUrl = rewritten;
 					let hasHost = false;
 					for (const k in nativeHeaders) {
-						if (k.length === 4 && k.toLowerCase() === 'host') {
+						if (
+							k.length === 4 &&
+							(k === 'host' || k.toLowerCase() === 'host')
+						) {
 							hasHost = true;
 							break;
 						}
@@ -7575,7 +7587,9 @@ export class StompController extends EventTarget {
 						if (
 							nativeRes.contentType &&
 							!nativeRespHeaders.some(
-								([k]) => k.toLowerCase() === 'content-type',
+								([k]) =>
+									k.length === 12 &&
+									(k === 'content-type' || k.toLowerCase() === 'content-type'),
 							)
 						) {
 							nativeRespHeaders.push(['content-type', nativeRes.contentType]);
@@ -7606,7 +7620,8 @@ export class StompController extends EventTarget {
 								: mappedIp;
 						transportUrl = rewritten;
 						const hasHost = transportHeaders.some(
-							([k]) => k.toLowerCase() === 'host',
+							([k]) =>
+								k.length === 4 && (k === 'host' || k.toLowerCase() === 'host'),
 						);
 						if (!hasHost) {
 							transportHeaders.push(['Host', currentUrl.host]);
@@ -7630,7 +7645,11 @@ export class StompController extends EventTarget {
 						);
 						for (let i = 0; i < transportHeaders.length; i++) {
 							const [hk, hv] = transportHeaders[i];
-							if (hk.toLowerCase() === 'cookie' && hv.length > 32 * 1024) {
+							if (
+								hv.length > 32 * 1024 &&
+								hk.length === 6 &&
+								(hk === 'cookie' || hk.toLowerCase() === 'cookie')
+							) {
 								let cut = hv.lastIndexOf('; ', 32 * 1024);
 								if (cut < 0) cut = 32 * 1024;
 								transportHeaders[i] = [hk, hv.slice(0, cut)];
@@ -7720,7 +7739,12 @@ export class StompController extends EventTarget {
 						? hdrObj.getSetCookie()
 						: null;
 				hdrObj.forEach((v, k) => {
-					if (multiCookies && k.toLowerCase() === 'set-cookie') return;
+					if (
+						multiCookies &&
+						k.length === 10 &&
+						(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+					)
+						return;
 					pushHeader(k, v);
 				});
 				if (multiCookies) {
@@ -7893,7 +7917,10 @@ export class StompController extends EventTarget {
 				const cc = String(responseHeaders['cache-control'] ?? '').toLowerCase();
 				let hasSetCookie = false;
 				for (const k in responseHeaders) {
-					if (k.length === 10 && k.toLowerCase() === 'set-cookie') {
+					if (
+						k.length === 10 &&
+						(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+					) {
 						hasSetCookie = true;
 						break;
 					}

@@ -61,8 +61,12 @@ const isRedirect = (status: number) =>
 function headerOf(headers: RawHeaders, lowerName: string): string | undefined {
 	if (!Array.isArray(headers)) return undefined;
 	for (let i = 0; i < headers.length; i++) {
-		const entry = headers[i];
-		if (entry[0].toLowerCase() === lowerName) return entry[1];
+		const key = headers[i][0];
+		if (
+			key.length === lowerName.length &&
+			(key === lowerName || key.toLowerCase() === lowerName)
+		)
+			return headers[i][1];
 	}
 	return undefined;
 }
