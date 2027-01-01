@@ -43,6 +43,7 @@ export function refusalBytes(metadata: string): Uint8Array | null {
  * `;base64`; null for one the browser would not load
  */
 const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder('utf-8');
 
 function hexNibble(code: number): number {
 	if (code >= 48 && code <= 57) return code - 48;
@@ -88,12 +89,22 @@ export function dataURLBytes(url: string): Uint8Array | null {
 	}
 	if (!isBase64) return Uint8Array.from(bytes);
 	// forgiving-base64: ASCII whitespace goes, and padding is optional
-	let text = '';
-	for (let at = 0; at < bytes.length; at += 8192)
-		text += String.fromCharCode(...bytes.slice(at, at + 8192));
-	text = text.replace(/[\t\n\f\r ]/g, '');
+	const ascii = new Uint8Array(bytes.length);
+	let outLen = 0;
+	for (let i = 0; i < bytes.length; i++) {
+		const b = bytes[i];
+		if (b === 9 || b === 10 || b === 12 || b === 13 || b === 32) continue;
+		if (b >= 128) return null;
+		ascii[outLen++] = b;
+	}
 	try {
-		return binaryToBytes(atob(text));
+		return binaryToBytes(
+			atob(
+				textDecoder.decode(
+					outLen === ascii.length ? ascii : ascii.subarray(0, outLen),
+				),
+			),
+		);
 	} catch {
 		return null;
 	}
