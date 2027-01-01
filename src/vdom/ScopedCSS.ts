@@ -8675,19 +8675,50 @@ export class ScopedStyleEngine {
 		};
 
 		const serializeComputedTransform = (rawValue: string): string => {
+			if (
+				rawValue === '' ||
+				rawValue === 'none' ||
+				rawValue === 'initial' ||
+				rawValue === 'unset'
+			) {
+				return 'none';
+			}
 			const trimmed = rawValue.trim();
-			if (!trimmed) return 'none';
+			if (
+				!trimmed ||
+				trimmed === 'none' ||
+				trimmed === 'initial' ||
+				trimmed === 'unset'
+			) {
+				return 'none';
+			}
+			const tLen = trimmed.length;
+			if (tLen >= 8 && trimmed.charCodeAt(tLen - 1) === 41) {
+				if (
+					trimmed.startsWith('matrix(') &&
+					trimmed.indexOf('(', 7) < 0
+				) {
+					return trimmed;
+				}
+				if (
+					trimmed.startsWith('matrix3d(') &&
+					trimmed.indexOf('(', 9) < 0
+				) {
+					return trimmed;
+				}
+			}
 			const lower = trimmed.toLowerCase();
 			if (lower === 'none' || lower === 'initial' || lower === 'unset') {
 				return 'none';
 			}
 			// Fast path when already a serialized matrix()/matrix3d().
-			if (
-				(lower.startsWith('matrix(') || lower.startsWith('matrix3d(')) &&
-				lower.endsWith(')') &&
-				lower.indexOf('(', lower.indexOf('(') + 1) < 0
-			) {
-				return trimmed;
+			if (lower.charCodeAt(lower.length - 1) === 41) {
+				if (lower.startsWith('matrix(') && lower.indexOf('(', 7) < 0) {
+					return trimmed;
+				}
+				if (lower.startsWith('matrix3d(') && lower.indexOf('(', 9) < 0) {
+					return trimmed;
+				}
 			}
 			const { rootPx, selfPx } = ensureFontSizes();
 			const geom = element.isConnected

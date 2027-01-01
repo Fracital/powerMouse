@@ -7461,9 +7461,22 @@ export function getMime(contentType: string): string {
 	// or ` text/html ` is parsed as HTML, so the shell must stand in for it,
 	// or its scripts run unrewritten on the proxy origin
 	const semi = contentType.indexOf(';');
-	return (semi === -1 ? contentType : contentType.slice(0, semi))
-		.trim()
-		.toLowerCase();
+	const raw = semi === -1 ? contentType : contentType.slice(0, semi);
+	switch (raw) {
+		case 'text/html':
+		case 'application/javascript':
+		case 'text/javascript':
+		case 'text/css':
+		case 'application/json':
+		case 'image/png':
+		case 'image/webp':
+		case 'image/svg+xml':
+		case 'text/plain':
+		case 'application/octet-stream':
+			return raw;
+		default:
+			return raw.trim().toLowerCase();
+	}
 }
 
 /**
