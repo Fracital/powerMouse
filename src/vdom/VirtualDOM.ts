@@ -6926,14 +6926,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	setAttribute(name: string, value: string): void {
-		if (typeof name !== 'string') return;
-		if (!isValidAttrName(name)) {
+		const attrName = typeof name === 'string' ? name : String(name);
+		if (!isValidAttrName(attrName)) {
 			throw createDOMException(
-				`Failed to execute 'setAttribute' on 'Element': '${name}' is not a valid attribute name.`,
+				`Failed to execute 'setAttribute' on 'Element': '${attrName}' is not a valid attribute name.`,
 				'InvalidCharacterError',
 			);
 		}
-		this._setAttributeInternal(name, value);
+		this._setAttributeInternal(attrName, value);
 	}
 
 	setAttributeNS(
