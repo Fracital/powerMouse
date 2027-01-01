@@ -2050,7 +2050,10 @@ export function installWorkerPlatformApis(
 				const enableFetch = shimOptions?.enableFetch !== false;
 				const enableDynamicImport = shimOptions?.enableDynamicImport === true;
 				const baseJson = JSON.stringify(creatorUrl);
-				const preResolvedJson = JSON.stringify(shimOptions?.preResolved ?? {});
+				const preResolved = shimOptions?.preResolved;
+				const preResolvedJson = preResolved
+					? JSON.stringify(preResolved)
+					: '{}';
 				const fetchBlock = enableFetch
 					? `var nativeFetch=typeof self.fetch==='function'?self.fetch.bind(self):null;` +
 						`if(nativeFetch){` +

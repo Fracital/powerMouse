@@ -1321,7 +1321,7 @@ export function scriptingApi(ctx: Context) {
 					);
 				const source = fn
 					? {
-							code: `$result((${String(fn)}).apply(this, ${natives.JSON.stringify(injection.args ?? [])}));`,
+							code: `$result((${String(fn)}).apply(this, ${injection.args ? natives.JSON.stringify(injection.args) : '[]'}));`,
 							world: injection.world,
 						}
 					: { files: injection.files, world: injection.world };

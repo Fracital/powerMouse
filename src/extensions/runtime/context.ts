@@ -60,10 +60,15 @@ export const messageOf = (error: unknown) =>
 		: String(error);
 
 /** a copy, as Chrome serializes messages and storage */
-export const copy = <T>(value: T): T =>
-	value === undefined || value === null
-		? value
-		: (natives.JSON.parse(natives.JSON.stringify(value) ?? 'null') as T);
+export const copy = <T>(value: T): T => {
+	if (value === undefined || value === null) return value;
+	const t = typeof value;
+	if (t === 'boolean' || t === 'string') return value;
+	if (t === 'number') {
+		return (Number.isFinite(value) ? (value === 0 ? 0 : value) : null) as T;
+	}
+	return natives.JSON.parse(natives.JSON.stringify(value) ?? 'null') as T;
+};
 
 /**
  * Whether a URL passes an event's filters (events.UrlFilter, as

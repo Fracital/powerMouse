@@ -449,23 +449,29 @@ export default class NavigateModule extends Module<DocumentClient> {
 			// the site pool: where the document is in its slot's stretch of
 			// the frame's history (a step within it changes no URL at times)
 			const run = history.ownRun?.() ?? null;
-			const load: TabLoad = {
-				ready: ready(),
-				how,
-				...(client ? { client } : {}),
-			};
-			const loadKey = JSON.stringify(load);
+			const readyVal = ready();
+			const loadKey = `${readyVal}|${how}|${client ?? ''}`;
 			const key = JSON.stringify([info, run]);
 			if (key === last) {
 				// (no navigate event of the host's for a load)
 				if (loadKey !== lastLoad) {
 					lastLoad = loadKey;
+					const load: TabLoad = {
+						ready: readyVal,
+						how,
+						...(client ? { client } : {}),
+					};
 					moduleClient.postToHost({ [TAB_LOAD]: load });
 				}
 				return;
 			}
 			last = key;
 			lastLoad = loadKey;
+			const load: TabLoad = {
+				ready: readyVal,
+				how,
+				...(client ? { client } : {}),
+			};
 			moduleClient.postToHost({
 				[NAVIGATE]: info,
 				[TAB_LOAD]: load,
