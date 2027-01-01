@@ -1148,11 +1148,26 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 		if (hasOrigin) {
 			this.translateSelf(originX, originY, originZ);
 		}
-		const s = createIdentityArray();
-		s[0] = scaleX;
-		s[5] = sy;
-		s[10] = scaleZ;
-		this._m = multiply4x4(this._m, s);
+		const m = this._m;
+		if (this._is2D && scaleZ === 1) {
+			m[0] *= scaleX;
+			m[1] *= scaleX;
+			m[4] *= sy;
+			m[5] *= sy;
+		} else {
+			m[0] *= scaleX;
+			m[1] *= scaleX;
+			m[2] *= scaleX;
+			m[3] *= scaleX;
+			m[4] *= sy;
+			m[5] *= sy;
+			m[6] *= sy;
+			m[7] *= sy;
+			m[8] *= scaleZ;
+			m[9] *= scaleZ;
+			m[10] *= scaleZ;
+			m[11] *= scaleZ;
+		}
 		if (scaleZ !== 1 || originZ !== 0) {
 			this._is2D = false;
 		}
@@ -1176,7 +1191,28 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 		const ry = rotY ?? 0;
 		const rz = rotZ ?? 0;
 		if (rz !== 0) {
-			this.rotateAxisAngleSelf(0, 0, 1, rz);
+			const rad = rz * DEG_TO_RAD;
+			const cos = Math.cos(rad);
+			const sin = Math.sin(rad);
+			const m = this._m;
+			const m0 = m[0];
+			const m1 = m[1];
+			const m4 = m[4];
+			const m5 = m[5];
+			m[0] = m0 * cos + m4 * sin;
+			m[1] = m1 * cos + m5 * sin;
+			m[4] = m4 * cos - m0 * sin;
+			m[5] = m5 * cos - m1 * sin;
+			if (!this._is2D) {
+				const m2 = m[2];
+				const m3 = m[3];
+				const m6 = m[6];
+				const m7 = m[7];
+				m[2] = m2 * cos + m6 * sin;
+				m[3] = m3 * cos + m7 * sin;
+				m[6] = m6 * cos - m2 * sin;
+				m[7] = m7 * cos - m3 * sin;
+			}
 		}
 		if (ry !== 0) {
 			this.rotateAxisAngleSelf(0, 1, 0, ry);
@@ -1225,16 +1261,32 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 	}
 
 	skewXSelf(sx = 0): this {
-		const s = createIdentityArray();
-		s[4] = Math.tan(sx * DEG_TO_RAD);
-		this._m = multiply4x4(this._m, s);
+		const tan = Math.tan(sx * DEG_TO_RAD);
+		const m = this._m;
+		if (this._is2D) {
+			m[4] += m[0] * tan;
+			m[5] += m[1] * tan;
+		} else {
+			m[4] += m[0] * tan;
+			m[5] += m[1] * tan;
+			m[6] += m[2] * tan;
+			m[7] += m[3] * tan;
+		}
 		return this;
 	}
 
 	skewYSelf(sy = 0): this {
-		const s = createIdentityArray();
-		s[1] = Math.tan(sy * DEG_TO_RAD);
-		this._m = multiply4x4(this._m, s);
+		const tan = Math.tan(sy * DEG_TO_RAD);
+		const m = this._m;
+		if (this._is2D) {
+			m[0] += m[4] * tan;
+			m[1] += m[5] * tan;
+		} else {
+			m[0] += m[4] * tan;
+			m[1] += m[5] * tan;
+			m[2] += m[6] * tan;
+			m[3] += m[7] * tan;
+		}
 		return this;
 	}
 
