@@ -207,6 +207,15 @@ const matchHtmlTagAt = (
 	return end === len || isTagEnd(text.charCodeAt(end));
 };
 
+function htmlCommentEndAt(text: string, pos: number): number {
+	if (text.charCodeAt(pos + 4) === 62) return pos + 5;
+	if (text.charCodeAt(pos + 4) === 45 && text.charCodeAt(pos + 5) === 62)
+		return pos + 6;
+	const end = text.indexOf('-->', pos + 4);
+	const bangEnd = text.indexOf('--!>', pos + 4);
+	if (end < 0 && bangEnd < 0) return -1;
+	return bangEnd >= 0 && (end < 0 || bangEnd < end) ? bangEnd + 4 : end + 3;
+}
 function html(text: string): boolean {
 	const len = text.length;
 	let pos = 0;
@@ -219,9 +228,9 @@ function html(text: string): boolean {
 		text.charCodeAt(pos + 2) === 0x2d &&
 		text.charCodeAt(pos + 3) === 0x2d
 	) {
-		const end = text.indexOf('-->', pos + 4);
-		if (end < 0) return false;
-		pos = end + 3;
+		const next = htmlCommentEndAt(text, pos);
+		if (next < 0) return false;
+		pos = next;
 		while (pos < len && isWsAt(text, pos)) pos++;
 	}
 	if (pos + 1 >= len || text.charCodeAt(pos) !== 0x3c) return false;

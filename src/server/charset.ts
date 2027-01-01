@@ -105,6 +105,18 @@ function prescanHead(bytes: Uint8Array): string {
 	);
 }
 
+/** index immediately after an HTML comment starting at `open` (`<!--`), or -1 if unclosed */
+const htmlCommentEnd = (text: string, open: number): number => {
+	const start = open + 4;
+	if (text.charCodeAt(start) === 62) return start + 1;
+	if (text.charCodeAt(start) === 45 && text.charCodeAt(start + 1) === 62)
+		return start + 2;
+	const end = text.indexOf('-->', start);
+	const bangEnd = text.indexOf('--!>', start);
+	if (end < 0 && bangEnd < 0) return -1;
+	return bangEnd >= 0 && (end < 0 || bangEnd < end) ? bangEnd + 4 : end + 3;
+};
+
 /** strip HTML comments during charset prescan so commented-out meta tags are ignored */
 const stripHtmlComments = (head: string): string => {
 	let at = head.indexOf('<!--');
@@ -113,9 +125,9 @@ const stripHtmlComments = (head: string): string => {
 	let from = 0;
 	while (at >= 0) {
 		out += head.slice(from, at);
-		const end = head.indexOf('-->', at + 4);
-		if (end < 0) return out;
-		from = end + 3;
+		const next = htmlCommentEnd(head, at);
+		if (next < 0) return out;
+		from = next;
 		at = head.indexOf('<!--', from);
 	}
 	return out + head.slice(from);
