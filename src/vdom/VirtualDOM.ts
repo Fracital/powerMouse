@@ -4662,6 +4662,21 @@ const SUPPORTED_CSS_STYLE_PROPERTIES = new Set([
 
 const vdomStylePropRegexCache = new Map<string, RegExp>();
 const VDOM_IMPORTANT_SUFFIX_RE = /\s*!important\s*$/i;
+
+function readRawStyleProp(lowerRaw: string, prop: string): string {
+	if (!lowerRaw.includes(prop)) return '';
+	let re = vdomStylePropRegexCache.get(prop);
+	if (!re) {
+		re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`);
+		vdomStylePropRegexCache.set(prop, re);
+	}
+	const m = re.exec(lowerRaw);
+	if (!m) return '';
+	const val = m[1];
+	return (
+		val.includes('!') ? val.replace(VDOM_IMPORTANT_SUFFIX_RE, '') : val
+	).trim();
+}
 const CAMEL_TO_KEBAB_CACHE_MAX = 1024;
 const camelToKebabCache = new Map<string, string>();
 const kebabToCamelCache = new Map<string, string>();
@@ -7408,15 +7423,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	/** @internal */
 	_isHiddenInTree(): boolean {
-		if (this.hasAttribute('hidden') || this._inlineGeom?.displayNone) {
+		if (this._inlineGeom?.displayNone || this.attrs?.has('hidden')) {
 			return true;
 		}
-		let cur = this.parentElement;
-		while (cur) {
-			if (cur.hasAttribute('hidden') || cur._inlineGeom?.displayNone) {
+		let p = this._parentNode;
+		while (p && p.nodeType === NODE_TYPE.ELEMENT_NODE) {
+			const cur = p as VirtualElement;
+			if (cur._inlineGeom?.displayNone || cur.attrs?.has('hidden')) {
 				return true;
 			}
-			cur = cur.parentElement;
+			p = cur._parentNode;
 		}
 		return false;
 	}
@@ -8524,6 +8540,65 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return Boolean(this._capturedPointers?.has(Math.trunc(Number(pointerId))));
 	}
 
+	private _isHiddenForCheckVisibility(
+		isOrigin: boolean,
+		checkOpacity: boolean,
+		checkVis: boolean,
+		checkContentVisAuto: boolean,
+	): boolean {
+		const attrs = this.attrs;
+		if (attrs) {
+			const hv = attrs.get('hidden');
+			if (hv !== undefined && hv.toLowerCase() !== 'until-found') {
+				return true;
+			}
+			if (this.localName === 'dialog' && !attrs.has('open')) {
+				return true;
+			}
+			if (attrs.has('popover') && !this._popoverOpen) {
+				return true;
+			}
+		} else if (this.localName === 'dialog') {
+			return true;
+		}
+		const elStyle = this._style;
+		const rawStyle = elStyle ? undefined : attrs?.get('style');
+		if (elStyle) {
+			if (elStyle.getPropertyValue('display').trim().toLowerCase() === 'none') {
+				return true;
+			}
+			const cv = elStyle
+				.getPropertyValue('content-visibility')
+				.trim()
+				.toLowerCase();
+			if (cv === 'hidden') return true;
+			if (checkContentVisAuto && !isOrigin && cv === 'auto') return true;
+			if (checkOpacity) {
+				const op = elStyle.getPropertyValue('opacity').trim().toLowerCase();
+				if (op !== '' && Number(op) === 0) return true;
+			}
+			if (checkVis) {
+				const vis = elStyle.getPropertyValue('visibility').trim().toLowerCase();
+				if (vis === 'hidden' || vis === 'collapse') return true;
+			}
+		} else if (rawStyle) {
+			const lowerRaw = rawStyle.toLowerCase();
+			if (readRawStyleProp(lowerRaw, 'display') === 'none') return true;
+			const cv = readRawStyleProp(lowerRaw, 'content-visibility');
+			if (cv === 'hidden') return true;
+			if (checkContentVisAuto && !isOrigin && cv === 'auto') return true;
+			if (checkOpacity) {
+				const op = readRawStyleProp(lowerRaw, 'opacity');
+				if (op !== '' && Number(op) === 0) return true;
+			}
+			if (checkVis) {
+				const vis = readRawStyleProp(lowerRaw, 'visibility');
+				if (vis === 'hidden' || vis === 'collapse') return true;
+			}
+		}
+		return false;
+	}
+
 	checkVisibility(options?: {
 		checkOpacity?: boolean;
 		checkVisibilityCSS?: boolean;
@@ -8531,7 +8606,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		visibilityProperty?: boolean;
 		contentVisibilityAuto?: boolean;
 	}): boolean {
-		if (!this.isConnected) return false;
+		if (!this._connected) return false;
 		const checkOpacity = Boolean(
 			options?.checkOpacity || options?.opacityProperty,
 		);
@@ -8540,58 +8615,30 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		);
 		const checkContentVisAuto = Boolean(options?.contentVisibilityAuto);
 
-		const isHiddenSelf = (el: VirtualElement, isOrigin: boolean): boolean => {
-			if (el.hasAttribute('hidden')) {
-				const hv = (el.getAttribute('hidden') ?? '').toLowerCase();
-				if (hv !== 'until-found') return true;
-			}
-			if (el.localName === 'dialog' && !el.hasAttribute('open')) {
-				return true;
-			}
-			if (el.popover !== null && !el._popoverOpen) {
-				return true;
-			}
-			const elStyle = el._style;
-			const rawStyle = elStyle ? undefined : el.attrs?.get('style');
-			if (!elStyle && !rawStyle) return false;
-			const lowerRaw = rawStyle ? rawStyle.toLowerCase() : '';
-			const styleProp = (prop: string): string => {
-				if (elStyle) {
-					return elStyle.getPropertyValue(prop).trim().toLowerCase();
-				}
-				if (!lowerRaw.includes(prop)) return '';
-				let re = vdomStylePropRegexCache.get(prop);
-				if (!re) {
-					re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`);
-					vdomStylePropRegexCache.set(prop, re);
-				}
-				const m = re.exec(lowerRaw);
-				if (!m) return '';
-				const val = m[1];
-				return (
-					val.includes('!') ? val.replace(VDOM_IMPORTANT_SUFFIX_RE, '') : val
-				).trim();
-			};
-			if (styleProp('display') === 'none') return true;
-			const cv = styleProp('content-visibility');
-			if (cv === 'hidden') return true;
-			if (checkContentVisAuto && !isOrigin && cv === 'auto') return true;
-			if (checkOpacity) {
-				const op = styleProp('opacity');
-				if (op !== '' && Number(op) === 0) return true;
-			}
-			if (checkVis) {
-				const vis = styleProp('visibility');
-				if (vis === 'hidden' || vis === 'collapse') return true;
-			}
+		if (
+			this._isHiddenForCheckVisibility(
+				true,
+				checkOpacity,
+				checkVis,
+				checkContentVisAuto,
+			)
+		) {
 			return false;
-		};
-
-		if (isHiddenSelf(this, true)) return false;
-		let cur: VirtualElement | null = this.parentElement;
-		while (cur) {
-			if (isHiddenSelf(cur, false)) return false;
-			cur = cur.parentElement;
+		}
+		let p = this._parentNode;
+		while (p && p.nodeType === NODE_TYPE.ELEMENT_NODE) {
+			const cur = p as VirtualElement;
+			if (
+				cur._isHiddenForCheckVisibility(
+					false,
+					checkOpacity,
+					checkVis,
+					checkContentVisAuto,
+				)
+			) {
+				return false;
+			}
+			p = cur._parentNode;
 		}
 		return true;
 	}
