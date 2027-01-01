@@ -12952,6 +12952,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2378_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2378_2378;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s878\"></slot></template></dialog></section>",
+			"<div data-m377=\"&#xD83D;&#xDEA8;&#xDFFE;&#x11007e;&amp;&lt;&gt;&quot;&apos;\" data-n377=\"\u{0163}\u{268a}\u{1f6a8}\"></div>",
+			"<area shape=\"circle\"/><data value=\"2378\">v878</data><link rel=\"preload\" href=\"/q.js\"/><input type=\"email\"/><meta name=\"generator\"/>",
+			"<svg><g><ellipse cx=\"8\" cy=\"5\" rx=\"5\" ry=\"3\" stroke=\"gold\" fill=\"none\"/></g></svg>",
+			"<script>const r778=\"</script><noscript></noscript>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw778</kbd></textarea><title>t878</title><iframe srcdoc=\"<dfn>s778</dfn>\"></iframe>",
+			"<embed src=\"open&#x878",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
