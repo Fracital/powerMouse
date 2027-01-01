@@ -20,6 +20,7 @@ import type {
 	Manifest,
 } from '../../extensions/types';
 import { getPublicSuffix } from '../../suffix';
+import { fastCanonicalOrigin } from '../../urlShape';
 import { isCallPage } from '../called';
 import { boundClient } from '../srcdocVouches';
 import type { ExtensionRegistry, Loaded } from './registry';
@@ -37,6 +38,8 @@ const ignore = () => {};
 /** whether a real URL is a page of the store (https://chromewebstore.google.com/*) */
 export function isStoreURL(url: string): boolean {
 	if (url.length < STORE_ORIGIN.length) return false;
+	const fast = fastCanonicalOrigin(url);
+	if (fast !== null) return fast === STORE_ORIGIN;
 	const c0 = url.charCodeAt(0);
 	if (c0 > 32) {
 		if ((c0 | 32) !== 104 || (url.charCodeAt(4) | 32) !== 115) return false;
