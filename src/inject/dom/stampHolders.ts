@@ -63,12 +63,24 @@ const leave = () => {
 		try {
 			const value = read(store, key);
 			if (value === MANY) continue;
-			const ids = value.split(' ').filter((id) => id && id !== REALM);
-			if (ids.length)
-				Reflect.apply(store.setItem, store.storage, [
-					listOf(key),
-					ids.join(' '),
-				]);
+			if (!value || value === REALM) {
+				Reflect.apply(store.removeItem, store.storage, [listOf(key)]);
+				continue;
+			}
+			let out = '';
+			let start = 0;
+			const len = value.length;
+			while (start < len) {
+				const end = value.indexOf(' ', start);
+				const stop = end === -1 ? len : end;
+				if (stop > start) {
+					const id = value.slice(start, stop);
+					if (id !== REALM) out = out ? out + ' ' + id : id;
+				}
+				if (end === -1) break;
+				start = end + 1;
+			}
+			if (out) Reflect.apply(store.setItem, store.storage, [listOf(key), out]);
 			else Reflect.apply(store.removeItem, store.storage, [listOf(key)]);
 		} catch (error) {
 			// no storage now: the list keeps this realm, which costs stamps only

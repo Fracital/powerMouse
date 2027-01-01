@@ -226,10 +226,14 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			OPENS_URL_RE.test(text.length > 4096 ? text.slice(-4096) : text);
 		const routePiece = (text: string) =>
 			opensURL(text) ? text : client.prepareStyleText(text);
-		const splitsURL = (style: StyleElement) =>
-			[...style.childNodes].some(
-				(node) => node.nodeType === 3 && opensURL((node as Text).data),
-			);
+		const splitsURL = (style: StyleElement) => {
+			const children = style.childNodes;
+			for (let i = 0; i < children.length; i++) {
+				const node = children[i];
+				if (node.nodeType === 3 && opensURL((node as Text).data)) return true;
+			}
+			return false;
+		};
 		// styles whose @import is split across their Text nodes (settle)
 		const held = new LazyWeakSet<StyleElement>();
 		const pageOf = (text: CharacterData) => {
@@ -457,9 +461,12 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 				}
 			}
 
-			const rules = [...style.sheet!.cssRules].filter(
-				(rule) => !(rule as any)[rewrittenRule],
-			);
+			const cssRules = style.sheet!.cssRules;
+			const rules: CSSRule[] = [];
+			for (let i = 0; i < cssRules.length; i++) {
+				const rule = cssRules[i];
+				if (!(rule as any)[rewrittenRule]) rules.push(rule);
+			}
 
 			for (let i = 0; i < rules.length; i++) {
 				style.sheet!.deleteRule(rules.length - i - 1);
@@ -967,22 +974,22 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			texts: CharacterData[],
 			output: string,
 		) => {
-			const pieces = texts.map((text): [CharacterData, string] => [
-				text,
-				dataOf(text),
-			]);
+			const len = texts.length;
+			const pieces = new Array<[CharacterData, string]>(len);
+			let source = '';
+			for (let i = 0; i < len; i++) {
+				const text = texts[i];
+				const data = dataOf(text);
+				pieces[i] = [text, data];
+				source += data;
+			}
 			// (a text node may be watched where it stands: no record of this)
 			hiddenMutation(() => {
 				setData(texts[0], output);
-				for (const text of texts.slice(1)) setData(text, '');
+				for (let i = 1; i < len; i++) setData(texts[i], '');
 			});
 			rewrittenScripts.set(script as HTMLScriptElement, output);
-			client.scriptSource?.(
-				script,
-				pieces.map(([, piece]) => piece).join(''),
-				output,
-				pieces,
-			);
+			client.scriptSource?.(script, source, output, pieces);
 		};
 		/**
 		 * Keep `script` from running while children land in it, for a script
@@ -1576,7 +1583,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			const release =
 				script &&
 				rewrittenScripts.get(script as HTMLScriptElement) !==
-					textChildren(script).map(dataOf).join('')
+					joinTextData(textChildren(script))
 					? holdScript(script)
 					: undefined;
 			try {
