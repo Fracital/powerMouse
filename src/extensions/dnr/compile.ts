@@ -40,13 +40,22 @@ export interface StaticCompileResult {
 	ignored?: boolean;
 }
 
-const finish = (rules: IndexedRule[]): CompiledRuleset => ({
-	format: 1,
-	rules,
-	ruleCount: rules.length,
-	regexCount: rules.filter((rule) => rule.regex !== undefined).length,
-	unsafeCount: rules.filter((rule) => !isSafeAction(rule.action)).length,
-});
+const finish = (rules: IndexedRule[]): CompiledRuleset => {
+	let regexCount = 0;
+	let unsafeCount = 0;
+	for (let i = 0; i < rules.length; i++) {
+		const rule = rules[i];
+		if (rule.regex !== undefined) regexCount++;
+		if (!isSafeAction(rule.action)) unsafeCount++;
+	}
+	return {
+		format: 1,
+		rules,
+		ruleCount: rules.length,
+		regexCount,
+		unsafeCount,
+	};
+};
 
 const isRuleShape = (value: unknown): value is Rule => {
 	// Rule::FromValue: the schema check is part of indexRule, which tells the
@@ -181,21 +190,31 @@ export function compileUpdate(
 		session?: boolean;
 	},
 ): DynamicCompileResult {
-	const remove = new Set(removeRuleIds ?? []);
-	const kept = current.filter((rule) => !remove.has(rule.id));
+	const remove =
+		removeRuleIds && removeRuleIds.length > 0 ? new Set(removeRuleIds) : null;
 	const added = (addRules ?? []) as Rule[];
-	const next = [...kept, ...added];
+	const next: Rule[] = [];
+	let unsafe = 0;
+	let regex = 0;
+	for (let i = 0; i < current.length; i++) {
+		const rule = current[i];
+		if (remove && remove.has(rule.id)) continue;
+		next.push(rule);
+		if (!isSafeAction(rule?.action?.type)) unsafe++;
+		if (rule?.condition?.regexFilter !== undefined) regex++;
+	}
+	const addedIds = new Set<number>();
+	for (let i = 0; i < added.length; i++) {
+		const rule = added[i];
+		next.push(rule);
+		addedIds.add(rule?.id);
+		if (!isSafeAction(rule?.action?.type)) unsafe++;
+		if (rule?.condition?.regexFilter !== undefined) regex++;
+	}
 	// the limits, on the rules as given (IsRuleSafe reads the action type)
 	if (next.length > limits.rules) return { error: limits.messages.rules };
-	const unsafe = next.filter(
-		(rule) => !isSafeAction(rule?.action?.type),
-	).length;
 	if (unsafe > limits.unsafe) return { error: limits.messages.unsafe };
-	const regex = next.filter(
-		(rule) => rule?.condition?.regexFilter !== undefined,
-	).length;
 	if (regex > limits.regex) return { error: limits.messages.regex };
-	const addedIds = new Set(added.map((rule) => rule?.id));
 	const ids = new Set<number>();
 	const rules: IndexedRule[] = [];
 	for (const rule of next) {

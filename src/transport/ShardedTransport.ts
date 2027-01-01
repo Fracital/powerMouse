@@ -679,26 +679,36 @@ class ShardedTransport implements ProxyTransport {
 	/** the next shard, when there are more busy groups than shards running and none keeps up */
 	#grow() {
 		if (this.#noWorkers || !this.ready) return;
-		const running = this.#meters
-			.map((_, index) => index)
-			.filter((index) => this.#running(index));
-		if (running.length >= this.#plan.count) return;
+		const meterCount = this.#meters.length;
+		let runningCount = 0;
+		let anySaturated = false;
+		for (let i = 0; i < meterCount; i++) {
+			if (this.#running(i)) {
+				runningCount++;
+				if (!anySaturated && this.#saturated(i)) anySaturated = true;
+			}
+		}
+		if (runningCount >= this.#plan.count) return;
 		// a thread that cannot keep up, with more busy groups than shards to
 		// take them, one each (shard 0 takes none once it relays): as many
 		// more as there are busy groups beyond that, at once. A shard just
 		// started takes one; waiting for each to be saturated in turn would
 		// take a round of moves for each
-		if (!running.some((index) => this.#saturated(index))) return;
-		const busy = this.#busy(Date.now()).reduce((sum, n) => sum + n, 0);
-		const takers = this.#relaying(running.length + 1)
-			? running.length - 1
-			: running.length;
+		if (!anySaturated) return;
+		const now = Date.now();
+		let busy = 0;
+		for (const { bodies, since } of this.#groups.values()) {
+			if (bodies > 0 && now - since >= BUSY_MS) busy++;
+		}
+		const takers = this.#relaying(runningCount + 1)
+			? runningCount - 1
+			: runningCount;
 		for (let more = busy - takers; more > 0; more--) {
 			const index = this.#remotes.findIndex(
 				(remote, index) => index > 0 && remote === null,
 			);
 			if (index < 0) return;
-			this.#spawn(index, `${busy} downloads on ${running.length}`);
+			this.#spawn(index, `${busy} downloads on ${runningCount}`);
 		}
 	}
 
