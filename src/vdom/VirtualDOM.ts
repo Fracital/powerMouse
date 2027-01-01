@@ -6876,14 +6876,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	getElementsByClassName(classNames: string): VirtualElement[] {
-		return createLiveElementsCollection(this, () =>
-			getElementsByClassNameIn(this, classNames),
+		return createLiveElementsCollection(
+			this,
+			() => getElementsByClassNameIn(this, classNames),
+			(d) => d._classCacheVersion,
 		);
 	}
 
 	getElementsByTagName(tagName: string): VirtualElement[] {
-		return createLiveElementsCollection(this, () =>
-			getElementsByTagNameIn(this, tagName),
+		return createLiveElementsCollection(
+			this,
+			() => getElementsByTagNameIn(this, tagName),
+			(d) => d._tagCacheVersion,
 		);
 	}
 
@@ -8542,6 +8546,10 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_layoutMutationVersion = 0;
 	/** @internal */
+	_tagCacheVersion = 0;
+	/** @internal */
+	_classCacheVersion = 0;
+	/** @internal */
 	_fragmentIdCacheVer = 0;
 	/** @internal */
 	_tagQueryCache: Map<string, VirtualElement[]> = new Map();
@@ -8921,13 +8929,15 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_bumpClassCache(prev?: string | null, next?: string | null): void {
 		const cache = this._classQueryCache;
-		if (cache.size === 0) return;
 		if (prev === undefined && next === undefined) {
-			cache.clear();
+			this._classCacheVersion++;
+			if (cache.size > 0) cache.clear();
 			return;
 		}
 		const p = prev ?? null;
 		const n = next ?? null;
+		if (p !== n) this._classCacheVersion++;
+		if (cache.size === 0) return;
 		if (cache.size <= 4) {
 			for (const key of cache.keys()) {
 				if (key.includes(' ')) {
@@ -8987,6 +8997,7 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_bumpTagCache(): void {
+		this._tagCacheVersion++;
 		if (this._tagQueryCache.size > 0) this._tagQueryCache.clear();
 	}
 
@@ -9699,14 +9710,18 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	getElementsByClassName(classNames: string): VirtualElement[] {
-		return createLiveElementsCollection(this, () =>
-			getElementsByClassNameIn(this, classNames),
+		return createLiveElementsCollection(
+			this,
+			() => getElementsByClassNameIn(this, classNames),
+			(d) => d._classCacheVersion,
 		);
 	}
 
 	getElementsByTagName(tagName: string): VirtualElement[] {
-		return createLiveElementsCollection(this, () =>
-			getElementsByTagNameIn(this, tagName),
+		return createLiveElementsCollection(
+			this,
+			() => getElementsByTagNameIn(this, tagName),
+			(d) => d._tagCacheVersion,
 		);
 	}
 
@@ -10703,6 +10718,7 @@ function querySelectorAllIn(
 function createLiveElementsCollection(
 	root: VirtualNode,
 	collect: () => VirtualElement[],
+	versionOf: (doc: VirtualDocument) => number = (d) => d._layoutMutationVersion,
 ): VirtualElement[] {
 	const getDoc = (): VirtualDocument | null =>
 		root instanceof VirtualDocument ? root : root.ownerDocument;
@@ -10711,7 +10727,7 @@ function createLiveElementsCollection(
 	const sync = (): VirtualElement[] => {
 		const doc = getDoc();
 		if (doc) {
-			const ver = doc._layoutMutationVersion;
+			const ver = versionOf(doc);
 			if (ver === cachedVersion) return cachedList;
 			cachedList = collect();
 			cachedVersion = ver;
