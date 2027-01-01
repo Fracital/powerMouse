@@ -12160,11 +12160,12 @@ function decodeEntities(text: string, isAttr = false): string {
 }
 
 function escapeText(text: string): string {
-	if (!text.includes('&') && !text.includes('<') && !text.includes('>')) return text;
 	let out = '';
 	let last = 0;
-	for (let i = 0; i < text.length; i++) {
+	const len = text.length;
+	for (let i = 0; i < len; i++) {
 		const code = text.charCodeAt(i);
+		if (code > 62) continue;
 		let esc: string;
 		if (code === 38) esc = '&amp;';
 		else if (code === 60) esc = '&lt;';
@@ -12173,22 +12174,16 @@ function escapeText(text: string): string {
 		out += text.slice(last, i) + esc;
 		last = i + 1;
 	}
-	if (last === 0) return text;
-	return last < text.length ? out + text.slice(last) : out;
+	return last === 0 ? text : out + text.slice(last);
 }
 
 function escapeAttr(value: string): string {
-	if (
-		!value.includes('&') &&
-		!value.includes('"') &&
-		!value.includes('<') &&
-		!value.includes('>')
-	)
-		return value;
 	let out = '';
 	let last = 0;
-	for (let i = 0; i < value.length; i++) {
+	const len = value.length;
+	for (let i = 0; i < len; i++) {
 		const code = value.charCodeAt(i);
+		if (code > 62) continue;
 		let esc: string;
 		if (code === 38) esc = '&amp;';
 		else if (code === 34) esc = '&quot;';
@@ -12198,8 +12193,7 @@ function escapeAttr(value: string): string {
 		out += value.slice(last, i) + esc;
 		last = i + 1;
 	}
-	if (last === 0) return value;
-	return last < value.length ? out + value.slice(last) : out;
+	return last === 0 ? value : out + value.slice(last);
 }
 
 const CLOSING_SCRIPT_RE = /<\/script/gi;
@@ -12207,30 +12201,30 @@ const CLOSING_STYLE_RE = /<\/style/gi;
 const COMMENT_CLOSE_RE = /--!?>/g;
 
 function serializeNodeTo(node: VirtualNode): string {
-	if (node instanceof VirtualText) {
+	const type = node.nodeType;
+	if (type === 3) {
+		const data = (node as VirtualText).data;
 		const parent = node.parentElement;
-		if (parent && parent.localName === 'script') {
-			return node.data.includes('</')
-				? node.data.replace(CLOSING_SCRIPT_RE, '<\\/script')
-				: node.data;
+		if (parent) {
+			const parentName = parent.localName;
+			if (parentName === 'script') {
+				return data.includes('</')
+					? data.replace(CLOSING_SCRIPT_RE, '<\\/script')
+					: data;
+			}
+			if (parentName === 'style') {
+				return data.includes('</')
+					? data.replace(CLOSING_STYLE_RE, '<\\/style')
+					: data;
+			}
 		}
-		if (parent && parent.localName === 'style') {
-			return node.data.includes('</')
-				? node.data.replace(CLOSING_STYLE_RE, '<\\/style')
-				: node.data;
-		}
-		return escapeText(node.data);
+		return escapeText(data);
 	}
-	if (node instanceof VirtualComment) {
-		const safe = node.data.includes('--')
-			? node.data.replace(COMMENT_CLOSE_RE, '--&gt;')
-			: node.data;
-		return '<!--' + safe + '-->';
-	}
-	if (node instanceof VirtualElement) {
-		const name = node.localName;
+	if (type === 1) {
+		const el = node as VirtualElement;
+		const name = el.localName;
 		let out = '<' + name;
-		for (const [k, v] of node._attrMap) {
+		for (const [k, v] of el._attrMap) {
 			out += ' ' + k + '="' + escapeAttr(v) + '"';
 		}
 		out += '>';
@@ -12238,13 +12232,20 @@ function serializeNodeTo(node: VirtualNode): string {
 			return out;
 		}
 		const children =
-			name === 'template' && node.content
-				? node.content._childNodes
-				: node._childNodes;
+			name === 'template' && el.content
+				? el.content._childNodes
+				: el._childNodes;
 		for (let i = 0; i < children.length; i++) {
 			out += serializeNodeTo(children[i]);
 		}
 		return out + '</' + name + '>';
+	}
+	if (type === 8) {
+		const data = (node as VirtualComment).data;
+		const safe = data.includes('--')
+			? data.replace(COMMENT_CLOSE_RE, '--&gt;')
+			: data;
+		return '<!--' + safe + '-->';
 	}
 	let out = '';
 	const children = node._childNodes;
