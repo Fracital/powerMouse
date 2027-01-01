@@ -130,10 +130,33 @@ function keyState(key: string, markerPrefix = ''): KeyState {
 	return state;
 }
 
+let utf8Encoder: TextEncoder | null | undefined;
+let utf8Decoder: TextDecoder | null | undefined;
+
+function getUtf8Encoder(): TextEncoder | null {
+	if (utf8Encoder !== undefined) return utf8Encoder;
+	utf8Encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+	return utf8Encoder;
+}
+
+function getUtf8Decoder(): TextDecoder | null {
+	if (utf8Decoder !== undefined) return utf8Decoder;
+	utf8Decoder =
+		typeof TextDecoder === 'function'
+			? new TextDecoder('utf-8', { fatal: true })
+			: null;
+	return utf8Decoder;
+}
+
 function utf8EncodeInto(text: string): { buf: Uint8Array; len: number } {
 	const n = text.length;
 	scratchPlain = ensureScratch(scratchPlain, n * 3);
 	const buf = scratchPlain;
+	const enc = getUtf8Encoder();
+	if (enc !== null) {
+		const res = enc.encodeInto(text, buf);
+		return { buf, len: res.written ?? 0 };
+	}
 	let len = 0;
 	for (let i = 0; i < n; i++) {
 		let cp = text.charCodeAt(i);
@@ -166,6 +189,14 @@ function utf8EncodeInto(text: string): { buf: Uint8Array; len: number } {
 }
 
 function utf8DecodeSlice(bytes: Uint8Array, length: number): string | null {
+	const dec = getUtf8Decoder();
+	if (dec !== null) {
+		try {
+			return dec.decode(bytes.subarray(0, length));
+		} catch {
+			return null;
+		}
+	}
 	let out = '';
 	for (let i = 0; i < length;) {
 		const b0 = bytes[i++]!;
