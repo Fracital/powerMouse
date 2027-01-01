@@ -8964,6 +8964,8 @@ export class VirtualCanvasRenderingContext2D {
 					drawOp === 'source-in' ||
 					drawOp === 'source-out' ||
 					drawOp === 'source-atop' ||
+					drawOp === 'destination-atop' ||
+					drawOp === 'xor' ||
 					drawOp === 'multiply') &&
 					globalAlpha > 0 &&
 					globalAlpha <= 1)) &&
@@ -9043,6 +9045,120 @@ export class VirtualCanvasRenderingContext2D {
 						} else {
 							const na = clampByte(da * keep);
 							dstU32[pIdx] = ((na << 24) | (dp & 0x00ffffff)) >>> 0;
+						}
+					}
+				}
+				return;
+			}
+			if (drawOp === 'destination-atop') {
+				for (let py = minY; py <= maxY; py++) {
+					const ty = py + 0.5;
+					const rowOff = py * cw;
+					const cty = ic * ty;
+					const dty = id * ty;
+					for (let px = minX; px <= maxX; px++) {
+						const pIdx = rowOff + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const tx = px + 0.5;
+						const u = (ia * tx + cty + ie - dx) * invDw;
+						if (u < 0 || u >= 1) continue;
+						const v = (ib * tx + dty + if_ - dy) * invDh;
+						if (v < 0 || v >= 1) continue;
+						const ix = Math.floor(sx + u * sw);
+						const iy = Math.floor(sy + v * sh);
+						if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
+						const sp = srcU32[iy * imgW + ix];
+						const sa = sp >>> 24;
+						if (sa === 0) {
+							dstU32[pIdx] = 0;
+							continue;
+						}
+						const srcA = (sa / 255) * globalAlpha;
+						const saByte = clampByte(srcA * 255);
+						const dp = dstU32[pIdx];
+						const da = dp >>> 24;
+						if (da === 0) {
+							dstU32[pIdx] = ((saByte << 24) | (sp & 0x00ffffff)) >>> 0;
+						} else if (da === 255) {
+							dstU32[pIdx] = ((saByte << 24) | (dp & 0x00ffffff)) >>> 0;
+						} else {
+							const dstA = da / 255;
+							const invDstA = 1 - dstA;
+							const r = clampByte((sp & 255) * invDstA + (dp & 255) * dstA);
+							const g = clampByte(
+								((sp >>> 8) & 255) * invDstA + ((dp >>> 8) & 255) * dstA,
+							);
+							const b = clampByte(
+								((sp >>> 16) & 255) * invDstA + ((dp >>> 16) & 255) * dstA,
+							);
+							dstU32[pIdx] = ((saByte << 24) | (b << 16) | (g << 8) | r) >>> 0;
+						}
+					}
+				}
+				return;
+			}
+			if (drawOp === 'xor') {
+				for (let py = minY; py <= maxY; py++) {
+					const ty = py + 0.5;
+					const rowOff = py * cw;
+					const cty = ic * ty;
+					const dty = id * ty;
+					for (let px = minX; px <= maxX; px++) {
+						const pIdx = rowOff + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const tx = px + 0.5;
+						const u = (ia * tx + cty + ie - dx) * invDw;
+						if (u < 0 || u >= 1) continue;
+						const v = (ib * tx + dty + if_ - dy) * invDh;
+						if (v < 0 || v >= 1) continue;
+						const ix = Math.floor(sx + u * sw);
+						const iy = Math.floor(sy + v * sh);
+						if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
+						const sp = srcU32[iy * imgW + ix];
+						const sa = sp >>> 24;
+						const dp = dstU32[pIdx];
+						const da = dp >>> 24;
+						if (sa === 0) {
+							if (da === 0) dstU32[pIdx] = 0;
+							continue;
+						}
+						const srcA = (sa / 255) * globalAlpha;
+						const invSrcA = 1 - srcA;
+						if (da === 0) {
+							dstU32[pIdx] =
+								((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+						} else if (da === 255) {
+							dstU32[pIdx] =
+								invSrcA <= 0
+									? 0
+									: ((clampByte(invSrcA * 255) << 24) | (dp & 0x00ffffff)) >>>
+										0;
+						} else {
+							const dstA = da / 255;
+							const wSrc = srcA * (1 - dstA);
+							const wDst = dstA * invSrcA;
+							const outA = clampUnit(wSrc + wDst);
+							if (outA <= 0) {
+								dstU32[pIdx] = 0;
+							} else {
+								const r = clampByte(
+									((sp & 255) * wSrc + (dp & 255) * wDst) / outA,
+								);
+								const g = clampByte(
+									(((sp >>> 8) & 255) * wSrc + ((dp >>> 8) & 255) * wDst) /
+										outA,
+								);
+								const b = clampByte(
+									(((sp >>> 16) & 255) * wSrc + ((dp >>> 16) & 255) * wDst) /
+										outA,
+								);
+								dstU32[pIdx] =
+									((clampByte(outA * 255) << 24) |
+										(b << 16) |
+										(g << 8) |
+										r) >>>
+									0;
+							}
 						}
 					}
 				}
