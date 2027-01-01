@@ -6406,6 +6406,24 @@ export class VirtualCanvasRenderingContext2D {
 				const ga = this._state.globalAlpha;
 				const fullAlpha = ga === 1;
 				const sxStart = repeatX ? ((xStart % sw) + sw) % sw : xStart;
+				if (fullAlpha && !clipMask && repeatX && repeatY) {
+					if (
+						this._fillRectPatRepeatOpaque(
+							srcU32,
+							dstU32,
+							sw,
+							sh,
+							cw,
+							xStart,
+							xEnd,
+							yStart,
+							yEnd,
+							sxStart,
+						)
+					) {
+						return;
+					}
+				}
 				for (let py = yStart; py <= yEnd; py++) {
 					const sy = repeatY ? ((py % sh) + sh) % sh : py;
 					const srcRow = sy * sw;
@@ -12258,6 +12276,51 @@ export class VirtualCanvasRenderingContext2D {
 				}
 			}
 		}
+	}
+
+	private _fillRectPatRepeatOpaque(
+		srcU32: Uint32Array,
+		dstU32: Uint32Array,
+		sw: number,
+		sh: number,
+		cw: number,
+		xStart: number,
+		xEnd: number,
+		yStart: number,
+		yEnd: number,
+		sxStart: number,
+	): boolean {
+		const totalSrc = sw * sh;
+		for (let i = 0; i < totalSrc; i++) {
+			if (srcU32[i] >>> 24 !== 255) return false;
+		}
+		const spanW = xEnd - xStart + 1;
+		const rowsToTile = Math.min(sh, yEnd - yStart + 1);
+		for (let r = 0; r < rowsToTile; r++) {
+			const py = yStart + r;
+			const sy = ((py % sh) + sh) % sh;
+			const srcRow = sy * sw;
+			const dstStart = py * cw + xStart;
+			const head = Math.min(spanW, sw - sxStart);
+			dstU32.set(srcU32.subarray(srcRow + sxStart, srcRow + sxStart + head), dstStart);
+			let filled = head;
+			if (filled < spanW && sxStart > 0) {
+				const tail = Math.min(sxStart, spanW - filled);
+				dstU32.set(srcU32.subarray(srcRow, srcRow + tail), dstStart + filled);
+				filled += tail;
+			}
+			while (filled < spanW) {
+				const copyLen = Math.min(filled, spanW - filled);
+				dstU32.copyWithin(dstStart + filled, dstStart, dstStart + copyLen);
+				filled += copyLen;
+			}
+		}
+		for (let py = yStart + rowsToTile; py <= yEnd; py++) {
+			const dstStart = py * cw + xStart;
+			const prevStart = (py - sh) * cw + xStart;
+			dstU32.copyWithin(dstStart, prevStart, prevStart + spanW);
+		}
+		return true;
 	}
 
 	private _fillRectPatternMultiply(
