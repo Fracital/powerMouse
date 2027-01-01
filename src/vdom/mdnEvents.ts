@@ -36,6 +36,10 @@ function readUshort(v: unknown, fallback = 0): number {
 	return v !== undefined ? Number(v) & 0xffff : fallback;
 }
 
+function readShort(v: unknown, fallback = 0): number {
+	return v !== undefined ? ((Number(v) & 0xffff) << 16) >> 16 : fallback;
+}
+
 function readStr(v: unknown, fallback = ''): string {
 	return v !== undefined ? String(v) : fallback;
 }
@@ -217,7 +221,7 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 		this._shiftKey = Boolean(opts.shiftKey);
 		this._altKey = Boolean(opts.altKey);
 		this._metaKey = Boolean(opts.metaKey);
-		this._button = readInt(opts.button);
+		this._button = readShort(opts.button);
 		this._buttons = readUshort(opts.buttons);
 		this._relatedTarget = opts.relatedTarget ?? null;
 		this._modifiers = buildModifierSet(
