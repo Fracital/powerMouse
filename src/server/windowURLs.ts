@@ -39,11 +39,7 @@ export function windowURL(url: string): URL | null {
 	)
 		return null;
 	const known = seen.get(url);
-	if (known !== undefined) {
-		seen.delete(url);
-		seen.set(url, known);
-		return known;
-	}
+	if (known !== undefined) return known;
 	let real: URL | null = null;
 	for (let i = 0; i < readerList.length; i++) {
 		const found = readerList[i](url);
