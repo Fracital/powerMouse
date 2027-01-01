@@ -1717,13 +1717,6 @@ function installGuestStackSanitizer(
 	return true;
 }
 
-const BASE64_CHARS =
-	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const BASE64_LUT = new Int8Array(128).fill(-1);
-for (let i = 0; i < BASE64_CHARS.length; i++) {
-	BASE64_LUT[BASE64_CHARS.charCodeAt(i)] = i;
-}
-
 function fallbackBtoa(input: string): string {
 	const str = String(input);
 	const len = str.length;
@@ -2045,11 +2038,15 @@ function hasBridgeRelToken(lower: string, token: string): boolean {
 	return false;
 }
 
+const ATOB_WS_TEST_RE = /[ \t\n\f\r]/;
 const ATOB_WS_STRIP_RE = /[ \t\n\f\r]+/g;
+const ATOB_BODY_RE = /^[A-Za-z0-9+/]*$/;
 
 function fallbackAtob(input: string): string {
 	const raw = String(input);
-	const cleaned = raw.replace(ATOB_WS_STRIP_RE, '');
+	const cleaned = ATOB_WS_TEST_RE.test(raw)
+		? raw.replace(ATOB_WS_STRIP_RE, '')
+		: raw;
 	if (cleaned.length % 4 === 1) {
 		throw createBridgeDOMException(
 			'The string to be decoded is not correctly encoded.',
@@ -2058,27 +2055,29 @@ function fallbackAtob(input: string): string {
 	}
 	let padEnd = cleaned.length;
 	while (padEnd > 0 && cleaned.charCodeAt(padEnd - 1) === 61) padEnd--;
-	const padded = padEnd === cleaned.length ? cleaned : cleaned.slice(0, padEnd);
-	let out = '';
-	let buffer = 0;
-	let bits = 0;
-	for (let i = 0; i < padded.length; i++) {
-		const code = padded.charCodeAt(i);
-		const idx = code < 128 ? BASE64_LUT[code] : -1;
-		if (idx < 0) {
-			throw createBridgeDOMException(
-				'The string to be decoded is not correctly encoded.',
-				'InvalidCharacterError',
-			);
-		}
-		buffer = (buffer << 6) | idx;
-		bits += 6;
-		if (bits >= 8) {
-			bits -= 8;
-			out += String.fromCharCode((buffer >> bits) & 0xff);
-		}
+	const body = padEnd === cleaned.length ? cleaned : cleaned.slice(0, padEnd);
+	if (!ATOB_BODY_RE.test(body)) {
+		throw createBridgeDOMException(
+			'The string to be decoded is not correctly encoded.',
+			'InvalidCharacterError',
+		);
 	}
-	return out;
+	if (body.length === 0) return '';
+	const bytes = decodeBase64(body);
+	const len = bytes.length;
+	if (len <= 8192) {
+		return String.fromCharCode.apply(null, bytes as unknown as number[]);
+	}
+	const chunks: string[] = [];
+	for (let i = 0; i < len; i += 8192) {
+		chunks.push(
+			String.fromCharCode.apply(
+				null,
+				bytes.subarray(i, Math.min(i + 8192, len)) as unknown as number[],
+			),
+		);
+	}
+	return chunks.join('');
 }
 
 function createBridgeDOMException(message: string, name: string): Error {
