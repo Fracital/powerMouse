@@ -6329,7 +6329,10 @@ function genericForward(
 								// else its top as its route names it
 								ancestors:
 									navigation && nestedRoute !== null
-										? (chain?.ancestors ?? [new URL(nestedRoute).origin])
+										? (chain?.ancestors ?? [
+												fastCanonicalOrigin(nestedRoute) ??
+													new URL(nestedRoute).origin,
+											])
 										: null,
 								requiredCSP:
 									navigation && nestedRoute !== null
@@ -6673,11 +6676,14 @@ function genericForward(
 				throw error;
 			let real = serverRequest.url;
 			let routed: ReturnType<typeof parseRoutedURL> | null = null;
+			const reqOrigin =
+				fastCanonicalOrigin(serverRequest.url) ??
+				new URL(serverRequest.url).origin;
 			try {
 				routed = parseRoutedURL(
 					serverRequest.url,
 					rewriter.codec,
-					`${new URL(serverRequest.url).origin}${rewriter.directory}`,
+					`${reqOrigin}${rewriter.directory}`,
 				);
 				real = reportURL(routed.url);
 			} catch (parseError) {
@@ -6690,11 +6696,11 @@ function genericForward(
 				insecureFrom && routed
 					? httpsOnlyPage(
 							insecureFrom,
-							`${fastCanonicalOrigin(serverRequest.url) ?? new URL(serverRequest.url).origin}${rewriter.directory}${routed.resource}/${new StompURL(
+							`${reqOrigin}${rewriter.directory}${routed.resource}/${new StompURL(
 								new URL(insecureFrom),
 								routed.url,
 							).encode()}`,
-							`${fastCanonicalOrigin(serverRequest.url) ?? new URL(serverRequest.url).origin}${rewriter.directory}${HTTPS_ONLY_ROUTE}`,
+							`${reqOrigin}${rewriter.directory}${HTTPS_ONLY_ROUTE}`,
 							context?.clientId,
 						)
 					: // the report says 0 (no response); the document needs a status: 502
