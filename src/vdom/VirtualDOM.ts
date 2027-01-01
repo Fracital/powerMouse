@@ -11549,10 +11549,9 @@ function querySelectorAllIn(
 						}
 						return out;
 					}
-					if (
-						root instanceof VirtualDocument &&
-						doc._attrQueryCache.size < 256
-					) {
+					if (doc._attrQueryCache.size < 256) {
+						const isDocRoot = root instanceof VirtualDocument;
+						const docKids = doc._childNodes;
 						const out: VirtualElement[] = [];
 						const useScratch = !queryScratchInUse;
 						const stack = useScratch ? queryScratchStack : [];
@@ -11560,16 +11559,21 @@ function querySelectorAllIn(
 						const attrName = attr.name;
 						const attrVal = attr.operator === '=' ? attr.value : null;
 						try {
-							for (let i = kids.length - 1; i >= 0; i--) {
-								const c = kids[i];
+							for (let i = docKids.length - 1; i >= 0; i--) {
+								const c = docKids[i];
 								if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
 									stack.push(c as VirtualElement);
 							}
 							while (stack.length > 0) {
 								const el = stack.pop()!;
-								const cur = el.getAttribute(attrName);
-								if (cur !== null && (attrVal === null || cur === attrVal)) {
-									out.push(el);
+								const rawAttrs = (
+									el as unknown as { attrs: Map<string, string> | null }
+								).attrs;
+								if (rawAttrs !== null) {
+									const cur = rawAttrs.get(attrName);
+									if (cur !== undefined && (attrVal === null || cur === attrVal)) {
+										out.push(el);
+									}
 								}
 								const children = el._childNodes;
 								for (let i = children.length - 1; i >= 0; i--) {
@@ -11587,12 +11591,26 @@ function querySelectorAllIn(
 						}
 						doc._attrQueryCache.set(attrKey, out);
 						doc._attrQueryNames.add(attrName);
-						if (tag === null) return out.slice();
-						const filtered: VirtualElement[] = [];
-						for (let i = 0; i < out.length; i++) {
-							if (out[i].localName === tag) filtered.push(out[i]);
+						if (isDocRoot) {
+							if (tag === null) return out.slice();
+							const filtered: VirtualElement[] = [];
+							for (let i = 0; i < out.length; i++) {
+								if (out[i].localName === tag) filtered.push(out[i]);
+							}
+							return filtered;
 						}
-						return filtered;
+						if (out.length === 0) return [];
+						const scoped: VirtualElement[] = [];
+						for (let i = 0; i < out.length; i++) {
+							const el = out[i];
+							if (
+								(tag === null || el.localName === tag) &&
+								isStrictDescendant(root, el)
+							) {
+								scoped.push(el);
+							}
+						}
+						return scoped;
 					}
 				}
 			}
