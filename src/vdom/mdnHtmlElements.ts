@@ -7486,6 +7486,12 @@ export class VirtualHTMLOutputElement extends VirtualHTMLElement {
 		this._customValidity = String(message);
 	}
 
+	_reset(): void {
+		const def = this.defaultValue;
+		this._dirtyValue = false;
+		this.textContent = def;
+	}
+
 	get [Symbol.toStringTag](): string {
 		return 'HTMLOutputElement';
 	}
