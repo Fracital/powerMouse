@@ -344,20 +344,30 @@ function hasClassToken(classAttr: string, token: string): boolean {
 	return false;
 }
 
+const COMPOUND_TAG_PREFIX_RE = /^[a-zA-Z0-9_-]+/;
+const COMPOUND_TOKEN_RE =
+	/([#.])([a-zA-Z0-9_-]+)|\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+
 function matchesCompound(node: VirtualNodeAdapter, compound: string): boolean {
 	let rest = compound;
-	const tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
+	const tagMatch = COMPOUND_TAG_PREFIX_RE.exec(rest);
 	if (tagMatch) {
-		const expectedTag = tagMatch[0].toLowerCase();
-		const actualTag = (node.localName ?? node.nodeName).toLowerCase();
-		if (actualTag !== expectedTag) return false;
-		rest = rest.slice(tagMatch[0].length);
+		const rawExpected = tagMatch[0];
+		const rawActual = node.localName ?? node.nodeName;
+		if (rawActual.length !== rawExpected.length) return false;
+		if (
+			rawActual !== rawExpected &&
+			rawActual.toLowerCase() !== rawExpected.toLowerCase()
+		) {
+			return false;
+		}
+		rest = rest.slice(rawExpected.length);
 	}
-	const tokenRe =
-		/([#.])([a-zA-Z0-9_-]+)|\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+	if (!rest) return Boolean(tagMatch);
+	COMPOUND_TOKEN_RE.lastIndex = 0;
 	let match: RegExpExecArray | null;
 	let matchedAny = Boolean(tagMatch);
-	while ((match = tokenRe.exec(rest)) !== null) {
+	while ((match = COMPOUND_TOKEN_RE.exec(rest)) !== null) {
 		matchedAny = true;
 		if (match[1] === '#') {
 			if (getAttributeValue(node, 'id') !== match[2]) return false;
