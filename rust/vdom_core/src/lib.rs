@@ -17400,6 +17400,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3212_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3212_3212;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><nav><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s712\"></slot></template></nav></section>",
+			"<mark data-m946=\"&#xD85A;&#xE20C;&#xE22C;&amp;&lt;&gt;&quot;&apos;\" data-n946=\"\u{0325}\u{2837}\u{1f860}\"></mark>",
+			"<br/><label for=\"s\">v712</label><link rel=\"dns-prefetch\" href=\"//h.example\"/><input type=\"week\"/><meta name=\"keywords\"/>",
+			"<svg><g><rect x=\"1\" y=\"3\" width=\"7\" height=\"5\" stroke=\"plum\" fill=\"none\"/></g></svg>",
+			"<script>const r1612=\"</script><noscript></noscript>\";</script><style>dl{content:\"</style>\"}</style>",
+			"<textarea><code>raw1612</code></textarea><title>t712</title><iframe srcdoc=\"<kbd>s1612</kbd>\"></iframe>",
+			"<link href=\"open&#x712",
+			"</nav",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
