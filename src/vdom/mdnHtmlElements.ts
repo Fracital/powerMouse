@@ -2283,15 +2283,15 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 						flags.rangeOverflow = true;
 					}
 					const stepAttr = this.step.trim().toLowerCase();
-					if (stepAttr && stepAttr !== 'any') {
-						const stepNum = Number(stepAttr);
-						if (Number.isFinite(stepNum) && stepNum > 0) {
-							const base = Number.isFinite(minVal) ? minVal : 0;
-							const rem = Math.abs((num - base) % stepNum);
-							const eps = 1e-9;
-							if (rem > eps && Math.abs(rem - stepNum) > eps) {
-								flags.stepMismatch = true;
-							}
+					if (stepAttr !== 'any') {
+						const parsedStep = stepAttr ? Number(stepAttr) : Number.NaN;
+						const stepNum =
+							Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1;
+						const base = Number.isFinite(minVal) ? minVal : 0;
+						const rem = Math.abs((num - base) % stepNum);
+						const eps = 1e-9;
+						if (rem > eps && Math.abs(rem - stepNum) > eps) {
+							flags.stepMismatch = true;
 						}
 					}
 				}
