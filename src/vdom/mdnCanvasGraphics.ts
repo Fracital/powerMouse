@@ -4236,12 +4236,38 @@ export class VirtualCanvasRenderingContext2D {
 		const subpaths = path ? path.getSubpaths() : this._path.getSubpaths();
 		const transform =
 			path && !isIdentity2D(this._state.matrix) ? this._state.matrix : null;
+		const fillStyle = this._state.fillStyle;
+		if (typeof fillStyle === 'string') {
+			const c = this._state.fillColor;
+			const alpha = c.a * this._state.globalAlpha;
+			if (alpha >= 1 && this._state.globalCompositeOperation === 'source-over') {
+				this._rasterizeFillSolidSpan(
+					subpaths,
+					rule,
+					c.r,
+					c.g,
+					c.b,
+					transform,
+				);
+				return;
+			}
+			this._rasterizeFillSubpaths(
+				subpaths,
+				rule,
+				(idx) => {
+					this._blendPixel(idx, c.r, c.g, c.b, alpha);
+				},
+				false,
+				transform,
+			);
+			return;
+		}
 		this._rasterizeFillSubpaths(
 			subpaths,
 			rule,
 			(idx, px, py) => {
 				const c = this._sampleStyle(
-					this._state.fillStyle,
+					fillStyle,
 					this._state.fillColor,
 					px,
 					py,
@@ -5019,6 +5045,135 @@ export class VirtualCanvasRenderingContext2D {
 		buf[idx + 1] = clampByte((sg * srcA * fa + dg * dstA * fb) / outA);
 		buf[idx + 2] = clampByte((sb * srcA * fa + db * dstA * fb) / outA);
 		buf[idx + 3] = clampByte(outA * 255);
+	}
+
+	private _rasterizeFillSolidSpan(
+		subpaths: Subpath[],
+		rule: VirtualCanvasFillRule,
+		r: number,
+		g: number,
+		b: number,
+		transform: Float64Array | null = null,
+	): void {
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		if (w <= 0 || h <= 0) return;
+
+		const edgeX0: number[] = [];
+		const edgeY0: number[] = [];
+		const edgeY1: number[] = [];
+		const edgeSlope: number[] = [];
+		const edgeDir: number[] = [];
+		let minY = h;
+		let maxY = -1;
+
+		const ma = transform ? transform[0] : 1;
+		const mb = transform ? transform[1] : 0;
+		const mc = transform ? transform[2] : 0;
+		const md = transform ? transform[3] : 1;
+		const me = transform ? transform[4] : 0;
+		const mf = transform ? transform[5] : 0;
+
+		for (let s = 0; s < subpaths.length; s++) {
+			const pts = subpaths[s].points;
+			const len = pts.length;
+			if (len < 2) continue;
+			for (let i = 0; i < len; i++) {
+				const a = pts[i];
+				const bv = pts[(i + 1) % len];
+				const ax = transform ? a.x * ma + a.y * mc + me : a.x;
+				const ay = transform ? a.x * mb + a.y * md + mf : a.y;
+				const bx = transform ? bv.x * ma + bv.y * mc + me : bv.x;
+				const by = transform ? bv.x * mb + bv.y * md + mf : bv.y;
+				if (ay === by) continue;
+				const dir = by > ay ? 1 : -1;
+				const y0 = dir === 1 ? ay : by;
+				const x0 = dir === 1 ? ax : bx;
+				const y1 = dir === 1 ? by : ay;
+				const x1 = dir === 1 ? bx : ax;
+				if (y1 <= 0 || y0 >= h) continue;
+				edgeX0.push(x0);
+				edgeY0.push(y0);
+				edgeY1.push(y1);
+				edgeSlope.push((x1 - x0) / (y1 - y0));
+				edgeDir.push(dir);
+				if (y0 < minY) minY = y0;
+				if (y1 > maxY) maxY = y1;
+			}
+		}
+
+		const edgeCount = edgeX0.length;
+		if (edgeCount === 0) return;
+		const yStart = Math.max(0, Math.floor(minY));
+		const yEnd = Math.min(h - 1, Math.ceil(maxY));
+		const clipMask = this._state.clipMask;
+		const isEvenOdd = rule === 'evenodd';
+		const buf = this.canvas.getPixelBuffer();
+		const rByte = clampByte(r);
+		const gByte = clampByte(g);
+		const bByte = clampByte(b);
+		const crossX: number[] = [];
+		const crossDir: number[] = [];
+
+		for (let y = yStart; y <= yEnd; y++) {
+			const sy = y + 0.5;
+			crossX.length = 0;
+			crossDir.length = 0;
+			for (let e = 0; e < edgeCount; e++) {
+				const ey0 = edgeY0[e];
+				if (sy >= ey0 && sy < edgeY1[e]) {
+					crossX.push(edgeX0[e] + (sy - ey0) * edgeSlope[e]);
+					crossDir.push(edgeDir[e]);
+				}
+			}
+			const cLen = crossX.length;
+			if (cLen < 2) continue;
+			for (let i = 1; i < cLen; i++) {
+				const kx = crossX[i];
+				const kd = crossDir[i];
+				let j = i - 1;
+				while (j >= 0 && crossX[j] > kx) {
+					crossX[j + 1] = crossX[j];
+					crossDir[j + 1] = crossDir[j];
+					j--;
+				}
+				crossX[j + 1] = kx;
+				crossDir[j + 1] = kd;
+			}
+
+			let winding = 0;
+			let parity = 0;
+			const rowBase = y * w;
+			for (let i = 0; i < cLen - 1; i++) {
+				winding += crossDir[i];
+				parity ^= 1;
+				const inside = isEvenOdd ? parity === 1 : winding !== 0;
+				if (!inside) continue;
+				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				if (clipMask) {
+					for (let x = xStart; x <= xEnd; x++) {
+						const pIdx = rowBase + x;
+						if (clipMask[pIdx] === 0) continue;
+						const off = pIdx * 4;
+						buf[off] = rByte;
+						buf[off + 1] = gByte;
+						buf[off + 2] = bByte;
+						buf[off + 3] = 255;
+					}
+				} else {
+					let off = (rowBase + xStart) * 4;
+					const endOff = (rowBase + xEnd) * 4;
+					while (off <= endOff) {
+						buf[off] = rByte;
+						buf[off + 1] = gByte;
+						buf[off + 2] = bByte;
+						buf[off + 3] = 255;
+						off += 4;
+					}
+				}
+			}
+		}
 	}
 
 	private _rasterizeFillSubpaths(
