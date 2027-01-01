@@ -3299,20 +3299,35 @@ export class VirtualDocumentFragment extends VirtualNode {
 		replaceWithText(this, value);
 	}
 
-	get children(): VirtualElement[] {
-		const out: VirtualElement[] = [];
-		for (const child of this._childNodes) {
-			if (child instanceof VirtualElement) out.push(child);
+	private _childrenCache: VirtualElement[] | null = null;
+	private _childrenCacheVer = -1;
+
+	private _getChildrenCached(): VirtualElement[] {
+		if (
+			this._childrenCache !== null &&
+			this._childrenCacheVer === this._childListVer
+		) {
+			return this._childrenCache;
 		}
+		const kids = this._childNodes;
+		const out: VirtualElement[] = [];
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i];
+			if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				out.push(child as VirtualElement);
+			}
+		}
+		this._childrenCache = out;
+		this._childrenCacheVer = this._childListVer;
 		return out;
 	}
 
+	get children(): VirtualElement[] {
+		return this._getChildrenCached();
+	}
+
 	get childElementCount(): number {
-		let count = 0;
-		for (const child of this._childNodes) {
-			if (child instanceof VirtualElement) count++;
-		}
-		return count;
+		return this._getChildrenCached().length;
 	}
 
 	get firstElementChild(): VirtualElement | null {
@@ -6488,20 +6503,35 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this.setAttributeNode(attr);
 	}
 
-	get children(): VirtualElement[] {
-		const out: VirtualElement[] = [];
-		for (const child of this._childNodes) {
-			if (child instanceof VirtualElement) out.push(child);
+	private _childrenCache: VirtualElement[] | null = null;
+	private _childrenCacheVer = -1;
+
+	private _getChildrenCached(): VirtualElement[] {
+		if (
+			this._childrenCache !== null &&
+			this._childrenCacheVer === this._childListVer
+		) {
+			return this._childrenCache;
 		}
+		const kids = this._childNodes;
+		const out: VirtualElement[] = [];
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i];
+			if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				out.push(child as VirtualElement);
+			}
+		}
+		this._childrenCache = out;
+		this._childrenCacheVer = this._childListVer;
 		return out;
 	}
 
+	get children(): VirtualElement[] {
+		return this._getChildrenCached();
+	}
+
 	get childElementCount(): number {
-		let count = 0;
-		for (const child of this._childNodes) {
-			if (child instanceof VirtualElement) count++;
-		}
-		return count;
+		return this._getChildrenCached().length;
 	}
 
 	get firstElementChild(): VirtualElement | null {
@@ -8949,20 +8979,35 @@ export class VirtualDocument extends VirtualNode {
 		return null;
 	}
 
-	get children(): VirtualElement[] {
-		const out: VirtualElement[] = [];
-		for (const child of this._childNodes) {
-			if (child instanceof VirtualElement) out.push(child);
+	private _childrenCache: VirtualElement[] | null = null;
+	private _childrenCacheVer = -1;
+
+	private _getChildrenCached(): VirtualElement[] {
+		if (
+			this._childrenCache !== null &&
+			this._childrenCacheVer === this._childListVer
+		) {
+			return this._childrenCache;
 		}
+		const kids = this._childNodes;
+		const out: VirtualElement[] = [];
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i];
+			if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				out.push(child as VirtualElement);
+			}
+		}
+		this._childrenCache = out;
+		this._childrenCacheVer = this._childListVer;
 		return out;
 	}
 
+	get children(): VirtualElement[] {
+		return this._getChildrenCached();
+	}
+
 	get childElementCount(): number {
-		let count = 0;
-		for (const child of this._childNodes) {
-			if (child instanceof VirtualElement) count++;
-		}
-		return count;
+		return this._getChildrenCached().length;
 	}
 
 	get firstElementChild(): VirtualElement | null {
