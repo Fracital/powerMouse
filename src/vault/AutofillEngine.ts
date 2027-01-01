@@ -130,6 +130,38 @@ function parseUrlSafe(raw: string): URL | null {
 
 const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
 
+interface ParsedUriInfo {
+	protocol: string;
+	port: string;
+	host: string;
+	domain: string | null;
+}
+
+const PARSED_URI_CACHE_MAX = 512;
+const parsedUriCache = new Map<string, ParsedUriInfo | null>();
+
+function getParsedUriInfo(rawUri: string): ParsedUriInfo | null {
+	const cached = parsedUriCache.get(rawUri);
+	if (cached !== undefined) return cached;
+	const saved = parseUrlSafe(rawUri);
+	let info: ParsedUriInfo | null = null;
+	if (saved && ALLOWED_SCHEMES.has(saved.protocol)) {
+		const host = normalizeHost(saved.hostname);
+		info = {
+			protocol: saved.protocol,
+			port: saved.port,
+			host,
+			domain: getRegistrableDomain(host),
+		};
+	}
+	if (parsedUriCache.size >= PARSED_URI_CACHE_MAX) {
+		const oldest = parsedUriCache.keys().next().value;
+		if (oldest !== undefined) parsedUriCache.delete(oldest);
+	}
+	parsedUriCache.set(rawUri, info);
+	return info;
+}
+
 /**
  * Match saved login ciphers against a target URL using strict origin / eTLD+1
  * matching. Never leaks credentials across different registrable domains,
@@ -145,8 +177,10 @@ export function matchCredentialsForUrl(
 	if (!target || !ALLOWED_SCHEMES.has(target.protocol)) return [];
 
 	const targetHost = normalizeHost(target.hostname);
-	const blocked = new Set(neverSaveHosts.map(normalizeHost));
-	if (blocked.has(targetHost)) return [];
+	if (neverSaveHosts.length > 0) {
+		const blocked = new Set(neverSaveHosts.map(normalizeHost));
+		if (blocked.has(targetHost)) return [];
+	}
 
 	const targetDomain = getRegistrableDomain(targetHost);
 	const scored: Array<{ cipher: VaultCipher; rank: number }> = [];
@@ -186,27 +220,24 @@ export function matchCredentialsForUrl(
 				continue;
 			}
 
-			const saved = parseUrlSafe(rawUri);
-			if (!saved || !ALLOWED_SCHEMES.has(saved.protocol)) continue;
+			const saved = getParsedUriInfo(rawUri);
+			if (!saved) continue;
 
 			// Do not downgrade an HTTPS credential onto an insecure HTTP page
 			if (saved.protocol === 'https:' && target.protocol === 'http:') {
 				continue;
 			}
 
-			const savedHost = normalizeHost(saved.hostname);
-
 			if (matchType === UriMatchType.Host) {
-				if (savedHost === targetHost && saved.port === target.port) {
+				if (saved.host === targetHost && saved.port === target.port) {
 					bestRank = Math.max(bestRank, 3);
 				}
 				continue;
 			}
 
 			// Default: UriMatchType.Domain (eTLD+1)
-			const savedDomain = getRegistrableDomain(savedHost);
-			if (savedDomain && savedDomain === targetDomain) {
-				const rank = savedHost === targetHost ? 3 : 1;
+			if (saved.domain && saved.domain === targetDomain) {
+				const rank = saved.host === targetHost ? 3 : 1;
 				bestRank = Math.max(bestRank, rank);
 			}
 		}
