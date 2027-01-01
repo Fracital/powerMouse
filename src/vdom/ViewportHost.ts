@@ -5893,10 +5893,15 @@ export class ViewportHost {
 	}
 
 	private flushPendingSourceSrcsets(): void {
-		const entries = Array.from(this.pendingSourceSrcsets.entries());
-		this.pendingSourceSrcsets.clear();
-		for (let i = 0; i < entries.length; i++) {
-			const [nodeId, entry] = entries[i];
+		if (this.pendingSourceSrcsets.size === 0) return;
+		const entries = this.pendingSourceSrcsets;
+		const batch: Array<[number, (typeof entries extends Map<number, infer V> ? V : never)]> = [];
+		entries.forEach((entry, nodeId) => {
+			batch.push([nodeId, entry]);
+		});
+		entries.clear();
+		for (let i = 0; i < batch.length; i++) {
+			const [nodeId, entry] = batch[i];
 			if (this.disposed || this.getNode(nodeId) !== entry.node) continue;
 			const resolved = this.applySrcsetAttr(
 				nodeId,

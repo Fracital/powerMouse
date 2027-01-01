@@ -176,6 +176,7 @@ export function parseParameters(fmtp: string): Record<string, string> {
 
 /** the stack's `payloads` list (`pt,name,clock,channels,fmtp` entries) */
 export function parsePayloads(list: string): Payload[] {
+	if (!list) return [];
 	const out: Payload[] = [];
 	for (const entry of list.split('|')) {
 		if (!entry) continue;

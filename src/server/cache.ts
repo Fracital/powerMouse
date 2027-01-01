@@ -996,6 +996,7 @@ export class HttpCache {
 	}
 	/** start every deferred write and wait for them (before a clear) */
 	private async flushDeferred(): Promise<void> {
+		if (this.deferred.size === 0) return;
 		const urls = [...this.deferred.keys()];
 		for (const start of [...this.deferred.values()]) start();
 		await Promise.all(urls.map((url) => this.pending.get(url)));

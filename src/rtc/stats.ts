@@ -674,12 +674,14 @@ export class TransportStats {
 
 	/** the RTP streams counted so far, by the side that sent them */
 	rtp(): { sent: RtpCount[]; received: RtpCount[] } {
-		return {
-			sent: [...this.#sentRtp.values()].map((count) => ({ ...count })),
-			received: [...this.#receivedRtp.values()].map(
-				({ highest: _h, base: _b, transit: _t, ...count }) => count,
-			),
-		};
+		const sent: RtpCount[] = [];
+		for (const count of this.#sentRtp.values()) sent.push({ ...count });
+		const received: RtpCount[] = [];
+		for (const raw of this.#receivedRtp.values()) {
+			const { highest: _h, base: _b, transit: _t, ...count } = raw;
+			received.push(count);
+		}
+		return { sent, received };
 	}
 
 	/** the ServerHello tells the parameters, and its sender is the server */
@@ -692,7 +694,8 @@ export class TransportStats {
 	}
 
 	report(): TransportReport {
-		const pairs = [...this.#pairs.values()].filter((pair) => pair.listed);
+		const pairs: Pair[] = [];
+		for (const pair of this.#pairs.values()) if (pair.listed) pairs.push(pair);
 		const hello = this.#hello;
 		const selected = this.#selected ? pairs.indexOf(this.#selected) : -1;
 		return {
