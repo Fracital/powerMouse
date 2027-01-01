@@ -3045,10 +3045,15 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		const wasConnected = this.isConnected;
 		const doc = this._getOwningDocument();
 
-		if (this._childNodes.length <= 1) {
+		const children = this._childNodes;
+		const len = children.length;
+		if (len <= 1) {
 			this._childNodes = EMPTY_CHILD_NODES;
+		} else if (idx === len - 1) {
+			children.pop();
 		} else {
-			this._childNodes.splice(idx, 1);
+			children.splice(idx, 1);
+			this._reindexChildren(idx);
 		}
 		if (prevSibling) prevSibling._nextSibling = nextSibling;
 		if (nextSibling) nextSibling._prevSibling = prevSibling;
@@ -3056,7 +3061,6 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		child._nextSibling = null;
 		child._childIndex = -1;
 		child._parentNode = null;
-		this._reindexChildren(idx);
 		this._childListVer++;
 		if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
 			if (wasConnected) doc._bumpSelectorCache();
@@ -3070,18 +3074,26 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (wasConnected) {
 			child._hostChildSynced = false;
 			doc._onSubtreeDisconnected(child);
-			doc._emitMutation({
-				kind: 'remove',
-				parentId: this.nodeId,
-				childId: child.nodeId,
-			});
+			if (doc._hasLiveMutationSink()) {
+				doc._emitMutation({
+					kind: 'remove',
+					parentId: this.nodeId,
+					childId: child.nodeId,
+				});
+			} else {
+				doc._layoutMutationVersion++;
+			}
 		} else if (doc._isPendingRemovedFromHost(this)) {
 			child._hostChildSynced = false;
-			doc._emitMutation({
-				kind: 'remove',
-				parentId: this.nodeId,
-				childId: child.nodeId,
-			});
+			if (doc._hasLiveMutationSink()) {
+				doc._emitMutation({
+					kind: 'remove',
+					parentId: this.nodeId,
+					childId: child.nodeId,
+				});
+			} else {
+				doc._layoutMutationVersion++;
+			}
 		}
 
 		if (this instanceof VirtualElement && this._vdomShadowRoot) {
