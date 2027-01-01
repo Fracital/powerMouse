@@ -128,15 +128,20 @@ function canonicalHttpSpan(url: string): number {
 		const c = url.charCodeAt(end);
 		if (c === 47 || c === 63 || c === 35) break;
 		if (c === 46) lastDot = end;
-		else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45))
-			return 0;
+		else if (c === 45) {
+			if (
+				end === lastDot + 3 &&
+				url.charCodeAt(end - 2) === 120 &&
+				url.charCodeAt(end - 1) === 110 &&
+				url.charCodeAt(end + 1) === 45
+			)
+				return 0;
+		} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) return 0;
 		end++;
 	}
 	if (end <= hostStart || lastDot + 1 >= end) return 0;
 	const tld0 = url.charCodeAt(lastDot + 1);
 	if (tld0 < 97 || tld0 > 122) return 0;
-	const xn = url.indexOf('xn--', hostStart);
-	if (xn !== -1 && xn < end) return 0;
 	return hostStart * 0x100000 + end;
 }
 
