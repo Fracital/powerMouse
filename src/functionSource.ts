@@ -47,12 +47,22 @@ const HOLDER_TAIL = '*/}';
 export function sourceKey(text: string, map?: number[]): string {
 	let a = 0x811c9dc5;
 	let b = 0x9747b28c;
-	for (let i = 0; i < text.length; i++) {
-		let c = text.charCodeAt(i);
-		if (map && c < 128) c = map[c]!;
-		a = Math.imul(a ^ c, 0x01000193);
-		b = Math.imul(b ^ c, 0x5bd1e995);
-		b ^= b >>> 13;
+	const len = text.length;
+	if (!map) {
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			a = Math.imul(a ^ c, 0x01000193);
+			b = Math.imul(b ^ c, 0x5bd1e995);
+			b ^= b >>> 13;
+		}
+	} else {
+		for (let i = 0; i < len; i++) {
+			let c = text.charCodeAt(i);
+			if (c < 128) c = map[c]!;
+			a = Math.imul(a ^ c, 0x01000193);
+			b = Math.imul(b ^ c, 0x5bd1e995);
+			b ^= b >>> 13;
+		}
 	}
 	return (
 		(a >>> 0).toString(36).padStart(7, '0') +
