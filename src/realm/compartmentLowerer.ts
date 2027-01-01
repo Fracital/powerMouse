@@ -488,61 +488,25 @@ function getLowererWasmExports(): LowererWasmExports | null {
 	return wasmExports;
 }
 
-function utf8ByteLength(str: string): number {
-	const len = str.length;
-	let bytes = 0;
-	for (let i = 0; i < len; i++) {
-		const c = str.charCodeAt(i);
-		if (c < 0x80) {
-			bytes++;
-		} else if (c < 0x800) {
-			bytes += 2;
-		} else if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
-			const next = str.charCodeAt(i + 1);
-			if (next >= 0xdc00 && next <= 0xdfff) {
-				bytes += 4;
-				i++;
-			} else {
-				bytes += 3;
-			}
-		} else {
-			bytes += 3;
-		}
-	}
-	return bytes;
-}
-
 function lowerWithWasm(
 	ex: LowererWasmExports,
 	code: string,
 	allowSloppy: boolean,
 ): CompartmentLowerResult | null {
-	const strLen = code.length;
-	let len = strLen;
-	let isAscii = true;
-	for (let i = 0; i < strLen; i++) {
-		if (code.charCodeAt(i) > 0x7f) {
-			isAscii = false;
-			len = utf8ByteLength(code);
-			break;
-		}
-	}
-	const ptr = len > 0 ? ex.alloc(len) : 0;
-	if (len > 0 && ptr === 0) {
+	const maxBytes = code.length * 3;
+	const ptr = maxBytes > 0 ? ex.alloc(maxBytes) : 0;
+	if (maxBytes > 0 && ptr === 0) {
 		return null;
 	}
 	let oLen = 0;
 	try {
-		if (len > 0) {
-			const dst = new Uint8Array(ex.memory.buffer, ptr, len);
-			if (isAscii) {
-				for (let i = 0; i < strLen; i++) {
-					dst[i] = code.charCodeAt(i);
-				}
-			} else {
-				wasmEncoder.encodeInto(code, dst);
-			}
-		}
+		const len =
+			maxBytes > 0
+				? (wasmEncoder.encodeInto(
+						code,
+						new Uint8Array(ex.memory.buffer, ptr, maxBytes),
+					).written ?? 0)
+				: 0;
 		const status = ex.lower(ptr, len, allowSloppy ? FLAG_ALLOW_SLOPPY : 0);
 		const oPtr = ex.out_ptr();
 		oLen = ex.out_len();
@@ -561,7 +525,7 @@ function lowerWithWasm(
 		return null;
 	} finally {
 		if (ptr !== 0) {
-			ex.dealloc(ptr, len);
+			ex.dealloc(ptr, maxBytes);
 		}
 		if (oLen > 256 * 1024) {
 			ex.clear_out?.();
