@@ -10960,6 +10960,45 @@ function querySelectorAllIn(
 				if (candidates.length === 0) return [];
 				const out: VirtualElement[] = [];
 				const checkSubtree = root instanceof VirtualElement;
+				// On a small element inside a large document, a bounded subtree walk
+				// avoids scanning doc-wide candidates with root.contains(el).
+				if (checkSubtree && candidates.length > 16) {
+					const budget = Math.min(candidates.length, 64);
+					const useScratch = !queryScratchInUse;
+					const stack = useScratch ? queryScratchStack : [];
+					if (useScratch) queryScratchInUse = true;
+					let visited = 0;
+					let exhausted = false;
+					try {
+						for (let i = kids.length - 1; i >= 0; i--) {
+							const c = kids[i];
+							if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
+								stack.push(c as VirtualElement);
+						}
+						while (stack.length > 0) {
+							if (++visited > budget) {
+								exhausted = true;
+								break;
+							}
+							const el = stack.pop()!;
+							if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
+							const children = el._childNodes;
+							for (let i = children.length - 1; i >= 0; i--) {
+								const c = children[i];
+								if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+									stack.push(c as VirtualElement);
+								}
+							}
+						}
+					} finally {
+						if (useScratch) {
+							stack.length = 0;
+							queryScratchInUse = false;
+						}
+					}
+					if (!exhausted) return out;
+					out.length = 0;
+				}
 				for (let i = 0; i < candidates.length; i++) {
 					const el = candidates[i];
 					if (
