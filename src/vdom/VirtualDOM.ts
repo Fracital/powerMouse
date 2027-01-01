@@ -2665,7 +2665,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				this._reindexChildren(refIndex);
 			}
 			this._childListVer++;
-			doc._bumpSelectorCache();
+			if (this.isConnected) doc._bumpSelectorCache();
+			else doc._fragmentIdCacheVer++;
 			if (wasEmpty && this._childNodes.length > 0) this._ownStyleVer++;
 
 			if (this.isConnected) {
@@ -2784,7 +2785,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			this._reindexChildren(refIndex);
 		}
 		this._childListVer++;
-		doc._bumpSelectorCache();
+		if (this.isConnected) doc._bumpSelectorCache();
+		else doc._fragmentIdCacheVer++;
 		if (wasEmpty) this._ownStyleVer++;
 
 		if (this.isConnected) {
@@ -2891,7 +2893,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		child._parentNode = null;
 		this._reindexChildren(idx);
 		this._childListVer++;
-		doc._bumpSelectorCache();
+		if (wasConnected) doc._bumpSelectorCache();
+		else doc._fragmentIdCacheVer++;
 		if (this._childNodes.length === 0) this._ownStyleVer++;
 
 		if (wasConnected) {
@@ -8134,8 +8137,6 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				}
 				clone.attrs = copied;
 				clone._ownStyleVer++;
-				ownerDoc._layoutMutationVersion++;
-				if (copied.has('class')) ownerDoc._bumpSelectorCache();
 				const styleVal = copied.get('style');
 				if (styleVal !== undefined) {
 					clone._syncInlineGeometryFromRawStyle(styleVal);
