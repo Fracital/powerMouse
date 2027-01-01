@@ -181,6 +181,8 @@ const STYLE_DECL_METHODS_AND_PROPS = new Set<string | symbol>([
 	Symbol.toStringTag,
 ]);
 
+const IMPORTANT_VALUE_END_RE = /!\s*important$/i;
+
 export class VirtualCSSStyleDeclaration {
 	private _props = new Map<string, StoredCSSProperty>();
 	private _parentRule: VirtualCSSRule | null;
@@ -347,6 +349,13 @@ export class VirtualCSSStyleDeclaration {
 			value === null || value === undefined ? '' : String(value).trim();
 		if (trimmed === '') {
 			this.removeProperty(key);
+			return;
+		}
+		if (
+			trimmed.length >= 10 &&
+			trimmed.includes('!') &&
+			IMPORTANT_VALUE_END_RE.test(trimmed)
+		) {
 			return;
 		}
 		const rawPriority =
