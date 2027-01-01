@@ -2641,6 +2641,25 @@ function clampByte(v: number): number {
 	return (v + 0.5) | 0;
 }
 
+const FAST_ATAN2_PI = Math.PI;
+const FAST_ATAN2_HALF_PI = Math.PI * 0.5;
+
+// Minimax octant polynomial for conic gradients (max error ~2.03e-4 rad).
+function fastAtan2(y: number, x: number): number {
+	const ax = x < 0 ? -x : x;
+	const ay = y < 0 ? -y : y;
+	const min = ax < ay ? ax : ay;
+	const max = ax < ay ? ay : ax;
+	if (max === 0) return 0;
+	const a = min / max;
+	const s = a * a;
+	let r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a;
+	if (ay > ax) r = FAST_ATAN2_HALF_PI - r;
+	if (x < 0) r = FAST_ATAN2_PI - r;
+	if (y < 0) r = -r;
+	return r;
+}
+
 function clampUnit(v: number): number {
 	if (!(v > 0)) return 0;
 	if (v >= 1) return 1;
@@ -3946,7 +3965,7 @@ export class VirtualCanvasGradient {
 		} else {
 			const [startAngle, cx, cy] = this.params;
 			const twoPi = Math.PI * 2;
-			const raw = (Math.atan2(y - cy, x - cx) - startAngle) % twoPi;
+			const raw = (fastAtan2(y - cy, x - cx) - startAngle) % twoPi;
 			t = (raw < 0 ? raw + twoPi : raw) / twoPi;
 		}
 		t = clampUnit(t);
@@ -6793,7 +6812,7 @@ export class VirtualCanvasRenderingContext2D {
 						for (let px = xStart; px <= xEnd; px++) {
 							const di = rowOff + px;
 							if (clipMask && clipMask[di] === 0) continue;
-							let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+							let rawAngle = fastAtan2(dyC, px + 0.5 - cx) - startAngle;
 							while (rawAngle < 0) rawAngle += twoPi;
 							while (rawAngle >= twoPi) rawAngle -= twoPi;
 							const rawT = rawAngle * invTwoPi;
@@ -6969,7 +6988,7 @@ export class VirtualCanvasRenderingContext2D {
 								const dist = Math.sqrt(dxR * dxR + dySq);
 								rawT = dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
 							} else {
-								let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+								let rawAngle = fastAtan2(dyC, px + 0.5 - cx) - startAngle;
 								while (rawAngle < 0) rawAngle += twoPi;
 								while (rawAngle >= twoPi) rawAngle -= twoPi;
 								rawT = rawAngle * invTwoPi;
@@ -7074,7 +7093,7 @@ export class VirtualCanvasRenderingContext2D {
 							const dist = Math.sqrt(dxR * dxR + dySq);
 							rawT = dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
 						} else {
-							let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+							let rawAngle = fastAtan2(dyC, px + 0.5 - cx) - startAngle;
 							while (rawAngle < 0) rawAngle += twoPi;
 							while (rawAngle >= twoPi) rawAngle -= twoPi;
 							rawT = rawAngle * invTwoPi;
@@ -15018,7 +15037,7 @@ export class VirtualCanvasRenderingContext2D {
 			const dyC = py + 0.5 - cy;
 			const rowOff = py * cw;
 			for (let px = xStart; px <= xEnd; px++) {
-				let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+				let rawAngle = fastAtan2(dyC, px + 0.5 - cx) - startAngle;
 				while (rawAngle < 0) rawAngle += twoPi;
 				while (rawAngle >= twoPi) rawAngle -= twoPi;
 				const ti = rawAngle * scale;
@@ -15100,7 +15119,7 @@ export class VirtualCanvasRenderingContext2D {
 						idx = dist <= r1 ? 0 : 255;
 					}
 				} else {
-					let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
+					let rawAngle = fastAtan2(dyC, px + 0.5 - cx) - startAngle;
 					while (rawAngle < 0) rawAngle += twoPi;
 					while (rawAngle >= twoPi) rawAngle -= twoPi;
 					const cti = rawAngle * conicScale;
@@ -15221,7 +15240,7 @@ export class VirtualCanvasRenderingContext2D {
 					const dist = Math.sqrt(dxR * dxR + radDySq);
 					t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
 				} else {
-					let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
+					let raw = fastAtan2(conicDy, cx - gcx) - startAngle;
 					while (raw < 0) raw += twoPi;
 					while (raw >= twoPi) raw -= twoPi;
 					t = raw * invTwoPi;
@@ -15557,7 +15576,7 @@ export class VirtualCanvasRenderingContext2D {
 					const dist = Math.sqrt(dxR * dxR + dyRSq);
 					ti = gdr !== 0 ? (dist - gr0) * radScale : dist <= gr1 ? 0 : 255;
 				} else {
-					let raw = Math.atan2(dyC, cx - gcx) - startAngle;
+					let raw = fastAtan2(dyC, cx - gcx) - startAngle;
 					while (raw < 0) raw += twoPi;
 					while (raw >= twoPi) raw -= twoPi;
 					ti = raw * conicScale;
@@ -16152,7 +16171,7 @@ export class VirtualCanvasRenderingContext2D {
 					const dist = Math.sqrt(dxR * dxR + radDySq);
 						t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
 					} else {
-						let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
+						let raw = fastAtan2(conicDy, cx - gcx) - startAngle;
 						while (raw < 0) raw += twoPi;
 						while (raw >= twoPi) raw -= twoPi;
 						t = raw * invTwoPi;
@@ -16736,7 +16755,7 @@ export class VirtualCanvasRenderingContext2D {
 			for (let px = xStart; px <= xEnd; px++) {
 				const pIdx = dstRow + px;
 				if (clipMask && clipMask[pIdx] === 0) continue;
-				let raw = Math.atan2(dy, px + 0.5 - cx) - startAngle;
+				let raw = fastAtan2(dy, px + 0.5 - cx) - startAngle;
 				while (raw < 0) raw += twoPi;
 				while (raw >= twoPi) raw -= twoPi;
 				const ti = raw * tiScale;
@@ -17378,7 +17397,7 @@ export class VirtualCanvasRenderingContext2D {
 					const dist = Math.sqrt(dxR * dxR + radDySq);
 							t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
 						} else {
-							let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
+							let raw = fastAtan2(conicDy, cx - gcx) - startAngle;
 							while (raw < 0) raw += twoPi;
 							while (raw >= twoPi) raw -= twoPi;
 							t = raw * invTwoPi;
@@ -17719,7 +17738,7 @@ export class VirtualCanvasRenderingContext2D {
 				const dist = Math.sqrt(dxR * dxR + dyRSq);
 				ti = gdr !== 0 ? (dist - gr0) * radScale : dist <= gr1 ? 0 : 255;
 			} else {
-				let raw = Math.atan2(dyC, cx - gcx) - startAngle;
+				let raw = fastAtan2(dyC, cx - gcx) - startAngle;
 				while (raw < 0) raw += twoPi;
 				while (raw >= twoPi) raw -= twoPi;
 				ti = raw * conicScale;
@@ -17905,7 +17924,7 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		const dyC = py - gcy;
 		for (let x = xStart; x <= xEnd; x++) {
-			let rawAngle = Math.atan2(dyC, x + 0.5 - gcx) - gStartAngle;
+			let rawAngle = fastAtan2(dyC, x + 0.5 - gcx) - gStartAngle;
 			while (rawAngle < 0) rawAngle += gTwoPi;
 			while (rawAngle >= gTwoPi) rawAngle -= gTwoPi;
 			const ti = rawAngle * conicScale;
@@ -17995,7 +18014,7 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		const dyC = py - gcy;
 		for (let x = xStart; x <= xEnd; x++) {
-			let rawAngle = Math.atan2(dyC, x + 0.5 - gcx) - gStartAngle;
+			let rawAngle = fastAtan2(dyC, x + 0.5 - gcx) - gStartAngle;
 			while (rawAngle < 0) rawAngle += gTwoPi;
 			while (rawAngle >= gTwoPi) rawAngle -= gTwoPi;
 			const t = rawAngle * gInvTwoPi;
@@ -18328,7 +18347,7 @@ export class VirtualCanvasRenderingContext2D {
 							const dist = Math.sqrt(dxR * dxR + dyRSq);
 							rawT = gdr !== 0 ? (dist - gr0) * gInvDr : dist <= gr1 ? 0 : 1;
 						} else {
-							let rawAngle = Math.atan2(dyC, px - gcx) - gStartAngle;
+							let rawAngle = fastAtan2(dyC, px - gcx) - gStartAngle;
 							while (rawAngle < 0) rawAngle += gTwoPi;
 							while (rawAngle >= gTwoPi) rawAngle -= gTwoPi;
 							rawT = rawAngle * gInvTwoPi;
@@ -18482,7 +18501,7 @@ export class VirtualCanvasRenderingContext2D {
 							const dist = Math.sqrt(dxR * dxR + dyRSq);
 							rawT = gdr !== 0 ? (dist - gr0) * gInvDr : dist <= gr1 ? 0 : 1;
 						} else {
-							let rawAngle = Math.atan2(dyC, px - gcx) - gStartAngle;
+							let rawAngle = fastAtan2(dyC, px - gcx) - gStartAngle;
 							while (rawAngle < 0) rawAngle += gTwoPi;
 							while (rawAngle >= gTwoPi) rawAngle -= gTwoPi;
 							rawT = rawAngle * gInvTwoPi;
@@ -19353,7 +19372,7 @@ export class VirtualCanvasRenderingContext2D {
 					const dist = Math.sqrt(dxR * dxR + radDySq);
 					t = invDr !== 0 ? (dist - gr0) * invDr : dist <= gr1 ? 0 : 1;
 				} else {
-					let raw = Math.atan2(conicDy, cx - gcx) - startAngle;
+					let raw = fastAtan2(conicDy, cx - gcx) - startAngle;
 					while (raw < 0) raw += twoPi;
 					while (raw >= twoPi) raw -= twoPi;
 					t = raw * invTwoPi;
