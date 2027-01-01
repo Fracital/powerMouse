@@ -945,10 +945,96 @@ const SPECIFICITY_CACHE_MAX = 2048;
 const SPECIFICITY_CACHE_EVICT_BATCH = Math.max(1, SPECIFICITY_CACHE_MAX >> 3);
 const specificityCache = new Map<string, Specificity>();
 
+function isSimpleIdentStartCode(ch: number): boolean {
+	return (
+		(ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch === 45
+	);
+}
+
+function isSimpleIdentCharCode(ch: number): boolean {
+	return isSimpleIdentStartCode(ch) || (ch >= 48 && ch <= 57);
+}
+
+// Fast specificity scan for ASCII tag/universal/id/class selectors with
+// standard combinators, avoiding full AST construction on cache misses.
+function fastSimpleSpecificity(selector: string): Specificity | null {
+	const len = selector.length;
+	let i = 0;
+	while (i < len && isWhitespaceCode(selector.charCodeAt(i))) i++;
+	if (i === len) return null;
+	let a = 0;
+	let b = 0;
+	let c = 0;
+	let needCompound = true;
+	let sawAny = false;
+	while (i < len) {
+		const ch = selector.charCodeAt(i);
+		if (isWhitespaceCode(ch)) {
+			while (i < len && isWhitespaceCode(selector.charCodeAt(i))) i++;
+			if (i === len) break;
+			const nxt = selector.charCodeAt(i);
+			if (nxt === 62 || nxt === 43 || nxt === 126) {
+				if (needCompound) return null;
+				i++;
+				while (i < len && isWhitespaceCode(selector.charCodeAt(i))) i++;
+			}
+			needCompound = true;
+			continue;
+		}
+		if (ch === 62 || ch === 43 || ch === 126) {
+			if (needCompound) return null;
+			i++;
+			while (i < len && isWhitespaceCode(selector.charCodeAt(i))) i++;
+			needCompound = true;
+			continue;
+		}
+		let hasTag = false;
+		if (ch === 42) {
+			i++;
+			hasTag = true;
+		} else if (isSimpleIdentStartCode(ch)) {
+			i++;
+			while (i < len && isSimpleIdentCharCode(selector.charCodeAt(i))) i++;
+			c++;
+			hasTag = true;
+		}
+		let hasSub = false;
+		while (i < len) {
+			const s = selector.charCodeAt(i);
+			if (s === 35 || s === 46) {
+				i++;
+				if (i >= len || !isSimpleIdentStartCode(selector.charCodeAt(i))) {
+					return null;
+				}
+				i++;
+				while (i < len && isSimpleIdentCharCode(selector.charCodeAt(i))) i++;
+				if (s === 35) a++;
+				else b++;
+				hasSub = true;
+			} else {
+				break;
+			}
+		}
+		if (!hasTag && !hasSub) return null;
+		if (i < len) {
+			const end = selector.charCodeAt(i);
+			if (!isWhitespaceCode(end) && end !== 62 && end !== 43 && end !== 126) {
+				return null;
+			}
+		}
+		needCompound = false;
+		sawAny = true;
+	}
+	if (!sawAny || needCompound) return null;
+	return [a, b, c];
+}
+
 export function computeSpecificity(selector: string): Specificity {
 	let cached = specificityCache.get(selector);
 	if (cached === undefined) {
-		cached = maxSpecificity(parseSelectorList(selector));
+		cached =
+			fastSimpleSpecificity(selector) ??
+			maxSpecificity(parseSelectorList(selector));
 		if (specificityCache.size >= SPECIFICITY_CACHE_MAX) {
 			let removed = 0;
 			for (const oldKey of specificityCache.keys()) {
