@@ -927,23 +927,10 @@ export class DnrEngine {
 		outcome: DnrOutcome;
 	} {
 		if (!this.extensions.size) {
-			let cachedParams: Params | null = null;
-			const state: DnrRequestState = {
-				request,
-				get params(): Params {
-					return (cachedParams ??= new Params({
-						url: request.url,
-						initiator: request.initiator,
-						type: request.type,
-						method: request.method,
-						tabId: request.tabId,
-						frame: request.frame,
-						topHost: topHostOf(request),
-					}));
-				},
-				actions: [],
+			return {
+				state: new EmptyDnrRequestState(request),
+				outcome: OUTCOME_NONE,
 			};
-			return { state, outcome: { type: 'none' } };
 		}
 		const params = new Params({
 			url: request.url,
@@ -1173,6 +1160,33 @@ export class DnrEngine {
 	/** the matcher of one extension, for the measurements */
 	matcherOf(extensionId: string): ExtensionMatcher | undefined {
 		return this.extensions.get(extensionId)?.matcher;
+	}
+}
+
+const EMPTY_ACTIONS: DnrAction[] = [];
+const OUTCOME_NONE: DnrOutcome = Object.freeze({ type: 'none' });
+
+class EmptyDnrRequestState implements DnrRequestState {
+	readonly request: DnrRequest;
+	actions: DnrAction[] = EMPTY_ACTIONS;
+	private _params: Params | null = null;
+	constructor(request: DnrRequest) {
+		this.request = request;
+	}
+	get params(): Params {
+		if (!this._params) {
+			const request = this.request;
+			this._params = new Params({
+				url: request.url,
+				initiator: request.initiator,
+				type: request.type,
+				method: request.method,
+				tabId: request.tabId,
+				frame: request.frame,
+				topHost: topHostOf(request),
+			});
+		}
+		return this._params;
 	}
 }
 
