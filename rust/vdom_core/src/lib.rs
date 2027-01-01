@@ -11928,6 +11928,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2186_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2186_2186;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s686\"></slot></template></dialog></article>",
+			"<div data-m345=\"&#xD83D;&#xDE88;&#xDFE0;&#x11005E;&amp;&lt;&gt;&quot;&apos;\" data-n345=\"\u{0121}\u{2605}\u{1f688}\"></div>",
+			"<source media=\"all\"/><samp>v686</samp><link rel=\"preload\" href=\"/a.js\"/><input type=\"week\"/><meta name=\"viewport\"/>",
+			"<svg><g><polygon points=\"0,0 10,5 5,10\" stroke=\"purple\" fill=\"none\"/></g></svg>",
+			"<script>const r586=\"</script><noembed></noembed>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><code>raw586</code></textarea><title>t686</title><iframe srcdoc=\"<mark>s586</mark>\"></iframe>",
+			"<embed src=\"open&#x686",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
