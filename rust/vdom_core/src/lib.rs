@@ -13240,6 +13240,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2432_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2432_2432;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<dialog open><form method=\"dialog\"><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s932\"></slot></template></form></dialog>",
+			"<div data-m386=\"&#xD83D;&#xDEB1;&#xDFF7;&#x110087;&amp;&lt;&gt;&quot;&apos;\" data-n386=\"\u{0175}\u{2693}\u{1f6b1}\"></div>",
+			"<track kind=\"descriptions\"/><data value=\"2432\">v932</data><link rel=\"preload\" href=\"/z.css\"/><input type=\"month\"/><meta name=\"format-detection\"/>",
+			"<svg><g><circle cx=\"8\" cy=\"8\" r=\"5\" stroke=\"cyan\" fill=\"none\"/></g></svg>",
+			"<script>const r832=\"</script><noscript></noscript>\";</script><style>caption{content:\"</style>\"}</style>",
+			"<textarea><code>raw832</code></textarea><title>t932</title><iframe srcdoc=\"<span>s832</span>\"></iframe>",
+			"<embed src=\"open&#x932",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
