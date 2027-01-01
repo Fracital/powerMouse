@@ -960,8 +960,11 @@ export class UnifiedHostsTable {
 
 	toRecord(): Record<string, string> {
 		const out: Record<string, string> = Object.create(null);
-		for (const entry of this.entries()) {
-			out[entry.host] = entry.ip;
+		for (let i = 0; i < HOST_SOURCE_PRECEDENCE.length; i++) {
+			const layer = this.#layers[HOST_SOURCE_PRECEDENCE[i]];
+			for (const [host, ip] of layer) {
+				if (!(host in out)) out[host] = ip;
+			}
 		}
 		return out;
 	}
@@ -1008,11 +1011,10 @@ export class LoopbackRouter {
 		const reuseAddr = options.reuseAddr === true;
 		const exclusiveAddrUse = options.exclusiveAddrUse === true;
 
-		const sameProtoPort = this.#bindings.filter(
-			(b) => b.proto === proto && b.port === port,
-		);
-
-		for (const existing of sameProtoPort) {
+		const bindings = this.#bindings;
+		for (let i = 0; i < bindings.length; i++) {
+			const existing = bindings[i];
+			if (existing.proto !== proto || existing.port !== port) continue;
 			if (!ipFamiliesOverlap(existing.ip, ip)) continue;
 			if (existing.exclusiveAddrUse || exclusiveAddrUse) {
 				throw makeAddrInUseError(proto, ip, port);
@@ -1075,14 +1077,13 @@ export class LoopbackRouter {
 		port: number,
 	): LoopbackBinding | null {
 		const norm = normalizeHostname(targetIp);
-		const candidates = this.#bindings.filter(
-			(b) => b.proto === proto && b.port === port,
-		);
-		if (candidates.length === 0) return null;
+		const bindings = this.#bindings;
+		if (bindings.length === 0) return null;
 
 		const findLatest = (ip: LoopbackBindIp): LoopbackBinding | null => {
-			for (let i = candidates.length - 1; i >= 0; i--) {
-				if (candidates[i].ip === ip) return candidates[i];
+			for (let i = bindings.length - 1; i >= 0; i--) {
+				const b = bindings[i];
+				if (b.proto === proto && b.port === port && b.ip === ip) return b;
 			}
 			return null;
 		};

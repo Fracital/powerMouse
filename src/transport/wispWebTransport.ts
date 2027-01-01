@@ -1338,8 +1338,10 @@ function pipeOf(
 			sentBytes: 0,
 			heard: index === 0,
 		};
+		const needsSort =
+			lanes.length > 0 && lane.index < lanes[lanes.length - 1].index;
 		lanes.push(lane);
-		lanes.sort((a, b) => a.index - b.index);
+		if (needsSort) lanes.sort((a, b) => a.index - b.index);
 		void readPackets(readable, (packet) => take(packet, lane)).then((error) =>
 			laneEnded(lane, error),
 		);

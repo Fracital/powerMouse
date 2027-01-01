@@ -82,19 +82,25 @@ export function unsafeHeaderNames(
 	headers: Headers,
 	ignore: (name: string) => boolean,
 ): string[] {
-	let unsafe: Set<string> | null = null;
+	let unsafe: string[] | null = null;
 	let safelistedLength = 0;
 	for (const [name, value] of headers) {
 		if (ignore(name)) continue;
 		if (safelisted(name, value)) safelistedLength += value.length;
-		else (unsafe ??= new Set()).add(name);
+		else (unsafe ??= []).push(name);
 	}
 	// past 1024 bytes of safelisted values, each of them needs the preflight
-	if (safelistedLength > 1024)
-		for (const [name] of headers)
-			if (!ignore(name)) (unsafe ??= new Set()).add(name);
+	if (safelistedLength > 1024) {
+		const all: string[] = [];
+		for (const [name] of headers) {
+			if (!ignore(name)) all.push(name);
+		}
+		if (all.length > 1) all.sort();
+		return all;
+	}
 	if (!unsafe) return [];
-	return unsafe.size === 1 ? [...unsafe] : [...unsafe].sort();
+	if (unsafe.length > 1) unsafe.sort();
+	return unsafe;
 }
 
 /** whether a request needs a preflight before it is sent */

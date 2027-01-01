@@ -811,15 +811,23 @@ function capCookieList(
 			b.cookie.domain.length - a.cookie.domain.length ||
 			b.cookie.created - a.cookie.created,
 	);
-	const keep = new Set<number>();
+	const keep = new Uint8Array(cookies.length);
+	let keepCount = 0;
 	let used = 0;
-	for (const entry of ranked) {
-		const extra = (keep.size > 0 ? 2 : 0) + entry.len;
+	for (let i = 0; i < ranked.length; i++) {
+		const entry = ranked[i];
+		const extra = (keepCount > 0 ? 2 : 0) + entry.len;
 		if (used + extra > maxBytes) continue;
-		keep.add(entry.index);
+		keep[entry.index] = 1;
+		keepCount++;
 		used += extra;
 	}
-	return cookies.filter((_, index) => keep.has(index));
+	const kept: JarCookie[] = new Array(keepCount);
+	let w = 0;
+	for (let i = 0; i < cookies.length; i++) {
+		if (keep[i]) kept[w++] = cookies[i];
+	}
+	return kept;
 }
 
 export function formatCookies(cookies: readonly JarCookie[]): string {
@@ -1246,7 +1254,7 @@ export default class Cookies {
 			}
 		}
 
-		result.sort(compareCookies);
+		if (result.length > 1) result.sort(compareCookies);
 		const capped = capCookieList(result, MAX_COOKIE_HEADER_BYTES);
 		if (capped.length !== result.length) {
 			const trimmed = new BrowserCookieArray();
