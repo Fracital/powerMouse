@@ -53,9 +53,15 @@ function safelisted(name: string, value: string): boolean {
 		case 'content-type': {
 			if (UNSAFE_BYTES.test(value)) return false;
 			const semi = value.indexOf(';');
-			const essence = (semi === -1 ? value : value.slice(0, semi))
-				.trim()
-				.toLowerCase();
+			const raw = semi === -1 ? value : value.slice(0, semi);
+			if (
+				raw === 'application/x-www-form-urlencoded' ||
+				raw === 'multipart/form-data' ||
+				raw === 'text/plain'
+			) {
+				return true;
+			}
+			const essence = raw.trim().toLowerCase();
 			return (
 				essence === 'application/x-www-form-urlencoded' ||
 				essence === 'multipart/form-data' ||
@@ -415,10 +421,14 @@ export function corpBlocks(
 	target: URL,
 	sameSite: boolean,
 ): boolean {
-	const policy = headers
-		.get('cross-origin-resource-policy')
-		?.trim()
-		.toLowerCase();
+	const rawPolicy = headers.get('cross-origin-resource-policy');
+	if (!rawPolicy) return false;
+	const policy =
+		rawPolicy === 'cross-origin' ||
+		rawPolicy === 'same-origin' ||
+		rawPolicy === 'same-site'
+			? rawPolicy
+			: rawPolicy.trim().toLowerCase();
 	if (policy === 'same-origin') return origin !== target.origin;
 	if (policy === 'same-site')
 		return (
