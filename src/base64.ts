@@ -29,9 +29,19 @@ function getAlphabetPairs(): string[] {
 }
 
 const NODE_BUFFER_MIN_LEN = 1024;
-const NODE_BUFFER =
-	typeof Buffer === 'function' && typeof Buffer.from === 'function'
-		? Buffer
+type NodeBufferLike = {
+	new (...args: never[]): unknown;
+	from(
+		input: ArrayBufferLike,
+		byteOffset: number,
+		length: number,
+	): { toString(encoding: 'base64'): string };
+	from(input: string, encoding: 'base64'): Uint8Array;
+};
+const _maybeBuffer = (globalThis as { Buffer?: NodeBufferLike }).Buffer;
+const NODE_BUFFER: NodeBufferLike | null =
+	typeof _maybeBuffer === 'function' && typeof _maybeBuffer.from === 'function'
+		? _maybeBuffer
 		: null;
 
 export function encodeBase64(bytes: Uint8Array): string {
