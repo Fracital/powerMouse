@@ -45,8 +45,22 @@ export function splitAddress(address: string): { host: string; port: number } {
 
 export type Attribute = [type: number, value: Uint8Array];
 
+const TX_ID_BYTES = 12;
+const TX_ID_POOL_COUNT = 64;
+const TX_ID_POOL_BYTES = TX_ID_BYTES * TX_ID_POOL_COUNT;
+const txIdPool = new Uint8Array(TX_ID_POOL_BYTES);
+let txIdOffset = TX_ID_POOL_BYTES;
+
 export function transactionId(): Uint8Array {
-	return crypto.getRandomValues(new Uint8Array(12));
+	if (txIdOffset >= TX_ID_POOL_BYTES) {
+		crypto.getRandomValues(txIdPool);
+		txIdOffset = 0;
+	}
+	const end = txIdOffset + TX_ID_BYTES;
+	const id = txIdPool.slice(txIdOffset, end);
+	txIdPool.fill(0, txIdOffset, end);
+	txIdOffset = end;
+	return id;
 }
 
 /** a STUN message: the header, then each attribute padded to four bytes */
