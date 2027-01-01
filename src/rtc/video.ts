@@ -25,6 +25,7 @@ const VIDEO_UNITS = 0.09;
  */
 const ENCODE_QUEUE = 2;
 const DECODE_QUEUE = 8;
+const EMPTY_DEPS: number[] = [];
 /**
  * The least time between two keyframe requests of a receiver: Chrome's
  * receive stream asks again no sooner (kMaxWaitForKeyFrameMs)
@@ -810,10 +811,14 @@ export class VideoSender {
 		const key = chunk.type === 'key';
 		const last = layer.lastOf;
 		if (key) last.fill(0);
-		const dep = Math.max(...last.slice(0, temporal || 1));
+		const limit = Math.min(temporal || 1, last.length);
+		let dep = 0;
+		for (let i = 0; i < limit; i++) {
+			if (last[i] > dep) dep = last[i];
+		}
 		const svc = {
 			id,
-			deps: dep ? [dep] : [],
+			deps: dep ? [dep] : EMPTY_DEPS,
 			temporal,
 			layers: layer.temporal,
 			chain: last[0] && id - last[0],
