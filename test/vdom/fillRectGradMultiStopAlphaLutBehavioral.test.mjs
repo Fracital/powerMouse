@@ -84,3 +84,50 @@ test('buildGradLut256Alpha matches reference for 4-stop semi-transparent linear,
 		}
 	}
 });
+
+test('allOpaque multi-stop fillRect with ga<1 and clipMask reuses LUT cleanly', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 48;
+	const h = 36;
+	const stops = [
+		[0, '#dc283c'],
+		[0.35, '#28c85a'],
+		[0.7, '#1e6ef0'],
+		[1, '#f0d232'],
+	];
+
+	for (const kind of ['linear', 'radial', 'conic']) {
+		const run = (useRef) => {
+			const c = new VirtualOffscreenCanvas(w, h);
+			const ctx = c.getContext('2d');
+			ctx.fillStyle = '#203040';
+			ctx.fillRect(0, 0, w, h);
+			ctx.beginPath();
+			ctx.rect(4, 3, 40, 30);
+			ctx.clip();
+			const grad =
+				kind === 'linear'
+					? ctx.createLinearGradient(4, 4, 44, 32)
+					: kind === 'radial'
+						? ctx.createRadialGradient(24, 18, 2, 24, 18, 22)
+						: ctx.createConicGradient(0.4, 24, 18);
+			for (const [off, col] of stops) grad.addColorStop(off, col);
+			ctx.globalAlpha = 0.8;
+			ctx.fillStyle = grad;
+			if (!useRef) {
+				ctx.fillRect(2, 2, 44, 32);
+			} else {
+				for (let py = 2; py < 34; py++) {
+					for (let px = 2; px < 46; px++) {
+						if (ctx._state.clipMask[py * w + px] === 0) continue;
+						const s = grad.sample(px + 0.5, py + 0.5);
+						ctx._blendPixel((py * w + px) * 4, s.r, s.g, s.b, s.a * 0.8);
+					}
+				}
+			}
+			return c.getPixelBuffer();
+		};
+		const diff = maxDiff(run(false), run(true));
+		assert.ok(diff <= 2, `opaque ga=0.8 kind=${kind}: maxDiff=${diff} > 2`);
+	}
+});

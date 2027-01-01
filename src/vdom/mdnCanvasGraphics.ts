@@ -6156,6 +6156,21 @@ export class VirtualCanvasRenderingContext2D {
 					);
 					return;
 				}
+				if (stopCount >= 3) {
+					this._fillRectGradMultiStopAlphaLut(
+						grad,
+						stops,
+						u32,
+						cw,
+						xStart,
+						xEnd,
+						yStart,
+						yEnd,
+						ga,
+						clipMask,
+					);
+					return;
+				}
 				if (grad.kind === 'linear') {
 					const [gx0, gy0, gx1, gy1] = grad.params;
 					const gdx = gx1 - gx0;
