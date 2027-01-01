@@ -934,14 +934,18 @@ async function inject(
 	// one answer per document: its own context's (a world's context in the
 	// same frame runs nothing injected, and waiting for it held every call
 	// to the 10 s bound)
-	const expected = [...ctx.peers.values()].filter(
-		(presence) =>
+	const left = new Set<string>();
+	for (const presence of ctx.peers.values()) {
+		if (
 			presence.kind === 'content' &&
 			presence.x === true &&
 			presence.tabId === target.tabId &&
-			(frames === null || frames.includes(presence.frameId)),
-	);
-	if (!expected.length)
+			(frames === null || frames.includes(presence.frameId))
+		) {
+			left.add(presence.ctx);
+		}
+	}
+	if (!left.size)
 		throw new ApiError(
 			`Cannot access contents of the page. Extension manifest must request permission to access the respective host.`,
 		);
@@ -949,19 +953,19 @@ async function inject(
 	const waiting = injectionsOf(ctx);
 	return new natives.Promise((resolve) => {
 		const results: InjectionResult[] = [];
-		const left = new Set(expected.map((presence) => presence.ctx));
 		const finish = () => {
 			natives.clearTimeout(timer);
 			waiting.delete(id);
-			resolve(results.sort((a, b) => a.frameId - b.frameId));
+			if (results.length > 1) results.sort((a, b) => a.frameId - b.frameId);
+			resolve(results);
 		};
 		waiting.set(id, (m) => {
-			if (!left.has(String(m.ctx))) return;
-			left.delete(String(m.ctx));
+			const ctxId = typeof m.ctx === 'string' ? m.ctx : String(m.ctx);
+			if (!left.delete(ctxId)) return;
 			const rawFrameId = Number(m.frameId);
 			results.push({
 				frameId: Number.isInteger(rawFrameId) ? rawFrameId : 0,
-				documentId: String(m.ctx),
+				documentId: ctxId,
 				...(m.error === undefined ? { result: m.result } : {}),
 			});
 			if (!left.size) finish();

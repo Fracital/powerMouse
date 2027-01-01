@@ -537,9 +537,15 @@ function indexTransform(transform: URLTransform): IndexedTransform {
 	const query = transform.queryTransform;
 	if (query?.removeParams) {
 		// escaped, sorted by code unit and deduplicated (a std::set<std::string>)
-		const set = [...new Set(query.removeParams.map(escapeQueryParam))].sort(
-			(a, b) => (a < b ? -1 : a > b ? 1 : 0),
-		);
+		const raw = query.removeParams;
+		const set =
+			raw.length === 0
+				? []
+				: raw.length === 1
+					? [escapeQueryParam(raw[0])]
+					: [...new Set(raw.map(escapeQueryParam))].sort((a, b) =>
+							a < b ? -1 : a > b ? 1 : 0,
+						);
 		if (set.length) out.removeParams = set;
 	}
 	if (query?.addOrReplaceParams?.length)
@@ -910,14 +916,31 @@ export function indexRule(input: unknown, context: IndexContext): IndexResult {
 	}
 
 	// tab ids: a sorted set; excluded ones are dropped when included ones are given
-	const tabIds = condition.tabIds
-		? [...new Set(condition.tabIds)].sort((a, b) => a - b)
-		: [];
-	const excludedTabIds = condition.excludedTabIds
-		? [...new Set(condition.excludedTabIds)].sort((a, b) => a - b)
-		: [];
-	if (tabIds.some((id) => excludedTabIds.includes(id)))
-		return { ok: false, error: 'ERROR_TAB_ID_DUPLICATED' };
+	const rawTabIds = condition.tabIds;
+	const tabIds =
+		!rawTabIds || rawTabIds.length === 0
+			? []
+			: rawTabIds.length === 1
+				? [rawTabIds[0]]
+				: [...new Set(rawTabIds)].sort((a, b) => a - b);
+	const rawExcludedTabIds = condition.excludedTabIds;
+	const excludedTabIds =
+		!rawExcludedTabIds || rawExcludedTabIds.length === 0
+			? []
+			: rawExcludedTabIds.length === 1
+				? [rawExcludedTabIds[0]]
+				: [...new Set(rawExcludedTabIds)].sort((a, b) => a - b);
+	if (tabIds.length && excludedTabIds.length) {
+		let ti = 0;
+		let ei = 0;
+		while (ti < tabIds.length && ei < excludedTabIds.length) {
+			const tv = tabIds[ti];
+			const ev = excludedTabIds[ei];
+			if (tv === ev) return { ok: false, error: 'ERROR_TAB_ID_DUPLICATED' };
+			if (tv < ev) ti++;
+			else ei++;
+		}
+	}
 	if (tabIds.length) out.tabIds = tabIds;
 	else if (excludedTabIds.length) out.excludedTabIds = excludedTabIds;
 

@@ -388,11 +388,15 @@ export function workerGlobal(ctx: Context, script: string) {
 		});
 		return client;
 	};
-	const pages = () =>
-		[...ctx.peers.values()].filter(
-			(presence) =>
-				presence.kind !== 'content' && presence.kind !== 'background',
-		);
+	const pages = () => {
+		const out: Presence[] = [];
+		for (const presence of ctx.peers.values()) {
+			if (presence.kind !== 'content' && presence.kind !== 'background') {
+				out.push(presence);
+			}
+		}
+		return out;
+	};
 	const asClient = (presence: Presence) =>
 		clientOf({
 			id: presence.ctx,

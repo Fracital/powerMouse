@@ -603,8 +603,16 @@ export class DnrEngine {
 		const next = new Set(current);
 		for (const id of options.disableRuleIds ?? []) next.add(id);
 		for (const id of options.enableRuleIds ?? []) next.delete(id);
-		if (next.size === current.size && [...next].every((id) => current.has(id)))
-			return;
+		if (next.size === current.size) {
+			let same = true;
+			for (const id of next) {
+				if (!current.has(id)) {
+					same = false;
+					break;
+				}
+			}
+			if (same) return;
+		}
 		let total = next.size;
 		for (const [id, set] of installed.disabled)
 			if (id !== options.rulesetId) total += set.size;

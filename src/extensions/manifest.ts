@@ -190,8 +190,13 @@ export function getMessage(
 		);
 	const placeholders: Record<string, string> = Object.create(null);
 	if (entry.placeholders) {
-		for (const [placeholder, value] of Object.entries(entry.placeholders))
-			placeholders[placeholder.toLowerCase()] = fill(value?.content ?? '');
+		const rawPlaceholders = entry.placeholders;
+		for (const placeholder in rawPlaceholders) {
+			if (!Object.hasOwn(rawPlaceholders, placeholder)) continue;
+			placeholders[placeholder.toLowerCase()] = fill(
+				rawPlaceholders[placeholder]?.content ?? '',
+			);
+		}
 	}
 	return msg.replace(
 		MESSAGE_TOKEN_RE,
