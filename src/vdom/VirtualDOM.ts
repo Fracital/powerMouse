@@ -2590,7 +2590,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	set textContent(value: string) {
-		this._setTextContent(value);
+		this._setTextContent(value === null || value === undefined ? '' : value);
 	}
 
 	/** @internal */
@@ -3561,7 +3561,7 @@ export class VirtualText extends VirtualNode {
 	}
 
 	set data(value: string) {
-		const next = String(value);
+		const next = value === null || value === undefined ? '' : String(value);
 		const old = this._data;
 		if (next === old) {
 			if (this._ownerDocument && this._ownerDocument._activeObserverCount > 0) {
@@ -3713,7 +3713,7 @@ export class VirtualComment extends VirtualNode {
 	}
 
 	set data(value: string) {
-		const next = String(value);
+		const next = value === null || value === undefined ? '' : String(value);
 		const old = this._data;
 		if (next === old) {
 			if (this._ownerDocument && this._ownerDocument._activeObserverCount > 0) {
@@ -4102,7 +4102,7 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	}
 
 	set innerHTML(html: string) {
-		const str = String(html);
+		const str = html === null ? '' : String(html);
 		if (str === '') {
 			this._removeAllChildren();
 			return;
@@ -7347,7 +7347,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this.textContent = html;
 			return;
 		}
-		const str = String(html);
+		const str = html === null ? '' : String(html);
 		if (this.localName === 'template' && this.content) {
 			this.content._removeAllChildren();
 			if (str === '') return;
