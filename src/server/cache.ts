@@ -1499,8 +1499,13 @@ function buildVaryPairs(
 				? raw.trim()
 				: raw;
 		if (!trimmed) return [];
-		const single = trimmed.toLowerCase();
-		if (single === '*') return 'never';
+		if (trimmed === '*') return 'never';
+		const single =
+			trimmed === 'Accept-Encoding' || trimmed === 'accept-encoding'
+				? 'accept-encoding'
+				: trimmed === 'Origin' || trimmed === 'origin'
+					? 'origin'
+					: trimmed.toLowerCase();
 		return [[single, requestHeaders.get(single)]];
 	}
 	const pairs: [string, string | null][] = [];

@@ -678,6 +678,11 @@ export function refusesAncestors(
 	const raw = headers.get('x-frame-options');
 	if (raw === null) return false;
 	if (!raw.includes(',')) {
+		if (raw === 'DENY' || raw === 'deny') return true;
+		if (raw === 'SAMEORIGIN' || raw === 'sameorigin') {
+			return ancestors.some((o) => o !== url.origin);
+		}
+		if (raw.length < 4) return false;
 		const single = raw.trim().toLowerCase();
 		if (single === 'deny') return true;
 		return single === 'sameorigin' && ancestors.some((o) => o !== url.origin);
