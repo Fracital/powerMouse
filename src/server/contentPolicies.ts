@@ -431,9 +431,9 @@ export function refusingPolicies(
  * elements in its head, as the browser applies them when it parses them
  */
 export function metaPolicies(markup: string): Policy[] {
-	if (!META_CSP_HINT_RE.test(markup)) return [];
 	const body = markup.search(BODY_TAG_RE);
 	const head = body === -1 ? markup : markup.slice(0, body);
+	if (!META_CSP_HINT_RE.test(head)) return [];
 	const policies: Policy[] = [];
 	for (const tag of collectMetaTags(head)) {
 		if (
