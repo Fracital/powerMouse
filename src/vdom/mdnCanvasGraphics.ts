@@ -16185,7 +16185,15 @@ export class VirtualCanvasRenderingContext2D {
 						? 1
 						: op === 'overlay'
 							? 2
-							: -1
+							: op === 'darken'
+								? 3
+								: op === 'lighten'
+									? 4
+									: op === 'difference'
+										? 5
+										: op === 'exclusion'
+											? 6
+											: -1
 				: -1;
 		const inv255 = 1 / 255;
 		const linScale = gLenSq > 0 ? 255 / gLenSq : 0;
@@ -16311,7 +16319,7 @@ export class VirtualCanvasRenderingContext2D {
 											0.5) |
 										0;
 									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
-								} else {
+								} else if (patOpId === 2) {
 									const sr = sp & 255;
 									const sg = (sp >>> 8) & 255;
 									const sb = (sp >>> 16) & 255;
@@ -16336,6 +16344,34 @@ export class VirtualCanvasRenderingContext2D {
 											: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
 											0.5) |
 										0;
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const sr = sp & 255;
+									const sg = (sp >>> 8) & 255;
+									const sb = (sp >>> 16) & 255;
+									const dr = dp & 255;
+									const dg = (dp >>> 8) & 255;
+									const db = (dp >>> 16) & 255;
+									let r: number;
+									let g: number;
+									let b: number;
+									if (patOpId === 3) {
+										r = sr < dr ? sr : dr;
+										g = sg < dg ? sg : dg;
+										b = sb < db ? sb : db;
+									} else if (patOpId === 4) {
+										r = sr > dr ? sr : dr;
+										g = sg > dg ? sg : dg;
+										b = sb > db ? sb : db;
+									} else if (patOpId === 5) {
+										r = sr > dr ? sr - dr : dr - sr;
+										g = sg > dg ? sg - dg : dg - sg;
+										b = sb > db ? sb - db : db - sb;
+									} else {
+										r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+										g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+										b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+									}
 									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 								}
 								continue;
@@ -16394,7 +16430,7 @@ export class VirtualCanvasRenderingContext2D {
 											0.5) |
 										0;
 									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
-								} else {
+								} else if (patOpId === 2) {
 									const sr = sp & 255;
 									const sg = (sp >>> 8) & 255;
 									const sb = (sp >>> 16) & 255;
@@ -16419,6 +16455,34 @@ export class VirtualCanvasRenderingContext2D {
 											: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
 											0.5) |
 										0;
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const sr = sp & 255;
+									const sg = (sp >>> 8) & 255;
+									const sb = (sp >>> 16) & 255;
+									const dr = dp & 255;
+									const dg = (dp >>> 8) & 255;
+									const db = (dp >>> 16) & 255;
+									let r: number;
+									let g: number;
+									let b: number;
+									if (patOpId === 3) {
+										r = sr < dr ? sr : dr;
+										g = sg < dg ? sg : dg;
+										b = sb < db ? sb : db;
+									} else if (patOpId === 4) {
+										r = sr > dr ? sr : dr;
+										g = sg > dg ? sg : dg;
+										b = sb > db ? sb : db;
+									} else if (patOpId === 5) {
+										r = sr > dr ? sr - dr : dr - sr;
+										g = sg > dg ? sg - dg : dg - sg;
+										b = sb > db ? sb - db : db - sb;
+									} else {
+										r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+										g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+										b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+									}
 									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 								}
 							} else {
