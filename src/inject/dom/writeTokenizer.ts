@@ -275,23 +275,25 @@ export function completeLength(text: string): number {
 				// its `]]>` whether or not the parser is in foreign content; the
 				// bogus comment it would be otherwise ends inside that anyway), or
 				// a bogus comment. Too few characters to tell is incomplete.
-				const rest = text.slice(i, i + 7).toLowerCase();
-				if (rest.startsWith('--')) {
+				if (c === 45 && text.charCodeAt(i + 1) === 45) {
 					i += 2;
 					state = State.Comment;
-				} else if (rest.startsWith('doctype')) {
+				} else if (startsWithIgnoreCase(text, i, 'doctype')) {
 					i += 7;
 					state = State.BogusComment;
 				} else if (startsWithIgnoreCase(text, i, '[cdata[')) {
 					i += 7;
 					state = State.CDATASection;
-				} else if (
-					'--'.startsWith(rest) ||
-					'doctype'.startsWith(rest) ||
-					'[cdata['.startsWith(rest)
-				)
-					return anchor;
-				else state = State.BogusComment;
+				} else if (text.length - i < 7) {
+					const rest = text.slice(i).toLowerCase();
+					if (
+						'--'.startsWith(rest) ||
+						'doctype'.startsWith(rest) ||
+						'[cdata['.startsWith(rest)
+					)
+						return anchor;
+					state = State.BogusComment;
+				} else state = State.BogusComment;
 				break;
 			}
 			case State.BogusComment: {
@@ -369,7 +371,8 @@ export function completeLength(text: string): number {
 					}
 				}
 				if (
-					startsWithIgnoreCase(text, i, '</' + rawTag) &&
+					text.charCodeAt(i + 1) === 47 &&
+					startsWithIgnoreCase(text, i + 2, rawTag) &&
 					endsNameCode(text.charCodeAt(i + 2 + rawTag.length))
 				) {
 					if (doubleEscaped) {
