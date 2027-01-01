@@ -1728,71 +1728,143 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 
 		const twoPi = 2 * Math.PI;
 		const halfTwoPi = Math.PI;
+		const invSr = 1 / sampleRate;
+		const twoPiInvSr = twoPi * invSr;
+		const invTwoPi = 1 / twoPi;
+		const oscType = this.#type;
+		const startAt = this._startTime;
+		const stopAt = this._stopTime;
 		let phase = 0;
 		const mono = out[0];
 
-		for (let i = 0; i < length; i++) {
-			const t = startTime + i / sampleRate;
-			if (t < this._startTime || t >= this._stopTime) {
-				continue;
-			}
-			const detuneVal = this.detune._getValueAtTime(t);
-			const freq =
-				detuneVal === 0
-					? this.frequency._getValueAtTime(t)
-					: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
-			let sample = 0;
-
-			switch (this.#type) {
-				case 'sine':
-					sample = Math.sin(phase);
-					break;
-				case 'square': {
-					let p = phase % twoPi;
-					if (p < 0) p += twoPi;
-					sample = p <= halfTwoPi ? 1 : -1;
-					break;
+		if (oscType === 'sine') {
+			let curSin = 0;
+			let curCos = 1;
+			let stepSin = 0;
+			let stepCos = 1;
+			let prevFreq = NaN;
+			let phasorReady = false;
+			let renorm = 0;
+			for (let i = 0; i < length; i++) {
+				const t = startTime + i * invSr;
+				if (t < startAt || t >= stopAt) {
+					continue;
 				}
-				case 'sawtooth': {
-					const cyc = (phase / twoPi) % 1;
-					const norm = cyc < 0 ? cyc + 1 : cyc;
-					sample = 2 * norm - 1;
-					break;
-				}
-				case 'triangle': {
-					const cyc = (phase / twoPi) % 1;
-					const norm = cyc < 0 ? cyc + 1 : cyc;
-					sample =
-						norm < 0.25 ? 4 * norm : norm < 0.75 ? 2 - 4 * norm : 4 * norm - 4;
-					break;
-				}
-				case 'custom': {
-					if (this.#periodicWave) {
-						const real = this.#periodicWave._real;
-						const imag = this.#periodicWave._imag;
-						const len = real.length;
-						let sum = 0;
-						if (len > 1) {
-							const c1 = Math.cos(phase);
-							const s1 = Math.sin(phase);
-							let ck = c1;
-							let sk = s1;
-							sum = real[1] * ck + imag[1] * sk;
-							for (let k = 2; k < len; k++) {
-								const nextC = ck * c1 - sk * s1;
-								sk = sk * c1 + ck * s1;
-								ck = nextC;
-								sum += real[k] * ck + imag[k] * sk;
-							}
-						}
-						sample = sum;
+				const detuneVal = this.detune._getValueAtTime(t);
+				const freq =
+					detuneVal === 0
+						? this.frequency._getValueAtTime(t)
+						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
+				if (freq !== prevFreq) {
+					prevFreq = freq;
+					phasorReady = false;
+					mono[i] = Math.sin(phase);
+				} else if (!phasorReady) {
+					const inc = freq * twoPiInvSr;
+					stepCos = Math.cos(inc);
+					stepSin = Math.sin(inc);
+					curCos = Math.cos(phase);
+					curSin = Math.sin(phase);
+					phasorReady = true;
+					renorm = 0;
+					mono[i] = curSin;
+					const nextCos = curCos * stepCos - curSin * stepSin;
+					curSin = curSin * stepCos + curCos * stepSin;
+					curCos = nextCos;
+				} else {
+					if (++renorm === 256) {
+						const invLen = 1 / Math.sqrt(curCos * curCos + curSin * curSin);
+						curCos *= invLen;
+						curSin *= invLen;
+						renorm = 0;
 					}
-					break;
+					mono[i] = curSin;
+					const nextCos = curCos * stepCos - curSin * stepSin;
+					curSin = curSin * stepCos + curCos * stepSin;
+					curCos = nextCos;
 				}
+				phase += freq * twoPiInvSr;
 			}
-
-			mono[i] = sample;
-			phase += (twoPi * freq) / sampleRate;
+		} else if (oscType === 'square') {
+			for (let i = 0; i < length; i++) {
+				const t = startTime + i * invSr;
+				if (t < startAt || t >= stopAt) {
+					continue;
+				}
+				const detuneVal = this.detune._getValueAtTime(t);
+				const freq =
+					detuneVal === 0
+						? this.frequency._getValueAtTime(t)
+						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
+				let p = phase % twoPi;
+				if (p < 0) p += twoPi;
+				mono[i] = p <= halfTwoPi ? 1 : -1;
+				phase += freq * twoPiInvSr;
+			}
+		} else if (oscType === 'sawtooth') {
+			for (let i = 0; i < length; i++) {
+				const t = startTime + i * invSr;
+				if (t < startAt || t >= stopAt) {
+					continue;
+				}
+				const detuneVal = this.detune._getValueAtTime(t);
+				const freq =
+					detuneVal === 0
+						? this.frequency._getValueAtTime(t)
+						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
+				const cyc = (phase * invTwoPi) % 1;
+				const norm = cyc < 0 ? cyc + 1 : cyc;
+				mono[i] = 2 * norm - 1;
+				phase += freq * twoPiInvSr;
+			}
+		} else if (oscType === 'triangle') {
+			for (let i = 0; i < length; i++) {
+				const t = startTime + i * invSr;
+				if (t < startAt || t >= stopAt) {
+					continue;
+				}
+				const detuneVal = this.detune._getValueAtTime(t);
+				const freq =
+					detuneVal === 0
+						? this.frequency._getValueAtTime(t)
+						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
+				const cyc = (phase * invTwoPi) % 1;
+				const norm = cyc < 0 ? cyc + 1 : cyc;
+				mono[i] =
+					norm < 0.25 ? 4 * norm : norm < 0.75 ? 2 - 4 * norm : 4 * norm - 4;
+				phase += freq * twoPiInvSr;
+			}
+		} else if (oscType === 'custom' && this.#periodicWave) {
+			const real = this.#periodicWave._real;
+			const imag = this.#periodicWave._imag;
+			const len = real.length;
+			for (let i = 0; i < length; i++) {
+				const t = startTime + i * invSr;
+				if (t < startAt || t >= stopAt) {
+					continue;
+				}
+				const detuneVal = this.detune._getValueAtTime(t);
+				const freq =
+					detuneVal === 0
+						? this.frequency._getValueAtTime(t)
+						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
+				let sum = 0;
+				if (len > 1) {
+					const c1 = Math.cos(phase);
+					const s1 = Math.sin(phase);
+					let ck = c1;
+					let sk = s1;
+					sum = real[1] * ck + imag[1] * sk;
+					for (let k = 2; k < len; k++) {
+						const nextC = ck * c1 - sk * s1;
+						sk = sk * c1 + ck * s1;
+						ck = nextC;
+						sum += real[k] * ck + imag[k] * sk;
+					}
+				}
+				mono[i] = sum;
+				phase += freq * twoPiInvSr;
+			}
 		}
 
 		for (let ch = 1; ch < numChannels; ch++) {
