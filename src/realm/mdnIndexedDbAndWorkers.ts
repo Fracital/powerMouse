@@ -11,6 +11,7 @@
 //
 // Zero side effects on module import.
 
+import { fastCanonicalOrigin } from '../urlShape';
 import { VirtualCookieJar, type StoredCookie } from './environment';
 import { StompRealm, type StompRealmOptions } from './StompRealm';
 
@@ -30,6 +31,8 @@ function createDOMException(message: string, name: string): Error {
 function normalizeOrigin(originOrUrl: string): string {
 	const raw = String(originOrUrl || '').trim();
 	if (!raw) return 'null';
+	const fast = fastCanonicalOrigin(raw);
+	if (fast !== null) return fast;
 	try {
 		const parsed = new URL(raw);
 		return parsed.origin;
