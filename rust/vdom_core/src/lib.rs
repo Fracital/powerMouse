@@ -17656,6 +17656,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3260_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3260_3260;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<header><main><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s760\"></slot></template></main></header>",
+			"<strong data-m994=\"&#xD862;&#xE23C;&#xE25C;&amp;&lt;&gt;&quot;&apos;\" data-n994=\"\u{032d}\u{283f}\u{1f868}\"></strong>",
+			"<hr/><label for=\"a\">v760</label><link rel=\"stylesheet\" href=\"//s.example\"/><input type=\"radio\"/><meta name=\"referrer\"/>",
+			"<svg><g><ellipse cx=\"3\" cy=\"5\" rx=\"6\" ry=\"2\" stroke=\"navy\" fill=\"none\"/></g></svg>",
+			"<script>const r1660=\"</script><noscript></noscript>\";</script><style>col{content:\"</style>\"}</style>",
+			"<textarea><u>raw1660</u></textarea><title>t760</title><iframe srcdoc=\"<s>s1660</s>\"></iframe>",
+			"<meta content=\"open&#x760",
+			"</main",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
