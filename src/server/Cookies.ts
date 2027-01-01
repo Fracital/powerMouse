@@ -204,13 +204,14 @@ function stripLeadingDotLower(value: string): string {
 	return (value.charCodeAt(0) === 46 ? value.slice(1) : value).toLowerCase();
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+// eslint-disable-next-line no-control-regex
+const NON_CLEAN_COOKIE_RE = /[\x00-\x08\x0a-\x1f\x7f-\uffff]/;
+
 /** a CTL character other than HTAB (RFC 6265bis 5.6 step 1) */
 function hasControlCharacter(text: string): boolean {
-	for (let i = 0; i < text.length; i++) {
-		const code = text.charCodeAt(i);
-		if ((code < 0x20 && code !== 0x09) || code === 0x7f) return true;
-	}
-	return false;
+	return CONTROL_CHAR_RE.test(text);
 }
 
 /**
@@ -469,11 +470,12 @@ export function parseCookie(
 	header: string,
 	url: URL,
 	publicSuffix: PublicSuffix,
-	options: ParseOptions | null = {},
+	options?: ParseOptions | null,
 ): JarCookie | null {
-	const opts = options ?? {};
-	const { source = 'http', now = Date.now(), crossSite = false } = opts;
-	let partitionKey = opts.partitionKey;
+	const source = options?.source ?? 'http';
+	const now = options?.now ?? Date.now();
+	const crossSite = options?.crossSite ?? false;
+	let partitionKey = options?.partitionKey;
 	// Chrome's HTTP parser ends a header at a bare CR or LF and reads a NUL
 	// as a space (a transport hands the raw value over); anywhere else in the
 	// line, a control character (in the name, the value or any attribute)
@@ -481,16 +483,7 @@ export function parseCookie(
 	// and a cookie is its bytes there, which a script reads as UTF-8 text:
 	// the transport hands them over a byte a character
 	let bytes = false;
-	let cleanAscii = true;
-	const headerLen = header.length;
-	for (let i = 0; i < headerLen; i++) {
-		const c = header.charCodeAt(i);
-		if ((c < 32 && c !== 9) || c >= 127) {
-			cleanAscii = false;
-			break;
-		}
-	}
-	if (!cleanAscii) {
+	if (NON_CLEAN_COOKIE_RE.test(header)) {
 		if (source === 'http') {
 			if (header.includes('\r') || header.includes('\n')) {
 				const cr = header.indexOf('\r');
