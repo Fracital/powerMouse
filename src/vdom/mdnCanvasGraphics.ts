@@ -720,7 +720,7 @@ export class VirtualDOMMatrixReadOnly {
 
 	protected _cloneMutable(): VirtualDOMMatrix {
 		const clone = new VirtualDOMMatrix();
-		clone._m = new Float64Array(this._m);
+		clone._m.set(this._m);
 		clone._is2D = this._is2D;
 		return clone;
 	}
@@ -1119,11 +1119,16 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 	}
 
 	translateSelf(tx = 0, ty = 0, tz = 0): this {
-		const t = createIdentityArray();
-		t[12] = tx;
-		t[13] = ty;
-		t[14] = tz;
-		this._m = multiply4x4(this._m, t);
+		const m = this._m;
+		if (this._is2D && tz === 0) {
+			m[12] = m[0] * tx + m[4] * ty + m[12];
+			m[13] = m[1] * tx + m[5] * ty + m[13];
+			return this;
+		}
+		m[12] = m[0] * tx + m[4] * ty + m[8] * tz + m[12];
+		m[13] = m[1] * tx + m[5] * ty + m[9] * tz + m[13];
+		m[14] = m[2] * tx + m[6] * ty + m[10] * tz + m[14];
+		m[15] = m[3] * tx + m[7] * ty + m[11] * tz + m[15];
 		if (tz !== 0) {
 			this._is2D = false;
 		}
