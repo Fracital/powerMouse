@@ -12376,6 +12376,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2270_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2270_2270;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s770\"></slot></template></dialog></main>",
+			"<div data-m359=\"&#xD83D;&#xDE96;&#xDFEE;&#x11006C;&amp;&lt;&gt;&quot;&apos;\" data-n359=\"\u{013d}\u{2677}\u{1f696}\"></div>",
+			"<source type=\"audio/ogg\"/><data value=\"2270\">v770</data><link rel=\"alternate\" href=\"/atom.xml\"/><input type=\"email\"/><meta name=\"robots\"/>",
+			"<svg><g><polyline points=\"0,0 4,6 8,2\" stroke=\"beige\" fill=\"none\"/></g></svg>",
+			"<script>const r670=\"</script><noscript></noscript>\";</script><style>tfoot{content:\"</style>\"}</style>",
+			"<textarea><code>raw670</code></textarea><title>t770</title><iframe srcdoc=\"<dfn>s670</dfn>\"></iframe>",
+			"<video src=\"open&#x770",
+			"</article",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
