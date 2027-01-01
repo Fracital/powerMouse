@@ -10352,6 +10352,10 @@ export class VirtualDocument extends VirtualNode {
 		this._notifyTitleMaybeChanged();
 	}
 
+	getHTML(options?: VirtualGetHTMLOptions): string {
+		return serializeGetHTMLChildren(this, options);
+	}
+
 	/** @internal */
 	override _getTextContent(): string {
 		return '';
