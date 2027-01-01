@@ -11654,7 +11654,8 @@ function querySelectorIn(
 					kind === 4 ||
 					(kind === 1 && el.id === val) ||
 					(kind === 2 && el.hasClass(val)) ||
-					(kind === 3 && el.localName === val)
+					(kind === 3 &&
+						(el.localName === val || el.localName.toLowerCase() === val))
 				) {
 					return el;
 				}
@@ -12202,7 +12203,12 @@ function querySelectorAllIn(
 			}
 			while (stack.length > 0) {
 				const el = stack.pop()!;
-				if (kind === 4 || (kind === 1 && el.id === val)) {
+				if (
+					kind === 4 ||
+					(kind === 1 && el.id === val) ||
+					(kind === 3 &&
+						(el.localName === val || el.localName.toLowerCase() === val))
+				) {
 					out.push(el);
 				}
 				const children = el._childNodes;

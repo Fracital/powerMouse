@@ -1865,7 +1865,11 @@ export function matchCompound(
 	compound: CompoundSelector,
 	scopeRoot?: SelectorElement | null,
 ): boolean {
-	if (compound.tag !== null && el.localName !== compound.tag) {
+	if (
+		compound.tag !== null &&
+		el.localName !== compound.tag &&
+		el.localName.toLowerCase() !== compound.tag
+	) {
 		return false;
 	}
 	const ids = compound.ids;
