@@ -1785,6 +1785,30 @@ function assertSelectionInputType(input: VirtualHTMLInputElement): void {
 	}
 }
 
+const ASCII_NEWLINE_RE = /[\r\n]/g;
+
+function stripAsciiWhitespaceAndNewlines(raw: string): string {
+	const noNewlines =
+		raw.indexOf('\r') >= 0 || raw.indexOf('\n') >= 0
+			? raw.replace(ASCII_NEWLINE_RE, '')
+			: raw;
+	let start = 0;
+	let end = noNewlines.length;
+	while (start < end) {
+		const c = noNewlines.charCodeAt(start);
+		if (c === 32 || c === 9 || c === 12 || c === 10 || c === 13) start++;
+		else break;
+	}
+	while (end > start) {
+		const c = noNewlines.charCodeAt(end - 1);
+		if (c === 32 || c === 9 || c === 12 || c === 10 || c === 13) end--;
+		else break;
+	}
+	return start === 0 && end === noNewlines.length
+		? noNewlines
+		: noNewlines.slice(start, end);
+}
+
 export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	get [Symbol.toStringTag](): string {
 		return 'HTMLInputElement';
@@ -1828,20 +1852,13 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 
 	private _sanitizeInputValue(raw: string): string {
 		const t = this.type;
-		if (
-			t === 'text' ||
-			t === 'search' ||
-			t === 'tel' ||
-			t === 'url' ||
-			t === 'password'
-		) {
+		if (t === 'text' || t === 'search' || t === 'tel' || t === 'password') {
 			return raw.indexOf('\r') >= 0 || raw.indexOf('\n') >= 0
 				? raw.replace(/\r|\n/g, '')
 				: raw;
 		}
-		if (t === 'email') {
-			const stripped = raw.replace(/\r|\n/g, '').trim();
-			return stripped;
+		if (t === 'email' || t === 'url') {
+			return stripAsciiWhitespaceAndNewlines(raw);
 		}
 		if (t === 'color') {
 			return /^#[0-9a-fA-F]{6}$/.test(raw) ? raw.toLowerCase() : '#000000';
