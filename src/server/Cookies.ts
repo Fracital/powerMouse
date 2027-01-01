@@ -831,8 +831,58 @@ export class BrowserCookieArray extends Array<JarCookie> {
 	 * (src/transport/serveTransport.ts fitHeaders)
 	 */
 	header() {
-		const capped = capCookieList(this, MAX_COOKIE_HEADER_BYTES);
-		return capped.map(serializeCookieBytes).join('; ');
+		const n = this.length;
+		if (n === 0) return '';
+		// Strict UTF-8 upper bound: every UTF-16 code unit encodes to at most 3
+		// UTF-8 bytes (a surrogate pair is 2 units -> 4 bytes <= 6).
+		let maxTotal = (n - 1) * 2;
+		for (let i = 0; i < n; i++) {
+			const c = this[i];
+			maxTotal +=
+				(c.name.length + c.value.length + (c.name === '' ? 0 : 1)) * 3;
+		}
+		if (maxTotal <= MAX_COOKIE_HEADER_BYTES) {
+			let out = serializeCookieBytes(this[0]);
+			for (let i = 1; i < n; i++) {
+				out += `; ${serializeCookieBytes(this[i])}`;
+			}
+			return out;
+		}
+		const encoded = new Array<string>(n);
+		let total = (n - 1) * 2;
+		for (let i = 0; i < n; i++) {
+			const part = serializeCookieBytes(this[i]);
+			encoded[i] = part;
+			total += part.length;
+		}
+		if (total <= MAX_COOKIE_HEADER_BYTES) return encoded.join('; ');
+		const ranked = new Array<{ cookie: JarCookie; index: number; len: number }>(
+			n,
+		);
+		for (let i = 0; i < n; i++) {
+			ranked[i] = { cookie: this[i], index: i, len: encoded[i].length };
+		}
+		ranked.sort(
+			(a, b) =>
+				b.cookie.path.length - a.cookie.path.length ||
+				b.cookie.domain.length - a.cookie.domain.length ||
+				b.cookie.created - a.cookie.created,
+		);
+		const keep = new Set<number>();
+		let used = 0;
+		for (let i = 0; i < n; i++) {
+			const entry = ranked[i];
+			const extra = (keep.size > 0 ? 2 : 0) + entry.len;
+			if (used + extra > MAX_COOKIE_HEADER_BYTES) continue;
+			keep.add(entry.index);
+			used += extra;
+		}
+		let out = '';
+		for (let i = 0; i < n; i++) {
+			if (!keep.has(i)) continue;
+			out = out ? `${out}; ${encoded[i]}` : encoded[i];
+		}
+		return out;
 	}
 }
 
