@@ -123,8 +123,14 @@ export class ActionTracker {
 			let info = map.get(pendingKey);
 			if (!info) {
 				map.set(pendingKey, (info = { rules: [], actionCount: 0 }));
-				if (this.held.size > HELD)
-					this.held.delete(this.held.keys().next().value!);
+				if (this.held.size > HELD) {
+					let removed = 0;
+					const target = Math.max(1, HELD >> 3);
+					for (const oldest of this.held.keys()) {
+						this.held.delete(oldest);
+						if (++removed >= target) break;
+					}
+				}
 			}
 			if (record)
 				info.rules.push({
