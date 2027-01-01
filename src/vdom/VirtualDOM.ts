@@ -9301,15 +9301,26 @@ export class VirtualDocument extends VirtualNode {
 
 	private promoteNodeToConnected(node: VirtualNode): void {
 		node._connected = true;
-		if (this.detachedStrongFallback.delete(node.nodeId)) {
-			this.nodesById.set(node.nodeId, node);
+		const id = node.nodeId;
+		if (
+			this._skipDetachedRegister &&
+			this.detachedStrongFallback.size === 0 &&
+			this.detachedNodesById.size === 0
+		) {
+			this.nodesById.set(id, node);
 			return;
 		}
-		if (USE_NATIVE_WEAK_REF) {
-			this.detachedNodesById.delete(node.nodeId);
+		if (
+			this.detachedStrongFallback.size > 0 &&
+			this.detachedStrongFallback.delete(id)
+		) {
+			this.nodesById.set(id, node);
+			return;
+		}
+		if (USE_NATIVE_WEAK_REF && this.detachedNodesById.delete(id)) {
 			this.detachedRegistry?.unregister(node);
 		}
-		this.nodesById.set(node.nodeId, node);
+		this.nodesById.set(id, node);
 	}
 
 	/** @internal */
