@@ -7319,26 +7319,27 @@ export function bodyLength(body: BodyInit): number | null {
 
 // eslint-disable-next-line no-control-regex
 const NON_ASCII_RE = /[^\u0000-\u007f]/;
+let utf8LenEncoder: TextEncoder | null = null;
+let utf8LenScratch: Uint8Array | null = null;
 
 /** how many bytes `text` is in UTF-8 (a lone surrogate goes out as U+FFFD, three) */
 function utf8Length(text: string): number {
 	if (!NON_ASCII_RE.test(text)) return text.length;
-	let length = 0;
-	for (let i = 0; i < text.length; i++) {
-		const code = text.charCodeAt(i);
-		if (code < 0x80) length += 1;
-		else if (code < 0x800) length += 2;
-		else if (
-			code >= 0xd800 &&
-			code <= 0xdbff &&
-			i + 1 < text.length &&
-			(text.charCodeAt(i + 1) & 0xfc00) === 0xdc00
-		) {
-			length += 4;
-			i++;
-		} else length += 3;
+	if (!utf8LenEncoder) utf8LenEncoder = new TextEncoder();
+	if (!utf8LenScratch) utf8LenScratch = new Uint8Array(65536);
+	let total = 0;
+	let pos = 0;
+	const len = text.length;
+	while (pos < len) {
+		const res = utf8LenEncoder.encodeInto(
+			pos === 0 ? text : text.slice(pos),
+			utf8LenScratch,
+		);
+		total += res.written;
+		pos += res.read;
+		if (res.read === 0) break;
 	}
-	return length;
+	return total;
 }
 
 export function getMime(contentType: string): string {
