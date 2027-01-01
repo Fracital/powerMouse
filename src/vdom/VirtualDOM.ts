@@ -4466,8 +4466,18 @@ export class VirtualTokenList implements Iterable<string> {
 		const idx = current.indexOf(oldStr);
 		if (idx < 0) return false;
 		if (oldStr === newStr) return true;
-		current[idx] = newStr;
-		this.setTokens(Array.from(new Set(current)));
+		const existingNew = current.indexOf(newStr);
+		if (existingNew >= 0) {
+			if (existingNew < idx) {
+				current.splice(idx, 1);
+			} else {
+				current[idx] = newStr;
+				current.splice(existingNew, 1);
+			}
+		} else {
+			current[idx] = newStr;
+		}
+		this.setTokens(current);
 		return true;
 	}
 
