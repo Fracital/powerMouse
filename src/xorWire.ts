@@ -55,6 +55,16 @@ export function streamWord(a: number, b: number, j: number): number {
 export function asciiInto(text: string, bytes: Uint8Array): number {
 	const length = text.length;
 	if (length > bytes.length) return -1;
+	if (length >= 128) {
+		if (asciiEncoder === undefined) {
+			asciiEncoder =
+				typeof TextEncoder === 'function' ? new TextEncoder() : null;
+		}
+		if (asciiEncoder !== null) {
+			const res = asciiEncoder.encodeInto(text, bytes);
+			return res.read === length && res.written === length ? length : -1;
+		}
+	}
 	for (let at = 0; at < length; at++) {
 		const unit = text.charCodeAt(at);
 		if (unit > 0x7f) return -1;
@@ -77,6 +87,7 @@ export function bytesOf(text: string): Uint8Array {
 	return bytes;
 }
 
+let asciiEncoder: TextEncoder | null | undefined;
 let asciiDecoder: TextDecoder | null | undefined;
 let utf16beDecoder: TextDecoder | null | undefined;
 let b64Pairs: string[] | undefined;
