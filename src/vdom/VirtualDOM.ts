@@ -1705,6 +1705,27 @@ const XML_NAME_RE =
 	// eslint-disable-next-line no-misleading-character-class
 	/^[A-Za-z_\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/;
 
+function isSimpleHtmlTagName(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	const c0 = s.charCodeAt(0);
+	if (!((c0 >= 97 && c0 <= 122) || (c0 >= 65 && c0 <= 90))) return false;
+	for (let i = 1; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (
+			!(
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57) ||
+				c === 45
+			)
+		) {
+			return false;
+		}
+	}
+	return s !== 'xmlns';
+}
+
 function validateAndExtractQName(
 	method: string,
 	namespaceURI: string | null | undefined,
@@ -9364,14 +9385,17 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	createElement(tagName: string): VirtualElement {
-		const rawName = String(tagName);
+		const rawName = typeof tagName === 'string' ? tagName : String(tagName);
+		if (isSimpleHtmlTagName(rawName)) {
+			return this._createElementTrusted(rawName, HTML_NS);
+		}
 		if (!rawName || !XML_NAME_RE.test(rawName)) {
 			throw createDOMException(
 				`Failed to execute 'createElement' on 'Document': The tag name provided ('${rawName}') is not a valid name.`,
 				'InvalidCharacterError',
 			);
 		}
-		return this.createElementNS('http://www.w3.org/1999/xhtml', rawName);
+		return this.createElementNS(HTML_NS, rawName);
 	}
 
 	createElementNS(
