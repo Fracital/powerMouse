@@ -5371,6 +5371,10 @@ export class VirtualVisualViewport extends VirtualEventTarget {
 installIdlEventHandler(VirtualVisualViewport.prototype, 'resize');
 installIdlEventHandler(VirtualVisualViewport.prototype, 'scroll');
 installIdlEventHandler(VirtualVisualViewport.prototype, 'scrollend');
+Object.defineProperty(VirtualVisualViewport.prototype, Symbol.toStringTag, {
+	value: 'VisualViewport',
+	configurable: true,
+});
 
 // ---------------------------------------------------------------------------
 // NodeIterator

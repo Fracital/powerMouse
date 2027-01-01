@@ -15,14 +15,19 @@ async function loadApis() {
 	);
 }
 
-const { VirtualCredentialsContainer, VirtualNodeIterator, VirtualXPathResult } =
-	await loadApis();
+const {
+	VirtualCredentialsContainer,
+	VirtualNodeIterator,
+	VirtualVisualViewport,
+	VirtualXPathResult,
+} = await loadApis();
 
-describe('vdom/WorkerGraphicsMediaApis Symbol.toStringTag (E879)', () => {
+describe('vdom/WorkerGraphicsMediaApis Symbol.toStringTag (E879/E883)', () => {
 	test('defines non-enumerable configurable Symbol.toStringTag on Virtual* prototypes', () => {
 		const cases = [
 			[VirtualCredentialsContainer, 'CredentialsContainer'],
 			[VirtualNodeIterator, 'NodeIterator'],
+			[VirtualVisualViewport, 'VisualViewport'],
 			[VirtualXPathResult, 'XPathResult'],
 		];
 		for (const [ctor, tag] of cases) {
