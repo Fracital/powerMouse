@@ -108,12 +108,20 @@ export const pageWriting = (element: Element, name: string): boolean => {
  */
 export function writeFirst(element: Element, name: string) {
 	const tab = attributeTab.get(element as CustomElement);
-	if (!tab?.has(name)) return;
-	const value = tab.get(name)!;
-	const rest = [...tab].filter(([key]) => key !== name);
+	if (!tab) return;
+	const value = tab.get(name);
+	if (value === undefined) return;
+	if (tab.size === 1) return;
+	if (tab.keys().next().value === name) return;
+	const rest: [string, string | null][] = [];
+	for (const entry of tab) {
+		if (entry[0] !== name) rest.push(entry);
+	}
 	tab.clear();
 	tab.set(name, value);
-	for (const [key, other] of rest) tab.set(key, other);
+	for (let i = 0; i < rest.length; i++) {
+		tab.set(rest[i][0], rest[i][1]);
+	}
 }
 
 /**
