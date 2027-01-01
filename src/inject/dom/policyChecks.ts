@@ -1201,8 +1201,10 @@ export const policyChecks = {
 		parser: boolean,
 		nonce: string,
 	): string | null {
+		const tag = element.localName;
 		const directive =
-			(element.localName || '').toLowerCase() === 'script'
+			tag === 'script' ||
+			(tag && tag.length === 6 && tag.toLowerCase() === 'script')
 				? 'script-src-elem'
 				: 'style-src-elem';
 		const enforced = client

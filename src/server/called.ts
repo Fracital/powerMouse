@@ -405,7 +405,8 @@ const callPageHTML = (
 			}
 			let markup;
 			let jsonText, prettyText;
-			const mime = type.split(';')[0].trim().toLowerCase();
+			const semi = type.indexOf(';');
+			const mime = (semi < 0 ? type : type.slice(0, semi)).trim().toLowerCase();
 			const media = /^(?:image|audio|video)\\//.test(mime);
 			const pdf = mime === 'application/pdf';
 			const html = mime === 'text/html' || mime === 'application/xhtml+xml' ||

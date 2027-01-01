@@ -537,7 +537,12 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		};
 		const rewriteScript = (script: HTMLScriptElement, willConnect = false) => {
 			// an import map's targets are routed once, before it connects
-			if (script.type.trim().toLowerCase() === 'importmap') {
+			const typeAttr = script.type;
+			if (
+				typeAttr.length >= 9 &&
+				(typeAttr === 'importmap' ||
+					typeAttr.trim().toLowerCase() === 'importmap')
+			) {
 				if (rewrittenScripts.has(script)) return;
 				rewrittenScripts.set(script, script.text);
 				script.text = trustedScript(client.routeImportMap(script.text));

@@ -7323,7 +7323,11 @@ function sizeMark(
 
 /** whether a body came with a Content-Encoding */
 function isEncoded(headers: Headers): boolean {
-	const encoding = (headers.get('content-encoding') ?? '').trim().toLowerCase();
+	const raw = headers.get('content-encoding');
+	if (raw === null || raw === '' || raw === 'identity') return false;
+	if (raw === 'gzip' || raw === 'br' || raw === 'deflate' || raw === 'zstd')
+		return true;
+	const encoding = raw.trim().toLowerCase();
 	return encoding !== '' && encoding !== 'identity';
 }
 

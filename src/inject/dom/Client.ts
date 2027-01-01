@@ -2171,10 +2171,14 @@ export default class DocumentClient extends Client {
 			)
 				continue;
 			const parent = Reflect.apply(nativeParent, meta, EMPTY) as Element;
+			const parentName = parent.localName;
 			if (
 				!(parent === root
 					? inHead
-					: (parent.localName || '').toLowerCase() === 'head')
+					: parentName === 'head' ||
+						(parentName &&
+							parentName.length === 4 &&
+							parentName.toLowerCase() === 'head'))
 			)
 				continue;
 			Reflect.apply(nativeSetAttribute, meta, [PARSED_MARK(), '']);
@@ -2217,6 +2221,7 @@ export default class DocumentClient extends Client {
 				`${markerPrefix()}content`,
 			]) as string | null;
 			const parent = Reflect.apply(nativeParent, meta, EMPTY) as Element;
+			const parentName = parent.localName;
 			if (
 				content === null ||
 				(
@@ -2224,7 +2229,10 @@ export default class DocumentClient extends Client {
 				).toLowerCase() !== 'content-security-policy' ||
 				(parent === root
 					? inHead
-					: (parent.localName || '').toLowerCase() === 'head')
+					: parentName === 'head' ||
+						(parentName &&
+							parentName.length === 4 &&
+							parentName.toLowerCase() === 'head'))
 			)
 				continue;
 			Reflect.apply(nativeRemoveAttribute, meta, ['content']);
@@ -2276,7 +2284,13 @@ export default class DocumentClient extends Client {
 				]) as ArrayLike<Element>;
 				for (let i = 0; i < marked.length; i++) {
 					const node = marked[i]!;
-					if ((node.localName || '').toLowerCase() === 'meta') {
+					const nodeName = node.localName;
+					if (
+						nodeName === 'meta' ||
+						(nodeName &&
+							nodeName.length === 4 &&
+							nodeName.toLowerCase() === 'meta')
+					) {
 						this.#metasParsed++;
 						hiddenMutation(() =>
 							Reflect.apply(nativeRemoveAttribute, node, [PARSED_MARK()]),
@@ -4223,15 +4237,19 @@ export default class DocumentClient extends Client {
 				this.#holdParsed(script);
 			}
 			if (!read()) continue;
+			const scriptType = script.getAttribute('type');
 			if (
-				(script.getAttribute('type') || '').trim().toLowerCase() === 'importmap'
+				scriptType !== null &&
+				scriptType.length >= 9 &&
+				(scriptType === 'importmap' ||
+					scriptType.trim().toLowerCase() === 'importmap')
 			) {
 				write(this.routeImportMap(read()));
 				continue;
 			}
 			// (scriptRoutes.ts NO_SPECULATION), with the text marked for the page
 			// to read back
-			if (isSpeculationRules(script.getAttribute('type'))) {
+			if (isSpeculationRules(scriptType)) {
 				this.speculationMarked = true;
 				write(markedSpeculationRules(read()));
 				continue;

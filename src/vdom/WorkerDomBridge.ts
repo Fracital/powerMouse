@@ -11616,7 +11616,20 @@ export function installWorkerDomGlobals(
 			let bitmap: ImageBitmap | null = null;
 			let width = 0;
 			let height = 0;
-			const isSvg = contentType.toLowerCase().includes('svg');
+			let isSvg = contentType.includes('svg');
+			if (!isSvg && contentType.length >= 3) {
+				const ctLen = contentType.length - 2;
+				for (let ci = 0; ci < ctLen; ci++) {
+					if (
+						(contentType.charCodeAt(ci) | 32) === 115 &&
+						(contentType.charCodeAt(ci + 1) | 32) === 118 &&
+						(contentType.charCodeAt(ci + 2) | 32) === 103
+					) {
+						isSvg = true;
+						break;
+					}
+				}
+			}
 			const sniffed = bytes ? sniffImageDimensions(bytes, contentType) : null;
 			if (sniffed) {
 				width = sniffed.width;
@@ -11664,7 +11677,14 @@ export function installWorkerDomGlobals(
 					typeof globalThis.createImageBitmap !== 'function' &&
 					bytes &&
 					bytes.byteLength > 0 &&
-					(!contentType || contentType.toLowerCase().startsWith('image/'))
+					(!contentType ||
+						(contentType.length >= 6 &&
+							(contentType.charCodeAt(0) | 32) === 105 &&
+							(contentType.charCodeAt(1) | 32) === 109 &&
+							(contentType.charCodeAt(2) | 32) === 97 &&
+							(contentType.charCodeAt(3) | 32) === 103 &&
+							(contentType.charCodeAt(4) | 32) === 101 &&
+							contentType.charCodeAt(5) === 47))
 				) {
 					width = 1;
 					height = 1;

@@ -294,7 +294,11 @@ export function stripScripts(root: Element) {
 		]) as Iterable<Element>),
 	];
 	for (const element of elements) {
-		if ((element.localName || '').toLowerCase() === 'script') {
+		const tag = element.localName;
+		if (
+			tag === 'script' ||
+			(tag && tag.length === 6 && tag.toLowerCase() === 'script')
+		) {
 			Reflect.apply(nativeRemove, element, EMPTY);
 			continue;
 		}

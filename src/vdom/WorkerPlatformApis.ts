@@ -2816,10 +2816,20 @@ export function installWorkerPlatformApis(
 					const urlStr = String(scriptURL);
 					const baseScriptLoader =
 						workerOptions?.scriptLoader ?? defaultScriptLoader;
-					if (
-						canUseNativeNestedWorker &&
-						urlStr.trim().toLowerCase().startsWith('blob:')
-					) {
+					let urlWs = 0;
+					while (urlWs < urlStr.length && urlStr.charCodeAt(urlWs) <= 32)
+						urlWs++;
+					const isBlobUrl =
+						(urlStr.length - urlWs >= 5 &&
+							(urlStr.charCodeAt(urlWs) | 32) === 98 &&
+							(urlStr.charCodeAt(urlWs + 1) | 32) === 108 &&
+							(urlStr.charCodeAt(urlWs + 2) | 32) === 111 &&
+							(urlStr.charCodeAt(urlWs + 3) | 32) === 98 &&
+							urlStr.charCodeAt(urlWs + 4) === 58) ||
+						(urlWs < urlStr.length &&
+							urlStr.charCodeAt(urlWs) > 127 &&
+							urlStr.trim().toLowerCase().startsWith('blob:'));
+					if (canUseNativeNestedWorker && isBlobUrl) {
 						const resolveBlob =
 							workerOptions?.resolveBlobUrl ?? options.resolveBlobUrl;
 						const blob = resolveBlob?.(urlStr);
