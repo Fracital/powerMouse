@@ -640,6 +640,9 @@ export interface VirtualWebGLContextAttributes {
 }
 
 export class VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLObject';
+	}
 	readonly _id: number;
 	readonly _context: VirtualWebGLRenderingContext;
 	_deleted = false;
@@ -652,12 +655,18 @@ export class VirtualWebGLObject {
 }
 
 export class VirtualWebGLBuffer extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLBuffer';
+	}
 	_target = 0;
 	_usage: number = GL_CONSTANTS.STATIC_DRAW;
 	_data: Uint8Array = new Uint8Array(0);
 }
 
 export class VirtualWebGLRenderbuffer extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLRenderbuffer';
+	}
 	_width = 0;
 	_height = 0;
 	_internalFormat: number = GL_CONSTANTS.RGBA4;
@@ -676,6 +685,9 @@ export interface VirtualWebGLTextureLevel {
 }
 
 export class VirtualWebGLTexture extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLTexture';
+	}
 	_target = 0;
 	_levels = new Map<number, VirtualWebGLTextureLevel>();
 	_params = new Map<number, number>([
@@ -702,6 +714,9 @@ export interface VirtualWebGLFramebufferAttachment {
 }
 
 export class VirtualWebGLFramebuffer extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLFramebuffer';
+	}
 	_attachments = new Map<number, VirtualWebGLFramebufferAttachment>();
 	_drawBuffers: number[] = [GL_CONSTANTS.COLOR_ATTACHMENT0];
 	_readBuffer: number = GL_CONSTANTS.COLOR_ATTACHMENT0;
@@ -715,6 +730,9 @@ export interface ParsedShaderSymbol {
 }
 
 export class VirtualWebGLShader extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLShader';
+	}
 	readonly _type: number;
 	_source = '';
 	_compileStatus = false;
@@ -730,6 +748,9 @@ export class VirtualWebGLShader extends VirtualWebGLObject {
 }
 
 export class VirtualWebGLActiveInfo {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLActiveInfo';
+	}
 	readonly name: string;
 	readonly size: number;
 	readonly type: number;
@@ -742,6 +763,9 @@ export class VirtualWebGLActiveInfo {
 }
 
 export class VirtualWebGLShaderPrecisionFormat {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLShaderPrecisionFormat';
+	}
 	readonly rangeMin: number;
 	readonly rangeMax: number;
 	readonly precision: number;
@@ -754,6 +778,9 @@ export class VirtualWebGLShaderPrecisionFormat {
 }
 
 export class VirtualWebGLUniformLocation {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLUniformLocation';
+	}
 	readonly _program: VirtualWebGLProgram;
 	readonly _name: string;
 	readonly _index: number;
@@ -776,6 +803,9 @@ export class VirtualWebGLUniformLocation {
 }
 
 export class VirtualWebGLProgram extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLProgram';
+	}
 	_shaders: VirtualWebGLShader[] = [];
 	_linkStatus = false;
 	_validateStatus = false;
@@ -806,6 +836,9 @@ export interface VertexAttribSlot {
 }
 
 export class VirtualWebGLVertexArrayObject extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLVertexArrayObject';
+	}
 	_elementArrayBuffer: VirtualWebGLBuffer | null = null;
 	_attribs: VertexAttribSlot[];
 
@@ -833,6 +866,9 @@ export class VirtualWebGLVertexArrayObject extends VirtualWebGLObject {
 }
 
 export class VirtualWebGLQuery extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLQuery';
+	}
 	_target = 0;
 	_active = false;
 	_result = 0;
@@ -840,6 +876,9 @@ export class VirtualWebGLQuery extends VirtualWebGLObject {
 }
 
 export class VirtualWebGLSampler extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLSampler';
+	}
 	_params = new Map<number, number>([
 		[GL_CONSTANTS.TEXTURE_MIN_FILTER, GL_CONSTANTS.NEAREST_MIPMAP_LINEAR],
 		[GL_CONSTANTS.TEXTURE_MAG_FILTER, GL_CONSTANTS.LINEAR],
@@ -854,6 +893,9 @@ export class VirtualWebGLSampler extends VirtualWebGLObject {
 }
 
 export class VirtualWebGLSync extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLSync';
+	}
 	_condition: number;
 	_flags: number;
 	_status: number = GL2_CONSTANTS.SIGNALED;
@@ -871,6 +913,9 @@ export class VirtualWebGLSync extends VirtualWebGLObject {
 }
 
 export class VirtualWebGLTransformFeedback extends VirtualWebGLObject {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLTransformFeedback';
+	}
 	_active = false;
 	_paused = false;
 	_primitiveMode = 0;
@@ -1172,6 +1217,9 @@ const WEBGL1_EXTENSIONS = [
 ];
 
 export class VirtualWebGLRenderingContext {
+	get [Symbol.toStringTag](): string {
+		return 'WebGLRenderingContext';
+	}
 	readonly canvas: VirtualWebGLCanvasLike;
 	drawingBufferColorSpace = 'srgb';
 	unpackColorSpace = 'srgb';
@@ -4511,6 +4559,9 @@ interface IndexedBufferBinding {
 }
 
 export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext {
+	get [Symbol.toStringTag](): string {
+		return 'WebGL2RenderingContext';
+	}
 	protected _copyReadBuffer: VirtualWebGLBuffer | null = null;
 	protected _copyWriteBuffer: VirtualWebGLBuffer | null = null;
 	protected _pixelPackBuffer: VirtualWebGLBuffer | null = null;
@@ -6284,6 +6335,9 @@ const SVG_UNIT_BY_SUFFIX: Record<string, number> = {
 };
 
 export class VirtualSVGLength {
+	get [Symbol.toStringTag](): string {
+		return 'SVGLength';
+	}
 	static readonly SVG_LENGTHTYPE_UNKNOWN = 0;
 	static readonly SVG_LENGTHTYPE_NUMBER = 1;
 	static readonly SVG_LENGTHTYPE_PERCENTAGE = 2;
@@ -6457,6 +6511,9 @@ export class VirtualSVGLength {
 }
 
 export class VirtualSVGAnimatedLength {
+	get [Symbol.toStringTag](): string {
+		return 'SVGAnimatedLength';
+	}
 	readonly baseVal: VirtualSVGLength;
 	readonly animVal: VirtualSVGLength;
 
@@ -6470,6 +6527,9 @@ export class VirtualSVGAnimatedLength {
 }
 
 export class VirtualSVGNumber {
+	get [Symbol.toStringTag](): string {
+		return 'SVGNumber';
+	}
 	value: number;
 
 	constructor(value = 0) {
@@ -6478,6 +6538,9 @@ export class VirtualSVGNumber {
 }
 
 export class VirtualSVGAnimatedNumber {
+	get [Symbol.toStringTag](): string {
+		return 'SVGAnimatedNumber';
+	}
 	private _value: number;
 	private readonly _onChange?: (value: number) => void;
 
@@ -6502,6 +6565,9 @@ export class VirtualSVGAnimatedNumber {
 }
 
 export class VirtualSVGAnimatedString {
+	get [Symbol.toStringTag](): string {
+		return 'SVGAnimatedString';
+	}
 	private _value: string;
 	private readonly _onChange?: (value: string) => void;
 
@@ -6525,6 +6591,9 @@ export class VirtualSVGAnimatedString {
 }
 
 export class VirtualSVGAnimatedRect {
+	get [Symbol.toStringTag](): string {
+		return 'SVGAnimatedRect';
+	}
 	readonly baseVal: VirtualDOMRect;
 	readonly animVal: VirtualDOMRect;
 
@@ -6535,6 +6604,9 @@ export class VirtualSVGAnimatedRect {
 }
 
 export class VirtualSVGAngle {
+	get [Symbol.toStringTag](): string {
+		return 'SVGAngle';
+	}
 	static readonly SVG_ANGLETYPE_UNKNOWN = 0;
 	static readonly SVG_ANGLETYPE_UNSPECIFIED = 1;
 	static readonly SVG_ANGLETYPE_DEG = 2;
@@ -6616,6 +6688,9 @@ export class VirtualSVGAngle {
 }
 
 export class VirtualSVGPreserveAspectRatio {
+	get [Symbol.toStringTag](): string {
+		return 'SVGPreserveAspectRatio';
+	}
 	static readonly SVG_PRESERVEASPECTRATIO_UNKNOWN = 0;
 	static readonly SVG_PRESERVEASPECTRATIO_NONE = 1;
 	static readonly SVG_PRESERVEASPECTRATIO_XMINYMIN = 2;
@@ -6638,6 +6713,9 @@ export class VirtualSVGPreserveAspectRatio {
 }
 
 export class VirtualSVGAnimatedPreserveAspectRatio {
+	get [Symbol.toStringTag](): string {
+		return 'SVGAnimatedPreserveAspectRatio';
+	}
 	readonly baseVal: VirtualSVGPreserveAspectRatio;
 	readonly animVal: VirtualSVGPreserveAspectRatio;
 
@@ -6648,6 +6726,9 @@ export class VirtualSVGAnimatedPreserveAspectRatio {
 }
 
 export class VirtualSVGTransform {
+	get [Symbol.toStringTag](): string {
+		return 'SVGTransform';
+	}
 	static readonly SVG_TRANSFORM_UNKNOWN = 0;
 	static readonly SVG_TRANSFORM_MATRIX = 1;
 	static readonly SVG_TRANSFORM_TRANSLATE = 2;
@@ -6732,6 +6813,9 @@ export class VirtualSVGTransform {
 }
 
 export class VirtualSVGTransformList {
+	get [Symbol.toStringTag](): string {
+		return 'SVGTransformList';
+	}
 	private _items: VirtualSVGTransform[] = [];
 	private readonly _onChange?: () => void;
 
@@ -6855,6 +6939,9 @@ export class VirtualSVGTransformList {
 }
 
 export class VirtualSVGAnimatedTransformList {
+	get [Symbol.toStringTag](): string {
+		return 'SVGAnimatedTransformList';
+	}
 	readonly baseVal: VirtualSVGTransformList;
 	readonly animVal: VirtualSVGTransformList;
 
@@ -6865,6 +6952,9 @@ export class VirtualSVGAnimatedTransformList {
 }
 
 export class VirtualSVGPointList {
+	get [Symbol.toStringTag](): string {
+		return 'SVGPointList';
+	}
 	private _items: VirtualDOMPoint[] = [];
 	private readonly _onChange?: () => void;
 
@@ -7633,6 +7723,9 @@ function transformRect(
 // ---------------------------------------------------------------------------
 
 export class VirtualSVGGraphicsElement extends VirtualSVGElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGGraphicsElement';
+	}
 	get transform(): VirtualSVGAnimatedTransformList {
 		const list = new VirtualSVGTransformList(
 			parseSvgTransformAttribute(this.getAttribute('transform')),
@@ -7816,6 +7909,9 @@ export class VirtualSVGGraphicsElement extends VirtualSVGElement {
 }
 
 export class VirtualSVGGeometryElement extends VirtualSVGGraphicsElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGGeometryElement';
+	}
 	get pathLength(): VirtualSVGAnimatedNumber {
 		const raw = this.getAttribute('pathLength');
 		const num = raw !== null ? Number.parseFloat(raw) : 0;
@@ -7904,6 +8000,9 @@ function parseSvgViewBox(raw: string): [number, number, number, number] | null {
 }
 
 export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGSVGElement';
+	}
 	private _currentScale?: number;
 	private _currentTranslate?: VirtualDOMPoint;
 	private _animationsPaused?: boolean;
@@ -8139,6 +8238,9 @@ export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
 }
 
 export class VirtualSVGPathElement extends VirtualSVGGeometryElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGPathElement';
+	}
 	constructor(
 		ownerDocument: VirtualDocument,
 		nodeId: number,
@@ -8155,6 +8257,9 @@ export class VirtualSVGPathElement extends VirtualSVGGeometryElement {
 }
 
 export class VirtualSVGCircleElement extends VirtualSVGGeometryElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGCircleElement';
+	}
 	constructor(
 		ownerDocument: VirtualDocument,
 		nodeId: number,
@@ -8223,6 +8328,9 @@ export class VirtualSVGCircleElement extends VirtualSVGGeometryElement {
 }
 
 export class VirtualSVGRectElement extends VirtualSVGGeometryElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGRectElement';
+	}
 	constructor(
 		ownerDocument: VirtualDocument,
 		nodeId: number,
@@ -8309,6 +8417,9 @@ export class VirtualSVGRectElement extends VirtualSVGGeometryElement {
 }
 
 export class VirtualSVGLineElement extends VirtualSVGGeometryElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGLineElement';
+	}
 	constructor(
 		ownerDocument: VirtualDocument,
 		nodeId: number,
@@ -8351,6 +8462,9 @@ export class VirtualSVGLineElement extends VirtualSVGGeometryElement {
 }
 
 export class VirtualSVGPolygonElement extends VirtualSVGGeometryElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGPolygonElement';
+	}
 	constructor(
 		ownerDocument: VirtualDocument,
 		nodeId: number,
@@ -8393,12 +8507,18 @@ export class VirtualSVGPolygonElement extends VirtualSVGGeometryElement {
 }
 
 export class VirtualSVGGElement extends VirtualSVGGraphicsElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGGElement';
+	}
 	constructor(ownerDocument: VirtualDocument, nodeId: number, tagName = 'g') {
 		super(ownerDocument, nodeId, tagName);
 	}
 }
 
 export class VirtualSVGDefsElement extends VirtualSVGGraphicsElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGDefsElement';
+	}
 	constructor(
 		ownerDocument: VirtualDocument,
 		nodeId: number,
@@ -8409,6 +8529,9 @@ export class VirtualSVGDefsElement extends VirtualSVGGraphicsElement {
 }
 
 export class VirtualSVGUseElement extends VirtualSVGGraphicsElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGUseElement';
+	}
 	constructor(ownerDocument: VirtualDocument, nodeId: number, tagName = 'use') {
 		super(ownerDocument, nodeId, tagName);
 	}
@@ -8466,6 +8589,9 @@ export class VirtualSVGUseElement extends VirtualSVGGraphicsElement {
 }
 
 export class VirtualSVGTextElement extends VirtualSVGGraphicsElement {
+	get [Symbol.toStringTag](): string {
+		return 'SVGTextElement';
+	}
 	static readonly LENGTHADJUST_UNKNOWN = 0;
 	static readonly LENGTHADJUST_SPACING = 1;
 	static readonly LENGTHADJUST_SPACINGANDGLYPHS = 2;
