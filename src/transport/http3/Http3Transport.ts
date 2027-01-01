@@ -396,6 +396,8 @@ export default class Http3Transport implements ProxyTransport {
 	#moduleError: string | null = null;
 	/** `dns` is the base transport's own resolver (constructor) */
 	readonly #sharedDns: boolean;
+	#cachedDnsRaw: string | undefined;
+	#cachedDnsHost: string | null = null;
 	/** stomp-h3 has loaded (#loadModule) */
 	#moduleReady = false;
 	#cache = new AltSvcCache();
@@ -1394,11 +1396,18 @@ export default class Http3Transport implements ProxyTransport {
 
 	/** the DoH server's name, or null when `dns` is no URL */
 	get #dnsHost(): string | null {
+		const dns = this.#options.dns;
+		if (!dns) return null;
+		if (dns === this.#cachedDnsRaw) return this.#cachedDnsHost;
+		let host: string | null;
 		try {
-			return new URL(this.#options.dns!).hostname;
+			host = new URL(dns).hostname;
 		} catch {
-			return null;
+			host = null;
 		}
+		this.#cachedDnsRaw = dns;
+		this.#cachedDnsHost = host;
+		return host;
 	}
 
 	/**
