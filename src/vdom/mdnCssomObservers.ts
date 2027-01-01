@@ -899,7 +899,9 @@ export class VirtualCSSKeyframeRule extends VirtualCSSRule {
 
 	get cssText(): string {
 		const declText = this.style.cssText;
-		return declText ? `${this._keyText} { ${declText} }` : `${this._keyText} {}`;
+		return declText
+			? `${this._keyText} { ${declText} }`
+			: `${this._keyText} {}`;
 	}
 }
 
@@ -913,7 +915,10 @@ function toKeyframeRule(
 		return rule;
 	}
 	if (rule instanceof VirtualCSSStyleRule) {
-		const kf = new VirtualCSSKeyframeRule(rule.selectorText, rule.style.cssText);
+		const kf = new VirtualCSSKeyframeRule(
+			rule.selectorText,
+			rule.style.cssText,
+		);
 		kf.parentRule = parent;
 		kf.parentStyleSheet = parent.parentStyleSheet;
 		return kf;
@@ -1232,14 +1237,13 @@ export class VirtualCSSStyleSheet {
 	readonly baseURL: string | null;
 	_rawCssText: string | null = null;
 
-	constructor(options: VirtualCSSStyleSheetInit | null = {}) {
-		const opts = options ?? {};
-		this.disabled = Boolean(opts.disabled);
-		this.href = opts.href ?? null;
-		this.title = opts.title ?? null;
-		this.ownerRule = opts.ownerRule ?? null;
-		this.baseURL = opts.baseURL ?? null;
-		const media = opts.media;
+	constructor(options?: VirtualCSSStyleSheetInit | null) {
+		this.disabled = Boolean(options?.disabled);
+		this.href = options?.href ?? null;
+		this.title = options?.title ?? null;
+		this.ownerRule = options?.ownerRule ?? null;
+		this.baseURL = options?.baseURL ?? null;
+		const media = options?.media;
 		if (media instanceof VirtualMediaList) {
 			this.media = media;
 		} else {
@@ -1952,7 +1956,10 @@ export function evaluateMediaQueryString(
 	query: string,
 	viewport?: Partial<VirtualViewportMediaEnv>,
 ): boolean {
-	return evaluateMediaQuery(String(query ?? ''), resolveMediaQueryEnv(viewport));
+	return evaluateMediaQuery(
+		String(query ?? ''),
+		resolveMediaQueryEnv(viewport),
+	);
 }
 
 export class VirtualMediaQueryListEvent extends VirtualEvent {
@@ -2515,22 +2522,21 @@ export class VirtualIntersectionObserver {
 
 	constructor(
 		callback: VirtualIntersectionObserverCallback,
-		options: VirtualIntersectionObserverInit | null = {},
+		options?: VirtualIntersectionObserverInit | null,
 	) {
 		if (typeof callback !== 'function') {
 			throw new TypeError('IntersectionObserver callback must be a function');
 		}
-		const opts = options ?? {};
 		this._callback = callback;
-		this.root = opts.root ?? null;
-		this._margins = parseRootMargin(opts.rootMargin ?? '0px');
+		this.root = options?.root ?? null;
+		this._margins = parseRootMargin(options?.rootMargin ?? '0px');
 		this.rootMargin = formatRootMargin(this._margins);
 		this.scrollMargin = formatRootMargin(
-			parseRootMargin(opts.scrollMargin ?? '0px'),
+			parseRootMargin(options?.scrollMargin ?? '0px'),
 		);
-		this.delay = opts.delay ?? 0;
+		this.delay = options?.delay ?? 0;
 
-		const rawThresholds = opts.threshold ?? 0;
+		const rawThresholds = options?.threshold ?? 0;
 		const rawList = Array.isArray(rawThresholds)
 			? rawThresholds
 			: [rawThresholds];
@@ -2752,9 +2758,9 @@ export class VirtualResizeObserver {
 
 	observe(
 		target: VirtualElement,
-		options: VirtualResizeObserverOptions | null = {},
+		options?: VirtualResizeObserverOptions | null,
 	): void {
-		const box = (options ?? {}).box ?? 'content-box';
+		const box = options?.box ?? 'content-box';
 		const existing = this._targets.get(target);
 		if (existing && existing.box === box) return;
 		this._targets.set(target, {
