@@ -359,6 +359,14 @@ export function obfuscateDomHooks(
 		}
 	};
 
+	const evictBatch = <K, V>(cache: Map<K, V>, limit: number): void => {
+		let drop = Math.max(1, limit >> 3);
+		for (const k of cache.keys()) {
+			cache.delete(k);
+			if (--drop === 0) break;
+		}
+	};
+
 	const memoStr = (
 		limit: number,
 		maxLen: number,
@@ -371,7 +379,7 @@ export function obfuscateDomHooks(
 			if (out !== undefined) return out;
 			out = fn(value);
 			if (value.length <= maxLen) {
-				if (cache.size >= limit) cache.delete(cache.keys().next().value!);
+				if (cache.size >= limit) evictBatch(cache, limit);
 				cache.set(value, out);
 			}
 			return out;
@@ -397,8 +405,7 @@ export function obfuscateDomHooks(
 		if (out !== undefined) return out;
 		out = deobfuscateAttrName(name, key);
 		if (name.length <= 256) {
-			if (deobfAttrCache.size >= 2048)
-				deobfAttrCache.delete(deobfAttrCache.keys().next().value!);
+			if (deobfAttrCache.size >= 2048) evictBatch(deobfAttrCache, 2048);
 			deobfAttrCache.set(name, out);
 		}
 		return out;
@@ -421,8 +428,7 @@ export function obfuscateDomHooks(
 				: null;
 		info = { lower, kind, obfName };
 		if (rawName.length <= 128) {
-			if (attrInfoCache.size >= 2048)
-				attrInfoCache.delete(attrInfoCache.keys().next().value!);
+			if (attrInfoCache.size >= 2048) evictBatch(attrInfoCache, 2048);
 			attrInfoCache.set(rawName, info);
 		}
 		return info;
@@ -1327,8 +1333,7 @@ export function obfuscateDomHooks(
 			}
 			hit = hasWs ? raw : obfuscateToken(raw, key);
 			if (raw.length <= 512) {
-				if (tokObfCache.size >= 4096)
-					tokObfCache.delete(tokObfCache.keys().next().value!);
+				if (tokObfCache.size >= 4096) evictBatch(tokObfCache, 4096);
 				tokObfCache.set(raw, hit);
 			}
 			return hit;
@@ -1339,8 +1344,7 @@ export function obfuscateDomHooks(
 			if (hit !== undefined) return hit;
 			hit = deobfuscateToken(raw, key) ?? raw;
 			if (raw.length <= 512) {
-				if (deobfTokCache.size >= 4096)
-					deobfTokCache.delete(deobfTokCache.keys().next().value!);
+				if (deobfTokCache.size >= 4096) evictBatch(deobfTokCache, 4096);
 				deobfTokCache.set(raw, hit);
 			}
 			return hit;
