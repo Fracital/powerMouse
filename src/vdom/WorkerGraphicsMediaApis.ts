@@ -3970,9 +3970,15 @@ function extractMseCodecs(mimeType: string): {
 	codecs: string[];
 } | null {
 	const semiIdx = mimeType.indexOf(';');
-	const essence = (semiIdx === -1 ? mimeType : mimeType.slice(0, semiIdx))
-		.trim()
-		.toLowerCase();
+	const rawEssence = semiIdx === -1 ? mimeType : mimeType.slice(0, semiIdx);
+	const essence =
+		rawEssence === 'video/mp4' ||
+		rawEssence === 'audio/mp4' ||
+		rawEssence === 'video/webm' ||
+		rawEssence === 'audio/webm' ||
+		rawEssence === 'audio/mpeg'
+			? rawEssence
+			: rawEssence.trim().toLowerCase();
 	if (semiIdx === -1) return { essence, codecs: [] };
 	const codecs: string[] = [];
 	let pStart = semiIdx + 1;

@@ -6778,7 +6778,7 @@ function parseFastTabIndex(raw: string): number {
 		if (c0 >= 48 && c0 <= 57) return c0 - 48;
 	} else if (len === 2 && raw.charCodeAt(0) === 45) {
 		const c1 = raw.charCodeAt(1);
-		if (c1 >= 48 && c1 <= 57) return -(c1 - 48);
+		if (c1 >= 48 && c1 <= 57) return c1 === 48 ? 0 : -(c1 - 48);
 	}
 	return Number.parseInt(raw, 10);
 }

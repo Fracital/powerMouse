@@ -2184,19 +2184,25 @@ function installDocumentProtoParity(
 		) {
 			if (typeof this.querySelectorAll === 'function') {
 				const rawName = String(name);
-				const escaped = /[\\"\n\r\f]/.test(rawName)
-					? rawName.replace(/[\\"\n\r\f]/g, (ch) =>
-							ch === '\\'
-								? '\\\\'
-								: ch === '"'
-									? '\\"'
-									: ch === '\n'
-										? '\\a '
-										: ch === '\r'
-											? '\\d '
-											: '\\c ',
-						)
-					: rawName;
+				let escaped = rawName;
+				if (/[\\"\n\r\f]/.test(rawName)) {
+					let out = '';
+					let last = 0;
+					const len = rawName.length;
+					for (let i = 0; i < len; i++) {
+						const c = rawName.charCodeAt(i);
+						let rep: string;
+						if (c === 92) rep = '\\\\';
+						else if (c === 34) rep = '\\"';
+						else if (c === 10) rep = '\\a ';
+						else if (c === 13) rep = '\\d ';
+						else if (c === 12) rep = '\\c ';
+						else continue;
+						out += rawName.slice(last, i) + rep;
+						last = i + 1;
+					}
+					escaped = last === 0 ? rawName : out + rawName.slice(last);
+				}
 				return this.querySelectorAll(`[name="${escaped}"]`);
 			}
 			return [];
