@@ -6106,7 +6106,17 @@ const WORKER_REALM_BOOTSTRAP = `
 			const hex = hostGetRandomHex(arr.byteLength);
 			const view = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
 			for (let i = 0; i < view.length; i++) {
-				view[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16) || 0;
+				const p = i * 2;
+				if (p + 1 >= hex.length) {
+					view[i] = 0;
+					continue;
+				}
+				const hi = hex.charCodeAt(p);
+				const lo = hex.charCodeAt(p + 1);
+				view[i] =
+					(((hi <= 57 ? hi - 48 : (hi | 32) - 87) << 4) |
+						(lo <= 57 ? lo - 48 : (lo | 32) - 87)) &
+					255;
 			}
 			return arr;
 		},
@@ -7443,7 +7453,17 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 			const hex = hostGetRandomHex(arr.byteLength);
 			const view = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
 			for (let i = 0; i < view.length; i++) {
-				view[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16) || 0;
+				const p = i * 2;
+				if (p + 1 >= hex.length) {
+					view[i] = 0;
+					continue;
+				}
+				const hi = hex.charCodeAt(p);
+				const lo = hex.charCodeAt(p + 1);
+				view[i] =
+					(((hi <= 57 ? hi - 48 : (hi | 32) - 87) << 4) |
+						(lo <= 57 ? lo - 48 : (lo | 32) - 87)) &
+					255;
 			}
 			return arr;
 		},

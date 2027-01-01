@@ -15,17 +15,28 @@ export interface PeerAbort {
 
 const USER_INITIATED_ABORT = 12;
 const PROTOCOL_VIOLATION = 13;
+const textDecoder = new TextDecoder();
+
+function hexNibble(code: number): number {
+	return code <= 57 ? code - 48 : (code | 32) - 87;
+}
 
 /** `code` and `hex` are the chunk's first cause: its code and its value */
 export function peerAbort(code: number, hex: string): PeerAbort {
-	const bytes = new Uint8Array(hex.length >> 1);
-	for (let at = 0; at < bytes.length; at++)
-		bytes[at] = parseInt(hex.slice(at * 2, at * 2 + 2), 16);
-	const text = new TextDecoder().decode(bytes);
 	let message = '';
-	if (code === USER_INITIATED_ABORT)
-		message = `User-Initiated Abort, reason=${text}`;
-	else if (code === PROTOCOL_VIOLATION)
-		message = `Protocol Violation, additional_information=${text}`;
+	if (code === USER_INITIATED_ABORT || code === PROTOCOL_VIOLATION) {
+		const bytes = new Uint8Array(hex.length >> 1);
+		for (let at = 0; at < bytes.length; at++) {
+			const pos = at * 2;
+			bytes[at] =
+				(hexNibble(hex.charCodeAt(pos)) << 4) |
+				hexNibble(hex.charCodeAt(pos + 1));
+		}
+		const text = textDecoder.decode(bytes);
+		message =
+			code === USER_INITIATED_ABORT
+				? `User-Initiated Abort, reason=${text}`
+				: `Protocol Violation, additional_information=${text}`;
+	}
 	return { cause: USER_INITIATED_ABORT, message };
 }
