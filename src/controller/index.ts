@@ -5693,16 +5693,12 @@ export class StompController extends EventTarget {
 	#shadowShieldsAllow(sourceUrl: string): boolean {
 		if (!this.#adblock) return false;
 		if (!sourceUrl || sourceUrl === 'about:blank') return true;
-		try {
-			const host = new URL(sourceUrl).hostname.toLowerCase();
-			if (!host) return true;
-			const shields = this.#shields;
-			if (!shields) return true;
-			const state = shields.get(host);
-			if (state?.enabled === false || state?.mode === 'allow') return false;
-		} catch {
-			// Invalid URL; keep default blocker behavior.
-		}
+		const host = fastLowerHost(sourceUrl);
+		if (!host) return true;
+		const shields = this.#shields;
+		if (!shields) return true;
+		const state = shields.get(host);
+		if (state?.enabled === false || state?.mode === 'allow') return false;
 		return true;
 	}
 	async #shadowBlockerDecide(
@@ -5716,14 +5712,10 @@ export class StompController extends EventTarget {
 		if (!blocker) return null;
 		try {
 			let firstParty = false;
-			try {
-				if (sourceUrl && sourceUrl !== 'about:blank') {
-					firstParty =
-						new URL(resUrl).hostname.toLowerCase() ===
-						new URL(sourceUrl).hostname.toLowerCase();
-				}
-			} catch {
-				firstParty = false;
+			if (sourceUrl && sourceUrl !== 'about:blank') {
+				const resHost = fastLowerHost(resUrl);
+				const srcHost = fastLowerHost(sourceUrl);
+				firstParty = resHost !== null && srcHost !== null && resHost === srcHost;
 			}
 			return await blocker.decide({
 				url: resUrl,
@@ -6093,12 +6085,8 @@ export class StompController extends EventTarget {
 				await this.#persistDirectCookieOps([{ op: 'clear' }]);
 				return undefined;
 			}
-			let host: string;
-			try {
-				host = new URL(command.origin).hostname.toLowerCase();
-			} catch {
-				return undefined;
-			}
+			const host = fastLowerHost(command.origin);
+			if (host === null) return undefined;
 			const deleteOps: Array<{ op: 'delete'; id: string }> = [];
 			for (const [key, rec] of this.#directCookies.entries()) {
 				if (hostMatches(host, rec)) {
@@ -6338,11 +6326,9 @@ export class StompController extends EventTarget {
 		if (command.op === 'list') {
 			let filterHost = '';
 			if (command.origin) {
-				try {
-					filterHost = new URL(command.origin).hostname.toLowerCase();
-				} catch {
-					return [];
-				}
+				const parsed = fastLowerHost(command.origin);
+				if (parsed === null) return [];
+				filterHost = parsed;
 			}
 			const out: CookieRecord[] = [];
 			const expiredOps: Array<{ op: 'delete'; id: string }> = [];
@@ -8602,14 +8588,11 @@ export class StompController extends EventTarget {
 								let blocked = false;
 								try {
 									let firstParty = false;
-									try {
-										if (sourceUrl && sourceUrl !== 'about:blank') {
-											firstParty =
-												new URL(wsUrl).hostname.toLowerCase() ===
-												new URL(sourceUrl).hostname.toLowerCase();
-										}
-									} catch {
-										firstParty = false;
+									if (sourceUrl && sourceUrl !== 'about:blank') {
+										const wsHost = fastLowerHost(wsUrl);
+										const srcHost = fastLowerHost(sourceUrl);
+										firstParty =
+											wsHost !== null && srcHost !== null && wsHost === srcHost;
 									}
 									blocked = await blocker.socket(
 										wsUrl,
@@ -11174,4 +11157,53 @@ function isExtensionId(id: string): boolean {
 		if (c < 97 || c > 112) return false;
 	}
 	return true;
+}
+
+export function fastLowerHost(raw: string): string | null {
+	const len = raw.length;
+	let start = 0;
+	if (raw.startsWith('https://')) start = 8;
+	else if (raw.startsWith('http://')) start = 7;
+	else if (raw.startsWith('wss://')) start = 6;
+	else if (raw.startsWith('ws://')) start = 5;
+	if (start !== 0) {
+		let i = start;
+		let labelStart = start;
+		let prev = 0;
+		let end = len;
+		let valid = true;
+		while (i < len) {
+			const c = raw.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) {
+				end = i;
+				break;
+			}
+			if (c === 46) {
+				if (i === labelStart || prev === 45) {
+					valid = false;
+					break;
+				}
+				labelStart = i + 1;
+			} else if (c === 45) {
+				if (i === labelStart) {
+					valid = false;
+					break;
+				}
+			} else if ((c < 97 || c > 122) && (c < 48 || c > 57)) {
+				valid = false;
+				break;
+			}
+			prev = c;
+			i++;
+		}
+		if (valid && end > start && end > labelStart && prev !== 45) {
+			const lastFirst = raw.charCodeAt(labelStart);
+			if (lastFirst >= 97 && lastFirst <= 122) return raw.slice(start, end);
+		}
+	}
+	try {
+		return new URL(raw).hostname.toLowerCase();
+	} catch {
+		return null;
+	}
 }
