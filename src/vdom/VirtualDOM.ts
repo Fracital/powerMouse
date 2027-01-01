@@ -12271,27 +12271,33 @@ function getElementsByClassNameIn(
 	return out;
 }
 
+const elementTagCache = new WeakMap<
+	VirtualNode,
+	{ ver: number; map: Map<string, VirtualElement[]> }
+>();
+
 function getElementsByTagNameIn(
 	root: VirtualNode,
 	tagName: string,
 	noCopy = false,
 ): VirtualElement[] {
-	const isDoc = root instanceof VirtualDocument;
+	const isDoc = root.nodeType === NODE_TYPE.DOCUMENT_NODE;
 	if (isDoc) {
-		const rawCached = root._tagQueryCache.get(tagName);
+		const rawCached = (root as VirtualDocument)._tagQueryCache.get(tagName);
 		if (rawCached !== undefined) return rawCached.slice();
 	}
 	const wanted = tagName.toLowerCase();
 	if (isDoc && wanted !== tagName) {
-		const cached = root._tagQueryCache.get(wanted);
+		const cached = (root as VirtualDocument)._tagQueryCache.get(wanted);
 		if (cached !== undefined) return cached.slice();
 	}
 	const wildcard = wanted === '*';
 	let wildcardDoc: VirtualDocument | null = null;
+	let elementTagDoc: VirtualDocument | null = null;
 	if (!isDoc) {
 		if (root._childNodes.length === 0) return [];
+		const doc = root._ownerDocument;
 		if (wildcard) {
-			const doc = root.ownerDocument;
 			if (doc && root._isInLightDocument()) {
 				wildcardDoc = doc;
 				const cached = elementWildcardCache.get(root);
@@ -12300,8 +12306,26 @@ function getElementsByTagNameIn(
 				}
 			}
 		} else {
+			if (doc && root._isInLightDocument()) {
+				elementTagDoc = doc;
+				const entry = elementTagCache.get(root);
+				if (entry && entry.ver === doc._tagCacheVersion) {
+					const hit = entry.map.get(wanted);
+					if (hit !== undefined) return hit.slice();
+				}
+			}
 			const found = getElementDocCachedMatches(root, 3, wanted);
-			if (found !== null) return found;
+			if (found !== null) {
+				if (elementTagDoc !== null) {
+					let entry = elementTagCache.get(root);
+					if (!entry || entry.ver !== elementTagDoc._tagCacheVersion) {
+						entry = { ver: elementTagDoc._tagCacheVersion, map: new Map() };
+						elementTagCache.set(root, entry);
+					}
+					if (entry.map.size < 32) entry.map.set(wanted, found.slice());
+				}
+				return found;
+			}
 		}
 	}
 	const out: VirtualElement[] = [];
@@ -12344,6 +12368,16 @@ function getElementsByTagNameIn(
 			list: out,
 		});
 		return out.slice();
+	} else if (elementTagDoc !== null) {
+		let entry = elementTagCache.get(root);
+		if (!entry || entry.ver !== elementTagDoc._tagCacheVersion) {
+			entry = { ver: elementTagDoc._tagCacheVersion, map: new Map() };
+			elementTagCache.set(root, entry);
+		}
+		if (entry.map.size < 32) {
+			entry.map.set(wanted, out);
+			return out.slice();
+		}
 	}
 	return out;
 }
