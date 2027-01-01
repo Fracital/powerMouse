@@ -32,29 +32,48 @@ function isTrailingComma(text: string, start: number): boolean {
 
 /** JSON as extension authors write it: comments, trailing commas and a BOM are allowed */
 export function parseLooseJson(text: string): unknown {
+	const len = text.length;
+	const start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
 	let out = '';
+	let changed = false;
+	let sliceStart = start;
 	let inString = false;
-	for (let at = text.charCodeAt(0) === 0xfeff ? 1 : 0; at < text.length; at++) {
-		const char = text[at];
+	for (let at = start; at < len; at++) {
+		const code = text.charCodeAt(at);
 		if (inString) {
-			out += char;
-			if (char === '\\') out += text[++at] ?? '';
-			else if (char === '"') inString = false;
+			if (code === 92) at++;
+			else if (code === 34) inString = false;
 			continue;
 		}
-		if (char === '"') {
+		if (code === 34) {
 			inString = true;
-			out += char;
-		} else if (char === '/' && text[at + 1] === '/') {
-			while (at < text.length && text[at] !== '\n') at++;
-			out += '\n';
-		} else if (char === '/' && text[at + 1] === '*') {
-			at = text.indexOf('*/', at + 2);
-			if (at < 0) break;
-			at++;
-		} else if (char === ',' && isTrailingComma(text, at + 1)) continue;
-		else out += char;
+		} else if (code === 47) {
+			const next = text.charCodeAt(at + 1);
+			if (next === 47) {
+				out += text.slice(sliceStart, at) + '\n';
+				changed = true;
+				const nl = text.indexOf('\n', at + 2);
+				at = nl < 0 ? len : nl;
+				sliceStart = at + 1;
+			} else if (next === 42) {
+				out += text.slice(sliceStart, at);
+				changed = true;
+				const end = text.indexOf('*/', at + 2);
+				if (end < 0) {
+					sliceStart = len;
+					break;
+				}
+				at = end + 1;
+				sliceStart = at + 1;
+			}
+		} else if (code === 44 && isTrailingComma(text, at + 1)) {
+			out += text.slice(sliceStart, at);
+			changed = true;
+			sliceStart = at + 1;
+		}
 	}
+	if (!changed) return JSON.parse(start === 0 ? text : text.slice(start));
+	if (sliceStart < len) out += text.slice(sliceStart);
 	return JSON.parse(out);
 }
 
