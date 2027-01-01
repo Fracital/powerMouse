@@ -342,6 +342,8 @@ function sameSiteAllows(
 	}
 }
 
+const EMPTY_COOKIE_CONTEXT: CookieRequestContext = {};
+
 /** RFC 6265bis 5.8.3: whether a stored cookie goes with a request to `url` */
 export function cookieMatches(
 	cookie: JarCookie,
@@ -1163,28 +1165,77 @@ export default class Cookies {
 	/** the cookies a request to `url` carries, in Cookie header order */
 	async get(
 		url: string | URL,
-		context: CookieRequestContext | null = {},
+		context: CookieRequestContext | null = EMPTY_COOKIE_CONTEXT,
 	): Promise<BrowserCookieArray> {
-		const ctx = context ?? {};
+		const ctx = context ?? EMPTY_COOKIE_CONTEXT;
 		if (typeof url === 'string') url = new URL(url);
-		await this.#settled();
+		if (this.#heard.size > 0) await this.#settled();
+		const host = url.hostname;
+		const domains = candidateDomains(host);
+		let allCached = true;
+		for (let i = 0; i < domains.length; i++) {
+			if (!this.#domainCache.has(domains[i])) {
+				allCached = false;
+				break;
+			}
+		}
+		let groups: JarCookie[][];
+		if (allCached) {
+			groups = new Array(domains.length);
+			for (let i = 0; i < domains.length; i++) {
+				groups[i] = this.#domainCache.get(domains[i])!;
+			}
+		} else {
+			groups = await Promise.all(
+				domains.map((domain) => this.#getDomainCookies(domain)),
+			);
+		}
+		const pathname = url.pathname;
+		const secure = isSecureURL(url);
+		const hostIsIP = isIP(host);
+		const crossSite = (ctx.site ?? 'same-site') === 'cross-site';
+		const ctxPartKey = ctx.partitionKey;
+		const ctxEphemeral = ephemeralKey(ctxPartKey);
 		const now = Date.now();
 		const result = new BrowserCookieArray();
 
-		const groups = await Promise.all(
-			candidateDomains(url.hostname).map((domain) =>
-				this.#getDomainCookies(domain),
-			),
-		);
-		for (const cookies of groups)
-			for (const cookie of cookies) {
+		for (let g = 0; g < groups.length; g++) {
+			const cookies = groups[g];
+			for (let i = 0; i < cookies.length; i++) {
+				const cookie = cookies[i];
 				if (expired(cookie, now)) {
 					this.invalidateCache(cookie.domain);
 					this.db.delete(STORE, cookie.id);
-				} else if (cookieMatches(cookie, url, ctx)) {
-					result.push(cookie);
+					continue;
 				}
+				const dLen = cookie.domain.length;
+				if (
+					cookie.hostOnly
+						? cookie.domain !== host
+						: !(
+								host === cookie.domain ||
+								(!hostIsIP &&
+									host.length > dLen &&
+									host.charCodeAt(host.length - dLen - 1) === 46 &&
+									host.endsWith(cookie.domain))
+							)
+				) {
+					continue;
+				}
+				if (!pathMatches(pathname, cookie.path)) continue;
+				if (cookie.secure && !secure) continue;
+				if (crossSite && !sameSiteAllows(cookie, ctx)) continue;
+				if (
+					(cookie.partitioned ||
+						ephemeralKey(cookie.partitionKey) ||
+						ctxEphemeral) &&
+					cookie.partitionKey !== ctxPartKey
+				) {
+					continue;
+				}
+				result.push(cookie);
 			}
+		}
 
 		result.sort(compareCookies);
 		const capped = capCookieList(result, MAX_COOKIE_HEADER_BYTES);
