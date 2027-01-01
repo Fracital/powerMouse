@@ -4,9 +4,6 @@ import ProxyModule from '../../modules/Proxy';
 import DocumentClient, { addDocumentOpenListener } from '../Client';
 import { deferred } from '../deferred';
 
-const FORMMETHOD_ARG: unknown[] = ['formmethod'];
-const METHOD_ARG: unknown[] = ['method'];
-const CHARSET_ARG: unknown[] = ['accept-charset'];
 const EMPTY: unknown[] = [];
 
 /**
@@ -61,10 +58,10 @@ export default class FormQueryModule extends Module<DocumentClient> {
 			submitter: Element | null,
 		): string => {
 			const own =
-				submitter && Reflect.apply(getAttribute, submitter, FORMMETHOD_ARG);
+				submitter && Reflect.apply(getAttribute, submitter, ['formmethod']);
 			const method = (
 				own ||
-				Reflect.apply(getAttribute, form, METHOD_ARG) ||
+				Reflect.apply(getAttribute, form, ['method']) ||
 				'get'
 			).toLowerCase();
 			return method === 'post' || method === 'dialog' ? method : 'get';
@@ -83,8 +80,9 @@ export default class FormQueryModule extends Module<DocumentClient> {
 			armedSubmitter = null;
 			global.removeEventListener('formdata', onFormData);
 			if (methodOf(form as HTMLFormElement, submitter) !== 'get') return;
-			const acceptCharset = Reflect.apply(getAttribute, form, CHARSET_ARG) as
-				string | null;
+			const acceptCharset = Reflect.apply(getAttribute, form, [
+				'accept-charset',
+			]) as string | null;
 			// a legacy encoding the form names that is not its document's has no
 			// encoder but the browser's own submission, which writes the fields
 			// after the route as they are (the worker takes them so)

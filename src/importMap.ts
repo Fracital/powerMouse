@@ -60,7 +60,7 @@ export function rewriteImportMap(
 	const route = (entries: Record<string, string> | undefined) => {
 		if (typeof entries !== 'object' || entries === null) return;
 		for (const specifier in entries) {
-			if (!Object.hasOwn(entries, specifier)) continue;
+			if (!Object.prototype.hasOwnProperty.call(entries, specifier)) continue;
 			const target = entries[specifier];
 			if (
 				typeof target !== 'string' ||
@@ -87,7 +87,7 @@ export function rewriteImportMap(
 	route(map.imports);
 	if (typeof map.scopes === 'object' && map.scopes !== null)
 		for (const key in map.scopes) {
-			if (!Object.hasOwn(map.scopes, key)) continue;
+			if (!Object.prototype.hasOwnProperty.call(map.scopes, key)) continue;
 			route(map.scopes[key]);
 		}
 	return JSON.stringify(map);

@@ -77,7 +77,6 @@ export function replayOf(original: Event, replay: Event): void {
 	if (delivered(original)) replays.add(replay);
 }
 
-const EMPTY: unknown[] = [];
 const EMPTY_PORTS: readonly MessagePort[] = [];
 
 /** a new channel's two ends: [the end kept, the end handed over] */
@@ -88,8 +87,8 @@ export function privateChannel(): [MessagePort, MessagePort] {
 	}
 	const channel = new taken.Channel();
 	return [
-		Reflect.apply(taken.port1, channel, EMPTY) as MessagePort,
-		Reflect.apply(taken.port2, channel, EMPTY) as MessagePort,
+		Reflect.apply(taken.port1, channel, []) as MessagePort,
+		Reflect.apply(taken.port2, channel, []) as MessagePort,
 	];
 }
 
@@ -105,8 +104,8 @@ export function messageOf(
 		if (!delivered(event)) return null;
 		return taken
 			? {
-					data: Reflect.apply(taken.data, event, EMPTY),
-					ports: Reflect.apply(taken.ports, event, EMPTY) as MessagePort[],
+					data: Reflect.apply(taken.data, event, []),
+					ports: Reflect.apply(taken.ports, event, []) as MessagePort[],
 				}
 			: {
 					data: (event as MessageEvent).data,
@@ -147,9 +146,9 @@ export function onPort(
 		try {
 			if (!delivered(event)) return;
 			if (taken) {
-				data = Reflect.apply(taken.data, event, EMPTY);
+				data = Reflect.apply(taken.data, event, []);
 				if (wantsPorts)
-					ports = Reflect.apply(taken.ports, event, EMPTY) as MessagePort[];
+					ports = Reflect.apply(taken.ports, event, []) as MessagePort[];
 			} else {
 				data = (event as MessageEvent).data;
 				if (wantsPorts) ports = (event as MessageEvent).ports;
@@ -163,13 +162,13 @@ export function onPort(
 }
 
 export function startPort(port: MessagePort): void {
-	if (taken) Reflect.apply(taken.start, port, EMPTY);
+	if (taken) Reflect.apply(taken.start, port, []);
 	else port.start();
 }
 
 export function closePort(port: MessagePort): void {
 	try {
-		if (taken) Reflect.apply(taken.close, port, EMPTY);
+		if (taken) Reflect.apply(taken.close, port, []);
 		else port.close();
 	} catch (error) {
 		// not a port any more

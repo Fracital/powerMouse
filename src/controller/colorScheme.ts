@@ -8,7 +8,6 @@
 // is `normal` or names both; a change fires the media query's change event.
 
 const QUERY = '(prefers-color-scheme: dark)';
-const QUERY_ARGS = [QUERY];
 const WS_RE = /\s/;
 
 function isSchemeWs(s: string, i: number): boolean {
@@ -28,7 +27,7 @@ export function frameColorScheme(element: Element): 'light' | 'dark' {
 	try {
 		const inner = (element as HTMLIFrameElement).contentWindow;
 		if (inner)
-			return Reflect.apply(view.matchMedia, inner, QUERY_ARGS).matches
+			return Reflect.apply(view.matchMedia, inner, [QUERY]).matches
 				? 'dark'
 				: 'light';
 	} catch (error) {

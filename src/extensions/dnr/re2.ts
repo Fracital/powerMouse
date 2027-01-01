@@ -273,7 +273,7 @@ const unicodeEmpty = new Set(
 	).split(' '),
 );
 function lookupUnicode(name: string): Group | null {
-	if (Object.hasOwn(unicodeLatin1, name))
+	if (Object.prototype.hasOwnProperty.call(unicodeLatin1, name))
 		return [1, hexRanges(unicodeLatin1[name])];
 	return unicodeEmpty.has(name) ? [1, []] : null;
 }
@@ -281,13 +281,16 @@ function lookupPosix(name: string): Group | null {
 	// "[:alpha:]" or "[:^alpha:]"
 	const neg = name[2] === '^';
 	const key = name.slice(neg ? 3 : 2, -2);
-	if (!Object.hasOwn(posixGroups, key)) return null;
+	if (!Object.prototype.hasOwnProperty.call(posixGroups, key)) return null;
 	return [neg ? -1 : 1, hexRanges(posixGroups[key])];
 }
 function lookupPerl(c: number): Group | null {
 	const lower = c | 32;
 	const key = String.fromCharCode(lower);
-	if (!Object.hasOwn(perlGroups, key) || (c !== lower && c !== lower - 32))
+	if (
+		!Object.prototype.hasOwnProperty.call(perlGroups, key) ||
+		(c !== lower && c !== lower - 32)
+	)
 		return null;
 	return [c === lower ? 1 : -1, hexRanges(perlGroups[key])];
 }

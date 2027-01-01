@@ -44,8 +44,6 @@ export type ResponseParser = (
 
 const EMPTY: [] = [];
 const CHARSET_TOKEN_RE = /^[\w.:-]+$/;
-const DOCUMENT_TYPE_ARG: [string] = ['document'];
-const PARSERERROR_ARG: [string] = ['parsererror'];
 
 /** parseResponse for one document's realm */
 export function responseParser({
@@ -175,7 +173,7 @@ export function responseParser({
 					`${client.originOf(client.global.location)}${client.directory}${ECHO_ROUTE}/${encodeURIComponent(`${essence}${parameter}`)}`,
 					true,
 				]);
-				if (asDocument) Reflect.apply(realmSetType, xhr, DOCUMENT_TYPE_ARG);
+				if (asDocument) Reflect.apply(realmSetType, xhr, ['document']);
 				Reflect.apply(realmListen, xhr, ['loadend', read]);
 				Reflect.apply(realmSend, xhr, [bytes]);
 				return;
@@ -185,7 +183,7 @@ export function responseParser({
 				`data:${essence}${parameter};base64,${base64(bytes)}`,
 				!sync,
 			]);
-			if (asDocument) Reflect.apply(realmSetType, xhr, DOCUMENT_TYPE_ARG);
+			if (asDocument) Reflect.apply(realmSetType, xhr, ['document']);
 			if (!sync) Reflect.apply(realmListen, xhr, ['loadend', read]);
 			Reflect.apply(realmSend, xhr, EMPTY);
 		} catch (error) {
@@ -224,7 +222,7 @@ export function responseParser({
 							: 'application/xml',
 				],
 			) as Document;
-			if (!html && Reflect.apply(realmQuery, document, PARSERERROR_ARG))
+			if (!html && Reflect.apply(realmQuery, document, ['parsererror']))
 				return null;
 			return document;
 		} catch (error) {

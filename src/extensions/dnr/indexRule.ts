@@ -89,7 +89,7 @@ export const METHODS: Record<RequestMethod, number> = {
 export function methodBit(isHttp: boolean, method: string | undefined): number {
 	if (!isHttp) return METHOD_NON_HTTP;
 	const name = (method || 'get').toLowerCase();
-	return name !== 'other' && Object.hasOwn(METHODS, name)
+	return name !== 'other' && Object.prototype.hasOwnProperty.call(METHODS, name)
 		? METHODS[name as RequestMethod]
 		: METHOD_OTHER_HTTP;
 }

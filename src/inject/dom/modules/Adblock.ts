@@ -261,8 +261,6 @@ function takeNatives(global: typeof globalThis): Natives {
 }
 
 const EMPTY: unknown[] = [];
-const ID_ARG: unknown[] = ['id'];
-const CLASS_ARG: unknown[] = ['class'];
 /** taken before the page runs */
 const NativeWeakRef = WeakRef;
 /** elements a slice of the queue reads before it yields */
@@ -492,7 +490,7 @@ function start(
 	let classes: string[] = [];
 	let ids: string[] = [];
 	const note = (element: Element) => {
-		const rawId = Reflect.apply(natives.getAttribute, element, ID_ARG) as
+		const rawId = Reflect.apply(natives.getAttribute, element, ['id']) as
 			string | null;
 		const id =
 			rawId && client.deobfuscateAttr
@@ -505,7 +503,7 @@ function start(
 				ids.push(id);
 			}
 		}
-		const rawNames = Reflect.apply(natives.getAttribute, element, CLASS_ARG) as
+		const rawNames = Reflect.apply(natives.getAttribute, element, ['class']) as
 			string | null;
 		if (!rawNames || seenClassStrings.has(rawNames)) return;
 		if (seenClassStrings.size < 4096) seenClassStrings.add(rawNames);

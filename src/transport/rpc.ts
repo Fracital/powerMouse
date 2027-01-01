@@ -77,7 +77,8 @@ export class RpcHelper<
 		} else if (dt.$type === 'request') {
 			const method = dt.$method;
 			const handler =
-				typeof method === 'string' && Object.hasOwn(this.methods, method)
+				typeof method === 'string' &&
+				Object.prototype.hasOwnProperty.call(this.methods, method)
 					? (this.methods[method as keyof Local] as unknown as
 							| ((args: unknown) => Promise<[unknown, Transferable[]] | void>)
 							| undefined)

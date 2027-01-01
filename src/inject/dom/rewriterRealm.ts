@@ -33,9 +33,6 @@ const scriptTextSet = Reflect.getOwnPropertyDescriptor(
 	'text',
 )!.set!;
 const EMPTY: unknown[] = [];
-const IFRAME_ARG = ['iframe'];
-const DIV_ARG = ['div'];
-const SCRIPT_ARG = ['script'];
 // (with no prototype: the init's other members are read from it,
 // and a getter of the page's on Object.prototype would run)
 const CLOSED_SHADOW_ARGS = [
@@ -102,13 +99,11 @@ export function createRewriterRealm(
 		root =
 			(Reflect.apply(documentElementGet, document, EMPTY) as Element | null) ??
 			document;
-		const frame = Reflect.apply(
-			createElement,
-			document,
-			IFRAME_ARG,
-		) as HTMLIFrameElement;
+		const frame = Reflect.apply(createElement, document, [
+			'iframe',
+		]) as HTMLIFrameElement;
 		if (hidden) {
-			const host = Reflect.apply(createElement, document, DIV_ARG) as Element;
+			const host = Reflect.apply(createElement, document, ['div']) as Element;
 			Reflect.apply(
 				appendChild,
 				Reflect.apply(attachShadow, host, CLOSED_SHADOW_ARGS),
@@ -176,7 +171,7 @@ export function libraryFactoryFromScript(
 		root =
 			(Reflect.apply(documentElementGet, document, EMPTY) as Element | null) ??
 			document;
-		script = Reflect.apply(createElement, document, SCRIPT_ARG) as Element;
+		script = Reflect.apply(createElement, document, ['script']) as Element;
 		Reflect.apply(setAttribute, script, ['nonce', nonce]);
 		try {
 			Reflect.apply(scriptTextSet, script, [trustedScript(text)]);

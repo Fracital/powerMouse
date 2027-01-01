@@ -98,19 +98,6 @@ const SKIP_TAGS: Record<string, 1> = {
 } as unknown as Record<string, 1>;
 
 const EMPTY: [] = [];
-const POSITION_ARG: [string] = ['position'];
-const WIDTH_ARG: [string] = ['width'];
-const MIN_WIDTH_ARG: [string] = ['min-width'];
-const HEIGHT_ARG: [string] = ['height'];
-const MIN_HEIGHT_ARG: [string] = ['min-height'];
-const DISPLAY_ARG: [string] = ['display'];
-const VISIBILITY_ARG: [string] = ['visibility'];
-const ID_ARG: [string] = ['id'];
-const CLASS_ARG: [string] = ['class'];
-const ROLE_ARG: [string] = ['role'];
-const ARIA_LABEL_ARG: [string] = ['aria-label'];
-const SIZE_ARG: [string] = ['data-stomp-ad-size'];
-const SEMANTIC_ARG: [string] = ['article,main,video,form'];
 
 const JUNK_PATTERN =
 	/\b(?:modal|popup|popunder|overlay|interstitial|paywall|admiral|anti[-_]?adblock|adblock|cookie|consent|gdpr|cmp|video[-_]?ad|ytp[-_]?ad|player[-_]?ad|preroll|midroll|lightbox|backdrop|toast|snackbar|drawer|dialog|alert)\b/i;
@@ -265,16 +252,16 @@ export function createAdReplace(
 	): boolean => {
 		const tag = tagOf(el);
 		if (SKIP_TAGS[tag] === 1) return true;
-		const id = attr(el, ID_ARG);
+		const id = attr(el, ['id']);
 		if (id && JUNK_PATTERN.test(id)) return true;
-		const cls = attr(el, CLASS_ARG);
+		const cls = attr(el, ['class']);
 		if (cls && JUNK_PATTERN.test(cls)) return true;
-		const role = attr(el, ROLE_ARG);
+		const role = attr(el, ['role']);
 		if (role && JUNK_PATTERN.test(role)) return true;
-		const label = attr(el, ARIA_LABEL_ARG);
+		const label = attr(el, ['aria-label']);
 		if (label && JUNK_PATTERN.test(label)) return true;
 		// Never replace containers holding semantic content or video players
-		if (hasAny(el, SEMANTIC_ARG)) return true;
+		if (hasAny(el, ['article,main,video,form'])) return true;
 		const text = String(
 			Reflect.apply(natives.textContent, el, EMPTY) || '',
 		).trim();
@@ -282,13 +269,13 @@ export function createAdReplace(
 		// Check computed style for fixed fullscreen overlays (including display:none)
 		const cs = csOf(el);
 		if (cs) {
-			const pos = Reflect.apply(natives.getPropertyValue, cs, POSITION_ARG);
+			const pos = Reflect.apply(natives.getPropertyValue, cs, ['position']);
 			if (pos === 'fixed') {
 				const cw = parseFloat(
-					String(Reflect.apply(natives.getPropertyValue, cs, WIDTH_ARG) || ''),
+					String(Reflect.apply(natives.getPropertyValue, cs, ['width']) || ''),
 				);
 				const ch = parseFloat(
-					String(Reflect.apply(natives.getPropertyValue, cs, HEIGHT_ARG) || ''),
+					String(Reflect.apply(natives.getPropertyValue, cs, ['height']) || ''),
 				);
 				const r = cw > 0 && ch > 0 ? { width: cw, height: ch } : rectOf(el);
 				if (r.width >= vpWidth * 0.4 && r.height >= vpHeight * 0.4) return true;
@@ -310,7 +297,7 @@ export function createAdReplace(
 		rectOf: (node: Element) => DOMRect,
 		csOf: (node: Element) => CSSStyleDeclaration | null,
 	): IabSlot | null => {
-		const explicit = attr(el, SIZE_ARG);
+		const explicit = attr(el, ['data-stomp-ad-size']);
 		if (explicit) {
 			const m = SIZE_ATTR.exec(explicit.trim());
 			if (m) {
@@ -326,15 +313,15 @@ export function createAdReplace(
 		if (style) {
 			const sw = parseFloat(
 				String(
-					Reflect.apply(natives.getPropertyValue, style, WIDTH_ARG) ||
-						Reflect.apply(natives.getPropertyValue, style, MIN_WIDTH_ARG) ||
+					Reflect.apply(natives.getPropertyValue, style, ['width']) ||
+						Reflect.apply(natives.getPropertyValue, style, ['min-width']) ||
 						'',
 				),
 			);
 			const sh = parseFloat(
 				String(
-					Reflect.apply(natives.getPropertyValue, style, HEIGHT_ARG) ||
-						Reflect.apply(natives.getPropertyValue, style, MIN_HEIGHT_ARG) ||
+					Reflect.apply(natives.getPropertyValue, style, ['height']) ||
+						Reflect.apply(natives.getPropertyValue, style, ['min-height']) ||
 						'',
 				),
 			);
@@ -347,7 +334,7 @@ export function createAdReplace(
 				if (!w) {
 					const cw = parseFloat(
 						String(
-							Reflect.apply(natives.getPropertyValue, cs, WIDTH_ARG) || '',
+							Reflect.apply(natives.getPropertyValue, cs, ['width']) || '',
 						),
 					);
 					if (Number.isFinite(cw) && cw >= 120) {
@@ -355,7 +342,7 @@ export function createAdReplace(
 					} else {
 						const cmw = parseFloat(
 							String(
-								Reflect.apply(natives.getPropertyValue, cs, MIN_WIDTH_ARG) ||
+								Reflect.apply(natives.getPropertyValue, cs, ['min-width']) ||
 									'',
 							),
 						);
@@ -365,7 +352,7 @@ export function createAdReplace(
 				if (!h) {
 					const ch = parseFloat(
 						String(
-							Reflect.apply(natives.getPropertyValue, cs, HEIGHT_ARG) || '',
+							Reflect.apply(natives.getPropertyValue, cs, ['height']) || '',
 						),
 					);
 					if (Number.isFinite(ch) && ch > 0) {
@@ -373,7 +360,7 @@ export function createAdReplace(
 					} else {
 						const cmh = parseFloat(
 							String(
-								Reflect.apply(natives.getPropertyValue, cs, MIN_HEIGHT_ARG) ||
+								Reflect.apply(natives.getPropertyValue, cs, ['min-height']) ||
 									'',
 							),
 						);
@@ -412,11 +399,11 @@ export function createAdReplace(
 			const cs = csOf(p);
 			if (!cs) continue;
 			const disp = String(
-				Reflect.apply(natives.getPropertyValue, cs, DISPLAY_ARG) || '',
+				Reflect.apply(natives.getPropertyValue, cs, ['display']) || '',
 			);
 			if (disp === 'none') return true;
 			const vis = String(
-				Reflect.apply(natives.getPropertyValue, cs, VISIBILITY_ARG) || '',
+				Reflect.apply(natives.getPropertyValue, cs, ['visibility']) || '',
 			);
 			if (vis === 'hidden') return true;
 		}
@@ -663,7 +650,7 @@ export function createAdReplace(
 					p,
 				]) as CSSStyleDeclaration;
 				const disp = String(
-					Reflect.apply(natives.getPropertyValue, cs, DISPLAY_ARG) || '',
+					Reflect.apply(natives.getPropertyValue, cs, ['display']) || '',
 				);
 				if (disp === 'none' && parentOf(p)) anchor = p;
 			} catch {

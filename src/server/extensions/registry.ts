@@ -11,7 +11,6 @@
 // which it installs the rulesets into and whose state it keeps).
 import { encodeBase64 } from '../../base64';
 import { utf8Bytes } from '../../byteString';
-import { fastCanonicalOrigin, fastHttpStripHash } from '../../urlShape';
 import {
 	ACTION_COMMANDS,
 	ACTION_DESCRIPTION,
@@ -53,6 +52,7 @@ import {
 	type World,
 } from '../../extensions/types';
 import { EXTENSION_BUS_PREFIX } from '../../transport/messages';
+import { fastCanonicalOrigin, fastHttpStripHash } from '../../urlShape';
 import type Cookies from '../Cookies';
 import type { DnrExtension, DnrHost } from '../dnr';
 import {
@@ -2540,17 +2540,19 @@ export class ExtensionRegistry {
 			if (keys === null || keys === undefined) return copy(data);
 			const out: Record<string, unknown> = Object.create(null);
 			if (typeof keys === 'string') {
-				if (Object.hasOwn(data, keys)) out[keys] = copy(data[keys]);
+				if (Object.prototype.hasOwnProperty.call(data, keys))
+					out[keys] = copy(data[keys]);
 			} else if (Array.isArray(keys)) {
 				for (const key of keys) {
 					const k = String(key);
-					if (Object.hasOwn(data, k)) out[k] = copy(data[k]);
+					if (Object.prototype.hasOwnProperty.call(data, k))
+						out[k] = copy(data[k]);
 				}
 			} else if (typeof keys === 'object') {
 				const keyRec = keys as Record<string, unknown>;
 				for (const key in keyRec) {
-					if (!Object.hasOwn(keyRec, key)) continue;
-					out[key] = Object.hasOwn(data, key)
+					if (!Object.prototype.hasOwnProperty.call(keyRec, key)) continue;
+					out[key] = Object.prototype.hasOwnProperty.call(data, key)
 						? copy(data[key])
 						: copy(keyRec[key]);
 				}
@@ -2591,11 +2593,13 @@ export class ExtensionRegistry {
 					);
 				const itemRec = items as Record<string, unknown>;
 				for (const key in itemRec) {
-					if (!Object.hasOwn(itemRec, key)) continue;
+					if (!Object.prototype.hasOwnProperty.call(itemRec, key)) continue;
 					const value = itemRec[key];
 					if (value === undefined) continue;
 					const next = copy(value);
-					const previous = Object.hasOwn(data, key) ? data[key] : undefined;
+					const previous = Object.prototype.hasOwnProperty.call(data, key)
+						? data[key]
+						: undefined;
 					if (
 						(previous === next &&
 							(typeof next !== 'object' || next === null)) ||
@@ -2622,7 +2626,7 @@ export class ExtensionRegistry {
 				write();
 				for (const key of Array.isArray(args[0]) ? args[0] : [args[0]]) {
 					const name = String(key);
-					if (!Object.hasOwn(data, name)) continue;
+					if (!Object.prototype.hasOwnProperty.call(data, name)) continue;
 					changes[name] = { oldValue: data[name] };
 					delete data[name];
 					removed.push(name);
