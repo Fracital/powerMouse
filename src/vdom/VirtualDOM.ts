@@ -5479,8 +5479,6 @@ const SUPPORTED_CSS_STYLE_PROPERTIES = new Set([
 	'zoom',
 ]);
 
-const VDOM_IMPORTANT_SUFFIX_RE = /\s*!important\s*$/i;
-
 function isCssWs(code: number): boolean {
 	return (
 		code === 32 ||
@@ -5522,9 +5520,15 @@ function readRawStyleProp(lowerRaw: string, prop: string): string {
 		while (end > valStart && isCssWs(lowerRaw.charCodeAt(end - 1))) end--;
 		if (valStart >= end) return '';
 		const val = lowerRaw.slice(valStart, end);
-		return val.includes('!')
-			? val.replace(VDOM_IMPORTANT_SUFFIX_RE, '').trim()
-			: val;
+		if (val.length >= 10 && val.endsWith('important')) {
+			let p = val.length - 10;
+			while (p >= 0 && isCssWs(val.charCodeAt(p))) p--;
+			if (p >= 0 && val.charCodeAt(p) === 33) {
+				while (p > 0 && isCssWs(val.charCodeAt(p - 1))) p--;
+				return val.slice(0, p);
+			}
+		}
+		return val;
 	}
 	return '';
 }

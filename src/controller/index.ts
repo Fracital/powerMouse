@@ -5963,9 +5963,18 @@ export class StompController extends EventTarget {
 	}
 	#directCookieId(domain: string, path: string, name: string): string {
 		// Match cookieID() in src/server/Cookies.ts so SW and worker mode share records.
-		return [domain, path, name]
-			.map((value) => JSON.stringify(value))
-			.join('@@');
+		const isPlain = (s: string): boolean => {
+			for (let i = 0; i < s.length; i++) {
+				const c = s.charCodeAt(i);
+				if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+					return false;
+			}
+			return true;
+		};
+		if (isPlain(domain) && isPlain(path) && isPlain(name)) {
+			return `"${domain}"@@"${path}"@@"${name}"`;
+		}
+		return `${JSON.stringify(domain)}@@${JSON.stringify(path)}@@${JSON.stringify(name)}`;
 	}
 	#openDirectCookieDB(): Promise<IDBDatabase | null> {
 		if (this.#directCookiesDb) return Promise.resolve(this.#directCookiesDb);

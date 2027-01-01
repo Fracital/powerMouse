@@ -744,10 +744,12 @@ function isIpv4Loopback(ip: string): boolean {
  * (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`).
  */
 export function isLoopbackHost(host: string): boolean {
+	if (host === 'localhost' || host === '127.0.0.1' || host === '::1')
+		return true;
 	const h = normalizeHostname(host);
 	if (!h) return false;
 	if (h === 'localhost' || h.endsWith('.localhost')) return true;
-	if (isIpv4Loopback(h)) return true;
+	if (h.length >= 9 && h.charCodeAt(0) === 49 && isIpv4Loopback(h)) return true;
 	if (h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
 	if (h.startsWith('::ffff:')) {
 		return isIpv4Loopback(h.slice('::ffff:'.length));
