@@ -2823,16 +2823,29 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 				'InvalidStateError',
 			);
 		}
-		const val = String(value);
-		for (let i = 0; i < val.length; i++) {
-			if (val.charCodeAt(i) > 0xff) {
+		const nameStr = String(name);
+		if (!HEADER_NAME_RE.test(nameStr)) {
+			throw new VirtualDOMException(
+				`Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '${nameStr}' is not a valid HTTP header field name.`,
+				'SyntaxError',
+			);
+		}
+		const valueStr = String(value);
+		for (let i = 0; i < valueStr.length; i++) {
+			if (valueStr.charCodeAt(i) > 0xff) {
 				throw new TypeError(
-					`Failed to execute 'setRequestHeader' on 'XMLHttpRequest': String contains non ISO-8859-1 code point.`,
+					`Failed to execute 'setRequestHeader' on 'XMLHttpRequest': Value is not a valid ByteString.`,
 				);
 			}
 		}
-		if (isForbiddenXhrRequestHeader(String(name))) return;
-		this.#requestHeaders.append(name, val);
+		if (/[\0\r\n]/.test(valueStr)) {
+			throw new VirtualDOMException(
+				`Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '${valueStr}' is not a valid HTTP header field value.`,
+				'SyntaxError',
+			);
+		}
+		if (isForbiddenXhrRequestHeader(nameStr)) return;
+		this.#requestHeaders.append(nameStr, valueStr);
 	}
 
 	overrideMimeType(mime: string): void {
