@@ -3143,6 +3143,24 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 			const resettable = el as unknown as { _reset?: () => void };
 			if (typeof resettable._reset === 'function') {
 				resettable._reset();
+			} else if (el.localName === 'select') {
+				const raw = el as unknown as {
+					_liveSelectedIndexExplicit?: boolean;
+					options?: VirtualElement[];
+				};
+				raw._liveSelectedIndexExplicit = false;
+				const opts = raw.options ?? [];
+				for (const opt of opts) {
+					const rawOpt = opt as unknown as {
+						_liveSelectedDirty?: boolean;
+						_liveSelected?: boolean;
+						_invalidateStyleState?: () => void;
+					};
+					const prev = opt.selected;
+					rawOpt._liveSelectedDirty = false;
+					rawOpt._liveSelected = false;
+					if (prev !== opt.selected) rawOpt._invalidateStyleState?.();
+				}
 			}
 		}
 	}
@@ -4117,8 +4135,15 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	}
 
 	private _optExplicitSelected(opt: VirtualHTMLOptionElement): boolean {
-		return typeof opt._hasExplicitSelected === 'function'
-			? opt._hasExplicitSelected()
+		if (typeof opt._hasExplicitSelected === 'function') {
+			return opt._hasExplicitSelected();
+		}
+		const rawOpt = opt as unknown as {
+			_liveSelectedDirty?: boolean;
+			_liveSelected?: boolean;
+		};
+		return rawOpt._liveSelectedDirty
+			? Boolean(rawOpt._liveSelected)
 			: opt.hasAttribute('selected');
 	}
 
@@ -4180,7 +4205,15 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		if (typeof opt._setSelectedInternal === 'function') {
 			opt._setSelectedInternal(selected);
 		} else {
-			setBooleanAttribute(opt, 'selected', selected);
+			const rawOpt = opt as unknown as {
+				_liveSelectedDirty?: boolean;
+				_liveSelected?: boolean;
+				_invalidateStyleState?: () => void;
+			};
+			const prev = opt.selected;
+			rawOpt._liveSelectedDirty = true;
+			rawOpt._liveSelected = selected;
+			if (prev !== selected) rawOpt._invalidateStyleState?.();
 		}
 	}
 
@@ -4314,7 +4347,19 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	_reset(): void {
 		this._explicitNoneSelected = false;
 		for (const opt of this.options) {
-			opt._reset();
+			if (typeof opt._reset === 'function') {
+				opt._reset();
+			} else {
+				const rawOpt = opt as unknown as {
+					_liveSelectedDirty?: boolean;
+					_liveSelected?: boolean;
+					_invalidateStyleState?: () => void;
+				};
+				const prev = opt.selected;
+				rawOpt._liveSelectedDirty = false;
+				rawOpt._liveSelected = false;
+				if (prev !== opt.selected) rawOpt._invalidateStyleState?.();
+			}
 		}
 	}
 }
