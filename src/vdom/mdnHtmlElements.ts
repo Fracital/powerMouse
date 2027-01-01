@@ -5686,11 +5686,182 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 		return tbody;
 	}
 
+	private _locateRowLast(): {
+		count: number;
+		target: VirtualHTMLElement | null;
+		last: VirtualHTMLElement | null;
+	} {
+		const topChildren = this._childNodes;
+		let hasHead = false;
+		let hasBodyOrRow = false;
+		for (let i = topChildren.length - 1; i >= 0; i--) {
+			const child = topChildren[i];
+			if (child.nodeType !== 1) continue;
+			const tag = (child as VirtualHTMLElement).localName;
+			if (tag === 'tfoot') {
+				const kids = child._childNodes;
+				for (let j = kids.length - 1; j >= 0; j--) {
+					const tr = kids[j];
+					if (
+						tr.nodeType === 1 &&
+						(tr as VirtualHTMLElement).localName === 'tr'
+					) {
+						return {
+							count: 1,
+							target: null,
+							last: tr as VirtualHTMLElement,
+						};
+					}
+				}
+			} else if (tag === 'tbody' || tag === 'tr') {
+				hasBodyOrRow = true;
+			} else if (tag === 'thead') {
+				hasHead = true;
+			}
+		}
+		if (hasBodyOrRow) {
+			for (let i = topChildren.length - 1; i >= 0; i--) {
+				const child = topChildren[i];
+				if (child.nodeType !== 1) continue;
+				const tag = (child as VirtualHTMLElement).localName;
+				if (tag === 'tbody') {
+					const kids = child._childNodes;
+					for (let j = kids.length - 1; j >= 0; j--) {
+						const tr = kids[j];
+						if (
+							tr.nodeType === 1 &&
+							(tr as VirtualHTMLElement).localName === 'tr'
+						) {
+							return {
+								count: 1,
+								target: null,
+								last: tr as VirtualHTMLElement,
+							};
+						}
+					}
+				} else if (tag === 'tr') {
+					return {
+						count: 1,
+						target: null,
+						last: child as VirtualHTMLElement,
+					};
+				}
+			}
+		}
+		if (hasHead) {
+			for (let i = topChildren.length - 1; i >= 0; i--) {
+				const child = topChildren[i];
+				if (child.nodeType !== 1) continue;
+				if ((child as VirtualHTMLElement).localName !== 'thead') continue;
+				const kids = child._childNodes;
+				for (let j = kids.length - 1; j >= 0; j--) {
+					const tr = kids[j];
+					if (
+						tr.nodeType === 1 &&
+						(tr as VirtualHTMLElement).localName === 'tr'
+					) {
+						return {
+							count: 1,
+							target: null,
+							last: tr as VirtualHTMLElement,
+						};
+					}
+				}
+			}
+		}
+		return { count: 0, target: null, last: null };
+	}
+
+	private _locateRowWithSections(targetIdx: number): {
+		count: number;
+		target: VirtualHTMLElement | null;
+		last: VirtualHTMLElement | null;
+	} {
+		const topChildren = this._childNodes;
+		let count = 0;
+		let target: VirtualHTMLElement | null = null;
+		let last: VirtualHTMLElement | null = null;
+		let hasFoot = false;
+		// Phase 1: thead rows.
+		for (let i = 0; i < topChildren.length; i++) {
+			const child = topChildren[i];
+			if (child.nodeType !== 1) continue;
+			const tag = (child as VirtualHTMLElement).localName;
+			if (tag === 'tfoot') {
+				hasFoot = true;
+				continue;
+			}
+			if (tag !== 'thead') continue;
+			const kids = child._childNodes;
+			for (let j = 0; j < kids.length; j++) {
+				const tr = kids[j];
+				if (
+					tr.nodeType === 1 &&
+					(tr as VirtualHTMLElement).localName === 'tr'
+				) {
+					const el = tr as VirtualHTMLElement;
+					if (count === targetIdx) target = el;
+					last = el;
+					count++;
+				}
+			}
+		}
+		// Phase 2: tbody and direct tr rows.
+		for (let i = 0; i < topChildren.length; i++) {
+			const child = topChildren[i];
+			if (child.nodeType !== 1) continue;
+			const tag = (child as VirtualHTMLElement).localName;
+			if (tag === 'tbody') {
+				const kids = child._childNodes;
+				for (let j = 0; j < kids.length; j++) {
+					const tr = kids[j];
+					if (
+						tr.nodeType === 1 &&
+						(tr as VirtualHTMLElement).localName === 'tr'
+					) {
+						const el = tr as VirtualHTMLElement;
+						if (count === targetIdx) target = el;
+						last = el;
+						count++;
+					}
+				}
+			} else if (tag === 'tr') {
+				const el = child as VirtualHTMLElement;
+				if (count === targetIdx) target = el;
+				last = el;
+				count++;
+			}
+		}
+		// Phase 3: tfoot rows.
+		if (hasFoot) {
+			for (let i = 0; i < topChildren.length; i++) {
+				const child = topChildren[i];
+				if (child.nodeType !== 1) continue;
+				if ((child as VirtualHTMLElement).localName !== 'tfoot') continue;
+				const kids = child._childNodes;
+				for (let j = 0; j < kids.length; j++) {
+					const tr = kids[j];
+					if (
+						tr.nodeType === 1 &&
+						(tr as VirtualHTMLElement).localName === 'tr'
+					) {
+						const el = tr as VirtualHTMLElement;
+						if (count === targetIdx) target = el;
+						last = el;
+						count++;
+					}
+				}
+			}
+		}
+		return { count, target, last };
+	}
+
 	private _locateRow(targetIdx: number): {
 		count: number;
 		target: VirtualHTMLElement | null;
 		last: VirtualHTMLElement | null;
 	} {
+		if (targetIdx === -1) return this._locateRowLast();
 		const topChildren = this._childNodes;
 		let count = 0;
 		let target: VirtualHTMLElement | null = null;
@@ -5728,13 +5899,7 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 		if (!hasHeadOrFoot) {
 			return { count, target, last };
 		}
-		const allRows = this.rows;
-		const len = allRows.length;
-		return {
-			count: len,
-			target: targetIdx >= 0 && targetIdx < len ? allRows[targetIdx] : null,
-			last: len > 0 ? allRows[len - 1] : null,
-		};
+		return this._locateRowWithSections(targetIdx);
 	}
 
 	insertRow(index = -1): VirtualHTMLElement {
