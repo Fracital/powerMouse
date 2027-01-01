@@ -4,14 +4,17 @@ import { encodeBase64 } from '../base64';
 import { digestBytes } from '../sha';
 import { base64Standard, type Algorithm } from '../sri';
 
-const STRENGTH: Record<Algorithm, number> = { sha256: 1, sha384: 2, sha512: 3 };
 const SUBTLE_NAMES: Record<Algorithm, string> = {
 	sha256: 'SHA-256',
 	sha384: 'SHA-384',
 	sha512: 'SHA-512',
 };
 
-const PART_RE = /^(256|384|512)-([A-Za-z0-9_-]+)$/;
+const B64U_CHAR = new Uint8Array(128);
+for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-') {
+	B64U_CHAR[ch.charCodeAt(0)] = 1;
+}
+const ALG_BY_RANK: Algorithm[] = ['sha256', 'sha256', 'sha384', 'sha512'];
 
 /**
  * Whether `bytes` match a route's mark, as the browser decides (the SRI
@@ -23,30 +26,45 @@ export async function integrityHolds(
 	mark: string,
 ): Promise<boolean> {
 	if (!mark) return true;
-	let strongest: Algorithm | undefined;
 	let strongestRank = 0;
 	let digests: string[] | undefined;
-	for (let start = 0; start < mark.length;) {
+	const len = mark.length;
+	for (let start = 0; start < len;) {
 		const dot = mark.indexOf('.', start);
-		if (dot !== start) {
-			const part = dot === -1 ? mark.slice(start) : mark.slice(start, dot);
-			const match = PART_RE.exec(part);
-			if (match) {
-				const algorithm = `sha${match[1]}` as Algorithm;
-				const rank = STRENGTH[algorithm];
-				if (rank > strongestRank) {
-					strongest = algorithm;
-					strongestRank = rank;
-					digests = [base64Standard(match[2])];
-				} else if (rank === strongestRank && digests) {
-					digests.push(base64Standard(match[2]));
+		const end = dot === -1 ? len : dot;
+		if (end - start >= 5 && mark.charCodeAt(start + 3) === 45) {
+			const c0 = mark.charCodeAt(start);
+			const c1 = mark.charCodeAt(start + 1);
+			const c2 = mark.charCodeAt(start + 2);
+			let rank = 0;
+			if (c0 === 50 && c1 === 53 && c2 === 54) rank = 1;
+			else if (c0 === 51 && c1 === 56 && c2 === 52) rank = 2;
+			else if (c0 === 53 && c1 === 49 && c2 === 50) rank = 3;
+			if (rank !== 0 && rank >= strongestRank) {
+				let ok = true;
+				for (let i = start + 4; i < end; i++) {
+					const c = mark.charCodeAt(i);
+					if (c >= 128 || !B64U_CHAR[c]) {
+						ok = false;
+						break;
+					}
+				}
+				if (ok) {
+					const b64 = base64Standard(mark.slice(start + 4, end));
+					if (rank > strongestRank) {
+						strongestRank = rank;
+						digests = [b64];
+					} else if (digests) {
+						digests.push(b64);
+					}
 				}
 			}
 		}
 		if (dot === -1) break;
 		start = dot + 1;
 	}
-	if (!strongest || !digests) return true;
+	if (strongestRank === 0 || !digests) return true;
+	const strongest = ALG_BY_RANK[strongestRank];
 	const subtle = globalThis.crypto?.subtle;
 	let actual: string;
 	if (subtle) {
