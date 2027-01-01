@@ -5554,6 +5554,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	declare private _animations: VirtualAnimation[] | null;
 	/** @internal */
 	declare _inlineGeom: InlineGeometryState | null;
+	/** @internal */
+	declare _zeroGeomVer: number;
 
 	constructor(
 		ownerDocument: VirtualDocument,
@@ -7446,6 +7448,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			// sync when syncLayout is null.
 			if (
 				this.isConnected &&
+				this._ownerDocument?._hasGeometryReader &&
 				BLOCK_GEOM_FALLBACK_TAGS.has(this.localName) &&
 				this.style.getPropertyValue('display') !== 'none' &&
 				this.style.getPropertyValue('display') !== 'inline'
@@ -7491,6 +7494,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 						scrollHeight: 0,
 					};
 				}
+			}
+			if (
+				this._ownerDocument &&
+				this._inlineGeom === null &&
+				this.localName !== 'html' &&
+				this.localName !== 'body'
+			) {
+				this._zeroGeomVer = this._ownerDocument._layoutMutationVersion;
 			}
 			return null;
 		}
@@ -8353,6 +8364,7 @@ Object.assign(VirtualElement.prototype, {
 	_scrollEventQueued: false,
 	_animations: null,
 	_inlineGeom: null,
+	_zeroGeomVer: -1,
 });
 
 export interface VirtualDocumentOptions {
@@ -8980,6 +8992,11 @@ export class VirtualDocument extends VirtualNode {
 		}
 	}
 
+	/** @internal */
+	get _hasGeometryReader(): boolean {
+		return this.geometryReader !== null;
+	}
+
 	/** @internal Direct host-measured geometry read without `_applySameTickGeometry` recursion. */
 	_readMeasuredGeometry(nodeId: number): VirtualGeometryMetrics | null {
 		return this.geometryReader ? this.geometryReader(nodeId) : null;
@@ -8990,6 +9007,13 @@ export class VirtualDocument extends VirtualNode {
 		const base = this.geometryReader ? this.geometryReader(nodeId) : null;
 		const node = this.getNodeById(nodeId);
 		if (node instanceof VirtualElement) {
+			if (
+				base === null &&
+				node._inlineGeom === null &&
+				node._zeroGeomVer === this._layoutMutationVersion
+			) {
+				return null;
+			}
 			return node._applySameTickGeometry(base);
 		}
 		return base;
