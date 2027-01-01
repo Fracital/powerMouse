@@ -4062,21 +4062,51 @@ export interface VirtualWorkerOptions {
 const STRUCTURED_MSG_CODEC_SOURCE = `
 (function createStructuredMsgCodec() {
 	const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	const B64_CODES = new Uint8Array(64);
 	const B64_LUT = new Uint8Array(128);
-	for (let i = 0; i < B64_CHARS.length; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i;
+	for (let i = 0; i < B64_CHARS.length; i++) {
+		const code = B64_CHARS.charCodeAt(i);
+		B64_CODES[i] = code;
+		B64_LUT[code] = i;
+	}
+	const B64_DECODER = typeof TextDecoder === 'function' ? new TextDecoder('ascii') : null;
 	function bytesToBase64(bytes) {
-		let out = '';
 		const len = bytes.length;
-		for (let i = 0; i < len; i += 3) {
+		if (len === 0) return '';
+		const rem = len % 3;
+		const full = len - rem;
+		const outLen = ((len + 2) / 3 | 0) * 4;
+		const out = new Uint8Array(outLen);
+		let o = 0;
+		for (let i = 0; i < full; i += 3) {
 			const b0 = bytes[i];
-			const b1 = i + 1 < len ? bytes[i + 1] : 0;
-			const b2 = i + 2 < len ? bytes[i + 2] : 0;
-			out += B64_CHARS[b0 >> 2];
-			out += B64_CHARS[((b0 & 3) << 4) | (b1 >> 4)];
-			out += i + 1 < len ? B64_CHARS[((b1 & 15) << 2) | (b2 >> 6)] : '=';
-			out += i + 2 < len ? B64_CHARS[b2 & 63] : '=';
+			const b1 = bytes[i + 1];
+			const b2 = bytes[i + 2];
+			out[o++] = B64_CODES[b0 >> 2];
+			out[o++] = B64_CODES[((b0 & 3) << 4) | (b1 >> 4)];
+			out[o++] = B64_CODES[((b1 & 15) << 2) | (b2 >> 6)];
+			out[o++] = B64_CODES[b2 & 63];
 		}
-		return out;
+		if (rem === 1) {
+			const b0 = bytes[full];
+			out[o++] = B64_CODES[b0 >> 2];
+			out[o++] = B64_CODES[(b0 & 3) << 4];
+			out[o++] = 61;
+			out[o] = 61;
+		} else if (rem === 2) {
+			const b0 = bytes[full];
+			const b1 = bytes[full + 1];
+			out[o++] = B64_CODES[b0 >> 2];
+			out[o++] = B64_CODES[((b0 & 3) << 4) | (b1 >> 4)];
+			out[o++] = B64_CODES[(b1 & 15) << 2];
+			out[o] = 61;
+		}
+		if (B64_DECODER !== null) return B64_DECODER.decode(out);
+		let s = '';
+		for (let i = 0; i < outLen; i += 0x2000) {
+			s += String.fromCharCode.apply(null, out.subarray(i, Math.min(i + 0x2000, outLen)));
+		}
+		return s;
 	}
 	function base64ToBytes(str) {
 		const len = str.length;
