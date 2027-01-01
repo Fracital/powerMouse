@@ -157,11 +157,21 @@ function encodeUtf8(input: string): Uint8Array {
 	return new Uint8Array(out);
 }
 
+const HOST_TEXT_ENCODER =
+	typeof globalThis.TextEncoder === 'function'
+		? new globalThis.TextEncoder()
+		: null;
+const HOST_TEXT_DECODER_UTF8 =
+	typeof globalThis.TextDecoder === 'function'
+		? new globalThis.TextDecoder('utf-8')
+		: null;
+
 export class VirtualTextEncoder {
 	readonly encoding = 'utf-8';
 
 	encode(input = ''): Uint8Array {
-		return encodeUtf8(String(input));
+		const str = String(input);
+		return HOST_TEXT_ENCODER ? HOST_TEXT_ENCODER.encode(str) : encodeUtf8(str);
 	}
 
 	encodeInto(
@@ -333,6 +343,15 @@ export class VirtualTextDecoder {
 
 		try {
 			if (this.encoding === 'utf-8') {
+				if (
+					HOST_TEXT_DECODER_UTF8 &&
+					!stream &&
+					!this.fatal &&
+					!this.ignoreBOM &&
+					!this.#bomSeen
+				) {
+					return HOST_TEXT_DECODER_UTF8.decode(combined);
+				}
 				return this.#decodeUtf8(combined, stream);
 			}
 			if (this.encoding === 'windows-1252') {
