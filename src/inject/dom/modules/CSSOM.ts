@@ -14,6 +14,65 @@ import DOMAttributesModule from './DOMAttributes';
 
 const EMPTY: unknown[] = [];
 
+/**
+ * Returns the end offset of a canonical lowercase http/https origin
+ * (`http://host` or `https://host`) in `url`, or -1 when `url` has a port,
+ * uppercase scheme/host, userinfo, IPv4/numeric/hex host, or invalid syntax.
+ */
+export function canonicalOriginEnd(url: string): number {
+	let start: number;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	else return -1;
+	const len = url.length;
+	let i = start;
+	let lastLabelStart = start;
+	let prevDot = false;
+	while (i < len) {
+		const c = url.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) {
+			if (i === start || prevDot) return -1;
+			prevDot = true;
+			lastLabelStart = i + 1;
+			i++;
+			continue;
+		}
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			(c === 45 && i > start && !prevDot)
+		) {
+			prevDot = false;
+			i++;
+			continue;
+		}
+		return -1;
+	}
+	if (i === start || prevDot) return -1;
+	const firstOfLast = url.charCodeAt(lastLabelStart);
+	if (firstOfLast < 97 || firstOfLast > 122) return -1;
+	return i;
+}
+
+/**
+ * Compares `url`'s origin against a canonical `origin` string without
+ * allocating a URL instance on lowercase http/https DNS hosts. Returns null
+ * when `url` is non-canonical and needs `new URL(url).origin`.
+ */
+export function matchesCanonicalOrigin(
+	url: string,
+	origin: string,
+): boolean | null {
+	const end = canonicalOriginEnd(url);
+	if (end === -1) return null;
+	if (end !== origin.length) return false;
+	for (let i = 0; i < end; i++) {
+		if (url.charCodeAt(i) !== origin.charCodeAt(i)) return false;
+	}
+	return true;
+}
+
 // the FontFace of the realm the bundle was evaluated in, before any hook: the
 // realm whose fetch a document with no controlled ancestor of its own (a
 // popup the opener injected) goes through (see Client.routedFetch)
@@ -151,12 +210,16 @@ export default class CSSOMModule extends Module<DocumentClient> {
 				if (real === undefined) return false;
 			} else real = unrouteURL(client, href) ?? href;
 			let cross: boolean;
-			try {
-				cross =
-					new URL(real).origin !==
-					(client.opaqueRequests ? 'null' : client.url.url.origin);
-			} catch (error) {
-				return false;
+			const docOrigin = client.opaqueRequests ? 'null' : client.url.url.origin;
+			const matched = matchesCanonicalOrigin(real, docOrigin);
+			if (matched !== null) {
+				cross = !matched;
+			} else {
+				try {
+					cross = new URL(real).origin !== docOrigin;
+				} catch (error) {
+					return false;
+				}
 			}
 			if (!cross) return !!opaqueLoad?.(href);
 			let verdict = true;
