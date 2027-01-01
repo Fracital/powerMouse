@@ -9462,15 +9462,6 @@ export class VirtualDocument extends VirtualNode {
 	private readonly detachedNodesById = new Map<number, WeakRef<VirtualNode>>();
 	private readonly detachedStrongFallback = new Map<number, VirtualNode>();
 	private _hasUnregisteredDetachedChildren = false;
-	private readonly detachedRegistry: FinalizationRegistry<number> | null =
-		typeof FinalizationRegistry === 'function'
-			? new FinalizationRegistry<number>((id) => {
-					const ref = this.detachedNodesById.get(id);
-					if (ref && ref.deref() === undefined) {
-						this.detachedNodesById.delete(id);
-					}
-				})
-			: null;
 	/** @internal */
 	mutationSink: DocumentMutationSink | null = null;
 	private geometryReader: GeometryReader | null = null;
@@ -9855,7 +9846,11 @@ export class VirtualDocument extends VirtualNode {
 			this.nodesById.set(id, node);
 			return;
 		}
-		if (USE_NATIVE_WEAK_REF && this.detachedNodesById.delete(id)) {
+		if (
+			USE_NATIVE_WEAK_REF &&
+			this.detachedNodesById.size > 0 &&
+			this.detachedNodesById.delete(id)
+		) {
 			// Pruned lazily in _flushPendingDetachedNodes; no FinalizationRegistry unregister.
 		}
 		this.nodesById.set(id, node);
@@ -10575,7 +10570,6 @@ export class VirtualDocument extends VirtualNode {
 				prevDoc.nodesById.delete(n.nodeId);
 				prevDoc.detachedNodesById.delete(n.nodeId);
 				prevDoc.detachedStrongFallback.delete(n.nodeId);
-				prevDoc.detachedRegistry?.unregister(n);
 				if (n instanceof VirtualElement && n.id) {
 					prevDoc._updateIdIndex(n, n.id, null);
 				}
@@ -10644,7 +10638,6 @@ export class VirtualDocument extends VirtualNode {
 								oldDoc.nodesById.delete(inertNode.nodeId);
 								oldDoc.detachedNodesById.delete(inertNode.nodeId);
 								oldDoc.detachedStrongFallback.delete(inertNode.nodeId);
-								oldDoc.detachedRegistry?.unregister(inertNode);
 								if (inertNode instanceof VirtualElement && inertNode.id) {
 									oldDoc._updateIdIndex(inertNode, inertNode.id, null);
 								}
@@ -11317,7 +11310,6 @@ export class VirtualDocument extends VirtualNode {
 		for (const ref of this.detachedNodesById.values()) {
 			const node = ref.deref();
 			if (node) {
-				this.detachedRegistry?.unregister(node);
 				cleanupNode(node);
 			}
 		}
