@@ -241,3 +241,93 @@ test('drawImage scaled ixLut copy, destination-out, and destination-in u32 fast 
 		);
 	}
 });
+
+test('drawImage rotated copy, destination-out, and lighter u32 fast paths match inverse-mapped _blendPixel', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const cw = 96;
+	const ch = 72;
+	const sw = 24;
+	const sh = 18;
+
+	const src = new VirtualOffscreenCanvas(sw, sh);
+	const sCtx = src.getContext('2d');
+	sCtx.fillStyle = '#e05030';
+	sCtx.fillRect(0, 0, 8, 9);
+	sCtx.fillStyle = 'rgba(40, 180, 230, 0.5)';
+	sCtx.fillRect(8, 0, 8, 18);
+	const sBufRaw = src.getPixelBuffer();
+	for (let y = 9; y < 18; y++) {
+		for (let x = 0; x < 8; x++) {
+			const off = (y * sw + x) * 4;
+			sBufRaw[off] = 200;
+			sBufRaw[off + 1] = 100;
+			sBufRaw[off + 2] = 50;
+			sBufRaw[off + 3] = 1;
+		}
+	}
+
+	const cases = [
+		{ op: 'copy', ga: 1, clip: false },
+		{ op: 'copy', ga: 1, clip: true },
+		{ op: 'destination-out', ga: 1, clip: false },
+		{ op: 'destination-out', ga: 0.5, clip: true },
+		{ op: 'lighter', ga: 1, clip: false },
+		{ op: 'lighter', ga: 0.5, clip: true },
+	];
+
+	for (const tc of cases) {
+		const make = () => {
+			const c = new VirtualOffscreenCanvas(cw, ch);
+			const ctx = c.getContext('2d');
+			ctx.fillStyle = '#224466';
+			ctx.fillRect(28, 0, 28, ch);
+			ctx.fillStyle = 'rgba(200, 100, 50, 0.45)';
+			ctx.fillRect(56, 0, 40, ch);
+			if (tc.clip) {
+				ctx.beginPath();
+				ctx.rect(14, 10, 62, 48);
+				ctx.clip();
+			}
+			ctx.translate(48, 36);
+			ctx.rotate(0.4);
+			ctx.globalCompositeOperation = tc.op;
+			ctx.globalAlpha = tc.ga;
+			return { c, ctx };
+		};
+
+		const fast = make();
+		fast.ctx.drawImage(src, -20, -14, 40, 28);
+
+		const ref = make();
+		const sBuf = src.getPixelBuffer();
+		const clipMask = ref.ctx._state.clipMask;
+		const inv = ref.ctx._ctmMatrix().inverse();
+		for (let py = 0; py < ch; py++) {
+			for (let px = 0; px < cw; px++) {
+				const pIdx = py * cw + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const tx = px + 0.5;
+				const ty = py + 0.5;
+				const u = (inv.a * tx + inv.c * ty + inv.e + 20) / 40;
+				const v = (inv.b * tx + inv.d * ty + inv.f + 14) / 28;
+				if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+				const ix = Math.floor(u * sw);
+				const iy = Math.floor(v * sh);
+				const sOff = (iy * sw + ix) * 4;
+				ref.ctx._blendPixel(
+					pIdx * 4,
+					sBuf[sOff],
+					sBuf[sOff + 1],
+					sBuf[sOff + 2],
+					(sBuf[sOff + 3] / 255) * tc.ga,
+				);
+			}
+		}
+
+		assert.deepEqual(
+			fast.c.getPixelBuffer(),
+			ref.c.getPixelBuffer(),
+			`rotated ${tc.op} ga=${tc.ga} clip=${tc.clip}`,
+		);
+	}
+});
