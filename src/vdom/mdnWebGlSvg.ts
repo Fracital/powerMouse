@@ -3107,11 +3107,43 @@ export class VirtualWebGLRenderingContext {
 			if (fmt === GL_CONSTANTS.RGBA && srcBytes.length >= rgba.length) {
 				rgba.set(srcBytes.subarray(0, rgba.length));
 			} else if (fmt === GL_CONSTANTS.RGB) {
-				for (let i = 0; i < w * h; i++) {
-					rgba[i * 4] = srcBytes[i * 3] ?? 0;
-					rgba[i * 4 + 1] = srcBytes[i * 3 + 1] ?? 0;
-					rgba[i * 4 + 2] = srcBytes[i * 3 + 2] ?? 0;
-					rgba[i * 4 + 3] = 255;
+				const pixelCount = w * h;
+				const fullCount = Math.min(pixelCount, (srcBytes.length / 3) | 0);
+				if (IS_LITTLE_ENDIAN && (rgba.byteOffset & 3) === 0) {
+					const u32 = new Uint32Array(
+						rgba.buffer,
+						rgba.byteOffset,
+						rgba.byteLength >>> 2,
+					);
+					let s = 0;
+					for (let i = 0; i < fullCount; i++) {
+						u32[i] =
+							(0xff000000 |
+								(srcBytes[s + 2] << 16) |
+								(srcBytes[s + 1] << 8) |
+								srcBytes[s]) >>>
+							0;
+						s += 3;
+					}
+				} else {
+					let s = 0;
+					let d = 0;
+					for (let i = 0; i < fullCount; i++) {
+						rgba[d] = srcBytes[s];
+						rgba[d + 1] = srcBytes[s + 1];
+						rgba[d + 2] = srcBytes[s + 2];
+						rgba[d + 3] = 255;
+						s += 3;
+						d += 4;
+					}
+				}
+				for (let i = fullCount; i < pixelCount; i++) {
+					const s = i * 3;
+					const d = i * 4;
+					rgba[d] = srcBytes[s] ?? 0;
+					rgba[d + 1] = srcBytes[s + 1] ?? 0;
+					rgba[d + 2] = srcBytes[s + 2] ?? 0;
+					rgba[d + 3] = 255;
 				}
 			} else {
 				const copyLen = Math.min(rgba.length, srcBytes.length);
