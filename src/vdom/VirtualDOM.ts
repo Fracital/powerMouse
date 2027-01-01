@@ -12589,6 +12589,7 @@ function parseOrigin(url: string): string {
 			}
 		}
 	}
+	if (!url || url === 'about:blank' || url.indexOf(':') === -1) return 'null';
 	try {
 		const parsed = new URL(url);
 		return parsed.origin === 'null' ? 'null' : parsed.origin;

@@ -11299,7 +11299,9 @@ export function installWorkerDomGlobals(
 				for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
 				return { bytes, contentType };
 			}
-			const decoded = decodeURIComponent(payload);
+			const decoded = payload.includes('%')
+				? decodeURIComponent(payload)
+				: payload;
 			const bytes = sharedUtf8Encoder.encode(decoded);
 			return { bytes, contentType };
 		} catch {

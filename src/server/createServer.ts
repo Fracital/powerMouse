@@ -695,11 +695,16 @@ export default async function createServer(
 	router.routes.set(ECHO_ROUTE_RE, async (request, url) => {
 		if (request.method !== 'POST')
 			return new Response(null, METHOD_NOT_ALLOWED_INIT);
+		const rawType = url.slice(ECHO_ROUTE.length + 2);
 		let type = 'text/plain';
-		try {
-			type = decodeURIComponent(url.slice(ECHO_ROUTE.length + 2));
-		} catch (error) {
-			// not a type: plain text
+		if (rawType.includes('%')) {
+			try {
+				type = decodeURIComponent(rawType);
+			} catch (error) {
+				// not a type: plain text
+			}
+		} else {
+			type = rawType;
 		}
 		return new Response(await request.arrayBuffer(), {
 			headers: { 'content-type': type, 'cache-control': 'no-store' },

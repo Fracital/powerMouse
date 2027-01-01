@@ -715,6 +715,7 @@ function isJavascriptUrl(raw: string): boolean {
 
 function decodeJavascriptUrlBody(raw: string): string {
 	const body = stripAsciiControls(raw).slice('javascript:'.length);
+	if (!body.includes('%')) return body;
 	try {
 		return decodeURIComponent(body);
 	} catch {
@@ -7350,10 +7351,12 @@ export class VdomWorkerRuntime {
 			}
 		}
 		let decoded = payload;
-		try {
-			decoded = decodeURIComponent(payload);
-		} catch {
-			// Keep raw payload if percent-encoding is partial.
+		if (payload.includes('%')) {
+			try {
+				decoded = decodeURIComponent(payload);
+			} catch {
+				// Keep raw payload if percent-encoding is partial.
+			}
 		}
 		return { contentType, bytes: getWorkerTextEncoder().encode(decoded) };
 	}

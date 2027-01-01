@@ -2629,10 +2629,12 @@ function matchPseudo(
 			}
 			if (!rawHash) return false;
 			let decoded = rawHash;
-			try {
-				decoded = decodeURIComponent(rawHash);
-			} catch {
-				// Keep raw fragment when percent-encoding is malformed.
+			if (rawHash.includes('%')) {
+				try {
+					decoded = decodeURIComponent(rawHash);
+				} catch {
+					// Keep raw fragment when percent-encoding is malformed.
+				}
 			}
 			return id === decoded;
 		}

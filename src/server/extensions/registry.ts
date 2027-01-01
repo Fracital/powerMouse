@@ -2142,11 +2142,13 @@ export class ExtensionRegistry {
 		const innerSlash = url.indexOf('/', fileStart);
 		if (innerSlash !== -1 && innerSlash < keyEnd) return url;
 		const key = url.slice(fileStart, keyEnd);
-		let decodedKey: string;
-		try {
-			decodedKey = decodeURIComponent(key);
-		} catch {
-			return url;
+		let decodedKey = key;
+		if (key.includes('%')) {
+			try {
+				decodedKey = decodeURIComponent(key);
+			} catch {
+				return url;
+			}
 		}
 		const entry = this.entriesOf(loaded).find(
 			(candidate) => candidate.key === decodedKey,

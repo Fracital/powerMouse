@@ -303,7 +303,8 @@ function dataResource(
 		if (hasBase64Suffix(match[1])) {
 			body = decodeBase64(match[2]);
 		} else {
-			const text = decodeURIComponent(match[2]);
+			const raw = match[2];
+			const text = raw.includes('%') ? decodeURIComponent(raw) : raw;
 			const len = text.length;
 			body = new Uint8Array(len);
 			if (len >= 64) {

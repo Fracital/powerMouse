@@ -85,6 +85,7 @@ const directoryOf = (url: URL) =>
 	url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1);
 
 const decode = (part: string) => {
+	if (!part.includes('%')) return part;
 	try {
 		return decodeURIComponent(part);
 	} catch (error) {

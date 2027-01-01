@@ -1464,12 +1464,14 @@ function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
 		} catch {
 			return false;
 		}
-	} else {
+	} else if (payload.includes('%')) {
 		try {
 			decoded = decodeURIComponent(payload);
 		} catch {
 			decoded = payload;
 		}
+	} else {
+		decoded = payload;
 	}
 	// Strip ASCII control characters (except tab/newline/CR) before pattern checks.
 	const sanitizedCheck = SVG_CTRL_RE.test(decoded)
