@@ -7,7 +7,6 @@ import ProxyModule from './Proxy';
 
 // taken before the page runs (the sizing reads each value's tag with it)
 const tagOf = Object.prototype.toString;
-const EMPTY: unknown[] = [];
 const QUOTA_METHODS = [
 	['queryUsageAndQuota', 0],
 	['requestQuota', 1],
@@ -124,8 +123,8 @@ export default class StorageEstimateModule extends Module<Client> {
 			(granted: number) =>
 				Reflect.apply(
 					ownEstimate,
-					Reflect.apply(storageOf!, that, EMPTY),
-					EMPTY,
+					Reflect.apply(storageOf!, that, []),
+					[],
 				).then((estimate: StorageEstimate) =>
 					Reflect.apply(
 						success as Function,

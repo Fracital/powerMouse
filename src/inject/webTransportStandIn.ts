@@ -856,8 +856,8 @@ export function standIn(
 				session.live && errorResponse && headersOf
 					? (session.responseHeaders ??= Reflect.apply(
 							headersOf,
-							Reflect.apply(errorResponse, ResponseOf, EMPTY),
-							EMPTY,
+							Reflect.apply(errorResponse, ResponseOf, []),
+							[],
 						) as object)
 					: null,
 		},

@@ -156,7 +156,6 @@ const INITIATOR_WAIT_MS = 1000;
 /** how long a navigation of another window waits for that window's document to be written in */
 const SHELL_WAIT_MS = 5000;
 
-const BODY_QUERY = ['body'];
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 const noop = () => {};
 
@@ -185,7 +184,7 @@ function unwritten(client: DocumentClient, target: Context): boolean {
 	)
 		return false;
 	return (
-		Reflect.apply(nativeQuery, document, BODY_QUERY).length === 0 ||
+		Reflect.apply(nativeQuery, document, ['body']).length === 0 ||
 		Reflect.apply(nativeQuery, document, [
 			`script[src="${injectDocumentJS(client.url, client.config)}"]`,
 		]).length > 0

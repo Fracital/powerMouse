@@ -29,7 +29,6 @@ import { nativeElement } from './DOMHooks';
 import { hiddenMutation, markerPrefix } from './MutationObserver';
 import NavigationHintModule from './NavigationHint';
 
-const FRAME_ATTR_ARGS: [string][] = [['src'], ['srcdoc'], ['data']];
 const ABOUT_BLANK_RE = /^\s*about:blank\s*$/i;
 const INLINE_TOKEN_RE = /\/inline:([\w-]{22})\//;
 const isHttpProtocol = (protocol: string): boolean =>
@@ -334,21 +333,24 @@ export default class IFrameModule extends Module<DocumentClient> {
 		// whether a frame element names a document of its own to load (the
 		// real attribute: a hook writes routes and markers into it)
 		const loadsDocument = (element: Element): boolean => {
-			for (let index = 0; index < FRAME_ATTR_ARGS.length; index++) {
-				const args = FRAME_ATTR_ARGS[index];
-				const value = Reflect.apply(
-					nativeElement.getAttribute,
-					element,
-					args,
-				) as string | null;
-				if (
-					value !== null &&
-					value !== '' &&
-					!(args[0] !== 'srcdoc' && ABOUT_BLANK_RE.test(value))
-				)
-					return true;
-			}
-			return false;
+			const src = Reflect.apply(
+				nativeElement.getAttribute,
+				element,
+				['src'],
+			) as string | null;
+			if (src !== null && src !== '' && !ABOUT_BLANK_RE.test(src)) return true;
+			const srcdoc = Reflect.apply(
+				nativeElement.getAttribute,
+				element,
+				['srcdoc'],
+			) as string | null;
+			if (srcdoc !== null && srcdoc !== '') return true;
+			const data = Reflect.apply(
+				nativeElement.getAttribute,
+				element,
+				['data'],
+			) as string | null;
+			return data !== null && data !== '' && !ABOUT_BLANK_RE.test(data);
 		};
 		const sweepChild = (context: typeof globalThis) => {
 			try {

@@ -664,11 +664,11 @@ export function permissionElements(
 		Reflect.apply(addListener, global, [
 			type,
 			(handlers[type] = (event: Event) => {
-				const element = Reflect.apply(targetOf, event, EMPTY) as object;
+				const element = Reflect.apply(targetOf, event, []) as object;
 				const kind = kindOf(element);
 				if (!kind || mayUse(kind[1])) return;
 				if (type === 'click') {
-					if (trusted && !Reflect.apply(trusted, event, EMPTY)) return;
+					if (trusted && !Reflect.apply(trusted, event, [])) return;
 					const entry: { answer?: Decision } = {};
 					asked.set(element, entry);
 					void ctx.request(kind[1]).then(
@@ -701,7 +701,7 @@ export function permissionElements(
 					asked.delete(element);
 					return;
 				}
-				Reflect.apply(stop, event, EMPTY);
+				Reflect.apply(stop, event, []);
 				if (entry && !entry.answer) held.add(element);
 				else stopAll(kind, element);
 			}),
@@ -835,7 +835,7 @@ export function gateCall(
 			(constraints) =>
 				Reflect.apply(
 					media!.getUserMedia,
-					Reflect.apply(devices!, that, EMPTY),
+					Reflect.apply(devices!, that, []),
 					[constraints],
 				),
 			target,

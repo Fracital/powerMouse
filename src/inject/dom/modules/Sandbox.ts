@@ -404,12 +404,11 @@ export default class SandboxModule extends Module<DocumentClient> {
 		const clearUntrusted = () => {
 			untrustedClicks--;
 		};
-		const CLEAR_ARGS: unknown[] = [clearUntrusted];
 		const nativeQueueMicrotask = global.queueMicrotask;
 		const onClickCapture = (event: Event) => {
 			if (event.isTrusted) return;
 			untrustedClicks++;
-			Reflect.apply(nativeQueueMicrotask, global, CLEAR_ARGS);
+			Reflect.apply(nativeQueueMicrotask, global, [clearUntrusted]);
 		};
 		const nativeRequestSubmit = global.HTMLFormElement.prototype.requestSubmit;
 		if (nativeRequestSubmit)

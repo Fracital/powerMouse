@@ -38,7 +38,6 @@ import {
 } from './trusted';
 import { blobOf, PRIVATE_URL_MS, WORKER_LOADED } from './workerBlobs';
 
-const EMPTY: [] = [];
 const ONCE = { once: true } as const;
 const JS_BLOB_TYPE = { type: 'text/javascript' } as const;
 
@@ -401,7 +400,7 @@ export function startWorker(
 	if (via && listen)
 		Reflect.apply(listen, global, [
 			'pagehide',
-			() => Reflect.apply(terminate, worker, EMPTY),
+			() => Reflect.apply(terminate, worker, []),
 			ONCE,
 		]);
 	watchErrors(

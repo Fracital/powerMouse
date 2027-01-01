@@ -50,7 +50,6 @@ const MINT_MS = 3_000;
 /** how long the prober is kept with nothing to ask */
 const PROBER_IDLE_MS = 5_000;
 
-const EMPTY: [] = [];
 const JS_BLOB_TYPE = { type: 'text/javascript' } as const;
 const EMPTY_BLOB_PARTS: [string] = [''];
 const NO_REFUSALS = { worker: false, fetch: false } as const;
@@ -142,7 +141,7 @@ function open(route: string | null, fromRoute = false): Batch | null {
 			'message',
 			(event: MessageEvent) => {
 				made.answered = true;
-				const data = Reflect.apply(taken.dataOf, event, EMPTY) as [
+				const data = Reflect.apply(taken.dataOf, event, []) as [
 					number,
 					string,
 				];

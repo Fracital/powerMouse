@@ -45,9 +45,6 @@ const SEEN_DECLARED = 1;
 const SEEN_ELEMENT = 2;
 const SEEN_ALL = SEEN_DECLARED | SEEN_ELEMENT;
 const DECLARED = /^(title|link|base|head|html)$/i;
-const DECLARED_QUERY: unknown[] = ['title,link,base'];
-const AUTOFOCUS_ATTR: unknown[] = ['autofocus'];
-const AUTOFOCUS_QUERY: unknown[] = ['[autofocus]'];
 
 export default class NavigateModule extends Module<DocumentClient> {
 	apply() {
@@ -524,10 +521,10 @@ export default class NavigateModule extends Module<DocumentClient> {
 		/** an element the title, an icon or the base may be in or be */
 		const declares = (node: unknown) =>
 			DECLARED.test(Reflect.apply(nodeName!, node, [])) ||
-			Reflect.apply(querySelector, node, DECLARED_QUERY) !== null;
+			Reflect.apply(querySelector, node, ['title,link,base']) !== null;
 		const candidate = (node: unknown) =>
-			Reflect.apply(hasAttribute, node, AUTOFOCUS_ATTR) ||
-			Reflect.apply(querySelector, node, AUTOFOCUS_QUERY) !== null;
+			Reflect.apply(hasAttribute, node, ['autofocus']) ||
+			Reflect.apply(querySelector, node, ['[autofocus]']) !== null;
 		const mutationsSeen = (records: unknown[], focus: boolean): number => {
 			if (
 				!nodeType ||

@@ -34,9 +34,10 @@ const scriptTextSet = Reflect.getOwnPropertyDescriptor(
 )!.set!;
 // (with no prototype: the init's other members are read from it,
 // and a getter of the page's on Object.prototype would run)
-const CLOSED_SHADOW_ARGS = [
-	Object.freeze({ __proto__: null, mode: 'closed' } as ShadowRootInit),
-];
+const CLOSED_SHADOW_INIT = Object.freeze({
+	__proto__: null,
+	mode: 'closed',
+} as ShadowRootInit);
 const FACTORY_SLOT = Object.freeze({
 	__proto__: null,
 	value: undefined,
@@ -105,7 +106,7 @@ export function createRewriterRealm(
 			const host = Reflect.apply(createElement, document, ['div']) as Element;
 			Reflect.apply(
 				appendChild,
-				Reflect.apply(attachShadow, host, CLOSED_SHADOW_ARGS),
+				Reflect.apply(attachShadow, host, [CLOSED_SHADOW_INIT]),
 				[frame],
 			);
 			placed = host;

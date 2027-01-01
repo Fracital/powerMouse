@@ -419,12 +419,12 @@ export function hookDevices(
 					let device: unknown;
 					try {
 						device = spec.event
-							? Reflect.apply(eventDevice!, event, EMPTY)
-							: Reflect.apply(target!, event, EMPTY);
+							? Reflect.apply(eventDevice!, event, [])
+							: Reflect.apply(target!, event, []);
 					} catch (failed) {
 						device = null;
 					}
-					if (!isGranted(device)) Reflect.apply(stop, event, EMPTY);
+					if (!isGranted(device)) Reflect.apply(stop, event, []);
 				},
 				true,
 			]);
@@ -502,7 +502,7 @@ export function hookDevices(
 								service = Reflect.apply(
 									serviceUUID!,
 									services[i],
-									EMPTY,
+									[],
 								) as string;
 							} catch (failed) {
 								continue;

@@ -47,7 +47,6 @@ const MAX_SIZE = 0xffffffff;
 const OWN_ENTRIES = 2000;
 const EMPTY: object[] = [];
 const RESOURCE_ARG: unknown[] = ['resource'];
-const OBSERVE_RESOURCE: unknown[] = [{ type: 'resource' }];
 
 /**
  * A page's resource timing buffer holds the page's entries only. The
@@ -266,7 +265,7 @@ export default class ResourceBufferModule extends Module<Client> {
 					byArrival(Reflect.apply(nativeListEntries, list, []) as object[]),
 				);
 			}) as PerformanceObserver;
-			Reflect.apply(nativeObserve, observer, OBSERVE_RESOURCE);
+			Reflect.apply(nativeObserve, observer, [{ type: 'resource' }]);
 		} catch (error) {
 			// no resource timing here: nothing to account for
 			return;

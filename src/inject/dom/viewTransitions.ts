@@ -5,10 +5,6 @@
 
 type Update = (...args: unknown[]) => unknown;
 
-const EMPTY: [] = [];
-const VIEW_TRANSITION_NAME: [string] = ['view-transition-name'];
-const OVERFLOW_X: [string] = ['overflow-x'];
-const OVERFLOW_Y: [string] = ['overflow-y'];
 
 /** the browser's own functions the call reads with, taken before any page script */
 export interface TransitionNatives {
@@ -45,24 +41,25 @@ export function viewTransitionCall(
 	// whether a transition on `document` now could crash the renderer
 	const hazard = (document: Document) => {
 		const view = Reflect.apply(defaultViewGet, document, []) as
-			typeof globalThis | null;
+			| typeof globalThis
+			| null;
 		if (!view || !inFrame(view)) return false;
 		const root = Reflect.apply(
 			documentElementGet,
 			document,
-			EMPTY,
+			[],
 		) as Element | null;
 		if (!root) return false;
 		const rootStyle = Reflect.apply(getComputedStyle, view, [root]);
 		// a root that is not captured does not crash
 		if (
-			Reflect.apply(getPropertyValue, rootStyle, VIEW_TRANSITION_NAME) ===
+			Reflect.apply(getPropertyValue, rootStyle, ['view-transition-name']) ===
 			'none'
 		)
 			return false;
-		const ox = Reflect.apply(getPropertyValue, rootStyle, OVERFLOW_X);
+		const ox = Reflect.apply(getPropertyValue, rootStyle, ['overflow-x']);
 		if (ox === 'scroll') return true;
-		const oy = Reflect.apply(getPropertyValue, rootStyle, OVERFLOW_Y);
+		const oy = Reflect.apply(getPropertyValue, rootStyle, ['overflow-y']);
 		if (oy === 'scroll') return true;
 		// the body's overflow is the viewport's when the root's is visible
 		if (ox !== 'visible' || oy !== 'visible') return false;
@@ -70,8 +67,8 @@ export function viewTransitionCall(
 		if (!body) return false;
 		const bodyStyle = Reflect.apply(getComputedStyle, view, [body]);
 		return (
-			Reflect.apply(getPropertyValue, bodyStyle, OVERFLOW_X) === 'scroll' ||
-			Reflect.apply(getPropertyValue, bodyStyle, OVERFLOW_Y) === 'scroll'
+			Reflect.apply(getPropertyValue, bodyStyle, ['overflow-x']) === 'scroll' ||
+			Reflect.apply(getPropertyValue, bodyStyle, ['overflow-y']) === 'scroll'
 		);
 	};
 	return (target, that, args) => {

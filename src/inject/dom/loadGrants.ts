@@ -141,7 +141,7 @@ function open(directory: string, answer?: string): boolean {
 		const controller = Reflect.apply(
 			taken.controllerOf,
 			taken.container,
-			EMPTY,
+			[],
 		) as ServiceWorker | null;
 		if (!controller) return false;
 		const channel = new taken.Channel();
@@ -152,7 +152,7 @@ function open(directory: string, answer?: string): boolean {
 			'message',
 			(event: MessageEvent) => {
 				if (port === mine) {
-					const data = Reflect.apply(taken.dataOf, event, EMPTY) as unknown;
+					const data = Reflect.apply(taken.dataOf, event, []) as unknown;
 					// a FedCM endpoint's body, for the flow that waits for it
 					// (own values only: the message's prototypes are the page's)
 					const read =
@@ -202,7 +202,7 @@ function open(directory: string, answer?: string): boolean {
 					Reflect.apply(taken.portPost, mine, [{ token, url, load }, EMPTY]);
 			},
 		]);
-		Reflect.apply(taken.portStart, mine, EMPTY);
+		Reflect.apply(taken.portStart, mine, []);
 		Reflect.apply(taken.workerPost, controller, [
 			{
 				[LOAD_CHANNEL]:
@@ -259,7 +259,7 @@ export function initLoads(client: Client) {
 		// the worker's, not one the page dispatched (isTrusted is the
 		// event's own, and cannot be redefined)
 		if (!event.isTrusted) return;
-		const data = Reflect.apply(taken.dataOf, event, EMPTY) as unknown;
+		const data = Reflect.apply(taken.dataOf, event, []) as unknown;
 		if (typeof data !== 'object' || data === null) return;
 		// own values only: the message is the worker's, its prototypes
 		// are the page's
@@ -286,7 +286,7 @@ export function initLoads(client: Client) {
 			return;
 		try {
 			Reflect.apply(taken.portPost, port, [null, EMPTY]);
-			Reflect.apply(taken.portClose, port, EMPTY);
+			Reflect.apply(taken.portClose, port, []);
 		} catch (error) {
 			// ignore
 		}
