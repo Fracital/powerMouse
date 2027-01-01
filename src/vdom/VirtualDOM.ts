@@ -10934,10 +10934,14 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		}
 		return;
 	}
-	const removed = children.slice();
+	const obsActive = doc._activeObserverCount > 0;
+	const removed = obsActive ? children.slice() : children;
 	const wasConnected = node.isConnected;
+	let removedElement = false;
 
-	for (const child of removed) {
+	for (let i = 0; i < removed.length; i++) {
+		const child = removed[i];
+		if (child.nodeType === NODE_TYPE.ELEMENT_NODE) removedElement = true;
 		child._parentNode = null;
 		child._prevSibling = null;
 		child._nextSibling = null;
@@ -10958,15 +10962,15 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		}
 	}
 	node._childNodes = EMPTY_CHILD_NODES;
-	if (removed.length > 0) doc._bumpSelectorCache();
+	if (removedElement) doc._bumpSelectorCache();
 
-	const added: VirtualNode[] = [];
+	let added: VirtualNode[] | null = null;
 	if (textStr.length > 0) {
 		const textNode = doc.createTextNode(textStr);
 		textNode._parentNode = node;
 		textNode._childIndex = 0;
 		node._childNodes = [textNode];
-		added.push(textNode);
+		if (obsActive) added = [textNode];
 		if (wasConnected) {
 			textNode._connected = true;
 			doc._emitMutation({
@@ -10986,14 +10990,11 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		doc._notifyTitleMaybeChanged();
 	}
 
-	if (
-		doc._activeObserverCount > 0 &&
-		(removed.length > 0 || added.length > 0)
-	) {
+	if (obsActive && (removed.length > 0 || added !== null)) {
 		notifyObservers(node, {
 			type: 'childList',
 			target: node,
-			addedNodes: added,
+			addedNodes: added ?? [],
 			removedNodes: removed,
 			previousSibling: null,
 			nextSibling: null,
