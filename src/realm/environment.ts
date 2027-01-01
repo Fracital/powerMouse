@@ -261,6 +261,7 @@ export class VirtualCookieJar {
 		if (!name) return;
 
 		let domain = currentUrl.hostname.toLowerCase();
+		let hasDomainAttr = false;
 		let path = '/';
 		let expires: number | null = null;
 		let hasMaxAge = false;
@@ -285,6 +286,7 @@ export class VirtualCookieJar {
 			const attrVal = aEq === -1 ? '' : attr.slice(aEq + 1).trim();
 
 			if (attrName === 'domain' && attrVal) {
+				hasDomainAttr = true;
 				const lower = attrVal.toLowerCase();
 				const candidate = lower.charCodeAt(0) === 46 ? lower.slice(1) : lower;
 				if (
@@ -334,6 +336,16 @@ export class VirtualCookieJar {
 		if (secure && !isSecureOrigin) {
 			return;
 		}
+		// RFC 6265bis cookie name prefixes (case-sensitive).
+		if (name.startsWith('__Secure-') && !secure) {
+			return;
+		}
+		if (
+			name.startsWith('__Host-') &&
+			(!secure || hasDomainAttr || path !== '/')
+		) {
+			return;
+		}
 
 		const key = this.#cookieKey(name, domain, path);
 		// Prevent document.cookie from overwriting an existing HttpOnly cookie,
@@ -366,15 +378,18 @@ export class VirtualCookieJar {
 	getCookieHeader(targetUrl: URL, includeHttpOnly = true): string {
 		this.#pruneExpired();
 		const isSecure = targetUrl.protocol === 'https:';
-		const pairs: string[] = [];
+		const matched: StoredCookie[] = [];
 		for (const cookie of this.#cookies.values()) {
 			if (!includeHttpOnly && cookie.httpOnly) continue;
 			if (cookie.secure && !isSecure) continue;
 			if (!this.#domainMatches(cookie.domain, targetUrl.hostname)) continue;
 			if (!this.#pathMatches(cookie.path, targetUrl.pathname || '/')) continue;
-			pairs.push(`${cookie.name}=${cookie.value}`);
+			matched.push(cookie);
 		}
-		return pairs.join('; ');
+		if (matched.length > 1) {
+			matched.sort((a, b) => b.path.length - a.path.length);
+		}
+		return matched.map((c) => `${c.name}=${c.value}`).join('; ');
 	}
 
 	list(): StoredCookie[] {
