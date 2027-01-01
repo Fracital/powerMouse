@@ -172,7 +172,13 @@ export function asciiText(bytes: Uint8Array, len = bytes.length): string {
 export function textOf(bytes: Uint8Array, len = bytes.length): string | null {
 	if (len === 0) return '';
 	if (bytes[0] !== WIDE) {
-		for (let at = 0; at < len; at++) if (bytes[at] > 0x7f) return null;
+		const main = len & ~3;
+		let at = 0;
+		for (; at < main; at += 4) {
+			if ((bytes[at] | bytes[at + 1] | bytes[at + 2] | bytes[at + 3]) > 0x7f)
+				return null;
+		}
+		for (; at < len; at++) if (bytes[at] > 0x7f) return null;
 		return asciiText(bytes, len);
 	}
 	if (len % 2 === 0) return null;
@@ -335,15 +341,17 @@ function unbase64Into(text: string, out: Uint8Array | null): Uint8Array | null {
 		const c1 = text.charCodeAt(at + 1);
 		const c2 = text.charCodeAt(at + 2);
 		const c3 = text.charCodeAt(at + 3);
-		const v0 = c0 < 128 ? SIX[c0] : 0xff;
-		const v1 = c1 < 128 ? SIX[c1] : 0xff;
-		const v2 = c2 < 128 ? SIX[c2] : 0xff;
-		const v3 = c3 < 128 ? SIX[c3] : 0xff;
+		if ((c0 | c1 | c2 | c3) & ~0x7f) return null;
+		const v0 = SIX[c0];
+		const v1 = SIX[c1];
+		const v2 = SIX[c2];
+		const v3 = SIX[c3];
 		seen |= v0 | v1 | v2 | v3;
 		const bits = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
-		bytes[written++] = bits >> 16;
-		bytes[written++] = bits >> 8;
-		bytes[written++] = bits;
+		bytes[written] = bits >> 16;
+		bytes[written + 1] = bits >> 8;
+		bytes[written + 2] = bits;
+		written += 3;
 	}
 	if (rest) {
 		const c0 = text.charCodeAt(at);
