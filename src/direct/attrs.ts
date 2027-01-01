@@ -288,7 +288,7 @@ function isCanonicalHttpUrl(s: string): boolean {
 	return isSafeUrlTail(s, i + 1);
 }
 
-function httpOriginOf(base: string): string | null {
+function fastHttpOriginOf(base: string): string | null {
 	let pos = 0;
 	let defaultPort = 0;
 	if (
@@ -365,7 +365,7 @@ export function resolveMaybe(raw: string, base: string): string | null {
 		(trimmed.length === 1 || trimmed.charCodeAt(1) !== 47) &&
 		isSafeUrlTail(trimmed, 1)
 	) {
-		const origin = httpOriginOf(base);
+		const origin = fastHttpOriginOf(base);
 		if (origin !== null) return origin + trimmed;
 	}
 	if (!isExternalUrl(trimmed)) return null;
