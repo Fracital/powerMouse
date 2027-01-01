@@ -52,6 +52,7 @@ import {
 	ATTR_SCRIPT_SRC,
 	ATTR_SRCSET,
 	ATTR_SVG_IMAGE,
+	httpOriginOf,
 	isObfuscatedNameTag,
 	isSafeFramePayload,
 	JS_MIME_TYPES,
@@ -1735,7 +1736,7 @@ class DirectLoaderImpl implements DirectLoader {
 						(Window & typeof globalThis) | null;
 					if (!win) return;
 					const origin =
-						this.windowOrigins.get(win) ?? new URL(currentUrl).origin;
+						this.windowOrigins.get(win) ?? httpOriginOf(currentUrl);
 					win.dispatchEvent(
 						new win.MessageEvent('message', {
 							data,

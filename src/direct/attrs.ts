@@ -126,6 +126,58 @@ export function transformSvgUrlAttr(
 	);
 }
 
+/**
+ * Fast canonical lowercase `http://` or `https://` origin extraction for URLs
+ * whose host uses `[a-z0-9.-]` with a last label starting with `[a-z]`
+ * (excluding ports, IPv4/numeric/hex hosts, uppercase, and userinfo).
+ */
+export function httpOriginOf(url: string): string {
+	const len = url.length;
+	let hostStart = 0;
+	if (
+		len > 8 &&
+		url.charCodeAt(0) === 104 &&
+		url.charCodeAt(1) === 116 &&
+		url.charCodeAt(2) === 116 &&
+		url.charCodeAt(3) === 112
+	) {
+		if (
+			url.charCodeAt(4) === 115 &&
+			url.charCodeAt(5) === 58 &&
+			url.charCodeAt(6) === 47 &&
+			url.charCodeAt(7) === 47
+		)
+			hostStart = 8;
+		else if (
+			url.charCodeAt(4) === 58 &&
+			url.charCodeAt(5) === 47 &&
+			url.charCodeAt(6) === 47
+		)
+			hostStart = 7;
+	}
+	if (hostStart) {
+		let end = hostStart;
+		let ok = true;
+		let lastDot = hostStart - 1;
+		while (end < len) {
+			const c = url.charCodeAt(end);
+			if (c === 47 || c === 63 || c === 35) break;
+			if (c === 46) lastDot = end;
+			else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45)) {
+				ok = false;
+				break;
+			}
+			end++;
+		}
+		if (ok && end > hostStart && lastDot + 1 < end) {
+			const tld0 = url.charCodeAt(lastDot + 1);
+			if (tld0 >= 97 && tld0 <= 122)
+				return end === len ? url : url.slice(0, end);
+		}
+	}
+	return new URL(url).origin;
+}
+
 export function isExternalUrl(raw: string): boolean {
 	if (!raw) return false;
 	const trimmed = raw.trim();
