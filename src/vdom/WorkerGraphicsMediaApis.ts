@@ -5487,6 +5487,10 @@ export class VirtualNodeIterator {
 		// No-op per WHATWG DOM spec.
 	}
 }
+Object.defineProperty(VirtualNodeIterator.prototype, Symbol.toStringTag, {
+	value: 'NodeIterator',
+	configurable: true,
+});
 
 // ---------------------------------------------------------------------------
 // XPathResult
@@ -5623,6 +5627,10 @@ export class VirtualXPathResult {
 		return this._nodes[index] ?? null;
 	}
 }
+Object.defineProperty(VirtualXPathResult.prototype, Symbol.toStringTag, {
+	value: 'XPathResult',
+	configurable: true,
+});
 
 // ---------------------------------------------------------------------------
 // Navigator extension shims
@@ -5710,6 +5718,14 @@ export class VirtualCredentialsContainer {
 		// No-op in worker realm.
 	}
 }
+Object.defineProperty(
+	VirtualCredentialsContainer.prototype,
+	Symbol.toStringTag,
+	{
+		value: 'CredentialsContainer',
+		configurable: true,
+	},
+);
 
 export type VirtualServiceWorkerState =
 	| 'parsed'
