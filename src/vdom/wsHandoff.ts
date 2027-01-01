@@ -26,6 +26,7 @@ export const WS_HANDOFF_OP_PING = 9;
 export const WS_HANDOFF_OP_PONG = 10;
 
 const MAX_WIRE_FRAME_BYTES = 4 * 1024 * 1024;
+const EMPTY_BYTES = new Uint8Array(0);
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -81,10 +82,28 @@ export function decodeClosePayload(payload: Uint8Array): {
 }
 
 export class HandoffWireStreamDecoder {
-	private pending = new Uint8Array(0);
+	private pending: Uint8Array = EMPTY_BYTES;
 
-	push(chunk: Uint8Array): DecodedHandoffWireFrame[] {
+	push(chunk: Uint8Array, zeroCopy = false): DecodedHandoffWireFrame[] {
 		if (chunk.byteLength === 0) return [];
+		if (this.pending.byteLength === 0 && chunk.byteLength >= 5) {
+			const opcode = chunk[0];
+			const len =
+				(chunk[1] | (chunk[2] << 8) | (chunk[3] << 16) | (chunk[4] << 24)) >>>
+				0;
+			if (len > MAX_WIRE_FRAME_BYTES) {
+				throw new RangeError(`WS handoff frame exceeds max size (${len})`);
+			}
+			if (5 + len === chunk.byteLength) {
+				const payload =
+					len === 0
+						? EMPTY_BYTES
+						: zeroCopy
+							? chunk.subarray(5)
+							: chunk.slice(5);
+				return [{ opcode, payload }];
+			}
+		}
 		let buf: Uint8Array;
 		if (this.pending.byteLength === 0) {
 			buf = chunk;
@@ -111,13 +130,17 @@ export class HandoffWireStreamDecoder {
 			if (offset + 5 + len > buf.byteLength) {
 				break;
 			}
-			const payload = buf.slice(offset + 5, offset + 5 + len);
+			const payload =
+				len === 0
+					? EMPTY_BYTES
+					: zeroCopy
+						? buf.subarray(offset + 5, offset + 5 + len)
+						: buf.slice(offset + 5, offset + 5 + len);
 			frames.push({ opcode, payload });
 			offset += 5 + len;
 		}
 
-		this.pending =
-			offset < buf.byteLength ? buf.slice(offset) : new Uint8Array(0);
+		this.pending = offset < buf.byteLength ? buf.slice(offset) : EMPTY_BYTES;
 		return frames;
 	}
 }
@@ -441,7 +464,7 @@ export function adoptWsHandoff(
 					}
 					let frames: DecodedHandoffWireFrame[];
 					try {
-						frames = decoder.push(new Uint8Array(msg.data));
+						frames = decoder.push(new Uint8Array(msg.data), true);
 					} catch {
 						try {
 							openedPort.postMessage({ type: 'close' } satisfies StreamMessage);
