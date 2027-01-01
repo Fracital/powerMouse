@@ -165,6 +165,18 @@ test('drawImage scaled ixLut copy, destination-out, and destination-in u32 fast 
 		{ op: 'lighten', ga: 0.5, clip: true },
 		{ op: 'overlay', ga: 1, clip: false },
 		{ op: 'overlay', ga: 0.5, clip: true },
+		{ op: 'color-dodge', ga: 1, clip: false },
+		{ op: 'color-dodge', ga: 0.5, clip: true },
+		{ op: 'color-burn', ga: 1, clip: false },
+		{ op: 'color-burn', ga: 0.5, clip: true },
+		{ op: 'hard-light', ga: 1, clip: false },
+		{ op: 'hard-light', ga: 0.5, clip: true },
+		{ op: 'soft-light', ga: 1, clip: false },
+		{ op: 'soft-light', ga: 0.5, clip: true },
+		{ op: 'difference', ga: 1, clip: false },
+		{ op: 'difference', ga: 0.5, clip: true },
+		{ op: 'exclusion', ga: 1, clip: false },
+		{ op: 'exclusion', ga: 0.5, clip: true },
 	];
 
 	for (const tc of cases) {
