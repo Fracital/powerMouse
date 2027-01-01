@@ -187,43 +187,105 @@ export function decodeAddress(
 	xor = true,
 ): Address | null {
 	if (value.length < 8) return null;
-	const fold = xor ? mask(id) : new Uint8Array(16);
-	const port = ((value[2] ^ fold[0]) << 8) | (value[3] ^ fold[1]);
+	const m0 = xor ? 0x21 : 0;
+	const m1 = xor ? 0x12 : 0;
+	const port = ((value[2] ^ m0) << 8) | (value[3] ^ m1);
 	if (value[1] === 0x01) {
-		const octets: number[] = [];
-		for (let k = 0; k < 4; k++) octets.push(value[4 + k] ^ fold[k]);
-		return { address: octets.join('.'), port };
+		const m2 = xor ? 0xa4 : 0;
+		const m3 = xor ? 0x42 : 0;
+		return {
+			address: `${value[4] ^ m0}.${value[5] ^ m1}.${value[6] ^ m2}.${value[7] ^ m3}`,
+			port,
+		};
 	}
 	if (value[1] === 0x02 && value.length >= 20) {
-		const words: string[] = [];
-		for (let k = 0; k < 8; k++)
-			words.push(
-				(
-					((value[4 + k * 2] ^ fold[k * 2]) << 8) |
-					(value[5 + k * 2] ^ fold[k * 2 + 1])
-				).toString(16),
-			);
-		return { address: words.join(':'), port };
+		const m2 = xor ? 0xa4 : 0;
+		const m3 = xor ? 0x42 : 0;
+		const w0 = (((value[4] ^ m0) << 8) | (value[5] ^ m1)).toString(16);
+		const w1 = (((value[6] ^ m2) << 8) | (value[7] ^ m3)).toString(16);
+		const w2 = (
+			((value[8] ^ (xor ? id[0] : 0)) << 8) |
+			(value[9] ^ (xor ? id[1] : 0))
+		).toString(16);
+		const w3 = (
+			((value[10] ^ (xor ? id[2] : 0)) << 8) |
+			(value[11] ^ (xor ? id[3] : 0))
+		).toString(16);
+		const w4 = (
+			((value[12] ^ (xor ? id[4] : 0)) << 8) |
+			(value[13] ^ (xor ? id[5] : 0))
+		).toString(16);
+		const w5 = (
+			((value[14] ^ (xor ? id[6] : 0)) << 8) |
+			(value[15] ^ (xor ? id[7] : 0))
+		).toString(16);
+		const w6 = (
+			((value[16] ^ (xor ? id[8] : 0)) << 8) |
+			(value[17] ^ (xor ? id[9] : 0))
+		).toString(16);
+		const w7 = (
+			((value[18] ^ (xor ? id[10] : 0)) << 8) |
+			(value[19] ^ (xor ? id[11] : 0))
+		).toString(16);
+		return {
+			address: `${w0}:${w1}:${w2}:${w3}:${w4}:${w5}:${w6}:${w7}`,
+			port,
+		};
 	}
 	return null;
 }
 
 /** the bytes of an IPv6 address in text (with `::`), `null` for anything else */
 function ipv6Bytes(text: string): Uint8Array | null {
-	const halves = text.split('::');
-	if (halves.length > 2) return null;
-	const head = halves[0] ? halves[0].split(':') : [];
-	const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-	const missing = 8 - head.length - tail.length;
-	if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
-	const words = [...head, ...new Array<string>(missing).fill('0'), ...tail];
+	const len = text.length;
+	if (len < 2) return null;
 	const out = new Uint8Array(16);
-	for (let k = 0; k < 8; k++) {
-		const word = parseInt(words[k], 16);
-		if (!/^[0-9a-fA-F]{1,4}$/.test(words[k])) return null;
-		out[k * 2] = word >> 8;
-		out[k * 2 + 1] = word & 0xff;
+	let count = 0;
+	let compressAt = -1;
+	let i = 0;
+	if (text.charCodeAt(0) === 58) {
+		if (text.charCodeAt(1) !== 58) return null;
+		compressAt = 0;
+		i = 2;
+		if (i === len) return out;
 	}
+	while (i < len) {
+		let digits = 0;
+		let word = 0;
+		while (i < len) {
+			const c = text.charCodeAt(i);
+			let hex: number;
+			if (c >= 48 && c <= 57) hex = c - 48;
+			else if (c >= 97 && c <= 102) hex = c - 87;
+			else if (c >= 65 && c <= 70) hex = c - 55;
+			else break;
+			if (++digits > 4) return null;
+			word = (word << 4) | hex;
+			i++;
+		}
+		if (digits === 0 || count >= 8) return null;
+		out[count * 2] = word >> 8;
+		out[count * 2 + 1] = word & 0xff;
+		count++;
+		if (i === len) break;
+		if (text.charCodeAt(i) !== 58) return null;
+		i++;
+		if (i === len) return null;
+		if (text.charCodeAt(i) === 58) {
+			if (compressAt !== -1) return null;
+			compressAt = count;
+			i++;
+		}
+	}
+	if (compressAt === -1) {
+		return count === 8 ? out : null;
+	}
+	const missing = 8 - count;
+	if (missing < 1) return null;
+	if (count > compressAt) {
+		out.copyWithin((compressAt + missing) * 2, compressAt * 2, count * 2);
+	}
+	out.fill(0, compressAt * 2, (compressAt + missing) * 2);
 	return out;
 }
 
