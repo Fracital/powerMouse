@@ -2,9 +2,9 @@ import { JAR_TURN_COOKIE } from '../../../encodeCookie';
 import { partitionSite } from '../../../partition';
 import { nativeStoreKey } from '../../../profile';
 import {
-	BrowserCookieArray,
 	compareCookies,
 	cookieMatches,
+	formatCookies,
 	parseCookie,
 	type CookieRequestContext,
 	type CookieStoreWrite,
@@ -396,7 +396,7 @@ export class CookiesModule extends Module<DocumentClient> {
 			if (cookieMatches(cookie, url, context)) shown.push(cookie);
 		}
 		shown.sort(compareCookies);
-		const out = new BrowserCookieArray(...shown).toString();
+		const out = formatCookies(shown);
 		if (view) {
 			view.cached = out;
 			view.nextExpiry = nextExpiry;

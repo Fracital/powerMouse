@@ -361,9 +361,9 @@ const EMPTY_COOKIE_CONTEXT: CookieRequestContext = {};
 export function cookieMatches(
 	cookie: JarCookie,
 	url: URL,
-	context: CookieRequestContext | null = {},
+	context: CookieRequestContext | null = EMPTY_COOKIE_CONTEXT,
 ): boolean {
-	const ctx = context ?? {};
+	const ctx = context ?? EMPTY_COOKIE_CONTEXT;
 	return (
 		coversHost(cookie, url.hostname) &&
 		pathMatches(url.pathname, cookie.path) &&
@@ -822,21 +822,26 @@ function capCookieList(
 	return cookies.filter((_, index) => keep.has(index));
 }
 
+export function formatCookies(cookies: readonly JarCookie[]): string {
+	const len = cookies.length;
+	if (len === 0) return '';
+	let out = '';
+	for (let i = 0; i < len; i++) {
+		const cookie = cookies[i]!;
+		// Chrome reads the whole line as UTF-8, and has none when one
+		// cookie's bytes are not
+		if (cookie.bytes) return '';
+		// a nameless cookie travels as its bare value, like in a browser
+		const part =
+			cookie.name === '' ? cookie.value : `${cookie.name}=${cookie.value}`;
+		out = i === 0 ? part : `${out}; ${part}`;
+	}
+	return out;
+}
+
 export class BrowserCookieArray extends Array<JarCookie> {
 	toString() {
-		const result: string[] = [];
-
-		for (const cookie of this) {
-			// Chrome reads the whole line as UTF-8, and has none when one
-			// cookie's bytes are not
-			if (cookie.bytes) return '';
-			// a nameless cookie travels as its bare value, like in a browser
-			result.push(
-				cookie.name === '' ? cookie.value : `${cookie.name}=${cookie.value}`,
-			);
-		}
-
-		return result.join('; ');
+		return formatCookies(this);
 	}
 
 	/**
