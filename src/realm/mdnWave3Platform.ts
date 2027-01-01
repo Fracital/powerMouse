@@ -216,9 +216,25 @@ function computeCrc32(data: Uint8Array): number {
 function computeAdler32(data: Uint8Array): number {
 	let s1 = 1;
 	let s2 = 0;
-	for (let i = 0; i < data.length; i++) {
-		s1 = (s1 + data[i]) % 65521;
-		s2 = (s2 + s1) % 65521;
+	const len = data.length;
+	let i = 0;
+	while (i < len) {
+		const end = Math.min(i + 5552, len);
+		const end4 = end - 3;
+		for (; i < end4; i += 4) {
+			const b0 = data[i];
+			const b1 = data[i + 1];
+			const b2 = data[i + 2];
+			const b3 = data[i + 3];
+			s2 += (s1 << 2) + (b0 << 2) + b1 * 3 + (b2 << 1) + b3;
+			s1 += b0 + b1 + b2 + b3;
+		}
+		for (; i < end; i++) {
+			s1 += data[i];
+			s2 += s1;
+		}
+		s1 %= 65521;
+		s2 %= 65521;
 	}
 	return ((s2 << 16) | s1) >>> 0;
 }
