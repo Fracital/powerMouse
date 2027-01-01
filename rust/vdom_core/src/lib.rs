@@ -17624,6 +17624,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3254_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3254_3254;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<footer><nav><template shadowrootmode=\"open\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s754\"></slot></template></nav></footer>",
+			"<em data-m988=\"&#xD861;&#xE236;&#xE256;&amp;&lt;&gt;&quot;&apos;\" data-n988=\"\u{032c}\u{283e}\u{1f867}\"></em>",
+			"<br/><label for=\"z\">v754</label><link rel=\"preload\" href=\"//r.example\"/><input type=\"checkbox\"/><meta name=\"author\"/>",
+			"<svg><g><polyline points=\"1,1 4,6 8,2 9,7\" stroke=\"plum\" fill=\"none\"/></g></svg>",
+			"<script>const r1654=\"</script><textarea></textarea>\";</script><style>tfoot{content:\"</style>\"}</style>",
+			"<textarea><b>raw1654</b></textarea><title>t754</title><iframe srcdoc=\"<i>s1654</i>\"></iframe>",
+			"<area shape=\"open&#x754",
+			"</nav",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
