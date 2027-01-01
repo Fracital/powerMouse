@@ -10416,6 +10416,24 @@ function replaceWithText(node: VirtualNode, value: string): void {
 	) {
 		return;
 	}
+	if (children.length === 0 && doc._activeObserverCount === 0) {
+		const textNode = doc.createTextNode(textStr);
+		textNode._parentNode = node;
+		textNode._childIndex = 0;
+		node._childNodes = [textNode];
+		if (node.isConnected) {
+			doc._emitMutation({
+				kind: 'append',
+				parentId: node.nodeId,
+				childId: textNode.nodeId,
+			});
+			textNode._hostChildSynced = true;
+			if (node instanceof VirtualElement && node.localName === 'title') {
+				doc._notifyTitleMaybeChanged();
+			}
+		}
+		return;
+	}
 	const removed = children.slice();
 	const wasConnected = node.isConnected;
 
