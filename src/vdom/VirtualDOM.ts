@@ -7363,7 +7363,22 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	cloneNode(deep = false): VirtualElement {
 		const ownerDoc = this._getOwningDocument()!;
-		return ownerDoc._withDeferredUpgrades(() => this._cloneNodeInternal(deep));
+		if (!deep) {
+			return ownerDoc._withDeferredUpgrades(() =>
+				this._cloneNodeInternal(false),
+			);
+		}
+		ownerDoc._inHtmlParseDepth++;
+		try {
+			return ownerDoc._withDeferredUpgrades(() =>
+				this._cloneNodeInternal(true),
+			);
+		} finally {
+			ownerDoc._inHtmlParseDepth--;
+			if (ownerDoc._inHtmlParseDepth === 0) {
+				ownerDoc._flushPendingDetachedNodes();
+			}
+		}
 	}
 
 	/** @internal */
