@@ -42,7 +42,7 @@ type NodeBufferLike = {
 		byteOffset: number,
 		length: number,
 	): { toString(encoding: 'base64'): string };
-	from(input: string, encoding: 'base64'): Uint8Array;
+	from(input: string, encoding: 'base64' | 'latin1'): Uint8Array;
 };
 const _maybeBuffer = (globalThis as { Buffer?: NodeBufferLike }).Buffer;
 const NODE_BUFFER: NodeBufferLike | null =
@@ -165,4 +165,41 @@ export function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
 		}
 	}
 	return bytes;
+}
+
+const B64_STRICT_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function decodeBase64Strict(
+	text: string,
+): Uint8Array<ArrayBuffer> | null {
+	if (text.length === 0) return new Uint8Array(0);
+	if (NODE_BUFFER !== null && typeof atob === 'function') {
+		try {
+			const bin = atob(text);
+			const buf = NODE_BUFFER.from(bin, 'latin1');
+			return new Uint8Array(
+				buf.buffer as ArrayBuffer,
+				buf.byteOffset,
+				buf.byteLength,
+			);
+		} catch {
+			return null;
+		}
+	}
+	if (B64_STRICT_RE.test(text)) {
+		const rem = text.length % 4;
+		if (rem === 1 || (rem !== 0 && text.endsWith('='))) return null;
+		return decodeBase64(text);
+	}
+	if (typeof atob === 'function') {
+		try {
+			const bin = atob(text);
+			const out = new Uint8Array(bin.length);
+			for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+			return out;
+		} catch {
+			return null;
+		}
+	}
+	return null;
 }

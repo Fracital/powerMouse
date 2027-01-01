@@ -12,7 +12,7 @@
  *    10 = pong
  */
 
-import { decodeBase64 } from '../base64';
+import { decodeBase64Strict } from '../base64';
 import type { WsHandoffFrame, WsHandoffPayload } from '../edgeBundleWire';
 import type { StreamMessage } from '../transport/messages';
 
@@ -186,27 +186,15 @@ export class HandoffWireStreamDecoder {
 	}
 }
 
-const B64_VALID_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 let lenientB64Table: Int8Array | null = null;
 
 function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
-	if (b64.length % 4 === 0 && B64_VALID_RE.test(b64)) {
-		const out = decodeBase64(b64);
-		return out.byteOffset === 0 && out.byteLength === out.buffer.byteLength
-			? out.buffer
-			: out.slice().buffer;
-	}
-	if (typeof atob === 'function') {
-		try {
-			const bin = atob(b64);
-			const out = new Uint8Array(bin.length);
-			for (let i = 0; i < bin.length; i++) {
-				out[i] = bin.charCodeAt(i);
-			}
-			return out.buffer;
-		} catch {
-			// Fall back to lenient decoder on non-standard base64 input.
-		}
+	const strict = decodeBase64Strict(b64);
+	if (strict !== null) {
+		return strict.byteOffset === 0 &&
+			strict.byteLength === strict.buffer.byteLength
+			? strict.buffer
+			: strict.slice().buffer;
 	}
 	let table = lenientB64Table;
 	if (!table) {

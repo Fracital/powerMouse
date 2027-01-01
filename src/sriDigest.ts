@@ -5,7 +5,7 @@
 // a deferred part of the document bundle (src/inject/dom/deferred.ts) with
 // the page's policy checks, which share the digests, and with the bytes of
 // the data: URL it checks.
-import { decodeBase64 } from './base64';
+import { decodeBase64Strict } from './base64';
 import { digestBytes } from './sha';
 import { strongestItems, type Algorithm } from './sri';
 
@@ -45,7 +45,6 @@ export function refusalBytes(metadata: string): Uint8Array | null {
  * `;base64`; null for one the browser would not load
  */
 const textDecoder = new TextDecoder('utf-8');
-const B64_CLEAN_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function hexNibble(code: number): number {
 	if (code >= 48 && code <= 57) return code - 48;
@@ -68,18 +67,9 @@ export function dataURLBytes(url: string): Uint8Array | null {
 	const body = hash === -1 ? url.slice(comma + 1) : url.slice(comma + 1, hash);
 	const isBase64 = /;\s*base64\s*$/i.test(header);
 	if (isBase64) {
-		if (B64_CLEAN_RE.test(body)) {
-			const rem = body.length % 4;
-			if (rem === 1 || (rem !== 0 && body.endsWith('='))) return null;
-			return decodeBase64(body);
-		}
-		if (body.indexOf('%') === -1) {
-			try {
-				return binaryToBytes(atob(body.replace(/[\t\n\f\r ]/g, '')));
-			} catch {
-				return null;
-			}
-		}
+		const decoded = decodeBase64Strict(body);
+		if (decoded !== null) return decoded;
+		if (body.indexOf('%') === -1) return null;
 	}
 	const encoded = textEncoder.encode(body);
 	const bytes: number[] = [];

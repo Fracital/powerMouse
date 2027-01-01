@@ -8069,6 +8069,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			name?: unknown;
 			value?: unknown;
 			ownerElement?: unknown;
+			namespaceURI?: unknown;
+			localName?: unknown;
 		} | null,
 	): VirtualAttrNode | null {
 		if (!attr || typeof attr !== 'object' || typeof attr.name !== 'string') {
@@ -8082,18 +8084,43 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				'InUseAttributeError',
 			);
 		}
+		const ns =
+			typeof attr.namespaceURI === 'string' && attr.namespaceURI.length > 0
+				? attr.namespaceURI
+				: null;
 		const key = this._attrKey(attr.name);
 		if (this._attrNodes?.get(key) === (attr as unknown as VirtualAttrNode)) {
 			return attr as unknown as VirtualAttrNode;
 		}
-		const oldAttr = this.getAttributeNode(key);
+		let existingKey: string | null = null;
+		let oldAttr: VirtualAttrNode | null = null;
+		if (ns !== null) {
+			const colon = attr.name.indexOf(':');
+			const localName =
+				typeof attr.localName === 'string'
+					? attr.localName
+					: colon >= 0
+						? attr.name.slice(colon + 1)
+						: attr.name;
+			existingKey = this._findAttrKeyNS(ns, localName);
+			if (existingKey !== null) {
+				oldAttr = this.getAttributeNode(existingKey);
+			}
+		} else {
+			oldAttr = this.getAttributeNode(key);
+		}
 		if (oldAttr) {
 			void oldAttr.value;
 			oldAttr.ownerElement = null;
 		}
 		let detachedValue =
 			attr.value === undefined || attr.value === null ? '' : String(attr.value);
-		this.setAttribute(key, detachedValue);
+		const storedKey = existingKey ?? key;
+		if (ns !== null) {
+			this.setAttributeNS(ns, attr.name, detachedValue);
+		} else {
+			this.setAttribute(key, detachedValue);
+		}
 		const target = attr as Record<string, unknown>;
 		target.ownerElement = this;
 		Object.defineProperty(target, 'value', {
@@ -8101,7 +8128,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			enumerable: true,
 			get(this: { ownerElement?: VirtualElement | null }): string {
 				if (this.ownerElement) {
-					detachedValue = this.ownerElement._getAttributeInternal(key) ?? '';
+					detachedValue =
+						this.ownerElement._getAttributeInternal(storedKey) ?? '';
 				}
 				return detachedValue;
 			},
@@ -8109,17 +8137,27 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				const s = String(v);
 				detachedValue = s;
 				if (this.ownerElement) {
-					this.ownerElement.setAttribute(key, s);
+					if (ns !== null) {
+						this.ownerElement.setAttributeNS(ns, storedKey, s);
+					} else {
+						this.ownerElement.setAttribute(storedKey, s);
+					}
 				}
 			},
 		});
 		if (!this._attrNodes) this._attrNodes = new Map();
-		this._attrNodes.set(key, attr as unknown as VirtualAttrNode);
+		this._attrNodes.set(storedKey, attr as unknown as VirtualAttrNode);
 		return oldAttr;
 	}
 
 	setAttributeNodeNS(
-		attr: { name?: unknown; value?: unknown; ownerElement?: unknown } | null,
+		attr: {
+			name?: unknown;
+			value?: unknown;
+			ownerElement?: unknown;
+			namespaceURI?: unknown;
+			localName?: unknown;
+		} | null,
 	): VirtualAttrNode | null {
 		return this.setAttributeNode(attr);
 	}
