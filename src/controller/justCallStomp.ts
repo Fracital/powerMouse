@@ -769,11 +769,21 @@ export class CalledFrame {
 				JSON.stringify({
 					index: this.index,
 					entries: this.entries.map((entry) => {
+						const raw = entry.state;
 						let state: unknown = null;
-						try {
-							state = JSON.parse(JSON.stringify(entry.state) ?? 'null');
-						} catch (error) {
-							// a state JSON cannot carry: kept for this visit only
+						if (raw !== null && raw !== undefined) {
+							const t = typeof raw;
+							if (t === 'string' || t === 'boolean') {
+								state = raw;
+							} else if (t === 'number') {
+								state = Number.isFinite(raw) ? (raw === 0 ? 0 : raw) : null;
+							} else if (t === 'object') {
+								try {
+									state = JSON.parse(JSON.stringify(raw) ?? 'null');
+								} catch (error) {
+									// a state JSON cannot carry: kept for this visit only
+								}
+							}
 						}
 						return { ...entry, state };
 					}),
