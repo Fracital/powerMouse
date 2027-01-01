@@ -2843,7 +2843,12 @@ class BridgeCSSKeyframesRule extends VirtualCSSRule {
 	}
 
 	get cssText(): string {
-		const rules = this.cssRules.map((r) => r.cssText).join(' ');
+		const list = this.cssRules;
+		let rules = '';
+		for (let i = 0; i < list.length; i++) {
+			if (i > 0) rules += ' ';
+			rules += list[i].cssText;
+		}
 		return rules
 			? `@keyframes ${this.name} { ${rules} }`
 			: `@keyframes ${this.name} {}`;

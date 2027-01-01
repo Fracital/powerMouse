@@ -526,8 +526,16 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 
 	get cssText(): string {
 		const declText = this.style.cssText;
-		const nestedText = this.cssRules.map((r) => r.cssText).join(' ');
-		const body = [declText, nestedText].filter(Boolean).join(' ');
+		const rules = this.cssRules;
+		let nestedText = '';
+		for (let i = 0; i < rules.length; i++) {
+			if (i > 0) nestedText += ' ';
+			nestedText += rules[i].cssText;
+		}
+		const body =
+			declText && nestedText
+				? `${declText} ${nestedText}`
+				: declText || nestedText;
 		return body
 			? `${this.selectorText} { ${body} }`
 			: `${this.selectorText} {}`;
@@ -578,7 +586,12 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 	}
 
 	get cssText(): string {
-		const inner = this.cssRules.map((r) => r.cssText).join(' ');
+		const rules = this.cssRules;
+		let inner = '';
+		for (let i = 0; i < rules.length; i++) {
+			if (i > 0) inner += ' ';
+			inner += rules[i].cssText;
+		}
 		return inner
 			? `@media ${this.conditionText} { ${inner} }`
 			: `@media ${this.conditionText} {}`;

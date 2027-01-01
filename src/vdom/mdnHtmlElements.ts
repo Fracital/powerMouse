@@ -1091,7 +1091,12 @@ function createElementStyleSheet(
 	};
 	const syncToElement = (): void => {
 		if (!syncToTextContent) return;
-		const next = cssSheet.cssRules.map((r) => r.cssText).join('\n');
+		const rules = cssSheet.cssRules;
+		let next = '';
+		for (let i = 0; i < rules.length; i++) {
+			if (i > 0) next += '\n';
+			next += rules[i].cssText;
+		}
 		syncedText = next;
 		owner.textContent = next;
 	};
