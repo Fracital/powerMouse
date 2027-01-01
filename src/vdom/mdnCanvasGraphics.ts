@@ -5219,6 +5219,39 @@ export class VirtualCanvasRenderingContext2D {
 			);
 			return;
 		}
+		if (
+			this._state.globalCompositeOperation === 'source-over' &&
+			this._state.globalAlpha === 1 &&
+			IS_LITTLE_ENDIAN &&
+			fillStyle instanceof VirtualCanvasGradient &&
+			fillStyle.kind === 'linear'
+		) {
+			const stops = fillStyle._getStops();
+			const stopCount = stops.length;
+			let allOpaque = stopCount > 0;
+			for (let s = 0; s < stopCount; s++) {
+				if (stops[s].color.a !== 1) {
+					allOpaque = false;
+					break;
+				}
+			}
+			const buf = this.canvas.getPixelBuffer();
+			if (
+				allOpaque &&
+				(buf.byteOffset & 3) === 0 &&
+				(buf.byteLength & 3) === 0
+			) {
+				this._rasterizeFillSubpaths(
+					subpaths,
+					rule,
+					() => {},
+					false,
+					transform,
+					fillStyle,
+				);
+				return;
+			}
+		}
 		this._rasterizeFillSubpaths(
 			subpaths,
 			rule,
@@ -6916,6 +6949,7 @@ export class VirtualCanvasRenderingContext2D {
 		plot: (idx: number, px: number, py: number) => void,
 		ignoreClip = false,
 		transform: Float64Array | null = null,
+		linearGrad: VirtualCanvasGradient | null = null,
 	): void {
 		const w = this.canvas.width;
 		const h = this.canvas.height;
@@ -6973,6 +7007,46 @@ export class VirtualCanvasRenderingContext2D {
 		const crossX: number[] = [];
 		const crossDir: number[] = [];
 
+		let dstU32: Uint32Array | null = null;
+		let gStops: Array<{ offset: number; color: RGBA }> | null = null;
+		let gStopCount = 0;
+		let gFirstOff = 0;
+		let gLastOff = 0;
+		let gFirstPacked = 0;
+		let gLastPacked = 0;
+		let gx0 = 0;
+		let gy0 = 0;
+		let gdx = 0;
+		let gdy = 0;
+		let gLenSq = 0;
+		if (linearGrad) {
+			const buf = this.canvas.getPixelBuffer();
+			dstU32 = new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2);
+			gStops = linearGrad._getStops();
+			gStopCount = gStops.length;
+			const fs = gStops[0];
+			const ls = gStops[gStopCount - 1];
+			gFirstOff = fs.offset;
+			gLastOff = ls.offset;
+			gFirstPacked =
+				((255 << 24) |
+					((fs.color.b & 255) << 16) |
+					((fs.color.g & 255) << 8) |
+					(fs.color.r & 255)) >>>
+				0;
+			gLastPacked =
+				((255 << 24) |
+					((ls.color.b & 255) << 16) |
+					((ls.color.g & 255) << 8) |
+					(ls.color.r & 255)) >>>
+				0;
+			gx0 = linearGrad.params[0];
+			gy0 = linearGrad.params[1];
+			gdx = linearGrad.params[2] - gx0;
+			gdy = linearGrad.params[3] - gy0;
+			gLenSq = gdx * gdx + gdy * gdy;
+		}
+
 		for (let y = yStart; y <= yEnd; y++) {
 			const sy = y + 0.5;
 			crossX.length = 0;
@@ -7009,10 +7083,46 @@ export class VirtualCanvasRenderingContext2D {
 				if (!inside) continue;
 				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
 				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
-				for (let x = xStart; x <= xEnd; x++) {
-					const pIdx = rowBase + x;
-					if (clipMask && clipMask[pIdx] === 0) continue;
-					plot(pIdx * 4, x, y);
+				if (dstU32 && gStops) {
+					const baseT = (y + 0.5 - gy0) * gdy;
+					for (let x = xStart; x <= xEnd; x++) {
+						const pIdx = rowBase + x;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const rawT =
+							gLenSq > 0 ? ((x + 0.5 - gx0) * gdx + baseT) / gLenSq : 0;
+						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+						let packed = gLastPacked;
+						if (t <= gFirstOff) {
+							packed = gFirstPacked;
+						} else if (t < gLastOff) {
+							for (let s = 0; s < gStopCount - 1; s++) {
+								const a = gStops[s];
+								const b = gStops[s + 1];
+								if (t >= a.offset && t <= b.offset) {
+									const span = b.offset - a.offset;
+									const f = span > 0 ? (t - a.offset) / span : 0;
+									const r = (a.color.r + (b.color.r - a.color.r) * f + 0.5) | 0;
+									const g = (a.color.g + (b.color.g - a.color.g) * f + 0.5) | 0;
+									const bl =
+										(a.color.b + (b.color.b - a.color.b) * f + 0.5) | 0;
+									packed =
+										((255 << 24) |
+											((bl & 255) << 16) |
+											((g & 255) << 8) |
+											(r & 255)) >>>
+										0;
+									break;
+								}
+							}
+						}
+						dstU32[pIdx] = packed;
+					}
+				} else {
+					for (let x = xStart; x <= xEnd; x++) {
+						const pIdx = rowBase + x;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						plot(pIdx * 4, x, y);
+					}
 				}
 			}
 		}
