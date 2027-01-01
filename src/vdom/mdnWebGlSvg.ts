@@ -8156,7 +8156,8 @@ interface Subpath {
 	closed: boolean;
 }
 
-function sampleCubicBezier(
+function appendCubicBezier(
+	pts: Array<[number, number]>,
 	x0: number,
 	y0: number,
 	x1: number,
@@ -8166,8 +8167,7 @@ function sampleCubicBezier(
 	x3: number,
 	y3: number,
 	steps = 32,
-): Array<[number, number]> {
-	const pts: Array<[number, number]> = [];
+): void {
 	for (let i = 1; i <= steps; i++) {
 		const t = i / steps;
 		const mt = 1 - t;
@@ -8183,10 +8183,10 @@ function sampleCubicBezier(
 			t * t * t * y3;
 		pts.push([x, y]);
 	}
-	return pts;
 }
 
-function sampleQuadBezier(
+function appendQuadBezier(
+	pts: Array<[number, number]>,
 	x0: number,
 	y0: number,
 	x1: number,
@@ -8194,8 +8194,7 @@ function sampleQuadBezier(
 	x2: number,
 	y2: number,
 	steps = 24,
-): Array<[number, number]> {
-	const pts: Array<[number, number]> = [];
+): void {
 	for (let i = 1; i <= steps; i++) {
 		const t = i / steps;
 		const mt = 1 - t;
@@ -8203,10 +8202,10 @@ function sampleQuadBezier(
 		const y = mt * mt * y0 + 2 * mt * t * y1 + t * t * y2;
 		pts.push([x, y]);
 	}
-	return pts;
 }
 
-function sampleEllipticalArc(
+function appendEllipticalArc(
+	pts: Array<[number, number]>,
 	x1: number,
 	y1: number,
 	rxIn: number,
@@ -8217,11 +8216,14 @@ function sampleEllipticalArc(
 	x2: number,
 	y2: number,
 	steps = 32,
-): Array<[number, number]> {
-	if (x1 === x2 && y1 === y2) return [];
+): void {
+	if (x1 === x2 && y1 === y2) return;
 	let rx = Math.abs(rxIn);
 	let ry = Math.abs(ryIn);
-	if (rx === 0 || ry === 0) return [[x2, y2]];
+	if (rx === 0 || ry === 0) {
+		pts.push([x2, y2]);
+		return;
+	}
 
 	const phi = (xAxisRotationDeg * Math.PI) / 180;
 	const cosPhi = Math.cos(phi);
@@ -8271,7 +8273,6 @@ function sampleEllipticalArc(
 	if (!sweepFlag && dTheta > 0) dTheta -= 2 * Math.PI;
 	if (sweepFlag && dTheta < 0) dTheta += 2 * Math.PI;
 
-	const pts: Array<[number, number]> = [];
 	for (let i = 1; i <= steps; i++) {
 		const theta = theta1 + (dTheta * i) / steps;
 		const cosT = Math.cos(theta);
@@ -8280,7 +8281,6 @@ function sampleEllipticalArc(
 		const y = sinPhi * rx * cosT + cosPhi * ry * sinT + cy;
 		pts.push([x, y]);
 	}
-	return pts;
 }
 
 function parseSvgPathData(d: string): Subpath[] {
@@ -8488,9 +8488,7 @@ function parseSvgPathData(d: string): Subpath[] {
 					current = { points: [[curX, curY]], closed: false };
 					subpaths.push(current);
 				}
-				current.points.push(
-					...sampleCubicBezier(curX, curY, x1, y1, x2, y2, x, y),
-				);
+				appendCubicBezier(current.points, curX, curY, x1, y1, x2, y2, x, y);
 				lastCtrlX = x2;
 				lastCtrlY = y2;
 				curX = x;
@@ -8516,9 +8514,7 @@ function parseSvgPathData(d: string): Subpath[] {
 					current = { points: [[curX, curY]], closed: false };
 					subpaths.push(current);
 				}
-				current.points.push(
-					...sampleCubicBezier(curX, curY, x1, y1, x2, y2, x, y),
-				);
+				appendCubicBezier(current.points, curX, curY, x1, y1, x2, y2, x, y);
 				lastCtrlX = x2;
 				lastCtrlY = y2;
 				curX = x;
@@ -8540,7 +8536,7 @@ function parseSvgPathData(d: string): Subpath[] {
 					current = { points: [[curX, curY]], closed: false };
 					subpaths.push(current);
 				}
-				current.points.push(...sampleQuadBezier(curX, curY, x1, y1, x, y));
+				appendQuadBezier(current.points, curX, curY, x1, y1, x, y);
 				lastCtrlX = x1;
 				lastCtrlY = y1;
 				curX = x;
@@ -8564,7 +8560,7 @@ function parseSvgPathData(d: string): Subpath[] {
 					current = { points: [[curX, curY]], closed: false };
 					subpaths.push(current);
 				}
-				current.points.push(...sampleQuadBezier(curX, curY, x1, y1, x, y));
+				appendQuadBezier(current.points, curX, curY, x1, y1, x, y);
 				lastCtrlX = x1;
 				lastCtrlY = y1;
 				curX = x;
@@ -8588,18 +8584,17 @@ function parseSvgPathData(d: string): Subpath[] {
 					current = { points: [[curX, curY]], closed: false };
 					subpaths.push(current);
 				}
-				current.points.push(
-					...sampleEllipticalArc(
-						curX,
-						curY,
-						rx,
-						ry,
-						rot,
-						largeArc,
-						sweep,
-						x,
-						y,
-					),
+				appendEllipticalArc(
+					current.points,
+					curX,
+					curY,
+					rx,
+					ry,
+					rot,
+					largeArc,
+					sweep,
+					x,
+					y,
 				);
 				curX = x;
 				curY = y;
