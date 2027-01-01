@@ -2444,7 +2444,13 @@ export class VirtualXMLSerializer {
 			let cloned = false;
 			for (const [k, v] of root._attrMap) {
 				out += ` ${k}="${escapeXmlAttr(v)}"`;
-				if (k.startsWith('xmlns:') && k.length > 6) {
+				if (k === 'xmlns') {
+					if (!cloned) {
+						nextNs = nsMap ? new Map(nsMap) : new Map();
+						cloned = true;
+					}
+					nextNs!.set('', v);
+				} else if (k.startsWith('xmlns:') && k.length > 6) {
 					if (!cloned) {
 						nextNs = nsMap ? new Map(nsMap) : new Map();
 						cloned = true;
@@ -2453,8 +2459,8 @@ export class VirtualXMLSerializer {
 				}
 			}
 			const ns = root.namespaceURI;
+			const colon = name.indexOf(':');
 			if (ns) {
-				const colon = name.indexOf(':');
 				if (colon > 0) {
 					const prefix = name.slice(0, colon);
 					if (
@@ -2468,7 +2474,26 @@ export class VirtualXMLSerializer {
 						}
 						nextNs!.set(prefix, ns);
 					}
+				} else {
+					const inherited = nextNs?.get('') ?? '';
+					const skipBuiltInDefault =
+						!inherited &&
+						(ns === 'http://www.w3.org/1999/xhtml' ||
+							ns === 'http://www.w3.org/2000/svg');
+					if (inherited !== ns && !skipBuiltInDefault) {
+						out += ` xmlns="${escapeXmlAttr(ns)}"`;
+						if (!cloned) {
+							nextNs = nsMap ? new Map(nsMap) : new Map();
+						}
+						nextNs!.set('', ns);
+					}
 				}
+			} else if (colon < 0 && nextNs?.get('')) {
+				out += ' xmlns=""';
+				if (!cloned) {
+					nextNs = nsMap ? new Map(nsMap) : new Map();
+				}
+				nextNs!.set('', '');
 			}
 			if (root.childNodes.length === 0) {
 				return `${out}/>`;
