@@ -209,6 +209,10 @@ interface QueuedChunk<T> {
 }
 
 export class VirtualReadableStreamDefaultController<R = unknown> {
+	get [Symbol.toStringTag](): string {
+		return 'ReadableStreamDefaultController';
+	}
+
 	private _stream: VirtualReadableStream<R>;
 
 	constructor(stream: VirtualReadableStream<R>) {
@@ -854,6 +858,10 @@ export interface VirtualUnderlyingSink<W = unknown> {
 }
 
 export class VirtualWritableStreamDefaultController {
+	get [Symbol.toStringTag](): string {
+		return 'WritableStreamDefaultController';
+	}
+
 	private _stream: VirtualWritableStream<any>;
 	private _abortController: AbortController | null;
 
@@ -1260,6 +1268,10 @@ export interface VirtualTransformer<I = unknown, O = unknown> {
 }
 
 export class VirtualTransformStreamDefaultController<O = unknown> {
+	get [Symbol.toStringTag](): string {
+		return 'TransformStreamDefaultController';
+	}
+
 	private _readableController: VirtualReadableStreamDefaultController<O>;
 	private _writableError: (reason?: unknown) => void;
 
@@ -2055,6 +2067,10 @@ export class VirtualMessageChannel {
 // ---------------------------------------------------------------------------
 
 export class VirtualBroadcastChannelHub {
+	get [Symbol.toStringTag](): string {
+		return 'BroadcastChannelHub';
+	}
+
 	private _buckets = new Map<
 		string,
 		Map<string, Set<VirtualBroadcastChannel>>
