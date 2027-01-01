@@ -738,11 +738,11 @@ export class Connection {
 					});
 			} else if (tag === OUT_TIMEOUT) {
 				this.#schedule(
-					new DataView(
-						payload.buffer,
-						payload.byteOffset,
-						payload.byteLength,
-					).getUint32(0),
+					((payload[0] << 24) |
+						(payload[1] << 16) |
+						(payload[2] << 8) |
+						payload[3]) >>>
+						0,
 				);
 			} else if (tag === OUT_MEDIA_DATA) {
 				const frame = decodeMediaData(payload);

@@ -241,35 +241,62 @@ export interface Svc {
  * `[temporal layers u8][temporal u8][id u16][chain u8][count u8][how far back each dependency is, u8...][width u16][height u16]`
  * (the size the structure states)
  */
+const EMPTY_RID = new Uint8Array(0);
+const writeU16 = (out: Uint8Array, at: number, value: number) => {
+	out[at] = value >>> 8;
+	out[at + 1] = value;
+};
+const writeU32 = (out: Uint8Array, at: number, value: number) => {
+	out[at] = value >>> 24;
+	out[at + 1] = value >>> 16;
+	out[at + 2] = value >>> 8;
+	out[at + 3] = value;
+};
+const writeU64 = (out: Uint8Array, at: number, value: bigint) => {
+	const hi = Number((value >> 32n) & 0xffffffffn);
+	const lo = Number(value & 0xffffffffn);
+	writeU32(out, at, hi);
+	writeU32(out, at + 4, lo);
+};
+const readU16 = (bytes: Uint8Array, at: number): number =>
+	(bytes[at] << 8) | bytes[at + 1];
+const readU32 = (bytes: Uint8Array, at: number): number =>
+	((bytes[at] << 24) |
+		(bytes[at + 1] << 16) |
+		(bytes[at + 2] << 8) |
+		bytes[at + 3]) >>>
+	0;
+const readU64 = (bytes: Uint8Array, at: number): bigint =>
+	(BigInt(readU32(bytes, at)) << 32n) | BigInt(readU32(bytes, at + 4));
+
 export function encodeFrame(frame: Frame, age: number): Uint8Array {
-	const rid = encoder.encode(frame.rid);
+	const rid = frame.rid ? encoder.encode(frame.rid) : EMPTY_RID;
 	const svc = frame.flags & FLAG_DESCRIBED ? frame.svc : undefined;
 	const deps = svc ? svc.deps : [];
 	const head = 20 + rid.length + (svc ? 10 + deps.length : 0);
 	const out = new Uint8Array(head + frame.payload.length);
-	const view = new DataView(out.buffer);
 	out[0] = frame.media;
 	out[1] = frame.pt;
 	out[2] = svc ? frame.flags : frame.flags & ~FLAG_DESCRIBED;
 	out[3] = frame.level;
 	out[4] = frame.orientation;
-	view.setUint32(5, frame.colour ?? 0);
-	view.setUint16(9, Math.max(0, Math.min(65535, Math.round(age))));
-	view.setBigUint64(11, frame.time);
+	writeU32(out, 5, frame.colour ?? 0);
+	writeU16(out, 9, Math.max(0, Math.min(65535, Math.round(age))));
+	writeU64(out, 11, frame.time);
 	out[19] = rid.length;
-	out.set(rid, 20);
+	if (rid.length) out.set(rid, 20);
 	if (svc) {
 		let at = 20 + rid.length;
 		out[at++] = svc.layers ?? 1;
 		out[at++] = svc.temporal;
-		view.setUint16(at, svc.id & 0xffff);
+		writeU16(out, at, svc.id & 0xffff);
 		out[at + 2] = Math.min(255, svc.chain ?? 0);
 		out[at + 3] = deps.length;
 		at += 4;
 		for (const dep of deps)
 			out[at++] = Math.max(1, Math.min(255, svc.id - dep));
-		view.setUint16(at, frame.width ?? 0);
-		view.setUint16(at + 2, frame.height ?? 0);
+		writeU16(out, at, frame.width ?? 0);
+		writeU16(out, at + 2, frame.height ?? 0);
 	}
 	out.set(frame.payload, head);
 	return out;
@@ -284,7 +311,6 @@ export function encodeFrame(frame: Frame, age: number): Uint8Array {
 export function decodeMediaData(bytes: Uint8Array): Frame & { codec: string } {
 	if (bytes.length < 25)
 		throw new RangeError('Truncated OUT_MEDIA_DATA record header');
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const ridLen = bytes[20];
 	let at = 25 + ridLen;
 	if (at > bytes.length)
@@ -298,9 +324,9 @@ export function decodeMediaData(bytes: Uint8Array): Frame & { codec: string } {
 			throw new RangeError('Truncated OUT_MEDIA_DATA svc dependencies');
 		const deps = [];
 		for (let n = 0; n < depCount; n++)
-			deps.push(view.getUint32(at + 7 + 4 * n));
+			deps.push(readU32(bytes, at + 7 + 4 * n));
 		svc = {
-			id: view.getUint32(at),
+			id: readU32(bytes, at),
 			deps,
 			spatial: bytes[at + 4],
 			temporal: bytes[at + 5],
@@ -314,12 +340,12 @@ export function decodeMediaData(bytes: Uint8Array): Frame & { codec: string } {
 		flags: bytes[3],
 		level: bytes[4],
 		orientation: bytes[5],
-		colour: view.getUint32(6),
-		time: view.getBigUint64(10),
-		seq: view.getUint16(18),
-		rid: decoder.decode(bytes.subarray(21, 21 + ridLen)),
-		width: view.getUint16(21 + ridLen),
-		height: view.getUint16(23 + ridLen),
+		colour: readU32(bytes, 6),
+		time: readU64(bytes, 10),
+		seq: readU16(bytes, 18),
+		rid: ridLen ? decoder.decode(bytes.subarray(21, 21 + ridLen)) : '',
+		width: readU16(bytes, 21 + ridLen),
+		height: readU16(bytes, 23 + ridLen),
 		payload: bytes.subarray(at),
 		...(svc && { svc }),
 	};

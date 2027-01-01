@@ -59,6 +59,8 @@ const BINDING_QUEUE = 16;
 const DEFAULT_LIFETIME_S = 600;
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const ZERO_TX_ID = new Uint8Array(12);
 
 export interface TurnStream {
 	send(bytes: Uint8Array): void;
@@ -143,11 +145,11 @@ export class TurnAllocation {
 		const lifetime = attributeOf(answer, ATTR_LIFETIME);
 		const seconds =
 			lifetime && lifetime.length >= 4
-				? new DataView(
-						lifetime.buffer,
-						lifetime.byteOffset,
-						lifetime.byteLength,
-					).getUint32(0)
+				? ((lifetime[0] << 24) |
+						(lifetime[1] << 16) |
+						(lifetime[2] << 8) |
+						lifetime[3]) >>>
+					0
 				: DEFAULT_LIFETIME_S;
 		if (this.#refresh !== null) clearTimeout(this.#refresh);
 		// a minute before it lapses, never in a tight loop, and clamped to 32-bit setTimeout
@@ -217,9 +219,7 @@ export class TurnAllocation {
 		this.#key ??= crypto.subtle.importKey(
 			'raw',
 			md5(
-				encoder.encode(
-					`${username}:${new TextDecoder().decode(realm)}:${credential}`,
-				),
+				encoder.encode(`${username}:${decoder.decode(realm)}:${credential}`),
 			) as BufferSource,
 			{ name: 'HMAC', hash: 'SHA-1' },
 			false,
@@ -341,10 +341,10 @@ export class TurnAllocation {
 	async #bind(peer: string, binding: Binding) {
 		const { host, port } = splitAddress(peer);
 		const number = new Uint8Array(4);
-		new DataView(number.buffer).setUint16(0, binding.channel);
+		number[0] = binding.channel >>> 8;
+		number[1] = binding.channel;
 		try {
-			if (!encodeAddress(host, port, new Uint8Array(12)))
-				throw new Error('refused');
+			if (!encodeAddress(host, port, ZERO_TX_ID)) throw new Error('refused');
 			await this.#request(CHANNEL_BIND, (id) => [
 				[ATTR_CHANNEL_NUMBER, number],
 				[ATTR_XOR_PEER_ADDRESS, encodeAddress(host, port, id)!],

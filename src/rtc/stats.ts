@@ -221,25 +221,24 @@ function readServerHello(
 	if (bytes.length < 25 + 38 || bytes[0] !== 22 || bytes[3] || bytes[4])
 		return null;
 	if (bytes[13] !== 2) return null;
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	// a fragment that is not the message's start says nothing here
-	if (view.getUint16(19) || bytes[21]) return null;
+	if (readU16(bytes, 19) || bytes[21]) return null;
 	let at = 25;
-	let version = view.getUint16(at);
+	let version = readU16(bytes, at);
 	at += 2 + 32;
 	at += 1 + bytes[at];
 	if (at + 3 > bytes.length) return null;
-	const cipher = view.getUint16(at);
+	const cipher = readU16(bytes, at);
 	at += 3;
 	let srtp: number | null = null;
 	if (at + 2 <= bytes.length) {
-		const end = Math.min(bytes.length, at + 2 + view.getUint16(at));
+		const end = Math.min(bytes.length, at + 2 + readU16(bytes, at));
 		at += 2;
 		while (at + 4 <= end) {
-			const type = view.getUint16(at);
-			const length = view.getUint16(at + 2);
-			if (type === 43 && length === 2) version = view.getUint16(at + 4);
-			if (type === 14 && length >= 4) srtp = view.getUint16(at + 6);
+			const type = readU16(bytes, at);
+			const length = readU16(bytes, at + 2);
+			if (type === 43 && length === 2) version = readU16(bytes, at + 4);
+			if (type === 14 && length >= 4) srtp = readU16(bytes, at + 6);
 			at += 4 + length;
 		}
 	}
