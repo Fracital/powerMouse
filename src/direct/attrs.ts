@@ -211,16 +211,18 @@ export function isExternalUrl(raw: string): boolean {
 function isSafeUrlTail(s: string, start: number): boolean {
 	const n = s.length;
 	let prev = 47; // '/'
+	let inQuery = false;
 	for (let i = start; i < n; i++) {
 		const c = s.charCodeAt(i);
-		// reject control/whitespace, non-ASCII, '?', '\', '#', and URL-encoded/special chars
+		// reject control/whitespace, non-ASCII, '\', '#', '%', and URL-encoded/special chars
 		if (
 			c <= 32 ||
 			c >= 127 ||
-			c === 63 || // '?'
 			c === 92 || // '\\'
 			c === 35 || // '#'
 			c === 34 || // '"'
+			c === 37 || // '%'
+			c === 39 || // "'"
 			c === 60 || // '<'
 			c === 62 || // '>'
 			c === 96 || // '`'
@@ -231,10 +233,16 @@ function isSafeUrlTail(s: string, start: number): boolean {
 		) {
 			return false;
 		}
-		// reject '/.' and '/..' dot-segments
-		if (c === 46 && prev === 47) {
+		if (c === 63) {
+			// '?' starts query string; dot-segments inside query are literal
+			inQuery = true;
+			prev = c;
+			continue;
+		}
+		// reject '/.' and '/..' dot-segments in path (including '/.?' and '/..?')
+		if (!inQuery && c === 46 && prev === 47) {
 			const next = i + 1 < n ? s.charCodeAt(i + 1) : 47;
-			if (next === 47 || next === 46) return false;
+			if (next === 47 || next === 46 || next === 63) return false;
 		}
 		prev = c;
 	}
