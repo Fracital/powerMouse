@@ -1462,6 +1462,7 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
 	#[test]
 	fn html_wave238_foreign_foster_template_entity_attr_trunc_fuzz() {
 		let mut state: u32 = 0x2380_0238;
@@ -1493,6 +1494,7 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
 	#[test]
 	fn html_wave244_foreign_foster_template_entity_attr_trunc_fuzz() {
 		let mut state: u32 = 0x2440_0244;
@@ -2421,6 +2423,7 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
 	#[test]
 	fn html_wave418_dom_ops_attr_deep_surrogate_trunc_fuzz() {
 		let mut state: u32 = 0x4180_0418;
@@ -2452,6 +2455,7 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
 	#[test]
 	fn html_wave424_dom_ops_attr_deep_surrogate_trunc_fuzz() {
 		let mut state: u32 = 0x4240_0424;
@@ -5973,6 +5977,38 @@ mod tests {
 	}
 
 	#[test]
+	fn html_wave1082_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1082_1082;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><main><div><section><p><span>deep</span></p></section></div></main></article>",
+			"<div data-e=\"&#xD810;&#xDC10;&#xDFFF;&#x110010;&amp;&lt;&gt;&quot;&apos;\" data-f=\"\u{00ed}\u{260b}\u{1f68b}\"></div>",
+			"<template shadowrootmode=\"closed\"><slot name=\"s\"></slot></template><details open><summary>m</summary></details>",
+			"<svg><defs><foreignObject><math><mi>n</mi></math></foreignObject></defs></svg>",
+			"<script>const ab=\"</script><style></style>\";</script><style>div{content:\"</style>\"}</style>",
+			"<textarea><cite>raw</cite></textarea><title>e</title><noembed><span>ab</span></noembed>",
+			"<wbr title=\"open&#x22",
+			"</tfoot",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
+	#[test]
 	fn html_wave1088_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
 		let mut state: u32 = 0x1088_1088;
 		let mut next = || -> u32 {
@@ -7347,6 +7383,7 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
 	#[test]
 	fn html_wave1334_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
 		let mut state: u32 = 0x1334_1334;
@@ -7378,6 +7415,7 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
 	#[test]
 	fn html_wave1340_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
 		let mut state: u32 = 0x1340_1340;
@@ -7409,6 +7447,7 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
 	#[test]
 	fn html_wave1346_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
 		let mut state: u32 = 0x1346_1346;
@@ -7440,6 +7479,7 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
 	#[test]
 	fn html_wave1352_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
 		let mut state: u32 = 0x1352_1352;
@@ -8610,6 +8650,102 @@ mod tests {
 			"<textarea><small>raw34</small></textarea><title>z68</title><xmp><small>z32</small></xmp>",
 			"<param value=\"open&#x68",
 			"</address",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
+	#[test]
+	fn html_wave1574_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1574_1574;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><article><hgroup><h1>Title</h1><p><kbd>End</kbd>+<kbd>4</kbd></p></hgroup></article></main>",
+			"<div data-g20=\"&#xD9D2;&#xDDD2;&#xDFF6;&#x1101D2;&amp;&lt;&gt;&quot;&apos;\" data-h20=\"\u{00ff}\u{263a}\u{1f6b8}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s74\"></slot></template><picture><source type=\"image/heif\"/></picture>",
+			"<svg><defs><symbol id=\"sy20\" viewBox=\"0 0 16 16\"><path d=\"M2 2h12v12H2z\"/></symbol></defs></svg>",
+			"<script>const z33=\"</script><style></style>\";</script><style>cite{content:\"</style>\"}</style>",
+			"<textarea><small>raw35</small></textarea><title>z74</title><xmp><small>z33</small></xmp>",
+			"<param value=\"open&#x74",
+			"</hgroup",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
+	#[test]
+	fn html_wave1580_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1580_1580;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><dialog open><form method=\"dialog\"><button><kbd>Enter</kbd></button></form></dialog></section></main>",
+			"<div data-g21=\"&#xD9D3;&#xDDD3;&#xDFF7;&#x1101D3;&amp;&lt;&gt;&quot;&apos;\" data-h21=\"\u{0100}\u{263b}\u{1f6b9}\"></div>",
+			"<template shadowrootmode=\"closed\"><slot name=\"s80\"></slot></template><picture><source type=\"image/bmp\"/></picture>",
+			"<svg><defs><use href=\"#sy20\" width=\"12\" height=\"12\"/></defs></svg>",
+			"<script>const z34=\"</script><style></style>\";</script><style>dfn{content:\"</style>\"}</style>",
+			"<textarea><small>raw36</small></textarea><title>z80</title><xmp><small>z34</small></xmp>",
+			"<param value=\"open&#x80",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
+	#[test]
+	fn html_wave1586_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1586_1586;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><table><thead><tr><th><kbd>PgUp</kbd></th></tr></thead><tbody><tr><td><kbd>6</kbd></td></tr></tbody></table></section></main>",
+			"<div data-g22=\"&#xD9D4;&#xDDD4;&#xDFF8;&#x1101D4;&amp;&lt;&gt;&quot;&apos;\" data-h22=\"\u{0101}\u{263c}\u{1f6ba}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s86\"></slot></template><picture><source type=\"image/tiff\"/></picture>",
+			"<svg><defs><linearGradient id=\"lg22\"><stop offset=\"50%\" stop-color=\"#0f0\"/></linearGradient></defs></svg>",
+			"<script>const z35=\"</script><style></style>\";</script><style>em{content:\"</style>\"}</style>",
+			"<textarea><small>raw37</small></textarea><title>z86</title><xmp><small>z35</small></xmp>",
+			"<param value=\"open&#x86",
+			"</tbody",
 		];
 		let mut out = Vec::new();
 		for i in 0..200 {
