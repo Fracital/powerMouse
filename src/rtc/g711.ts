@@ -53,11 +53,31 @@ export function alawDecode(byte: number): number {
 	return byte & 0x80 ? sample : -sample;
 }
 
+let ulawDecodeLut: Float32Array | null = null;
+let alawDecodeLut: Float32Array | null = null;
+
+function getDecodeLut(law: 'PCMU' | 'PCMA'): Float32Array {
+	if (law === 'PCMU') {
+		if (!ulawDecodeLut) {
+			const lut = new Float32Array(256);
+			for (let i = 0; i < 256; i++) lut[i] = ulawDecode(i) / 32768;
+			ulawDecodeLut = lut;
+		}
+		return ulawDecodeLut;
+	}
+	if (!alawDecodeLut) {
+		const lut = new Float32Array(256);
+		for (let i = 0; i < 256; i++) lut[i] = alawDecode(i) / 32768;
+		alawDecodeLut = lut;
+	}
+	return alawDecodeLut;
+}
+
 /** a packet of either law as samples between -1 and 1 */
 export function g711Decode(law: 'PCMU' | 'PCMA', bytes: Uint8Array) {
-	const decode = law === 'PCMU' ? ulawDecode : alawDecode;
+	const lut = getDecodeLut(law);
 	const out = new Float32Array(bytes.length);
-	for (let at = 0; at < bytes.length; at++) out[at] = decode(bytes[at]) / 32768;
+	for (let at = 0; at < bytes.length; at++) out[at] = lut[bytes[at]];
 	return out;
 }
 
