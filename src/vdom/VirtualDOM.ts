@@ -313,7 +313,10 @@ const HAS_V8_CAPTURE_STACK_TRACE =
 let activeStackSanitizerDepth = 0;
 let activeStackPageUrlProvider: (() => string) | undefined;
 let prevHostPrepareStackDesc: PropertyDescriptor | undefined;
+let prevHostPrepareStackFn:
+	((err: Error, sites: CallSiteLike[]) => unknown) | undefined;
 let hostPrepareStackInstalled = false;
+let hostPrepareStackSimple = false;
 
 const sharedScopedPrepareStackTrace = (
 	err: Error,
@@ -349,21 +352,58 @@ function enterScopedStackSanitizer(
 	const prevProvider = activeStackPageUrlProvider;
 	activeStackPageUrlProvider = getPageUrl;
 	if (activeStackSanitizerDepth === 0) {
-		prevHostPrepareStackDesc = Object.getOwnPropertyDescriptor(
-			ErrorObj,
-			'prepareStackTrace',
-		);
-		hostPrepareStackInstalled = false;
-		try {
-			Object.defineProperty(ErrorObj, 'prepareStackTrace', {
-				value: sharedScopedPrepareStackTrace,
-				writable: true,
-				enumerable: false,
-				configurable: true,
-			});
+		if (
+			hostPrepareStackSimple &&
+			ErrorObj.prepareStackTrace === prevHostPrepareStackFn
+		) {
+			ErrorObj.prepareStackTrace = sharedScopedPrepareStackTrace;
 			hostPrepareStackInstalled = true;
-		} catch {
-			// Host Error.prepareStackTrace is non-configurable; fall back gracefully.
+		} else {
+			hostPrepareStackSimple = false;
+			prevHostPrepareStackFn = undefined;
+			prevHostPrepareStackDesc = Object.getOwnPropertyDescriptor(
+				ErrorObj,
+				'prepareStackTrace',
+			);
+			hostPrepareStackInstalled = false;
+			if (!prevHostPrepareStackDesc) {
+				try {
+					Object.defineProperty(ErrorObj, 'prepareStackTrace', {
+						value: sharedScopedPrepareStackTrace,
+						writable: true,
+						enumerable: false,
+						configurable: true,
+					});
+					hostPrepareStackInstalled = true;
+					hostPrepareStackSimple = true;
+				} catch {
+					// Host Error.prepareStackTrace is non-configurable; fall back gracefully.
+				}
+			} else if (
+				prevHostPrepareStackDesc.writable &&
+				!prevHostPrepareStackDesc.get &&
+				!prevHostPrepareStackDesc.set &&
+				!prevHostPrepareStackDesc.enumerable
+			) {
+				prevHostPrepareStackFn = prevHostPrepareStackDesc.value as
+					| ((err: Error, sites: CallSiteLike[]) => unknown)
+					| undefined;
+				ErrorObj.prepareStackTrace = sharedScopedPrepareStackTrace;
+				hostPrepareStackInstalled = true;
+				hostPrepareStackSimple = true;
+			} else {
+				try {
+					Object.defineProperty(ErrorObj, 'prepareStackTrace', {
+						value: sharedScopedPrepareStackTrace,
+						writable: true,
+						enumerable: false,
+						configurable: true,
+					});
+					hostPrepareStackInstalled = true;
+				} catch {
+					// Host Error.prepareStackTrace is non-configurable; fall back gracefully.
+				}
+			}
 		}
 	}
 	activeStackSanitizerDepth++;
@@ -379,6 +419,19 @@ function exitScopedStackSanitizer(
 	activeStackSanitizerDepth--;
 	activeStackPageUrlProvider = prevProvider;
 	if (activeStackSanitizerDepth === 0) {
+		if (hostPrepareStackSimple) {
+			if (
+				hostPrepareStackInstalled &&
+				ErrorObj.prepareStackTrace === sharedScopedPrepareStackTrace
+			) {
+				ErrorObj.prepareStackTrace = prevHostPrepareStackFn;
+			} else {
+				hostPrepareStackSimple = false;
+				prevHostPrepareStackFn = undefined;
+			}
+			hostPrepareStackInstalled = false;
+			return;
+		}
 		if (
 			hostPrepareStackInstalled &&
 			ErrorObj.prepareStackTrace === sharedScopedPrepareStackTrace
