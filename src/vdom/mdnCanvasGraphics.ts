@@ -11355,12 +11355,132 @@ export class VirtualCanvasRenderingContext2D {
 		const tx0 = minX + 0.5;
 		const baseU0 = (ia * tx0 + ie - dx) * invDw;
 		const baseV0 = (ib * tx0 + if_ - dy) * invDh;
+		const fastOp =
+			globalAlpha === 1 && !clipMask
+				? drawOp === 'multiply'
+					? 0
+					: drawOp === 'screen'
+						? 1
+						: drawOp === 'overlay'
+							? 2
+							: -1
+				: -1;
 		for (let py = minY; py <= maxY; py++) {
 			const ty = py + 0.5;
 			let u = baseU0 + ty * duDy;
 			let v = baseV0 + ty * dvDy;
 			const rowOff = py * cw;
-			for (let px = minX; px <= maxX; px++) {
+			let px = minX;
+			if (fastOp === 0) {
+				for (; px <= maxX; px++) {
+					if (u < 0 || u >= 1 || v < 0 || v >= 1) {
+						u += duDx;
+						v += dvDx;
+						continue;
+					}
+					const ix = Math.floor(sx + u * sw);
+					const iy = Math.floor(sy + v * sh);
+					if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) {
+						u += duDx;
+						v += dvDx;
+						continue;
+					}
+					const pIdx = rowOff + px;
+					const dp = dstU32[pIdx];
+					const sp = srcU32[iy * imgW + ix];
+					if (((dp & sp) >>> 24) !== 255) break;
+					u += duDx;
+					v += dvDx;
+					const r = ((sp & 255) * (dp & 255) * inv255 + 0.5) | 0;
+					const g = (((sp >>> 8) & 255) * ((dp >>> 8) & 255) * inv255 + 0.5) | 0;
+					const b =
+						(((sp >>> 16) & 255) * ((dp >>> 16) & 255) * inv255 + 0.5) | 0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (fastOp === 1) {
+				for (; px <= maxX; px++) {
+					if (u < 0 || u >= 1 || v < 0 || v >= 1) {
+						u += duDx;
+						v += dvDx;
+						continue;
+					}
+					const ix = Math.floor(sx + u * sw);
+					const iy = Math.floor(sy + v * sh);
+					if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) {
+						u += duDx;
+						v += dvDx;
+						continue;
+					}
+					const pIdx = rowOff + px;
+					const dp = dstU32[pIdx];
+					const sp = srcU32[iy * imgW + ix];
+					if (((dp & sp) >>> 24) !== 255) break;
+					u += duDx;
+					v += dvDx;
+					const r =
+						(255 - (255 - (sp & 255)) * (255 - (dp & 255)) * inv255 + 0.5) | 0;
+					const g =
+						(255 -
+							(255 - ((sp >>> 8) & 255)) * (255 - ((dp >>> 8) & 255)) * inv255 +
+							0.5) |
+						0;
+					const b =
+						(255 -
+							(255 - ((sp >>> 16) & 255)) *
+								(255 - ((dp >>> 16) & 255)) *
+								inv255 +
+							0.5) |
+						0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (fastOp === 2) {
+				for (; px <= maxX; px++) {
+					if (u < 0 || u >= 1 || v < 0 || v >= 1) {
+						u += duDx;
+						v += dvDx;
+						continue;
+					}
+					const ix = Math.floor(sx + u * sw);
+					const iy = Math.floor(sy + v * sh);
+					if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) {
+						u += duDx;
+						v += dvDx;
+						continue;
+					}
+					const pIdx = rowOff + px;
+					const dp = dstU32[pIdx];
+					const sp = srcU32[iy * imgW + ix];
+					if (((dp & sp) >>> 24) !== 255) break;
+					u += duDx;
+					v += dvDx;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r =
+						((dr <= 127
+							? 2 * sr * dr * inv255
+							: 255 - 2 * (255 - sr) * (255 - dr) * inv255) +
+							0.5) |
+						0;
+					const g =
+						((dg <= 127
+							? 2 * sg * dg * inv255
+							: 255 - 2 * (255 - sg) * (255 - dg) * inv255) +
+							0.5) |
+						0;
+					const b =
+						((db <= 127
+							? 2 * sb * db * inv255
+							: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
+							0.5) |
+						0;
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			}
+			for (; px <= maxX; px++) {
 				const cu = u;
 				const cv = v;
 				u += duDx;
