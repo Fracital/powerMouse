@@ -194,6 +194,7 @@ export function isIPv4(host: string): boolean {
 	const len = host.length;
 	let pos = 0;
 	for (let i = 0; i < 4; i++) {
+		const start = pos;
 		let digits = 0;
 		let val = 0;
 		while (pos < len) {
@@ -204,6 +205,7 @@ export function isIPv4(host: string): boolean {
 			pos++;
 		}
 		if (digits === 0 || val > 255) return false;
+		if (digits > 1 && host.charCodeAt(start) === 48) return false;
 		if (i < 3) {
 			if (pos >= len || host.charCodeAt(pos) !== 46) return false;
 			pos++;
