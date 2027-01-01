@@ -7762,10 +7762,17 @@ export class VirtualCanvasRenderingContext2D {
 											if (clipMask[pIdx] !== 0) u32[pIdx] = packed;
 										}
 									}
-								} else {
+								} else if (endPx - minPx >= 8) {
 									for (let py = minPy; py <= maxPy; py++) {
 										const rowBase = py * w;
 										u32.fill(packed, rowBase + minPx, rowBase + endPx);
+									}
+								} else {
+									for (let py = minPy; py <= maxPy; py++) {
+										const rowBase = py * w;
+										for (let px = minPx; px <= maxPx; px++) {
+											u32[rowBase + px] = packed;
+										}
 									}
 								}
 							} else {
