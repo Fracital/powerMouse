@@ -383,20 +383,8 @@ function deriveHttpUrlFromWispUrl(rawUrl: string): string | null {
 	}
 	try {
 		const u = new URL(rawUrl);
-		if (u.protocol === 'ws:') {
-			u.protocol = 'http:';
-			u.pathname = '/';
-			u.search = '';
-			u.hash = '';
-			return u.origin;
-		}
-		if (u.protocol === 'wss:') {
-			u.protocol = 'https:';
-			u.pathname = '/';
-			u.search = '';
-			u.hash = '';
-			return u.origin;
-		}
+		if (u.protocol === 'ws:') return `http://${u.host}`;
+		if (u.protocol === 'wss:') return `https://${u.host}`;
 		if (u.protocol === 'http:' || u.protocol === 'https:') {
 			return u.origin;
 		}

@@ -563,8 +563,31 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 				const baseHash = base.indexOf('#');
 				return baseHash === -1 ? base : base.slice(0, baseHash);
 			}
+			const frag = openFragment(client.codec, value.slice(hash + 1));
+			// Printable ASCII outside the WHATWG fragment percent-encode set
+			// (C0 controls, DEL+, space, ", <, >, `) never needs URL re-parsing.
+			let plain = true;
+			for (let i = 0; i < frag.length; i++) {
+				const c = frag.charCodeAt(i);
+				if (
+					c <= 0x20 ||
+					c >= 0x7f ||
+					c === 0x22 ||
+					c === 0x3c ||
+					c === 0x3e ||
+					c === 0x60
+				) {
+					plain = false;
+					break;
+				}
+			}
+			if (plain) {
+				const baseHash = base.indexOf('#');
+				const prefix = baseHash === -1 ? base : base.slice(0, baseHash);
+				return `${prefix}#${frag}`;
+			}
 			const url = new URL(base);
-			url.hash = `#${openFragment(client.codec, value.slice(hash + 1))}`;
+			url.hash = `#${frag}`;
 			return url.href;
 		}
 		return unrouteURL(client, value) ?? value;
