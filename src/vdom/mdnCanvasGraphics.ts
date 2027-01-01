@@ -5194,10 +5194,73 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._ensureClipMask();
-				for (let py = yStart; py <= yEnd; py++) {
+				const clipMask = this._state.clipMask;
+				const clipRect = this._state.clipRect;
+				let sx0 = xStart;
+				let sx1 = xEnd;
+				let sy0 = yStart;
+				let sy1 = yEnd;
+				if (clipRect) {
+					if (clipRect[0] > sx0) sx0 = clipRect[0];
+					if (clipRect[1] > sy0) sy0 = clipRect[1];
+					if (clipRect[2] < sx1) sx1 = clipRect[2];
+					if (clipRect[3] < sy1) sy1 = clipRect[3];
+				}
+				if (sx0 > sx1 || sy0 > sy1) return;
+				if (srcA === 1 && !clipMask) {
+					const lutRu8 = new Uint8Array(256);
+					const lutGu8 = new Uint8Array(256);
+					const lutBu8 = new Uint8Array(256);
+					for (let d = 0; d < 256; d++) {
+						lutRu8[d] = clampByte(lutR[d]);
+						lutGu8[d] = clampByte(lutG[d]);
+						lutBu8[d] = clampByte(lutB[d]);
+					}
+					for (let py = sy0; py <= sy1; py++) {
+						const row = py * cw;
+						let px = sx0;
+						for (; px <= sx1; px++) {
+							const pIdx = row + px;
+							const dp = u32[pIdx];
+							if (dp >>> 24 !== 255) break;
+							u32[pIdx] =
+								(0xff000000 |
+									(lutBu8[(dp >>> 16) & 255] << 16) |
+									(lutGu8[(dp >>> 8) & 255] << 8) |
+									lutRu8[dp & 255]) >>>
+								0;
+						}
+						for (; px <= sx1; px++) {
+							const pIdx = row + px;
+							const dp = u32[pIdx];
+							const da = dp >>> 24;
+							if (da === 0) {
+								u32[pIdx] = packedSrc;
+							} else if (da === 255) {
+								u32[pIdx] =
+									(0xff000000 |
+										(lutBu8[(dp >>> 16) & 255] << 16) |
+										(lutGu8[(dp >>> 8) & 255] << 8) |
+										lutRu8[dp & 255]) >>>
+									0;
+							} else {
+								const dstA = da / 255;
+								const dr = dp & 255;
+								const dg = (dp >>> 8) & 255;
+								const db = (dp >>> 16) & 255;
+								const kSrc = 1 - dstA;
+								const r = clampByte(kSrc * sr + dstA * lutR[dr]);
+								const g = clampByte(kSrc * sg + dstA * lutG[dg]);
+								const b = clampByte(kSrc * sb + dstA * lutB[db]);
+								u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+							}
+						}
+					}
+					return;
+				}
+				for (let py = sy0; py <= sy1; py++) {
 					const row = py * cw;
-					for (let px = xStart; px <= xEnd; px++) {
+					for (let px = sx0; px <= sx1; px++) {
 						const pIdx = row + px;
 						if (clipMask && clipMask[pIdx] === 0) continue;
 						const dp = u32[pIdx];
