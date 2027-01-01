@@ -1770,10 +1770,20 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					if (this.#periodicWave) {
 						const real = this.#periodicWave._real;
 						const imag = this.#periodicWave._imag;
+						const len = real.length;
 						let sum = 0;
-						for (let k = 1; k < real.length; k++) {
-							sum +=
-								real[k] * Math.cos(k * phase) + imag[k] * Math.sin(k * phase);
+						if (len > 1) {
+							const c1 = Math.cos(phase);
+							const s1 = Math.sin(phase);
+							let ck = c1;
+							let sk = s1;
+							sum = real[1] * ck + imag[1] * sk;
+							for (let k = 2; k < len; k++) {
+								const nextC = ck * c1 - sk * s1;
+								sk = sk * c1 + ck * s1;
+								ck = nextC;
+								sum += real[k] * ck + imag[k] * sk;
+							}
 						}
 						sample = sum;
 					}
@@ -2739,18 +2749,19 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 			this.gain.value,
 		);
 
+		const wScale = (2 * Math.PI) / this.context.sampleRate;
+		const { b0, b1, b2, a1, a2 } = coeffs;
 		for (let i = 0; i < frequencyHz.length; i++) {
-			const f = frequencyHz[i];
-			const w = (2 * Math.PI * f) / this.context.sampleRate;
-			const cos1 = Math.cos(-w);
-			const sin1 = Math.sin(-w);
-			const cos2 = Math.cos(-2 * w);
-			const sin2 = Math.sin(-2 * w);
+			const w = frequencyHz[i] * wScale;
+			const cos1 = Math.cos(w);
+			const sin1 = -Math.sin(w);
+			const cos2 = cos1 * cos1 - sin1 * sin1;
+			const sin2 = 2 * sin1 * cos1;
 
-			const numR = coeffs.b0 + coeffs.b1 * cos1 + coeffs.b2 * cos2;
-			const numI = coeffs.b1 * sin1 + coeffs.b2 * sin2;
-			const denR = 1 + coeffs.a1 * cos1 + coeffs.a2 * cos2;
-			const denI = coeffs.a1 * sin1 + coeffs.a2 * sin2;
+			const numR = b0 + b1 * cos1 + b2 * cos2;
+			const numI = b1 * sin1 + b2 * sin2;
+			const denR = 1 + a1 * cos1 + a2 * cos2;
+			const denI = a1 * sin1 + a2 * sin2;
 
 			const denMagSq = denR * denR + denI * denI;
 			if (denMagSq === 0) {
@@ -2758,9 +2769,10 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 				phaseResponse[i] = 0;
 				continue;
 			}
-			const hr = (numR * denR + numI * denI) / denMagSq;
-			const hi = (numI * denR - numR * denI) / denMagSq;
-			magResponse[i] = Math.hypot(hr, hi);
+			const invDen = 1 / denMagSq;
+			const hr = (numR * denR + numI * denI) * invDen;
+			const hi = (numI * denR - numR * denI) * invDen;
+			magResponse[i] = Math.sqrt(hr * hr + hi * hi);
 			phaseResponse[i] = Math.atan2(hi, hr);
 		}
 	}
