@@ -2734,6 +2734,56 @@ export abstract class VirtualNode extends VirtualEventTarget {
 						);
 					}
 				}
+			} else if (child.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE) {
+				let fragElCount = 0;
+				let fragDoctypeCount = 0;
+				const fragKids = child._childNodes;
+				for (let i = 0; i < fragKids.length; i++) {
+					const fk = fragKids[i];
+					if (fk.nodeType === NODE_TYPE.TEXT_NODE) {
+						throw createDOMException(
+							'HierarchyRequestError: Text nodes cannot be inserted directly into a Document.',
+							'HierarchyRequestError',
+						);
+					}
+					if (fk.nodeType === NODE_TYPE.ELEMENT_NODE) {
+						fragElCount++;
+						if (fragElCount > 1) {
+							throw createDOMException(
+								'HierarchyRequestError: Only one element on document allowed.',
+								'HierarchyRequestError',
+							);
+						}
+					} else if (fk.nodeType === 10) {
+						fragDoctypeCount++;
+						if (fragDoctypeCount > 1) {
+							throw createDOMException(
+								'HierarchyRequestError: Only one doctype on document allowed.',
+								'HierarchyRequestError',
+							);
+						}
+					}
+				}
+				if (fragElCount === 1 || fragDoctypeCount === 1) {
+					for (let i = 0; i < this._childNodes.length; i++) {
+						const existing = this._childNodes[i];
+						if (
+							fragElCount === 1 &&
+							existing.nodeType === NODE_TYPE.ELEMENT_NODE
+						) {
+							throw createDOMException(
+								'HierarchyRequestError: Only one element on document allowed.',
+								'HierarchyRequestError',
+							);
+						}
+						if (fragDoctypeCount === 1 && existing.nodeType === 10) {
+							throw createDOMException(
+								'HierarchyRequestError: Only one doctype on document allowed.',
+								'HierarchyRequestError',
+							);
+						}
+					}
+				}
 			}
 		}
 	}
