@@ -336,6 +336,7 @@ export class VirtualReadableStream<R = unknown> {
 	private _controller: VirtualReadableStreamDefaultController<R>;
 	private _reader: VirtualReadableStreamDefaultReader<R> | null = null;
 	private _queue: Array<QueuedChunk<R>> = [];
+	private _queueHead = 0;
 	private _queueTotalSize = 0;
 	private _highWaterMark: number;
 	private _sizeAlgorithm: ((chunk: R) => number) | undefined;
@@ -731,7 +732,7 @@ export class VirtualReadableStream<R = unknown> {
 			return;
 		}
 		this._closeRequested = true;
-		if (this._queue.length === 0) {
+		if (this._queue.length === this._queueHead) {
 			this._finishClose();
 		}
 	}
@@ -753,6 +754,7 @@ export class VirtualReadableStream<R = unknown> {
 		this._state = 'errored';
 		this._storedError = e;
 		this._queue.length = 0;
+		this._queueHead = 0;
 		this._queueTotalSize = 0;
 		if (this._reader) {
 			for (const req of this._reader._readRequests) {
@@ -773,10 +775,20 @@ export class VirtualReadableStream<R = unknown> {
 		if (this._state === 'errored') {
 			return Promise.reject(this._storedError);
 		}
-		if (this._queue.length > 0) {
-			const item = this._queue.shift()!;
+		if (this._queueHead < this._queue.length) {
+			const item = this._queue[this._queueHead++];
+			if (this._queueHead === this._queue.length) {
+				this._queue.length = 0;
+				this._queueHead = 0;
+			} else if (
+				this._queueHead >= 64 &&
+				this._queueHead * 2 >= this._queue.length
+			) {
+				this._queue.splice(0, this._queueHead);
+				this._queueHead = 0;
+			}
 			this._queueTotalSize = Math.max(0, this._queueTotalSize - item.size);
-			if (this._closeRequested && this._queue.length === 0) {
+			if (this._closeRequested && this._queue.length === this._queueHead) {
 				this._finishClose();
 			} else {
 				this._callPullIfNeeded();
@@ -794,6 +806,7 @@ export class VirtualReadableStream<R = unknown> {
 		if (this._state === 'closed') return Promise.resolve();
 		if (this._state === 'errored') return Promise.reject(this._storedError);
 		this._queue.length = 0;
+		this._queueHead = 0;
 		this._queueTotalSize = 0;
 		this._closeRequested = true;
 		this._finishClose();
@@ -1025,6 +1038,7 @@ export class VirtualWritableStream<W = unknown> {
 	private _controller: VirtualWritableStreamDefaultController;
 	private _writer: VirtualWritableStreamDefaultWriter<W> | null = null;
 	private _queue: Array<PendingWrite<W>> = [];
+	private _queueHead = 0;
 	private _queueTotalSize = 0;
 	private _highWaterMark: number;
 	private _sizeAlgorithm: ((chunk: W) => number) | undefined;
@@ -1178,10 +1192,11 @@ export class VirtualWritableStream<W = unknown> {
 		if (this._state === 'errored' || this._state === 'closed') return;
 		this._state = 'errored';
 		this._storedError = err;
-		for (const item of this._queue) {
-			item.deferred.reject(err);
+		for (let i = this._queueHead; i < this._queue.length; i++) {
+			this._queue[i].deferred.reject(err);
 		}
 		this._queue.length = 0;
+		this._queueHead = 0;
 		this._queueTotalSize = 0;
 		if (this._closeDeferred) {
 			this._closeDeferred.reject(err);
@@ -1194,8 +1209,18 @@ export class VirtualWritableStream<W = unknown> {
 		if (!this._started || this._inFlight) return;
 		if (this._state === 'errored' || this._state === 'closed') return;
 
-		if (this._queue.length > 0) {
-			const next = this._queue.shift()!;
+		if (this._queueHead < this._queue.length) {
+			const next = this._queue[this._queueHead++];
+			if (this._queueHead === this._queue.length) {
+				this._queue.length = 0;
+				this._queueHead = 0;
+			} else if (
+				this._queueHead >= 64 &&
+				this._queueHead * 2 >= this._queue.length
+			) {
+				this._queue.splice(0, this._queueHead);
+				this._queueHead = 0;
+			}
 			this._inFlight = true;
 			try {
 				Promise.resolve(this._sink.write?.(next.chunk, this._controller)).then(
