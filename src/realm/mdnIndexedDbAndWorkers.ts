@@ -5115,6 +5115,10 @@ function extractWorkerVarDeclNames(
 	return names;
 }
 
+const WORKER_IMPORT_CALL_RE = /\bimport\s*(?:\(|\/[/*])/;
+const WORKER_ESM_KW_RE = /\b(?:import|export)\b/;
+const WORKER_ESM_IMPORT_KW_RE = /\bimport\b/;
+
 /**
  * Rewrites classic dynamic `import(...)` expressions to invoke `importCallee(...)`,
  * skipping strings, comments, regexes, template literal text (while rewriting
@@ -5125,6 +5129,7 @@ export function rewriteWorkerClassicDynamicImports(
 	importCallee: string,
 ): string {
 	if (!code || !code.includes('import')) return code;
+	if (code.length >= 256 && !WORKER_IMPORT_CALL_RE.test(code)) return code;
 	const len = code.length;
 	const chunks: string[] = [];
 	let flushStart = 0;
@@ -5234,6 +5239,14 @@ export function transformWorkerEsmToAsyncBody(
 ): string {
 	if (!code) return code;
 	if (!code.includes('import') && (nestedOnly || !code.includes('export'))) {
+		return code;
+	}
+	if (
+		code.length >= 256 &&
+		!(nestedOnly
+			? WORKER_ESM_IMPORT_KW_RE.test(code)
+			: WORKER_ESM_KW_RE.test(code))
+	) {
 		return code;
 	}
 	const len = code.length;
