@@ -184,6 +184,7 @@ import {
 import TransportWorker from '../transport/TransportWorker';
 import type { AdmitSession } from '../transport/webTransportHost';
 import { watchCarrier, type CarrierInfo } from '../transport/wispWebTransport';
+import { fastCanonicalOrigin } from '../urlShape';
 import { userAgentIdentity } from '../userAgent';
 import {
 	ClientCacheManifest,
@@ -1662,6 +1663,14 @@ function failingTransport(error: unknown): ProxyTransport {
  * Owns the transport and registers itself with the service worker.
  * Proxied content lives in frames created by `createFrame()`.
  */
+function routedOrigin(routed: string): string {
+	if (routed.length > 0 && routed.charCodeAt(0) === 47) {
+		const c1 = routed.length > 1 ? routed.charCodeAt(1) : 0;
+		if (c1 !== 47 && c1 !== 92) return location.origin;
+	}
+	return fastCanonicalOrigin(routed) ?? new URL(routed, location.href).origin;
+}
+
 /**
  * Events: `stale` (detail: StaleInfo) when the handshake met a service worker
  * of another build that could not be replaced in time, `rebind` (detail:
@@ -6454,14 +6463,14 @@ export class StompController extends EventTarget {
 	async stopNavigation(routed: string, early = false): Promise<void> {
 		// (a route of a slot of the site pool is its worker's, which its
 		// agent reaches: a dialed frame's call made from a slot)
-		const origin = new URL(routed, location.href).origin;
+		const origin = routedOrigin(routed);
 		if (origin !== location.origin && this.#sites?.has(origin))
 			return this.#sites.navigation(origin, { op: 'stop', routed, early });
 		await this.#call('stopNavigation', { routed, ...(early && { early }) });
 	}
 	/** @internal a frame is sent to the route `routed` again: the worker drops it no longer (stopNavigation `early`) */
 	async navigationSent(routed: string): Promise<void> {
-		const origin = new URL(routed, location.href).origin;
+		const origin = routedOrigin(routed);
 		if (origin !== location.origin && this.#sites?.has(origin))
 			return this.#sites.navigation(origin, { op: 'sent', routed });
 		await this.#call('navigationSent', routed);
@@ -6479,7 +6488,7 @@ export class StompController extends EventTarget {
 		const token = bytesToHex(
 			crypto.getRandomValues(new Uint8Array(CALL_TOKEN_DIGITS / 2)),
 		);
-		const origin = new URL(routed, location.href).origin;
+		const origin = routedOrigin(routed);
 		if (origin !== location.origin && this.#sites?.has(origin)) {
 			if (this.config.dialing !== true)
 				throw new Error('Stomp: no call of this route');
