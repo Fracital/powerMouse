@@ -6464,21 +6464,13 @@ function genericForward(
 								partition:
 									frameSite === null || transient
 										? null
-										: siteMark
-											? JSON.stringify([
-													topSite ?? frameSite,
-													frameSite,
-													credentials,
-													// the site's cache mark, which a rewrite's routes
-													// carry: one made before the marks were drawn
-													// again is not served after
-													siteMark,
-												])
-											: JSON.stringify([
-													topSite ?? frameSite,
-													frameSite,
-													credentials,
-												]),
+										: // siteMark is the site's cache mark carried by rewrite routes
+											rewritePartitionKey(
+												topSite ?? frameSite,
+												frameSite,
+												credentials,
+												siteMark,
+											),
 							},
 							note,
 						)
@@ -7428,6 +7420,31 @@ export function bodyLength(body: BodyInit): number | null {
 	if (body instanceof ArrayBuffer) return body.byteLength;
 	if (ArrayBuffer.isView(body)) return body.byteLength;
 	return null;
+}
+
+// eslint-disable-next-line no-control-regex
+const PARTITION_UNSAFE_RE = /["\\\x00-\x1f]/;
+
+function isPlainJsonStr(s: string): boolean {
+	return !PARTITION_UNSAFE_RE.test(s);
+}
+
+function rewritePartitionKey(
+	top: string,
+	frameSite: string,
+	credentials: boolean,
+	siteMark: string | undefined,
+): string {
+	if (siteMark) {
+		return isPlainJsonStr(top) &&
+			isPlainJsonStr(frameSite) &&
+			isPlainJsonStr(siteMark)
+			? `["${top}","${frameSite}",${credentials},"${siteMark}"]`
+			: JSON.stringify([top, frameSite, credentials, siteMark]);
+	}
+	return isPlainJsonStr(top) && isPlainJsonStr(frameSite)
+		? `["${top}","${frameSite}",${credentials}]`
+		: JSON.stringify([top, frameSite, credentials]);
 }
 
 // eslint-disable-next-line no-control-regex
