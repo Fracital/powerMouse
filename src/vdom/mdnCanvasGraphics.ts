@@ -8970,7 +8970,13 @@ export class VirtualCanvasRenderingContext2D {
 					drawOp === 'screen' ||
 					drawOp === 'darken' ||
 					drawOp === 'lighten' ||
-					drawOp === 'overlay') &&
+					drawOp === 'overlay' ||
+					drawOp === 'color-dodge' ||
+					drawOp === 'color-burn' ||
+					drawOp === 'hard-light' ||
+					drawOp === 'soft-light' ||
+					drawOp === 'difference' ||
+					drawOp === 'exclusion') &&
 					globalAlpha > 0 &&
 					globalAlpha <= 1)) &&
 			IS_LITTLE_ENDIAN &&
@@ -9383,7 +9389,13 @@ export class VirtualCanvasRenderingContext2D {
 				drawOp === 'screen' ||
 				drawOp === 'darken' ||
 				drawOp === 'lighten' ||
-				drawOp === 'overlay'
+				drawOp === 'overlay' ||
+				drawOp === 'color-dodge' ||
+				drawOp === 'color-burn' ||
+				drawOp === 'hard-light' ||
+				drawOp === 'soft-light' ||
+				drawOp === 'difference' ||
+				drawOp === 'exclusion'
 			) {
 				for (let py = minY; py <= maxY; py++) {
 					const ty = py + 0.5;
@@ -9440,7 +9452,7 @@ export class VirtualCanvasRenderingContext2D {
 							br = dr > sr ? dr : sr;
 							bg = dg > sg ? dg : sg;
 							bb = db > sb ? db : sb;
-						} else {
+						} else if (drawOp === 'overlay') {
 							br =
 								dr <= 127.5
 									? (2 * dr * sr) / 255
@@ -9453,6 +9465,10 @@ export class VirtualCanvasRenderingContext2D {
 								db <= 127.5
 									? (2 * db * sb) / 255
 									: 255 - (2 * (255 - db) * (255 - sb)) / 255;
+						} else {
+							br = blendChannel(drawOp, dr / 255, sr / 255) * 255;
+							bg = blendChannel(drawOp, dg / 255, sg / 255) * 255;
+							bb = blendChannel(drawOp, db / 255, sb / 255) * 255;
 						}
 						const invSrcA = 1 - srcA;
 						if (da === 255) {
