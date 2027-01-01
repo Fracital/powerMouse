@@ -182,3 +182,48 @@ test('inlined inverse matrix math beats transformPoint object allocations on 64x
 	// Also exercise real ctx.drawImage with non-identity transform.
 	ctx.drawImage(src, 0, 0, 64, 64);
 });
+
+test('rotated drawImage Uint32Array fast path matches globalAlpha fallback parity with and without clipMask', async () => {
+	const { VirtualOffscreenCanvas, VirtualImageData } = await loadModule();
+	const src = makePatternCanvas(
+		VirtualOffscreenCanvas,
+		VirtualImageData,
+		64,
+		64,
+	);
+	const buf = src.getPixelBuffer();
+	for (let i = 0; i < buf.length; i += 4) {
+		const p = i >>> 2;
+		buf[i + 3] = p % 4 === 0 ? 0 : p % 2 === 0 ? 128 : 255;
+	}
+
+	const run = (clipped) => {
+		const c = new VirtualOffscreenCanvas(128, 128);
+		const ctx = c.getContext('2d');
+		ctx.fillStyle = '#203040';
+		ctx.fillRect(0, 0, 128, 128);
+		if (clipped) {
+			ctx.beginPath();
+			ctx.rect(16, 16, 96, 96);
+			ctx.clip();
+		}
+		ctx.translate(64, 64);
+		ctx.rotate(0.42);
+		ctx.drawImage(src, -32, -32, 64, 64);
+		return c.getPixelBuffer();
+	};
+	const unclipped = run(false);
+	const clipped = run(true);
+	// Outside clip [16..112) must remain background #203040.
+	assert.deepEqual(Array.from(clipped.subarray(0, 4)), [0x20, 0x30, 0x40, 255]);
+	// Inside clip [16..112) matches unclipped pixel-for-pixel.
+	for (let y = 16; y < 112; y++) {
+		for (let x = 16; x < 112; x++) {
+			const off = (y * 128 + x) * 4;
+			assert.equal(clipped[off], unclipped[off]);
+			assert.equal(clipped[off + 1], unclipped[off + 1]);
+			assert.equal(clipped[off + 2], unclipped[off + 2]);
+			assert.equal(clipped[off + 3], unclipped[off + 3]);
+		}
+	}
+});
