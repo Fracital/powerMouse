@@ -6638,9 +6638,10 @@ export class ViewportHost {
 		this.dirtyLayoutNodeIds.add(nodeId);
 		this.priorityLayoutNodeIds.add(nodeId);
 		const queue: HostDOMNodeLike[] = [node];
+		let head = 0;
 		let visited = 0;
-		while (queue.length > 0 && visited < 64) {
-			const cur = queue.shift() as
+		while (head < queue.length && visited < 64) {
+			const cur = queue[head++] as
 				| (HostDOMNodeLike & {
 						children?: ArrayLike<HostDOMElementLike>;
 				  })
@@ -6654,11 +6655,7 @@ export class ViewportHost {
 			}
 			const children = cur.children;
 			if (children && typeof children.length === 'number') {
-				for (
-					let i = 0;
-					i < children.length && visited + queue.length < 64;
-					i++
-				) {
+				for (let i = 0; i < children.length && queue.length < 64; i++) {
 					queue.push(children[i]);
 				}
 			}
