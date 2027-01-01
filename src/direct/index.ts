@@ -2023,12 +2023,22 @@ class DirectLoaderImpl implements DirectLoader {
 					return;
 				}
 				if (cookie) {
-					const pairs = cookie.split(';');
-					for (let i = 0; i < pairs.length; i++) {
-						const seg = pairs[i]?.trim();
-						if (seg && seg.includes('=')) {
-							this.cookies.setFromHeader(parsed, seg, true);
+					const len = cookie.length;
+					let start = 0;
+					while (start < len) {
+						let end = cookie.indexOf(';', start);
+						if (end === -1) end = len;
+						let lo = start;
+						let hi = end;
+						while (lo < hi && cookie.charCodeAt(lo) <= 32) lo++;
+						while (hi > lo && cookie.charCodeAt(hi - 1) <= 32) hi--;
+						if (lo < hi) {
+							const eq = cookie.indexOf('=', lo);
+							if (eq !== -1 && eq < hi) {
+								this.cookies.setFromHeader(parsed, cookie.slice(lo, hi), true);
+							}
 						}
+						start = end + 1;
 					}
 				}
 			} catch {

@@ -79,14 +79,6 @@ function shellRuns(parts: string[]): boolean {
 const CARRIED_CSP_CACHE_MAX = 64;
 const carriedCspCache = new Map<string, string | null>();
 
-function splitNormalizedTokens(trimmed: string): string[] {
-	// Avoid regex split when every separator is a single ASCII space.
-	if (trimmed.indexOf('  ') === -1 && !/[\t\n\r\f\v]/.test(trimmed)) {
-		return trimmed.indexOf(' ') === -1 ? [trimmed] : trimmed.split(' ');
-	}
-	return trimmed.split(WS);
-}
-
 function isSingleSpaced(trimmed: string): boolean {
 	return trimmed.indexOf('  ') === -1 && !/[\t\n\r\f\v]/.test(trimmed);
 }
@@ -119,21 +111,26 @@ export function carriedCsp(directives: string): string | null {
 			sStart = sEnd + 1;
 			if (!trimmed) continue;
 			const singleSpaced = isSingleSpaced(trimmed);
-			const parts = singleSpaced
-				? trimmed.indexOf(' ') === -1
-					? [trimmed]
-					: trimmed.split(' ')
-				: trimmed.split(WS);
-			const name = parts[0].toLowerCase();
-			if (REFUSED.has(name)) continue;
-			if (PLAIN.has(name)) {
-				const formatted = formatNormalizedDirective(
-					trimmed,
-					parts,
-					singleSpaced,
-				);
-				safe = safe ? `${safe}; ${formatted}` : formatted;
-				continue;
+			let parts: string[];
+			let name: string;
+			if (singleSpaced) {
+				const sp = trimmed.indexOf(' ');
+				name = (sp === -1 ? trimmed : trimmed.slice(0, sp)).toLowerCase();
+				if (REFUSED.has(name)) continue;
+				if (PLAIN.has(name)) {
+					safe = safe ? `${safe}; ${trimmed}` : trimmed;
+					continue;
+				}
+				parts = sp === -1 ? [trimmed] : trimmed.split(' ');
+			} else {
+				parts = trimmed.split(WS);
+				name = parts[0].toLowerCase();
+				if (REFUSED.has(name)) continue;
+				if (PLAIN.has(name)) {
+					const formatted = parts.join(' ');
+					safe = safe ? `${safe}; ${formatted}` : formatted;
+					continue;
+				}
 			}
 			let valid = true;
 			for (let i = 1; i < parts.length; i++) {
@@ -224,11 +221,20 @@ export function withWorkerSource(policies: string, source: string): string {
 			sStart = sEnd + 1;
 			if (!trimmed) continue;
 			const singleSpaced = isSingleSpaced(trimmed);
-			const parts = singleSpaced
-				? trimmed.indexOf(' ') === -1
-					? [trimmed]
-					: trimmed.split(' ')
-				: splitNormalizedTokens(trimmed);
+			if (singleSpaced) {
+				const sp = trimmed.indexOf(' ');
+				const name = (sp === -1 ? trimmed : trimmed.slice(0, sp)).toLowerCase();
+				const rank = WORKER_FALLBACK.indexOf(name);
+				if (rank >= 0 && rank < bestRank) {
+					bestRank = rank;
+					named = sp === -1 ? [trimmed] : trimmed.split(' ');
+				}
+				if (name !== 'worker-src') {
+					rest = rest ? `${rest}; ${trimmed}` : trimmed;
+				}
+				continue;
+			}
+			const parts = trimmed.split(WS);
 			const name = parts[0].toLowerCase();
 			const rank = WORKER_FALLBACK.indexOf(name);
 			if (rank >= 0 && rank < bestRank) {
@@ -236,11 +242,7 @@ export function withWorkerSource(policies: string, source: string): string {
 				named = parts;
 			}
 			if (name !== 'worker-src') {
-				const formatted = formatNormalizedDirective(
-					trimmed,
-					parts,
-					singleSpaced,
-				);
+				const formatted = parts.join(' ');
 				rest = rest ? `${rest}; ${formatted}` : formatted;
 			}
 		}

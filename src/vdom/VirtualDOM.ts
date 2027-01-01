@@ -14149,9 +14149,11 @@ const elementClassCache = new WeakMap<
 	{ ver: number; map: Map<string, VirtualElement[]> }
 >();
 
-const ASCII_WS_TRIM_RE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
-const ASCII_WS_TEST_RE = /[\t\n\f\r ]/;
 const ASCII_WS_SPLIT_RE = /[\t\n\f\r ]+/;
+
+function isAsciiWs(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+}
 
 function getElementsByClassNameIn(
 	root: VirtualNode,
@@ -14165,11 +14167,23 @@ function getElementsByClassNameIn(
 		);
 		if (rawCached !== undefined) return noCopy ? rawCached : rawCached.slice();
 	}
-	const trimmed = classNames.replace(ASCII_WS_TRIM_RE, '');
-	if (trimmed.length === 0) return [];
-	const required = ASCII_WS_TEST_RE.test(trimmed)
-		? trimmed.split(ASCII_WS_SPLIT_RE)
-		: null;
+	let lo = 0;
+	let hi = classNames.length;
+	while (lo < hi && isAsciiWs(classNames.charCodeAt(lo))) lo++;
+	while (hi > lo && isAsciiWs(classNames.charCodeAt(hi - 1))) hi--;
+	if (lo === hi) return [];
+	const trimmed =
+		lo === 0 && hi === classNames.length
+			? classNames
+			: classNames.slice(lo, hi);
+	let hasWs = false;
+	for (let i = 0; i < trimmed.length; i++) {
+		if (isAsciiWs(trimmed.charCodeAt(i))) {
+			hasWs = true;
+			break;
+		}
+	}
+	const required = hasWs ? trimmed.split(ASCII_WS_SPLIT_RE) : null;
 	const cacheKey = required ? required.join(' ') : trimmed;
 	let elementClassDoc: VirtualDocument | null = null;
 	if (isDoc) {
