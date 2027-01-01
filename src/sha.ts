@@ -35,8 +35,10 @@ function constants(): Uint32Array {
 // made on first use: this module is in every bundle that reads an integrity
 // mark (routeURL), and a realm can load it before it has a TextEncoder
 let encoder: TextEncoder | undefined;
+let K256: Uint32Array | null = null;
 let W256: Uint32Array | null = null;
 let W512: Uint32Array | null = null;
+let TAIL256: Uint8Array | null = null;
 
 const rotr32 = (x: number, n: number) => (x >>> n) | (x << (32 - n));
 
@@ -89,11 +91,33 @@ function sha256Words(bytes: Uint8Array): Uint32Array {
 		0x1f83d9ab,
 		0x5be0cd19,
 	);
-	const data = padded(bytes, 64);
 	const k512 = constants();
+	const k256 = (K256 ??= (() => {
+		const arr = new Uint32Array(64);
+		for (let i = 0; i < 64; i++) arr[i] = k512[i * 2];
+		return arr;
+	})());
 	const w = (W256 ??= new Uint32Array(64));
-	for (let offset = 0; offset < data.byteLength; offset += 64) {
-		for (let i = 0; i < 16; i++) w[i] = readU32BE(data, offset + i * 4);
+	const dataLen = bytes.length;
+	const fullBytes = dataLen & ~63;
+	const rem = dataLen - fullBytes;
+	const tailLen = rem + 9 <= 64 ? 64 : 128;
+	const tail = (TAIL256 ??= new Uint8Array(128));
+	for (let i = 0; i < rem; i++) tail[i] = bytes[fullBytes + i];
+	tail[rem] = 0x80;
+	tail.fill(0, rem + 1, tailLen - 8);
+	const bits = dataLen * 8;
+	writeU32BE(tail, tailLen - 4, bits >>> 0);
+	writeU32BE(tail, tailLen - 8, Math.floor(bits / 2 ** 32));
+	const totalBlocks = (fullBytes + tailLen) >>> 6;
+	let buf = bytes;
+	let offset = 0;
+	for (let blk = 0; blk < totalBlocks; blk++) {
+		if (offset === fullBytes && buf !== tail) {
+			buf = tail;
+			offset = 0;
+		}
+		for (let i = 0; i < 16; i++) w[i] = readU32BE(buf, offset + (i << 2));
 		for (let i = 16; i < 64; i++) {
 			const a = w[i - 15];
 			const b = w[i - 2];
@@ -116,7 +140,7 @@ function sha256Words(bytes: Uint8Array): Uint32Array {
 				(k +
 					(rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) +
 					((e & f) ^ (~e & g)) +
-					k512[i * 2] +
+					k256[i] +
 					w[i]) >>>
 				0;
 			const t2 =
@@ -140,6 +164,7 @@ function sha256Words(bytes: Uint8Array): Uint32Array {
 		h[5] += f;
 		h[6] += g;
 		h[7] += k;
+		offset += 64;
 	}
 	return h;
 }
@@ -170,6 +195,18 @@ export function sha256Hex(text: string): string {
 			HEX_CHARS[w & 15];
 	}
 	return hex;
+}
+
+/** the raw 32-byte SHA-256 digest of a string's UTF-8 bytes or a byte slice */
+export function sha256Bytes(input: string | Uint8Array): Uint8Array {
+	const data =
+		typeof input === 'string'
+			? (encoder ??= new TextEncoder()).encode(input)
+			: input;
+	const words = sha256Words(data);
+	const out = new Uint8Array(32);
+	for (let i = 0; i < 8; i++) writeU32BE(out, i << 2, words[i]);
+	return out;
 }
 
 /** SHA-512 (or SHA-384, `short`) over 32-bit scalar halves with zero tuple allocations */
