@@ -16344,6 +16344,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave3014_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x3014_3014;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s514\"></slot></template></dialog></article>",
+			"<em data-m773=\"&#xD83E;&#xE03F;&#xE0BC;&amp;&lt;&gt;&quot;&apos;\" data-n773=\"\u{0304}\u{2816}\u{1f83f}\"></em>",
+			"<hr/><output for=\"n\">v514</output><link rel=\"stylesheet\" href=\"/w.css\"/><input type=\"month\"/><meta name=\"theme-color\"/>",
+			"<svg><g><circle cx=\"2\" cy=\"5\" r=\"1\" stroke=\"navy\" fill=\"none\"/></g></svg>",
+			"<script>const r1414=\"</script><noscript></noscript>\";</script><style>col{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw1414</kbd></textarea><title>t514</title><iframe srcdoc=\"<rtc>s1414</rtc>\"></iframe>",
+			"<area coords=\"open&#x514",
+			"</article",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
