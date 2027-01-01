@@ -140,9 +140,24 @@ export function collectMetaTags(markup: string): string[] {
 				markup.charCodeAt(lt + 2) === 45 &&
 				markup.charCodeAt(lt + 3) === 45
 			) {
+				if (markup.charCodeAt(lt + 4) === 62) {
+					i = lt + 5;
+					continue;
+				}
+				if (
+					markup.charCodeAt(lt + 4) === 45 &&
+					markup.charCodeAt(lt + 5) === 62
+				) {
+					i = lt + 6;
+					continue;
+				}
 				const end = markup.indexOf('-->', lt + 4);
-				if (end === -1) break;
-				i = end + 3;
+				const bangEnd = markup.indexOf('--!>', lt + 4);
+				if (end === -1 && bangEnd === -1) break;
+				i =
+					bangEnd !== -1 && (end === -1 || bangEnd < end)
+						? bangEnd + 4
+						: end + 3;
 				continue;
 			}
 			i = lt + 1;
