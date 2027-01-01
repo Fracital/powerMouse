@@ -3773,29 +3773,97 @@ export class VirtualWebGLRenderingContext {
 		const area =
 			(p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
 		if (Math.abs(area) < 1e-6) return;
+		if (maxX < minX || maxY < minY) return;
 		const sign = area > 0 ? 1 : -1;
 		const [mr, mg, mb, ma] = this._colorMask;
+		const dx0 = (p1[0] - p0[0]) * sign;
+		const dy0 = (p1[1] - p0[1]) * sign;
+		const dx1 = (p2[0] - p1[0]) * sign;
+		const dy1 = (p2[1] - p1[1]) * sign;
+		const dx2 = (p0[0] - p2[0]) * sign;
+		const dy2 = (p0[1] - p2[1]) * sign;
+		const startPx = minX + 0.5;
+		const startPy = minY + 0.5;
+		let e0Row = dx0 * (startPy - p0[1]) - dy0 * (startPx - p0[0]);
+		let e1Row = dx1 * (startPy - p1[1]) - dy1 * (startPx - p1[0]);
+		let e2Row = dx2 * (startPy - p2[1]) - dy2 * (startPx - p2[0]);
+		const w = surface.width;
+		const pixels = surface.pixels;
+		const c0 = color[0];
+		const c1 = color[1];
+		const c2 = color[2];
+		const c3 = color[3];
 
-		for (let y = minY; y <= maxY; y++) {
-			const py = y + 0.5;
-			for (let x = minX; x <= maxX; x++) {
-				const px = x + 0.5;
-				const e0 =
-					((p1[0] - p0[0]) * (py - p0[1]) - (p1[1] - p0[1]) * (px - p0[0])) *
-					sign;
-				const e1 =
-					((p2[0] - p1[0]) * (py - p1[1]) - (p2[1] - p1[1]) * (px - p1[0])) *
-					sign;
-				const e2 =
-					((p0[0] - p2[0]) * (py - p2[1]) - (p0[1] - p2[1]) * (px - p2[0])) *
-					sign;
-				if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
-					const idx = (y * surface.width + x) * 4;
-					if (mr) surface.pixels[idx] = color[0];
-					if (mg) surface.pixels[idx + 1] = color[1];
-					if (mb) surface.pixels[idx + 2] = color[2];
-					if (ma) surface.pixels[idx + 3] = color[3];
+		if (mr && mg && mb && ma) {
+			if (IS_LITTLE_ENDIAN && (pixels.byteOffset & 3) === 0) {
+				const packed = ((c3 << 24) | (c2 << 16) | (c1 << 8) | c0) >>> 0;
+				const u32 = new Uint32Array(
+					pixels.buffer,
+					pixels.byteOffset,
+					pixels.byteLength >>> 2,
+				);
+				for (let y = minY; y <= maxY; y++) {
+					let e0 = e0Row;
+					let e1 = e1Row;
+					let e2 = e2Row;
+					let rowIdx = y * w + minX;
+					for (let x = minX; x <= maxX; x++) {
+						if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+							u32[rowIdx] = packed;
+						}
+						e0 -= dy0;
+						e1 -= dy1;
+						e2 -= dy2;
+						rowIdx++;
+					}
+					e0Row += dx0;
+					e1Row += dx1;
+					e2Row += dx2;
 				}
+			} else {
+				for (let y = minY; y <= maxY; y++) {
+					let e0 = e0Row;
+					let e1 = e1Row;
+					let e2 = e2Row;
+					let idx = (y * w + minX) * 4;
+					for (let x = minX; x <= maxX; x++) {
+						if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+							pixels[idx] = c0;
+							pixels[idx + 1] = c1;
+							pixels[idx + 2] = c2;
+							pixels[idx + 3] = c3;
+						}
+						e0 -= dy0;
+						e1 -= dy1;
+						e2 -= dy2;
+						idx += 4;
+					}
+					e0Row += dx0;
+					e1Row += dx1;
+					e2Row += dx2;
+				}
+			}
+		} else {
+			for (let y = minY; y <= maxY; y++) {
+				let e0 = e0Row;
+				let e1 = e1Row;
+				let e2 = e2Row;
+				let idx = (y * w + minX) * 4;
+				for (let x = minX; x <= maxX; x++) {
+					if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+						if (mr) pixels[idx] = c0;
+						if (mg) pixels[idx + 1] = c1;
+						if (mb) pixels[idx + 2] = c2;
+						if (ma) pixels[idx + 3] = c3;
+					}
+					e0 -= dy0;
+					e1 -= dy1;
+					e2 -= dy2;
+					idx += 4;
+				}
+				e0Row += dx0;
+				e1Row += dx1;
+				e2Row += dx2;
 			}
 		}
 	}
