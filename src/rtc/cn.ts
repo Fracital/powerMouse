@@ -68,6 +68,8 @@ export class ComfortNoise {
 	#state = new Float64Array(MAX_ORDER);
 	/** a seeded generator: noise is noise, it needs no secret */
 	#seed = 0x2545f491;
+	#hasSpare = false;
+	#spare = 0;
 
 	constructor(rate: number) {
 		this.#rate = rate;
@@ -87,21 +89,31 @@ export class ComfortNoise {
 		this.#target = null;
 		this.#used = null;
 		this.#state.fill(0);
+		this.#hasSpare = false;
+		this.#spare = 0;
 	}
 
 	#gauss(): number {
-		// Box-Muller over a xorshift generator
-		const uniform = () => {
-			let x = this.#seed;
-			x ^= x << 13;
-			x ^= x >>> 17;
-			x ^= x << 5;
-			this.#seed = x >>> 0;
-			return (this.#seed + 1) / 4294967297;
-		};
-		return (
-			Math.sqrt(-2 * Math.log(uniform())) * Math.cos(2 * Math.PI * uniform())
-		);
+		// Box-Muller over an inline xorshift generator, keeping the spare sin sample
+		if (this.#hasSpare) {
+			this.#hasSpare = false;
+			return this.#spare;
+		}
+		let x = this.#seed;
+		x ^= x << 13;
+		x ^= x >>> 17;
+		x ^= x << 5;
+		const u1 = ((x >>> 0) + 1) / 4294967297;
+		x ^= x << 13;
+		x ^= x >>> 17;
+		x ^= x << 5;
+		this.#seed = x >>> 0;
+		const u2 = (this.#seed + 1) / 4294967297;
+		const r = Math.sqrt(-2 * Math.log(u1));
+		const angle = 2 * Math.PI * u2;
+		this.#spare = r * Math.sin(angle);
+		this.#hasSpare = true;
+		return r * Math.cos(angle);
 	}
 
 	/** `frames` samples of the noise, between -1 and 1 */
