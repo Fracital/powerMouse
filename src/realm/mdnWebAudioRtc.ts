@@ -3641,6 +3641,9 @@ export class VirtualRTCIceCandidate {
 			rawSdpMLineIndex === undefined &&
 			rawCandidate === undefined
 		) {
+			if (init !== null) {
+				throw new TypeError('sdpMid and sdpMLineIndex cannot both be null');
+			}
 			this.candidate = '';
 			this.sdpMid = null;
 			this.sdpMLineIndex = null;
@@ -4283,6 +4286,15 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 			this.#pendingRemoteDescription = desc;
 			this.#setSignalingState('have-remote-offer');
 		} else if (desc.type === 'answer') {
+			if (
+				this.#signalingState !== 'have-local-offer' &&
+				this.#signalingState !== 'have-remote-pranswer'
+			) {
+				throw new VirtualAudioRtcDOMException(
+					`Failed to set remote answer sdp: Called in wrong state: ${this.#signalingState}`,
+					'InvalidStateError',
+				);
+			}
 			this.#currentRemoteDescription = desc;
 			this.#pendingRemoteDescription = null;
 			this.#currentLocalDescription =
@@ -4290,6 +4302,15 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 			this.#pendingLocalDescription = null;
 			this.#setSignalingState('stable');
 		} else if (desc.type === 'pranswer') {
+			if (
+				this.#signalingState !== 'have-local-offer' &&
+				this.#signalingState !== 'have-remote-pranswer'
+			) {
+				throw new VirtualAudioRtcDOMException(
+					`Failed to set remote pranswer sdp: Called in wrong state: ${this.#signalingState}`,
+					'InvalidStateError',
+				);
+			}
 			this.#pendingRemoteDescription = desc;
 			this.#setSignalingState('have-remote-pranswer');
 		} else if (desc.type === 'rollback') {
