@@ -2762,10 +2762,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	normalize(): void {
-		const kids = this._childNodes;
 		let i = 0;
-		while (i < kids.length) {
-			const child = kids[i];
+		while (i < this._childNodes.length) {
+			const child = this._childNodes[i];
 			if (child.nodeType === NODE_TYPE.TEXT_NODE) {
 				const textNode = child as VirtualText;
 				if (textNode.data.length === 0) {
@@ -2774,10 +2773,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				}
 				let merged = textNode.data;
 				while (
-					i + 1 < kids.length &&
-					kids[i + 1].nodeType === NODE_TYPE.TEXT_NODE
+					i + 1 < this._childNodes.length &&
+					this._childNodes[i + 1].nodeType === NODE_TYPE.TEXT_NODE
 				) {
-					const toRemove = kids[i + 1] as VirtualText;
+					const toRemove = this._childNodes[i + 1] as VirtualText;
 					merged += toRemove.data;
 					this.removeChild(toRemove);
 				}
