@@ -1247,14 +1247,15 @@ export class VirtualURLSearchParams {
 		}
 	}
 
-	[Symbol.iterator](): IterableIterator<[string, string]> {
-		return this.entries();
-	}
+	declare [Symbol.iterator]: () => IterableIterator<[string, string]>;
 
 	get [Symbol.toStringTag](): string {
 		return 'URLSearchParams';
 	}
 }
+
+VirtualURLSearchParams.prototype[Symbol.iterator] =
+	VirtualURLSearchParams.prototype.entries;
 
 export class VirtualObjectURLRegistry {
 	readonly #origin: string;
@@ -1973,14 +1974,16 @@ export class VirtualFormData {
 		}
 	}
 
-	[Symbol.iterator](): IterableIterator<[string, VirtualFormDataEntryValue]> {
-		return this.entries();
-	}
+	declare [Symbol.iterator]: () => IterableIterator<
+		[string, VirtualFormDataEntryValue]
+	>;
 
 	get [Symbol.toStringTag](): string {
 		return 'FormData';
 	}
 }
+
+VirtualFormData.prototype[Symbol.iterator] = VirtualFormData.prototype.entries;
 
 function escapeMultipartParam(value: string): string {
 	const len = value.length;
