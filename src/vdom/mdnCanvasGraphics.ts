@@ -5052,6 +5052,80 @@ export class VirtualCanvasRenderingContext2D {
 		) {
 			return;
 		}
+		const st = this._state;
+		const m = st.matrix;
+		if (
+			w !== 0 &&
+			h !== 0 &&
+			m[0] === 1 &&
+			m[1] === 0 &&
+			m[2] === 0 &&
+			m[3] === 1 &&
+			!st.clipMask &&
+			st.lineDash.length === 0 &&
+			st.lineCap !== 'round' &&
+			st.globalCompositeOperation === 'source-over' &&
+			typeof st.strokeStyle === 'string' &&
+			st.strokeColor.a * st.globalAlpha >= 1 &&
+			IS_LITTLE_ENDIAN
+		) {
+			const cw = this.canvas.width;
+			const ch = this.canvas.height;
+			const buf = this.canvas.getPixelBuffer();
+			if (
+				cw > 0 &&
+				ch > 0 &&
+				(buf.byteOffset & 3) === 0 &&
+				(buf.byteLength & 3) === 0
+			) {
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const sc = st.strokeColor;
+				const packed =
+					((255 << 24) |
+						((clampByte(sc.b) & 255) << 16) |
+						((clampByte(sc.g) & 255) << 8) |
+						(clampByte(sc.r) & 255)) >>>
+					0;
+				const tx = m[4];
+				const ty = m[5];
+				const left = (w < 0 ? x + w : x) + tx;
+				const right = (w < 0 ? x : x + w) + tx;
+				const top = (h < 0 ? y + h : y) + ty;
+				const bottom = (h < 0 ? y : y + h) + ty;
+				const halfW = st.lineWidth * 0.5;
+				const capExt = st.lineCap === 'square' ? halfW : 0;
+				const fillStrip = (
+					sx0: number,
+					sx1: number,
+					sy0: number,
+					sy1: number,
+				): void => {
+					const xs = Math.max(0, Math.ceil(sx0 - 0.5));
+					const xe = Math.min(cw - 1, Math.floor(sx1 - 0.5));
+					const ys = Math.max(0, Math.ceil(sy0 - 0.5));
+					const ye = Math.min(ch - 1, Math.floor(sy1 - 0.5));
+					if (xs > xe || ys > ye) return;
+					const endX = xe + 1;
+					for (let py = ys; py <= ye; py++) {
+						const row = py * cw;
+						u32.fill(packed, row + xs, row + endX);
+					}
+				};
+				const hX0 = left - capExt;
+				const hX1 = right + capExt;
+				fillStrip(hX0, hX1, top - halfW, top + halfW);
+				fillStrip(hX0, hX1, bottom - halfW, bottom + halfW);
+				const vY0 = top - capExt;
+				const vY1 = bottom + capExt;
+				fillStrip(left - halfW, left + halfW, vY0, vY1);
+				fillStrip(right - halfW, right + halfW, vY0, vY1);
+				return;
+			}
+		}
 		const p = new VirtualPath2D();
 		p.rect(x, y, w, h);
 		this.stroke(p);
