@@ -5509,8 +5509,11 @@ export class VdomWorkerRuntime {
 	private preloadedResourceBytes = 0;
 	private activePreloadCount = 0;
 	private readonly highPriorityPreloadQueue: Array<() => void> = [];
+	private highPriorityPreloadHead = 0;
 	private readonly normalPriorityPreloadQueue: Array<() => void> = [];
+	private normalPriorityPreloadHead = 0;
 	private readonly preloadQueue: Array<() => void> = [];
+	private preloadQueueHead = 0;
 	private nextShadowSheetId = 0x40000000;
 	private activeRenderGateTimer: ReturnType<typeof setTimeout> | null = null;
 	private pendingBlockingSheetsPromise: Promise<void> | null = null;
@@ -9838,8 +9841,11 @@ export class VdomWorkerRuntime {
 		this.preloadedResourceBytes = 0;
 		this.activePreloadCount = 0;
 		this.highPriorityPreloadQueue.length = 0;
+		this.highPriorityPreloadHead = 0;
 		this.normalPriorityPreloadQueue.length = 0;
+		this.normalPriorityPreloadHead = 0;
 		this.preloadQueue.length = 0;
+		this.preloadQueueHead = 0;
 		if (this.activeRenderGateTimer !== null) {
 			clearTimeout(this.activeRenderGateTimer);
 			this.activeRenderGateTimer = null;
@@ -11260,12 +11266,57 @@ export class VdomWorkerRuntime {
 			this.hostMeta.hardwareConcurrency,
 		);
 		while (this.activePreloadCount < maxConcurrent) {
-			const next =
-				this.highPriorityPreloadQueue.length > 0
-					? this.highPriorityPreloadQueue.shift()
-					: this.normalPriorityPreloadQueue.length > 0
-						? this.normalPriorityPreloadQueue.shift()
-						: this.preloadQueue.shift();
+			let next: (() => void) | undefined;
+			if (this.highPriorityPreloadHead < this.highPriorityPreloadQueue.length) {
+				next = this.highPriorityPreloadQueue[this.highPriorityPreloadHead++];
+				if (
+					this.highPriorityPreloadHead >= this.highPriorityPreloadQueue.length
+				) {
+					this.highPriorityPreloadQueue.length = 0;
+					this.highPriorityPreloadHead = 0;
+				} else if (
+					this.highPriorityPreloadHead >= 64 &&
+					this.highPriorityPreloadHead * 2 >=
+						this.highPriorityPreloadQueue.length
+				) {
+					this.highPriorityPreloadQueue.splice(0, this.highPriorityPreloadHead);
+					this.highPriorityPreloadHead = 0;
+				}
+			} else if (
+				this.normalPriorityPreloadHead < this.normalPriorityPreloadQueue.length
+			) {
+				next =
+					this.normalPriorityPreloadQueue[this.normalPriorityPreloadHead++];
+				if (
+					this.normalPriorityPreloadHead >=
+					this.normalPriorityPreloadQueue.length
+				) {
+					this.normalPriorityPreloadQueue.length = 0;
+					this.normalPriorityPreloadHead = 0;
+				} else if (
+					this.normalPriorityPreloadHead >= 64 &&
+					this.normalPriorityPreloadHead * 2 >=
+						this.normalPriorityPreloadQueue.length
+				) {
+					this.normalPriorityPreloadQueue.splice(
+						0,
+						this.normalPriorityPreloadHead,
+					);
+					this.normalPriorityPreloadHead = 0;
+				}
+			} else if (this.preloadQueueHead < this.preloadQueue.length) {
+				next = this.preloadQueue[this.preloadQueueHead++];
+				if (this.preloadQueueHead >= this.preloadQueue.length) {
+					this.preloadQueue.length = 0;
+					this.preloadQueueHead = 0;
+				} else if (
+					this.preloadQueueHead >= 64 &&
+					this.preloadQueueHead * 2 >= this.preloadQueue.length
+				) {
+					this.preloadQueue.splice(0, this.preloadQueueHead);
+					this.preloadQueueHead = 0;
+				}
+			}
 			if (!next) break;
 			next();
 		}
@@ -14041,8 +14092,11 @@ export class VdomWorkerRuntime {
 		this.preloadedResourceBytes = 0;
 		this.activePreloadCount = 0;
 		this.highPriorityPreloadQueue.length = 0;
+		this.highPriorityPreloadHead = 0;
 		this.normalPriorityPreloadQueue.length = 0;
+		this.normalPriorityPreloadHead = 0;
 		this.preloadQueue.length = 0;
+		this.preloadQueueHead = 0;
 		for (const pending of this.pendingWebStoreCalls.values()) {
 			pending.reject(new Error('VdomWorkerRuntime session ended'));
 		}
