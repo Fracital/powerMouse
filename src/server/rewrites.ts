@@ -7322,18 +7322,44 @@ const FORWARD_HEADERS = new Set([
 	'expires',
 ]);
 
+function ownTiming(headers: Headers): string {
+	const serverTiming = headers.get('server-timing');
+	if (!serverTiming) return '';
+	let out = '';
+	let start = 0;
+	const len = serverTiming.length;
+	while (start <= len) {
+		const comma = serverTiming.indexOf(',', start);
+		const end = comma === -1 ? len : comma;
+		const metric = serverTiming.slice(start, end).trim();
+		if (OWN_MARKS.includes(metric)) out = out ? `${out}, ${metric}` : metric;
+		if (comma === -1) break;
+		start = comma + 1;
+	}
+	return out;
+}
+
 /**
  * whether a kept script response says what a new one would, whose headers
  * before the transform are `fresh`
  */
 function sameServedHeaders(kept: Headers, fresh: Headers): boolean {
-	const list = (headers: Headers) =>
-		JSON.stringify(
-			[...servedHeaders(headers)].filter(
-				([name]) => !FORWARD_HEADERS.has(name),
-			),
-		);
-	return list(kept) === list(fresh);
+	const a = kept.entries();
+	const b = fresh.entries();
+	const skip = (name: string) =>
+		name === 'server-timing' || FORWARD_HEADERS.has(name) || !actedOn(name);
+	for (;;) {
+		let na = a.next();
+		while (!na.done && skip(na.value[0])) na = a.next();
+		let nb = b.next();
+		while (!nb.done && skip(nb.value[0])) nb = b.next();
+		if (na.done !== nb.done) return false;
+		if (na.done || nb.done) break;
+		if (na.value[0] !== nb.value[0] || na.value[1] !== nb.value[1]) {
+			return false;
+		}
+	}
+	return ownTiming(kept) === ownTiming(fresh);
 }
 
 /** the bytes `body` goes out as, or null when that is not known before it is read */

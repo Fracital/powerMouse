@@ -2629,7 +2629,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		if (isFormControlDisabled(this) || this.readOnly || isInsideDatalist(this))
 			return false;
 		const t = this.type;
-		return t !== 'hidden' && t !== 'reset' && t !== 'button';
+		return t !== 'hidden' && t !== 'reset' && t !== 'button' && t !== 'image';
 	}
 
 	private computeValidity(): ValidityFlags {
