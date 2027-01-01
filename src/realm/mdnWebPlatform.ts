@@ -1827,10 +1827,12 @@ export class VirtualHeaders {
 		}
 	}
 
-	[Symbol.iterator](): IterableIterator<[string, string]> {
-		return this.entries();
+	get [Symbol.toStringTag](): string {
+		return 'Headers';
 	}
 }
+
+VirtualHeaders.prototype[Symbol.iterator] = VirtualHeaders.prototype.entries;
 
 // ---------------------------------------------------------------------------
 // 7. VirtualFormData
