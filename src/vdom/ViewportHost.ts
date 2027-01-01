@@ -2180,22 +2180,24 @@ export class ViewportHost {
 			typeof performance.now === 'function'
 				? performance.now() + 8
 				: 0;
-		const sheetIds = Array.from(this.pendingSheetRescopes);
-		this.pendingSheetRescopes.clear();
-		for (let i = 0; i < sheetIds.length; i++) {
-			const sid = sheetIds[i];
-			if (this.rawSheets.has(sid)) {
-				this.rescopeSheet(sid, 0, true);
-			}
-			if (
-				deadline > 0 &&
-				i + 1 < sheetIds.length &&
-				performance.now() >= deadline
-			) {
-				for (let j = i + 1; j < sheetIds.length; j++) {
-					this.pendingSheetRescopes.add(sheetIds[j]);
+		if (this.pendingSheetRescopes.size > 0) {
+			const sheetIds = Array.from(this.pendingSheetRescopes);
+			this.pendingSheetRescopes.clear();
+			for (let i = 0; i < sheetIds.length; i++) {
+				const sid = sheetIds[i];
+				if (this.rawSheets.has(sid)) {
+					this.rescopeSheet(sid, 0, true);
 				}
-				break;
+				if (
+					deadline > 0 &&
+					i + 1 < sheetIds.length &&
+					performance.now() >= deadline
+				) {
+					for (let j = i + 1; j < sheetIds.length; j++) {
+						this.pendingSheetRescopes.add(sheetIds[j]);
+					}
+					break;
+				}
 			}
 		}
 		if (
@@ -2985,11 +2987,16 @@ export class ViewportHost {
 		this.cosmeticClassIdTimer = setTimeout(() => {
 			this.cosmeticClassIdTimer = null;
 			if (this.disposed || !this.onCosmeticClassIds) return;
+			if (
+				this.cosmeticPendingClasses.size === 0 &&
+				this.cosmeticPendingIds.size === 0
+			) {
+				return;
+			}
 			const classes = Array.from(this.cosmeticPendingClasses);
 			const ids = Array.from(this.cosmeticPendingIds);
 			this.cosmeticPendingClasses.clear();
 			this.cosmeticPendingIds.clear();
-			if (classes.length === 0 && ids.length === 0) return;
 			this.onCosmeticClassIds(classes, ids);
 		}, 40);
 	}
