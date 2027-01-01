@@ -610,12 +610,35 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 	}
 
 	getNamedItem(qualifiedName: string): VirtualAttr | null {
-		this._syncFromElement();
 		const raw = String(qualifiedName);
+		const el = this._element;
 		const isHtml =
-			this._element !== null &&
-			this._element.namespaceURI === 'http://www.w3.org/1999/xhtml';
+			el !== null && el.namespaceURI === 'http://www.w3.org/1999/xhtml';
 		const key = isHtml ? raw.toLowerCase() : raw;
+		if (el !== null) {
+			const attrEl = el as unknown as {
+				_attrMap?: ReadonlyMap<string, string>;
+				attrs?: ReadonlyMap<string, string>;
+			};
+			const attrMap = attrEl._attrMap ?? attrEl.attrs;
+			if (attrMap) {
+				const val = attrMap.get(key);
+				if (val === undefined) {
+					const existing = this._attrs.get(key);
+					if (existing !== undefined) {
+						existing.ownerElement = null;
+						this._attrs.delete(key);
+					}
+					return null;
+				}
+				const existing = this._attrs.get(key);
+				if (existing !== undefined) return existing;
+				const created = new VirtualAttr(key, val, el);
+				this._attrs.set(key, created);
+				return created;
+			}
+		}
+		this._syncFromElement();
 		return this._attrs.get(key) ?? null;
 	}
 
