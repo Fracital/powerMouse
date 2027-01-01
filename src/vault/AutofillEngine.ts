@@ -1,5 +1,26 @@
 import { CipherType, UriMatchType, type VaultCipher } from './types';
 
+const AUTOFILL_URI_REGEX_CACHE_MAX = 128;
+const autofillUriRegexCache = new Map<string, RegExp | null>();
+
+function getCompiledUriRegex(pattern: string): RegExp | null {
+	let re = autofillUriRegexCache.get(pattern);
+	if (re === undefined) {
+		try {
+			re = new RegExp(pattern, 'i');
+		} catch {
+			// invalid regex in vault item
+			re = null;
+		}
+		if (autofillUriRegexCache.size >= AUTOFILL_URI_REGEX_CACHE_MAX) {
+			const oldest = autofillUriRegexCache.keys().next().value;
+			if (oldest !== undefined) autofillUriRegexCache.delete(oldest);
+		}
+		autofillUriRegexCache.set(pattern, re);
+	}
+	return re;
+}
+
 // Common multi-part public suffixes and shared multi-tenant hosting suffixes
 // so credentials never leak across independent sites (e.g., a.github.io -> b.github.io).
 const MULTI_PART_SUFFIXES = new Set([
@@ -158,12 +179,9 @@ export function matchCredentialsForUrl(
 			}
 
 			if (matchType === UriMatchType.RegularExpression) {
-				try {
-					if (new RegExp(rawUri, 'i').test(target.href)) {
-						bestRank = Math.max(bestRank, 2);
-					}
-				} catch {
-					// invalid regex in vault item
+				const re = getCompiledUriRegex(rawUri);
+				if (re !== null && re.test(target.href)) {
+					bestRank = Math.max(bestRank, 2);
 				}
 				continue;
 			}
