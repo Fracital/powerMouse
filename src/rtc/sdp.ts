@@ -71,12 +71,51 @@ export function parseSdp(text: string): ParsedSdp {
 					target.push([text.slice(pos + 2, colon), text.slice(colon + 1, end)]);
 				}
 			} else if (type === 109) {
-				const parts = text.slice(pos + 2, end).split(' ');
+				const mStart = pos + 2;
+				const sp1 = text.indexOf(' ', mStart);
+				const kind =
+					sp1 === -1 || sp1 >= end
+						? text.slice(mStart, end)
+						: text.slice(mStart, sp1);
+				let port: string;
+				let protocol: string;
+				const formats: string[] = [];
+				if (sp1 === -1 || sp1 >= end) {
+					port = undefined as unknown as string;
+					protocol = undefined as unknown as string;
+				} else {
+					const sp2 = text.indexOf(' ', sp1 + 1);
+					port =
+						sp2 === -1 || sp2 >= end
+							? text.slice(sp1 + 1, end)
+							: text.slice(sp1 + 1, sp2);
+					if (sp2 === -1 || sp2 >= end) {
+						protocol = undefined as unknown as string;
+					} else {
+						const sp3 = text.indexOf(' ', sp2 + 1);
+						protocol =
+							sp3 === -1 || sp3 >= end
+								? text.slice(sp2 + 1, end)
+								: text.slice(sp2 + 1, sp3);
+						if (sp3 !== -1 && sp3 < end) {
+							let fStart = sp3 + 1;
+							while (fStart <= end) {
+								const sp = text.indexOf(' ', fStart);
+								if (sp === -1 || sp >= end) {
+									formats.push(text.slice(fStart, end));
+									break;
+								}
+								formats.push(text.slice(fStart, sp));
+								fStart = sp + 1;
+							}
+						}
+					}
+				}
 				media = {
-					kind: parts[0],
-					port: parts[1],
-					protocol: parts[2],
-					formats: parts.slice(3),
+					kind,
+					port,
+					protocol,
+					formats,
 					connection: null,
 					attributes: [],
 				};
@@ -565,11 +604,21 @@ function preferredFormats(
 	};
 	const subtype = (codec: CodecCapability) =>
 		codec.mimeType.slice(codec.mimeType.indexOf('/') + 1).toLowerCase();
-	const describes = (pt: string, codec: CodecCapability) => {
-		const [name, clock, channels] = (own.map.get(pt) ?? '').split('/');
+	const describes = (pt: string, codec: CodecCapability, sub: string) => {
+		const mapped = own.map.get(pt) ?? '';
+		const s1 = mapped.indexOf('/');
+		const name = s1 === -1 ? mapped : mapped.slice(0, s1);
 		const lower = name.toLowerCase();
-		if (lower !== subtype(codec) || Number(clock) !== codec.clockRate)
-			return false;
+		if (lower !== sub) return false;
+		const s2 = s1 === -1 ? -1 : mapped.indexOf('/', s1 + 1);
+		const clock =
+			s1 === -1
+				? undefined
+				: s2 === -1
+					? mapped.slice(s1 + 1)
+					: mapped.slice(s1 + 1, s2);
+		if (Number(clock) !== codec.clockRate) return false;
+		const channels = s2 === -1 ? undefined : mapped.slice(s2 + 1);
 		if (
 			(kind === 'audio' ? Number(channels || 1) : undefined) !== codec.channels
 		)
@@ -579,24 +628,35 @@ function preferredFormats(
 		return sameParameters(fmtpOf(pt), codec.sdpFmtpLine);
 	};
 	const kept: string[] = [];
-	for (const codec of codecs)
-		for (const pt of formats)
-			if (nameOf(pt) !== 'rtx' && !kept.includes(pt) && describes(pt, codec))
+	let wantsRtx = false;
+	for (let ci = 0; ci < codecs.length; ci++) {
+		const codec = codecs[ci];
+		const sub = subtype(codec);
+		if (sub === 'rtx') wantsRtx = true;
+		for (let fi = 0; fi < formats.length; fi++) {
+			const pt = formats[fi];
+			if (
+				nameOf(pt) !== 'rtx' &&
+				!kept.includes(pt) &&
+				describes(pt, codec, sub)
+			) {
 				kept.push(pt);
-	// Chrome 152 keeps redundant audio whatever it carries; 156 drops it
-	// with the codec it carries
-	const chosen = kept.filter((pt) => {
-		let carried: string | undefined;
-		if (nameOf(pt) === 'red') {
-			const raw = own.fmtp.get(pt);
-			if (raw !== undefined) {
-				const slash = raw.indexOf('/');
-				carried = slash === -1 ? raw : raw.slice(0, slash);
 			}
 		}
-		return legacy || carried === undefined || kept.includes(carried);
-	});
-	if (!codecs.some((codec) => subtype(codec) === 'rtx')) return chosen;
+	}
+	// Chrome 152 keeps redundant audio whatever it carries; 156 drops it
+	// with the codec it carries
+	const chosen = legacy
+		? kept
+		: kept.filter((pt) => {
+				if (nameOf(pt) !== 'red') return true;
+				const raw = own.fmtp.get(pt);
+				if (raw === undefined) return true;
+				const slash = raw.indexOf('/');
+				const carried = slash === -1 ? raw : raw.slice(0, slash);
+				return kept.includes(carried);
+			});
+	if (!wantsRtx) return chosen;
 	const rtxByApt = new Map<string, string[]>();
 	for (let i = 0; i < formats.length; i++) {
 		const repair = formats[i];
