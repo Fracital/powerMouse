@@ -12654,6 +12654,33 @@ function querySelectorAllIn(
 		}
 		const kids = root._childNodes;
 		if (kids.length === 0) return [];
+		const detIdDoc =
+			kind === 1 && root.nodeType !== NODE_TYPE.DOCUMENT_NODE && sel.length <= 256
+				? root._ownerDocument
+				: null;
+		const detIdVer =
+			detIdDoc !== null
+				? detIdDoc._detachedChildVersion +
+					detIdDoc._detachedClassVersion * 1000003 +
+					detIdDoc._detachedAttrVersion * 1000033
+				: 0;
+		if (detIdDoc !== null) {
+			const rCache = detIdDoc._selectorResultCache;
+			if (rCache !== null) {
+				const entries = rCache.get(root);
+				if (entries !== undefined) {
+					const hit = entries.get(sel);
+					if (
+						hit !== undefined &&
+						hit.tagVer === detIdDoc._tagCacheVersion &&
+						hit.detVer === detIdVer &&
+						hit.idVer === detIdDoc._fragmentIdCacheVer
+					) {
+						return hit.result.slice();
+					}
+				}
+			}
+		}
 		const out: VirtualElement[] = [];
 		const useScratch = !queryScratchInUse;
 		const stack = useScratch ? queryScratchStack : [];
@@ -12676,6 +12703,28 @@ function querySelectorAllIn(
 						stack.push(c as VirtualElement);
 					}
 				}
+			}
+			if (detIdDoc !== null) {
+				let rCache = detIdDoc._selectorResultCache;
+				if (rCache === null) {
+					rCache = new WeakMap();
+					detIdDoc._selectorResultCache = rCache;
+				}
+				let entries = rCache.get(root);
+				if (entries === undefined) {
+					entries = new Map();
+					rCache.set(root, entries);
+				}
+				if (entries.size >= 64) entries.clear();
+				entries.set(sel, {
+					tagVer: detIdDoc._tagCacheVersion,
+					classVer: detIdDoc._classCacheVersion,
+					idVer: detIdDoc._fragmentIdCacheVer,
+					attrVer: detIdDoc._attrQueryVersion,
+					detVer: detIdVer,
+					depMask: 2,
+					result: out.slice(),
+				});
 			}
 			return out;
 		} finally {
