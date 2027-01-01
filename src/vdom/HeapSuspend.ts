@@ -197,7 +197,7 @@ function isErrorSubclassName(name: string): boolean {
 	);
 }
 
-const TYPED_ARRAY_CTORS = [
+const TYPED_ARRAY_CTORS = new Set([
 	'Int8Array',
 	'Uint8Array',
 	'Uint8ClampedArray',
@@ -209,7 +209,7 @@ const TYPED_ARRAY_CTORS = [
 	'Float64Array',
 	'BigInt64Array',
 	'BigUint64Array',
-] as const;
+]);
 
 function bytesToBase64(bytes: Uint8Array): string {
 	return encodeBase64(bytes);
@@ -1181,9 +1181,7 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				const bytes = base64ToBytes(rec.b64);
 				const buf = new RealmArrayBuffer(bytes.byteLength);
 				new RealmUint8Array(buf).set(bytes);
-				const ctorName = TYPED_ARRAY_CTORS.includes(
-					rec.ctor as (typeof TYPED_ARRAY_CTORS)[number],
-				)
+				const ctorName = TYPED_ARRAY_CTORS.has(rec.ctor)
 					? rec.ctor
 					: 'Uint8Array';
 				const Ctor = (

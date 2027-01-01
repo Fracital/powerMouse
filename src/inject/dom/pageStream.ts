@@ -142,18 +142,74 @@ export const WRITE_MS = 250;
 
 const HTML = 'http://www.w3.org/1999/xhtml';
 // elements whose start tag may be written while the parser still adds to
-// them: none moves, none is a table's or a formatting element (each
-// between spaces)
-const OPENS =
-	' html body div section article main header footer nav aside ul ol li dl dd dt form p center blockquote figure figcaption details fieldset address hgroup search menu ';
+// them: none moves, none is a table's or a formatting element
+const OPENS = new Set([
+	'html',
+	'body',
+	'div',
+	'section',
+	'article',
+	'main',
+	'header',
+	'footer',
+	'nav',
+	'aside',
+	'ul',
+	'ol',
+	'li',
+	'dl',
+	'dd',
+	'dt',
+	'form',
+	'p',
+	'center',
+	'blockquote',
+	'figure',
+	'figcaption',
+	'details',
+	'fieldset',
+	'address',
+	'hgroup',
+	'search',
+	'menu',
+]);
 // what a body can hold while a <frameset> could still replace it
-const FRAMESET_OK = ' script style link meta noscript template base title ';
-// elements whose text runs to their end tag (the parse's, scripting off:
-// not noscript), each between spaces
-const RAW_TEXT = ' script style title textarea xmp iframe noembed noframes ';
-// elements that never hold anything, each between spaces
-const VOID =
-	' area base br col embed hr img input keygen link meta param source track wbr ';
+const FRAMESET_OK = new Set([
+	'script',
+	'style',
+	'link',
+	'meta',
+	'noscript',
+	'template',
+	'base',
+	'title',
+]);
+// elements whose text runs to their end tag (raw text) or that never hold anything (void)
+const CLOSED_TAGS = new Set([
+	'script',
+	'style',
+	'title',
+	'textarea',
+	'xmp',
+	'iframe',
+	'noembed',
+	'noframes',
+	'area',
+	'base',
+	'br',
+	'col',
+	'embed',
+	'hr',
+	'img',
+	'input',
+	'keygen',
+	'link',
+	'meta',
+	'param',
+	'source',
+	'track',
+	'wbr',
+]);
 /** complete nodes copied together, then the clock is read */
 const RUN = 64;
 
@@ -463,7 +519,7 @@ export default class PageStream {
 			const name = Reflect.apply(localName, child, EMPTY) as string;
 			if (
 				Reflect.apply(namespaceURI, child, EMPTY) === HTML &&
-				(RAW_TEXT.includes(` ${name} `) || VOID.includes(` ${name} `))
+				CLOSED_TAGS.has(name)
 			)
 				return true;
 			// An element whose last child is a text is the parser's current
@@ -498,7 +554,7 @@ export default class PageStream {
 		if (Reflect.apply(nodeType, child, EMPTY) !== 1) return false;
 		if (Reflect.apply(namespaceURI, child, EMPTY) !== HTML) return false;
 		const name = Reflect.apply(localName, child, EMPTY) as string;
-		if (name === 'head' || !OPENS.includes(` ${name} `)) return false;
+		if (name === 'head' || !OPENS.has(name)) return false;
 		return this.#keeps(child, parent);
 	}
 	/**
@@ -510,9 +566,7 @@ export default class PageStream {
 		const type = Reflect.apply(nodeType, child, EMPTY);
 		if (
 			(type === 1 &&
-				!FRAMESET_OK.includes(
-					` ${Reflect.apply(localName, child, EMPTY) as string} `,
-				)) ||
+				!FRAMESET_OK.has(Reflect.apply(localName, child, EMPTY) as string)) ||
 			(type === 3 &&
 				NON_SPACE_RE.test(Reflect.apply(nodeValue, child, EMPTY) as string))
 		)
@@ -527,8 +581,8 @@ export default class PageStream {
 				const nextType = Reflect.apply(nodeType, next, EMPTY);
 				if (
 					(nextType === 1 &&
-						!FRAMESET_OK.includes(
-							` ${Reflect.apply(localName, next, EMPTY) as string} `,
+						!FRAMESET_OK.has(
+							Reflect.apply(localName, next, EMPTY) as string,
 						)) ||
 					(nextType === 3 &&
 						NON_SPACE_RE.test(Reflect.apply(nodeValue, next, EMPTY) as string))

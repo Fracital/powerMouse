@@ -662,6 +662,7 @@ export default class FingerprintModule extends Module<DocumentClient> {
 				}
 				return s;
 			};
+			const fontAllowlist = new Set(FONT_ALLOWLIST);
 			const familiesAllowed = (shorthand: string): boolean => {
 				// the family list is everything after the last size/line-height token;
 				// cheap heuristic: split on commas, take the trailing word of the
@@ -678,7 +679,7 @@ export default class FingerprintModule extends Module<DocumentClient> {
 						family = lastWsToken(family);
 					}
 					family = stripOuterQuotes(family).toLowerCase();
-					if (family && !FONT_ALLOWLIST.includes(family)) return false;
+					if (family && !fontAllowlist.has(family)) return false;
 					if (comma === len) break;
 					start = comma + 1;
 					i++;

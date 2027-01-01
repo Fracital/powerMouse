@@ -1361,11 +1361,15 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			Node.prototype,
 			'ownerDocument',
 		)!.get!;
-		const POSITIONS = ['beforebegin', 'afterbegin', 'beforeend', 'afterend'];
+		const isPosition = (s: string): boolean =>
+			s === 'beforebegin' ||
+			s === 'afterbegin' ||
+			s === 'beforeend' ||
+			s === 'afterend';
 		const adjacentPosition = (value: unknown, api: string): string => {
 			const given = String(value);
-			const position = POSITIONS.includes(given) ? given : given.toLowerCase();
-			if (!POSITIONS.includes(position))
+			const position = isPosition(given) ? given : given.toLowerCase();
+			if (!isPosition(position))
 				throw withStack(
 					new realm.DOMException(
 						`Failed to execute '${api}' on 'Element': The value provided ('${given}') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.`,

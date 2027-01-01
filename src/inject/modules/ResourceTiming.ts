@@ -857,13 +857,6 @@ export default class ResourceTimingModule extends Module<Client> {
 				return isResource(entry) ? read(entry, 'startTime') : result;
 			return fetchStarts(entry)[0];
 		});
-		const CONNECTION_TIMES = [
-			'domainLookupStart',
-			'domainLookupEnd',
-			'connectStart',
-			'connectEnd',
-			'requestStart',
-		];
 		// The connection the origin's answer came on, as the transport saw
 		// it (CONNECTION_MARKER, from the request's arrival at the
 		// transport): from where the page's fetch started, in order and
@@ -933,7 +926,14 @@ export default class ResourceTimingModule extends Module<Client> {
 					? read(entry, 'startTime')
 					: result;
 			}
-			if (name === 'secureConnectionStart' || CONNECTION_TIMES.includes(name)) {
+			if (
+				name === 'secureConnectionStart' ||
+				name === 'domainLookupStart' ||
+				name === 'domainLookupEnd' ||
+				name === 'connectStart' ||
+				name === 'connectEnd' ||
+				name === 'requestStart'
+			) {
 				const told = toldConnection(entry, verdict.protocol === 'https:');
 				if (told) return told[name];
 				if (name === 'secureConnectionStart') return result;
