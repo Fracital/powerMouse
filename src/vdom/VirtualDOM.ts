@@ -2308,6 +2308,72 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		return false;
 	}
 
+	isSameNode(other: VirtualNode | null): boolean {
+		return this === other;
+	}
+
+	isEqualNode(other: VirtualNode | null): boolean {
+		if (!other) return false;
+		if (this === other) return true;
+		if (this.nodeType !== other.nodeType) return false;
+		if (this.nodeType === NODE_TYPE.ELEMENT_NODE) {
+			const a = this as unknown as VirtualElement;
+			const b = other as unknown as VirtualElement;
+			if (a.localName !== b.localName || a.tagName !== b.tagName) return false;
+			const attrsA = a._attrMap;
+			const attrsB = b._attrMap;
+			if (attrsA.size !== attrsB.size) return false;
+			for (const [k, v] of attrsA) {
+				if (!attrsB.has(k) || attrsB.get(k) !== v) return false;
+			}
+		} else if (
+			this.nodeType === NODE_TYPE.TEXT_NODE ||
+			this.nodeType === NODE_TYPE.COMMENT_NODE
+		) {
+			if (this._getTextContent() !== other._getTextContent()) return false;
+			return true;
+		} else if (this.nodeName !== other.nodeName) {
+			return false;
+		}
+		const len = this._childNodes.length;
+		if (len !== other._childNodes.length) return false;
+		for (let i = 0; i < len; i++) {
+			if (!this._childNodes[i].isEqualNode(other._childNodes[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	compareDocumentPosition(other: VirtualNode): number {
+		if (this === other) return 0;
+		const pathA: VirtualNode[] = [this];
+		for (let cur = this._parentNode; cur; cur = cur._parentNode) {
+			pathA.push(cur);
+		}
+		const pathB: VirtualNode[] = [];
+		for (let cur: VirtualNode | null = other; cur; cur = cur._parentNode) {
+			pathB.push(cur);
+		}
+		const rootA = pathA[pathA.length - 1];
+		const rootB = pathB[pathB.length - 1];
+		if (rootA !== rootB) {
+			return 1 | 32 | (this.nodeId < other.nodeId ? 4 : 2);
+		}
+		let i = pathA.length - 1;
+		let j = pathB.length - 1;
+		while (i >= 0 && j >= 0 && pathA[i] === pathB[j]) {
+			i--;
+			j--;
+		}
+		if (i < 0) return 16 | 4;
+		if (j < 0) return 8 | 2;
+		const parent = pathA[i + 1];
+		const idxA = parent._childNodes.indexOf(pathA[i]);
+		const idxB = parent._childNodes.indexOf(pathB[j]);
+		return idxA < idxB ? 4 : 2;
+	}
+
 	get textContent(): string {
 		return this._getTextContent();
 	}
