@@ -3025,18 +3025,33 @@ export function lowerCompartmentScript(
 					bail('top-const-pattern');
 					return { hasAnyInit, needsOuterParens };
 				}
-				// Define top-level const bindings as non-writable so C=2, C++, and C+=5 throw TypeError.
+				// Define top-level const bindings so C=2, C++, and C+=5 throw TypeError.
+				// Sloppy mode silently ignores writes to non-writable data properties, so
+				// use a getter/throwing-setter accessor under allowSloppy.
 				identOccurrences.splice(identCountBefore, 1);
-				structuralEdits.push({
-					start: patStartTok.start,
-					end: eqEnd,
-					text: `Object.defineProperty(__vdom_lex__,'${patStartTok.value}',{value:(`,
-				});
-				structuralEdits.push({
-					start: pieceEnd,
-					end: pieceEnd,
-					text: '),enumerable:true,writable:false,configurable:false})',
-				});
+				if (allowSloppy) {
+					structuralEdits.push({
+						start: patStartTok.start,
+						end: eqEnd,
+						text: `Object.defineProperty(__vdom_lex__,'${patStartTok.value}',{get:(v=>()=>v)(`,
+					});
+					structuralEdits.push({
+						start: pieceEnd,
+						end: pieceEnd,
+						text: '),set(){throw new TypeError("Assignment to constant variable.")},enumerable:true,configurable:false})',
+					});
+				} else {
+					structuralEdits.push({
+						start: patStartTok.start,
+						end: eqEnd,
+						text: `Object.defineProperty(__vdom_lex__,'${patStartTok.value}',{value:(`,
+					});
+					structuralEdits.push({
+						start: pieceEnd,
+						end: pieceEnd,
+						text: '),enumerable:true,writable:false,configurable:false})',
+					});
+				}
 			}
 			pieces.push({
 				start: patStartTok.start,
