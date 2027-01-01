@@ -237,13 +237,19 @@ export default class ResourceBufferModule extends Module<Client> {
 				prev = end;
 			}
 			if (sorted) return entries;
-			return entries
-				.map((entry) => ({
+			const len = entries.length;
+			const ranked = new Array<{ entry: object; end: number }>(len);
+			for (let i = 0; i < len; i++) {
+				const entry = entries[i];
+				ranked[i] = {
 					entry,
 					end: Reflect.apply(nativeResponseEnd, entry, []) as number,
-				}))
-				.sort((a, b) => a.end - b.end)
-				.map(({ entry }) => entry);
+				};
+			}
+			ranked.sort((a, b) => a.end - b.end);
+			const out = new Array<object>(len);
+			for (let i = 0; i < len; i++) out[i] = ranked[i].entry;
+			return out;
 		};
 		const dispatching = () =>
 			event !== null && Reflect.apply(nativePhase, event, []) !== 0;

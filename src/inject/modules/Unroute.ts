@@ -1345,10 +1345,26 @@ export default class UnrouteModule extends Module<Client> {
 		// `$s$j.set2.t$t.<computed>`): no name of the page's, so the frame
 		// reads as an anonymous function's
 		const { names } = moduleClient;
-		const helpers = [names.access, names.globalProxy, names.client];
-		const helperName = (name: unknown) =>
-			typeof name === 'string' &&
-			helpers.some((helper) => name.includes(helper));
+		const hAccess = names.access;
+		const hGlobal = names.globalProxy;
+		const hClient = names.client;
+		let helperPrefix = hAccess;
+		for (let i = 0; i < helperPrefix.length; i++) {
+			const c = helperPrefix.charCodeAt(i);
+			if (hGlobal.charCodeAt(i) !== c || hClient.charCodeAt(i) !== c) {
+				helperPrefix = helperPrefix.slice(0, i);
+				break;
+			}
+		}
+		const helperName = (name: unknown) => {
+			if (typeof name !== 'string') return false;
+			if (helperPrefix && !name.includes(helperPrefix)) return false;
+			return (
+				name.includes(hAccess) ||
+				name.includes(hGlobal) ||
+				name.includes(hClient)
+			);
+		};
 		const FRAME = /^(async |new )?(\S+(?: \[as [^\]]*\])?) \((.*)\)$/s;
 		const unnamed = (text: string) => {
 			const frame = FRAME.exec(text);
