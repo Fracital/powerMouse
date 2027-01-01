@@ -468,9 +468,17 @@ function escapeScriptJsonChar(ch: string): string {
 
 function escapeInlineScriptJson(value: unknown): string {
 	const s = JSON.stringify(value);
-	return s === undefined
-		? 'undefined'
-		: s.replace(SCRIPT_JSON_UNSAFE_RE, escapeScriptJsonChar);
+	if (s === undefined) return 'undefined';
+	if (
+		!s.includes('<') &&
+		!s.includes('>') &&
+		!s.includes('&') &&
+		!s.includes('\u2028') &&
+		!s.includes('\u2029')
+	) {
+		return s;
+	}
+	return s.replace(SCRIPT_JSON_UNSAFE_RE, escapeScriptJsonChar);
 }
 
 function decodeBasicHtmlAttr(raw: string): string {
