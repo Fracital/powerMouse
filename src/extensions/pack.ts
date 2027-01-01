@@ -3,7 +3,7 @@
 // CRX3 signed with an RSA-2048 key over SHA-256, as Chrome's CRXCreator
 // writes it. A new key comes back as PKCS#8 PEM, Chrome's .pem; a key given
 // in that form signs again, so the package keeps its id.
-import { decodeBase64 } from '../base64';
+import { decodeBase64, encodeBase64 } from '../base64';
 import { idFromBytes } from './crx';
 
 const encoder = new TextEncoder();
@@ -159,46 +159,7 @@ function u32(value: number): Uint8Array {
 	]);
 }
 
-const B64_CHARS =
-	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const B64_CODES = new Uint8Array(64);
-for (let i = 0; i < 64; i++) B64_CODES[i] = B64_CHARS.charCodeAt(i);
-let b64Utf8Decoder: TextDecoder | undefined;
-
-const base64 = (bytes: Uint8Array): string => {
-	const len = bytes.byteLength;
-	if (len === 0) return '';
-	const outLen = Math.ceil(len / 3) * 4;
-	const codes = new Uint8Array(outLen);
-	const mainEnd = len - (len % 3);
-	let i = 0;
-	let o = 0;
-	while (i < mainEnd) {
-		const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
-		codes[o] = B64_CODES[(n >>> 18) & 63]!;
-		codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
-		codes[o + 2] = B64_CODES[(n >>> 6) & 63]!;
-		codes[o + 3] = B64_CODES[n & 63]!;
-		i += 3;
-		o += 4;
-	}
-	const rem = len - mainEnd;
-	if (rem === 1) {
-		const n = bytes[i]! << 16;
-		codes[o] = B64_CODES[(n >>> 18) & 63]!;
-		codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
-		codes[o + 2] = 61;
-		codes[o + 3] = 61;
-	} else if (rem === 2) {
-		const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8);
-		codes[o] = B64_CODES[(n >>> 18) & 63]!;
-		codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
-		codes[o + 2] = B64_CODES[(n >>> 6) & 63]!;
-		codes[o + 3] = 61;
-	}
-	b64Utf8Decoder ??= new globalThis.TextDecoder('utf-8');
-	return b64Utf8Decoder.decode(codes);
-};
+const base64 = (bytes: Uint8Array): string => encodeBase64(bytes);
 
 function pem(der: Uint8Array): string {
 	const lines = base64(der).match(B64_CHUNK_RE) ?? [];

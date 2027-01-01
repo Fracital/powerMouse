@@ -4,6 +4,7 @@
 // All properties use Object.defineProperty getters so boot overhead is zero
 // until a page script accesses an API.
 
+import { encodeBase64 } from '../base64';
 import {
 	createNotificationClass,
 	createReportingObserverClass,
@@ -608,73 +609,8 @@ function bindCanvasProperty(nativeCtx: unknown, canvasEl: object): void {
 	}
 }
 
-const B64_CHARS =
-	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const B64_CODES = new Uint8Array(64);
-for (let i = 0; i < 64; i++) B64_CODES[i] = B64_CHARS.charCodeAt(i);
-let b64Utf8Decoder: TextDecoder | undefined;
-
 function encodeBytesToBase64(bytes: Uint8Array): string {
-	const len = bytes.byteLength;
-	if (len === 0) return '';
-	const Decoder = globalThis.TextDecoder;
-	if (typeof Decoder === 'function') {
-		const outLen = Math.ceil(len / 3) * 4;
-		const codes = new Uint8Array(outLen);
-		const mainEnd = len - (len % 3);
-		let i = 0;
-		let o = 0;
-		while (i < mainEnd) {
-			const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
-			codes[o] = B64_CODES[(n >>> 18) & 63]!;
-			codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
-			codes[o + 2] = B64_CODES[(n >>> 6) & 63]!;
-			codes[o + 3] = B64_CODES[n & 63]!;
-			i += 3;
-			o += 4;
-		}
-		const rem = len - mainEnd;
-		if (rem === 1) {
-			const n = bytes[i]! << 16;
-			codes[o] = B64_CODES[(n >>> 18) & 63]!;
-			codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
-			codes[o + 2] = 61;
-			codes[o + 3] = 61;
-		} else if (rem === 2) {
-			const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8);
-			codes[o] = B64_CODES[(n >>> 18) & 63]!;
-			codes[o + 1] = B64_CODES[(n >>> 12) & 63]!;
-			codes[o + 2] = B64_CODES[(n >>> 6) & 63]!;
-			codes[o + 3] = 61;
-		}
-		b64Utf8Decoder ??= new Decoder('utf-8');
-		return b64Utf8Decoder.decode(codes);
-	}
-	if (typeof btoa === 'function') {
-		let binary = '';
-		const chunk = 0x8000;
-		for (let i = 0; i < len; i += chunk) {
-			binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-		}
-		return btoa(binary);
-	}
-	const bufCtor = (
-		globalThis as {
-			Buffer?: {
-				from: (
-					buf: ArrayBufferLike,
-					offset?: number,
-					length?: number,
-				) => { toString: (enc: string) => string };
-			};
-		}
-	).Buffer;
-	if (bufCtor) {
-		return bufCtor
-			.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-			.toString('base64');
-	}
-	return '';
+	return encodeBase64(bytes);
 }
 
 function readNativeOffscreenPixelBuffer(
