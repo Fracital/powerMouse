@@ -772,19 +772,53 @@ export declare interface DataURI {
 let sharedDataEncoder: TextEncoder | null = null;
 let sharedDataDecoder: TextDecoder | null = null;
 
-const BASE64_CHUNK_SIZE = 4096;
+const B64_CODES = new Uint8Array(64);
+for (let i = 0; i < 64; i++) {
+	B64_CODES[i] =
+		i < 26
+			? 65 + i
+			: i < 52
+				? 97 + (i - 26)
+				: i < 62
+					? 48 + (i - 52)
+					: i === 62
+						? 43
+						: 47;
+}
 
-function bytesToBinaryString(bytes: Uint8Array): string {
+function bytesToBase64(bytes: Uint8Array): string {
 	const len = bytes.length;
-	if (len <= BASE64_CHUNK_SIZE) {
-		return String.fromCharCode(...bytes);
+	if (len === 0) return '';
+	const outLen = Math.ceil(len / 3) * 4;
+	const out = new Uint8Array(outLen);
+	let i = 0;
+	let j = 0;
+	const full = len - (len % 3);
+	while (i < full) {
+		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+		out[j] = B64_CODES[(n >> 18) & 63];
+		out[j + 1] = B64_CODES[(n >> 12) & 63];
+		out[j + 2] = B64_CODES[(n >> 6) & 63];
+		out[j + 3] = B64_CODES[n & 63];
+		i += 3;
+		j += 4;
 	}
-	let out = '';
-	for (let i = 0; i < len; i += BASE64_CHUNK_SIZE) {
-		const end = i + BASE64_CHUNK_SIZE < len ? i + BASE64_CHUNK_SIZE : len;
-		out += String.fromCharCode(...bytes.subarray(i, end));
+	const rem = len - full;
+	if (rem === 1) {
+		const n = bytes[i] << 16;
+		out[j] = B64_CODES[(n >> 18) & 63];
+		out[j + 1] = B64_CODES[(n >> 12) & 63];
+		out[j + 2] = 61;
+		out[j + 3] = 61;
+	} else if (rem === 2) {
+		const n = (bytes[i] << 16) | (bytes[i + 1] << 8);
+		out[j] = B64_CODES[(n >> 18) & 63];
+		out[j + 1] = B64_CODES[(n >> 12) & 63];
+		out[j + 2] = B64_CODES[(n >> 6) & 63];
+		out[j + 3] = 61;
 	}
-	return out;
+	if (!sharedDataDecoder) sharedDataDecoder = new TextDecoder();
+	return sharedDataDecoder.decode(out);
 }
 
 function isBase64DataUri(attributes: string[]): boolean {
@@ -858,7 +892,7 @@ export function createDataURI(data: DataURI) {
 		: data.mime;
 	if (isBase64DataUri(data.attributes)) {
 		if (!sharedDataEncoder) sharedDataEncoder = new TextEncoder();
-		return `data:${header},${btoa(bytesToBinaryString(sharedDataEncoder.encode(data.data)))}`;
+		return `data:${header},${bytesToBase64(sharedDataEncoder.encode(data.data))}`;
 	}
 	return `data:${header},${encodeURIComponent(data.data)}`;
 }
