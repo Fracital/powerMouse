@@ -41,14 +41,31 @@ export const ROUTE_PROTOCOLS = ['http:', 'https:', 'file:'];
  * (`flip`, its own inverse), and a URL of the browser's form it hands back
  * names a Blob that is not there, as another origin's does.
  */
-let blobOrigins: { page: string; proxy: string; flip?: string } | null = null;
+let blobOrigins: {
+	page: string;
+	proxy: string;
+	pagePrefix: string;
+	proxyPrefix: string;
+	flip?: string;
+} | null = null;
 
 export function setBlobOrigins(page: string, proxy: string, key = '') {
 	blobOrigins =
 		page !== proxy
-			? { page, proxy }
+			? {
+					page,
+					proxy,
+					pagePrefix: `blob:${page}/`,
+					proxyPrefix: `blob:${proxy}/`,
+				}
 			: key && page
-				? { page, proxy, flip: key }
+				? {
+						page,
+						proxy,
+						pagePrefix: `blob:${page}/`,
+						proxyPrefix: `blob:${proxy}/`,
+						flip: key,
+					}
 				: null;
 }
 
@@ -72,26 +89,42 @@ function hasSlashUuidPrefix(rest: string): boolean {
 	return true;
 }
 
+const UUID_HEX = '0123456789abcdef';
+const hexNibble = (c: number): number => (c >= 48 && c <= 57 ? c - 48 : c - 87);
+let cachedFlipKey = '';
+let cachedFlipState = 0;
+
 /** the UUID of a blob: URL's path (`/<uuid>...`) flipped by `key`, the rest as it is */
 function flipUUID(rest: string, key: string): string {
 	if (!hasSlashUuidPrefix(rest)) return rest;
 	// FNV-1a of the key, then a xorshift stream: a nibble a digit
-	let state = 0x811c9dc5;
-	for (let i = 0; i < key.length; i++)
-		state = Math.imul(state ^ key.charCodeAt(i), 0x01000193);
+	let state: number;
+	if (key === cachedFlipKey) {
+		state = cachedFlipState;
+	} else {
+		state = 0x811c9dc5;
+		for (let i = 0; i < key.length; i++)
+			state = Math.imul(state ^ key.charCodeAt(i), 0x01000193);
+		cachedFlipKey = key;
+		cachedFlipState = state;
+	}
 	let out = '/';
 	for (let i = 1; i < 37; i++) {
-		const char = rest[i];
+		const c = rest.charCodeAt(i);
 		state ^= state << 13;
 		state ^= state >>> 17;
 		state ^= state << 5;
+		if (c === 45) {
+			out += '-';
+			continue;
+		}
 		// the version digit (4) stays, the variant keeps its two top bits
-		const mask = char === '-' || i === 15 ? 0 : i === 20 ? 3 : 15;
+		const mask = i === 15 ? 0 : i === 20 ? 3 : 15;
 		// never the digit itself everywhere: one flip at least
 		const flip = (state >>> 4) & mask || (i === 1 ? 1 : 0);
-		out += char === '-' ? char : (parseInt(char, 16) ^ flip).toString(16);
+		out += UUID_HEX[hexNibble(c) ^ flip];
 	}
-	return out + rest.slice(37);
+	return rest.length === 37 ? out : out + rest.slice(37);
 }
 
 const blobExtensionId = (url: string): string | null => {
@@ -112,17 +145,17 @@ export function proxyBlobURL(url: string): string {
 	// src/extensions/runtime/present.ts)
 	const extension = blobExtensionId(url);
 	if (extension && blobOrigins.page === `https://${extension}.invalid`)
-		url = `blob:${blobOrigins.page}${url.slice(56)}`;
-	if (!url.startsWith(`blob:${blobOrigins.page}/`)) return url;
-	const rest = url.slice(blobOrigins.page.length + 5);
+		url = `${blobOrigins.pagePrefix}${url.slice(57)}`;
+	if (!url.startsWith(blobOrigins.pagePrefix)) return url;
+	const rest = url.slice(blobOrigins.pagePrefix.length - 1);
 	return `blob:${blobOrigins.proxy}${blobOrigins.flip ? flipUUID(rest, blobOrigins.flip) : rest}`;
 }
 
 /** a proxy-origin blob: URL as the page's; anything else as it is */
 export function pageBlobURL(url: string): string {
 	if (!blobOrigins || !url.startsWith('blob:')) return url;
-	if (!url.startsWith(`blob:${blobOrigins.proxy}/`)) return url;
-	const rest = url.slice(blobOrigins.proxy.length + 5);
+	if (!url.startsWith(blobOrigins.proxyPrefix)) return url;
+	const rest = url.slice(blobOrigins.proxyPrefix.length - 1);
 	return `blob:${blobOrigins.page}${blobOrigins.flip ? flipUUID(rest, blobOrigins.flip) : rest}`;
 }
 
