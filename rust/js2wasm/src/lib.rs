@@ -11807,4 +11807,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave1584_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x1584_1584;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 263) + 1;
+			let b = (next() % 127) + 1;
+			let programs = [
+				format!("function cf1584_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 48 === 0) s += k; else continue; }} return s + {a}; }} cf1584_{i}({b});"),
+				format!("function cl1584_{i}(x = {a}) {{ let g = (y) => x * 48 + y + {b}; return g(49); }} cl1584_{i}();"),
+				format!("function tb1584_{i}() {{ let u = new Int8Array([{a} & 127, {b} & 127]); try {{ if ({a} > 42) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb1584_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad1584_{i}() {{ let {{ x = {a} = {{ x: {b} /* trunc")
+				} else {
+					format!("function ds1584_{i}() {{ let {{ x, y }} = {{ x: {a}, y: {b} }}; let [z, a] = [x + 47, y + 48]; return z * a; }} ds1584_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w1584_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
