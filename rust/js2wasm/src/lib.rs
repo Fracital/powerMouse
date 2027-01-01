@@ -17465,4 +17465,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave2322_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x2322_2322;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 1033) + 1;
+			let b = (next() % 887) + 1;
+			let programs = [
+				format!("function cf2322_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 569 === 0) s += k; else continue; }} return s + {a}; }} cf2322_{i}({b});"),
+				format!("function cl2322_{i}(x = {a}) {{ let g = (y) => x * 569 + y + {b}; return g(570); }} cl2322_{i}();"),
+				format!("function tb2322_{i}() {{ let u = new Int8Array([{a}, {b}]); try {{ if ({a} > 886) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb2322_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad2322_{i}() {{ let {{ m = {a} = {{ m: {b} /* trunc")
+				} else {
+					format!("function ds2322_{i}() {{ let {{ m, p }} = {{ m: {a}, p: {b} }}; let [q, r] = [m + 304, p + 305]; return q * r; }} ds2322_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w2322_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
