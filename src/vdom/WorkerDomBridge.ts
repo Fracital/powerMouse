@@ -512,13 +512,45 @@ function isBase64DataUrlHeader(header: string): boolean {
 }
 
 export function detectAdSlotElement(el: VirtualElement): string | null {
-	if (isYoutubeAdSlotTag(el.localName)) return el.localName;
+	const localName = el.localName;
+	if (isYoutubeAdSlotTag(localName)) return localName;
+	const attrs = (el as unknown as { attrs?: Map<string, string> | null }).attrs;
+	if (attrs !== undefined) {
+		if (attrs === null || attrs.size === 0) return null;
+		if (el.namespaceURI === 'http://www.w3.org/1999/xhtml') {
+			if (attrs.has('data-stomp-ad-slot')) return '[data-stomp-ad-slot]';
+			if (attrs.has('data-ad-slot')) return '[data-ad-slot]';
+			if (attrs.has('data-ad-client')) return '[data-ad-client]';
+			if (attrs.has('data-ad')) return '[data-ad]';
+			if (attrs.has('data-google-query-id')) return '[data-google-query-id]';
+			const cls = attrs.get('class');
+			if (cls && cls.indexOf('a') !== -1) {
+				if (cls.indexOf('adsbygoogle') !== -1 && el.hasClass('adsbygoogle')) {
+					return localName === 'ins' ? 'ins.adsbygoogle' : '.adsbygoogle';
+				}
+				if (cls.indexOf('ad-slot') !== -1 && el.hasClass('ad-slot')) {
+					return '.ad-slot';
+				}
+				if (
+					cls.indexOf('ad-container') !== -1 &&
+					el.hasClass('ad-container')
+				) {
+					return '.ad-container';
+				}
+			}
+			const id = attrs.get('id');
+			if (id && isAdContainerId(id)) {
+				return `#${id}`;
+			}
+			return null;
+		}
+	}
 	if (el.hasAttribute('data-stomp-ad-slot')) return '[data-stomp-ad-slot]';
 	if (el.hasAttribute('data-ad-slot')) return '[data-ad-slot]';
 	if (el.hasAttribute('data-ad-client')) return '[data-ad-client]';
 	if (el.hasAttribute('data-ad')) return '[data-ad]';
 	if (el.hasAttribute('data-google-query-id')) return '[data-google-query-id]';
-	if (el.localName === 'ins' && el.hasClass('adsbygoogle')) {
+	if (localName === 'ins' && el.hasClass('adsbygoogle')) {
 		return 'ins.adsbygoogle';
 	}
 	if (el.hasClass('adsbygoogle')) return '.adsbygoogle';
