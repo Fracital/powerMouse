@@ -26,7 +26,12 @@ test('fillRect destination-out and destination-in u32 fast paths match _blendPix
 	const w = 96;
 	const h = 72;
 
-	for (const op of ['destination-out', 'destination-in', 'lighter']) {
+	for (const op of [
+		'destination-out',
+		'destination-in',
+		'lighter',
+		'source-in',
+	]) {
 		for (const ga of [0, 0.5, 1]) {
 			for (const clip of [false, true]) {
 				const make = () => {
