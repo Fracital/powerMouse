@@ -747,6 +747,16 @@ function shortBody(headers: Headers): boolean {
 	);
 }
 
+/** whether `s` can be placed directly inside JSON quotes without escaping */
+function isJsonPlain(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+			return false;
+	}
+	return true;
+}
+
 export class HttpCache {
 	private cache?: Promise<Cache | null>;
 	constructor() {
@@ -770,7 +780,12 @@ export class HttpCache {
 			const single = vary.trim().toLowerCase();
 			if (!single) return '[]';
 			if (single === '*') return `* ${Date.now()} ${Math.random()}`;
-			return JSON.stringify([[single, headers.get(single)]]);
+			const value = headers.get(single);
+			if (isJsonPlain(single)) {
+				if (value === null) return `[["${single}",null]]`;
+				if (isJsonPlain(value)) return `[["${single}","${value}"]]`;
+			}
+			return JSON.stringify([[single, value]]);
 		}
 		const names: string[] = [];
 		let start = 0;
@@ -786,8 +801,23 @@ export class HttpCache {
 			if (comma === -1) break;
 			start = comma + 1;
 		}
+		if (names.length === 0) return '[]';
 		names.sort();
-		return JSON.stringify(names.map((name) => [name, headers.get(name)]));
+		let out = '[';
+		for (let i = 0; i < names.length; i++) {
+			const name = names[i];
+			const value = headers.get(name);
+			if (i > 0) out += ',';
+			out += isJsonPlain(name) ? `["${name}",` : `[${JSON.stringify(name)},`;
+			if (value === null) {
+				out += 'null]';
+			} else if (isJsonPlain(value)) {
+				out += `"${value}"]`;
+			} else {
+				out += `${JSON.stringify(value)}]`;
+			}
+		}
+		return out + ']';
 	}
 	/** a `Vary: *` goes into the store under another name (VARY_ALL) */
 	private static hideVaryAll(headers: Headers) {
