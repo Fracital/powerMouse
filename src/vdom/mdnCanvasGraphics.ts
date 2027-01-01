@@ -17988,20 +17988,79 @@ export class VirtualCanvasRenderingContext2D {
 							}
 						}
 					} else {
+						const invUx = ux !== 0 ? 1 / ux : 0;
+						const invUy = uy !== 0 ? 1 / uy : 0;
 						for (let py = minY; py <= maxY; py++) {
 							const ry = py + 0.5 - p0y;
 							const ryUy = ry * uy;
 							const ryUx = ry * ux;
-							const rowBase = py * w;
-							for (let px = minX; px <= maxX; px++) {
-								const pIdx = rowBase + px;
-								if (clipMask && clipMask[pIdx] === 0) continue;
-								const rx = px + 0.5 - p0x;
+							let rxLo = -Infinity;
+							let rxHi = Infinity;
+							if (ux > 0) {
+								const a0 = (alongMin - ryUy) * invUx;
+								const a1 = (alongMax - ryUy) * invUx;
+								if (a0 > rxLo) rxLo = a0;
+								if (a1 < rxHi) rxHi = a1;
+							} else if (ux < 0) {
+								const a0 = (alongMax - ryUy) * invUx;
+								const a1 = (alongMin - ryUy) * invUx;
+								if (a0 > rxLo) rxLo = a0;
+								if (a1 < rxHi) rxHi = a1;
+							} else if (ryUy < alongMin || ryUy > alongMax) {
+								continue;
+							}
+							if (uy > 0) {
+								const pLo = (ryUx - halfW) * invUy;
+								const pHi = (ryUx + halfW) * invUy;
+								if (pLo > rxLo) rxLo = pLo;
+								if (pHi < rxHi) rxHi = pHi;
+							} else if (uy < 0) {
+								const pLo = (ryUx + halfW) * invUy;
+								const pHi = (ryUx - halfW) * invUy;
+								if (pLo > rxLo) rxLo = pLo;
+								if (pHi < rxHi) rxHi = pHi;
+							} else if (ryUx < -halfW || ryUx > halfW) {
+								continue;
+							}
+							if (rxLo > rxHi) continue;
+							let lo = Math.max(minX, Math.floor(rxLo + p0x - 0.5) - 1);
+							let hi = Math.min(maxX, Math.ceil(rxHi + p0x - 0.5) + 1);
+							while (lo <= hi) {
+								const rx = lo + 0.5 - p0x;
 								const along = rx * ux + ryUy;
-								if (along < alongMin || along > alongMax) continue;
 								const perp = -rx * uy + ryUx;
-								if (perp >= -halfW && perp <= halfW) {
-									u32[pIdx] = packed;
+								if (
+									along >= alongMin &&
+									along <= alongMax &&
+									perp >= -halfW &&
+									perp <= halfW
+								) {
+									break;
+								}
+								lo++;
+							}
+							while (hi >= lo) {
+								const rx = hi + 0.5 - p0x;
+								const along = rx * ux + ryUy;
+								const perp = -rx * uy + ryUx;
+								if (
+									along >= alongMin &&
+									along <= alongMax &&
+									perp >= -halfW &&
+									perp <= halfW
+								) {
+									break;
+								}
+								hi--;
+							}
+							if (lo > hi) continue;
+							const rowBase = py * w;
+							if (!clipMask) {
+								u32.fill(packed, rowBase + lo, rowBase + hi + 1);
+							} else {
+								for (let px = lo; px <= hi; px++) {
+									const pIdx = rowBase + px;
+									if (clipMask[pIdx] !== 0) u32[pIdx] = packed;
 								}
 							}
 						}
@@ -18011,21 +18070,122 @@ export class VirtualCanvasRenderingContext2D {
 					const srA = sr * effAlpha;
 					const sgA = sg * effAlpha;
 					const sbA = sb * effAlpha;
-					for (let py = minY; py <= maxY; py++) {
-						const ry = py + 0.5 - p0y;
-						const rySq = ry * ry;
-						const ry1 = py + 0.5 - p1y;
-						const ry1Sq = ry1 * ry1;
-						const ryUy = ry * uy;
-						const ryUx = ry * ux;
-						const rowBase = py * w;
-						for (let px = minX; px <= maxX; px++) {
-							const pIdx = rowBase + px;
-							if (clipMask && clipMask[pIdx] === 0) continue;
-							const cx = px + 0.5;
-							const rx = cx - p0x;
-							const along = rx * ux + ryUy;
-							if (isRound) {
+					if (!isRound) {
+						const invUx = ux !== 0 ? 1 / ux : 0;
+						const invUy = uy !== 0 ? 1 / uy : 0;
+						for (let py = minY; py <= maxY; py++) {
+							const ry = py + 0.5 - p0y;
+							const ryUy = ry * uy;
+							const ryUx = ry * ux;
+							let rxLo = -Infinity;
+							let rxHi = Infinity;
+							if (ux > 0) {
+								const a0 = (alongMin - ryUy) * invUx;
+								const a1 = (alongMax - ryUy) * invUx;
+								if (a0 > rxLo) rxLo = a0;
+								if (a1 < rxHi) rxHi = a1;
+							} else if (ux < 0) {
+								const a0 = (alongMax - ryUy) * invUx;
+								const a1 = (alongMin - ryUy) * invUx;
+								if (a0 > rxLo) rxLo = a0;
+								if (a1 < rxHi) rxHi = a1;
+							} else if (ryUy < alongMin || ryUy > alongMax) {
+								continue;
+							}
+							if (uy > 0) {
+								const pLo = (ryUx - halfW) * invUy;
+								const pHi = (ryUx + halfW) * invUy;
+								if (pLo > rxLo) rxLo = pLo;
+								if (pHi < rxHi) rxHi = pHi;
+							} else if (uy < 0) {
+								const pLo = (ryUx + halfW) * invUy;
+								const pHi = (ryUx - halfW) * invUy;
+								if (pLo > rxLo) rxLo = pLo;
+								if (pHi < rxHi) rxHi = pHi;
+							} else if (ryUx < -halfW || ryUx > halfW) {
+								continue;
+							}
+							if (rxLo > rxHi) continue;
+							let lo = Math.max(minX, Math.floor(rxLo + p0x - 0.5) - 1);
+							let hi = Math.min(maxX, Math.ceil(rxHi + p0x - 0.5) + 1);
+							while (lo <= hi) {
+								const rx = lo + 0.5 - p0x;
+								const along = rx * ux + ryUy;
+								const perp = -rx * uy + ryUx;
+								if (
+									along >= alongMin &&
+									along <= alongMax &&
+									perp >= -halfW &&
+									perp <= halfW
+								) {
+									break;
+								}
+								lo++;
+							}
+							while (hi >= lo) {
+								const rx = hi + 0.5 - p0x;
+								const along = rx * ux + ryUy;
+								const perp = -rx * uy + ryUx;
+								if (
+									along >= alongMin &&
+									along <= alongMax &&
+									perp >= -halfW &&
+									perp <= halfW
+								) {
+									break;
+								}
+								hi--;
+							}
+							if (lo > hi) continue;
+							const rowBase = py * w;
+							for (let px = lo; px <= hi; px++) {
+								const pIdx = rowBase + px;
+								if (clipMask && clipMask[pIdx] === 0) continue;
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									u32[pIdx] = packed;
+								} else if (da === 255) {
+									const r = clampByte(srA + (dp & 255) * invSrcA);
+									const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+									const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+									u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const dstA = da / 255;
+									const dstFactor = dstA * invSrcA;
+									const outA = effAlpha + dstFactor;
+									const invA = 1 / outA;
+									const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
+									const g = clampByte(
+										(sgA + ((dp >>> 8) & 255) * dstFactor) * invA,
+									);
+									const b = clampByte(
+										(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
+									);
+									u32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(b << 16) |
+											(g << 8) |
+											r) >>>
+										0;
+								}
+							}
+						}
+					} else {
+						for (let py = minY; py <= maxY; py++) {
+							const ry = py + 0.5 - p0y;
+							const rySq = ry * ry;
+							const ry1 = py + 0.5 - p1y;
+							const ry1Sq = ry1 * ry1;
+							const ryUy = ry * uy;
+							const ryUx = ry * ux;
+							const rowBase = py * w;
+							for (let px = minX; px <= maxX; px++) {
+								const pIdx = rowBase + px;
+								if (clipMask && clipMask[pIdx] === 0) continue;
+								const cx = px + 0.5;
+								const rx = cx - p0x;
+								const along = rx * ux + ryUy;
 								if (along < 0) {
 									if (rx * rx + rySq > halfWSq) continue;
 								} else if (along > len) {
@@ -18035,38 +18195,34 @@ export class VirtualCanvasRenderingContext2D {
 									const perp = -rx * uy + ryUx;
 									if (perp < -halfW || perp > halfW) continue;
 								}
-							} else {
-								if (along < alongMin || along > alongMax) continue;
-								const perp = -rx * uy + ryUx;
-								if (perp < -halfW || perp > halfW) continue;
-							}
-							const dp = u32[pIdx];
-							const da = dp >>> 24;
-							if (da === 0) {
-								u32[pIdx] = packed;
-							} else if (da === 255) {
-								const r = clampByte(srA + (dp & 255) * invSrcA);
-								const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
-								const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
-								u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
-							} else {
-								const dstA = da / 255;
-								const dstFactor = dstA * invSrcA;
-								const outA = effAlpha + dstFactor;
-								const invA = 1 / outA;
-								const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
-								const g = clampByte(
-									(sgA + ((dp >>> 8) & 255) * dstFactor) * invA,
-								);
-								const b = clampByte(
-									(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
-								);
-								u32[pIdx] =
-									((clampByte(outA * 255) << 24) |
-										(b << 16) |
-										(g << 8) |
-										r) >>>
-									0;
+								const dp = u32[pIdx];
+								const da = dp >>> 24;
+								if (da === 0) {
+									u32[pIdx] = packed;
+								} else if (da === 255) {
+									const r = clampByte(srA + (dp & 255) * invSrcA);
+									const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+									const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+									u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const dstA = da / 255;
+									const dstFactor = dstA * invSrcA;
+									const outA = effAlpha + dstFactor;
+									const invA = 1 / outA;
+									const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
+									const g = clampByte(
+										(sgA + ((dp >>> 8) & 255) * dstFactor) * invA,
+									);
+									const b = clampByte(
+										(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
+									);
+									u32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(b << 16) |
+											(g << 8) |
+											r) >>>
+										0;
+								}
 							}
 						}
 					}
