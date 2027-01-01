@@ -1355,11 +1355,11 @@ export class VirtualEventTarget {
 		}
 
 		const tail = lastNode;
-		if (
+		const tailIsWindowDoc =
 			tail instanceof VirtualDocument &&
 			tail._windowEventTarget !== null &&
-			eventType !== 'load'
-		) {
+			eventType !== 'load';
+		if (tailIsWindowDoc) {
 			const winTarget = tail._windowEventTarget!;
 			if (!hasListeners && checkHasListener(winTarget)) {
 				hasListeners = true;
