@@ -21624,6 +21624,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4004_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4004_4004;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<aside><nav><template shadowrootmode=\"open\" shadowrootslotassignment=\"manual\"><slot name=\"s4004\"></slot></template></nav></aside>",
+			"<span data-m4004=\"&#xD801;&#xDC37;&#xE200;&amp;&lt;&gt;&quot;&apos;\" data-n4004=\"\u{0404}\u{2999}\u{1f4a1}\"></span>",
+			"<form action=\"/submit4004\" method=\"post\"><fieldset disabled><legend>l4004</legend><input type=\"email\" required/></fieldset></form>",
+			"<svg><path d=\"M0 0 L40 40 Z\" stroke=\"navy\" fill=\"none\"/><circle cx=\"10\" cy=\"10\" r=\"5\"/></svg>",
+			"<script>const r4004=\"</script><title></title>\";</script><style>aside{content:\"</style>\"}</style>",
+			"<xmp><div>raw4004</div></xmp><title>t4004</title><iframe srcdoc=\"<p>s4004</p>\"></iframe>",
+			"<form action=\"open&#x4004",
+			"</aside",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
