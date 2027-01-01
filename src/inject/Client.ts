@@ -616,7 +616,7 @@ export default class Client {
 	 * the Timers module.
 	 */
 	codeBaseURL(code: string): StompURL {
-		if (!code.includes('import')) return this.baseURL;
+		if (!/\bimport\s*(?:\(|\/[/*])/.test(code)) return this.baseURL;
 		const script = this.callerScript?.();
 		if (!script) return this.baseURL;
 		try {
