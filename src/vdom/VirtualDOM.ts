@@ -7752,16 +7752,41 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return true;
 	}
 
-	setAttributeNode(attr: { name?: unknown; value?: unknown } | null): null {
+	setAttributeNode(
+		attr: {
+			name?: unknown;
+			value?: unknown;
+			ownerElement?: unknown;
+		} | null,
+	): null {
 		if (!attr || typeof attr !== 'object' || typeof attr.name !== 'string') {
 			throw new TypeError(
 				"Failed to execute 'setAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.",
 			);
 		}
-		this.setAttribute(
-			attr.name,
-			attr.value === undefined || attr.value === null ? '' : String(attr.value),
-		);
+		const key = this._attrKey(attr.name);
+		let detachedValue =
+			attr.value === undefined || attr.value === null ? '' : String(attr.value);
+		this.setAttribute(key, detachedValue);
+		const target = attr as Record<string, unknown>;
+		target.ownerElement = this;
+		Object.defineProperty(target, 'value', {
+			configurable: true,
+			enumerable: true,
+			get(this: { ownerElement?: VirtualElement | null }): string {
+				if (this.ownerElement) {
+					detachedValue = this.ownerElement._getAttributeInternal(key) ?? '';
+				}
+				return detachedValue;
+			},
+			set(this: { ownerElement?: VirtualElement | null }, v: string) {
+				const s = String(v);
+				detachedValue = s;
+				if (this.ownerElement) {
+					this.ownerElement.setAttribute(key, s);
+				}
+			},
+		});
 		return null;
 	}
 
