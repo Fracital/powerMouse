@@ -6714,6 +6714,101 @@ export function isElementUnfocusable(el: VirtualElement): boolean {
 	return false;
 }
 
+function htmlUpperTag(tagName: string): string {
+	switch (tagName) {
+		case 'div':
+			return 'DIV';
+		case 'span':
+			return 'SPAN';
+		case 'a':
+			return 'A';
+		case 'p':
+			return 'P';
+		case 'li':
+			return 'LI';
+		case 'ul':
+			return 'UL';
+		case 'ol':
+			return 'OL';
+		case 'img':
+			return 'IMG';
+		case 'input':
+			return 'INPUT';
+		case 'button':
+			return 'BUTTON';
+		case 'form':
+			return 'FORM';
+		case 'label':
+			return 'LABEL';
+		case 'select':
+			return 'SELECT';
+		case 'option':
+			return 'OPTION';
+		case 'textarea':
+			return 'TEXTAREA';
+		case 'script':
+			return 'SCRIPT';
+		case 'style':
+			return 'STYLE';
+		case 'link':
+			return 'LINK';
+		case 'meta':
+			return 'META';
+		case 'head':
+			return 'HEAD';
+		case 'body':
+			return 'BODY';
+		case 'html':
+			return 'HTML';
+		case 'title':
+			return 'TITLE';
+		case 'h1':
+			return 'H1';
+		case 'h2':
+			return 'H2';
+		case 'h3':
+			return 'H3';
+		case 'h4':
+			return 'H4';
+		case 'h5':
+			return 'H5';
+		case 'h6':
+			return 'H6';
+		case 'section':
+			return 'SECTION';
+		case 'article':
+			return 'ARTICLE';
+		case 'header':
+			return 'HEADER';
+		case 'footer':
+			return 'FOOTER';
+		case 'nav':
+			return 'NAV';
+		case 'main':
+			return 'MAIN';
+		case 'aside':
+			return 'ASIDE';
+		case 'table':
+			return 'TABLE';
+		case 'thead':
+			return 'THEAD';
+		case 'tbody':
+			return 'TBODY';
+		case 'tr':
+			return 'TR';
+		case 'td':
+			return 'TD';
+		case 'th':
+			return 'TH';
+		case 'br':
+			return 'BR';
+		case 'hr':
+			return 'HR';
+		default:
+			return tagName.toUpperCase();
+	}
+}
+
 export class VirtualElement extends VirtualNode implements SelectorElement {
 	declare readonly nodeType: number;
 	readonly localName: string;
@@ -6765,7 +6860,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const local = colon >= 0 ? tagName.slice(colon + 1) : tagName;
 		const isHtmlInHtmlDoc = namespaceURI === HTML_NS && !ownerDocument._isXML;
 		this.localName = local;
-		this.tagName = isHtmlInHtmlDoc ? tagName.toUpperCase() : tagName;
+		this.tagName = isHtmlInHtmlDoc ? htmlUpperTag(tagName) : tagName;
 		this._namespaceURI = namespaceURI;
 		if (this.localName === 'template') {
 			(this as { content?: VirtualDocumentFragment }).content = ownerDocument
