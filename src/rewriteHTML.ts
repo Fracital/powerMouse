@@ -7,7 +7,7 @@ import { rewriter } from './rewriters';
 import { createDataURI, parseDataURI, routeURL } from './routeURL';
 import type { SiteFacts } from './siteFacts';
 import StompURL from './StompURL';
-import { dataBody } from './urlShape';
+import { dataBody, fastCanonicalOrigin } from './urlShape';
 import type { modifyXML } from './xmlShell';
 
 /**
@@ -178,6 +178,8 @@ export function nestedTopOf(
 ): string | null {
 	const mark = nestedMarkOf(pathname, directory, codec);
 	if (mark === null) return null;
+	const fast = fastCanonicalOrigin(mark);
+	if (fast !== null) return fast;
 	try {
 		return new URL(mark).origin;
 	} catch (error) {
