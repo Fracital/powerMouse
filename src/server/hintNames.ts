@@ -140,18 +140,59 @@ export const isHintName = (name: string) =>
  * header is then ignored). Unknown tokens are skipped.
  */
 const ACCEPT_CH_ITEM_RE = /^[a-z*][a-z0-9_\-.:%*/!#$&'^`|~+]*$/;
+const ACCEPT_CH_CACHE_MAX = 64;
+const acceptChCache = new Map<string, readonly string[] | null>();
+
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
 
 export function parseAcceptCH(value: string): string[] | null {
+	const cached = acceptChCache.get(value);
+	if (cached !== undefined) return cached === null ? null : cached.slice();
+	const len = value.length;
+	let start = 0;
+	let end = len;
+	while (start < end && isAsciiWs(value.charCodeAt(start))) start++;
+	while (end > start && isAsciiWs(value.charCodeAt(end - 1))) end--;
+	const trimmed =
+		start === 0 && end === len
+			? len > 0 &&
+				(value.charCodeAt(0) > 127 || value.charCodeAt(len - 1) > 127)
+				? value.trim()
+				: value
+			: value.slice(start, end).trim();
 	const hints: string[] = [];
-	const trimmed = value.trim();
-	if (!trimmed) return hints;
-	for (const member of trimmed.split(',')) {
-		const semi = member.indexOf(';');
-		const item = (semi === -1 ? member : member.slice(0, semi))
-			.trim()
-			.toLowerCase();
-		if (!ACCEPT_CH_ITEM_RE.test(item)) return null;
-		if (isHintName(item) && !hints.includes(item)) hints.push(item);
+	if (trimmed) {
+		const tlen = trimmed.length;
+		for (let at = 0; at <= tlen;) {
+			let comma = trimmed.indexOf(',', at);
+			if (comma === -1) comma = tlen;
+			const semi = trimmed.indexOf(';', at);
+			let itemEnd = semi !== -1 && semi < comma ? semi : comma;
+			let itemStart = at;
+			while (itemStart < itemEnd && isAsciiWs(trimmed.charCodeAt(itemStart)))
+				itemStart++;
+			while (itemEnd > itemStart && isAsciiWs(trimmed.charCodeAt(itemEnd - 1)))
+				itemEnd--;
+			const rawItem =
+				itemStart === 0 && itemEnd === tlen
+					? tlen > 0 &&
+						(trimmed.charCodeAt(0) > 127 || trimmed.charCodeAt(tlen - 1) > 127)
+						? trimmed.trim()
+						: trimmed
+					: trimmed.slice(itemStart, itemEnd).trim();
+			const item = rawItem.toLowerCase();
+			if (!ACCEPT_CH_ITEM_RE.test(item)) {
+				if (acceptChCache.size >= ACCEPT_CH_CACHE_MAX) acceptChCache.clear();
+				acceptChCache.set(value, null);
+				return null;
+			}
+			if (isHintName(item) && !hints.includes(item)) hints.push(item);
+			if (comma === tlen) break;
+			at = comma + 1;
+		}
 	}
-	return hints;
+	if (acceptChCache.size >= ACCEPT_CH_CACHE_MAX) acceptChCache.clear();
+	acceptChCache.set(value, hints);
+	return hints.slice();
 }
