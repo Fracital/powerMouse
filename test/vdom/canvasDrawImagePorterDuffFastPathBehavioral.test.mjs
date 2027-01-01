@@ -279,6 +279,12 @@ test('drawImage rotated copy, destination-out, and lighter u32 fast paths match 
 		{ op: 'destination-over', ga: 0.5, clip: true },
 		{ op: 'multiply', ga: 1, clip: false },
 		{ op: 'multiply', ga: 0.5, clip: true },
+		{ op: 'source-in', ga: 1, clip: false },
+		{ op: 'source-in', ga: 0.5, clip: true },
+		{ op: 'source-out', ga: 1, clip: false },
+		{ op: 'source-out', ga: 0.5, clip: true },
+		{ op: 'source-atop', ga: 1, clip: false },
+		{ op: 'source-atop', ga: 0.5, clip: true },
 	];
 
 	for (const tc of cases) {
