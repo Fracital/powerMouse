@@ -117,9 +117,21 @@ export function calledHooks(client: DocumentClient) {
 		if (!data || typeof data !== 'object') return;
 		// the host's Stop (CalledFrame.stop): this document stops loading, as
 		// on its own window.stop(); a host of another origin cannot call it
-		if (data.stop === true && Object.keys(data).length === 1) {
-			Reflect.apply(ownStop, global, []);
-			return;
+		if (data.stop === true) {
+			let onlyStop = true;
+			let sawStop = false;
+			for (const k in data) {
+				if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
+				if (k === 'stop') sawStop = true;
+				else {
+					onlyStop = false;
+					break;
+				}
+			}
+			if (onlyStop && sawStop) {
+				Reflect.apply(ownStop, global, []);
+				return;
+			}
 		}
 		const token = data.token;
 		if (token && typeof token === 'object') {

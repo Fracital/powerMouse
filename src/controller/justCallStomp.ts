@@ -573,7 +573,7 @@ function dial(
 				return;
 			}
 			if (!ready) {
-				if (data?.ready !== true || Object.keys(data).length !== 1) return;
+				if (data?.ready !== true || !hasOnlyOwnKey(data, 'ready')) return;
 				ready = true;
 				clearTimeout(timer);
 				timer = setTimeout(
@@ -596,11 +596,21 @@ function dial(
 	});
 }
 
+function hasOnlyOwnKey(obj: object, key: string): boolean {
+	let sawKey = false;
+	for (const k in obj) {
+		if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+		if (k === key) sawKey = true;
+		else return false;
+	}
+	return sawKey;
+}
+
 /** settles once the call page on `port` says it saved the download (or never) */
 function saved(port: MessagePort): Promise<void> {
 	return new Promise((resolve) => {
 		port.onmessage = ({ data }) => {
-			if (data?.saved === true && Object.keys(data).length === 1) {
+			if (data?.saved === true && hasOnlyOwnKey(data, 'saved')) {
 				port.onmessage = null;
 				resolve();
 			}

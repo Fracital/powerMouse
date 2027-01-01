@@ -4074,7 +4074,14 @@ export class StompController extends EventTarget {
 		// the rewriter's modules and the blocker's load apart: neither load
 		// drops what the other brought
 		this.#modules = { ...this.#modules, ...loaded };
-		if (Object.keys(compiled).length) this.#rewriteWorkers?.adopt(compiled);
+		let hasCompiled = false;
+		for (const k in compiled) {
+			if (Object.prototype.hasOwnProperty.call(compiled, k)) {
+				hasCompiled = true;
+				break;
+			}
+		}
+		if (hasCompiled) this.#rewriteWorkers?.adopt(compiled);
 		if (this.#port) {
 			const message: ControllerModulesMessage = {
 				directory: this.config.directory,
