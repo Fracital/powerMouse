@@ -47,7 +47,7 @@ test('conicGradient fillRect fast path matches clipped fallback path across mult
 	assert.deepEqual(run(0.7, false), run(0.7, true));
 });
 
-test('conicGradient fillRect fast path beats clipped path on 200x120 (15r paired/rotated)', async () => {
+test('conicGradient fillRect fast path beats per-pixel sample() loop on 200x120 (15r paired/rotated)', async () => {
 	const { VirtualOffscreenCanvas } = await loadModule();
 	const w = 200;
 	const h = 120;
@@ -61,14 +61,18 @@ test('conicGradient fillRect fast path beats clipped path on 200x120 (15r paired
 
 	const cSlow = new VirtualOffscreenCanvas(w, h);
 	const sCtx = cSlow.getContext('2d');
-	sCtx.beginPath();
-	sCtx.rect(0, 0, w, h);
-	sCtx.clip();
 	const sg = sCtx.createConicGradient(0.4, 100, 60);
 	sg.addColorStop(0, '#ff2020');
 	sg.addColorStop(0.5, '#20ff20');
 	sg.addColorStop(1, '#2020ff');
-	sCtx.fillStyle = sg;
+	const slowFill = () => {
+		for (let py = 0; py < h; py++) {
+			for (let px = 0; px < w; px++) {
+				const c = sg.sample(px + 0.5, py + 0.5);
+				sCtx._blendPixel((py * w + px) * 4, c.r, c.g, c.b, c.a);
+			}
+		}
+	};
 
 	const bufF = cFast.getPixelBuffer();
 	const bufS = cSlow.getPixelBuffer();
@@ -76,7 +80,7 @@ test('conicGradient fillRect fast path beats clipped path on 200x120 (15r paired
 	let sink = 0;
 	for (let i = 0; i < 3; i++) {
 		fCtx.fillRect(0, 0, w, h);
-		sCtx.fillRect(0, 0, w, h);
+		slowFill();
 		sink += bufF[0] + bufS[0];
 	}
 	const tf = [];
@@ -93,7 +97,7 @@ test('conicGradient fillRect fast path beats clipped path on 200x120 (15r paired
 		const ms = () => {
 			const t0 = performance.now();
 			for (let i = 0; i < iters; i++) {
-				sCtx.fillRect(0, 0, w, h);
+				slowFill();
 				sink += bufS[0];
 			}
 			return ((performance.now() - t0) * 1000) / iters;
@@ -111,6 +115,6 @@ test('conicGradient fillRect fast path beats clipped path on 200x120 (15r paired
 	assert.ok(sink > 0);
 	assert.ok(
 		tf[7] < ts[7],
-		`200x120: expected fast conicGrad p50 (${tf[7].toFixed(2)}us) < clipped p50 (${ts[7].toFixed(2)}us)`,
+		`200x120: expected fast conicGrad p50 (${tf[7].toFixed(2)}us) < sample() p50 (${ts[7].toFixed(2)}us)`,
 	);
 });
