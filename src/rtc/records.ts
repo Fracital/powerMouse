@@ -87,6 +87,13 @@ export function decodeText(bytes: Uint8Array): Record<string, string> {
 	return out;
 }
 
+function isAscii(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		if (text.charCodeAt(i) > 0x7f) return false;
+	}
+	return true;
+}
+
 /** `[proto u8][src len u16][src][dst len u16][dst][bytes]` */
 export function encodeDatagram(
 	proto: 'udp' | 'tcp',
@@ -94,16 +101,35 @@ export function encodeDatagram(
 	destination: string,
 	payload: Uint8Array,
 ): Uint8Array {
+	if (isAscii(source) && isAscii(destination)) {
+		const srcLen = source.length;
+		const dstLen = destination.length;
+		const out = new Uint8Array(5 + srcLen + dstLen + payload.length);
+		out[0] = proto === 'udp' ? 1 : 2;
+		out[1] = (srcLen >> 8) & 0xff;
+		out[2] = srcLen & 0xff;
+		for (let i = 0; i < srcLen; i++) out[3 + i] = source.charCodeAt(i);
+		const dstOff = 3 + srcLen;
+		out[dstOff] = (dstLen >> 8) & 0xff;
+		out[dstOff + 1] = dstLen & 0xff;
+		const dstStart = dstOff + 2;
+		for (let i = 0; i < dstLen; i++)
+			out[dstStart + i] = destination.charCodeAt(i);
+		out.set(payload, dstStart + dstLen);
+		return out;
+	}
 	const src = encoder.encode(source);
 	const dst = encoder.encode(destination);
 	const out = new Uint8Array(5 + src.length + dst.length + payload.length);
-	const view = new DataView(out.buffer);
 	out[0] = proto === 'udp' ? 1 : 2;
-	view.setUint16(1, src.length);
+	out[1] = (src.length >> 8) & 0xff;
+	out[2] = src.length & 0xff;
 	out.set(src, 3);
-	view.setUint16(3 + src.length, dst.length);
-	out.set(dst, 5 + src.length);
-	out.set(payload, 5 + src.length + dst.length);
+	const dstOff = 3 + src.length;
+	out[dstOff] = (dst.length >> 8) & 0xff;
+	out[dstOff + 1] = dst.length & 0xff;
+	out.set(dst, dstOff + 2);
+	out.set(payload, dstOff + 2 + dst.length);
 	return out;
 }
 
