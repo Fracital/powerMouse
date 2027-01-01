@@ -189,8 +189,116 @@ export const hostOf = (url: string) => {
 	}
 };
 
+const canonicalAscii = (url: string): string | null => {
+	const len = url.length;
+	let proto: string;
+	let authStart: number;
+	const c0 = url.charCodeAt(0) | 32;
+	if (
+		c0 === 104 &&
+		(url.charCodeAt(1) | 32) === 116 &&
+		(url.charCodeAt(2) | 32) === 116 &&
+		(url.charCodeAt(3) | 32) === 112
+	) {
+		if (
+			(url.charCodeAt(4) | 32) === 115 &&
+			url.charCodeAt(5) === 58 &&
+			url.charCodeAt(6) === 47 &&
+			url.charCodeAt(7) === 47
+		) {
+			proto = 'https://';
+			authStart = 8;
+		} else if (
+			url.charCodeAt(4) === 58 &&
+			url.charCodeAt(5) === 47 &&
+			url.charCodeAt(6) === 47
+		) {
+			proto = 'http://';
+			authStart = 7;
+		} else {
+			return null;
+		}
+	} else {
+		return null;
+	}
+	if (authStart >= len) return null;
+	let pathStart = -1;
+	let searchStart = -1;
+	let hashStart = -1;
+	let hasUpper = false;
+	for (let i = 0; i < authStart - 3; i++) {
+		const ch = url.charCodeAt(i);
+		if (ch >= 65 && ch <= 90) {
+			hasUpper = true;
+			break;
+		}
+	}
+	let hostUpper = false;
+	for (let i = authStart; i < len; i++) {
+		const ch = url.charCodeAt(i);
+		if (ch <= 32 || ch >= 127 || ch === 92 || ch === 37) return null;
+		if (ch >= 65 && ch <= 90) {
+			hasUpper = true;
+			if (pathStart === -1 && searchStart === -1 && hashStart === -1)
+				hostUpper = true;
+		}
+		if (pathStart === -1 && searchStart === -1 && hashStart === -1) {
+			if (ch === 58 || ch === 64 || ch === 91) return null;
+			if (ch === 47) pathStart = i;
+			else if (ch === 63) searchStart = i;
+			else if (ch === 35) hashStart = i;
+		} else if (searchStart === -1 && hashStart === -1) {
+			if (ch === 63) searchStart = i;
+			else if (ch === 35) hashStart = i;
+			else if (ch === 46 && url.charCodeAt(i - 1) === 47) {
+				const n1 = i + 1 < len ? url.charCodeAt(i + 1) : -1;
+				if (n1 === -1 || n1 === 47 || n1 === 63 || n1 === 35) return null;
+				if (n1 === 46) {
+					const n2 = i + 2 < len ? url.charCodeAt(i + 2) : -1;
+					if (n2 === -1 || n2 === 47 || n2 === 63 || n2 === 35) return null;
+				}
+			}
+		} else if (hashStart === -1) {
+			if (ch === 35) hashStart = i;
+		}
+	}
+	const authEnd =
+		pathStart !== -1
+			? pathStart
+			: searchStart !== -1
+				? searchStart
+				: hashStart !== -1
+					? hashStart
+					: len;
+	if (authEnd === authStart) return null;
+	// Avoid trailing dot / IPv4 oddities differing from WHATWG URL serialization
+	if (url.charCodeAt(authEnd - 1) === 46) return null;
+	const rawHost = url.slice(authStart, authEnd);
+	const hostLower = hostUpper ? rawHost.toLowerCase() : rawHost;
+	const host = stripWww(hostLower);
+	const pathEnd =
+		searchStart !== -1 ? searchStart : hashStart !== -1 ? hashStart : len;
+	const rawPath = pathStart !== -1 ? url.slice(pathStart, pathEnd) : '';
+	const path = stripTrailingSlashes(rawPath);
+	const searchEnd = hashStart !== -1 ? hashStart : len;
+	const rawSearch = searchStart !== -1 ? url.slice(searchStart, searchEnd) : '';
+	const search = rawSearch.length === 1 ? '' : rawSearch;
+	if (
+		!hasUpper &&
+		host.length === rawHost.length &&
+		path.length === rawPath.length &&
+		hashStart === -1 &&
+		rawSearch.length !== 1
+	)
+		return url;
+	const out = `${proto}${host}${path}${search}`;
+	return hasUpper ? out.toLowerCase() : out;
+};
+
 /** The same page under one key: scheme, host (without "www."), path and query, without the hash or a trailing slash. */
 export const canonicalUrl = (url: string) => {
+	const fast = canonicalAscii(url);
+	if (fast !== null) return fast;
 	try {
 		const u = new URL(url);
 		return `${u.protocol}//${stripWww(u.host)}${stripTrailingSlashes(u.pathname)}${u.search}`.toLowerCase();

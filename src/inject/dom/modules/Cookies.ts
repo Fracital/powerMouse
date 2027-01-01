@@ -54,6 +54,14 @@ function applyWrite(list: JarCookie[], cookie: JarCookie, now: number) {
 	});
 }
 
+/** Avoids allocating a filtered array when the server already stripped HttpOnly cookies. */
+const withoutHttpOnly = <T extends { httpOnly?: boolean }>(list: T[]): T[] => {
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].httpOnly) return list.filter((cookie) => !cookie.httpOnly);
+	}
+	return list;
+};
+
 /**
  * The jar's cookies for a document as last read, with its writes since
  * applied; `fresh` while nothing else may have changed them (the version
@@ -501,7 +509,7 @@ export class CookiesModule extends Module<DocumentClient> {
 		if (!response.ok)
 			throw new Error(`${response.status} ${response.statusText}`);
 		const list = (await response.json()) as JarCookie[];
-		return this.#withUnsettled(list.filter((cookie) => !cookie.httpOnly));
+		return this.#withUnsettled(withoutHttpOnly(list));
 	}
 	/**
 	 * A document without a browsing context (one a navigation replaced, one
@@ -559,7 +567,7 @@ export class CookiesModule extends Module<DocumentClient> {
 		if (answer) {
 			view.cached = undefined;
 			view.known = this.#withUnsettled(
-				(answer.value as FloatingCookie[]).filter((cookie) => !cookie.httpOnly),
+				withoutHttpOnly(answer.value as FloatingCookie[]),
 			);
 			view.fresh = keep;
 			view.version = version;

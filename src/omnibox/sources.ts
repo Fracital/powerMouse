@@ -77,20 +77,26 @@ export const bookmarkRows = (q: string, list: Bookmark[]): Suggestion[] =>
 		);
 
 /** the open tabs as "Switch to tab" rows; an open tab beats its page's history row */
-export const tabRows = (q: string, tabs: OpenTab[]): Suggestion[] =>
-	tabs
-		.filter((tab) => isWeb(tab.url))
-		.map((tab) => ({
+export const tabRows = (q: string, tabs: OpenTab[]): Suggestion[] => {
+	const out: Suggestion[] = [];
+	for (let i = 0; i < tabs.length; i++) {
+		const tab = tabs[i];
+		if (!isWeb(tab.url)) continue;
+		const host = hostOf(tab.url);
+		out.push({
 			kind: 'tab',
 			id: `tab:${tab.id}`,
-			title: tab.title || hostOf(tab.url),
-			subtitle: hostOf(tab.url),
+			title: tab.title || host,
+			subtitle: host,
 			icon: safeIcon(tab.icon),
 			url: tab.url,
 			score: q ? urlMatch(q, tab.url, tab.title) * 1.05 : 1,
 			fill: tab.url,
 			run: () => tab.activate(),
-		}));
+		});
+	}
+	return out;
+};
 
 /** history grouped by page, rebuilt only when the list of visits is another */
 let frecentFor: { visits: unknown; sites: FrecentSite[] } | null = null;
@@ -105,16 +111,22 @@ export const historyRows = (
 	q: string,
 	visits: HistoryEntry[],
 	forget?: (url: string) => void,
-): Suggestion[] =>
-	frecent(visits).map((s) => ({
-		...siteRow(
+): Suggestion[] => {
+	const sites = frecent(visits);
+	const out = new Array<Suggestion>(sites.length);
+	for (let i = 0; i < sites.length; i++) {
+		const s = sites[i];
+		const row = siteRow(
 			s.url,
 			s.title,
 			safeIcon(s.icon),
 			scoreUrl(urlMatch(q, s.url, s.title), s.frecency),
-		),
-		...(forget && { forget: () => forget(s.url) }),
-	}));
+		);
+		if (forget) row.forget = () => forget(s.url);
+		out[i] = row;
+	}
+	return out;
+};
 
 /** the empty box's sites: the latest and the most frecent, leaving out pages open in a tab */
 export function historyPicks(
