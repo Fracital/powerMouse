@@ -12,6 +12,19 @@ const globToken = (c: string) =>
 
 const escape = (text: string) => text.replace(ESCAPE_RE, '\\$&');
 
+const COMPILED_CACHE_MAX = 4096;
+const COMPILED_EVICT_BATCH = COMPILED_CACHE_MAX >> 3;
+const GLOBS_CACHE_MAX = 1024;
+const GLOBS_EVICT_BATCH = GLOBS_CACHE_MAX >> 3;
+
+function evictOldest<K, V>(cache: Map<K, V>, count: number): void {
+	let evicted = 0;
+	for (const key of cache.keys()) {
+		cache.delete(key);
+		if (++evicted >= count) break;
+	}
+}
+
 const compiled = new Map<string, RegExp | null>();
 
 /** a match pattern as a RegExp over `scheme://host[:port]/path?query`, null for an invalid one */
@@ -42,7 +55,8 @@ export function patternToRegExp(pattern: string): RegExp | null {
 			}
 		}
 	}
-	if (compiled.size >= 4096) compiled.delete(compiled.keys().next().value!);
+	if (compiled.size >= COMPILED_CACHE_MAX)
+		evictOldest(compiled, COMPILED_EVICT_BATCH);
 	compiled.set(pattern, result);
 	return result;
 }
@@ -98,7 +112,7 @@ function globToRegExp(glob: string): RegExp {
 	let re = globs.get(glob);
 	if (!re) {
 		re = new RegExp(`^${glob.replace(GLOB_TOKEN_RE, globToken)}$`);
-		if (globs.size >= 1024) globs.delete(globs.keys().next().value!);
+		if (globs.size >= GLOBS_CACHE_MAX) evictOldest(globs, GLOBS_EVICT_BATCH);
 		globs.set(glob, re);
 	}
 	return re;

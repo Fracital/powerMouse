@@ -2992,11 +2992,16 @@ function parseCssColorFast(input: string): RGBA | undefined {
 	return undefined;
 }
 
+const COLOR_CACHE_EVICT_BATCH = COLOR_CACHE_MAX >> 3;
+
 function cacheCssColor(input: string, result: RGBA | null): RGBA | null {
 	if (input.length <= 64) {
 		if (COLOR_PARSE_CACHE.size >= COLOR_CACHE_MAX) {
-			const oldest = COLOR_PARSE_CACHE.keys().next().value;
-			if (oldest !== undefined) COLOR_PARSE_CACHE.delete(oldest);
+			let evicted = 0;
+			for (const key of COLOR_PARSE_CACHE.keys()) {
+				COLOR_PARSE_CACHE.delete(key);
+				if (++evicted >= COLOR_CACHE_EVICT_BATCH) break;
+			}
 		}
 		COLOR_PARSE_CACHE.set(input, result);
 	}
