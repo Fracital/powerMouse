@@ -12344,6 +12344,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2264_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2264_2264;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s764\"></slot></template></dialog></section>",
+			"<div data-m358=\"&#xD83D;&#xDE95;&#xDFED;&#x11006B;&amp;&lt;&gt;&quot;&apos;\" data-n358=\"\u{013b}\u{2676}\u{1f695}\"></div>",
+			"<track kind=\"subtitles\"/><dfn>v764</dfn><link rel=\"preload\" href=\"/c.js\"/><input type=\"range\"/><meta name=\"description\"/>",
+			"<svg><g><rect x=\"0\" y=\"0\" width=\"10\" height=\"6\" stroke=\"azure\" fill=\"none\"/></g></svg>",
+			"<script>const r664=\"</script><noframes></noframes>\";</script><style>tbody{content:\"</style>\"}</style>",
+			"<textarea><samp>raw664</samp></textarea><title>t764</title><iframe srcdoc=\"<cite>s664</cite>\"></iframe>",
+			"<iframe src=\"open&#x764",
+			"</template",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
