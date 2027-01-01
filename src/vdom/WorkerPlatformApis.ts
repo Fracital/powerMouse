@@ -778,6 +778,9 @@ function scanModuleWorkerSource(
 	bareSpecs: string[];
 	dynSpecs: string[];
 } {
+	if (source.indexOf('import') === -1 && source.indexOf('export') === -1) {
+		return { code: source, fromSpecs: [], bareSpecs: [], dynSpecs: [] };
+	}
 	const len = source.length;
 	const metaUrlJson = JSON.stringify(moduleUrl);
 	const fromSpecs: string[] = [];
