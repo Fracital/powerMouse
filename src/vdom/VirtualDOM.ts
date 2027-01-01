@@ -14238,6 +14238,14 @@ function applyImplicitOpenRules(
 			changed = true;
 			continue;
 		}
+		if (
+			(topTag === 'rp' || topTag === 'rt') &&
+			(tagName === 'rp' || tagName === 'rt')
+		) {
+			stack.pop();
+			changed = true;
+			continue;
+		}
 		if (topTag === 'table' && tagName === 'tr') {
 			const tbody = elDoc._createElementTrusted('tbody', HTML_NS);
 			top.appendChild(tbody);
