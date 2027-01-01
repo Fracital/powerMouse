@@ -1620,6 +1620,9 @@ export class VirtualBlob {
 	stream(): ReadableStream<Uint8Array> {
 		return createByteStream(this.#bytes);
 	}
+	get [Symbol.toStringTag](): string {
+		return 'Blob';
+	}
 }
 
 export interface VirtualFilePropertyBag extends VirtualBlobPropertyBag {
@@ -1628,6 +1631,10 @@ export interface VirtualFilePropertyBag extends VirtualBlobPropertyBag {
 }
 
 export class VirtualFile extends VirtualBlob {
+	override get [Symbol.toStringTag](): string {
+		return 'File';
+	}
+
 	readonly name: string;
 	readonly lastModified: number;
 	readonly webkitRelativePath: string;
