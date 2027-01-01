@@ -5305,7 +5305,10 @@ export class VirtualEventSource extends VirtualEventTarget {
 						break;
 					}
 					buffer += decoder.decode(value, { stream: true });
-					const lines = buffer.split(/\r\n|\r|\n/);
+					const lines =
+						buffer.indexOf('\r') === -1
+							? buffer.split('\n')
+							: buffer.split(/\r\n|\r|\n/);
 					buffer = lines.pop() ?? '';
 
 					for (let i = 0; i < lines.length; i++) {
