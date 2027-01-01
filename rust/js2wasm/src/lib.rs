@@ -24595,4 +24595,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave3252_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x3252_3252;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 2129) + 1;
+			let b = (next() % 1893) + 1;
+			let programs = [
+				format!("function cf3252_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1601 === 0) s += k; else continue; }} return s + {a}; }} cf3252_{i}({b});"),
+				format!("function cl3252_{i}(x = {a}) {{ let g = (y) => x * 1601 + y + {b}; return g(1602); }} cl3252_{i}();"),
+				format!("function tb3252_{i}() {{ let u = new Uint8Array([{a}, {b}]); try {{ if ({a} > 1892) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb3252_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad3252_{i}() {{ let {{ m242 = {a} = {{ m242: {b} /* trunc")
+				} else {
+					format!("function ds3252_{i}() {{ let {{ m242, n243: nv }} = {{ m242: {a}, n243: {b} }}; let [q243, r243] = [m242 + 846, nv + 847]; return q243 * r243; }} ds3252_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w3252_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
