@@ -10776,13 +10776,17 @@ export class VdomWorkerRuntime {
 			return map[specifier];
 		}
 		let bestKey = '';
-		for (const key of Object.keys(map)) {
+		let bestLen = 0;
+		for (const key in map) {
+			if (!Object.prototype.hasOwnProperty.call(map, key)) continue;
+			const kl = key.length;
 			if (
-				key.endsWith('/') &&
-				specifier.startsWith(key) &&
-				key.length > bestKey.length
+				kl > bestLen &&
+				key.charCodeAt(kl - 1) === 47 &&
+				specifier.startsWith(key)
 			) {
 				bestKey = key;
+				bestLen = kl;
 			}
 		}
 		if (bestKey) {

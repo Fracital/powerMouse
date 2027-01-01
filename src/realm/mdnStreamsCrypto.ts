@@ -95,8 +95,10 @@ function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	const map = seen ?? new WeakMap<object, unknown>();
 	const out: Record<string, unknown> = {};
 	map.set(value as object, out);
-	for (const key of Object.keys(value as Record<string, unknown>)) {
-		const cloned = clonePlainData((value as Record<string, unknown>)[key], map);
+	const rec = value as Record<string, unknown>;
+	for (const key in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+		const cloned = clonePlainData(rec[key], map);
 		if (key === '__proto__') {
 			Object.defineProperty(out, key, {
 				value: cloned,
@@ -1514,8 +1516,10 @@ function sanitizeAlgorithmForHost(algorithm: unknown): unknown {
 		return algorithm;
 	}
 	const copy: Record<string, unknown> = {};
-	for (const key of Object.keys(algorithm as Record<string, unknown>)) {
-		const val = (algorithm as Record<string, unknown>)[key];
+	const algRec = algorithm as Record<string, unknown>;
+	for (const key in algRec) {
+		if (!Object.prototype.hasOwnProperty.call(algRec, key)) continue;
+		const val = algRec[key];
 		let nextVal: unknown;
 		if (val instanceof VirtualCryptoKey) {
 			nextVal = unwrapHostCryptoKey(val);

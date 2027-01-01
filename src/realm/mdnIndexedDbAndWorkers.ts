@@ -114,10 +114,10 @@ function containsPreservedValue(
 	}
 	const proto = Object.getPrototypeOf(value);
 	if (proto === Object.prototype || proto === null) {
-		for (const key of Object.keys(value as Record<string, unknown>)) {
-			if (
-				containsPreservedValue((value as Record<string, unknown>)[key], seen)
-			) {
+		const rec = value as Record<string, unknown>;
+		for (const key in rec) {
+			if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+			if (containsPreservedValue(rec[key], seen)) {
 				return true;
 			}
 		}
@@ -194,8 +194,10 @@ function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	}
 	const out: Record<string, unknown> = {};
 	visited.set(value as object, out);
-	for (const key of Object.keys(value as Record<string, unknown>)) {
-		const cloned = cloneValue((value as Record<string, unknown>)[key], visited);
+	const rec = value as Record<string, unknown>;
+	for (const key in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+		const cloned = cloneValue(rec[key], visited);
 		if (key === '__proto__') {
 			Object.defineProperty(out, key, {
 				value: cloned,

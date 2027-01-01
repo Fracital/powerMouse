@@ -998,12 +998,10 @@ function cloneValueInternal(
 	const obj: Record<string, unknown> =
 		proto === null ? Object.create(null) : {};
 	memo.set(value, obj);
-	for (const key of Object.keys(value as Record<string, unknown>)) {
-		const cloned = cloneValueInternal(
-			(value as Record<string, unknown>)[key],
-			memo,
-			transferred,
-		);
+	const valRec = value as Record<string, unknown>;
+	for (const key in valRec) {
+		if (!Object.prototype.hasOwnProperty.call(valRec, key)) continue;
+		const cloned = cloneValueInternal(valRec[key], memo, transferred);
 		if (key === '__proto__') {
 			Object.defineProperty(obj, key, {
 				value: cloned,
