@@ -2360,17 +2360,16 @@ class TsxTransformer {
 					);
 					this.pos = bodyEnd;
 					if (!isAbstract && !isDeclare) {
-						const prefix = [
-							isStatic ? 'static' : '',
-							isAsync ? 'async' : '',
-							accessor,
-						]
-							.filter(Boolean)
-							.join(' ');
-						const propAssigns =
-							ctorProps.length > 0
-								? `\n${ctorProps.map((cp) => `\t\tthis.${cp.name} = ${cp.name};`).join('\n')}`
-								: '';
+						let prefix = isStatic ? 'static' : '';
+						if (isAsync) prefix = prefix ? `${prefix} async` : 'async';
+						if (accessor) prefix = prefix ? `${prefix} ${accessor}` : accessor;
+						let propAssigns = '';
+						if (ctorProps.length > 0) {
+							for (let p = 0; p < ctorProps.length; p++) {
+								const name = ctorProps[p].name;
+								propAssigns += `\n\t\tthis.${name} = ${name};`;
+							}
+						}
 						out += `${prefix ? `${prefix} ` : ''}${memberName}${paramsOut} {${propAssigns}${bodyInner}}`;
 					}
 				} else if (this.src.charCodeAt(this.pos) === 59) {

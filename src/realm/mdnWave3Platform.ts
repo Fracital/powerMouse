@@ -3020,12 +3020,13 @@ export class VirtualNotification extends VirtualEventTarget {
 			);
 		}
 		if (Array.isArray(rawVibrate)) {
-			this.vibrate = Object.freeze(
-				rawVibrate.map((v) => {
-					const n = Number(v);
-					return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
-				}),
-			);
+			const vLen = rawVibrate.length;
+			const pattern: number[] = new Array(vLen);
+			for (let i = 0; i < vLen; i++) {
+				const n = Number(rawVibrate[i]);
+				pattern[i] = Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+			}
+			this.vibrate = Object.freeze(pattern);
 		} else if (typeof rawVibrate === 'number') {
 			this.vibrate = Object.freeze([
 				Number.isFinite(rawVibrate) && rawVibrate > 0

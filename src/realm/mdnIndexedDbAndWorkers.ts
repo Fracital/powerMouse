@@ -1535,18 +1535,34 @@ export class VirtualIDBObjectStore {
 			Array<{ key: unknown; primaryKey: unknown; value: unknown }>
 		>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
-			const raw: CursorEntry[] = this.#data.records.map((r) => ({
-				key: r.key,
-				primaryKey: r.key,
-				value: r.value,
-			}));
-			const entries = buildCursorEntries(raw, range, dir);
-			const limited = limit > 0 ? entries.slice(0, limit) : entries;
-			return limited.map((e) => ({
-				key: cloneValue(e.key),
-				primaryKey: cloneValue(e.primaryKey),
-				value: cloneValue(e.value),
-			}));
+			const records = this.#data.records;
+			const reverse = dir === 'prev' || dir === 'prevunique';
+			const out: Array<{ key: unknown; primaryKey: unknown; value: unknown }> =
+				[];
+			if (reverse) {
+				for (let i = records.length - 1; i >= 0; i--) {
+					const r = records[i];
+					if (range && !range.includes(r.key)) continue;
+					out.push({
+						key: cloneValue(r.key),
+						primaryKey: cloneValue(r.key),
+						value: cloneValue(r.value),
+					});
+					if (limit > 0 && out.length >= limit) break;
+				}
+			} else {
+				for (let i = 0; i < records.length; i++) {
+					const r = records[i];
+					if (range && !range.includes(r.key)) continue;
+					out.push({
+						key: cloneValue(r.key),
+						primaryKey: cloneValue(r.key),
+						value: cloneValue(r.value),
+					});
+					if (limit > 0 && out.length >= limit) break;
+				}
+			}
+			return out;
 		});
 		return req;
 	}
@@ -1686,6 +1702,24 @@ export class VirtualIDBObjectStore {
 		return new VirtualIDBIndex(this, def);
 	}
 
+	#buildCursorEntries(
+		range: VirtualIDBKeyRange | null,
+		direction: VirtualIDBCursorDirection,
+	): CursorEntry[] {
+		const records = this.#data.records;
+		const raw: CursorEntry[] = [];
+		for (let i = 0; i < records.length; i++) {
+			const r = records[i];
+			if (range && !range.includes(r.key)) continue;
+			raw.push({
+				key: r.key,
+				primaryKey: r.key,
+				value: r.value,
+			});
+		}
+		return buildCursorEntries(raw, null, direction);
+	}
+
 	openCursor(
 		query?: unknown,
 		direction: VirtualIDBCursorDirection = 'next',
@@ -1696,12 +1730,7 @@ export class VirtualIDBObjectStore {
 			this.transaction,
 		);
 		this.transaction._enqueueRequest(req, () => {
-			const raw: CursorEntry[] = this.#data.records.map((r) => ({
-				key: r.key,
-				primaryKey: r.key,
-				value: r.value,
-			}));
-			const entries = buildCursorEntries(raw, range, direction);
+			const entries = this.#buildCursorEntries(range, direction);
 			if (entries.length === 0) return null;
 			return new VirtualIDBCursorWithValue(
 				this,
@@ -1726,12 +1755,7 @@ export class VirtualIDBObjectStore {
 			this.transaction,
 		);
 		this.transaction._enqueueRequest(req, () => {
-			const raw: CursorEntry[] = this.#data.records.map((r) => ({
-				key: r.key,
-				primaryKey: r.key,
-				value: r.value,
-			}));
-			const entries = buildCursorEntries(raw, range, direction);
+			const entries = this.#buildCursorEntries(range, direction);
 			if (entries.length === 0) return null;
 			return new VirtualIDBCursor(this, this, direction, req, entries, 0, true);
 		});
