@@ -311,16 +311,24 @@ export class EdgeBundleClient {
 			mergedHashes = [];
 		}
 
-		const mergedHeaders: Array<[string, string]> = Array.isArray(
-			request.headers,
-		)
-			? request.headers.map(([k, v]) => [k, v])
-			: request.headers
-				? Object.entries(request.headers)
-				: [];
+		let mergedHeaders: Array<[string, string]>;
 		const haveHeader = new Set<string>();
-		for (let i = 0; i < mergedHeaders.length; i++) {
-			haveHeader.add(mergedHeaders[i][0].toLowerCase());
+		if (Array.isArray(request.headers)) {
+			const reqHeaders = request.headers;
+			mergedHeaders = new Array(reqHeaders.length);
+			for (let i = 0; i < reqHeaders.length; i++) {
+				const k = reqHeaders[i][0];
+				const v = reqHeaders[i][1];
+				mergedHeaders[i] = [k, v];
+				haveHeader.add(k.toLowerCase());
+			}
+		} else if (request.headers) {
+			mergedHeaders = Object.entries(request.headers);
+			for (let i = 0; i < mergedHeaders.length; i++) {
+				haveHeader.add(mergedHeaders[i][0].toLowerCase());
+			}
+		} else {
+			mergedHeaders = [];
 		}
 		for (const [hk, hv] of buildBrowserIdentityHeaders()) {
 			const lower = hk.toLowerCase();

@@ -9207,7 +9207,14 @@ export class ViewportHost {
 			if (typeof cur.getAttribute === 'function') {
 				const attr = cur.getAttribute(this.nodeIdAttr);
 				if (attr !== null) {
-					const parsed = Number.parseInt(attr, 10);
+					const len = attr.length;
+					let parsed: number;
+					if (len === 1) {
+						const c0 = attr.charCodeAt(0);
+						parsed = c0 >= 48 && c0 <= 57 ? c0 - 48 : Number.NaN;
+					} else {
+						parsed = Number.parseInt(attr, 10);
+					}
 					if (Number.isSafeInteger(parsed) && parsed >= 0) {
 						return parsed;
 					}

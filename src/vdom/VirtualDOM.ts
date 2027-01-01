@@ -6771,10 +6771,22 @@ const FOCUSABLE_TAGS = new Set([
 	'iframe',
 ]);
 
+function parseFastTabIndex(raw: string): number {
+	const len = raw.length;
+	if (len === 1) {
+		const c0 = raw.charCodeAt(0);
+		if (c0 >= 48 && c0 <= 57) return c0 - 48;
+	} else if (len === 2 && raw.charCodeAt(0) === 45) {
+		const c1 = raw.charCodeAt(1);
+		if (c1 >= 48 && c1 <= 57) return -(c1 - 48);
+	}
+	return Number.parseInt(raw, 10);
+}
+
 function hasValidTabIndex(el: VirtualElement): boolean {
 	const raw = el.getAttribute('tabindex');
 	if (raw === null) return false;
-	return Number.isFinite(Number.parseInt(raw.trim(), 10));
+	return Number.isFinite(parseFastTabIndex(raw));
 }
 
 function isNativelyFocusable(el: VirtualElement): boolean {
@@ -7430,7 +7442,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	get tabIndex(): number {
 		const raw = this.getAttribute('tabindex');
 		if (raw !== null) {
-			const parsed = Number.parseInt(raw.trim(), 10);
+			const parsed = parseFastTabIndex(raw);
 			if (Number.isFinite(parsed)) return parsed;
 		}
 		if (

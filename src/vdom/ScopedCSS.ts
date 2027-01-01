@@ -3306,31 +3306,46 @@ function parseDecimalSlice(s: string, end: number, allowPlus: boolean): number {
 	if (end <= 0) return Number.NaN;
 	let i = 0;
 	const c0 = s.charCodeAt(0);
+	let sign = 1;
 	if (c0 === 45 || (allowPlus && c0 === 43)) {
+		if (c0 === 45) sign = -1;
 		i = 1;
 		if (i >= end) return Number.NaN;
 	}
 	const intStart = i;
+	let intVal = 0;
 	while (i < end) {
 		const c = s.charCodeAt(i);
-		if (c >= 48 && c <= 57) i++;
-		else break;
+		if (c >= 48 && c <= 57) {
+			intVal = intVal * 10 + (c - 48);
+			i++;
+		} else {
+			break;
+		}
 	}
 	const hasInt = i > intStart;
+	let fracVal = 0;
+	let fracScale = 1;
 	if (i < end) {
 		if (s.charCodeAt(i) !== 46) return Number.NaN;
 		i++;
 		const fracStart = i;
 		while (i < end) {
 			const c = s.charCodeAt(i);
-			if (c >= 48 && c <= 57) i++;
-			else break;
+			if (c >= 48 && c <= 57) {
+				fracVal = fracVal * 10 + (c - 48);
+				fracScale *= 10;
+				i++;
+			} else {
+				break;
+			}
 		}
 		if (i === fracStart || i !== end) return Number.NaN;
 	} else if (!hasInt) {
 		return Number.NaN;
 	}
-	return Number.parseFloat(s.slice(0, end));
+	if (end > 15) return Number.parseFloat(s.slice(0, end));
+	return sign * (intVal + fracVal / fracScale);
 }
 
 function isFontSizeLengthToken(s: string): boolean {
@@ -5068,24 +5083,37 @@ function parseUnsignedDecimalRange(
 	end: number,
 ): number {
 	let i = start;
+	let intVal = 0;
 	while (i < end) {
 		const c = s.charCodeAt(i);
-		if (c >= 48 && c <= 57) i++;
-		else break;
+		if (c >= 48 && c <= 57) {
+			intVal = intVal * 10 + (c - 48);
+			i++;
+		} else {
+			break;
+		}
 	}
 	if (i === start) return Number.NaN;
+	let fracVal = 0;
+	let fracScale = 1;
 	if (i < end) {
 		if (s.charCodeAt(i) !== 46) return Number.NaN;
 		i++;
 		const fracStart = i;
 		while (i < end) {
 			const c = s.charCodeAt(i);
-			if (c >= 48 && c <= 57) i++;
-			else break;
+			if (c >= 48 && c <= 57) {
+				fracVal = fracVal * 10 + (c - 48);
+				fracScale *= 10;
+				i++;
+			} else {
+				break;
+			}
 		}
 		if (i === fracStart || i !== end) return Number.NaN;
 	}
-	return Number.parseFloat(s.slice(start, end));
+	if (end - start > 15) return Number.parseFloat(s.slice(start, end));
+	return intVal + fracVal / fracScale;
 }
 
 function parseMediaRatio(raw: string): number | null {

@@ -402,10 +402,29 @@ export function collectFormEntries(
 		} else if (tag === 'textarea') {
 			if (!name) continue;
 			const raw = String(el.value ?? el.textContent ?? '');
-			const normalized =
-				raw.indexOf('\n') !== -1 || raw.indexOf('\r') !== -1
-					? raw.replace(/\r\n|\r|\n/g, '\r\n')
-					: raw;
+			let normalized = raw;
+			if (raw.indexOf('\n') !== -1 || raw.indexOf('\r') !== -1) {
+				let out = '';
+				let last = 0;
+				const len = raw.length;
+				for (let i = 0; i < len; i++) {
+					const c = raw.charCodeAt(i);
+					if (c === 13) {
+						if (i + 1 < len && raw.charCodeAt(i + 1) === 10) {
+							i++;
+						} else {
+							out += `${raw.slice(last, i)}\r\n`;
+							last = i + 1;
+						}
+					} else if (c === 10) {
+						out += `${raw.slice(last, i)}\r\n`;
+						last = i + 1;
+					}
+				}
+				if (last > 0) {
+					normalized = last < len ? `${out}${raw.slice(last)}` : out;
+				}
+			}
 			entries.push([name, normalized]);
 		} else if (tag === 'select') {
 			if (!name) continue;
