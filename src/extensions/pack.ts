@@ -3,6 +3,7 @@
 // CRX3 signed with an RSA-2048 key over SHA-256, as Chrome's CRXCreator
 // writes it. A new key comes back as PKCS#8 PEM, Chrome's .pem; a key given
 // in that form signs again, so the package keeps its id.
+import { decodeBase64 } from '../base64';
 import { idFromBytes } from './crx';
 
 const encoder = new TextEncoder();
@@ -206,11 +207,7 @@ function pem(der: Uint8Array): string {
 
 function fromPem(text: string): Uint8Array {
 	const body = text.replace(PEM_HEADER_RE, '').replace(WS_RE, '');
-	const raw = atob(body);
-	const out = new Uint8Array(raw.length);
-	for (let index = 0; index < raw.length; index++)
-		out[index] = raw.charCodeAt(index);
-	return out;
+	return decodeBase64(body);
 }
 
 const ALGORITHM = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' } as const;

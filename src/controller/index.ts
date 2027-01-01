@@ -4,6 +4,7 @@ import type {
 	WebSocketDataType,
 } from '@mercuryworkshop/proxy-transports';
 import { acceptLanguage } from '../acceptLanguage';
+import { decodeBase64 } from '../base64';
 import {
 	maskAdblockSnapshot,
 	maskAdblockSnapshotSync,
@@ -6808,9 +6809,7 @@ export class StompController extends EventTarget {
 		let body: Uint8Array;
 		if (isBase64) {
 			try {
-				const bin = atob(payload);
-				body = new Uint8Array(bin.length);
-				for (let i = 0; i < bin.length; i++) body[i] = bin.charCodeAt(i);
+				body = decodeBase64(payload);
 			} catch {
 				return null;
 			}
