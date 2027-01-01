@@ -144,13 +144,52 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 			}
 			Reflect.apply(nativeSend, xhr, [init.body ?? null]);
 			const headers = new Headers();
-			const lines = String(Reflect.apply(nativeAllHeaders, xhr, [])).split(
-				'\r\n',
-			);
-			for (const line of lines) {
-				const colon = line.indexOf(':');
-				if (colon > 0)
-					headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+			const rawHeaders = String(Reflect.apply(nativeAllHeaders, xhr, []));
+			const rawLen = rawHeaders.length;
+			let pos = 0;
+			while (pos < rawLen) {
+				const next = rawHeaders.indexOf('\r\n', pos);
+				const end = next === -1 ? rawLen : next;
+				const colon = rawHeaders.indexOf(':', pos);
+				if (colon > pos && colon < end) {
+					let vs = colon + 1;
+					let ve = end;
+					while (vs < ve) {
+						const c = rawHeaders.charCodeAt(vs);
+						if (
+							c === 32 ||
+							c === 9 ||
+							c === 10 ||
+							c === 13 ||
+							c === 12 ||
+							c === 11
+						)
+							vs++;
+						else break;
+					}
+					while (ve > vs) {
+						const c = rawHeaders.charCodeAt(ve - 1);
+						if (
+							c === 32 ||
+							c === 9 ||
+							c === 10 ||
+							c === 13 ||
+							c === 12 ||
+							c === 11
+						)
+							ve--;
+						else break;
+					}
+					const value =
+						vs < ve &&
+						(rawHeaders.charCodeAt(vs) > 127 ||
+							rawHeaders.charCodeAt(ve - 1) > 127)
+							? rawHeaders.slice(vs, ve).trim()
+							: rawHeaders.slice(vs, ve);
+					headers.append(rawHeaders.slice(pos, colon), value);
+				}
+				if (next === -1) break;
+				pos = next + 2;
 			}
 			const response = {
 				status: Reflect.apply(nativeStatus, xhr, []) as number,
