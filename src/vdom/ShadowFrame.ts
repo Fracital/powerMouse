@@ -2330,13 +2330,14 @@ export class ShadowFrame {
 	private createInProcessRuntime(): VdomWorkerRuntime {
 		return new VdomWorkerRuntime(
 			(msg, transfer) => {
-				const ports = Array.isArray(transfer)
-					? (transfer.filter(
-							(item) =>
-								item &&
-								typeof (item as VdomPortLike).postMessage === 'function',
-						) as unknown as readonly MessagePortLike[])
-					: undefined;
+				const ports =
+					Array.isArray(transfer) && transfer.length > 0
+						? (transfer.filter(
+								(item) =>
+									item &&
+									typeof (item as VdomPortLike).postMessage === 'function',
+							) as unknown as readonly MessagePortLike[])
+						: undefined;
 				this.handleWorkerInbound(msg, ports);
 			},
 			{
@@ -4112,19 +4113,24 @@ export class ShadowFrame {
 							: (this.hostEnv?.devicePixelRatio ?? 1);
 					const sw = this.hostEnv?.screen?.width ?? vw;
 					const sh = this.hostEnv?.screen?.height ?? vh;
-					const lowerKeys = new Set(
-						Object.keys(bundleHeaders).map((k) => k.toLowerCase()),
-					);
+					const lowerKeys = new Set<string>();
+					for (const k in bundleHeaders) {
+						if (Object.prototype.hasOwnProperty.call(bundleHeaders, k)) {
+							lowerKeys.add(k.toLowerCase());
+						}
+					}
 					const uad = this.hostEnv?.userAgentData;
-					const secChUa =
-						Array.isArray(uad?.brands) && uad.brands.length > 0
-							? uad.brands
-									.map(
-										(b) =>
-											`"${stripQuotes(b.brand)}";v="${stripQuotes(b.version)}"`,
-									)
-									.join(', ')
-							: undefined;
+					let secChUa: string | undefined;
+					if (Array.isArray(uad?.brands) && uad.brands.length > 0) {
+						let s = '';
+						const brands = uad.brands;
+						for (let i = 0; i < brands.length; i++) {
+							const b = brands[i];
+							if (i > 0) s += ', ';
+							s += `"${stripQuotes(b.brand)}";v="${stripQuotes(b.version)}"`;
+						}
+						secChUa = s;
+					}
 					const secChUaMobile =
 						typeof uad?.mobile === 'boolean'
 							? uad.mobile
@@ -4135,19 +4141,19 @@ export class ShadowFrame {
 						typeof uad?.platform === 'string' && uad.platform
 							? `"${stripQuotes(uad.platform)}"`
 							: undefined;
+					let acceptLanguage = this.hostEnv?.language;
+					const langs = this.hostEnv?.languages;
+					if (langs && langs.length > 0) {
+						const n = langs.length < 6 ? langs.length : 6;
+						let s = langs[0];
+						for (let i = 1; i < n; i++) {
+							s += `,${langs[i]};q=${Math.max(0.1, 1 - i * 0.1).toFixed(1)}`;
+						}
+						acceptLanguage = s;
+					}
 					const identityHeaders = buildBrowserIdentityHeaders({
 						userAgent: this.hostEnv?.userAgent,
-						acceptLanguage:
-							this.hostEnv?.languages && this.hostEnv.languages.length > 0
-								? this.hostEnv.languages
-										.slice(0, 6)
-										.map((l, idx) =>
-											idx === 0
-												? l
-												: `${l};q=${Math.max(0.1, 1 - idx * 0.1).toFixed(1)}`,
-										)
-										.join(',')
-								: this.hostEnv?.language,
+						acceptLanguage,
 						...(secChUa ? { secChUa } : {}),
 						...(secChUaMobile ? { secChUaMobile } : {}),
 						...(secChUaPlatform ? { secChUaPlatform } : {}),

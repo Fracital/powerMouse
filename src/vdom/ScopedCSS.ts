@@ -5796,6 +5796,15 @@ function resolveVarFunctions(
 	depth = 0,
 	visited?: Set<string>,
 ): string {
+	return resolveVarFunctionsInner(value, props, depth, visited) ?? '';
+}
+
+function resolveVarFunctionsInner(
+	value: string,
+	props: { get(key: string): string | undefined },
+	depth: number,
+	visited?: Set<string>,
+): string | null {
 	if (depth > 8 || !hasVarFunction(value)) return value;
 	let out = '';
 	let changed = false;
@@ -5860,25 +5869,42 @@ function resolveVarFunctions(
 					const fallback =
 						commaIdx >= 0 ? value.slice(commaIdx + 1, j).trim() : undefined;
 					const inCycle = visited !== undefined && visited.has(varName);
+					if (inCycle && fallback === undefined) return null;
 					const resolved = inCycle ? undefined : props.get(varName);
 					let replacement = '';
 					if (resolved !== undefined) {
 						const nextVisited = visited ?? new Set<string>();
 						nextVisited.add(varName);
-						replacement = resolveVarFunctions(
+						const sub = resolveVarFunctionsInner(
 							resolved,
 							props,
 							depth + 1,
 							nextVisited,
 						);
 						nextVisited.delete(varName);
+						if (sub !== null) {
+							replacement = sub;
+						} else if (fallback !== undefined) {
+							const fb = resolveVarFunctionsInner(
+								fallback,
+								props,
+								depth + 1,
+								visited,
+							);
+							if (fb === null) return null;
+							replacement = fb;
+						} else {
+							return null;
+						}
 					} else if (fallback !== undefined) {
-						replacement = resolveVarFunctions(
+						const fb = resolveVarFunctionsInner(
 							fallback,
 							props,
 							depth + 1,
 							visited,
 						);
+						if (fb === null) return null;
+						replacement = fb;
 					}
 					const prefix = value.slice(lastCopy, i);
 					outLen += prefix.length + replacement.length;

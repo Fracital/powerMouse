@@ -5901,26 +5901,28 @@ export class ViewportHost {
 			return null;
 		}
 		if (this.resolveUrl) {
-			const mapped = candidates
-				.map(({ rawToken, desc }) => {
-					const next = this.resolveUrl!(rawToken, this.baseUrl);
-					if (!next || next === 'about:invalid' || !isSafeUrlAttrValue(next)) {
-						return null;
-					}
-					return `${next}${desc}`;
-				})
-				.filter((item): item is string => Boolean(item));
-			if (mapped.length === 0) return null;
-			return mapped.join(', ');
+			let out = '';
+			for (let i = 0; i < candidates.length; i++) {
+				const c = candidates[i];
+				const next = this.resolveUrl(c.rawToken, this.baseUrl);
+				if (!next || next === 'about:invalid' || !isSafeUrlAttrValue(next)) {
+					continue;
+				}
+				if (out) out += ', ';
+				out += next + c.desc;
+			}
+			return out || null;
 		}
-		const inlineOnly = candidates
-			.filter(
-				({ absUrl }) =>
-					!absUrl.startsWith('http://') && !absUrl.startsWith('https://'),
-			)
-			.map(({ absUrl, desc }) => `${absUrl}${desc}`);
-		if (inlineOnly.length === 0) return null;
-		return inlineOnly.join(', ');
+		let out = '';
+		for (let i = 0; i < candidates.length; i++) {
+			const c = candidates[i];
+			if (c.absUrl.startsWith('http://') || c.absUrl.startsWith('https://')) {
+				continue;
+			}
+			if (out) out += ', ';
+			out += c.absUrl + c.desc;
+		}
+		return out || null;
 	}
 
 	private applyShadowRootSheet(

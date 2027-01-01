@@ -6028,14 +6028,16 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 		source?: VirtualServiceWorker,
 	): void {
 		if (this._disposed) return;
-		const ports = Array.isArray(transfer)
-			? transfer.filter(
-					(p) =>
-						p &&
-						typeof p === 'object' &&
-						typeof (p as { postMessage?: unknown }).postMessage === 'function',
-				)
-			: [];
+		const ports =
+			Array.isArray(transfer) && transfer.length > 0
+				? transfer.filter(
+						(p) =>
+							p &&
+							typeof p === 'object' &&
+							typeof (p as { postMessage?: unknown }).postMessage ===
+								'function',
+					)
+				: [];
 		queueMicrotask(() => {
 			if (this._disposed) return;
 			const ev = markVirtualEventTrusted(
