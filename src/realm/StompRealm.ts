@@ -4666,6 +4666,22 @@ export class StompRealm {
 			bytes: number;
 		}
 	>();
+	readonly #compileCacheBySource = new Map<
+		string,
+		{
+			key: string;
+			type: StompRewriterContext['type'];
+			specifier: string | undefined;
+			entry: {
+				sourceText: string;
+				code: string;
+				prelowered: boolean;
+				reexports?: ParsedReexport[];
+				compiled?: unknown;
+				bytes: number;
+			};
+		}
+	>();
 	#compileCacheBytes = 0;
 	static readonly #COMPILE_CACHE_MAX_ENTRY_BYTES = 256 * 1024;
 	static readonly #COMPILE_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
@@ -5015,6 +5031,7 @@ export class StompRealm {
 			// Ignore environment teardown errors during realm dispose.
 		}
 		this.#compileCache.clear();
+		this.#compileCacheBySource.clear();
 		this.#compileCacheBytes = 0;
 		this.#l1EvalCache.clear();
 		this.#moduleCache.clear();
@@ -5058,6 +5075,17 @@ export class StompRealm {
 	} {
 		const cacheLookupEligible =
 			sourceText.length <= StompRealm.#COMPILE_CACHE_MAX_ENTRY_BYTES;
+		if (cacheLookupEligible) {
+			const direct = this.#compileCacheBySource.get(sourceText);
+			if (
+				direct !== undefined &&
+				direct.type === ctx.type &&
+				direct.specifier === ctx.specifier
+			) {
+				this.#cacheHits++;
+				return direct.entry;
+			}
+		}
 		const cacheKey = cacheLookupEligible
 			? `${ctx.type}:${ctx.specifier ?? ''}:${sourceText.length}:${hashContentFast(sourceText)}`
 			: '';
@@ -5068,6 +5096,12 @@ export class StompRealm {
 				cached.sourceText.length === sourceText.length &&
 				cached.sourceText === sourceText
 			) {
+				this.#compileCacheBySource.set(sourceText, {
+					key: cacheKey,
+					type: ctx.type,
+					specifier: ctx.specifier,
+					entry: cached,
+				});
 				this.#cacheHits++;
 				return cached;
 			}
@@ -5118,6 +5152,10 @@ export class StompRealm {
 					this.#compileCacheBytes - prev.bytes,
 				);
 				this.#compileCache.delete(cacheKey);
+				const bySrc = this.#compileCacheBySource.get(prev.sourceText);
+				if (bySrc !== undefined && bySrc.key === cacheKey) {
+					this.#compileCacheBySource.delete(prev.sourceText);
+				}
 			}
 			while (
 				this.#compileCache.size >= this.#maxCacheEntries ||
@@ -5134,9 +5172,19 @@ export class StompRealm {
 						0,
 						this.#compileCacheBytes - oldest.bytes,
 					);
+					const bySrc = this.#compileCacheBySource.get(oldest.sourceText);
+					if (bySrc !== undefined && bySrc.key === oldestKey) {
+						this.#compileCacheBySource.delete(oldest.sourceText);
+					}
 				}
 			}
 			this.#compileCache.set(cacheKey, entry);
+			this.#compileCacheBySource.set(sourceText, {
+				key: cacheKey,
+				type: ctx.type,
+				specifier: ctx.specifier,
+				entry,
+			});
 			this.#compileCacheBytes += entryBytes;
 		}
 		return entry;
