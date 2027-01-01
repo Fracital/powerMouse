@@ -1,6 +1,6 @@
 import type { IDBPDatabase } from 'idb';
 import type GenericCodec from '../Codecs';
-import { encodedDoubleJsonLength } from '../encodeCookie';
+import { encodedDoubleJsonLengthPrefix } from '../encodeCookie';
 import { nativeStoreKey, profileOfName, realmProfile } from '../profile';
 import { openStoreDB } from '../storeDB';
 import {
@@ -80,8 +80,6 @@ const SMALL_VALUE = 2048;
 /** and the most of them, in characters, about 20 of the bridge's cookies */
 const SMALL_TOTAL = 48 * 1024;
 
-/** what `part` costs in the bridge's cookies: JSON twice, then escaped */
-const answerCost = (part: string) => encodedDoubleJsonLength(part);
 
 /**
  * how long an operation a document sent asynchronously waits for the one
@@ -228,21 +226,8 @@ export default class Storage {
 			this.resolveKey(origin, item),
 		);
 		if (!data) return null;
-		let end = Math.min(data.value.length, offset + PART_BYTES);
-		while (
-			end - offset > 1 &&
-			answerCost(data.value.slice(offset, end)) > PART_BYTES
-		)
-			end = offset + Math.ceil((end - offset) / 2);
-		// never split a surrogate pair, which JSON would replace
-		const last = data.value.charCodeAt(end - 1);
-		if (
-			end < data.value.length &&
-			end - offset > 1 &&
-			last >= 0xd800 &&
-			last <= 0xdbff
-		)
-			end--;
+		let end = encodedDoubleJsonLengthPrefix(data.value, offset, PART_BYTES);
+		if (end <= offset && offset < data.value.length) end = offset + 1;
 		return {
 			part: data.value.slice(offset, end),
 			length: data.value.length,

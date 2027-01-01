@@ -183,6 +183,73 @@ export function encodedJsonLengthPrefix(
 	return len;
 }
 
+/**
+ * Largest `end` in `[offset, value.length]` such that
+ * `encodeCookie(JSON.stringify(JSON.stringify(value.slice(offset, end)))).length <= maxBytes`,
+ * without splitting a valid surrogate pair or allocating intermediate strings.
+ */
+export function encodedDoubleJsonLengthPrefix(
+	value: string,
+	offset: number,
+	maxBytes: number,
+): number {
+	const len = value.length;
+	// Framing: outer '"' (%22=3) + inner '\"' (%5C%22=6) on both ends = 18.
+	let cost = 18;
+	let i = offset;
+	while (i < len) {
+		const code = value.charCodeAt(i);
+		let add: number;
+		let step = 1;
+		if (code === 34 || code === 92) {
+			// '"' -> \\" -> %5c%5c%5c%22 (12); '\' -> \\\\ -> %5c%5c%5c%5c (12)
+			add = 12;
+		} else if (
+			code === 8 ||
+			code === 9 ||
+			code === 10 ||
+			code === 12 ||
+			code === 13
+		) {
+			// \b,\t,\n,\f,\r -> \\x -> %5c%5cx (7)
+			add = 7;
+		} else if (code < 32) {
+			// other C0 control -> \\u00xx -> %5c%5cu00xx (11); hex 'c' encodes as %63 (+2)
+			add = (code & 0xf) === 12 ? 13 : 11;
+		} else if (code >= 0xd800 && code <= 0xdfff) {
+			if (
+				code <= 0xdbff &&
+				i + 1 < len &&
+				value.charCodeAt(i + 1) >= 0xdc00 &&
+				value.charCodeAt(i + 1) <= 0xdfff
+			) {
+				// Valid surrogate pair: two %uXXXX sequences = 12
+				add = 12;
+				step = 2;
+			} else {
+				// Lone surrogate -> \\udxxx -> %5c%5cudxxx (11); each hex 'c' adds +2
+				add =
+					11 +
+					(((code >>> 8) & 0xf) === 12 ? 2 : 0) +
+					(((code >>> 4) & 0xf) === 12 ? 2 : 0) +
+					((code & 0xf) === 12 ? 2 : 0);
+			}
+		} else if (code > 0xff) {
+			// BMP > 0xFF -> %uXXXX (6)
+			add = 6;
+		} else if (code < 128 && VALID_ASCII[code] && code !== 0x25) {
+			add = 1;
+		} else {
+			// %xx (3)
+			add = 3;
+		}
+		if (cost + add > maxBytes) break;
+		cost += add;
+		i += step;
+	}
+	return i;
+}
+
 export function decodeCookie(cookie: string): string {
 	let at = cookie.indexOf('%');
 	if (at === -1) return cookie;
