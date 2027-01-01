@@ -991,12 +991,11 @@ export class VirtualRange {
 	}
 
 	private _checkOffset(node: VirtualNode, offset: number): number {
-		const raw = Number(offset);
-		const n = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		const n = offset >>> 0;
 		const len = nodeLength(node);
-		if (!Number.isFinite(n) || n < 0 || n > len) {
+		if (n > len) {
 			throw new VirtualDOMException(
-				`Offset ${raw} is out of bounds for node length ${len}.`,
+				`Offset ${n} is out of bounds for node length ${len}.`,
 				'IndexSizeError',
 			);
 		}
