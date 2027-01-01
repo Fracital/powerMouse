@@ -12024,6 +12024,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2204_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2204_2204;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><details open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s704\"></slot></template></details></article>",
+			"<div data-m348=\"&#xD83D;&#xDE8B;&#xDFE3;&#x110061;&amp;&lt;&gt;&quot;&apos;\" data-n348=\"\u{0127}\u{266c}\u{1f68b}\"></div>",
+			"<param name=\"p\"/><time datetime=\"2027-01-01\">v704</time><link rel=\"preconnect\" href=\"//b.example\"/><input type=\"range\"/><meta name=\"description\"/>",
+			"<svg><g><circle cx=\"5\" cy=\"5\" r=\"4\" stroke=\"gold\" fill=\"none\"/></g></svg>",
+			"<script>const r604=\"</script><noframes></noframes>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><samp>raw604</samp></textarea><title>t704</title><iframe srcdoc=\"<sup>s604</sup>\"></iframe>",
+			"<audio src=\"open&#x704",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
