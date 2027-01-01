@@ -3270,6 +3270,10 @@ function blendPackedOpU32(
 	return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
 }
 
+const SEP_LUT_R_U8 = new Uint8Array(256);
+const SEP_LUT_G_U8 = new Uint8Array(256);
+const SEP_LUT_B_U8 = new Uint8Array(256);
+
 let _strokeSpanLo = 0;
 let _strokeSpanHi = 0;
 
@@ -5208,9 +5212,9 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				if (sx0 > sx1 || sy0 > sy1) return;
 				if (srcA === 1 && !clipMask) {
-					const lutRu8 = new Uint8Array(256);
-					const lutGu8 = new Uint8Array(256);
-					const lutBu8 = new Uint8Array(256);
+					const lutRu8 = SEP_LUT_R_U8;
+					const lutGu8 = SEP_LUT_G_U8;
+					const lutBu8 = SEP_LUT_B_U8;
 					for (let d = 0; d < 256; d++) {
 						lutRu8[d] = clampByte(lutR[d]);
 						lutGu8[d] = clampByte(lutG[d]);
@@ -5259,9 +5263,9 @@ export class VirtualCanvasRenderingContext2D {
 					return;
 				}
 				if (srcA > 0 && srcA < 1 && !clipMask) {
-					const lutRu8 = new Uint8Array(256);
-					const lutGu8 = new Uint8Array(256);
-					const lutBu8 = new Uint8Array(256);
+					const lutRu8 = SEP_LUT_R_U8;
+					const lutGu8 = SEP_LUT_G_U8;
+					const lutBu8 = SEP_LUT_B_U8;
 					for (let d = 0; d < 256; d++) {
 						lutRu8[d] = clampByte(invSrcA * d + srcA * lutR[d]);
 						lutGu8[d] = clampByte(invSrcA * d + srcA * lutG[d]);
@@ -13979,9 +13983,9 @@ export class VirtualCanvasRenderingContext2D {
 				let lutGu8: Uint8Array | null = null;
 				let lutBu8: Uint8Array | null = null;
 				if (opaqueNoClip) {
-					lutRu8 = new Uint8Array(256);
-					lutGu8 = new Uint8Array(256);
-					lutBu8 = new Uint8Array(256);
+					lutRu8 = SEP_LUT_R_U8;
+					lutGu8 = SEP_LUT_G_U8;
+					lutBu8 = SEP_LUT_B_U8;
 					for (let d = 0; d < 256; d++) {
 						lutRu8[d] = clampByte(lutR[d]);
 						lutGu8[d] = clampByte(lutG[d]);
@@ -20284,9 +20288,9 @@ export class VirtualCanvasRenderingContext2D {
 					let lutGu8: Uint8Array | null = null;
 					let lutBu8: Uint8Array | null = null;
 					if (opaqueNoClip) {
-						lutRu8 = new Uint8Array(256);
-						lutGu8 = new Uint8Array(256);
-						lutBu8 = new Uint8Array(256);
+						lutRu8 = SEP_LUT_R_U8;
+						lutGu8 = SEP_LUT_G_U8;
+						lutBu8 = SEP_LUT_B_U8;
 						for (let d = 0; d < 256; d++) {
 							lutRu8[d] = clampByte(lutR[d]);
 							lutGu8[d] = clampByte(lutG[d]);
