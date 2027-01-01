@@ -6,7 +6,7 @@ const matchTagName = (
 	markup: string,
 	start: number,
 	end: number,
-): 0 | 1 | 2 | 3 => {
+): 0 | 1 | 2 | 3 | 4 | 5 => {
 	const nameLen = end - start;
 	if (nameLen === 4) {
 		if (
@@ -20,14 +20,25 @@ const matchTagName = (
 		return 0;
 	}
 	if (nameLen === 5) {
+		const c0 = asciiLower(markup.charCodeAt(start));
+		const c1 = asciiLower(markup.charCodeAt(start + 1));
 		if (
-			asciiLower(markup.charCodeAt(start)) === 115 && // s
-			asciiLower(markup.charCodeAt(start + 1)) === 116 && // t
+			c0 === 115 && // s
+			c1 === 116 && // t
 			asciiLower(markup.charCodeAt(start + 2)) === 121 && // y
 			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
 			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
 		) {
 			return 2;
+		}
+		if (
+			c0 === 116 && // t
+			c1 === 105 && // i
+			asciiLower(markup.charCodeAt(start + 2)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
+			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
+		) {
+			return 4;
 		}
 		return 0;
 	}
@@ -42,6 +53,21 @@ const matchTagName = (
 		) {
 			return 3;
 		}
+		return 0;
+	}
+	if (nameLen === 8) {
+		if (
+			asciiLower(markup.charCodeAt(start)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 1)) === 101 && // e
+			asciiLower(markup.charCodeAt(start + 2)) === 120 && // x
+			asciiLower(markup.charCodeAt(start + 3)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 4)) === 97 && // a
+			asciiLower(markup.charCodeAt(start + 5)) === 114 && // r
+			asciiLower(markup.charCodeAt(start + 6)) === 101 && // e
+			asciiLower(markup.charCodeAt(start + 7)) === 97 // a
+		) {
+			return 5;
+		}
 	}
 	return 0;
 };
@@ -49,7 +75,7 @@ const matchTagName = (
 const matchesCloseTag = (
 	markup: string,
 	start: number,
-	kind: 2 | 3,
+	kind: 2 | 3 | 4 | 5,
 ): boolean => {
 	if (kind === 2) {
 		return (
@@ -58,6 +84,27 @@ const matchesCloseTag = (
 			asciiLower(markup.charCodeAt(start + 2)) === 121 && // y
 			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
 			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
+		);
+	}
+	if (kind === 4) {
+		return (
+			asciiLower(markup.charCodeAt(start)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 1)) === 105 && // i
+			asciiLower(markup.charCodeAt(start + 2)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 3)) === 108 && // l
+			asciiLower(markup.charCodeAt(start + 4)) === 101 // e
+		);
+	}
+	if (kind === 5) {
+		return (
+			asciiLower(markup.charCodeAt(start)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 1)) === 101 && // e
+			asciiLower(markup.charCodeAt(start + 2)) === 120 && // x
+			asciiLower(markup.charCodeAt(start + 3)) === 116 && // t
+			asciiLower(markup.charCodeAt(start + 4)) === 97 && // a
+			asciiLower(markup.charCodeAt(start + 5)) === 114 && // r
+			asciiLower(markup.charCodeAt(start + 6)) === 101 && // e
+			asciiLower(markup.charCodeAt(start + 7)) === 97 // a
 		);
 	}
 	return (
@@ -122,8 +169,9 @@ export function collectMetaTags(markup: string): string[] {
 			i = j + 1;
 			continue;
 		}
-		if (tagKind === 2 || tagKind === 3) {
-			const closeLen = tagKind === 2 ? 5 : 6;
+		if (tagKind === 2 || tagKind === 3 || tagKind === 4 || tagKind === 5) {
+			const closeLen =
+				tagKind === 2 || tagKind === 4 ? 5 : tagKind === 3 ? 6 : 8;
 			let search = j + 1;
 			let next = len;
 			while (search < len) {
