@@ -11368,6 +11368,29 @@ function isFocusableTag(tag: string): boolean {
 	);
 }
 
+function hasUrlScheme(value: string): boolean {
+	const len = value.length;
+	if (len < 2) return false;
+	const first = value.charCodeAt(0) | 32;
+	if (first < 97 || first > 122) return false;
+	for (let i = 1; i < len; i++) {
+		const ch = value.charCodeAt(i);
+		if (ch === 58) return true;
+		const lower = ch | 32;
+		if (
+			(lower >= 97 && lower <= 122) ||
+			(ch >= 48 && ch <= 57) ||
+			ch === 43 ||
+			ch === 45 ||
+			ch === 46
+		) {
+			continue;
+		}
+		return false;
+	}
+	return false;
+}
+
 function resolveElementUrl(
 	doc: VirtualDocument | null,
 	raw: string | null,
@@ -11381,10 +11404,12 @@ function resolveElementUrl(
 		}
 		return '';
 	}
-	try {
-		return new URL(trimmed).href;
-	} catch {
-		// Resolve relative URLs against the document base URL when hierarchical.
+	if (hasUrlScheme(trimmed)) {
+		try {
+			return new URL(trimmed).href;
+		} catch {
+			// Fall back to resolving against the document base URL when possible.
+		}
 	}
 	if (base && base !== 'about:blank') {
 		try {
