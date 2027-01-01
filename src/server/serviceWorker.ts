@@ -1119,9 +1119,7 @@ extensionRegistry.onChange((change) => {
 	if (typeof BroadcastChannel === 'undefined') return;
 	let bus: BroadcastChannel | undefined;
 	try {
-		bus = new BroadcastChannel(
-			`${EXTENSION_CHANGES}${new URL(self.registration.scope).pathname}`,
-		);
+		bus = new BroadcastChannel(`${EXTENSION_CHANGES}${scopePathname()}`);
 		bus.postMessage(change);
 	} catch (error) {
 		// nobody to tell
@@ -2590,7 +2588,7 @@ function expectArrival(arrival: SiteArrival) {
 /** the same route on the hub's origin (a slot of the site pool that cannot show it) */
 function toHub(request: Request, hub: string): Response {
 	const url = new URL(request.url);
-	const scope = new URL(self.registration.scope).pathname;
+	const scope = scopePathname();
 	// marked (HOMED_SEGMENT), so the hub's worker keeps it rather than send
 	// it back to this slot before the hub heard the agent is gone
 	const path = url.pathname.startsWith(scope)
@@ -2638,7 +2636,7 @@ function rememberSlot(ref: ControllerRef, site: string, slot: string) {
 /** a navigation a slot sent back (HOMED_SEGMENT): the route without the mark, remembered */
 function unmarkHomed(request: Request): Response | null {
 	const url = new URL(request.url);
-	const scope = new URL(self.registration.scope).pathname;
+	const scope = scopePathname();
 	if (!url.pathname.startsWith(`${scope}${HOMED_SEGMENT}`)) return null;
 	if (request.mode !== 'navigate') return new Response(null, { status: 404 });
 	const path = `${scope}${url.pathname.slice(scope.length + HOMED_SEGMENT.length)}`;
@@ -2665,7 +2663,7 @@ function unmarkHomed(request: Request): Response | null {
 /** `url` without the mark of a navigation a slot sent back (HOMED_SEGMENT) */
 function unhomed(url: string): string {
 	const parsed = new URL(url);
-	const scope = new URL(self.registration.scope).pathname;
+	const scope = scopePathname();
 	if (!parsed.pathname.startsWith(`${scope}${HOMED_SEGMENT}`)) return url;
 	parsed.pathname = `${scope}${parsed.pathname.slice(scope.length + HOMED_SEGMENT.length)}`;
 	return parsed.href;
@@ -2682,7 +2680,7 @@ async function unclaimed(
 	pathname: string,
 ): Promise<Response> {
 	if (request.mode === 'navigate' && addressShaped(pathname)) {
-		const scope = new URL(self.registration.scope).pathname;
+		const scope = scopePathname();
 		const [id] = splitSegment(pathname, scope.length)!;
 		const hub = await addressHub(`${scope}${id}/`).catch(() => undefined);
 		if (hub && hub !== location.origin) return toHub(request, hub);
@@ -2972,7 +2970,7 @@ const seenCallPages = new Set<string>();
 
 /** a routed address under this worker's scope: `<scope><id>/<route>` */
 function addressShaped(pathname: string): boolean {
-	const scope = new URL(self.registration.scope).pathname;
+	const scope = scopePathname();
 	if (!pathname.startsWith(scope)) return false;
 	const match = splitSegment(pathname, scope.length);
 	return !!match && isControllerId(match[0]);
@@ -3044,7 +3042,7 @@ async function registered(
 
 /** the scope `pathname` is a link route of (src/visited.ts), if it is one */
 function linkScopeOf(pathname: string): string | null {
-	const scopes = new Set([new URL(self.registration.scope).pathname]);
+	const scopes = new Set([scopePathname()]);
 	for (const ref of controllers.values()) scopes.add(ref.config.scope);
 	for (const scope of scopes) if (isLinkRoute(pathname, scope)) return scope;
 	return null;
@@ -3224,13 +3222,27 @@ async function slotOf(
 	}
 }
 
+/** zero-alloc pathname+search extraction for canonical URLs, falling back to URL */
+function pathnameAndSearch(url: string): string {
+	const schemeEnd = url.indexOf('://');
+	if (schemeEnd !== -1) {
+		const slash = url.indexOf('/', schemeEnd + 3);
+		if (slash !== -1) {
+			const hash = url.indexOf('#', slash);
+			return hash === -1 ? url.slice(slash) : url.slice(slash, hash);
+		}
+	}
+	const { pathname, search } = new URL(url);
+	return `${pathname}${search}`;
+}
+
 /** the URL a link route of another slot's sends the browser on to (SiteArrival `visited.back`), taken */
 function linkArrival(url: string): string | null {
-	const { pathname, search } = new URL(url);
-	const arrived = arrivals.get(`${pathname}${search}`);
+	const key = pathnameAndSearch(url);
+	const arrived = arrivals.get(key);
 	const back = arrived?.arrival.visited?.back;
 	if (typeof back !== 'string') return null;
-	arrivals.delete(`${pathname}${search}`);
+	arrivals.delete(key);
 	if (Date.now() - arrived!.at > ARRIVAL_TTL_MS) return null;
 	try {
 		const proto = new URL(back).protocol;
@@ -3438,16 +3450,14 @@ function keepBundle(
  * documents after the first of a page's process itself, the file being
  * fresh under its hash. False for any other request.
  */
-let cachedScopePath = '';
 let cachedBundleKey = '';
 let cachedBundleMap: Map<string, string> | null = null;
 function bundleMap(): Map<string, string> {
-	if (!cachedScopePath)
-		cachedScopePath = new URL(self.registration.scope).pathname;
-	let key = cachedScopePath;
+	const scopePath = scopePathname();
+	let key = scopePath;
 	for (const ref of controllers.values()) key += `\0${ref.config.scope}`;
 	if (cachedBundleMap && key === cachedBundleKey) return cachedBundleMap;
-	const scopes = new Set([cachedScopePath]);
+	const scopes = new Set([scopePath]);
 	const names = new Map<string, string>();
 	for (const [k, hash] of OWN_BUNDLES) names.set(assetName(undefined, k), hash);
 	for (const ref of controllers.values()) {
@@ -3556,7 +3566,7 @@ function syncProbe(event: FetchEvent, pathname: string): boolean {
 	)
 		return false;
 	const files = new Set([
-		`${new URL(self.registration.scope).pathname}${assetName(undefined, 'rewriterLib')}`,
+		`${scopePathname()}${assetName(undefined, 'rewriterLib')}`,
 	]);
 	for (const ref of controllers.values())
 		files.add(
