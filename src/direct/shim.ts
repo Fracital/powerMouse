@@ -858,9 +858,12 @@ export function installDirectShim(
 			signal: init?.signal ?? state.signal,
 		});
 		const respHeaders = new win.Headers();
-		for (const [hk, hv] of Object.entries(res.headers)) {
+		const rawHeaders = res.headers;
+		const headerKeys = Object.keys(rawHeaders);
+		for (let i = 0; i < headerKeys.length; i++) {
+			const hk = headerKeys[i]!;
 			try {
-				respHeaders.append(hk, hv);
+				respHeaders.append(hk, rawHeaders[hk]!);
 			} catch {
 				// skip invalid/non-ISO-8859-1 header values
 			}

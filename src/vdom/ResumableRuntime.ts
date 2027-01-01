@@ -636,9 +636,24 @@ function normalizeSubresources(
 ): Map<string, string> {
 	const map = new Map<string, string>();
 	if (!input) return map;
-	const entries =
-		input instanceof Map ? Array.from(input.entries()) : Object.entries(input);
-	for (const [url, rec] of entries) {
+	if (input instanceof Map) {
+		for (const [url, rec] of input) {
+			if (typeof rec === 'string') {
+				map.set(url, rec);
+			} else if (rec && typeof rec === 'object') {
+				const text =
+					typeof rec.body === 'string'
+						? rec.body
+						: textDecoder.decode(rec.body);
+				map.set(url, text);
+			}
+		}
+		return map;
+	}
+	const keys = Object.keys(input);
+	for (let i = 0; i < keys.length; i++) {
+		const url = keys[i];
+		const rec = input[url];
 		if (typeof rec === 'string') {
 			map.set(url, rec);
 		} else if (rec && typeof rec === 'object') {
