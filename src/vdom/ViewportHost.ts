@@ -8779,13 +8779,30 @@ export class ViewportHost {
 			return true;
 		};
 
-		const measuredPriorityIds = new Set<number>();
+		let measuredPriorityIds: Set<number> | null = null;
+		let singleMeasuredPid = -1;
+		const hasMeasuredPid = (id: number): boolean =>
+			id === singleMeasuredPid ||
+			(measuredPriorityIds !== null && measuredPriorityIds.has(id));
+		const addMeasuredPid = (id: number): void => {
+			if (measuredPriorityIds !== null) {
+				measuredPriorityIds.add(id);
+			} else if (singleMeasuredPid === -1) {
+				singleMeasuredPid = id;
+			} else if (singleMeasuredPid !== id) {
+				measuredPriorityIds = new Set<number>([singleMeasuredPid, id]);
+				singleMeasuredPid = -1;
+			}
+		};
+		const hasAnyMeasuredPid = (): boolean =>
+			singleMeasuredPid !== -1 ||
+			(measuredPriorityIds !== null && measuredPriorityIds.size > 0);
 		if (this.priorityLayoutNodeIds.size > 0) {
 			const priorityBatch = Array.from(this.priorityLayoutNodeIds);
 			this.priorityLayoutNodeIds.clear();
 			for (let i = 0; i < priorityBatch.length; i++) {
 				const pid = priorityBatch[i];
-				measuredPriorityIds.add(pid);
+				addMeasuredPid(pid);
 				this.dirtyLayoutNodeIds.delete(pid);
 				measureId(pid);
 			}
@@ -8805,7 +8822,7 @@ export class ViewportHost {
 			);
 			for (let i = 0; i < count; i++) {
 				const id = ids[start + i];
-				if (!measuredPriorityIds.has(id)) {
+				if (!hasMeasuredPid(id)) {
 					measureId(id);
 				}
 			}
@@ -8816,7 +8833,7 @@ export class ViewportHost {
 			}
 		} else {
 			for (const nodeId of this.observedLayoutNodeIds) {
-				if (!measuredPriorityIds.has(nodeId)) {
+				if (!hasMeasuredPid(nodeId)) {
 					measureId(nodeId);
 				}
 			}
@@ -8831,7 +8848,7 @@ export class ViewportHost {
 			// #shorts-player dimensions on SPA reparenting or Next Short nav.
 			if (
 				this.mediaNodeIds.size > 0 &&
-				(this.dirtyLayoutNodeIds.size > 0 || measuredPriorityIds.size > 0)
+				(this.dirtyLayoutNodeIds.size > 0 || hasAnyMeasuredPid())
 			) {
 				const priorityIds: number[] = [];
 				for (const mediaId of this.mediaNodeIds) {
@@ -8839,8 +8856,7 @@ export class ViewportHost {
 					if (!mediaNode) continue;
 					const chain: number[] = [];
 					let anyDirty =
-						this.dirtyLayoutNodeIds.has(mediaId) ||
-						measuredPriorityIds.has(mediaId);
+						this.dirtyLayoutNodeIds.has(mediaId) || hasMeasuredPid(mediaId);
 					let cur: HostDOMNodeLike | null = mediaNode.parentNode;
 					for (let depth = 0; depth < 12 && cur; depth++) {
 						const ancId = this.nodeIds.get(cur);
@@ -8848,8 +8864,7 @@ export class ViewportHost {
 							chain.push(ancId);
 							if (
 								!anyDirty &&
-								(this.dirtyLayoutNodeIds.has(ancId) ||
-									measuredPriorityIds.has(ancId))
+								(this.dirtyLayoutNodeIds.has(ancId) || hasMeasuredPid(ancId))
 							) {
 								anyDirty = true;
 							}
@@ -8860,18 +8875,18 @@ export class ViewportHost {
 							null;
 					}
 					if (!anyDirty) continue;
-					if (!measuredPriorityIds.has(mediaId)) {
+					if (!hasMeasuredPid(mediaId)) {
 						priorityIds.push(mediaId);
 					}
 					for (const ancId of chain) {
-						if (!measuredPriorityIds.has(ancId)) {
+						if (!hasMeasuredPid(ancId)) {
 							priorityIds.push(ancId);
 						}
 					}
 				}
 				for (const nodeId of priorityIds) {
-					if (measuredPriorityIds.has(nodeId)) continue;
-					measuredPriorityIds.add(nodeId);
+					if (hasMeasuredPid(nodeId)) continue;
+					addMeasuredPid(nodeId);
 					this.dirtyLayoutNodeIds.delete(nodeId);
 					if (measureId(nodeId)) {
 						count++;
