@@ -577,8 +577,9 @@ function createInProcessPortPair(): {
 
 		const flush = (): void => {
 			if (!started || closed) return;
-			while (queue.length > 0 && !closed) {
-				const item = queue.shift()!;
+			let head = 0;
+			while (head < queue.length && !closed) {
+				const item = queue[head++];
 				const event: MessagePortEventLike = {
 					data: item.data,
 					ports: item.ports,
@@ -586,9 +587,16 @@ function createInProcessPortPair(): {
 				if (onmessageHandler) {
 					onmessageHandler(event);
 				}
-				for (const fn of Array.from(listeners)) {
-					fn(event);
+				if (listeners.size > 0) {
+					for (const fn of Array.from(listeners)) {
+						fn(event);
+					}
 				}
+			}
+			if (head >= queue.length) {
+				queue.length = 0;
+			} else if (head > 0) {
+				queue.splice(0, head);
 			}
 		};
 
