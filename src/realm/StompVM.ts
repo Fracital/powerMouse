@@ -87,6 +87,16 @@ function getRewriterId(rewriter?: StompRewriter): string {
 const CONTEXT_REGISTRY = new WeakMap<object, ContextRecord>();
 const MAX_SCRIPT_CACHE = 512;
 const SCRIPT_COMPILE_CACHE = new Map<string, CompiledEntry>();
+const SCRIPT_BY_CODE = new Map<
+	string,
+	{
+		filename: string;
+		executionMode: ExecutionMode;
+		rewriterId: string;
+		contentHash: string;
+		entry: CompiledEntry;
+	}
+>();
 
 /** Checks whether `obj` has been contextualized by `createContext()`. */
 export function isContext(obj: unknown): obj is StompVMContext {
@@ -121,11 +131,7 @@ export function createContext(
 	const shouldExposeEnv =
 		opts.exposeEnvironment ??
 		Boolean(
-			opts.origin ||
-			opts.url ||
-			opts.network ||
-			opts.csp ||
-			opts.consoleHook,
+			opts.origin || opts.url || opts.network || opts.csp || opts.consoleHook,
 		);
 
 	if (shouldExposeEnv) {
@@ -193,66 +199,100 @@ export class Script {
 		const opts = options ?? {};
 		this.filename = opts.filename ?? 'stomp-vm.js';
 		this.executionMode = opts.executionMode ?? 'tiered';
-		const originalHash = hashContent(code);
-		const cacheKey = `${this.filename}\0${this.executionMode}\0${getRewriterId(opts.rewriter)}\0${originalHash}`;
-		this.contentHash = hashContent(cacheKey);
-
-		const existing = SCRIPT_COMPILE_CACHE.get(this.contentHash);
+		const rewriterId = getRewriterId(opts.rewriter);
 		const hasInputCachedData = opts.cachedData !== undefined;
-
+		const direct = !hasInputCachedData ? SCRIPT_BY_CODE.get(code) : undefined;
 		let entry: CompiledEntry;
-		if (existing && existing.originalSource === code && !hasInputCachedData) {
+		if (
+			direct !== undefined &&
+			direct.filename === this.filename &&
+			direct.executionMode === this.executionMode &&
+			direct.rewriterId === rewriterId
+		) {
+			this.contentHash = direct.contentHash;
 			this.cacheHit = true;
-			entry = existing;
+			entry = direct.entry;
 		} else {
-			const rewrittenOut = opts.rewriter
-				? normalizeRewriterResult(
-						opts.rewriter(code, {
-							type: 'script',
-							specifier: this.filename,
-						}),
-					)
-				: { code };
-			const rewritten = rewrittenOut.code;
-			const prelowered = rewrittenOut.prelowered === true;
+			const originalHash = hashContent(code);
+			const cacheKey = `${this.filename}\0${this.executionMode}\0${rewriterId}\0${originalHash}`;
+			this.contentHash = hashContent(cacheKey);
 
-			this.cacheHit = Boolean(existing && existing.originalSource === code);
-			const vm = tryGetNodeVM();
-			let vmScript: InstanceType<NodeVMLike['Script']> | null = null;
-			let compiledFn: ((scope: Record<string, unknown>) => unknown) | null =
-				null;
+			const existing = SCRIPT_COMPILE_CACHE.get(this.contentHash);
 
-			// Validate/compile native handle when not in strict bytecode-only mode.
-			if (this.executionMode !== 'bytecode') {
-				if (vm) {
-					vmScript = new vm.Script(rewritten, { filename: this.filename });
-				} else {
-					compiledFn = prelowered
-						? (new Function('__vdom_env__', rewritten) as (
-								scope: Record<string, unknown>,
-							) => unknown)
-						: (new Function(
-								'__scope__',
-								`with (__scope__) { return eval(${JSON.stringify(rewritten)}); }`,
-							) as (scope: Record<string, unknown>) => unknown);
+			if (existing && existing.originalSource === code && !hasInputCachedData) {
+				this.cacheHit = true;
+				entry = existing;
+				SCRIPT_BY_CODE.set(code, {
+					filename: this.filename,
+					executionMode: this.executionMode,
+					rewriterId,
+					contentHash: this.contentHash,
+					entry,
+				});
+			} else {
+				const rewrittenOut = opts.rewriter
+					? normalizeRewriterResult(
+							opts.rewriter(code, {
+								type: 'script',
+								specifier: this.filename,
+							}),
+						)
+					: { code };
+				const rewritten = rewrittenOut.code;
+				const prelowered = rewrittenOut.prelowered === true;
+
+				this.cacheHit = Boolean(existing && existing.originalSource === code);
+				const vm = tryGetNodeVM();
+				let vmScript: InstanceType<NodeVMLike['Script']> | null = null;
+				let compiledFn: ((scope: Record<string, unknown>) => unknown) | null =
+					null;
+
+				// Validate/compile native handle when not in strict bytecode-only mode.
+				if (this.executionMode !== 'bytecode') {
+					if (vm) {
+						vmScript = new vm.Script(rewritten, { filename: this.filename });
+					} else {
+						compiledFn = prelowered
+							? (new Function('__vdom_env__', rewritten) as (
+									scope: Record<string, unknown>,
+								) => unknown)
+							: (new Function(
+									'__scope__',
+									`with (__scope__) { return eval(${JSON.stringify(rewritten)}); }`,
+								) as (scope: Record<string, unknown>) => unknown);
+					}
 				}
-			}
 
-			entry = {
-				source: rewritten,
-				originalSource: code,
-				originalHash,
-				prelowered,
-				vmScript,
-				compiledFn,
-			};
-			if (SCRIPT_COMPILE_CACHE.size >= MAX_SCRIPT_CACHE) {
-				const oldest = SCRIPT_COMPILE_CACHE.keys().next().value;
-				if (oldest !== undefined) {
-					SCRIPT_COMPILE_CACHE.delete(oldest);
+				entry = {
+					source: rewritten,
+					originalSource: code,
+					originalHash,
+					prelowered,
+					vmScript,
+					compiledFn,
+				};
+				if (SCRIPT_COMPILE_CACHE.size >= MAX_SCRIPT_CACHE) {
+					const oldest = SCRIPT_COMPILE_CACHE.keys().next().value;
+					if (oldest !== undefined) {
+						const oldEntry = SCRIPT_COMPILE_CACHE.get(oldest);
+						SCRIPT_COMPILE_CACHE.delete(oldest);
+						if (oldEntry) {
+							const byCode = SCRIPT_BY_CODE.get(oldEntry.originalSource);
+							if (byCode !== undefined && byCode.contentHash === oldest) {
+								SCRIPT_BY_CODE.delete(oldEntry.originalSource);
+							}
+						}
+					}
 				}
+				SCRIPT_COMPILE_CACHE.set(this.contentHash, entry);
+				SCRIPT_BY_CODE.set(code, {
+					filename: this.filename,
+					executionMode: this.executionMode,
+					rewriterId,
+					contentHash: this.contentHash,
+					entry,
+				});
 			}
-			SCRIPT_COMPILE_CACHE.set(this.contentHash, entry);
 		}
 		this.#entry = entry;
 
