@@ -4291,20 +4291,16 @@ export class VirtualCanvasRenderingContext2D {
 			return;
 		}
 
-		const buf = this.canvas.getPixelBuffer();
 		const p = new VirtualPath2D();
 		p.rect(x, y, w, h);
-		this._rasterizeFillSubpaths(
+		this._rasterizeFillSolidSpan(
 			p.getSubpaths(),
 			'nonzero',
-			(idx) => {
-				buf[idx] = 0;
-				buf[idx + 1] = 0;
-				buf[idx + 2] = 0;
-				buf[idx + 3] = 0;
-			},
-			false,
+			0,
+			0,
+			0,
 			isIdentity2D(m) ? null : m,
+			0,
 		);
 	}
 
@@ -6215,6 +6211,7 @@ export class VirtualCanvasRenderingContext2D {
 		g: number,
 		b: number,
 		transform: Float64Array | null = null,
+		aByte = 255,
 	): void {
 		const w = this.canvas.width;
 		const h = this.canvas.height;
@@ -6273,6 +6270,7 @@ export class VirtualCanvasRenderingContext2D {
 		const rByte = clampByte(r);
 		const gByte = clampByte(g);
 		const bByte = clampByte(b);
+		const aClamped = clampByte(aByte);
 		const useU32 =
 			!clipMask &&
 			IS_LITTLE_ENDIAN &&
@@ -6282,7 +6280,7 @@ export class VirtualCanvasRenderingContext2D {
 			? new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2)
 			: null;
 		const packed = useU32
-			? ((255 << 24) |
+			? (((aClamped & 255) << 24) |
 					((bByte & 255) << 16) |
 					((gByte & 255) << 8) |
 					(rByte & 255)) >>>
@@ -6335,7 +6333,7 @@ export class VirtualCanvasRenderingContext2D {
 						buf[off] = rByte;
 						buf[off + 1] = gByte;
 						buf[off + 2] = bByte;
-						buf[off + 3] = 255;
+						buf[off + 3] = aClamped;
 					}
 				} else if (u32) {
 					if (xStart <= xEnd) {
@@ -6348,7 +6346,7 @@ export class VirtualCanvasRenderingContext2D {
 						buf[off] = rByte;
 						buf[off + 1] = gByte;
 						buf[off + 2] = bByte;
-						buf[off + 3] = 255;
+						buf[off + 3] = aClamped;
 						off += 4;
 					}
 				}
