@@ -95,32 +95,36 @@ export function compileDomainMatcher(
 	patterns: readonly string[],
 ): (hostname: string) => boolean {
 	const exact = new Set<string>();
-	const suffixes: string[] = [];
+	const suffixes = new Set<string>();
 	for (const raw of patterns) {
 		const trimmed = raw.trim().toLowerCase();
+		if (!trimmed) continue;
 		if (trimmed.startsWith('*.')) {
 			const rest = normalizeHost(trimmed.slice(2));
-			if (rest) suffixes.push(`.${rest}`);
+			if (rest) suffixes.add(rest);
 			continue;
 		}
-		const norm = normalizeHost(raw);
+		const norm = normalizeHost(trimmed);
 		if (!norm) continue;
 		if (norm === '*')
 			return (hostname: string) => normalizeHost(hostname) !== '';
 		if (norm.startsWith('.')) {
-			if (norm.length > 1) suffixes.push(norm);
+			const rest = norm.slice(1);
+			if (rest) suffixes.add(rest);
 		} else {
 			exact.add(norm);
 		}
 	}
-	if (exact.size === 0 && suffixes.length === 0) return () => false;
+	if (exact.size === 0 && suffixes.size === 0) return () => false;
 	return (hostname: string): boolean => {
 		const norm = normalizeHost(hostname);
 		if (!norm) return false;
 		if (exact.has(norm)) return true;
-		for (let i = 0; i < suffixes.length; i++) {
-			const suffix = suffixes[i];
-			if (norm.length > suffix.length && norm.endsWith(suffix)) return true;
+		if (suffixes.size === 0) return false;
+		let dot = norm.indexOf('.');
+		while (dot !== -1) {
+			if (suffixes.has(norm.slice(dot + 1))) return true;
+			dot = norm.indexOf('.', dot + 1);
 		}
 		return false;
 	};
