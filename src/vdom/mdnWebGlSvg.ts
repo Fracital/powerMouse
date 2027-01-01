@@ -3141,18 +3141,35 @@ export class VirtualWebGLRenderingContext {
 			return;
 		}
 		if (!srcBytes) return;
-		for (let row = 0; row < h; row++) {
+		const rowStart = Math.max(0, -yoffset);
+		const rowEnd = Math.min(h, lvl.height - yoffset);
+		const colStart = Math.max(0, -xoffset);
+		const colEnd = Math.min(w, lvl.width - xoffset);
+		if (rowEnd <= rowStart || colEnd <= colStart) return;
+		const dstPx = lvl.pixels;
+		const dstW = lvl.width;
+		const fullNeeded = h * w * 4;
+		if (srcBytes.length >= fullNeeded) {
+			const copyBytes = (colEnd - colStart) * 4;
+			const srcColOff = colStart * 4;
+			const dstColOff = (xoffset + colStart) * 4;
+			for (let row = rowStart; row < rowEnd; row++) {
+				const srcOff = row * w * 4 + srcColOff;
+				const dstOff = (yoffset + row) * dstW * 4 + dstColOff;
+				dstPx.set(srcBytes.subarray(srcOff, srcOff + copyBytes), dstOff);
+			}
+			return;
+		}
+		for (let row = rowStart; row < rowEnd; row++) {
 			const dy = yoffset + row;
-			if (dy < 0 || dy >= lvl.height) continue;
-			for (let col = 0; col < w; col++) {
+			for (let col = colStart; col < colEnd; col++) {
 				const dx = xoffset + col;
-				if (dx < 0 || dx >= lvl.width) continue;
 				const srcIdx = (row * w + col) * 4;
-				const dstIdx = (dy * lvl.width + dx) * 4;
-				lvl.pixels[dstIdx] = srcBytes[srcIdx] ?? 0;
-				lvl.pixels[dstIdx + 1] = srcBytes[srcIdx + 1] ?? 0;
-				lvl.pixels[dstIdx + 2] = srcBytes[srcIdx + 2] ?? 0;
-				lvl.pixels[dstIdx + 3] = srcBytes[srcIdx + 3] ?? 255;
+				const dstIdx = (dy * dstW + dx) * 4;
+				dstPx[dstIdx] = srcBytes[srcIdx] ?? 0;
+				dstPx[dstIdx + 1] = srcBytes[srcIdx + 1] ?? 0;
+				dstPx[dstIdx + 2] = srcBytes[srcIdx + 2] ?? 0;
+				dstPx[dstIdx + 3] = srcBytes[srcIdx + 3] ?? 255;
 			}
 		}
 	}
@@ -5067,24 +5084,47 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		const src = this._getActiveColorSurface(true);
 		const dst = this._getActiveColorSurface(false);
 		if (!src || !dst) return;
-		if (
-			!Number.isFinite(srcX0) ||
-			!Number.isFinite(srcY0) ||
-			!Number.isFinite(srcX1) ||
-			!Number.isFinite(srcY1) ||
-			!Number.isFinite(dstX0) ||
-			!Number.isFinite(dstY0) ||
-			!Number.isFinite(dstX1) ||
-			!Number.isFinite(dstY1)
-		) {
-			this._setError(GL_CONSTANTS.INVALID_VALUE);
-			return;
-		}
 		const dstW = Math.abs(dstX1 - dstX0);
 		const dstH = Math.abs(dstY1 - dstY0);
 		if (dstW === 0 || dstH === 0) return;
 		const srcW = srcX1 - srcX0;
 		const srcH = srcY1 - srcY0;
+		if (srcW === dstW && srcH === dstH && dstX1 > dstX0 && dstY1 > dstY0) {
+			const xStart = Math.max(0, -srcX0, -dstX0);
+			const xEnd = Math.min(dstW, src.width - srcX0, dst.width - dstX0);
+			const yStart = Math.max(0, -srcY0, -dstY0);
+			const yEnd = Math.min(dstH, src.height - srcY0, dst.height - dstY0);
+			if (xEnd <= xStart || yEnd <= yStart) return;
+			const copyBytes = (xEnd - xStart) * 4;
+			const srcPx = src.pixels;
+			const dstPx = dst.pixels;
+			const srcStride = src.width * 4;
+			const dstStride = dst.width * 4;
+			const srcBaseX = (srcX0 + xStart) * 4;
+			const dstBaseX = (dstX0 + xStart) * 4;
+			if (srcPx === dstPx) {
+				if (dstY0 > srcY0) {
+					for (let j = yEnd - 1; j >= yStart; j--) {
+						const srcOff = (srcY0 + j) * srcStride + srcBaseX;
+						const dstOff = (dstY0 + j) * dstStride + dstBaseX;
+						dstPx.copyWithin(dstOff, srcOff, srcOff + copyBytes);
+					}
+				} else {
+					for (let j = yStart; j < yEnd; j++) {
+						const srcOff = (srcY0 + j) * srcStride + srcBaseX;
+						const dstOff = (dstY0 + j) * dstStride + dstBaseX;
+						dstPx.copyWithin(dstOff, srcOff, srcOff + copyBytes);
+					}
+				}
+			} else {
+				for (let j = yStart; j < yEnd; j++) {
+					const srcOff = (srcY0 + j) * srcStride + srcBaseX;
+					const dstOff = (dstY0 + j) * dstStride + dstBaseX;
+					dstPx.set(srcPx.subarray(srcOff, srcOff + copyBytes), dstOff);
+				}
+			}
+			return;
+		}
 		const stepX = dstX1 >= dstX0 ? 1 : -1;
 		const stepY = dstY1 >= dstY0 ? 1 : -1;
 		for (let j = 0; j < dstH; j++) {
