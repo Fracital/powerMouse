@@ -14563,6 +14563,112 @@ export class VirtualCanvasRenderingContext2D {
 		}
 	}
 
+	private _fillRectGradMultiLutBlendOp(
+		grad: VirtualCanvasGradient,
+		multiLut: Uint32Array,
+		allOpaque: boolean,
+		op: string,
+		opCode: number,
+		dstU32: Uint32Array,
+		cw: number,
+		xStart: number,
+		xEndRaw: number,
+		yStart: number,
+		yEndRaw: number,
+		ga: number,
+		clipMask: Uint8Array | null,
+	): void {
+		const kind = grad.kind;
+		const gp = grad.params;
+		const gx0 = kind === 'linear' ? gp[0] : 0;
+		const gy0 = kind === 'linear' ? gp[1] : 0;
+		const gdx = kind === 'linear' ? gp[2] - gx0 : 0;
+		const gdy = kind === 'linear' ? gp[3] - gy0 : 0;
+		const gLenSq = gdx * gdx + gdy * gdy;
+		const linScale = gLenSq > 0 ? 255 / gLenSq : 0;
+		const gr0 = kind === 'radial' ? gp[2] : 0;
+		const grx1 = kind === 'radial' ? gp[3] : 0;
+		const gry1 = kind === 'radial' ? gp[4] : 0;
+		const gr1 = kind === 'radial' ? gp[5] : 0;
+		const gdr = gr1 - gr0;
+		const radScale = gdr !== 0 ? 255 / gdr : 0;
+		const startAngle = kind === 'conic' ? gp[0] : 0;
+		const gcx = kind === 'conic' ? gp[1] : 0;
+		const gcy = kind === 'conic' ? gp[2] : 0;
+		const twoPi = Math.PI * 2;
+		const conicScale = 255 / twoPi;
+		const inv255 = 1 / 255;
+		const gaScale = ga * inv255;
+		const fastOpaque = allOpaque && ga === 1;
+		for (let py = yStart; py <= yEndRaw; py++) {
+			const cy = py + 0.5;
+			const linRow = (cy - gy0) * gdy;
+			const dyR = cy - gry1;
+			const dyRSq = dyR * dyR;
+			const dyC = cy - gcy;
+			const rowOff = py * cw;
+			for (let px = xStart; px <= xEndRaw; px++) {
+				const pIdx = rowOff + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const cx = px + 0.5;
+				let ti: number;
+				if (kind === 'linear') {
+					ti = linScale > 0 ? ((cx - gx0) * gdx + linRow) * linScale : 0;
+				} else if (kind === 'radial') {
+					const dxR = cx - grx1;
+					const dist = Math.sqrt(dxR * dxR + dyRSq);
+					ti = gdr !== 0 ? (dist - gr0) * radScale : dist <= gr1 ? 0 : 255;
+				} else {
+					let raw = Math.atan2(dyC, cx - gcx) - startAngle;
+					while (raw < 0) raw += twoPi;
+					while (raw >= twoPi) raw -= twoPi;
+					ti = raw * conicScale;
+				}
+				const sp =
+					multiLut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+				const dp = dstU32[pIdx];
+				if (fastOpaque && dp >>> 24 === 255) {
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					let r: number;
+					let g: number;
+					let b: number;
+					if (opCode === 0) {
+						r = sr < dr ? sr : dr;
+						g = sg < dg ? sg : dg;
+						b = sb < db ? sb : db;
+					} else if (opCode === 1) {
+						r = sr > dr ? sr : dr;
+						g = sg > dg ? sg : dg;
+						b = sb > db ? sb : db;
+					} else if (opCode === 2) {
+						r = sr > dr ? sr - dr : dr - sr;
+						g = sg > dg ? sg - dg : dg - sg;
+						b = sb > db ? sb - db : db - sb;
+					} else {
+						r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+						g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+						b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+					}
+					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				} else {
+					dstU32[pIdx] = blendPackedOpU32(
+						op,
+						dp,
+						sp & 255,
+						(sp >>> 8) & 255,
+						(sp >>> 16) & 255,
+						allOpaque ? ga : (sp >>> 24) * gaScale,
+					);
+				}
+			}
+		}
+	}
+
 	private _fillRectGradPatOp(
 		x: number,
 		y: number,
@@ -14927,6 +15033,38 @@ export class VirtualCanvasRenderingContext2D {
 					style,
 					multiLut,
 					allOpaque,
+					opCode,
+					dstU32,
+					cw,
+					xStart,
+					xEndRaw,
+					yStart,
+					yEndRaw,
+					ga,
+					clipMask,
+				);
+				return true;
+			}
+			if (
+				multiLut &&
+				(op === 'darken' ||
+					op === 'lighten' ||
+					op === 'difference' ||
+					op === 'exclusion')
+			) {
+				const opCode =
+					op === 'darken'
+						? 0
+						: op === 'lighten'
+							? 1
+							: op === 'difference'
+								? 2
+								: 3;
+				this._fillRectGradMultiLutBlendOp(
+					style,
+					multiLut,
+					allOpaque,
+					op,
 					opCode,
 					dstU32,
 					cw,
