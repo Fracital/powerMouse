@@ -1867,19 +1867,27 @@ function selectBestSrcsetCandidate(
 	}> = [];
 	for (let i = 0; i < candidates.length; i++) {
 		const item = candidates[i];
-		const d = item.desc.trim().toLowerCase();
-		if (d.endsWith('w')) {
-			const w = Number.parseFloat(d.slice(0, -1));
-			if (Number.isFinite(w) && w > 0) {
-				widthCandidates.push({ item, w });
-				continue;
-			}
+		const rawDesc = item.desc;
+		let end = rawDesc.length;
+		while (end > 0) {
+			const c = rawDesc.charCodeAt(end - 1);
+			if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) end--;
+			else break;
 		}
-		if (d.endsWith('x')) {
-			const x = Number.parseFloat(d.slice(0, -1));
-			if (Number.isFinite(x) && x > 0) {
-				densityCandidates.push({ item, x });
-				continue;
+		if (end > 1) {
+			const unit = rawDesc.charCodeAt(end - 1) | 32;
+			if (unit === 119) {
+				const w = Number.parseFloat(rawDesc);
+				if (Number.isFinite(w) && w > 0) {
+					widthCandidates.push({ item, w });
+					continue;
+				}
+			} else if (unit === 120) {
+				const x = Number.parseFloat(rawDesc);
+				if (Number.isFinite(x) && x > 0) {
+					densityCandidates.push({ item, x });
+					continue;
+				}
 			}
 		}
 		densityCandidates.push({ item, x: 1 });

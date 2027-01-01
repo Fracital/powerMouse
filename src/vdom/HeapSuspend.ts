@@ -79,8 +79,9 @@ export type HeapObjectRecord =
 	| { k: 'map'; entries: Array<[HeapValue, HeapValue]> }
 	| { k: 'set'; values: HeapValue[] }
 	| { k: 'date'; ms: number | null }
-	| { k: 'regexp'; source: string; flags: string }
+	| { k: 'regexp'; source: string; flags: string; lastIndex?: number }
 	| { k: 'url'; href: string }
+	| { k: 'usp'; search: string }
 	| { k: 'err'; name: string; message: string; stack?: string }
 	| { k: 'buf'; b64: string }
 	| { k: 'dv'; b64: string; byteOffset: number; byteLength: number }
@@ -563,13 +564,35 @@ export function suspendHeap(
 			const id = objects.length;
 			seen.set(objRef, id);
 			const re = val as RegExp;
-			objects.push({ k: 'regexp', source: re.source, flags: re.flags });
+			const lastIndex =
+				typeof re.lastIndex === 'number' &&
+				Number.isFinite(re.lastIndex) &&
+				re.lastIndex > 0
+					? re.lastIndex
+					: undefined;
+			objects.push(
+				lastIndex !== undefined
+					? { k: 'regexp', source: re.source, flags: re.flags, lastIndex }
+					: { k: 'regexp', source: re.source, flags: re.flags },
+			);
 			return { $tag: 'ref', id };
 		}
 		if (val instanceof URL || tag === '[object URL]') {
 			const id = objects.length;
 			seen.set(objRef, id);
 			objects.push({ k: 'url', href: String((val as URL).href) });
+			return { $tag: 'ref', id };
+		}
+		if (
+			val instanceof URLSearchParams ||
+			tag === '[object URLSearchParams]'
+		) {
+			const id = objects.length;
+			seen.set(objRef, id);
+			objects.push({
+				k: 'usp',
+				search: URLSearchParams.prototype.toString.call(val),
+			});
 			return { $tag: 'ref', id };
 		}
 		if (val instanceof Error || tag === '[object Error]') {
@@ -1109,6 +1132,11 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 	const RealmURL = (
 		typeof intr.URL === 'function' ? intr.URL : URL
 	) as typeof URL;
+	const RealmURLSearchParams = (
+		typeof intr.URLSearchParams === 'function'
+			? intr.URLSearchParams
+			: URLSearchParams
+	) as typeof URLSearchParams;
 	const RealmError = (
 		typeof intr.Error === 'function' ? intr.Error : Error
 	) as ErrorConstructor;
@@ -1162,7 +1190,11 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				break;
 			case 'regexp':
 				try {
-					shells[i] = new RealmRegExp(rec.source, rec.flags);
+					const re = new RealmRegExp(rec.source, rec.flags);
+					if (typeof rec.lastIndex === 'number' && rec.lastIndex > 0) {
+						re.lastIndex = rec.lastIndex;
+					}
+					shells[i] = re;
 				} catch {
 					shells[i] = new RealmRegExp('(?:)');
 				}
@@ -1172,6 +1204,13 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 					shells[i] = new RealmURL(rec.href);
 				} catch {
 					shells[i] = rec.href;
+				}
+				break;
+			case 'usp':
+				try {
+					shells[i] = new RealmURLSearchParams(rec.search);
+				} catch {
+					shells[i] = new RealmURLSearchParams();
 				}
 				break;
 			case 'err': {
