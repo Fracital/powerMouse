@@ -10424,6 +10424,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1904_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1904_1904;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<details><summary><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s404\"></slot></template></summary></details>",
+			"<span data-m298=\"&#xD83D;&#xDE59;&#xDFED;&#x11002F;&amp;&lt;&gt;&quot;&apos;\" data-n298=\"\u{00f1}\u{2637}\u{1f659}\"></span>",
+			"<img/><progress value=\"0.19\" max=\"1\">19%</progress><link rel=\"icon\" href=\"https://u.test/i.ico\"/><input type=\"search\"/><col/>",
+			"<svg><defs><rect x=\"1\" y=\"2\" width=\"10\" height=\"8\" stroke=\"plum\" fill=\"none\"/></defs></svg>",
+			"<script>const r304=\"</script><noembed></noembed>\";</script><style>dd{content:\"</style>\"}</style>",
+			"<textarea><pre>raw304</pre></textarea><title>t404</title><iframe srcdoc=\"<u>u304</u>\"></iframe>",
+			"<iframe src=\"open&#x404",
+			"</summary",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
