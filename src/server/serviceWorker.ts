@@ -93,7 +93,7 @@ import {
 } from '../transport/messages';
 import RemoteTransport from '../transport/RemoteTransport';
 import { RpcHelper } from '../transport/rpc';
-import { fastCanonicalHost } from '../urlShape';
+import { fastCanonicalHost, fastCanonicalOrigin } from '../urlShape';
 import {
 	BUILD,
 	DOCUMENT,
@@ -3708,7 +3708,7 @@ async function sweepBundles() {
 		);
 		const others = new Map<string, { request: Request; at: number }[]>();
 		for (const request of await store.keys()) {
-			const { pathname, search } = new URL(request.url);
+			const { pathname, search } = splitDispatchUrl(request.url);
 			if (own.has(search)) continue;
 			const at = Date.parse(
 				(await store.match(request))?.headers.get('date') ?? '',
@@ -3871,8 +3871,83 @@ function sourceFetch(event: FetchEvent, pathname: string): boolean {
 	return true;
 }
 
+function splitDispatchUrl(url: string): {
+	origin: string;
+	pathname: string;
+	search: string;
+} {
+	const origin = fastCanonicalOrigin(url);
+	if (origin !== null) {
+		const i = origin.length;
+		const len = url.length;
+		if (i < len && url.charCodeAt(i) === 47) {
+			let q = -1;
+			let ok = true;
+			for (let j = i; j < len; j++) {
+				const c = url.charCodeAt(j);
+				if (c === 35) {
+					if (q === -1)
+						return { origin, pathname: url.slice(i, j), search: '' };
+					return {
+						origin,
+						pathname: url.slice(i, q),
+						search: q + 1 === j ? '' : url.slice(q, j),
+					};
+				}
+				if (c === 63) {
+					if (q === -1) q = j;
+					continue;
+				}
+				if (
+					c <= 32 ||
+					c >= 127 ||
+					c === 34 ||
+					c === 39 ||
+					c === 60 ||
+					c === 62 ||
+					c === 92 ||
+					c === 96 ||
+					c === 123 ||
+					c === 125
+				) {
+					ok = false;
+					break;
+				}
+				if (q === -1 && c === 46 && url.charCodeAt(j - 1) === 47) {
+					const next = j + 1 < len ? url.charCodeAt(j + 1) : 0;
+					if (next === 0 || next === 47 || next === 63 || next === 35) {
+						ok = false;
+						break;
+					}
+					if (next === 46) {
+						const after = j + 2 < len ? url.charCodeAt(j + 2) : 0;
+						if (after === 0 || after === 47 || after === 63 || after === 35) {
+							ok = false;
+							break;
+						}
+					}
+				}
+			}
+			if (ok) {
+				if (q === -1) return { origin, pathname: url.slice(i), search: '' };
+				return {
+					origin,
+					pathname: url.slice(i, q),
+					search: q + 1 === len ? '' : url.slice(q),
+				};
+			}
+		}
+	}
+	const parsed = new URL(url);
+	return {
+		origin: parsed.origin,
+		pathname: parsed.pathname,
+		search: parsed.search,
+	};
+}
+
 function dispatch(event: FetchEvent) {
-	const { origin, pathname, search } = new URL(event.request.url);
+	const { origin, pathname, search } = splitDispatchUrl(event.request.url);
 	if (callPage(event, pathname)) {
 		seenCallPages.add(pathname);
 		return;
