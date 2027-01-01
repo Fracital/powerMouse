@@ -1,3 +1,5 @@
+import { decodeBase64, encodeBase64 } from '../base64';
+
 // Spec-faithful virtual Web Platform APIs for isolated realms (P0 Fetch, URL,
 // Encoding, Storage, Navigator, Screen, History, Console, Performance, and
 // Window helpers). Zero side effects on import and no host global mutations.
@@ -189,6 +191,12 @@ export class VirtualTextEncoder {
 		destination: Uint8Array,
 	): VirtualTextEncoderEncodeIntoResult {
 		const str = String(source);
+		if (
+			HOST_TEXT_ENCODER !== null &&
+			typeof HOST_TEXT_ENCODER.encodeInto === 'function'
+		) {
+			return HOST_TEXT_ENCODER.encodeInto(str, destination);
+		}
 		let read = 0;
 		let written = 0;
 		const limit = destination.byteLength;
@@ -592,55 +600,23 @@ export class VirtualTextDecoder {
 // 3. virtualAtob, virtualBtoa, virtualStructuredClone
 // ---------------------------------------------------------------------------
 
-const BASE64_ALPHABET =
-	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-const BASE64_LOOKUP = (() => {
-	const table = new Int16Array(128).fill(-1);
-	for (let i = 0; i < BASE64_ALPHABET.length; i++) {
-		table[BASE64_ALPHABET.charCodeAt(i)] = i;
-	}
-	return table;
-})();
+const B64_BODY_RE = /^[A-Za-z0-9+/]*$/;
 
 export function virtualBtoa(data: string): string {
 	const str = String(data);
-	for (let i = 0; i < str.length; i++) {
-		if (str.charCodeAt(i) > 0xff) {
+	const len = str.length;
+	const bytes = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const code = str.charCodeAt(i);
+		if (code > 0xff) {
 			throw new VirtualDOMException(
 				'The string to be encoded contains characters outside of the Latin1 range.',
 				'InvalidCharacterError',
 			);
 		}
+		bytes[i] = code;
 	}
-
-	let out = '';
-	let i = 0;
-	for (; i + 2 < str.length; i += 3) {
-		const n =
-			(str.charCodeAt(i) << 16) |
-			(str.charCodeAt(i + 1) << 8) |
-			str.charCodeAt(i + 2);
-		out +=
-			BASE64_ALPHABET[(n >> 18) & 63] +
-			BASE64_ALPHABET[(n >> 12) & 63] +
-			BASE64_ALPHABET[(n >> 6) & 63] +
-			BASE64_ALPHABET[n & 63];
-	}
-	const rem = str.length - i;
-	if (rem === 1) {
-		const n = str.charCodeAt(i) << 16;
-		out +=
-			BASE64_ALPHABET[(n >> 18) & 63] + BASE64_ALPHABET[(n >> 12) & 63] + '==';
-	} else if (rem === 2) {
-		const n = (str.charCodeAt(i) << 16) | (str.charCodeAt(i + 1) << 8);
-		out +=
-			BASE64_ALPHABET[(n >> 18) & 63] +
-			BASE64_ALPHABET[(n >> 12) & 63] +
-			BASE64_ALPHABET[(n >> 6) & 63] +
-			'=';
-	}
-	return out;
+	return encodeBase64(bytes);
 }
 
 export function virtualAtob(data: string): string {
@@ -664,55 +640,31 @@ export function virtualAtob(data: string): string {
 		if (cleaned.endsWith('==')) cleaned = cleaned.slice(0, -2);
 		else if (cleaned.endsWith('=')) cleaned = cleaned.slice(0, -1);
 	}
-	if (cleaned.length % 4 === 1 || cleaned.includes('=')) {
+	if (cleaned.length % 4 === 1 || !B64_BODY_RE.test(cleaned)) {
 		throw new VirtualDOMException(
 			'The string to be decoded is not correctly encoded.',
 			'InvalidCharacterError',
 		);
 	}
-
-	let padded = cleaned;
-	if (padded.length % 4 === 2) padded += '==';
-	else if (padded.length % 4 === 3) padded += '=';
-
-	let out = '';
-	for (let i = 0; i < padded.length; i += 4) {
-		const c0 = padded.charCodeAt(i);
-		const c1 = padded.charCodeAt(i + 1);
-		const c2 = padded.charCodeAt(i + 2);
-		const c3 = padded.charCodeAt(i + 3);
-
-		const v0 = c0 < 128 ? BASE64_LOOKUP[c0] : -1;
-		const v1 = c1 < 128 ? BASE64_LOOKUP[c1] : -1;
-		const pad2 = c2 === 61;
-		const pad3 = c3 === 61;
-		const v2 = pad2 ? 0 : c2 < 128 ? BASE64_LOOKUP[c2] : -1;
-		const v3 = pad3 ? 0 : c3 < 128 ? BASE64_LOOKUP[c3] : -1;
-
-		if (
-			v0 < 0 ||
-			v1 < 0 ||
-			v2 < 0 ||
-			v3 < 0 ||
-			(pad2 && !pad3) ||
-			((pad2 || pad3) && i + 4 !== padded.length)
-		) {
-			throw new VirtualDOMException(
-				'The string to be decoded is not correctly encoded.',
-				'InvalidCharacterError',
-			);
+	if (cleaned.length === 0) return '';
+	const bytes = decodeBase64(cleaned);
+	const len = bytes.length;
+	if (len <= 4096) {
+		let out = '';
+		for (let i = 0; i < len; i += 256) {
+			const end = Math.min(i + 256, len);
+			const slice = bytes.subarray(i, end);
+			out += String.fromCharCode(...slice);
 		}
-
-		const n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
-		out += String.fromCharCode((n >> 16) & 0xff);
-		if (!pad2) {
-			out += String.fromCharCode((n >> 8) & 0xff);
-		}
-		if (!pad3) {
-			out += String.fromCharCode(n & 0xff);
-		}
+		return out;
 	}
-	return out;
+	const chunks: string[] = [];
+	for (let i = 0; i < len; i += 0x8000) {
+		chunks.push(
+			String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, len))),
+		);
+	}
+	return chunks.join('');
 }
 
 export interface VirtualStructuredCloneOptions {
@@ -1719,7 +1671,9 @@ export class VirtualBlob {
 	}
 
 	async text(): Promise<string> {
-		return new VirtualTextDecoder('utf-8').decode(this.#bytes);
+		return (formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(
+			this.#bytes,
+		);
 	}
 
 	stream(): ReadableStream<Uint8Array> {
@@ -2136,7 +2090,7 @@ function parseMultipartFormData(
 	bytes: Uint8Array,
 	boundary: string,
 ): VirtualFormData {
-	const decoder = new VirtualTextDecoder('utf-8');
+	const decoder = (formUtf8Decoder ??= new VirtualTextDecoder('utf-8'));
 	const raw = decoder.decode(bytes);
 	const delimiter = `--${boundary}`;
 	const parts = raw.split(delimiter);
@@ -2311,7 +2265,7 @@ class VirtualBodyMixin {
 
 	async text(): Promise<string> {
 		const bytes = this.#consume();
-		return new VirtualTextDecoder('utf-8').decode(bytes);
+		return (formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(bytes);
 	}
 
 	async json(): Promise<unknown> {
@@ -2329,7 +2283,7 @@ class VirtualBodyMixin {
 		const contentType = this.#getContentType().toLowerCase();
 		if (contentType.includes('application/x-www-form-urlencoded')) {
 			const params = new VirtualURLSearchParams(
-				new VirtualTextDecoder('utf-8').decode(bytes),
+				(formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(bytes),
 			);
 			const form = new VirtualFormData();
 			for (const [k, v] of params.entries()) {
@@ -2915,7 +2869,9 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 		}
 		if (this.#responseTextCache === null) {
 			this.#responseTextCache = this.#responseBytes
-				? new VirtualTextDecoder('utf-8').decode(this.#responseBytes)
+				? (formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(
+						this.#responseBytes,
+					)
 				: '';
 		}
 		return this.#responseTextCache;
@@ -2959,7 +2915,7 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 			case 'json': {
 				try {
 					this.#responseCache = JSON.parse(
-						new VirtualTextDecoder('utf-8').decode(bytes),
+						(formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(bytes),
 					);
 				} catch {
 					this.#responseCache = null;
