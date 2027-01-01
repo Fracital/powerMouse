@@ -376,6 +376,9 @@ export class VirtualCSSStyleDeclaration {
 // ---------------------------------------------------------------------------
 
 export class VirtualMediaList {
+	get [Symbol.toStringTag](): string {
+		return 'MediaList';
+	}
 	private _items: string[] = [];
 	private _onMutate?: () => void;
 
@@ -465,6 +468,9 @@ function assertRuleIndex(
 }
 
 export abstract class VirtualCSSRule {
+	get [Symbol.toStringTag](): string {
+		return 'CSSRule';
+	}
 	static readonly STYLE_RULE = 1;
 	static readonly CHARSET_RULE = 2;
 	static readonly IMPORT_RULE = 3;
@@ -484,6 +490,9 @@ export abstract class VirtualCSSRule {
 }
 
 export class VirtualCSSStyleRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSStyleRule';
+	}
 	readonly type = VirtualCSSRule.STYLE_RULE;
 	selectorText: string;
 	readonly style: VirtualCSSStyleDeclaration;
@@ -524,6 +533,9 @@ export class VirtualCSSStyleRule extends VirtualCSSRule {
 }
 
 export class VirtualCSSMediaRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSMediaRule';
+	}
 	readonly type = VirtualCSSRule.MEDIA_RULE;
 	readonly media: VirtualMediaList;
 	readonly cssRules: VirtualCSSRule[] = [];
@@ -572,6 +584,9 @@ export class VirtualCSSMediaRule extends VirtualCSSRule {
 }
 
 export class VirtualCSSGenericRule extends VirtualCSSRule {
+	override get [Symbol.toStringTag](): string {
+		return 'CSSRule';
+	}
 	readonly type: number;
 	private _cssText: string;
 
@@ -682,6 +697,9 @@ export interface VirtualCSSStyleSheetInit {
 }
 
 export class VirtualCSSStyleSheet {
+	get [Symbol.toStringTag](): string {
+		return 'CSSStyleSheet';
+	}
 	readonly type = 'text/css';
 	readonly cssRules: VirtualCSSRule[] = [];
 	disabled: boolean;
@@ -1309,6 +1327,9 @@ export function evaluateMediaQueryString(
 }
 
 export class VirtualMediaQueryListEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'MediaQueryListEvent';
+	}
 	readonly media: string;
 	readonly matches: boolean;
 
@@ -1328,6 +1349,9 @@ export type VirtualMediaQueryListListener = (
 ) => void;
 
 export class VirtualMediaQueryList extends VirtualEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'MediaQueryList';
+	}
 	readonly media: string;
 	private _matches: boolean;
 	onchange: VirtualMediaQueryListListener | null = null;
@@ -1415,6 +1439,9 @@ function normalizeFontFamily(family: string): string {
 }
 
 export class VirtualFontFace {
+	get [Symbol.toStringTag](): string {
+		return 'FontFace';
+	}
 	family: string;
 	readonly source: string | ArrayBuffer | ArrayBufferView;
 	style: string;
@@ -1540,6 +1567,9 @@ function extractFontFamiliesFromShorthand(fontSpec: string): string[] {
 }
 
 export class VirtualFontFaceSet extends VirtualEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'FontFaceSet';
+	}
 	private _faces = new Set<VirtualFontFace>();
 	private _status: 'loading' | 'loaded' = 'loaded';
 	private _readyPromise: Promise<VirtualFontFaceSet>;
@@ -1697,6 +1727,9 @@ export interface VirtualIntersectionObserverInit {
 }
 
 export class VirtualIntersectionObserverEntry {
+	get [Symbol.toStringTag](): string {
+		return 'IntersectionObserverEntry';
+	}
 	readonly time: number;
 	readonly rootBounds: VirtualDOMRect | null;
 	readonly boundingClientRect: VirtualDOMRect;
@@ -1833,6 +1866,9 @@ interface ObservedIntersectionState {
 }
 
 export class VirtualIntersectionObserver {
+	get [Symbol.toStringTag](): string {
+		return 'IntersectionObserver';
+	}
 	readonly root: VirtualElement | null;
 	readonly rootMargin: string;
 	readonly scrollMargin: string;
@@ -2021,6 +2057,9 @@ export interface VirtualResizeObserverOptions {
 }
 
 export class VirtualResizeObserverEntry {
+	get [Symbol.toStringTag](): string {
+		return 'ResizeObserverEntry';
+	}
 	readonly target: VirtualElement;
 	readonly contentRect: VirtualDOMRect;
 	readonly borderBoxSize: readonly VirtualResizeObserverSize[];
@@ -2065,6 +2104,9 @@ interface ObservedResizeState {
 }
 
 export class VirtualResizeObserver {
+	get [Symbol.toStringTag](): string {
+		return 'ResizeObserver';
+	}
 	private _callback: VirtualResizeObserverCallback;
 	private _targets = new Map<VirtualElement, ObservedResizeState>();
 
@@ -2175,6 +2217,9 @@ export function createVirtualPerformanceEntry(
 }
 
 export class VirtualPerformanceObserverEntryList {
+	get [Symbol.toStringTag](): string {
+		return 'PerformanceObserverEntryList';
+	}
 	private _entries: VirtualPerformanceEntry[];
 
 	constructor(entries: VirtualPerformanceEntry[]) {
@@ -2222,6 +2267,9 @@ const SUPPORTED_PERFORMANCE_ENTRY_TYPES: readonly string[] = Object.freeze([
 ]);
 
 export class VirtualPerformanceObserver {
+	get [Symbol.toStringTag](): string {
+		return 'PerformanceObserver';
+	}
 	static readonly supportedEntryTypes: readonly string[] =
 		SUPPORTED_PERFORMANCE_ENTRY_TYPES;
 
