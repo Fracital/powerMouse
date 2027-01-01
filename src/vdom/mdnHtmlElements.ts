@@ -5420,11 +5420,141 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 		return tbody;
 	}
 
+	private lastLogicalRow(): VirtualHTMLElement | null {
+		let lastHead: VirtualHTMLElement | null = null;
+		let lastBody: VirtualHTMLElement | null = null;
+		let lastFoot: VirtualHTMLElement | null = null;
+		const children = this.children;
+		for (let i = children.length - 1; i >= 0; i--) {
+			const child = children[i];
+			const tag = child.localName;
+			if (tag === 'tfoot' && lastFoot === null) {
+				const sub = child.children;
+				for (let j = sub.length - 1; j >= 0; j--) {
+					if (sub[j].localName === 'tr') {
+						lastFoot = sub[j] as VirtualHTMLElement;
+						return lastFoot;
+					}
+				}
+			} else if (tag === 'tbody' && lastBody === null) {
+				const sub = child.children;
+				for (let j = sub.length - 1; j >= 0; j--) {
+					if (sub[j].localName === 'tr') {
+						lastBody = sub[j] as VirtualHTMLElement;
+						break;
+					}
+				}
+			} else if (tag === 'tr' && lastBody === null) {
+				lastBody = child as VirtualHTMLElement;
+			} else if (tag === 'thead' && lastHead === null) {
+				const sub = child.children;
+				for (let j = sub.length - 1; j >= 0; j--) {
+					if (sub[j].localName === 'tr') {
+						lastHead = sub[j] as VirtualHTMLElement;
+						break;
+					}
+				}
+			}
+		}
+		return lastFoot ?? lastBody ?? lastHead;
+	}
+
+	private logicalRowAt(target: number): {
+		row: VirtualHTMLElement | null;
+		count: number;
+		last: VirtualHTMLElement | null;
+	} {
+		const children = this.children;
+		let seen = 0;
+		let last: VirtualHTMLElement | null = null;
+		let hasHead = false;
+		let hasFoot = false;
+		for (let i = 0; i < children.length; i++) {
+			const tag = children[i].localName;
+			if (tag === 'thead') hasHead = true;
+			else if (tag === 'tfoot') hasFoot = true;
+		}
+		if (hasHead) {
+			for (let i = 0; i < children.length; i++) {
+				const child = children[i];
+				if (child.localName !== 'thead') continue;
+				const sub = child.children;
+				for (let j = 0; j < sub.length; j++) {
+					const tr = sub[j];
+					if (tr.localName !== 'tr') continue;
+					last = tr as VirtualHTMLElement;
+					if (seen === target) return { row: last, count: seen + 1, last };
+					seen++;
+				}
+			}
+		}
+		for (let i = 0; i < children.length; i++) {
+			const child = children[i];
+			const tag = child.localName;
+			if (tag === 'tbody') {
+				const sub = child.children;
+				for (let j = 0; j < sub.length; j++) {
+					const tr = sub[j];
+					if (tr.localName !== 'tr') continue;
+					last = tr as VirtualHTMLElement;
+					if (seen === target) return { row: last, count: seen + 1, last };
+					seen++;
+				}
+			} else if (tag === 'tr') {
+				last = child as VirtualHTMLElement;
+				if (seen === target) return { row: last, count: seen + 1, last };
+				seen++;
+			}
+		}
+		if (hasFoot) {
+			for (let i = 0; i < children.length; i++) {
+				const child = children[i];
+				if (child.localName !== 'tfoot') continue;
+				const sub = child.children;
+				for (let j = 0; j < sub.length; j++) {
+					const tr = sub[j];
+					if (tr.localName !== 'tr') continue;
+					last = tr as VirtualHTMLElement;
+					if (seen === target) return { row: last, count: seen + 1, last };
+					seen++;
+				}
+			}
+		}
+		return { row: null, count: seen, last };
+	}
+
 	insertRow(index = -1): VirtualHTMLElement {
 		const raw = Number(index);
 		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
-		const allRows = this.rows;
-		if (!Number.isFinite(idx) || idx < -1 || idx > allRows.length) {
+		if (!Number.isFinite(idx) || idx < -1) {
+			throw new DOMException(
+				`Row index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		if (idx === -1) {
+			const tr = createHtmlElementForTag(
+				this.ownerDocument!,
+				'tr',
+			) as VirtualHTMLElement;
+			const last = this.lastLogicalRow();
+			if (last) {
+				last.parentNode!.appendChild(tr);
+				return tr;
+			}
+			const children = this.children;
+			let targetBody: VirtualHTMLElement | null = null;
+			for (let i = children.length - 1; i >= 0; i--) {
+				if (children[i].localName === 'tbody') {
+					targetBody = children[i] as VirtualHTMLElement;
+					break;
+				}
+			}
+			(targetBody ?? this.createTBody()).appendChild(tr);
+			return tr;
+		}
+		const { row, count, last } = this.logicalRowAt(idx);
+		if (!row && idx > count) {
 			throw new DOMException(
 				`Row index ${raw} out of bounds`,
 				'IndexSizeError',
@@ -5434,39 +5564,43 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 			this.ownerDocument!,
 			'tr',
 		) as VirtualHTMLElement;
-		if (allRows.length === 0) {
-			const bodies = this.tBodies;
-			const targetBody =
-				bodies.length > 0 ? bodies[bodies.length - 1] : this.createTBody();
-			targetBody.appendChild(tr);
+		if (row) {
+			row.parentNode!.insertBefore(tr, row);
 			return tr;
 		}
-		if (idx === -1 || idx === allRows.length) {
-			const last = allRows[allRows.length - 1];
+		if (last) {
 			last.parentNode!.appendChild(tr);
 			return tr;
 		}
-		const ref = allRows[idx];
-		ref.parentNode!.insertBefore(tr, ref);
+		const children = this.children;
+		let targetBody: VirtualHTMLElement | null = null;
+		for (let i = children.length - 1; i >= 0; i--) {
+			if (children[i].localName === 'tbody') {
+				targetBody = children[i] as VirtualHTMLElement;
+				break;
+			}
+		}
+		(targetBody ?? this.createTBody()).appendChild(tr);
 		return tr;
 	}
 
 	deleteRow(index: number): void {
 		const raw = Number(index);
 		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
-		const allRows = this.rows;
-		const resolved = idx === -1 ? allRows.length - 1 : idx;
-		if (
-			!Number.isFinite(resolved) ||
-			resolved < 0 ||
-			resolved >= allRows.length
-		) {
+		if (!Number.isFinite(idx) || idx < -1) {
 			throw new DOMException(
 				`Row index ${raw} out of bounds`,
 				'IndexSizeError',
 			);
 		}
-		const target = allRows[resolved];
+		const target =
+			idx === -1 ? this.lastLogicalRow() : this.logicalRowAt(idx).row;
+		if (!target) {
+			throw new DOMException(
+				`Row index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
 		target.parentNode?.removeChild(target);
 	}
 }
