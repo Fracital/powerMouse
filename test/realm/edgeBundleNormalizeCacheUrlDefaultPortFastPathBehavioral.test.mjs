@@ -55,6 +55,8 @@ test('normalizeCacheUrl matches URL parser across default ports, custom ports, h
 			'ws://example.com/socket',
 			'wss://example.com:443/socket',
 			'ftp://example.com/file',
+			'hxyz://example.com:80/foo',
+			'hxyzs://example.com:443/foo',
 			'not-a-url',
 		];
 		for (const raw of cases) {

@@ -241,7 +241,13 @@ export function normalizeCacheUrl(
 				};
 			}
 		}
-	} else if (len > 10 && raw.charCodeAt(0) === 104) {
+	} else if (
+		len > 10 &&
+		raw.charCodeAt(0) === 104 &&
+		raw.charCodeAt(1) === 116 &&
+		raw.charCodeAt(2) === 116 &&
+		raw.charCodeAt(3) === 112
+	) {
 		// Handle explicit default :443 / :80 ports when fastCanonicalOrigin rejects them.
 		const isHttps =
 			raw.charCodeAt(4) === 115 &&
