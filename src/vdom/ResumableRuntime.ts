@@ -486,18 +486,8 @@ export function safeJsonClone(
 		return undefined;
 	}
 
-	if (!seen) seen = new WeakSet<object>();
-	seen.add(obj);
-	try {
-		if (Array.isArray(obj)) {
-			const out: unknown[] = [];
-			const limit = Math.min(obj.length, 512);
-			for (let i = 0; i < limit; i++) {
-				const cloned = safeJsonClone(obj[i], maxDepth - 1, seen);
-				out.push(cloned === undefined ? null : cloned);
-			}
-			return out;
-		}
+	const isArr = Array.isArray(obj);
+	if (!isArr) {
 		if (obj instanceof Date) {
 			const ts = obj.getTime();
 			return Number.isFinite(ts) && Math.abs(ts) <= 8.64e15
@@ -507,6 +497,42 @@ export function safeJsonClone(
 		const tag = Object.prototype.toString.call(obj);
 		if (tag !== '[object Object]') {
 			return undefined;
+		}
+	}
+
+	let added = false;
+	try {
+		if (isArr) {
+			const limit = Math.min(obj.length, 512);
+			const out = new Array<unknown>(limit);
+			for (let i = 0; i < limit; i++) {
+				const item = obj[i];
+				if (item === null || item === undefined) {
+					out[i] = null;
+					continue;
+				}
+				const it = typeof item;
+				if (it === 'boolean' || it === 'string') {
+					out[i] = item;
+					continue;
+				}
+				if (it === 'number') {
+					out[i] = Number.isFinite(item) ? item : null;
+					continue;
+				}
+				if (it !== 'object') {
+					out[i] = null;
+					continue;
+				}
+				if (!added) {
+					if (!seen) seen = new WeakSet<object>();
+					seen.add(obj);
+					added = true;
+				}
+				const cloned = safeJsonClone(item, maxDepth - 1, seen);
+				out[i] = cloned === undefined ? null : cloned;
+			}
+			return out;
 		}
 		const out: Record<string, unknown> = {};
 		const keys = Object.keys(rec);
@@ -519,23 +545,43 @@ export function safeJsonClone(
 			} catch {
 				continue;
 			}
-			const cloned = safeJsonClone(propVal, maxDepth - 1, seen);
-			if (cloned !== undefined) {
-				if (k === '__proto__') {
-					Object.defineProperty(out, k, {
-						value: cloned,
-						writable: true,
-						enumerable: true,
-						configurable: true,
-					});
+			let cloned: unknown;
+			if (propVal === null) {
+				cloned = null;
+			} else if (propVal === undefined) {
+				continue;
+			} else {
+				const pt = typeof propVal;
+				if (pt === 'boolean' || pt === 'string') {
+					cloned = propVal;
+				} else if (pt === 'number') {
+					cloned = Number.isFinite(propVal) ? propVal : null;
+				} else if (pt !== 'object') {
+					continue;
 				} else {
-					out[k] = cloned;
+					if (!added) {
+						if (!seen) seen = new WeakSet<object>();
+						seen.add(obj);
+						added = true;
+					}
+					cloned = safeJsonClone(propVal, maxDepth - 1, seen);
+					if (cloned === undefined) continue;
 				}
+			}
+			if (k === '__proto__') {
+				Object.defineProperty(out, k, {
+					value: cloned,
+					writable: true,
+					enumerable: true,
+					configurable: true,
+				});
+			} else {
+				out[k] = cloned;
 			}
 		}
 		return out;
 	} finally {
-		seen.delete(obj);
+		if (added) seen!.delete(obj);
 	}
 }
 
