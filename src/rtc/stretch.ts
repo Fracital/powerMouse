@@ -169,8 +169,10 @@ export function expandLagOf(history: Float32Array): {
 		const high = Math.min(AT - 1, near + 24);
 		for (let candidate = low; candidate <= high; candidate++) {
 			let sum = 0;
-			for (let k = end - DISTORTION; k < end; k++)
+			for (let k = end - DISTORTION; k < end; k++) {
 				sum += Math.abs(history[k] - history[k - candidate]);
+				if (sum >= least) break;
+			}
 			if (sum < least) {
 				least = sum;
 				lag = candidate;
