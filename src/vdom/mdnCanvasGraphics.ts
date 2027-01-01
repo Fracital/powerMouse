@@ -6498,7 +6498,11 @@ export class VirtualCanvasRenderingContext2D {
 					compOp === 'hard-light' ||
 					compOp === 'soft-light' ||
 					compOp === 'difference' ||
-					compOp === 'exclusion') &&
+					compOp === 'exclusion' ||
+					compOp === 'hue' ||
+					compOp === 'saturation' ||
+					compOp === 'color' ||
+					compOp === 'luminosity') &&
 				alpha >= 0 &&
 				alpha <= 1 &&
 				IS_LITTLE_ENDIAN
@@ -10317,6 +10321,226 @@ export class VirtualCanvasRenderingContext2D {
 		const sbA = b * srcAlpha;
 		const crossX: number[] = [];
 		const crossDir: number[] = [];
+
+		if (
+			compOp === 'hue' ||
+			compOp === 'saturation' ||
+			compOp === 'color' ||
+			compOp === 'luminosity'
+		) {
+			const dstU32 = u32;
+			if (dstU32) {
+				const srN = r / 255;
+				const sgN = g / 255;
+				const sbN = b / 255;
+				const sLum = 0.3 * srN + 0.59 * sgN + 0.11 * sbN;
+				const sSat = Math.max(srN, sgN, sbN) - Math.min(srN, sgN, sbN);
+				let hMid = 1;
+				let hHi = 2;
+				let hSpan = 0;
+				let hMidDiff = 0;
+				if (compOp === 'hue' && sSat > 0) {
+					let lo = 0;
+					let mid = 1;
+					let hi = 2;
+					let vLo = srN;
+					let vMid = sgN;
+					let vHi = sbN;
+					if (vMid < vLo) {
+						const ti = lo;
+						lo = mid;
+						mid = ti;
+						const tv = vLo;
+						vLo = vMid;
+						vMid = tv;
+					}
+					if (vHi < vMid) {
+						const ti = mid;
+						mid = hi;
+						hi = ti;
+						const tv = vMid;
+						vMid = vHi;
+						vHi = tv;
+						if (vMid < vLo) {
+							mid = lo;
+							const tv2 = vLo;
+							vLo = vMid;
+							vMid = tv2;
+						}
+					}
+					hMid = mid;
+					hHi = hi;
+					hSpan = vHi - vLo;
+					hMidDiff = vMid - vLo;
+				}
+				for (let y = yStart; y <= yEnd; y++) {
+					const sy = y + 0.5;
+					crossX.length = 0;
+					crossDir.length = 0;
+					for (let e = 0; e < edgeCount; e++) {
+						const ey0 = edgeY0[e];
+						if (sy >= ey0 && sy < edgeY1[e]) {
+							crossX.push(edgeX0[e] + (sy - ey0) * edgeSlope[e]);
+							crossDir.push(edgeDir[e]);
+						}
+					}
+					const cLen = crossX.length;
+					if (cLen < 2) continue;
+					for (let i = 1; i < cLen; i++) {
+						const kx = crossX[i];
+						const kd = crossDir[i];
+						let j = i - 1;
+						while (j >= 0 && crossX[j] > kx) {
+							crossX[j + 1] = crossX[j];
+							crossDir[j + 1] = crossDir[j];
+							j--;
+						}
+						crossX[j + 1] = kx;
+						crossDir[j + 1] = kd;
+					}
+					let winding = 0;
+					let parity = 0;
+					const rowBase = y * w;
+					for (let i = 0; i < cLen - 1; i++) {
+						winding += crossDir[i];
+						parity ^= 1;
+						const inside = isEvenOdd ? parity === 1 : winding !== 0;
+						if (!inside) continue;
+						const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+						const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+						for (let x = xStart; x <= xEnd; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const dp = dstU32[pIdx];
+							const da = dp >>> 24;
+							if (da === 0) {
+								dstU32[pIdx] = srcAlpha === 0 ? 0 : packed;
+								continue;
+							}
+							const dr = dp & 255;
+							const dg = (dp >>> 8) & 255;
+							const db = (dp >>> 16) & 255;
+							const drN = dr / 255;
+							const dgN = dg / 255;
+							const dbN = db / 255;
+							let r0 = 0;
+							let g0 = 0;
+							let b0 = 0;
+							let targetLum = 0.3 * drN + 0.59 * dgN + 0.11 * dbN;
+							if (compOp === 'hue') {
+								if (hSpan > 0) {
+									const dSat =
+										Math.max(drN, dgN, dbN) - Math.min(drN, dgN, dbN);
+									const midVal = (hMidDiff * dSat) / hSpan;
+									if (hMid === 0) r0 = midVal;
+									else if (hMid === 1) g0 = midVal;
+									else b0 = midVal;
+									if (hHi === 0) r0 = dSat;
+									else if (hHi === 1) g0 = dSat;
+									else b0 = dSat;
+								}
+							} else if (compOp === 'saturation') {
+								let lo = 0;
+								let mid = 1;
+								let hi = 2;
+								let vLo = drN;
+								let vMid = dgN;
+								let vHi = dbN;
+								if (vMid < vLo) {
+									const ti = lo;
+									lo = mid;
+									mid = ti;
+									const tv = vLo;
+									vLo = vMid;
+									vMid = tv;
+								}
+								if (vHi < vMid) {
+									const ti = mid;
+									mid = hi;
+									hi = ti;
+									const tv = vMid;
+									vMid = vHi;
+									vHi = tv;
+									if (vMid < vLo) {
+										mid = lo;
+										const tv2 = vLo;
+										vLo = vMid;
+										vMid = tv2;
+									}
+								}
+								if (vHi > vLo) {
+									const midVal = ((vMid - vLo) * sSat) / (vHi - vLo);
+									if (mid === 0) r0 = midVal;
+									else if (mid === 1) g0 = midVal;
+									else b0 = midVal;
+									if (hi === 0) r0 = sSat;
+									else if (hi === 1) g0 = sSat;
+									else b0 = sSat;
+								}
+							} else if (compOp === 'color') {
+								r0 = srN;
+								g0 = sgN;
+								b0 = sbN;
+							} else {
+								r0 = drN;
+								g0 = dgN;
+								b0 = dbN;
+								targetLum = sLum;
+							}
+							const d = targetLum - (0.3 * r0 + 0.59 * g0 + 0.11 * b0);
+							let cr = r0 + d;
+							let cg = g0 + d;
+							let cb = b0 + d;
+							const l = 0.3 * cr + 0.59 * cg + 0.11 * cb;
+							const n = Math.min(cr, cg, cb);
+							const xMax = Math.max(cr, cg, cb);
+							if (n < 0) {
+								const denom = l - n;
+								cr = l + ((cr - l) * l) / denom;
+								cg = l + ((cg - l) * l) / denom;
+								cb = l + ((cb - l) * l) / denom;
+							}
+							if (xMax > 1) {
+								const denom = xMax - l;
+								cr = l + ((cr - l) * (1 - l)) / denom;
+								cg = l + ((cg - l) * (1 - l)) / denom;
+								cb = l + ((cb - l) * (1 - l)) / denom;
+							}
+							const br = clampUnit(cr) * 255;
+							const bg = clampUnit(cg) * 255;
+							const bb = clampUnit(cb) * 255;
+							if (da === 255) {
+								const nr = clampByte(invSrcA * dr + srcAlpha * br);
+								const ng = clampByte(invSrcA * dg + srcAlpha * bg);
+								const nb = clampByte(invSrcA * db + srcAlpha * bb);
+								dstU32[pIdx] =
+									(0xff000000 | (nb << 16) | (ng << 8) | nr) >>> 0;
+							} else {
+								const dstA = da / 255;
+								const outA = srcAlpha + dstA - srcAlpha * dstA;
+								if (outA <= 0) {
+									dstU32[pIdx] = 0;
+									continue;
+								}
+								const kSrc = srcAlpha * (1 - dstA);
+								const kDst = dstA * invSrcA;
+								const kBoth = srcAlpha * dstA;
+								const nr = clampByte((kSrc * r + kDst * dr + kBoth * br) / outA);
+								const ng = clampByte((kSrc * g + kDst * dg + kBoth * bg) / outA);
+								const nb = clampByte((kSrc * b + kDst * db + kBoth * bb) / outA);
+								dstU32[pIdx] =
+									((clampByte(outA * 255) << 24) |
+										(nb << 16) |
+										(ng << 8) |
+										nr) >>>
+									0;
+							}
+						}
+					}
+				}
+				return;
+			}
+		}
 
 		if (
 			compOp === 'multiply' ||

@@ -116,6 +116,10 @@ test('fill() Porter-Duff _rasterizeFillSolidSpan u32 fast paths match _blendPixe
 		'soft-light',
 		'difference',
 		'exclusion',
+		'hue',
+		'saturation',
+		'color',
+		'luminosity',
 	]) {
 		for (const ga of [0, 0.5, 1]) {
 			for (const clip of [false, true]) {
