@@ -10008,6 +10008,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1826_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1826_1826;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><header><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s326\"></slot></template></header></section>",
+			"<span data-h235=\"&#xD83D;&#xDE46;&#xDFFA;&#x110022;&amp;&lt;&gt;&quot;&apos;\" data-j235=\"\u{00e4}\u{262a}\u{1f646}\"></span>",
+			"<area/><output>126</output><link rel=\"stylesheet\" href=\"https://m.test/b.css\"/><input type=\"week\"/><col/>",
+			"<svg><defs><rect x=\"1\" y=\"1\" width=\"9\" height=\"7\" stroke=\"olive\" fill=\"none\"/></defs></svg>",
+			"<script>const b226=\"</script><plaintext></plaintext>\";</script><style>caption{content:\"</style>\"}</style>",
+			"<textarea><samp>raw226</samp></textarea><title>t326</title><iframe srcdoc=\"<b>i226</b>\"></iframe>",
+			"<picture><source srcset=\"open&#x326",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
