@@ -82,6 +82,7 @@ export type PseudoSelector =
 export interface CompoundSelector {
 	universal: boolean;
 	tag: string | null;
+	rawTag?: string | null;
 	ids: string[];
 	classes: string[];
 	attrs: AttrSelector[];
@@ -595,7 +596,9 @@ class SelectorParser {
 			this.pos++;
 			matchedAny = true;
 		} else if (isIdentStartCode(firstCode) || firstCode === 92) {
-			compound.tag = this.readIdent().toLowerCase();
+			const rawTag = this.readIdent();
+			compound.rawTag = rawTag;
+			compound.tag = rawTag.toLowerCase();
 			matchedAny = true;
 		}
 
@@ -2264,13 +2267,19 @@ export function matchCompound(
 	compound: CompoundSelector,
 	scopeRoot?: SelectorElement | null,
 ): boolean {
-	if (
-		compound.tag !== null &&
-		el.localName !== compound.tag &&
-		(el.localName.length !== compound.tag.length ||
-			el.localName.toLowerCase() !== compound.tag)
-	) {
-		return false;
+	if (compound.tag !== null) {
+		const isXmlDoc =
+			(el as { _ownerDocument?: { _isXML?: boolean } })._ownerDocument
+				?._isXML === true;
+		if (isXmlDoc) {
+			if (el.localName !== (compound.rawTag ?? compound.tag)) return false;
+		} else if (
+			el.localName !== compound.tag &&
+			(el.localName.length !== compound.tag.length ||
+				el.localName.toLowerCase() !== compound.tag)
+		) {
+			return false;
+		}
 	}
 	const ids = compound.ids;
 	const idLen = ids.length;
