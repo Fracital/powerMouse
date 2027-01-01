@@ -2417,7 +2417,21 @@ export function matchSpans(
 			own ? re : new RegExp(re.source, re.flags.replace(/[dgy]/g, '') + 'd')
 		).exec(input);
 		if (!m) return null;
-		return m.indices!.flatMap((r) => r ?? [-1, -1]);
+		const indices = m.indices!;
+		const n = indices.length;
+		const out = new Array<number>(n * 2);
+		for (let i = 0; i < n; i++) {
+			const r = indices[i];
+			const o = i * 2;
+			if (r) {
+				out[o] = r[0];
+				out[o + 1] = r[1];
+			} else {
+				out[o] = -1;
+				out[o + 1] = -1;
+			}
+		}
+		return out;
 	}
 	const prog = programFor(re);
 	return prog ? pikeVM(prog, input) : null;
