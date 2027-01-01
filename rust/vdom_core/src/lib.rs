@@ -13496,6 +13496,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2480_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2480_2480;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<dialog open><form method=\"dialog\"><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s980\"></slot></template></form></dialog>",
+			"<div data-m394=\"&#xD83D;&#xDEB9;&#xDFFF;&#x11008f;&amp;&lt;&gt;&quot;&apos;\" data-n394=\"\u{0185}\u{269b}\u{1f6b9}\"></div>",
+			"<track kind=\"chapters\"/><data value=\"2480\">v980</data><link rel=\"preload\" href=\"/h.css\"/><input type=\"week\"/><meta name=\"format-detection\"/>",
+			"<svg><g><circle cx=\"9\" cy=\"9\" r=\"6\" stroke=\"cyan\" fill=\"none\"/></g></svg>",
+			"<script>const r880=\"</script><noscript></noscript>\";</script><style>caption{content:\"</style>\"}</style>",
+			"<textarea><code>raw880</code></textarea><title>t980</title><iframe srcdoc=\"<span>s880</span>\"></iframe>",
+			"<embed src=\"open&#x980",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
