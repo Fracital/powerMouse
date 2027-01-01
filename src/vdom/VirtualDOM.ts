@@ -2744,7 +2744,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			return node;
 		}
 
-		if (isVirtualDocumentFragmentLike(node)) {
+		if (
+			node.nodeType !== NODE_TYPE.ELEMENT_NODE &&
+			isVirtualDocumentFragmentLike(node)
+		) {
 			const fragChildren = Array.isArray(node._childNodes)
 				? node._childNodes
 				: [];
@@ -2813,24 +2816,31 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				// Emit attach mutations before connectedCallback runs so a
 				// layout-triggered flushMutations() inside connectedCallback
 				// never sees the node still detached on ViewportHost.
-				const connectQueue: VirtualElement[] = [];
+				const connectQueue: VirtualElement[] | null = doc._needsConnectQueue()
+					? []
+					: null;
+				const emitLive = doc._hasLiveMutationSink();
 				doc._insertBatchDepth++;
 				try {
 					for (const child of moving) {
 						doc._prepareSubtreeConnected(child, connectQueue);
-						if (referenceNode) {
-							doc._emitMutation({
-								kind: 'insertBefore',
-								parentId: this.nodeId,
-								childId: child.nodeId,
-								refId: referenceNode.nodeId,
-							});
+						if (emitLive) {
+							if (referenceNode) {
+								doc._emitMutation({
+									kind: 'insertBefore',
+									parentId: this.nodeId,
+									childId: child.nodeId,
+									refId: referenceNode.nodeId,
+								});
+							} else {
+								doc._emitMutation({
+									kind: 'append',
+									parentId: this.nodeId,
+									childId: child.nodeId,
+								});
+							}
 						} else {
-							doc._emitMutation({
-								kind: 'append',
-								parentId: this.nodeId,
-								childId: child.nodeId,
-							});
+							doc._layoutMutationVersion++;
 						}
 						child._hostChildSynced = true;
 					}
@@ -2840,7 +2850,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 						doc._onInsertBatchDone();
 					}
 				}
-				doc._runSubtreeConnectedCallbacks(connectQueue);
+				if (connectQueue && connectQueue.length > 0) {
+					doc._runSubtreeConnectedCallbacks(connectQueue);
+				}
 			}
 
 			if (this instanceof VirtualElement && this._vdomShadowRoot) {
@@ -2938,24 +2950,32 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			// Emit attach mutation before connectedCallback runs so a
 			// layout-triggered flushMutations() inside connectedCallback
 			// never sees a re-attached node still detached on ViewportHost.
-			const connectQueue: VirtualElement[] = [];
+			const connectQueue: VirtualElement[] | null = doc._needsConnectQueue()
+				? []
+				: null;
 			doc._prepareSubtreeConnected(node, connectQueue);
-			if (referenceNode) {
-				doc._emitMutation({
-					kind: 'insertBefore',
-					parentId: this.nodeId,
-					childId: node.nodeId,
-					refId: referenceNode.nodeId,
-				});
+			if (doc._hasLiveMutationSink()) {
+				if (referenceNode) {
+					doc._emitMutation({
+						kind: 'insertBefore',
+						parentId: this.nodeId,
+						childId: node.nodeId,
+						refId: referenceNode.nodeId,
+					});
+				} else {
+					doc._emitMutation({
+						kind: 'append',
+						parentId: this.nodeId,
+						childId: node.nodeId,
+					});
+				}
 			} else {
-				doc._emitMutation({
-					kind: 'append',
-					parentId: this.nodeId,
-					childId: node.nodeId,
-				});
+				doc._layoutMutationVersion++;
 			}
 			node._hostChildSynced = true;
-			doc._runSubtreeConnectedCallbacks(connectQueue);
+			if (connectQueue && connectQueue.length > 0) {
+				doc._runSubtreeConnectedCallbacks(connectQueue);
+			}
 		}
 
 		if (this instanceof VirtualElement && this._vdomShadowRoot) {
@@ -9935,7 +9955,10 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_importNodeInternal<T extends VirtualNode>(node: T, deep = false): T {
-		if (isVirtualDocumentFragmentLike(node)) {
+		if (
+			node.nodeType !== NODE_TYPE.ELEMENT_NODE &&
+			isVirtualDocumentFragmentLike(node)
+		) {
 			const frag = this.createDocumentFragment();
 			if (deep && Array.isArray(node._childNodes)) {
 				const kids = node._childNodes;
@@ -10426,17 +10449,29 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
+	_hasLiveMutationSink(): boolean {
+		return !this.disposed && this.mutationSink !== null;
+	}
+
+	/** @internal */
+	_needsConnectQueue(): boolean {
+		return (
+			!this.disposed &&
+			Boolean(this.customElementHooks?.onConnected || this._onAdSlotCandidate)
+		);
+	}
+
+	/** @internal */
 	_prepareSubtreeConnected(
 		node: VirtualNode,
-		connectQueue: VirtualElement[],
+		connectQueue: VirtualElement[] | null,
 	): void {
-		this.pendingRemovedFromHost.delete(node);
 		this._connectSubtreeNodes(node, connectQueue);
 	}
 
 	/** @internal */
 	_runSubtreeConnectedCallbacks(connectQueue: VirtualElement[]): void {
-		if (!this.disposed) {
+		if (!this.disposed && connectQueue.length > 0) {
 			for (let i = 0; i < connectQueue.length; i++) {
 				const el = connectQueue[i];
 				if (!el.isConnected) continue;
@@ -10448,16 +10483,22 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_onSubtreeConnected(node: VirtualNode): void {
-		const connectQueue: VirtualElement[] = [];
+		const connectQueue: VirtualElement[] | null = this._needsConnectQueue()
+			? []
+			: null;
 		this._connectSubtreeNodes(node, connectQueue);
-		this._runSubtreeConnectedCallbacks(connectQueue);
+		if (connectQueue && connectQueue.length > 0) {
+			this._runSubtreeConnectedCallbacks(connectQueue);
+		}
 	}
 
 	private _connectSubtreeNodes(
 		node: VirtualNode,
-		connectQueue: VirtualElement[],
+		connectQueue: VirtualElement[] | null,
 	): void {
-		this.pendingRemovedFromHost.delete(node);
+		if (this.pendingRemovedFromHost.size > 0) {
+			this.pendingRemovedFromHost.delete(node);
+		}
 		this.promoteNodeToConnected(node);
 		const recreate = node._needsHostRecreate;
 		if (recreate) {
@@ -10493,27 +10534,30 @@ export class VirtualDocument extends VirtualNode {
 				});
 			}
 		}
-		const inLight = node._isInLightDocument();
-		if (node instanceof VirtualElement && inLight) {
-			const id = node.id;
-			if (id) this._updateIdIndex(node, null, id);
-			if (node.localName === 'base' && node.hasAttribute('href')) {
-				this._baseElementDirty = true;
-			}
-		}
-		if (node instanceof VirtualElement && !this.disposed) {
-			if (recreate) {
-				const reconnectHooks = docReconnectHooks.get(this);
-				if (reconnectHooks) {
-					reconnectHooks.onObserveReconnect?.(node);
-					if (node.localName === 'video' || node.localName === 'audio') {
-						reconnectHooks.onMediaReconnect?.(node);
-					}
+		if (node instanceof VirtualElement) {
+			if (node._isInLightDocument()) {
+				const id = node.id;
+				if (id) this._updateIdIndex(node, null, id);
+				if (node.localName === 'base' && node.hasAttribute('href')) {
+					this._baseElementDirty = true;
 				}
 			}
-			// Queue parent before shadow and light descendants so connectedCallback
-			// runs in tree order (matching HTML Custom Elements spec & Lit context).
-			connectQueue.push(node);
+			if (!this.disposed) {
+				if (recreate) {
+					const reconnectHooks = docReconnectHooks.get(this);
+					if (reconnectHooks) {
+						reconnectHooks.onObserveReconnect?.(node);
+						if (node.localName === 'video' || node.localName === 'audio') {
+							reconnectHooks.onMediaReconnect?.(node);
+						}
+					}
+				}
+				if (connectQueue !== null) {
+					// Queue parent before shadow and light descendants so connectedCallback
+					// runs in tree order (matching HTML Custom Elements spec & Lit context).
+					connectQueue.push(node);
+				}
+			}
 		}
 		if (node._childNodes.length > 0) {
 			for (let i = 0; i < node._childNodes.length; i++) {
