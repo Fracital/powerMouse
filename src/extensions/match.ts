@@ -5,7 +5,7 @@
 const SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp', 'file']);
 const ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
 const ALL_URLS_RE = /^(https?|wss?|ftp|file):\/\//;
-const PATTERN_RE = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)?$/;
+const PATTERN_RE = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)$/;
 const GLOB_TOKEN_RE = /[.+?^${}()|[\]\\*]/g;
 const globToken = (c: string) =>
 	c === '*' ? '.*' : c === '?' ? '.' : '\\' + c;
@@ -50,7 +50,7 @@ export function patternToRegExp(pattern: string): RegExp | null {
 			} else if (host.includes('*')) hostRe = null;
 			else hostRe = `${escape(host)}(?::\\d+)?`;
 			if (hostRe !== null) {
-				const path = (parts[3] ?? '/').split('*').map(escape).join('.*');
+				const path = parts[3].split('*').map(escape).join('.*');
 				result = new RegExp(`^(?:${scheme}):\\/\\/${hostRe}${path}$`);
 			}
 		}
