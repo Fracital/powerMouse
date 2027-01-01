@@ -1060,13 +1060,15 @@ export function tabsApi(ctx: Context) {
 		if (!tab) throw new ApiError('No active tab.');
 		return tab.id;
 	};
-	const resolve = (url: string) =>
-		/^[a-z][a-z0-9+.-]*:/i.test(url)
-			? url.replace(
-					/^chrome-extension:\/\/([a-p]{32})\//,
-					'https://$1.invalid/',
-				)
-			: new URL(url, ctx.url).href;
+	const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+	const EXT_URL_RE = /^chrome-extension:\/\/([a-p]{32})\//;
+	const resolve = (url: string) => {
+		if (url.startsWith('chrome-extension://')) {
+			return url.replace(EXT_URL_RE, 'https://$1.invalid/');
+		}
+		if (SCHEME_RE.test(url)) return url;
+		return new URL(url, ctx.url).href;
+	};
 	const legacy = (
 		run: (tabId: number, details: Record<string, unknown>) => unknown,
 	) =>
