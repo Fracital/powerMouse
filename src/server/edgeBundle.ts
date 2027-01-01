@@ -176,6 +176,7 @@ function isSafeCacheTail(raw: string, start: number, end: number): boolean {
 			c >= 127 ||
 			c === 34 || // "
 			c === 37 || // %
+			c === 39 || // '
 			c === 60 || // <
 			c === 62 || // >
 			c === 92 || // \

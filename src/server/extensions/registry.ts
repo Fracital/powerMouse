@@ -450,8 +450,81 @@ const INJECTING = ['scripting', 'tabs', 'activeTab'];
 /** how long a navigation the host announced waits for its request */
 const EXPECTED_MS = 5000;
 
+/** fast path for canonical http/https URLs with no fragment normalization needed */
+function fastHttpStripHash(url: string): string | null {
+	const len = url.length;
+	let start: number;
+	if (len > 8 && url.startsWith('https://')) start = 8;
+	else if (len > 7 && url.startsWith('http://')) start = 7;
+	else return null;
+	let i = start;
+	let lastDot = start - 1;
+	while (i < len) {
+		const c = url.charCodeAt(i);
+		if (c === 47) break;
+		if (c === 46) {
+			if (i === lastDot + 1) return null;
+			lastDot = i;
+		} else if (!(
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			(c === 45 && i !== lastDot + 1)
+		))
+			return null;
+		if (
+			c === 45 &&
+			i === lastDot + 4 &&
+			url.charCodeAt(i - 3) === 120 &&
+			url.charCodeAt(i - 2) === 110 &&
+			url.charCodeAt(i - 1) === 45
+		)
+			return null;
+		i++;
+	}
+	if (
+		i === start ||
+		i === len ||
+		url.charCodeAt(i - 1) === 46 ||
+		url.charCodeAt(i - 1) === 45
+	)
+		return null;
+	let hash = -1;
+	for (let j = i; j < len; j++) {
+		const c = url.charCodeAt(j);
+		if (c === 35) {
+			hash = j;
+			break;
+		}
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		)
+			return null;
+		if (c === 46 && url.charCodeAt(j - 1) === 47) {
+			const next = j + 1 < len ? url.charCodeAt(j + 1) : 0;
+			if (next === 0 || next === 47 || next === 63 || next === 35) return null;
+			if (next === 46) {
+				const after = j + 2 < len ? url.charCodeAt(j + 2) : 0;
+				if (after === 0 || after === 47 || after === 63 || after === 35)
+					return null;
+			}
+		}
+	}
+	return hash === -1 ? url : url.slice(0, hash);
+}
+
 /** a navigation's URL as the worker sees it, without its fragment */
 function navigationKey(url: string): string {
+	const fast = fastHttpStripHash(url);
+	if (fast !== null) return fast;
 	try {
 		const parsed = new URL(url);
 		parsed.hash = '';
