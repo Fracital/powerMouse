@@ -2291,7 +2291,7 @@ export function namespaceCustomPropertiesInValue(
 ): string {
 	if (value.indexOf('--') < 0 || value.indexOf('(') < 0) return value;
 	const fullPrefix = `--${prefix}-`;
-	const parts: string[] = [];
+	let out = '';
 	const len = value.length;
 	let lastCopy = 0;
 	let i = 0;
@@ -2337,13 +2337,9 @@ export function namespaceCustomPropertiesInValue(
 					j++;
 				}
 				if (j - nameStart > 2) {
-					const propName = value.slice(nameStart, j);
-					if (!propName.startsWith(fullPrefix)) {
-						parts.push(
-							value.slice(lastCopy, nameStart),
-							`${fullPrefix}${propName.slice(2)}`,
-						);
-						lastCopy = j;
+					if (!value.startsWith(fullPrefix, nameStart)) {
+						out += value.slice(lastCopy, nameStart) + fullPrefix;
+						lastCopy = nameStart + 2;
 					}
 				}
 				i = j;
@@ -2353,9 +2349,8 @@ export function namespaceCustomPropertiesInValue(
 		i++;
 	}
 
-	if (parts.length === 0) return value;
-	if (lastCopy < len) parts.push(value.slice(lastCopy));
-	return parts.join('');
+	if (lastCopy === 0) return value;
+	return lastCopy < len ? out + value.slice(lastCopy) : out;
 }
 
 function isCustomPropIdentCode(c: number): boolean {
@@ -4294,8 +4289,7 @@ export function scopeCSS(
 			if (
 				scopeRemUnits &&
 				value.length >= 4 &&
-				(value.indexOf('r') >= 0 || value.indexOf('R') >= 0) &&
-				REM_UNIT_HINT_RE.test(value)
+				(value.indexOf('r') >= 0 || value.indexOf('R') >= 0)
 			) {
 				value = scopeRemUnitsInValue(value);
 			}
