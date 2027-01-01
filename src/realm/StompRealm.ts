@@ -4496,6 +4496,12 @@ function parseModuleExports(source: string): {
 	code: string;
 	reexports: ParsedReexport[];
 } {
+	if (!source.includes('export')) {
+		return {
+			code: `(function(__stomp_exports__) {\n'use strict';\n${source}\n\nreturn __stomp_exports__;\n})(Object.create(null))`,
+			reexports: [],
+		};
+	}
 	const exportedNames: Array<{ local: string; exported: string }> = [];
 	const reexports: ParsedReexport[] = [];
 	let body = source;
