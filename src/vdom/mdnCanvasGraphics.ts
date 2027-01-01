@@ -6505,7 +6505,7 @@ export class VirtualCanvasRenderingContext2D {
 			}
 			const buf = this.canvas.getPixelBuffer();
 			if (
-				allOpaque &&
+				(allOpaque || stopCount === 2) &&
 				(buf.byteOffset & 3) === 0 &&
 				(buf.byteLength & 3) === 0
 			) {
@@ -9745,6 +9745,25 @@ export class VirtualCanvasRenderingContext2D {
 		const gFullAlpha = gradAlpha === 1;
 		const gInvGa = 1 - gradAlpha;
 		const gGaByte = clampByte(gradAlpha * 255);
+		let gTwoStopAlpha = false;
+		let gO0 = 0;
+		let gO1 = 0;
+		let gInvSpan01 = 0;
+		let gR0 = 0;
+		let gG0 = 0;
+		let gB0 = 0;
+		let gA0 = 0;
+		let gR1 = 0;
+		let gG1 = 0;
+		let gB1 = 0;
+		let gDrS = 0;
+		let gDgS = 0;
+		let gDbS = 0;
+		let gDaS = 0;
+		let gA0Clamped = 0;
+		let gA1Clamped = 0;
+		let gP0 = 0;
+		let gP1 = 0;
 		if (linearGrad) {
 			const buf = this.canvas.getPixelBuffer();
 			dstU32 = new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2);
@@ -9754,6 +9773,39 @@ export class VirtualCanvasRenderingContext2D {
 			const ls = gStops[gStopCount - 1];
 			gFirstOff = fs.offset;
 			gLastOff = ls.offset;
+			if (gStopCount === 2 && (fs.color.a !== 1 || ls.color.a !== 1)) {
+				gTwoStopAlpha = true;
+				gO0 = fs.offset;
+				gO1 = ls.offset;
+				const span01 = gO1 - gO0;
+				gInvSpan01 = span01 > 0 ? 1 / span01 : 0;
+				gR0 = fs.color.r;
+				gG0 = fs.color.g;
+				gB0 = fs.color.b;
+				gA0 = fs.color.a * gradAlpha;
+				gR1 = ls.color.r;
+				gG1 = ls.color.g;
+				gB1 = ls.color.b;
+				const gA1 = ls.color.a * gradAlpha;
+				gDrS = gR1 - gR0;
+				gDgS = gG1 - gG0;
+				gDbS = gB1 - gB0;
+				gDaS = gA1 - gA0;
+				gA0Clamped = clampUnit(gA0);
+				gA1Clamped = clampUnit(gA1);
+				gP0 =
+					((clampByte(gA0Clamped * 255) << 24) |
+						((gB0 & 255) << 16) |
+						((gG0 & 255) << 8) |
+						(gR0 & 255)) >>>
+					0;
+				gP1 =
+					((clampByte(gA1Clamped * 255) << 24) |
+						((gB1 & 255) << 16) |
+						((gG1 & 255) << 8) |
+						(gR1 & 255)) >>>
+					0;
+			}
 			gFirstPacked =
 				((gGaByte << 24) |
 					((fs.color.b & 255) << 16) |
@@ -9843,7 +9895,91 @@ export class VirtualCanvasRenderingContext2D {
 				if (!inside) continue;
 				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
 				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
-				if (dstU32 && gStops) {
+				if (dstU32 && gStops && gTwoStopAlpha) {
+					const py = y + 0.5;
+					const baseT = (py - gy0) * gdy;
+					const dyR = py - gry1;
+					const dyRSq = dyR * dyR;
+					const dyC = py - gcy;
+					for (let x = xStart; x <= xEnd; x++) {
+						const pIdx = rowBase + x;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const px = x + 0.5;
+						let rawT: number;
+						if (gKind === 'linear') {
+							rawT = gLenSq > 0 ? ((px - gx0) * gdx + baseT) / gLenSq : 0;
+						} else if (gKind === 'radial') {
+							const dxR = px - grx1;
+							const dist = Math.sqrt(dxR * dxR + dyRSq);
+							rawT = gdr !== 0 ? (dist - gr0) * gInvDr : dist <= gr1 ? 0 : 1;
+						} else {
+							const rawAngle =
+								(Math.atan2(dyC, px - gcx) - gStartAngle) % gTwoPi;
+							rawT = (rawAngle < 0 ? rawAngle + gTwoPi : rawAngle) * gInvTwoPi;
+						}
+						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+						let r: number;
+						let g: number;
+						let bl: number;
+						let srcA: number;
+						let packed: number;
+						if (t <= gO0) {
+							r = gR0;
+							g = gG0;
+							bl = gB0;
+							srcA = gA0Clamped;
+							packed = gP0;
+						} else if (t >= gO1) {
+							r = gR1;
+							g = gG1;
+							bl = gB1;
+							srcA = gA1Clamped;
+							packed = gP1;
+						} else {
+							const f = (t - gO0) * gInvSpan01;
+							r = (gR0 + gDrS * f + 0.5) | 0;
+							g = (gG0 + gDgS * f + 0.5) | 0;
+							bl = (gB0 + gDbS * f + 0.5) | 0;
+							srcA = clampUnit(gA0 + gDaS * f);
+							packed =
+								((clampByte(srcA * 255) << 24) |
+									((bl & 255) << 16) |
+									((g & 255) << 8) |
+									(r & 255)) >>>
+								0;
+						}
+						if (srcA <= 0) continue;
+						const dp = dstU32[pIdx];
+						const da = dp >>> 24;
+						if (srcA >= 1 || da === 0) {
+							dstU32[pIdx] = packed;
+						} else if (da === 255) {
+							const invA = 1 - srcA;
+							const outR = (r * srcA + (dp & 255) * invA + 0.5) | 0;
+							const outG = (g * srcA + ((dp >>> 8) & 255) * invA + 0.5) | 0;
+							const outB = (bl * srcA + ((dp >>> 16) & 255) * invA + 0.5) | 0;
+							dstU32[pIdx] = (0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
+						} else {
+							const dstA = da / 255;
+							const dstW = dstA * (1 - srcA);
+							const outA = srcA + dstW;
+							const invOutA = 1 / outA;
+							const outR = clampByte((r * srcA + (dp & 255) * dstW) * invOutA);
+							const outG = clampByte(
+								(g * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+							);
+							const outB = clampByte(
+								(bl * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
+							);
+							dstU32[pIdx] =
+								((clampByte(outA * 255) << 24) |
+									(outB << 16) |
+									(outG << 8) |
+									outR) >>>
+								0;
+						}
+					}
+				} else if (dstU32 && gStops) {
 					const py = y + 0.5;
 					const baseT = (py - gy0) * gdy;
 					const dyR = py - gry1;
