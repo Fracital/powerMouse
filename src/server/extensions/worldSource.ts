@@ -486,21 +486,36 @@ export function worldModule(source: string, url: string): string {
 	/** the names a declaration's binding pattern declares, from `at` to `end` */
 	const declared = (from: number, end: number): string[] => {
 		const names: string[] = [];
+		const containers: string[] = [];
 		let level = 0;
 		let skipping = false;
 		let skipLevel = 0;
+		let computedLevel = -1;
 		for (let at = from; at <= end; at++) {
 			const token = tokens[at];
 			const text = token.kind === 'p' ? token.text : '';
 			if (text === '(' || text === '[' || text === '{') {
+				if (
+					text === '[' &&
+					computedLevel === -1 &&
+					containers[containers.length - 1] === '{'
+				) {
+					const prev = tokens[at - 1];
+					if (prev?.kind === 'p' && (prev.text === '{' || prev.text === ','))
+						computedLevel = level + 1;
+				}
+				containers.push(text);
 				level++;
 				continue;
 			}
 			if (text === ')' || text === ']' || text === '}') {
+				containers.pop();
 				level--;
+				if (computedLevel !== -1 && level < computedLevel) computedLevel = -1;
 				if (skipping && level < skipLevel) skipping = false;
 				continue;
 			}
+			if (computedLevel !== -1) continue;
 			if (skipping) {
 				if (text === ',' && level === skipLevel) skipping = false;
 				continue;
