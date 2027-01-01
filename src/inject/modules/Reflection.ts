@@ -314,7 +314,11 @@ export default class ReflectionModule extends Module<Client> {
 						break;
 					}
 				if (!any) return Reflect.apply(target, that, args);
-				const to = args[0];
+				if (args[0] === null || args[0] === undefined)
+					throw new global.TypeError(
+						'Cannot convert undefined or null to object',
+					);
+				const to = global.Object(args[0]);
 				for (let i = 1; i < args.length; i++) {
 					const source = args[i];
 					if (source === null || source === undefined) continue;
