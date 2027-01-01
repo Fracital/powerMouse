@@ -3295,52 +3295,102 @@ export class VirtualCanvasPattern {
 	readonly source: VirtualCanvasPixelSource;
 	readonly repetition: string;
 	private _transform: VirtualDOMMatrix = new VirtualDOMMatrix();
+	private _invA = 1;
+	private _invB = 0;
+	private _invC = 0;
+	private _invD = 1;
+	private _invE = 0;
+	private _invF = 0;
+	private _isIdentity = true;
+	private _repeatX: boolean;
+	private _repeatY: boolean;
+	private _sampleOut: RGBA = { r: 0, g: 0, b: 0, a: 0 };
 
 	constructor(source: VirtualCanvasPixelSource, repetition: string) {
 		this.source = source;
 		this.repetition = repetition || 'repeat';
+		this._repeatX =
+			this.repetition === 'repeat' || this.repetition === 'repeat-x';
+		this._repeatY =
+			this.repetition === 'repeat' || this.repetition === 'repeat-y';
 	}
 
 	setTransform(matrix?: VirtualDOMMatrixInit): void {
 		this._transform = matrix
 			? new VirtualDOMMatrix(matrix)
 			: new VirtualDOMMatrix();
+		const inv = this._transform.inverse();
+		this._invA = inv.a;
+		this._invB = inv.b;
+		this._invC = inv.c;
+		this._invD = inv.d;
+		this._invE = inv.e;
+		this._invF = inv.f;
+		this._isIdentity =
+			inv.a === 1 &&
+			inv.b === 0 &&
+			inv.c === 0 &&
+			inv.d === 1 &&
+			inv.e === 0 &&
+			inv.f === 0;
 	}
 
 	sample(x: number, y: number): RGBA {
+		const out = this._sampleOut;
 		const w = this.source.width;
 		const h = this.source.height;
-		if (w <= 0 || h <= 0) return { r: 0, g: 0, b: 0, a: 0 };
-		const inv = this._transform.inverse();
-		const pt = inv.transformPoint({ x, y });
-		if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
-			return { r: 0, g: 0, b: 0, a: 0 };
+		if (w <= 0 || h <= 0) {
+			out.r = 0;
+			out.g = 0;
+			out.b = 0;
+			out.a = 0;
+			return out;
 		}
-		let sx = Math.floor(pt.x);
-		let sy = Math.floor(pt.y);
+		const px = this._isIdentity ? x : this._invA * x + this._invC * y + this._invE;
+		const py = this._isIdentity ? y : this._invB * x + this._invD * y + this._invF;
+		if (!Number.isFinite(px) || !Number.isFinite(py)) {
+			out.r = 0;
+			out.g = 0;
+			out.b = 0;
+			out.a = 0;
+			return out;
+		}
+		let sx = Math.floor(px);
+		let sy = Math.floor(py);
 		if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
-			return { r: 0, g: 0, b: 0, a: 0 };
+			out.r = 0;
+			out.g = 0;
+			out.b = 0;
+			out.a = 0;
+			return out;
 		}
 
-		if (this.repetition === 'repeat' || this.repetition === 'repeat-x') {
+		if (this._repeatX) {
 			sx = ((sx % w) + w) % w;
 		} else if (sx < 0 || sx >= w) {
-			return { r: 0, g: 0, b: 0, a: 0 };
+			out.r = 0;
+			out.g = 0;
+			out.b = 0;
+			out.a = 0;
+			return out;
 		}
-		if (this.repetition === 'repeat' || this.repetition === 'repeat-y') {
+		if (this._repeatY) {
 			sy = ((sy % h) + h) % h;
 		} else if (sy < 0 || sy >= h) {
-			return { r: 0, g: 0, b: 0, a: 0 };
+			out.r = 0;
+			out.g = 0;
+			out.b = 0;
+			out.a = 0;
+			return out;
 		}
 
 		const buf = this.source.getPixelBuffer();
 		const idx = (sy * w + sx) * 4;
-		return {
-			r: buf[idx],
-			g: buf[idx + 1],
-			b: buf[idx + 2],
-			a: buf[idx + 3] / 255,
-		};
+		out.r = buf[idx];
+		out.g = buf[idx + 1];
+		out.b = buf[idx + 2];
+		out.a = buf[idx + 3] / 255;
+		return out;
 	}
 }
 
