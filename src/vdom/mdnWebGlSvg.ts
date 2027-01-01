@@ -6707,9 +6707,38 @@ export class VirtualSVGPreserveAspectRatio {
 	static readonly SVG_MEETORSLICE_MEET = 1;
 	static readonly SVG_MEETORSLICE_SLICE = 2;
 
-	align: number =
+	private _align: number =
 		VirtualSVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID;
-	meetOrSlice: number = VirtualSVGPreserveAspectRatio.SVG_MEETORSLICE_MEET;
+	private _meetOrSlice: number =
+		VirtualSVGPreserveAspectRatio.SVG_MEETORSLICE_MEET;
+
+	get align(): number {
+		return this._align;
+	}
+
+	set align(value: number) {
+		const v = Number(value);
+		if (!Number.isInteger(v) || v < 1 || v > 10) {
+			throw new TypeError(
+				`Failed to set the 'align' property on 'SVGPreserveAspectRatio': The value provided (${value}) is invalid.`,
+			);
+		}
+		this._align = v;
+	}
+
+	get meetOrSlice(): number {
+		return this._meetOrSlice;
+	}
+
+	set meetOrSlice(value: number) {
+		const v = Number(value);
+		if (!Number.isInteger(v) || v < 1 || v > 2) {
+			throw new TypeError(
+				`Failed to set the 'meetOrSlice' property on 'SVGPreserveAspectRatio': The value provided (${value}) is invalid.`,
+			);
+		}
+		this._meetOrSlice = v;
+	}
 }
 
 export class VirtualSVGAnimatedPreserveAspectRatio {
