@@ -1208,6 +1208,25 @@ function isValidDirValue(raw: string): boolean {
 	return raw === 'ltr' || raw === 'rtl' || raw === 'auto';
 }
 
+function cloneClonableShadowRoot(
+	source: VirtualElement,
+	target: VirtualElement,
+): void {
+	const sr = source._vdomShadowRoot;
+	if (!sr?.clonable) return;
+	const clonedSr = target.attachShadow({
+		mode: sr.mode,
+		delegatesFocus: sr.delegatesFocus,
+		slotAssignment: sr.slotAssignment,
+		clonable: true,
+		serializable: sr.serializable,
+		_declarative: sr._declarative,
+	});
+	for (const srChild of sr.childNodes) {
+		clonedSr.appendChild(srChild.cloneNode(true));
+	}
+}
+
 export class VirtualHTMLElement extends VirtualElement {
 	get [Symbol.toStringTag](): string {
 		return 'HTMLElement';
@@ -1627,6 +1646,7 @@ export class VirtualHTMLElement extends VirtualElement {
 			clone.setAttribute(k, v);
 		}
 		if (deep) {
+			cloneClonableShadowRoot(this, clone);
 			for (const child of this.childNodes) {
 				clone.appendChild(child.cloneNode(true));
 			}
@@ -6701,6 +6721,7 @@ export class VirtualSVGElement extends VirtualElement {
 			clone.setAttribute(k, v);
 		}
 		if (deep) {
+			cloneClonableShadowRoot(this, clone);
 			for (const child of this.childNodes) {
 				clone.appendChild(child.cloneNode(true));
 			}
