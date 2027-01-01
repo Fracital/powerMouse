@@ -24963,4 +24963,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave3300_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x3300_3300;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 2203) + 1;
+			let b = (next() % 1951) + 1;
+			let programs = [
+				format!("function cf3300_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1657 === 0) s += k; else continue; }} return s + {a}; }} cf3300_{i}({b});"),
+				format!("function cl3300_{i}(x = {a}) {{ let g = (y) => x * 1657 + y + {b}; return g(1658); }} cl3300_{i}();"),
+				format!("function tb3300_{i}() {{ let u = new Uint8Array([{a}, {b}]); try {{ if ({a} > 1950) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb3300_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad3300_{i}() {{ let {{ v250 = {a} = {{ v250: {b} /* trunc")
+				} else {
+					format!("function ds3300_{i}() {{ let {{ v250, w251: wv }} = {{ v250: {a}, w251: {b} }}; let [y251, z251] = [v250 + 862, wv + 863]; return y251 * z251; }} ds3300_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w3300_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
