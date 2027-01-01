@@ -674,19 +674,16 @@ export function virtualAtob(data: string): string {
 	if (cleaned.length === 0) return '';
 	const bytes = decodeBase64(cleaned);
 	const len = bytes.length;
-	if (len <= 4096) {
-		let out = '';
-		for (let i = 0; i < len; i += 256) {
-			const end = Math.min(i + 256, len);
-			const slice = bytes.subarray(i, end);
-			out += String.fromCharCode(...slice);
-		}
-		return out;
+	if (len <= 8192) {
+		return String.fromCharCode.apply(null, bytes as unknown as number[]);
 	}
 	const chunks: string[] = [];
-	for (let i = 0; i < len; i += 0x8000) {
+	for (let i = 0; i < len; i += 8192) {
 		chunks.push(
-			String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, len))),
+			String.fromCharCode.apply(
+				null,
+				bytes.subarray(i, Math.min(i + 8192, len)) as unknown as number[],
+			),
 		);
 	}
 	return chunks.join('');
