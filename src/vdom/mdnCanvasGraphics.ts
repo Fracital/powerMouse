@@ -14643,6 +14643,17 @@ export class VirtualCanvasRenderingContext2D {
 		const startAngle = grad && kind === 'conic' ? grad.params[0] : 0;
 		const gcx = grad && kind === 'conic' ? grad.params[1] : 0;
 		const gcy = grad && kind === 'conic' ? grad.params[2] : 0;
+		const gradOpCode =
+			gradMultiLut && op === 'multiply'
+				? 0
+				: gradMultiLut && op === 'screen'
+					? 1
+					: gradMultiLut && op === 'overlay'
+						? 2
+						: -1;
+		const linScale = gLenSq > 0 ? 255 / gLenSq : 0;
+		const radScale = gdr !== 0 ? 255 / gdr : 0;
+		const conicScale = 255 / twoPi;
 		for (let py = yStart; py <= yEnd; py++) {
 			const sy = py + 0.5;
 			crossX.length = 0;
@@ -14765,6 +14776,39 @@ export class VirtualCanvasRenderingContext2D {
 						if (sx === patW) sx = 0;
 					}
 				} else if (grad && stops && first && last) {
+					if (gradMultiLut && gradOpCode >= 0) {
+						this._fillGradMultiLutOpSpan(
+							dstU32,
+							dstRow,
+							xs,
+							xe,
+							sy,
+							kind,
+							gradOpCode,
+							gradMultiLut,
+							gradAllOpaque,
+							ga,
+							patGaScale,
+							clipMask,
+							gx0,
+							gy0,
+							gdx,
+							gdy,
+							linScale,
+							gr0,
+							grx1,
+							gry1,
+							gr1,
+							gdr,
+							radScale,
+							startAngle,
+							gcx,
+							gcy,
+							twoPi,
+							conicScale,
+						);
+						continue;
+					}
 					for (let px = xs; px <= xe; px++) {
 						const pIdx = dstRow + px;
 						if (clipMask && clipMask[pIdx] === 0) continue;
@@ -14828,6 +14872,148 @@ export class VirtualCanvasRenderingContext2D {
 			}
 		}
 		return true;
+	}
+
+	private _fillGradMultiLutOpSpan(
+		dstU32: Uint32Array,
+		rowBase: number,
+		xs: number,
+		xe: number,
+		sy: number,
+		kind: string,
+		opCode: number,
+		lut: Uint32Array,
+		allOpaque: boolean,
+		ga: number,
+		gaScale: number,
+		clipMask: Uint8Array | null,
+		gx0: number,
+		gy0: number,
+		gdx: number,
+		gdy: number,
+		linScale: number,
+		gr0: number,
+		grx1: number,
+		gry1: number,
+		gr1: number,
+		gdr: number,
+		radScale: number,
+		startAngle: number,
+		gcx: number,
+		gcy: number,
+		twoPi: number,
+		conicScale: number,
+	): void {
+		const inv255 = 1 / 255;
+		const fullGa = ga === 1;
+		const linRow = (sy - gy0) * gdy;
+		const dyR = sy - gry1;
+		const dyRSq = dyR * dyR;
+		const dyC = sy - gcy;
+		for (let px = xs; px <= xe; px++) {
+			const pIdx = rowBase + px;
+			if (clipMask && clipMask[pIdx] === 0) continue;
+			const cx = px + 0.5;
+			let ti: number;
+			if (kind === 'linear') {
+				ti = linScale > 0 ? ((cx - gx0) * gdx + linRow) * linScale : 0;
+			} else if (kind === 'radial') {
+				const dxR = cx - grx1;
+				const dist = Math.sqrt(dxR * dxR + dyRSq);
+				ti = gdr !== 0 ? (dist - gr0) * radScale : dist <= gr1 ? 0 : 255;
+			} else {
+				let raw = Math.atan2(dyC, cx - gcx) - startAngle;
+				while (raw < 0) raw += twoPi;
+				while (raw >= twoPi) raw -= twoPi;
+				ti = raw * conicScale;
+			}
+			const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+			const saByte = allOpaque ? 255 : sp >>> 24;
+			const srcA = allOpaque ? ga : saByte * gaScale;
+			if (srcA <= 0) continue;
+			const dp = dstU32[pIdx];
+			const da = dp >>> 24;
+			const sr = sp & 255;
+			const sg = (sp >>> 8) & 255;
+			const sb = (sp >>> 16) & 255;
+			if (allOpaque && fullGa && da === 255) {
+				const dr = dp & 255;
+				const dg = (dp >>> 8) & 255;
+				const db = (dp >>> 16) & 255;
+				let r: number;
+				let g: number;
+				let b: number;
+				if (opCode === 0) {
+					r = (sr * dr * inv255 + 0.5) | 0;
+					g = (sg * dg * inv255 + 0.5) | 0;
+					b = (sb * db * inv255 + 0.5) | 0;
+				} else if (opCode === 1) {
+					r = clampByte(255 - (255 - sr) * (255 - dr) * inv255);
+					g = clampByte(255 - (255 - sg) * (255 - dg) * inv255);
+					b = clampByte(255 - (255 - sb) * (255 - db) * inv255);
+				} else {
+					r = clampByte(
+						dr < 128
+							? 2 * dr * sr * inv255
+							: 255 - 2 * (255 - dr) * (255 - sr) * inv255,
+					);
+					g = clampByte(
+						dg < 128
+							? 2 * dg * sg * inv255
+							: 255 - 2 * (255 - dg) * (255 - sg) * inv255,
+					);
+					b = clampByte(
+						db < 128
+							? 2 * db * sb * inv255
+							: 255 - 2 * (255 - db) * (255 - sb) * inv255,
+					);
+				}
+				dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+			} else if (da === 0) {
+				dstU32[pIdx] =
+					((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+			} else {
+				const dstA = da * inv255;
+				const outA = srcA + dstA - srcA * dstA;
+				const invOutA = 1 / outA;
+				const kSrc = srcA * (1 - dstA);
+				const kDst = dstA * (1 - srcA);
+				const kBoth = srcA * dstA;
+				const dr = dp & 255;
+				const dg = (dp >>> 8) & 255;
+				const db = (dp >>> 16) & 255;
+				let br: number;
+				let bg: number;
+				let bb: number;
+				if (opCode === 0) {
+					br = sr * dr * inv255;
+					bg = sg * dg * inv255;
+					bb = sb * db * inv255;
+				} else if (opCode === 1) {
+					br = 255 - (255 - sr) * (255 - dr) * inv255;
+					bg = 255 - (255 - sg) * (255 - dg) * inv255;
+					bb = 255 - (255 - sb) * (255 - db) * inv255;
+				} else {
+					br =
+						dr < 128
+							? 2 * dr * sr * inv255
+							: 255 - 2 * (255 - dr) * (255 - sr) * inv255;
+					bg =
+						dg < 128
+							? 2 * dg * sg * inv255
+							: 255 - 2 * (255 - dg) * (255 - sg) * inv255;
+					bb =
+						db < 128
+							? 2 * db * sb * inv255
+							: 255 - 2 * (255 - db) * (255 - sb) * inv255;
+				}
+				const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) * invOutA);
+				const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) * invOutA);
+				const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) * invOutA);
+				dstU32[pIdx] =
+					((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+			}
+		}
 	}
 
 	private _fillGradMultiStopLutSpan(
