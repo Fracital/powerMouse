@@ -3328,6 +3328,8 @@ export class VirtualComment extends VirtualNode {
 export class VirtualDocumentFragment extends VirtualNode {
 	readonly nodeType = NODE_TYPE.DOCUMENT_FRAGMENT_NODE;
 	readonly nodeName = '#document-fragment';
+	private _idCache: Map<string, VirtualElement> | null = null;
+	private _idCacheVer = -1;
 
 	constructor(ownerDocument: VirtualDocument, nodeId: number) {
 		super(ownerDocument, nodeId);
@@ -3396,6 +3398,38 @@ export class VirtualDocumentFragment extends VirtualNode {
 
 	querySelectorAll(selector: string): VirtualElement[] {
 		return querySelectorAllIn(this, selector);
+	}
+
+	getElementById(id: string): VirtualElement | null {
+		if (!id) return null;
+		const doc = this.ownerDocument;
+		const ver = doc ? doc._fragmentIdCacheVer : -1;
+		let cache = this._idCache;
+		if (!cache || ver < 0 || this._idCacheVer !== ver) {
+			cache = new Map();
+			const stack: VirtualNode[] = [];
+			const rootKids = this._childNodes;
+			for (let i = rootKids.length - 1; i >= 0; i--) {
+				stack.push(rootKids[i]);
+			}
+			while (stack.length > 0) {
+				const node = stack.pop()!;
+				if (node.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					const el = node as VirtualElement;
+					const elId = el.id;
+					if (elId && !cache.has(elId)) cache.set(elId, el);
+					const kids = el._childNodes;
+					for (let i = kids.length - 1; i >= 0; i--) {
+						stack.push(kids[i]);
+					}
+				}
+			}
+			if (ver >= 0) {
+				this._idCache = cache;
+				this._idCacheVer = ver;
+			}
+		}
+		return cache.get(id) ?? null;
 	}
 
 	cloneNode(deep = false): VirtualDocumentFragment {
@@ -3599,24 +3633,6 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 			if (!sr) return null;
 			if (sr === this) return cur;
 			cur = sr.host;
-		}
-		return null;
-	}
-
-	getElementById(id: string): VirtualElement | null {
-		if (!id) return null;
-		const stack: VirtualNode[] = [];
-		for (let i = this.childNodes.length - 1; i >= 0; i--) {
-			stack.push(this.childNodes[i]);
-		}
-		while (stack.length > 0) {
-			const node = stack.pop()!;
-			if (node instanceof VirtualElement) {
-				if (node.id === id) return node;
-				for (let i = node.childNodes.length - 1; i >= 0; i--) {
-					stack.push(node.childNodes[i]);
-				}
-			}
 		}
 		return null;
 	}
@@ -6306,8 +6322,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
 			this._eventHandlers.delete(key.slice(2));
 		}
-		if (key === 'id' && this._isInLightDocument()) {
-			this._ownerDocument?._updateIdIndex(this, prev, next);
+		if (key === 'id') {
+			if (this._ownerDocument) this._ownerDocument._fragmentIdCacheVer++;
+			if (this._isInLightDocument()) {
+				this._ownerDocument?._updateIdIndex(this, prev, next);
+			}
 		}
 		if (key === 'class') {
 			this._ownerDocument?._bumpClassCache(prev, next);
@@ -6456,8 +6475,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._eventHandlers.delete(key.slice(2));
 		}
 
-		if (key === 'id' && this._isInLightDocument()) {
-			this._ownerDocument?._updateIdIndex(this, prev, null);
+		if (key === 'id') {
+			if (this._ownerDocument) this._ownerDocument._fragmentIdCacheVer++;
+			if (this._isInLightDocument()) {
+				this._ownerDocument?._updateIdIndex(this, prev, null);
+			}
 		}
 		if (key === 'class') {
 			this._ownerDocument?._bumpClassCache(prev, null);
@@ -8507,6 +8529,8 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_layoutMutationVersion = 0;
 	/** @internal */
+	_fragmentIdCacheVer = 0;
+	/** @internal */
 	_tagQueryCache: Map<string, VirtualElement[]> = new Map();
 	/** @internal */
 	_classQueryCache: Map<string, VirtualElement[]> = new Map();
@@ -8955,6 +8979,7 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_bumpSelectorCache(): void {
+		this._fragmentIdCacheVer++;
 		this._bumpTagCache();
 		this._bumpClassCache();
 	}
