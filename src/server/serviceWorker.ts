@@ -358,6 +358,68 @@ function isCanonicalSameOrigin(initiator: string, url: string): boolean {
  * page's WebSocket handshake takes its SameSite cookies by: decided as for
  * a fetch (siteBetween)
  */
+/**
+ * Parse a canonical lowercase http/https/ws/wss URL prefix into
+ * [schemeKind (0=http/ws, 1=https/wss), hostStart, hostEnd], or null when
+ * non-canonical (port, uppercase, userinfo, IPv4/numeric/hex, invalid).
+ */
+function parseCanonicalHost(url: string): [number, number, number] | null {
+	let scheme: number;
+	let start: number;
+	if (url.startsWith('https://')) {
+		scheme = 1;
+		start = 8;
+	} else if (url.startsWith('wss://')) {
+		scheme = 1;
+		start = 6;
+	} else if (url.startsWith('http://')) {
+		scheme = 0;
+		start = 7;
+	} else if (url.startsWith('ws://')) {
+		scheme = 0;
+		start = 5;
+	} else {
+		return null;
+	}
+	const len = url.length;
+	let i = start;
+	let lastLabelStart = start;
+	let prevDot = false;
+	while (i < len) {
+		const c = url.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) {
+			if (i === start || prevDot) return null;
+			prevDot = true;
+			lastLabelStart = i + 1;
+			i++;
+			continue;
+		}
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			(c === 45 && i > start && !prevDot)
+		) {
+			prevDot = false;
+			i++;
+			continue;
+		}
+		return null;
+	}
+	if (i === start || prevDot) return null;
+	const firstOfLast = url.charCodeAt(lastLabelStart);
+	if (firstOfLast < 97 || firstOfLast > 122) return null;
+	return [scheme, start, i];
+}
+
+function originOf(url: string): string {
+	const host = parseCanonicalHost(url);
+	if (host !== null) {
+		return host[2] === url.length ? url : url.slice(0, host[2]);
+	}
+	return new URL(url).origin;
+}
+
 function siteOf(
 	initiator: string,
 	url: string,
@@ -1022,7 +1084,7 @@ serviceWorkers.setEnvironment({
 		const route = ref?.ready?.routeOf(url);
 		if (!ref || !route) return null;
 		try {
-			const origin = new URL(route.url).origin;
+			const origin = originOf(route.url);
 			return {
 				url: route.url,
 				origin,
@@ -1289,7 +1351,7 @@ async function serviceWorkerSender(
 		const route = ref.ready.routeOf(source.url);
 		if (!route || !route.resource.startsWith('html')) return null;
 		try {
-			const origin = new URL(route.url).origin;
+			const origin = originOf(route.url);
 			return {
 				url: route.url,
 				origin,
@@ -1567,7 +1629,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 		let partition = '';
 		try {
 			if (route) {
-				const origin = new URL(route.url).origin;
+				const origin = originOf(route.url);
 				partition = routePartition(route.resource, origin, route.codec);
 				if (message.cross === true && partition === '')
 					partition = `^${schemefulSite(origin, publicSuffix)}`;
@@ -1698,7 +1760,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 		const real = ready.realURL(source);
 		if (real === source) return;
 		try {
-			const origin = new URL(real).origin;
+			const origin = originOf(real);
 			// and its partition, from its route: the worker started from it
 			// is in it too
 			const route = ready.routeOf(source);
@@ -1789,7 +1851,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 			// carried by another site's document: the window's facts only
 			if (message.coopOnly === true) return;
 			recordNavigationHint(target.href, {
-				origin: new URL(real).origin,
+				origin: originOf(real),
 				activated: message.activated === true,
 				...(typeof message.allow === 'string' && message.allow.length <= 4096
 					? { allow: message.allow }
@@ -1837,7 +1899,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 				try {
 					site =
 						nestedTopOf(pathnameOf(source.url), ref.directory, ready.codec) ??
-						new URL(real).origin;
+						originOf(real);
 				} catch (error) {
 					return null;
 				}
@@ -1854,7 +1916,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 				return documentStates(site, hintsDocument(source.id, source.url));
 			// the document's own origin, not its top's: an origin's ids are
 			// the same in any top-level site
-			if (message.op === 'deviceSalt') return deviceSalt(new URL(real).origin);
+			if (message.op === 'deviceSalt') return deviceSalt(originOf(real));
 			// the controller's document asks the browser (mediaVerdict.ts); no
 			// answer in time is no verdict
 			if (message.op === 'media') {
@@ -1876,7 +1938,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 				message.op === 'identityDone' ||
 				message.op === 'identityChooser'
 			) {
-				const rp = new URL(real).origin;
+				const rp = originOf(real);
 				const idp = String(message.idp);
 				if (message.op === 'identity')
 					return identityState(site, rp, idp, ref.config.fedcmTesting === true);
@@ -2020,7 +2082,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 		const work = (async () => {
 			const top =
 				nestedTopOf(pathnameOf(source.url), ref.directory, ready.codec) ??
-				new URL(real).origin;
+				originOf(real);
 			const ceremony = await passkeyCeremony(
 				message,
 				real,
@@ -3691,7 +3753,7 @@ async function answerCall(event: FetchEvent): Promise<Response> {
 		event,
 		(url) => {
 			const real = realURL(url);
-			return real ? new URL(real).origin : null;
+			return real ? originOf(real) : null;
 		},
 		(url) => controllerFor(pathnameOf(unhomed(url)))?.directory,
 		realURL,
