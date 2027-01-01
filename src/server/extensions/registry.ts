@@ -398,12 +398,14 @@ function patternWithin(inner: string, outer: string): boolean {
  */
 function installWarnings(manifest: Manifest): Loaded['installWarnings'] {
 	const warnings: Loaded['installWarnings'] = [];
-	for (const key of Object.keys(manifest))
+	for (const key in manifest) {
+		if (!Object.prototype.hasOwnProperty.call(manifest, key)) continue;
 		if (!MANIFEST_KEYS.has(key) && !key.startsWith('_'))
 			warnings.push({
 				message: `Unrecognized manifest key '${key}'.`,
 				manifestKey: key,
 			});
+	}
 	for (const permission of manifest.permissions ?? [])
 		if (
 			typeof permission === 'string' &&
@@ -2639,7 +2641,8 @@ export class ExtensionRegistry {
 				break;
 			case 'clear':
 				write();
-				for (const key of Object.keys(data)) {
+				for (const key in data) {
+					if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
 					changes[key] = { oldValue: data[key] };
 					delete data[key];
 				}

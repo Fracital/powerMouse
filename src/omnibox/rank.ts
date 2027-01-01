@@ -121,10 +121,14 @@ const tierOf = (word: string, text: string): number => {
 	return 0.5;
 };
 
-function scoreFolded(fq: string, words: string[], text: string): number {
+function scoreFolded(
+	fq: string,
+	words: string[] | null,
+	text: string,
+): number {
 	const ft = fold(text);
 	if (!ft) return 0;
-	if (words.length === 1) return tierOf(fq, ft);
+	if (words === null || words.length === 1) return tierOf(fq, ft);
 	let total = 0;
 	for (const w of words) {
 		const t = tierOf(w, ft);
@@ -138,7 +142,7 @@ function scoreFolded(fq: string, words: string[], text: string): number {
 export function matchScore(q: string, text: string): number {
 	const fq = fold(q);
 	if (!fq) return 0;
-	return scoreFolded(fq, fq.split(' '), text);
+	return scoreFolded(fq, fq.indexOf(' ') === -1 ? null : fq.split(' '), text);
 }
 
 const stripWww = (host: string): string =>
@@ -311,7 +315,7 @@ export const canonicalUrl = (url: string) => {
 export const urlMatch = (q: string, url: string, title?: string) => {
 	const fq = fold(q);
 	if (!fq) return 0;
-	const words = fq.split(' ');
+	const words = fq.indexOf(' ') === -1 ? null : fq.split(' ');
 	const host = hostOf(url);
 	const dot = host.lastIndexOf('.');
 	const baseHost =
