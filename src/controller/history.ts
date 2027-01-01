@@ -673,30 +673,36 @@ class FrameHistory {
 		}
 		// a frame of another origin's document lists nothing to this realm:
 		// a new key is a new entry
-		const entries = (node.nav ? entriesOf(node.nav) : [before, now]).map(
-			(entry) => ({
-				key: this.logical(entry.key),
-				url: entry.url,
-			}),
-		);
+		const rawEntries = node.nav ? entriesOf(node.nav) : [before, now];
+		const beforeKey = before.key;
+		const nowKey = now.key;
+		let start = -1;
+		let end = -1;
+		for (let i = 0; i < rawEntries.length; i++) {
+			const key = this.logical(rawEntries[i].key);
+			if (start === -1 && key === beforeKey) start = i;
+			if (end === -1 && key === nowKey) end = i;
+		}
 		// the entry it was on is gone: it was replaced under another key (a
 		// frame's first document after its initial about:blank), no new entry
-		if (!entries.some((entry) => entry.key === before.key)) {
+		if (start === -1) {
 			for (const step of this.steps) {
-				if (step.from.key === before.key) step.from = now;
-				if (step.to.key === before.key) step.to = now;
+				if (step.from.key === beforeKey) step.from = now;
+				if (step.to.key === beforeKey) step.to = now;
 			}
 			return false;
 		}
 		// a new entry: every native entry between the two is a step (two
 		// pushState calls before anyone looked are two steps)
 		this.steps.length = this.index;
-		const end = entries.findIndex((entry) => entry.key === now.key);
-		const start = entries.findIndex((entry) => entry.key === before.key);
-		if (start !== -1 && end > start) {
-			entries[start] = before;
-			for (let i = start + 1; i <= end; i++)
-				this.steps.push(this.make(entries[i - 1], entries[i], top));
+		if (end > start) {
+			let prev = before;
+			for (let i = start + 1; i <= end; i++) {
+				const raw = rawEntries[i];
+				const next = { key: this.logical(raw.key), url: raw.url };
+				this.steps.push(this.make(prev, next, top));
+				prev = next;
+			}
 		} else this.steps.push(this.make(before, now, top));
 		this.index = this.steps.length;
 		this.touched = clock;
