@@ -370,6 +370,66 @@ export interface SerializedFormSubmission {
 	contentType: string | undefined;
 }
 
+const FORM_URLENCODED_SAFE = new Uint8Array(128);
+for (let c = 0x30; c <= 0x39; c++) FORM_URLENCODED_SAFE[c] = 1; // 0-9
+for (let c = 0x41; c <= 0x5a; c++) FORM_URLENCODED_SAFE[c] = 1; // A-Z
+for (let c = 0x61; c <= 0x7a; c++) FORM_URLENCODED_SAFE[c] = 1; // a-z
+FORM_URLENCODED_SAFE[0x2a] = 1; // *
+FORM_URLENCODED_SAFE[0x2d] = 1; // -
+FORM_URLENCODED_SAFE[0x2e] = 1; // .
+FORM_URLENCODED_SAFE[0x5f] = 1; // _
+
+const FORM_URLENCODED_HEX = '0123456789ABCDEF';
+const formUrlEncodedEncoder = new TextEncoder();
+
+function encodeFormComponent(str: string): string {
+	const len = str.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const code = str.charCodeAt(i);
+		if (code < 128 && FORM_URLENCODED_SAFE[code] === 1) continue;
+		if (i > start) out += str.slice(start, i);
+		if (code === 0x20) {
+			out += '+';
+			start = i + 1;
+			continue;
+		}
+		if (code < 128) {
+			out += `%${FORM_URLENCODED_HEX[code >> 4]}${FORM_URLENCODED_HEX[code & 0x0f]}`;
+			start = i + 1;
+			continue;
+		}
+		// Match URLSearchParams lone-surrogate replacement and UTF-8 percent-encoding.
+		let end = i + 1;
+		while (end < len) {
+			const next = str.charCodeAt(end);
+			if (next < 128) break;
+			end++;
+		}
+		const bytes = formUrlEncodedEncoder.encode(str.slice(i, end));
+		for (let j = 0; j < bytes.length; j++) {
+			const b = bytes[j]!;
+			out += `%${FORM_URLENCODED_HEX[b >> 4]}${FORM_URLENCODED_HEX[b & 0x0f]}`;
+		}
+		start = end;
+		i = end - 1;
+	}
+	if (start === 0) return str;
+	return start < len ? out + str.slice(start) : out;
+}
+
+function encodeFormUrlEncoded(entries: Array<[string, string]>): string {
+	const n = entries.length;
+	if (n === 0) return '';
+	let out = `${encodeFormComponent(entries[0]![0])}=${encodeFormComponent(entries[0]![1])}`;
+	for (let i = 1; i < n; i++) {
+		const pair = entries[i]!;
+		out += `&${encodeFormComponent(pair[0])}=${encodeFormComponent(pair[1])}`;
+	}
+	return out;
+}
+
 export function serializeFormSubmission(
 	form: VirtualElement,
 	submitter?: VirtualElement | null,
@@ -421,11 +481,7 @@ export function serializeFormSubmission(
 	const entries = collectFormEntries(form, submitter);
 
 	if (method === 'get') {
-		const params = new URLSearchParams();
-		for (const [k, v] of entries) {
-			params.append(k, v);
-		}
-		const qs = params.toString();
+		const qs = encodeFormUrlEncoded(entries);
 		let finalUrl = actionUrl;
 		try {
 			const parsed = new URL(actionUrl);
@@ -452,7 +508,11 @@ export function serializeFormSubmission(
 
 	if (method === 'post') {
 		if (enctype === 'text/plain') {
-			const body = entries.map(([k, v]) => `${k}=${v}\r\n`).join('');
+			let body = '';
+			for (let i = 0; i < entries.length; i++) {
+				const pair = entries[i]!;
+				body += `${pair[0]}=${pair[1]}\r\n`;
+			}
 			return {
 				actionUrl,
 				finalUrl: actionUrl,
@@ -483,10 +543,6 @@ export function serializeFormSubmission(
 				contentType: `multipart/form-data; boundary=${boundary}`,
 			};
 		}
-		const params = new URLSearchParams();
-		for (const [k, v] of entries) {
-			params.append(k, v);
-		}
 		return {
 			actionUrl,
 			finalUrl: actionUrl,
@@ -494,7 +550,7 @@ export function serializeFormSubmission(
 			enctype,
 			target,
 			entries,
-			body: params.toString(),
+			body: encodeFormUrlEncoded(entries),
 			contentType: 'application/x-www-form-urlencoded',
 		};
 	}
