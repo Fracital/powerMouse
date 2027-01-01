@@ -108,6 +108,81 @@ export function encodeCookie(cookie: string): string {
 	return start < cookie.length ? result + cookie.slice(start) : result;
 }
 
+const JSON_COOKIE_ASCII_COST = new Uint8Array(128);
+for (let c = 0; c < 128; c++) {
+	// Subtract the surrounding %22 quotes (6 chars) from JSON.stringify output.
+	JSON_COOKIE_ASCII_COST[c] =
+		encodeCookie(JSON.stringify(String.fromCharCode(c))).length - 6;
+}
+
+/**
+ * Returns the largest `end` in `[at, text.length]` whose
+ * `encodeCookie(JSON.stringify(text.slice(at, end))).length` is at most
+ * `maxLength` (never splitting a surrogate pair).
+ */
+export function encodedJsonLengthPrefix(
+	text: string,
+	at: number,
+	maxLength: number,
+): number {
+	const len = text.length;
+	let cost = 6; // opening and closing %22 quotes
+	if (cost > maxLength) return at;
+	let i = at;
+	while (i < len) {
+		const code = text.charCodeAt(i);
+		if (code < 128) {
+			const add = JSON_COOKIE_ASCII_COST[code];
+			if (cost + add > maxLength) return i;
+			cost += add;
+			i++;
+			continue;
+		}
+		if (code <= 0xff) {
+			if (cost + 3 > maxLength) return i;
+			cost += 3;
+			i++;
+			continue;
+		}
+		if (code >= 0xd800 && code <= 0xdbff) {
+			if (i + 1 < len) {
+				const next = text.charCodeAt(i + 1);
+				if (next >= 0xdc00 && next <= 0xdfff) {
+					if (cost + 12 > maxLength) return i;
+					cost += 12;
+					i += 2;
+					continue;
+				}
+			}
+			// Lone high surrogate: JSON.stringify escapes it as \udxxx (3 + 5, plus 2 for any 'c' hex digit).
+			const add =
+				8 +
+				((code & 0xf00) === 0xc00 ? 2 : 0) +
+				((code & 0x0f0) === 0x0c0 ? 2 : 0) +
+				((code & 0x00f) === 0x00c ? 2 : 0);
+			if (cost + add > maxLength) return i;
+			cost += add;
+			i++;
+			continue;
+		}
+		if (code >= 0xdc00 && code <= 0xdfff) {
+			const add =
+				8 +
+				((code & 0xf00) === 0xc00 ? 2 : 0) +
+				((code & 0x0f0) === 0x0c0 ? 2 : 0) +
+				((code & 0x00f) === 0x00c ? 2 : 0);
+			if (cost + add > maxLength) return i;
+			cost += add;
+			i++;
+			continue;
+		}
+		if (cost + 6 > maxLength) return i;
+		cost += 6;
+		i++;
+	}
+	return len;
+}
+
 export function decodeCookie(cookie: string): string {
 	let at = cookie.indexOf('%');
 	if (at === -1) return cookie;

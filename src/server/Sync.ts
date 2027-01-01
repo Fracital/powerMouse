@@ -1,6 +1,11 @@
 import { decodeBase64, encodeBase64 } from '../base64';
 import type GenericCodec from '../Codecs';
-import { encodeCookie, splitAnswer, SYNC_CHUNK } from '../encodeCookie';
+import {
+	encodeCookie,
+	encodedJsonLengthPrefix,
+	splitAnswer,
+	SYNC_CHUNK,
+} from '../encodeCookie';
 import { ProcessData, ProcessResult, SyncBody } from '../sync';
 import { SYNC_ANSWER_HEADER } from '../syncAsk';
 import { RouteContext } from '../transport/messages';
@@ -148,9 +153,6 @@ async function askedAnswer(id: string, wait: number): Promise<Response> {
 	}
 	return new Response(text, ANSWER_INIT);
 }
-
-/** what `text` costs as an answer's body, in its cookies */
-const answerCost = (text: string) => encodeCookie(JSON.stringify(text)).length;
 
 const maxRedirects = 20;
 
@@ -316,18 +318,9 @@ export function registerXhr(
 			at >= body.length
 		)
 			return new Response(null, NOT_FOUND_INIT);
-		let end = Math.min(body.length, at + PART_COST);
-		let slice = body.slice(at, end);
-		for (let cost; (cost = answerCost(slice)) > PART_COST;) {
-			end =
-				at + Math.max(1, Math.floor(((end - at) * PART_COST) / cost / 1.02));
-			slice = body.slice(at, end);
-		}
-		const last = body.charCodeAt(end - 1);
-		if (end < body.length && end - at > 1 && last >= 0xd800 && last <= 0xdbff) {
-			end--;
-			slice = body.slice(at, end);
-		}
+		let end = encodedJsonLengthPrefix(body, at, PART_COST);
+		if (end <= at) end = at + 1;
+		const slice = body.slice(at, end);
 		if (end === body.length) deleteExpiring(kept, keptTimers, key);
 		return new Response(slice);
 	});
