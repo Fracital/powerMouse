@@ -431,11 +431,14 @@ function normalizeHeaders(
 		return { headers, setCookies };
 	}
 	const rec = raw as Record<string, string | string[]>;
-	for (const k of Object.keys(rec)) {
-		const lower = k.toLowerCase();
+	for (const k in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
 		const val = rec[k];
 		if (val === undefined) continue;
-		if (lower === 'set-cookie') {
+		if (
+			k.length === 10 &&
+			(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+		) {
 			if (Array.isArray(val)) {
 				for (let i = 0; i < val.length; i++) setCookies.push(val[i]!);
 			} else {
@@ -443,6 +446,7 @@ function normalizeHeaders(
 			}
 			continue;
 		}
+		const lower = k.toLowerCase();
 		headers[lower] = Array.isArray(val) ? val.join(', ') : val;
 	}
 	return { headers, setCookies };
@@ -730,12 +734,16 @@ class DirectLoaderImpl implements DirectLoader {
 		try {
 			for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
 				const headerMap = new Map<string, [string, string]>();
-				for (const k of Object.keys(this.defaultHeaders)) {
+				for (const k in this.defaultHeaders) {
+					if (!Object.prototype.hasOwnProperty.call(this.defaultHeaders, k))
+						continue;
 					headerMap.set(k.toLowerCase(), [k, this.defaultHeaders[k]!]);
 				}
 				if (init?.headers) {
-					for (const k of Object.keys(init.headers)) {
-						headerMap.set(k.toLowerCase(), [k, init.headers[k]!]);
+					const ih = init.headers;
+					for (const k in ih) {
+						if (!Object.prototype.hasOwnProperty.call(ih, k)) continue;
+						headerMap.set(k.toLowerCase(), [k, ih[k]!]);
 					}
 				}
 				if (init?.referrer && !headerMap.has('referer')) {

@@ -184,8 +184,10 @@ function headersFromInit(
 			out[pair[0]] = pair[1];
 		}
 	} else {
-		for (const k of Object.keys(init)) {
-			out[k] = (init as Record<string, string>)[k]!;
+		const rec = init as Record<string, string>;
+		for (const k in rec) {
+			if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+			out[k] = rec[k]!;
 		}
 	}
 	return out;
@@ -989,8 +991,10 @@ export function installDirectShim(
 
 		getAllResponseHeaders(): string {
 			let out = '';
-			for (const k of Object.keys(this.respHeaders)) {
-				out += `${k}: ${this.respHeaders[k]}\r\n`;
+			const rh = this.respHeaders;
+			for (const k in rh) {
+				if (!Object.prototype.hasOwnProperty.call(rh, k)) continue;
+				out += `${k}: ${rh[k]}\r\n`;
 			}
 			return out;
 		}
