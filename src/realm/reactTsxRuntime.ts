@@ -262,16 +262,18 @@ interface PragmaScanResult {
 	pragmaFrag?: string;
 }
 
+const EMPTY_PRAGMAS: PragmaScanResult = Object.freeze({});
+
 function scanPragmas(source: string): PragmaScanResult {
+	// Only inspect leading comments and pragma annotations near the top of the file.
+	const jsxAt = source.indexOf('@jsx');
+	if (jsxAt === -1 || jsxAt >= 4096) {
+		return EMPTY_PRAGMAS;
+	}
 	const result: PragmaScanResult = {};
 	const commentRe = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 	let match: RegExpExecArray | null;
-	// Only inspect leading comments and pragma annotations near the top of the file.
-	const limit = Math.min(source.length, 4096);
-	const head = source.slice(0, limit);
-	if (head.indexOf('@jsx') === -1) {
-		return result;
-	}
+	const head = source.length > 4096 ? source.slice(0, 4096) : source;
 	while ((match = commentRe.exec(head)) !== null) {
 		const text = match[0];
 		const runtimeMatch = /@jsxRuntime\s+(classic|automatic)\b/.exec(text);
