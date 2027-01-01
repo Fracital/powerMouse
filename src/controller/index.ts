@@ -7914,8 +7914,11 @@ export class StompController extends EventTarget {
 		}
 		if (this.#closed || htmlRes.status !== 200 || !htmlRes.text) return;
 		if (this.#shadowPrefetchHtml.size >= 16) {
-			const oldest = this.#shadowPrefetchHtml.keys().next().value;
-			if (oldest !== undefined) this.#shadowPrefetchHtml.delete(oldest);
+			let evicted = 0;
+			for (const oldest of this.#shadowPrefetchHtml.keys()) {
+				this.#shadowPrefetchHtml.delete(oldest);
+				if (++evicted >= 2) break;
+			}
 		}
 		this.#shadowPrefetchHtml.set(targetUrl, {
 			html: htmlRes.text,
@@ -8010,18 +8013,15 @@ export class StompController extends EventTarget {
 			this.#hotWebSockets.delete(key);
 		}
 		if (this.#hotWebSockets.size >= 8) {
-			const oldestKey = this.#hotWebSockets.keys().next().value;
-			if (oldestKey !== undefined) {
-				const oldest = this.#hotWebSockets.get(oldestKey);
+			for (const [oldestKey, oldest] of this.#hotWebSockets) {
 				this.#hotWebSockets.delete(oldestKey);
-				if (oldest) {
-					if (oldest.timer !== null) clearTimeout(oldest.timer);
-					try {
-						oldest.closeFn(1000, 'evicted');
-					} catch {
-						// ignore
-					}
+				if (oldest.timer !== null) clearTimeout(oldest.timer);
+				try {
+					oldest.closeFn(1000, 'evicted');
+				} catch {
+					// ignore
 				}
+				break;
 			}
 		}
 

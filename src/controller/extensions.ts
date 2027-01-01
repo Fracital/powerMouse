@@ -285,8 +285,11 @@ export function framesAsTabs<F extends TabFrame>(
 			known = frameIds.get(client) ?? (asked > 0 ? asked : frameIds.size + 1);
 			frameIds.set(client, known);
 			if (frameIds.size > 4096) {
-				const oldest = frameIds.keys().next().value;
-				if (oldest !== undefined) frameIds.delete(oldest);
+				let evicted = 0;
+				for (const oldest of frameIds.keys()) {
+					frameIds.delete(oldest);
+					if (++evicted >= 512) break;
+				}
 			}
 		}
 		return known;
@@ -450,8 +453,11 @@ export function framesAsTabs<F extends TabFrame>(
 				return;
 			}
 			if (clientWindows.size > 4096) {
-				const oldest = clientWindows.keys().next().value;
-				if (oldest !== undefined) clientWindows.delete(oldest);
+				let evicted = 0;
+				for (const oldest of clientWindows.keys()) {
+					clientWindows.delete(oldest);
+					if (++evicted >= 512) break;
+				}
 			}
 			if (!previous || previous === client) return;
 			const id = frameIds.get(previous);
@@ -1179,7 +1185,13 @@ export class ExtensionHub {
 		if (!entry) {
 			entry = { transition: 'link', title: '', icon: null };
 			entries.set(url, entry);
-			if (entries.size > 256) entries.delete(entries.keys().next().value!);
+			if (entries.size > 256) {
+				let evicted = 0;
+				for (const oldest of entries.keys()) {
+					entries.delete(oldest);
+					if (++evicted >= 32) break;
+				}
+			}
 		}
 		return entry;
 	}
@@ -2882,8 +2894,13 @@ export class ExtensionHub {
 			documentId,
 			ext: '',
 		});
-		if (this.#failedFrames.size > 256)
-			this.#failedFrames.delete(this.#failedFrames.keys().next().value!);
+		if (this.#failedFrames.size > 256) {
+			let evicted = 0;
+			for (const oldest of this.#failedFrames.keys()) {
+				this.#failedFrames.delete(oldest);
+				if (++evicted >= 32) break;
+			}
+		}
 		this.#webNavigation(
 			'onBeforeNavigate',
 			this.#navigation(
