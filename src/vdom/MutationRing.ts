@@ -50,6 +50,7 @@ const IDX_CAPACITY = 2;
 const IDX_DROPPED = 3;
 
 const SHORT_ASCII_MAX = 48;
+const SHORT_DECODE_ASCII_MAX = 24;
 
 const DEFAULT_BATCH_SCRATCH_BYTES = 8192;
 const DEFAULT_SAB_DRAIN_SCRATCH_BYTES = 4096;
@@ -377,7 +378,7 @@ function decodeUtf8Slice(
 	len: number,
 ): string {
 	if (len === 0) return '';
-	if (len <= SHORT_ASCII_MAX) {
+	if (len <= SHORT_DECODE_ASCII_MAX) {
 		let out = '';
 		let i = 0;
 		const end4 = len & ~3;
