@@ -3197,27 +3197,32 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		const pixels = new Uint8Array(Math.trunc(width) * Math.trunc(height) * 4);
+		const w = Math.trunc(width);
+		const h = Math.trunc(height);
+		const tex = this._getBoundTexture(target);
+		if (!tex) {
+			this._setError(GL_CONSTANTS.INVALID_OPERATION);
+			return;
+		}
+		const pixels = new Uint8Array(w * h * 4);
 		this.readPixels(
 			x,
 			y,
-			width,
-			height,
+			w,
+			h,
 			GL_CONSTANTS.RGBA,
 			GL_CONSTANTS.UNSIGNED_BYTE,
 			pixels,
 		);
-		this.texImage2D(
-			target,
-			level,
-			internalformat,
-			width,
-			height,
-			0,
-			GL_CONSTANTS.RGBA,
-			GL_CONSTANTS.UNSIGNED_BYTE,
+		tex._levels.set(level, {
+			width: w,
+			height: h,
+			depth: 1,
+			internalFormat: internalformat,
+			format: GL_CONSTANTS.RGBA,
+			type: GL_CONSTANTS.UNSIGNED_BYTE,
 			pixels,
-		);
+		});
 	}
 
 	copyTexSubImage2D(
