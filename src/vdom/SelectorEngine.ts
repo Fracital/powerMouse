@@ -450,7 +450,11 @@ class SelectorParser {
 		this.pos++;
 		const htmlAsciiCI =
 			!caseInsensitive && !caseSensitive && HTML_ASCII_CI_ATTRS.has(name);
-		const matchValue = caseInsensitive ? value.toLowerCase() : value;
+		const matchValue = caseInsensitive
+			? value.toLowerCase()
+			: htmlAsciiCI
+				? asciiLowerAttrValue(value)
+				: value;
 		return {
 			name,
 			rawName,
@@ -1265,8 +1269,8 @@ function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
 	const expected = attr.caseInsensitive
 		? (attr.matchValue ?? (attr.value ?? '').toLowerCase())
 		: useAsciiCI
-			? asciiLowerAttrValue(attr.value ?? '')
-			: (attr.matchValue ?? attr.value ?? '');
+			? (attr.matchValue ?? asciiLowerAttrValue(attr.value ?? ''))
+			: (attr.value ?? '');
 
 	switch (attr.operator) {
 		case '=':
@@ -1281,7 +1285,9 @@ function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
 			return (
 				actual === expected ||
 				actual.startsWith(
-					useAsciiCI ? `${expected}-` : (attr.dashPrefix ?? `${expected}-`),
+					attr.caseInsensitive || useAsciiCI
+						? (attr.dashPrefix ?? `${expected}-`)
+						: `${expected}-`,
 				)
 			);
 		case '^=':
