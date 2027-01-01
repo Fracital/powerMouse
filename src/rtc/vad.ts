@@ -28,15 +28,27 @@ export let energyShifts = 0;
 export function energy(v: Int16Array, n: number): number {
 	let smax = -1;
 	for (let i = 0; i < n; i++) {
+		const x = v[i];
 		// sabs is an int16_t there, so -32768 stays -32768 and never counts
-		const a = s16(v[i] > 0 ? v[i] : -v[i]);
+		if (x === -32768) continue;
+		const a = x > 0 ? x : -x;
 		if (a > smax) smax = a;
 	}
 	const t = normW32(Math.imul(smax, smax));
 	const bits = sizeInBits(n);
 	const sh = smax === 0 || t > bits ? 0 : bits - t;
 	let en = 0;
-	for (let i = 0; i < n; i++) en = (en + ((v[i] * v[i]) >> sh)) | 0;
+	if (sh === 0) {
+		for (let i = 0; i < n; i++) {
+			const x = v[i];
+			en = (en + x * x) | 0;
+		}
+	} else {
+		for (let i = 0; i < n; i++) {
+			const x = v[i];
+			en = (en + ((x * x) >> sh)) | 0;
+		}
+	}
 	energyShifts = sh;
 	return en;
 }
