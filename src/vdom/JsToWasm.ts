@@ -226,6 +226,7 @@ export function formatWasmStackTrace(
 // ---------------------------------------------------------------------------
 
 const MAX_MODULE_CACHE = 64;
+const MODULE_CACHE_EVICT_BATCH = Math.max(1, MAX_MODULE_CACHE >> 3);
 const compiledModuleCache = new Map<bigint, WebAssembly.Module>();
 
 const MAX_SOURCE_COMPILE_CACHE = 64;
@@ -264,8 +265,11 @@ function getOrCompileModule(
 	bytesCopy.set(wasmBinary);
 	const mod = new WebAssembly.Module(bytesCopy);
 	if (compiledModuleCache.size >= MAX_MODULE_CACHE) {
-		const oldest = compiledModuleCache.keys().next().value;
-		if (oldest !== undefined) compiledModuleCache.delete(oldest);
+		let removed = 0;
+		for (const oldest of compiledModuleCache.keys()) {
+			compiledModuleCache.delete(oldest);
+			if (++removed >= MODULE_CACHE_EVICT_BATCH) break;
+		}
 	}
 	compiledModuleCache.set(key, mod);
 	return mod;
@@ -842,16 +846,28 @@ export function compileJsToWasm(
 	};
 	if (cacheable && result.wasmBinary.byteLength <= MAX_SOURCE_COMPILE_BYTES) {
 		const bytes = result.wasmBinary.byteLength;
-		while (
+		if (
 			sourceCompileCache.size >= MAX_SOURCE_COMPILE_CACHE ||
 			(sourceCompileCache.size > 0 &&
 				sourceCompileCacheBytes + bytes > MAX_SOURCE_COMPILE_BYTES)
 		) {
-			const oldestKey = sourceCompileCache.keys().next().value;
-			if (oldestKey === undefined) break;
-			const oldest = sourceCompileCache.get(oldestKey);
-			sourceCompileCache.delete(oldestKey);
-			if (oldest) sourceCompileCacheBytes -= oldest.wasmBinary.byteLength;
+			const countOverflow = sourceCompileCache.size >= MAX_SOURCE_COMPILE_CACHE;
+			const targetRemove = countOverflow
+				? Math.max(1, MAX_SOURCE_COMPILE_CACHE >> 3)
+				: 1;
+			let removed = 0;
+			for (const [oldestKey, oldest] of sourceCompileCache) {
+				sourceCompileCache.delete(oldestKey);
+				sourceCompileCacheBytes -= oldest.wasmBinary.byteLength;
+				removed++;
+				if (
+					sourceCompileCache.size < MAX_SOURCE_COMPILE_CACHE &&
+					sourceCompileCacheBytes + bytes <= MAX_SOURCE_COMPILE_BYTES &&
+					removed >= targetRemove
+				) {
+					break;
+				}
+			}
 		}
 		sourceCompileCache.set(cacheKey, {
 			...result,

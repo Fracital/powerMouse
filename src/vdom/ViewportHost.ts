@@ -5963,8 +5963,11 @@ export class ViewportHost {
 				(!fontPending || fontPending.size === 0)
 			) {
 				if (this.shadowSheetScopeCache.size >= 256) {
-					const oldest = this.shadowSheetScopeCache.keys().next().value;
-					if (oldest !== undefined) this.shadowSheetScopeCache.delete(oldest);
+					let removed = 0;
+					for (const oldest of this.shadowSheetScopeCache.keys()) {
+						this.shadowSheetScopeCache.delete(oldest);
+						if (++removed >= 32) break;
+					}
 				}
 				this.shadowSheetScopeCache.set(cacheKey, scoped);
 			}

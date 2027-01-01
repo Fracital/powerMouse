@@ -5293,14 +5293,29 @@ export class ShadowFrame {
 			this.deletePreloadedEdgeResource(targetHref);
 		}
 		const addedBytes = this.preloadedEdgeRefs.has(record) ? 0 : bodyBytes;
-		while (
+		if (
 			this.preloadedEdgeResources.size > 0 &&
 			(this.preloadedEdgeResources.size >= MAX_PRELOADED_EDGE_RESOURCES ||
 				this.preloadedEdgeBytes + addedBytes > MAX_PRELOADED_EDGE_BYTES)
 		) {
-			const oldest = this.preloadedEdgeResources.keys().next().value;
-			if (oldest === undefined) break;
-			this.deletePreloadedEdgeResource(oldest);
+			const countOverflow =
+				this.preloadedEdgeResources.size >= MAX_PRELOADED_EDGE_RESOURCES;
+			const targetRemove = countOverflow
+				? Math.max(1, MAX_PRELOADED_EDGE_RESOURCES >> 3)
+				: 1;
+			let removed = 0;
+			for (const oldest of this.preloadedEdgeResources.keys()) {
+				this.deletePreloadedEdgeResource(oldest);
+				removed++;
+				if (
+					this.preloadedEdgeResources.size === 0 ||
+					(this.preloadedEdgeResources.size < MAX_PRELOADED_EDGE_RESOURCES &&
+						this.preloadedEdgeBytes + addedBytes <= MAX_PRELOADED_EDGE_BYTES &&
+						removed >= targetRemove)
+				) {
+					break;
+				}
+			}
 		}
 		this.preloadedEdgeResources.set(targetHref, record);
 		const nextRefs = (this.preloadedEdgeRefs.get(record) ?? 0) + 1;
