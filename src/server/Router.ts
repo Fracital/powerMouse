@@ -1,5 +1,5 @@
-import { splitCacheMark } from '../memoryMark';
-import { splitIntegrityMark } from '../sri';
+import { CACHE_MARK } from '../memoryMark';
+import { INTEGRITY_MARK } from '../sri';
 import { RouteContext } from '../transport/messages';
 
 const JSON_HEADERS = { 'content-type': 'application/json' };
@@ -134,7 +134,8 @@ export default class Router {
 		this.#fallback = fallback;
 		this.#indexedSize = this.routes.size;
 	}
-	private resolveURL(fullURL: string): [string, string] {
+	#lastKind = '';
+	private resolveURL(fullURL: string): string {
 		let pathname: string;
 		const scheme = fullURL.indexOf('://');
 		if (scheme !== -1) {
@@ -162,18 +163,39 @@ export default class Router {
 		// a route's kind is matched without the integrity and the cache mark
 		// it carries (src/sri.ts, src/memoryMark.ts)
 		const kindSlash = path.indexOf('/');
-		const kind = kindSlash === -1 ? path : path.slice(0, kindSlash);
-		if (kind.indexOf(';') === -1) return ['/' + path, kind];
-		const baseKind = splitCacheMark(splitIntegrityMark(kind)[0])[0];
-		return ['/' + baseKind + path.slice(kind.length), baseKind];
+		const kindEnd = kindSlash === -1 ? path.length : kindSlash;
+		const semi = path.indexOf(';');
+		if (semi === -1 || semi >= kindEnd) {
+			this.#lastKind = kindSlash === -1 ? path : path.slice(0, kindSlash);
+			return '/' + path;
+		}
+		if (semi + 2 < kindEnd) {
+			const c1 = path.charCodeAt(semi + 1);
+			const c2 = path.charCodeAt(semi + 2);
+			if (c1 === 109 && c2 === 61) {
+				const baseKind = path.slice(0, semi);
+				this.#lastKind = baseKind;
+				return '/' + baseKind + path.slice(kindEnd);
+			}
+		}
+		let baseEnd = kindEnd;
+		const sriAt = path.indexOf(INTEGRITY_MARK, semi);
+		if (sriAt !== -1 && sriAt < baseEnd) baseEnd = sriAt;
+		const cacheAt = path.indexOf(CACHE_MARK, semi);
+		if (cacheAt !== -1 && cacheAt < baseEnd) baseEnd = cacheAt;
+		const baseKind = path.slice(0, baseEnd);
+		this.#lastKind = baseKind;
+		return baseEnd === kindEnd
+			? '/' + path
+			: '/' + baseKind + path.slice(kindEnd);
 	}
 	match(fullURL: string): {
 		url: string;
 		handler: RouteHandler;
 	} | null {
 		if (this.routes.size !== this.#indexedSize) this.#rebuildIndex();
-		const [url, kind] = this.resolveURL(fullURL);
-		const candidates = this.#buckets.get(kind) ?? this.#fallback;
+		const url = this.resolveURL(fullURL);
+		const candidates = this.#buckets.get(this.#lastKind) ?? this.#fallback;
 		for (let i = 0; i < candidates.length; i++) {
 			const entry = candidates[i];
 			if (entry[0].test(url)) return { url, handler: entry[1] };
@@ -181,7 +203,13 @@ export default class Router {
 		return null;
 	}
 	willRoute(fullURL: string): boolean {
-		return this.match(fullURL) !== null;
+		if (this.routes.size !== this.#indexedSize) this.#rebuildIndex();
+		const url = this.resolveURL(fullURL);
+		const candidates = this.#buckets.get(this.#lastKind) ?? this.#fallback;
+		for (let i = 0; i < candidates.length; i++) {
+			if (candidates[i][0].test(url)) return true;
+		}
+		return false;
 	}
 	async tryRoute(request: Request, context?: RouteContext): Promise<Response> {
 		const matched = this.match(request.url);
