@@ -6826,11 +6826,22 @@ export class VdomWorkerRuntime {
 			const eventName = typeof data.event === 'string' ? data.event : '';
 			const listeners = this.webStoreEventListeners.get(eventName);
 			if (listeners && listeners.size > 0) {
-				for (const fn of Array.from(listeners)) {
-					try {
-						fn(data.detail);
-					} catch {
-						// Ignore guest listener errors.
+				if (listeners.size === 1) {
+					const fn = listeners.values().next().value;
+					if (fn) {
+						try {
+							fn(data.detail);
+						} catch {
+							// Ignore guest listener errors.
+						}
+					}
+				} else {
+					for (const fn of Array.from(listeners)) {
+						try {
+							fn(data.detail);
+						} catch {
+							// Ignore guest listener errors.
+						}
 					}
 				}
 				this.flushMutations();
