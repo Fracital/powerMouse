@@ -1873,7 +1873,8 @@ export function matchCompound(
 	if (
 		compound.tag !== null &&
 		el.localName !== compound.tag &&
-		el.localName.toLowerCase() !== compound.tag
+		(el.localName.length !== compound.tag.length ||
+			el.localName.toLowerCase() !== compound.tag)
 	) {
 		return false;
 	}

@@ -11659,7 +11659,9 @@ function querySelectorIn(
 					(kind === 1 && el.id === val) ||
 					(kind === 2 && el.hasClass(val)) ||
 					(kind === 3 &&
-						(el.localName === val || el.localName.toLowerCase() === val))
+						(el.localName === val ||
+							(el.localName.length === val.length &&
+								el.localName.toLowerCase() === val)))
 				) {
 					return el;
 				}
@@ -13189,7 +13191,8 @@ function getElementsByTagNameIn(
 			if (
 				wildcard ||
 				el.localName === wanted ||
-				el.localName.toLowerCase() === wanted
+				(el.localName.length === wanted.length &&
+					el.localName.toLowerCase() === wanted)
 			)
 				out.push(el);
 			const children = el._childNodes;
