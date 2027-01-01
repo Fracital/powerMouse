@@ -1,5 +1,6 @@
 import type { SitesConfig } from '../../../config';
 import { urlLike } from '../../../StompURL';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import Client from '../../Client';
 import Module from '../../Module';
 import ProxyModule, {
@@ -66,21 +67,33 @@ function canonicalOriginEnd(url: string): number {
 	const hostStart = i;
 	let lastLabelStart = i;
 	let prevDot = false;
+	let prevDash = false;
 	for (; i < len; i++) {
 		const c = url.charCodeAt(i);
 		if (c === 47 || c === 63 || c === 35) break;
 		if (c === 46) {
-			if (i === hostStart || prevDot) return -1;
+			if (i === hostStart || prevDot || prevDash) return -1;
 			prevDot = true;
 			lastLabelStart = i + 1;
 			continue;
 		}
+		if (i === lastLabelStart) {
+			if (c === 45) return -1;
+			if (
+				c === 120 &&
+				url.charCodeAt(i + 1) === 110 &&
+				url.charCodeAt(i + 2) === 45 &&
+				url.charCodeAt(i + 3) === 45
+			)
+				return -1;
+		}
 		prevDot = false;
+		prevDash = c === 45;
 		const isLowerAlpha = c >= 97 && c <= 122;
 		const isDigit = c >= 48 && c <= 57;
 		if (!isLowerAlpha && !isDigit && c !== 45) return -1;
 	}
-	if (i === hostStart || prevDot) return -1;
+	if (i === hostStart || prevDot || prevDash) return -1;
 	// Require the last label to start with [a-z] so IPv4/numeric/hex hosts use URL.
 	const lastStart = url.charCodeAt(lastLabelStart);
 	if (lastStart < 97 || lastStart > 122) return -1;
@@ -697,7 +710,7 @@ export default class ContextModule extends Module<DocumentClient> {
 			const prefix = routedPrefix(this.client);
 			if (prefix !== this.#proxyPrefix) {
 				this.#proxyPrefix = prefix;
-				this.#proxyOrigin = new URL(prefix).origin;
+				this.#proxyOrigin = fastCanonicalOrigin(prefix) ?? new URL(prefix).origin;
 			}
 			return this.#proxyOrigin;
 		}
@@ -794,10 +807,13 @@ export default class ContextModule extends Module<DocumentClient> {
 		if (target === '*') return true;
 		let wanted: string | null = null;
 		if (target !== '/') {
-			try {
-				wanted = new URL(target).origin;
-			} catch (error) {
-				throw withStack(invalidTargetOrigin(moduleClient.global, target));
+			wanted = fastCanonicalOrigin(target);
+			if (wanted === null) {
+				try {
+					wanted = new URL(target).origin;
+				} catch (error) {
+					throw withStack(invalidTargetOrigin(moduleClient.global, target));
+				}
 			}
 		}
 		let receiverOrigin: string;
