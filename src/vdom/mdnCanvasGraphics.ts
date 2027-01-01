@@ -3909,7 +3909,12 @@ export class VirtualCanvasPattern {
 		}
 
 		if (this._repeatX) {
-			sx = ((sx % w) + w) % w;
+			if ((w & (w - 1)) === 0) {
+				sx &= w - 1;
+			} else {
+				sx %= w;
+				if (sx < 0) sx += w;
+			}
 		} else if (sx < 0 || sx >= w) {
 			out.r = 0;
 			out.g = 0;
@@ -3918,7 +3923,12 @@ export class VirtualCanvasPattern {
 			return out;
 		}
 		if (this._repeatY) {
-			sy = ((sy % h) + h) % h;
+			if ((h & (h - 1)) === 0) {
+				sy &= h - 1;
+			} else {
+				sy %= h;
+				if (sy < 0) sy += h;
+			}
 		} else if (sy < 0 || sy >= h) {
 			out.r = 0;
 			out.g = 0;
@@ -12741,6 +12751,10 @@ export class VirtualCanvasRenderingContext2D {
 		const rep = pat.repetition;
 		const repeatX = rep === 'repeat' || rep === 'repeat-x';
 		const repeatY = rep === 'repeat' || rep === 'repeat-y';
+		const pow2X = (sw & (sw - 1)) === 0;
+		const maskX = sw - 1;
+		const pow2Y = (sh & (sh - 1)) === 0;
+		const maskY = sh - 1;
 		const fullAlpha = ga === 1;
 		const inv255 = 1 / 255;
 		const gaScale = ga * inv255;
@@ -12757,13 +12771,23 @@ export class VirtualCanvasRenderingContext2D {
 					let sy = Math.floor(invB * cx + rowUy);
 					let inBounds = true;
 					if (repeatX) {
-						sx = ((sx % sw) + sw) % sw;
+						if (pow2X) {
+							sx &= maskX;
+						} else {
+							sx %= sw;
+							if (sx < 0) sx += sw;
+						}
 					} else if (sx < 0 || sx >= sw) {
 						inBounds = false;
 					}
 					if (inBounds) {
 						if (repeatY) {
-							sy = ((sy % sh) + sh) % sh;
+							if (pow2Y) {
+								sy &= maskY;
+							} else {
+								sy %= sh;
+								if (sy < 0) sy += sh;
+							}
 						} else if (sy < 0 || sy >= sh) {
 							inBounds = false;
 						}
@@ -13506,6 +13530,10 @@ export class VirtualCanvasRenderingContext2D {
 			const gaScale = ga * inv255;
 			if (patInv) {
 				const [invA, invB, invC, invD, invE, invF] = patInv;
+				const pow2X = (sw & (sw - 1)) === 0;
+				const maskX = sw - 1;
+				const pow2Y = (sh & (sh - 1)) === 0;
+				const maskY = sh - 1;
 				for (let py = yStart; py <= yEndRaw; py++) {
 					const cy = py + 0.5;
 					const dstRow = py * cw;
@@ -13518,11 +13546,21 @@ export class VirtualCanvasRenderingContext2D {
 						let sx = Math.floor(invA * cx + rowUx);
 						let sy = Math.floor(invB * cx + rowUy);
 						let inBounds = true;
-						if (repeatX) sx = ((sx % sw) + sw) % sw;
-						else if (sx < 0 || sx >= sw) inBounds = false;
+						if (repeatX) {
+							if (pow2X) sx &= maskX;
+							else {
+								sx %= sw;
+								if (sx < 0) sx += sw;
+							}
+						} else if (sx < 0 || sx >= sw) inBounds = false;
 						if (inBounds) {
-							if (repeatY) sy = ((sy % sh) + sh) % sh;
-							else if (sy < 0 || sy >= sh) inBounds = false;
+							if (repeatY) {
+								if (pow2Y) sy &= maskY;
+								else {
+									sy %= sh;
+									if (sy < 0) sy += sh;
+								}
+							} else if (sy < 0 || sy >= sh) inBounds = false;
 						}
 						if (!inBounds) {
 							if (!skipTransparentSrc) {
@@ -13925,6 +13963,10 @@ export class VirtualCanvasRenderingContext2D {
 				if (pat && patSrcU32) {
 					if (patInv) {
 						const [invA, invB, invC, invD, invE, invF] = patInv;
+						const pow2X = (patW & (patW - 1)) === 0;
+						const maskX = patW - 1;
+						const pow2Y = (patH & (patH - 1)) === 0;
+						const maskY = patH - 1;
 						const rowUx = invC * sy + invE;
 						const rowUy = invD * sy + invF;
 						for (let px = xs; px <= xe; px++) {
@@ -13934,11 +13976,21 @@ export class VirtualCanvasRenderingContext2D {
 							let sx = Math.floor(invA * cx + rowUx);
 							let syP = Math.floor(invB * cx + rowUy);
 							let inBounds = true;
-							if (patRepeatX) sx = ((sx % patW) + patW) % patW;
-							else if (sx < 0 || sx >= patW) inBounds = false;
+							if (patRepeatX) {
+								if (pow2X) sx &= maskX;
+								else {
+									sx %= patW;
+									if (sx < 0) sx += patW;
+								}
+							} else if (sx < 0 || sx >= patW) inBounds = false;
 							if (inBounds) {
-								if (patRepeatY) syP = ((syP % patH) + patH) % patH;
-								else if (syP < 0 || syP >= patH) inBounds = false;
+								if (patRepeatY) {
+									if (pow2Y) syP &= maskY;
+									else {
+										syP %= patH;
+										if (syP < 0) syP += patH;
+									}
+								} else if (syP < 0 || syP >= patH) inBounds = false;
 							}
 							if (!inBounds) {
 								if (!skipTransparentSrc) {
@@ -14754,6 +14806,10 @@ export class VirtualCanvasRenderingContext2D {
 				} else if (dstU32 && patSrcU32) {
 					if (patInv) {
 						const [invA, invB, invC, invD, invE, invF] = patInv;
+						const pow2X = (patW & (patW - 1)) === 0;
+						const maskX = patW - 1;
+						const pow2Y = (patH & (patH - 1)) === 0;
+						const maskY = patH - 1;
 						const cy = y + 0.5;
 						const rowUx = invC * cy + invE;
 						const rowUy = invD * cy + invF;
@@ -14765,10 +14821,20 @@ export class VirtualCanvasRenderingContext2D {
 							const cx = x + 0.5;
 							let sx = Math.floor(invA * cx + rowUx);
 							let syP = Math.floor(invB * cx + rowUy);
-							if (patRepeatX) sx = ((sx % patW) + patW) % patW;
-							else if (sx < 0 || sx >= patW) continue;
-							if (patRepeatY) syP = ((syP % patH) + patH) % patH;
-							else if (syP < 0 || syP >= patH) continue;
+							if (patRepeatX) {
+								if (pow2X) sx &= maskX;
+								else {
+									sx %= patW;
+									if (sx < 0) sx += patW;
+								}
+							} else if (sx < 0 || sx >= patW) continue;
+							if (patRepeatY) {
+								if (pow2Y) syP &= maskY;
+								else {
+									syP %= patH;
+									if (syP < 0) syP += patH;
+								}
+							} else if (syP < 0 || syP >= patH) continue;
 							const sp = patSrcU32[syP * patW + sx];
 							const saByte = sp >>> 24;
 							if (saByte === 0) continue;
@@ -15037,6 +15103,10 @@ export class VirtualCanvasRenderingContext2D {
 		const segDy = p1.y - p0.y;
 		const segLenSq = segDx * segDx + segDy * segDy;
 		const invSegLenSq = segLenSq > 0 ? 1 / segLenSq : 0;
+		const pow2X = (sw & (sw - 1)) === 0;
+		const maskX = sw - 1;
+		const pow2Y = (sh & (sh - 1)) === 0;
+		const maskY = sh - 1;
 		const sxStart = repeatX ? ((minX % sw) + sw) % sw : minX;
 
 		for (let py = minY; py <= yEnd; py++) {
@@ -15073,11 +15143,21 @@ export class VirtualCanvasRenderingContext2D {
 							let psx = Math.floor(patInv[0] * cx + rowUx);
 							let psy = Math.floor(patInv[1] * cx + rowUy);
 							let inBounds = true;
-							if (repeatX) psx = ((psx % sw) + sw) % sw;
-							else if (psx < 0 || psx >= sw) inBounds = false;
+							if (repeatX) {
+								if (pow2X) psx &= maskX;
+								else {
+									psx %= sw;
+									if (psx < 0) psx += sw;
+								}
+							} else if (psx < 0 || psx >= sw) inBounds = false;
 							if (inBounds) {
-								if (repeatY) psy = ((psy % sh) + sh) % sh;
-								else if (psy < 0 || psy >= sh) inBounds = false;
+								if (repeatY) {
+									if (pow2Y) psy &= maskY;
+									else {
+										psy %= sh;
+										if (psy < 0) psy += sh;
+									}
+								} else if (psy < 0 || psy >= sh) inBounds = false;
 							}
 							if (inBounds) sp = srcU32[psy * sw + psx];
 						} else {

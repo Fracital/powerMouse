@@ -103,3 +103,60 @@ test('transformed fillRect pattern source-over fast path matches sample + _blend
 		assert.equal(diff, 0, `case ${tc.name}: maxDiff=${diff}`);
 	}
 });
+
+test('transformed fillRect pattern wrap matches exact modulo on pow2 16x16 and odd 15x17 tiles', async () => {
+	const { VirtualOffscreenCanvas, VirtualDOMMatrix } = await loadModule();
+	const w = 48;
+	const h = 40;
+	const mat = new VirtualDOMMatrix().translate(14, 9).rotate(33);
+
+	for (const [tw, th] of [
+		[16, 16],
+		[15, 17],
+	]) {
+		const tile = new VirtualOffscreenCanvas(tw, th);
+		const tCtx = tile.getContext('2d');
+		tCtx.fillStyle = '#c03050';
+		tCtx.fillRect(0, 0, tw, th);
+		tCtx.fillStyle = 'rgba(20, 200, 140, 0.65)';
+		tCtx.fillRect(2, 3, tw - 4, th - 5);
+		const sBuf = tile.getPixelBuffer();
+
+		const run = (useRef) => {
+			const c = new VirtualOffscreenCanvas(w, h);
+			const ctx = c.getContext('2d');
+			ctx.fillStyle = 'rgba(30, 50, 90, 0.75)';
+			ctx.fillRect(0, 0, w, h);
+			const pat = ctx.createPattern(tile, 'repeat');
+			pat.setTransform(mat);
+			ctx.globalAlpha = 0.7;
+			ctx.fillStyle = pat;
+			if (!useRef) {
+				ctx.fillRect(1, 1, 46, 38);
+			} else {
+				const inv = mat.inverse();
+				for (let py = 1; py < 39; py++) {
+					for (let px = 1; px < 47; px++) {
+						const cx = px + 0.5;
+						const cy = py + 0.5;
+						const ux = inv.a * cx + inv.c * cy + inv.e;
+						const uy = inv.b * cx + inv.d * cy + inv.f;
+						const sx = ((Math.floor(ux) % tw) + tw) % tw;
+						const sy = ((Math.floor(uy) % th) + th) % th;
+						const idx = (sy * tw + sx) * 4;
+						ctx._blendPixel(
+							(py * w + px) * 4,
+							sBuf[idx],
+							sBuf[idx + 1],
+							sBuf[idx + 2],
+							(sBuf[idx + 3] / 255) * 0.7,
+						);
+					}
+				}
+			}
+			return c.getPixelBuffer();
+		};
+		const diff = maxDiff(run(false), run(true));
+		assert.equal(diff, 0, `tile ${tw}x${th}: maxDiff=${diff}`);
+	}
+});
