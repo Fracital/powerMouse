@@ -2927,22 +2927,217 @@ function blendPackedOpU32(
 		case 'hard-light':
 		case 'soft-light':
 		case 'difference':
-		case 'exclusion':
+		case 'exclusion': {
+			const outA = srcA + dstA - srcA * dstA;
+			if (outA <= 0) return 0;
+			const inv255 = 1 / 255;
+			let br: number;
+			let bg: number;
+			let bb: number;
+			if (op === 'darken') {
+				br = sr < dr ? sr : dr;
+				bg = sg < dg ? sg : dg;
+				bb = sb < db ? sb : db;
+			} else if (op === 'lighten') {
+				br = sr > dr ? sr : dr;
+				bg = sg > dg ? sg : dg;
+				bb = sb > db ? sb : db;
+			} else if (op === 'difference') {
+				br = sr > dr ? sr - dr : dr - sr;
+				bg = sg > dg ? sg - dg : dg - sg;
+				bb = sb > db ? sb - db : db - sb;
+			} else if (op === 'exclusion') {
+				br = sr + dr - 2 * sr * dr * inv255;
+				bg = sg + dg - 2 * sg * dg * inv255;
+				bb = sb + db - 2 * sb * db * inv255;
+			} else if (op === 'overlay') {
+				br =
+					dr <= 127
+						? 2 * sr * dr * inv255
+						: 255 - 2 * (255 - sr) * (255 - dr) * inv255;
+				bg =
+					dg <= 127
+						? 2 * sg * dg * inv255
+						: 255 - 2 * (255 - sg) * (255 - dg) * inv255;
+				bb =
+					db <= 127
+						? 2 * sb * db * inv255
+						: 255 - 2 * (255 - sb) * (255 - db) * inv255;
+			} else if (op === 'hard-light') {
+				br =
+					sr <= 127
+						? 2 * sr * dr * inv255
+						: 255 - 2 * (255 - sr) * (255 - dr) * inv255;
+				bg =
+					sg <= 127
+						? 2 * sg * dg * inv255
+						: 255 - 2 * (255 - sg) * (255 - dg) * inv255;
+				bb =
+					sb <= 127
+						? 2 * sb * db * inv255
+						: 255 - 2 * (255 - sb) * (255 - db) * inv255;
+			} else if (op === 'color-dodge') {
+				br =
+					dr === 0 ? 0 : sr === 255 ? 255 : Math.min(255, dr / (1 - sr / 255));
+				bg =
+					dg === 0 ? 0 : sg === 255 ? 255 : Math.min(255, dg / (1 - sg / 255));
+				bb =
+					db === 0 ? 0 : sb === 255 ? 255 : Math.min(255, db / (1 - sb / 255));
+			} else if (op === 'color-burn') {
+				br =
+					dr === 255
+						? 255
+						: sr === 0
+							? 0
+							: 255 - Math.min(255, (255 - dr) / (sr / 255));
+				bg =
+					dg === 255
+						? 255
+						: sg === 0
+							? 0
+							: 255 - Math.min(255, (255 - dg) / (sg / 255));
+				bb =
+					db === 255
+						? 255
+						: sb === 0
+							? 0
+							: 255 - Math.min(255, (255 - db) / (sb / 255));
+			} else {
+				const cbR = dr * inv255;
+				const csR = sr * inv255;
+				br =
+					(csR <= 0.5
+						? cbR - (1 - 2 * csR) * cbR * (1 - cbR)
+						: cbR +
+							(2 * csR - 1) *
+								((cbR <= 0.25
+									? ((16 * cbR - 12) * cbR + 4) * cbR
+									: Math.sqrt(cbR)) -
+									cbR)) * 255;
+				const cbG = dg * inv255;
+				const csG = sg * inv255;
+				bg =
+					(csG <= 0.5
+						? cbG - (1 - 2 * csG) * cbG * (1 - cbG)
+						: cbG +
+							(2 * csG - 1) *
+								((cbG <= 0.25
+									? ((16 * cbG - 12) * cbG + 4) * cbG
+									: Math.sqrt(cbG)) -
+									cbG)) * 255;
+				const cbB = db * inv255;
+				const csB = sb * inv255;
+				bb =
+					(csB <= 0.5
+						? cbB - (1 - 2 * csB) * cbB * (1 - cbB)
+						: cbB +
+							(2 * csB - 1) *
+								((cbB <= 0.25
+									? ((16 * cbB - 12) * cbB + 4) * cbB
+									: Math.sqrt(cbB)) -
+									cbB)) * 255;
+			}
+			const invOutA = 1 / outA;
+			const kSrc = srcA * (1 - dstA);
+			const kDst = dstA * (1 - srcA);
+			const kBoth = srcA * dstA;
+			const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) * invOutA);
+			const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) * invOutA);
+			const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) * invOutA);
+			return ((clampByte(outA * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0;
+		}
 		case 'hue':
 		case 'saturation':
 		case 'color':
 		case 'luminosity': {
 			const outA = srcA + dstA - srcA * dstA;
 			if (outA <= 0) return 0;
-			const [br, bg, bb] = blendRgb(
-				op,
-				sr / 255,
-				sg / 255,
-				sb / 255,
-				dr / 255,
-				dg / 255,
-				db / 255,
-			);
+			const srN = sr / 255;
+			const sgN = sg / 255;
+			const sbN = sb / 255;
+			const drN = dr / 255;
+			const dgN = dg / 255;
+			const dbN = db / 255;
+			const sLum = 0.3 * srN + 0.59 * sgN + 0.11 * sbN;
+			const dLum = 0.3 * drN + 0.59 * dgN + 0.11 * dbN;
+			let br: number;
+			let bg: number;
+			let bb: number;
+			let targetLum = dLum;
+			if (op === 'color') {
+				br = srN;
+				bg = sgN;
+				bb = sbN;
+			} else if (op === 'luminosity') {
+				br = drN;
+				bg = dgN;
+				bb = dbN;
+				targetLum = sLum;
+			} else {
+				const sat =
+					op === 'hue'
+						? Math.max(drN, dgN, dbN) - Math.min(drN, dgN, dbN)
+						: Math.max(srN, sgN, sbN) - Math.min(srN, sgN, sbN);
+				let v0 = op === 'hue' ? srN : drN;
+				let v1 = op === 'hue' ? sgN : dgN;
+				let v2 = op === 'hue' ? sbN : dbN;
+				let lo = 0;
+				let mid = 1;
+				if (v1 < v0) {
+					lo = 1;
+					mid = 0;
+					const tv = v0;
+					v0 = v1;
+					v1 = tv;
+				}
+				if (v2 < v1) {
+					mid = 2;
+					const tv = v1;
+					v1 = v2;
+					v2 = tv;
+				}
+				if (v1 < v0) {
+					const ti = lo;
+					lo = mid;
+					mid = ti;
+					const tv = v0;
+					v0 = v1;
+					v1 = tv;
+				}
+				if (v2 > v0) {
+					v1 = ((v1 - v0) * sat) / (v2 - v0);
+					v2 = sat;
+				} else {
+					v1 = 0;
+					v2 = 0;
+				}
+				v0 = 0;
+				br = lo === 0 ? v0 : mid === 0 ? v1 : v2;
+				bg = lo === 1 ? v0 : mid === 1 ? v1 : v2;
+				bb = lo === 2 ? v0 : mid === 2 ? v1 : v2;
+			}
+			const d = targetLum - (0.3 * br + 0.59 * bg + 0.11 * bb);
+			br += d;
+			bg += d;
+			bb += d;
+			const l = 0.3 * br + 0.59 * bg + 0.11 * bb;
+			const n = br < bg ? (br < bb ? br : bb) : bg < bb ? bg : bb;
+			const x = br > bg ? (br > bb ? br : bb) : bg > bb ? bg : bb;
+			if (n < 0) {
+				const denom = l - n;
+				br = l + ((br - l) * l) / denom;
+				bg = l + ((bg - l) * l) / denom;
+				bb = l + ((bb - l) * l) / denom;
+			}
+			if (x > 1) {
+				const denom = x - l;
+				br = l + ((br - l) * (1 - l)) / denom;
+				bg = l + ((bg - l) * (1 - l)) / denom;
+				bb = l + ((bb - l) * (1 - l)) / denom;
+			}
+			br = br <= 0 ? 0 : br >= 1 ? 1 : br;
+			bg = bg <= 0 ? 0 : bg >= 1 ? 1 : bg;
+			bb = bb <= 0 ? 0 : bb >= 1 ? 1 : bb;
 			const invOutA = 1 / outA;
 			const kSrc = srcA * (1 - dstA);
 			const kDst = dstA * (1 - srcA);
