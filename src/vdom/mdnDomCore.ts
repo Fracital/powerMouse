@@ -2477,9 +2477,7 @@ export class VirtualXMLSerializer {
 				} else {
 					const inherited = nextNs?.get('') ?? '';
 					const skipBuiltInDefault =
-						!inherited &&
-						(ns === 'http://www.w3.org/1999/xhtml' ||
-							ns === 'http://www.w3.org/2000/svg');
+						!inherited && ns === 'http://www.w3.org/1999/xhtml';
 					if (inherited !== ns && !skipBuiltInDefault) {
 						out += ` xmlns="${escapeXmlAttr(ns)}"`;
 						if (!cloned) {

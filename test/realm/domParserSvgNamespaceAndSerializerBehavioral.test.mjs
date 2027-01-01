@@ -33,7 +33,7 @@ test('VirtualDOMParser assigns namespace by MIME type and VirtualXMLSerializer p
 	assert.equal(grad.tagName, 'linearGradient');
 	assert.equal(
 		serializer.serializeToString(svgRoot),
-		'<svg><defs><linearGradient id="g"><stop offset="0%"/></linearGradient></defs></svg>',
+		'<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"><stop offset="0%"/></linearGradient></defs></svg>',
 	);
 
 	const xhtmlDoc = parser.parseFromString(
