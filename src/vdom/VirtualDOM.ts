@@ -6331,6 +6331,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	focus(): void {
 		const doc = this._ownerDocument;
 		if (!doc) return;
+		if (!this.isConnected || this.matches(':disabled')) return;
 		const prev = doc._vdomActiveElement;
 		if (prev === this) {
 			if (!doc._suppressHostFocusSync && this.nodeId > 0) {
