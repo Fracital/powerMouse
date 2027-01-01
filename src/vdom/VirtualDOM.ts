@@ -12449,16 +12449,20 @@ function getElementsByTagNameIn(
 	}
 	const wildcard = wanted === '*';
 	let wildcardDoc: VirtualDocument | null = null;
+	let wildcardVer = -1;
 	let elementTagDoc: VirtualDocument | null = null;
 	let elementTagVer = -1;
 	if (!isDoc) {
 		if (root._childNodes.length === 0) return [];
 		const doc = root._ownerDocument;
 		if (wildcard) {
-			if (doc && root._isInLightDocument()) {
+			if (doc) {
 				wildcardDoc = doc;
+				wildcardVer = root._isInLightDocument()
+					? doc._tagCacheVersion
+					: doc._tagCacheVersion + doc._detachedChildVersion + 1000000007;
 				const cached = elementWildcardCache.get(root);
-				if (cached && cached.ver === doc._tagCacheVersion) {
+				if (cached && cached.ver === wildcardVer) {
 					return cached.list.slice();
 				}
 			}
@@ -12525,7 +12529,7 @@ function getElementsByTagNameIn(
 		}
 	} else if (wildcardDoc !== null) {
 		elementWildcardCache.set(root, {
-			ver: wildcardDoc._tagCacheVersion,
+			ver: wildcardVer,
 			list: out,
 		});
 		return out.slice();
