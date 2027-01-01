@@ -1827,6 +1827,8 @@ export class VirtualHeaders {
 		}
 	}
 
+	declare [Symbol.iterator]: VirtualHeaders['entries'];
+
 	get [Symbol.toStringTag](): string {
 		return 'Headers';
 	}
