@@ -1,6 +1,6 @@
 import type { IDBPDatabase } from 'idb';
 import type GenericCodec from '../Codecs';
-import { encodeCookie } from '../encodeCookie';
+import { encodedDoubleJsonLength } from '../encodeCookie';
 import { nativeStoreKey, profileOfName, realmProfile } from '../profile';
 import { openStoreDB } from '../storeDB';
 import {
@@ -81,8 +81,7 @@ const SMALL_VALUE = 2048;
 const SMALL_TOTAL = 48 * 1024;
 
 /** what `part` costs in the bridge's cookies: JSON twice, then escaped */
-const answerCost = (part: string) =>
-	encodeCookie(JSON.stringify(JSON.stringify(part))).length;
+const answerCost = (part: string) => encodedDoubleJsonLength(part);
 
 /**
  * how long an operation a document sent asynchronously waits for the one

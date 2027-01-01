@@ -5,6 +5,57 @@ const validChars =
 const VALID_ASCII = new Uint8Array(128);
 for (let i = 0; i < validChars.length; i++)
 	VALID_ASCII[validChars.charCodeAt(i)] = 1;
+const COOKIE_COST = new Uint8Array(128);
+for (let c = 0; c < 128; c++)
+	COOKIE_COST[c] = VALID_ASCII[c] && c !== 0x25 ? 1 : 3;
+
+/** length of encodeCookie(JSON.stringify(JSON.stringify(part))) without allocations */
+export function encodedDoubleJsonLength(part: string): number {
+	const len = part.length;
+	// Outer/inner quotes: "\" ... \"" => %22%5c%22 (3+3+3 = 9) on each side
+	let cost = 18;
+	for (let i = 0; i < len; i++) {
+		const c = part.charCodeAt(i);
+		if (c < 128) {
+			if (c >= 0x20) {
+				if (c === 0x22 || c === 0x5c)
+					cost += 12; // \\\" or \\\\ => 4*3
+				else cost += COOKIE_COST[c];
+			} else if (c === 8 || c === 9 || c === 10 || c === 12 || c === 13) {
+				cost += 7; // \\b \\t \\n \\f \\r => %5c%5c (6) + letter (1)
+			} else {
+				// \u00xx: `c` (0x63) and `w` (0x77) are omitted from validChars
+				// so their hex digits encode as %xx (3 bytes instead of 1)
+				cost += c === 0x1c ? 13 : 11;
+			}
+		} else if (c <= 0xff) {
+			cost += 3;
+		} else if (c >= 0xd800 && c <= 0xdbff) {
+			const next = i + 1 < len ? part.charCodeAt(i + 1) : 0;
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				cost += 12; // surrogate pair: 2 * %uXXXX
+				i++;
+			} else {
+				// lone high surrogate => \\udXXX (`c` in any hex nibble adds +2)
+				cost +=
+					11 +
+					(((c >>> 8) & 0xf) === 0xc ? 2 : 0) +
+					(((c >>> 4) & 0xf) === 0xc ? 2 : 0) +
+					((c & 0xf) === 0xc ? 2 : 0);
+			}
+		} else if (c >= 0xdc00 && c <= 0xdfff) {
+			// lone low surrogate => \\udXXX (`c` in any hex nibble adds +2)
+			cost +=
+				11 +
+				(((c >>> 8) & 0xf) === 0xc ? 2 : 0) +
+				(((c >>> 4) & 0xf) === 0xc ? 2 : 0) +
+				((c & 0xf) === 0xc ? 2 : 0);
+		} else {
+			cost += 6; // %uXXXX
+		}
+	}
+	return cost;
+}
 const HEX = '0123456789abcdef';
 const HEX_VAL = new Int8Array(128);
 HEX_VAL.fill(-1);
