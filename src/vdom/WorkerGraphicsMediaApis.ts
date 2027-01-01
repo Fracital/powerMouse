@@ -612,7 +612,7 @@ const B64_CHARS =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_CODES = new Uint8Array(64);
 for (let i = 0; i < 64; i++) B64_CODES[i] = B64_CHARS.charCodeAt(i);
-let b64Latin1Decoder: TextDecoder | undefined;
+let b64Utf8Decoder: TextDecoder | undefined;
 
 function encodeBytesToBase64(bytes: Uint8Array): string {
 	const len = bytes.byteLength;
@@ -647,8 +647,8 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
 			codes[o + 2] = B64_CODES[(n >>> 6) & 63]!;
 			codes[o + 3] = 61;
 		}
-		b64Latin1Decoder ??= new Decoder('latin1');
-		return b64Latin1Decoder.decode(codes);
+		b64Utf8Decoder ??= new Decoder('utf-8');
+		return b64Utf8Decoder.decode(codes);
 	}
 	if (typeof btoa === 'function') {
 		let binary = '';

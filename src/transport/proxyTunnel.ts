@@ -121,11 +121,13 @@ function isBase64Token(s: string): boolean {
 function decodeBase64Len(b64: string): number {
 	const cleaned = b64.trim();
 	if (!isBase64Token(cleaned)) return -1;
-	try {
-		return atob(cleaned).length;
-	} catch {
-		return -1;
+	const len = cleaned.length;
+	let pad = 0;
+	if (cleaned.charCodeAt(len - 1) === 61) {
+		pad = 1;
+		if (cleaned.charCodeAt(len - 2) === 61) pad = 2;
 	}
+	return (len >> 2) * 3 - pad;
 }
 
 function validateWireGuard(cfg: WireGuardProxyConfig): WireGuardProxyConfig {
