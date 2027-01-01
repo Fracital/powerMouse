@@ -13720,6 +13720,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2522_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2522_2522;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<nav><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s022\"></slot></template></dialog></nav>",
+			"<strong data-m416=\"&#xD83D;&#xDEDA;&#xDFF3;&#x1100A5;&amp;&lt;&gt;&quot;&apos;\" data-n416=\"\u{019f}\u{26b1}\u{1f6da}\"></strong>",
+			"<area shape=\"rect\" coords=\"0,0,1,1\"/><data value=\"2522\">v022</data><link rel=\"icon\" href=\"/q.ico\"/><input type=\"tel\"/><meta name=\"author\"/>",
+			"<svg><g><line x1=\"1\" y1=\"2\" x2=\"9\" y2=\"8\" stroke=\"peru\" fill=\"none\"/></g></svg>",
+			"<script>const r922=\"</script><noscript></noscript>\";</script><style>th{content:\"</style>\"}</style>",
+			"<textarea><q>raw922</q></textarea><title>t022</title><iframe srcdoc=\"<p>s922</p>\"></iframe>",
+			"<track src=\"open&#x022",
+			"</nav",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
