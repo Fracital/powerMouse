@@ -3294,9 +3294,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		const parent = this._parentNode;
 		const len = nodes.length;
 		if (!parent || len === 0) return;
+		const doc = this._getOwningDocument();
 		if (len === 1) {
 			const single = nodes[0];
-			const doc = this._getOwningDocument();
 			const payload =
 				typeof single === 'string' ? doc.createTextNode(single) : single;
 			const viablePrev =
@@ -3306,6 +3306,37 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			const ref = viablePrev ? viablePrev._nextSibling : parent.firstChild;
 			parent.insertBefore(payload, ref);
 			return;
+		}
+		if (doc._activeObserverCount === 0) {
+			let selfInNodes = false;
+			for (let i = 0; i < len; i++) {
+				if (nodes[i] === this) {
+					selfInNodes = true;
+					break;
+				}
+			}
+			if (!selfInNodes) {
+				let prevExcluded = false;
+				const prev = this._prevSibling;
+				if (prev) {
+					for (let i = 0; i < len; i++) {
+						if (nodes[i] === prev) {
+							prevExcluded = true;
+							break;
+						}
+					}
+				}
+				if (!prevExcluded) {
+					for (let i = 0; i < len; i++) {
+						const item = nodes[i];
+						parent.insertBefore(
+							typeof item === 'string' ? doc.createTextNode(item) : item,
+							this,
+						);
+					}
+					return;
+				}
+			}
 		}
 		let excluded: Set<VirtualNode> | null = null;
 		for (let i = 0; i < len; i++) {
@@ -3321,7 +3352,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				viablePrev = viablePrev._prevSibling;
 			}
 		}
-		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		const payload = nodesToFragment(nodes, doc);
 		if (!payload) return;
 		const ref = viablePrev ? viablePrev._nextSibling : parent.firstChild;
 		parent.insertBefore(payload, ref);
@@ -3331,9 +3362,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		const parent = this._parentNode;
 		const len = nodes.length;
 		if (!parent || len === 0) return;
+		const doc = this._getOwningDocument();
 		if (len === 1) {
 			const single = nodes[0];
-			const doc = this._getOwningDocument();
 			const payload =
 				typeof single === 'string' ? doc.createTextNode(single) : single;
 			const viableNext =
@@ -3342,6 +3373,28 @@ export abstract class VirtualNode extends VirtualEventTarget {
 					: this._nextSibling;
 			parent.insertBefore(payload, viableNext);
 			return;
+		}
+		if (doc._activeObserverCount === 0) {
+			const next = this._nextSibling;
+			let nextExcluded = false;
+			if (next) {
+				for (let i = 0; i < len; i++) {
+					if (nodes[i] === next) {
+						nextExcluded = true;
+						break;
+					}
+				}
+			}
+			if (!nextExcluded) {
+				for (let i = 0; i < len; i++) {
+					const item = nodes[i];
+					parent.insertBefore(
+						typeof item === 'string' ? doc.createTextNode(item) : item,
+						next,
+					);
+				}
+				return;
+			}
 		}
 		let excluded: Set<VirtualNode> | null = null;
 		for (let i = 0; i < len; i++) {
@@ -3357,7 +3410,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				viableNext = viableNext._nextSibling;
 			}
 		}
-		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		const payload = nodesToFragment(nodes, doc);
 		if (!payload) return;
 		parent.insertBefore(payload, viableNext);
 	}
