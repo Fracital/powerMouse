@@ -444,7 +444,7 @@ export function serializeFormSubmission(
 
 	if (method === 'post') {
 		if (enctype === 'text/plain') {
-			const body = entries.map(([k, v]) => `${k}=${v}`).join('\r\n');
+			const body = entries.map(([k, v]) => `${k}=${v}\r\n`).join('');
 			return {
 				actionUrl,
 				finalUrl: actionUrl,
