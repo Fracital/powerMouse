@@ -85,17 +85,26 @@ const stripHtmlComments = (head: string): string => {
 
 /** case-insensitive ASCII byte scan for "charset" in bytes[0..end) */
 function hasAsciiCharset(bytes: Uint8Array, end: number): boolean {
-	for (let i = 0; i <= end - 7; i++) {
+	const limit = end - 7;
+	if (limit < 0) return false;
+	const view = end < bytes.length ? bytes.subarray(0, end) : bytes;
+	let i = 0;
+	while (i <= limit) {
+		const lower = view.indexOf(99, i);
+		const upper = view.indexOf(67, i);
+		let at = lower;
+		if (upper !== -1 && (at === -1 || upper < at)) at = upper;
+		if (at === -1 || at > limit) return false;
 		if (
-			(bytes[i] | 32) === 99 &&
-			(bytes[i + 1] | 32) === 104 &&
-			(bytes[i + 2] | 32) === 97 &&
-			(bytes[i + 3] | 32) === 114 &&
-			(bytes[i + 4] | 32) === 115 &&
-			(bytes[i + 5] | 32) === 101 &&
-			(bytes[i + 6] | 32) === 116
+			(view[at + 1] | 32) === 104 &&
+			(view[at + 2] | 32) === 97 &&
+			(view[at + 3] | 32) === 114 &&
+			(view[at + 4] | 32) === 115 &&
+			(view[at + 5] | 32) === 101 &&
+			(view[at + 6] | 32) === 116
 		)
 			return true;
+		i = at + 1;
 	}
 	return false;
 }
