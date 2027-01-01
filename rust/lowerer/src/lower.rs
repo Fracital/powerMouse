@@ -21799,4 +21799,45 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave2933_async_gen_optchain_nullish_destr_static_err_fuzz() {
+		let mut state: u32 = 0x2933_2933;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 1709) + 1;
+			let b = (next() % 1451) + 1;
+			let programs = [
+				format!("async function ag2933_{i}(a211) {{ return (await a211?.b211?.c211) ?? {a}; }}"),
+				format!("function* gen2933_{i}(b211) {{ yield b211 ?? {a}; yield {b} * 1303; }}"),
+				format!("class S2933_{i} {{ static #b211 = {a}; static {{ this.#b211 += {b}; }} static get() {{ return S2933_{i}.#b211; }} }}"),
+				if i % 4 == 0 {
+					format!("async function bad2933_{i}({{ a211 = {a} }} = ) {{ return await a211?.(")
+				} else {
+					format!("function d2933_{i}({{ a211 = {a}, b211 = {b} }} = {{}}) {{ return (a211 ?? 0) + (b211 ?? 893); }}")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
