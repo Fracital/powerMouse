@@ -380,8 +380,14 @@ export class FrameMessageRouter {
 				ports: Array.isArray(rawEvent?.ports) ? rawEvent.ports : [],
 				lastEventId: '',
 			};
-			for (const listener of Array.from(this.listeners)) {
-				listener(event);
+			const listenerCount = this.listeners.size;
+			if (listenerCount === 1) {
+				const single = this.listeners.values().next().value;
+				if (single) single(event);
+			} else if (listenerCount > 1) {
+				for (const listener of Array.from(this.listeners)) {
+					listener(event);
+				}
 			}
 		};
 
