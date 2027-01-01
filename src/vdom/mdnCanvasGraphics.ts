@@ -5258,6 +5258,75 @@ export class VirtualCanvasRenderingContext2D {
 					}
 					return;
 				}
+				if (srcA > 0 && srcA < 1 && !clipMask) {
+					const lutRu8 = new Uint8Array(256);
+					const lutGu8 = new Uint8Array(256);
+					const lutBu8 = new Uint8Array(256);
+					for (let d = 0; d < 256; d++) {
+						lutRu8[d] = clampByte(invSrcA * d + srcA * lutR[d]);
+						lutGu8[d] = clampByte(invSrcA * d + srcA * lutG[d]);
+						lutBu8[d] = clampByte(invSrcA * d + srcA * lutB[d]);
+					}
+					for (let py = sy0; py <= sy1; py++) {
+						const row = py * cw;
+						let px = sx0;
+						for (; px <= sx1; px++) {
+							const pIdx = row + px;
+							const dp = u32[pIdx];
+							if (dp >>> 24 !== 255) break;
+							u32[pIdx] =
+								(0xff000000 |
+									(lutBu8[(dp >>> 16) & 255] << 16) |
+									(lutGu8[(dp >>> 8) & 255] << 8) |
+									lutRu8[dp & 255]) >>>
+								0;
+						}
+						for (; px <= sx1; px++) {
+							const pIdx = row + px;
+							const dp = u32[pIdx];
+							const da = dp >>> 24;
+							if (da === 0) {
+								u32[pIdx] = packedSrc;
+							} else if (da === 255) {
+								u32[pIdx] =
+									(0xff000000 |
+										(lutBu8[(dp >>> 16) & 255] << 16) |
+										(lutGu8[(dp >>> 8) & 255] << 8) |
+										lutRu8[dp & 255]) >>>
+									0;
+							} else {
+								const dstA = da / 255;
+								const outA = srcA + dstA - srcA * dstA;
+								if (outA <= 0) {
+									u32[pIdx] = 0;
+									continue;
+								}
+								const dr = dp & 255;
+								const dg = (dp >>> 8) & 255;
+								const db = (dp >>> 16) & 255;
+								const kSrc = srcA * (1 - dstA);
+								const kDst = dstA * invSrcA;
+								const kBoth = srcA * dstA;
+								const r = clampByte(
+									(kSrc * sr + kDst * dr + kBoth * lutR[dr]) / outA,
+								);
+								const g = clampByte(
+									(kSrc * sg + kDst * dg + kBoth * lutG[dg]) / outA,
+								);
+								const b = clampByte(
+									(kSrc * sb + kDst * db + kBoth * lutB[db]) / outA,
+								);
+								u32[pIdx] =
+									((clampByte(outA * 255) << 24) |
+										(b << 16) |
+										(g << 8) |
+										r) >>>
+									0;
+							}
+						}
+					}
+					return;
+				}
 				for (let py = sy0; py <= sy1; py++) {
 					const row = py * cw;
 					for (let px = sx0; px <= sx1; px++) {
@@ -6336,20 +6405,31 @@ export class VirtualCanvasRenderingContext2D {
 						((sg & 255) << 8) |
 						(sr & 255)) >>>
 					0;
+				let prevDp = -1;
+				let prevOut = 0;
 				for (let py = yStart; py <= yEnd; py++) {
 					const row = py * cw;
 					for (let px = xStart; px <= xEnd; px++) {
 						const pIdx = row + px;
 						if (clipMask && clipMask[pIdx] === 0) continue;
 						const dp = u32[pIdx];
+						if (dp === prevDp) {
+							u32[pIdx] = prevOut;
+							continue;
+						}
 						const da = dp >>> 24;
 						if (da === 0) {
+							prevDp = dp;
+							prevOut = packedSrc;
 							u32[pIdx] = packedSrc;
 						} else if (da === 255) {
 							const r = (srA + (dp & 255) * invSrcA + 0.5) | 0;
 							const g = (sgA + ((dp >>> 8) & 255) * invSrcA + 0.5) | 0;
 							const b = (sbA + ((dp >>> 16) & 255) * invSrcA + 0.5) | 0;
-							u32[pIdx] = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+							const out = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+							prevDp = dp;
+							prevOut = out;
+							u32[pIdx] = out;
 						} else {
 							const dstA = da / 255;
 							const dstW = dstA * invSrcA;
@@ -6360,12 +6440,15 @@ export class VirtualCanvasRenderingContext2D {
 							const b = clampByte(
 								(sbA + ((dp >>> 16) & 255) * dstW) * invOutA,
 							);
-							u32[pIdx] =
+							const out =
 								((clampByte(outA * 255) << 24) |
 									(b << 16) |
 									(g << 8) |
 									r) >>>
 								0;
+							prevDp = dp;
+							prevOut = out;
+							u32[pIdx] = out;
 						}
 					}
 				}
