@@ -820,8 +820,12 @@ export function obfuscateAttrName(
 	return out;
 }
 
+const ATTR_OP_VALUE_RE =
+	/^(\s*)([~|^$*]?=)(\s*)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s\]"'=<>`]+))(.*)$/s;
+const NTH_OF_RE = /^([\s\S]*?\bof\s+)([\s\S]+)$/i;
+
 export function deobfuscateAttrName(name: string, key: string): string {
-	if (name.length < 8) return name;
+	if (name.length < 8 || name.indexOf('-') < 0) return name;
 	const ks = keyState(key);
 	const hit = ks.attrDeobfCache.get(name);
 	if (hit !== undefined) return hit;
@@ -991,7 +995,7 @@ function transformAttrSelector(
 ): string {
 	// [ attr ] or [ attr op val flags ]
 	let i = 0;
-	while (i < content.length && /\s/.test(content[i]!)) i++;
+	while (i < content.length && isSpaceCode(content.charCodeAt(i))) i++;
 	// optional namespace prefix `ns|` or `*|`
 	if (content[i] === '*' && content[i + 1] === '|') {
 		i += 2;
@@ -1023,10 +1027,7 @@ function transformAttrSelector(
 		attrName === 'slot' ||
 		attrName === 'part'
 	) {
-		const match =
-			/^(\s*)([~|^$*]?=)(\s*)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s\]"'=<>`]+))(.*)$/s.exec(
-				rest,
-			);
+		const match = ATTR_OP_VALUE_RE.exec(rest);
 		if (match) {
 			const [, ws1, op, ws2, dq, sq, bare, tail] = match;
 			const val =
@@ -1173,7 +1174,7 @@ function transformSelector(
 						? obfuscateClassList(inner, key)
 						: deobfuscateClassList(inner, key);
 				} else if (pseudoName.startsWith('nth-')) {
-					const ofMatch = /^([\s\S]*?\bof\s+)([\s\S]+)$/i.exec(inner);
+					const ofMatch = NTH_OF_RE.exec(inner);
 					if (ofMatch) {
 						nextInner =
 							ofMatch[1]! +
