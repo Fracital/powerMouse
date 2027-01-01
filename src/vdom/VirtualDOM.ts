@@ -5744,43 +5744,60 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 	}
 
+	private _formElementsCache: VirtualElement[] | null = null;
+	private _formElementsVersion = -1;
+	private _formElementsCollection: VirtualHTMLFormControlsCollection | null =
+		null;
+
 	private _collectFormElements(): VirtualElement[] {
 		if (this.localName !== 'form') return [];
+		const doc = this.ownerDocument;
+		const version = doc ? doc._layoutMutationVersion : -1;
+		if (
+			doc &&
+			this._formElementsCache !== null &&
+			this._formElementsVersion === version
+		) {
+			return this._formElementsCache;
+		}
 		const out: VirtualElement[] = [];
 		const stack: VirtualNode[] = [];
 		const formId = this.id;
-		const root: VirtualNode =
-			formId && this.isConnected && this.ownerDocument
-				? this.ownerDocument
-				: this;
-		for (let i = root.childNodes.length - 1; i >= 0; i--) {
-			stack.push(root.childNodes[i]);
+		const root: VirtualNode = formId && this.isConnected && doc ? doc : this;
+		const rootChildren = root._childNodes;
+		for (let i = rootChildren.length - 1; i >= 0; i--) {
+			stack.push(rootChildren[i]);
 		}
 		while (stack.length > 0) {
 			const node = stack.pop()!;
-			if (node instanceof VirtualElement) {
+			if (node.nodeType === 1) {
+				const el = node as VirtualElement;
 				if (
-					isFormControlTag(node.localName) &&
+					isFormControlTag(el.localName) &&
 					!(
-						node.localName === 'input' &&
-						(node.getAttribute('type') ?? 'text').toLowerCase() === 'image'
+						el.localName === 'input' &&
+						(el.getAttribute('type') ?? 'text').toLowerCase() === 'image'
 					) &&
-					node.form === this
+					el.form === this
 				) {
-					out.push(node);
+					out.push(el);
 				}
-				for (let i = node.childNodes.length - 1; i >= 0; i--) {
-					stack.push(node.childNodes[i]);
+				const children = el._childNodes;
+				for (let i = children.length - 1; i >= 0; i--) {
+					stack.push(children[i]);
 				}
 			}
+		}
+		if (doc) {
+			this._formElementsCache = out;
+			this._formElementsVersion = version;
 		}
 		return out;
 	}
 
 	get elements(): VirtualHTMLFormControlsCollection {
-		return new VirtualHTMLFormControlsCollection(() =>
-			this._collectFormElements(),
-		);
+		return (this._formElementsCollection ??=
+			new VirtualHTMLFormControlsCollection(() => this._collectFormElements()));
 	}
 
 	requestSubmit(submitter?: VirtualElement | null): void {
