@@ -2754,9 +2754,11 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		const t = this.type;
 		const prevChecked = this.checked;
 		const prevDirty = this._dirtyChecked;
+		const prevIndeterminate = this.indeterminate;
 
 		if (t === 'checkbox') {
 			this.checked = !prevChecked;
+			this.indeterminate = false;
 		} else if (t === 'radio') {
 			this.checked = true;
 		}
@@ -2769,7 +2771,11 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		const notCanceled = this.dispatchEvent(ev);
 
 		if (!notCanceled) {
-			if (t === 'checkbox' || t === 'radio') {
+			if (t === 'checkbox') {
+				this._dirtyChecked = prevDirty;
+				this._checked = prevChecked;
+				this.indeterminate = prevIndeterminate;
+			} else if (t === 'radio') {
 				this._dirtyChecked = prevDirty;
 				this._checked = prevChecked;
 			}
