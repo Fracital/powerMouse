@@ -2235,13 +2235,34 @@ export class VirtualRequest extends VirtualBodyMixin {
 	) {
 		const opts = init ?? {};
 		const baseReq = input instanceof VirtualRequest ? input : null;
-		const url = baseReq
-			? baseReq.url
-			: input instanceof VirtualURL
-				? input.href
-				: String(input);
+		let url: string;
+		if (baseReq) {
+			url = baseReq.url;
+		} else {
+			const rawUrl = input instanceof VirtualURL ? input.href : String(input);
+			let parsed: URL;
+			try {
+				parsed = new URL(rawUrl);
+			} catch {
+				throw new TypeError(`Failed to parse URL from ${rawUrl}`);
+			}
+			if (parsed.username !== '' || parsed.password !== '') {
+				throw new TypeError(
+					'Request cannot be constructed from a URL that includes credentials.',
+				);
+			}
+			url = parsed.href;
+		}
 
 		const method = normalizeHttpMethod(opts.method ?? baseReq?.method ?? 'GET');
+		const upperMethod = method.toUpperCase();
+		if (
+			upperMethod === 'CONNECT' ||
+			upperMethod === 'TRACE' ||
+			upperMethod === 'TRACK'
+		) {
+			throw new TypeError(`'${method}' HTTP method is unsupported.`);
+		}
 		const headersInit = opts.headers;
 		const headers = new VirtualHeaders(
 			headersInit !== undefined
