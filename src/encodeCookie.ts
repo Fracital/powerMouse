@@ -57,6 +57,8 @@ export function encodedDoubleJsonLength(part: string): number {
 	return cost;
 }
 const HEX = '0123456789abcdef';
+const BYTE_HEX = new Array<string>(256);
+for (let i = 0; i < 256; i++) BYTE_HEX[i] = '%' + HEX[i >>> 4] + HEX[i & 0xf];
 const HEX_VAL = new Int8Array(128);
 HEX_VAL.fill(-1);
 for (let i = 0; i < 10; i++) HEX_VAL[48 + i] = i;
@@ -98,7 +100,7 @@ export function encodeCookie(cookie: string): string {
 					HEX[(code >>> 8) & 0xf] +
 					HEX[(code >>> 4) & 0xf] +
 					HEX[code & 0xf]
-				: '%' + HEX[(code >>> 4) & 0xf] + HEX[code & 0xf];
+				: BYTE_HEX[code];
 		start = i + 1;
 	}
 
