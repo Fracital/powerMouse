@@ -58,17 +58,24 @@ export function stunMessage(
 	let size = 0;
 	for (const [, value] of attributes) size += 4 + ((value.length + 3) & ~3);
 	const bytes = new Uint8Array(20 + size);
-	const view = new DataView(bytes.buffer);
-	view.setUint16(0, type);
-	view.setUint16(2, size);
-	view.setUint32(4, MAGIC);
+	bytes[0] = (type >>> 8) & 0xff;
+	bytes[1] = type & 0xff;
+	bytes[2] = (size >>> 8) & 0xff;
+	bytes[3] = size & 0xff;
+	bytes[4] = (MAGIC >>> 24) & 0xff;
+	bytes[5] = (MAGIC >>> 16) & 0xff;
+	bytes[6] = (MAGIC >>> 8) & 0xff;
+	bytes[7] = MAGIC & 0xff;
 	bytes.set(id, 8);
 	let at = 20;
 	for (const [attribute, value] of attributes) {
-		view.setUint16(at, attribute);
-		view.setUint16(at + 2, value.length);
+		const len = value.length;
+		bytes[at] = (attribute >>> 8) & 0xff;
+		bytes[at + 1] = attribute & 0xff;
+		bytes[at + 2] = (len >>> 8) & 0xff;
+		bytes[at + 3] = len & 0xff;
 		bytes.set(value, at + 4);
-		at += 4 + ((value.length + 3) & ~3);
+		at += 4 + ((len + 3) & ~3);
 	}
 	return bytes;
 }
