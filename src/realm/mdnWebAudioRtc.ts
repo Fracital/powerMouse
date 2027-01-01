@@ -2222,9 +2222,90 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 		const loopSpan = loopEndIdx - loopStartIdx;
 
 		let readPos = this.#offset * buf.sampleRate;
+		const invSr = 1 / sampleRate;
+		const lastSrcCh = buf.numberOfChannels - 1;
+		const srcChs: Float32Array[] = [];
+		for (let ch = 0; ch < numChannels; ch++) {
+			srcChs.push(buf.getChannelData(ch < lastSrcCh ? ch : lastSrcCh));
+		}
+
+		if (!this.playbackRate._hasEvents() && !this.detune._hasEvents()) {
+			const detuneVal = this.detune._getValueAtTime(startTime);
+			const constStep =
+				this.playbackRate._getValueAtTime(startTime) *
+				(detuneVal === 0 ? 1 : Math.pow(2, detuneVal / 1200)) *
+				rateScale;
+			if (
+				!this.loop &&
+				constStep === 1 &&
+				readPos >= 0 &&
+				readPos === Math.floor(readPos)
+			) {
+				let firstIdx = 0;
+				while (
+					firstIdx < length &&
+					startTime + firstIdx * invSr < this._startTime
+				) {
+					firstIdx++;
+				}
+				let endIdx = firstIdx;
+				while (endIdx < length && startTime + endIdx * invSr < maxStop) {
+					endIdx++;
+				}
+				const copyLen = Math.max(
+					0,
+					Math.min(endIdx - firstIdx, bufLen - readPos),
+				);
+				if (copyLen > 0) {
+					for (let ch = 0; ch < numChannels; ch++) {
+						out[ch].set(
+							srcChs[ch].subarray(readPos, readPos + copyLen),
+							firstIdx,
+						);
+					}
+				}
+				return out;
+			}
+			const loopFlag = this.loop && loopSpan > 0;
+			const loopStartFloor = Math.floor(loopStartIdx);
+			for (let i = 0; i < length; i++) {
+				const t = startTime + i * invSr;
+				if (t < this._startTime || t >= maxStop) {
+					continue;
+				}
+				if (readPos >= bufLen) {
+					if (loopFlag) {
+						readPos = loopStartIdx + ((readPos - loopStartIdx) % loopSpan);
+					} else {
+						break;
+					}
+				}
+				const idx0 = Math.floor(readPos);
+				const frac = readPos - idx0;
+				const idx1 =
+					idx0 + 1 < bufLen ? idx0 + 1 : loopFlag ? loopStartFloor : idx0;
+				if (frac === 0) {
+					for (let ch = 0; ch < numChannels; ch++) {
+						out[ch][i] = srcChs[ch][idx0] ?? 0;
+					}
+				} else {
+					for (let ch = 0; ch < numChannels; ch++) {
+						const srcCh = srcChs[ch];
+						const s0 = srcCh[idx0] ?? 0;
+						const s1 = srcCh[idx1] ?? 0;
+						out[ch][i] = s0 + (s1 - s0) * frac;
+					}
+				}
+				readPos += constStep;
+				if (loopFlag && readPos >= loopEndIdx) {
+					readPos = loopStartIdx + ((readPos - loopStartIdx) % loopSpan);
+				}
+			}
+			return out;
+		}
 
 		for (let i = 0; i < length; i++) {
-			const t = startTime + i / sampleRate;
+			const t = startTime + i * invSr;
 			if (t < this._startTime || t >= maxStop) {
 				continue;
 			}
@@ -2246,9 +2327,7 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 						: idx0;
 
 			for (let ch = 0; ch < numChannels; ch++) {
-				const srcCh = buf.getChannelData(
-					Math.min(ch, buf.numberOfChannels - 1),
-				);
+				const srcCh = srcChs[ch];
 				const s0 = srcCh[idx0] ?? 0;
 				const s1 = srcCh[idx1] ?? 0;
 				out[ch][i] = s0 + (s1 - s0) * frac;
