@@ -182,7 +182,9 @@ export function xmlEncoding(
 	if (bom) return bom;
 	const encoding =
 		labelEncoding(headerCharset(contentType) ?? undefined) ??
-		labelEncoding(xmlEncodingLabel(prescanHead(bytes)) ?? undefined) ??
+		(bytes.length >= 2 && bytes[0] === 60 && bytes[1] === 63
+			? labelEncoding(xmlEncodingLabel(prescanHead(bytes)) ?? undefined)
+			: null) ??
 		'utf-8';
 	if (encoding === 'utf-16le' || encoding === 'utf-16be') return 'utf-8';
 	if (encoding === 'x-user-defined') return 'windows-1252';
