@@ -19,13 +19,6 @@ function readInt(v: unknown, fallback = 0): number {
 }
 
 function readUint(v: unknown, fallback = 0): number {
-	if (v === undefined) return fallback;
-	const n = Number(v);
-	if (!Number.isFinite(n) || n <= 0) return 0;
-	return Math.trunc(n) || 0;
-}
-
-function readUint(v: unknown, fallback = 0): number {
 	return v !== undefined ? Number(v) >>> 0 : fallback;
 }
 
