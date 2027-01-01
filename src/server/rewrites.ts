@@ -133,7 +133,6 @@ import {
 	proxyOrigins,
 	REFUSED_ROUTE,
 	REFUSED_SOURCE_ROUTE,
-	ROUTE_PROTOCOLS,
 	routeBinary,
 	setBlobRoute,
 	unwrapRoute,
@@ -3499,28 +3498,28 @@ function genericForward(
 		// browser does (WorkerClient.requestVerdict), report-only ones too.
 		if (!navigation && (!context?.internal || granted !== null)) {
 			const directive = directiveOf(destination);
+			const isWorkerDir =
+				directive !== null && WORKER_DIRECTIVE_SET.has(directive);
 			// (a blob: worker is known by its creator once one of its
 			// requests was looked up)
 			if (
-				directive !== null &&
-				WORKER_DIRECTIVES.includes(directive) &&
+				isWorkerDir &&
 				context?.clientId &&
 				!knowsPoliciesOf(context.clientId)
 			)
 				await requestOwner(context.clientId);
-			const { policies: refusals, worker: workerClient } =
-				directive !== null && WORKER_DIRECTIVES.includes(directive)
-					? refusingPolicies(
-							context?.clientId,
-							requestReferrer,
-							destination,
-							url.url,
-							!!previousHop,
-							serverRequest.mode,
-							blobCreatorOf,
-							creatorOf,
-						)
-					: { policies: [], worker: false };
+			const { policies: refusals, worker: workerClient } = isWorkerDir
+				? refusingPolicies(
+						context?.clientId,
+						requestReferrer,
+						destination,
+						url.url,
+						!!previousHop,
+						serverRequest.mode,
+						blobCreatorOf,
+						creatorOf,
+					)
+				: { policies: [], worker: false };
 			const refusing = refusals.length
 				? refusals.filter((policy) => policy.disposition === 'enforce')
 				: refusals;
@@ -3559,7 +3558,9 @@ function genericForward(
 		if (
 			!navigation &&
 			!context?.internal &&
-			ROUTE_PROTOCOLS.includes(url.url.protocol) &&
+			(url.url.protocol === 'https:' ||
+				url.url.protocol === 'http:' ||
+				url.url.protocol === 'file:') &&
 			integrityRefuses(
 				context?.clientId,
 				requestReferrer,
@@ -7202,7 +7203,9 @@ const actedOn = (name: string) =>
 	!name.startsWith('cf-') &&
 	(!name.startsWith('x-') || ACTED_X_HEADERS.has(name));
 /** the worker's own Server-Timing marks, which the inject reads */
-const OWN_MARKS = [TAO_MARKER, OPAQUE_MARKER, AWAY_MARKER];
+const WORKER_DIRECTIVE_SET = new Set(WORKER_DIRECTIVES);
+const isOwnMark = (metric: string): boolean =>
+	metric === TAO_MARKER || metric === OPAQUE_MARKER || metric === AWAY_MARKER;
 
 /**
  * The headers a kept script response has, of the ones the page is given
@@ -7215,19 +7218,19 @@ function servedHeaders(headers: Headers): Headers {
 	for (const [name, value] of headers)
 		if (name !== 'server-timing' && actedOn(name)) out.append(name, value);
 	const serverTiming = headers.get('server-timing');
-	if (serverTiming) {
-		const marks: string[] = [];
+	if (serverTiming && serverTiming.includes('stomp-')) {
+		let marks = '';
 		let start = 0;
 		const len = serverTiming.length;
 		while (start <= len) {
 			const comma = serverTiming.indexOf(',', start);
 			const end = comma === -1 ? len : comma;
 			const metric = serverTiming.slice(start, end).trim();
-			if (OWN_MARKS.includes(metric)) marks.push(metric);
+			if (isOwnMark(metric)) marks = marks ? `${marks}, ${metric}` : metric;
 			if (comma === -1) break;
 			start = comma + 1;
 		}
-		if (marks.length) out.set('server-timing', marks.join(', '));
+		if (marks) out.set('server-timing', marks);
 	}
 	return out;
 }
@@ -7368,7 +7371,7 @@ const FORWARD_HEADERS = new Set([
 
 function ownTiming(headers: Headers): string {
 	const serverTiming = headers.get('server-timing');
-	if (!serverTiming) return '';
+	if (!serverTiming || !serverTiming.includes('stomp-')) return '';
 	let out = '';
 	let start = 0;
 	const len = serverTiming.length;
@@ -7376,7 +7379,7 @@ function ownTiming(headers: Headers): string {
 		const comma = serverTiming.indexOf(',', start);
 		const end = comma === -1 ? len : comma;
 		const metric = serverTiming.slice(start, end).trim();
-		if (OWN_MARKS.includes(metric)) out = out ? `${out}, ${metric}` : metric;
+		if (isOwnMark(metric)) out = out ? `${out}, ${metric}` : metric;
 		if (comma === -1) break;
 		start = comma + 1;
 	}
