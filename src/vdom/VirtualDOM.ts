@@ -1278,101 +1278,103 @@ export class VirtualEventTarget {
 			return !event.defaultPrevented;
 		}
 		const eventType = event.type;
-		const eventTypeLower = eventType.toLowerCase();
-		const selfNode = self instanceof VirtualNode ? self : null;
+		const eventKey = eventType.toLowerCase();
+		const selfIsNode = self instanceof VirtualNode;
 		const composed = event.composed;
-		const nextEventParent = (node: VirtualNode): VirtualNode | null => {
+		const hasShadowRoots =
+			selfIsNode &&
+			(self._ownerDocument?._shadowRoots.size ??
+				(self.nodeType === NODE_TYPE.DOCUMENT_NODE
+					? (self as VirtualDocument)._shadowRoots.size
+					: 0)) > 0;
+
+		const dispatchPath: VirtualEventTarget[] = [self];
+		let hasListeners = false;
+		let onAttrName: string | null = null;
+		let cur: VirtualEventTarget | null = self;
+
+		while (cur !== null) {
+			if (!hasListeners) {
+				if (cur._hasAnyListeners) {
+					const list = EVENT_LISTENERS_MAP.get(cur)?.get(eventType);
+					if (list && list.length > 0) hasListeners = true;
+				}
+				if (!hasListeners && cur._eventHandlers !== null) {
+					if (cur._eventHandlers.has(eventKey)) {
+						hasListeners = Boolean(cur._eventHandlers.get(eventKey));
+					}
+				}
+				if (
+					!hasListeners &&
+					(cur as VirtualNode).nodeType === NODE_TYPE.ELEMENT_NODE
+				) {
+					const rawAttrs = (
+						cur as unknown as { attrs: Map<string, string> | null }
+					).attrs;
+					if (rawAttrs !== null && rawAttrs.size > 0) {
+						if (onAttrName === null) onAttrName = `on${eventKey}`;
+						if (rawAttrs.has(onAttrName)) {
+							hasListeners = Boolean(cur._getEventHandler(eventType));
+						}
+					}
+				}
+			}
+
+			if (!selfIsNode) break;
+			const node = cur as VirtualNode;
+			let next: VirtualNode | null;
 			if (
+				hasShadowRoots &&
 				node.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE &&
 				node instanceof VirtualShadowRoot
 			) {
 				if (
 					!composed &&
-					selfNode !== null &&
-					isShadowRootAncestorOf(node, selfNode)
+					isShadowRootAncestorOf(node, self as VirtualNode)
 				) {
-					return null;
+					next = null;
+				} else {
+					next = node.host;
 				}
-				return node.host;
-			}
-			const p = node._parentNode;
-			if (
-				p !== null &&
-				p.nodeType === NODE_TYPE.ELEMENT_NODE &&
-				(p as VirtualElement)._vdomShadowRoot !== null
-			) {
-				return (
-					findAssignedSlotForSlottable(
-						(p as VirtualElement)._vdomShadowRoot!,
+			} else {
+				const parent = node._parentNode;
+				if (
+					hasShadowRoots &&
+					parent !== null &&
+					parent.nodeType === NODE_TYPE.ELEMENT_NODE &&
+					(parent as VirtualElement)._vdomShadowRoot !== null
+				) {
+					const slot = findAssignedSlotForSlottable(
+						(parent as VirtualElement)._vdomShadowRoot!,
 						node,
-					) ?? p
-				);
-			}
-			return p;
-		};
-		const checkHasListener = (node: VirtualEventTarget): boolean => {
-			if (node._hasAnyListeners) {
-				const list = EVENT_LISTENERS_MAP.get(node)?.get(eventType);
-				if (list !== undefined && list.length > 0) return true;
-			}
-			if (node._eventHandlers !== null) {
-				const handler = node._eventHandlers.get(eventTypeLower);
-				if (handler !== undefined && handler !== null) return true;
-			}
-			if (
-				(node as VirtualNode).nodeType === NODE_TYPE.ELEMENT_NODE &&
-				(node as VirtualElement)._getAttributeInternal(`on${eventTypeLower}`) !== null
-			) {
-				return node._getEventHandler(eventType) !== null;
-			}
-			return false;
-		};
-		let dispatchPath: VirtualEventTarget[] | null = null;
-		let hasListeners = checkHasListener(self);
-		if (hasListeners) {
-			dispatchPath = [self];
-		}
-		let lastNode: VirtualEventTarget = self;
-		let current: VirtualNode | null =
-			selfNode !== null ? nextEventParent(selfNode) : null;
-		while (current !== null) {
-			if (dispatchPath !== null) {
-				dispatchPath.push(current);
-			}
-			if (!hasListeners && checkHasListener(current)) {
-				hasListeners = true;
-				dispatchPath = [self];
-				let rebuild: VirtualNode | null =
-					selfNode !== null ? nextEventParent(selfNode) : null;
-				while (rebuild !== null) {
-					dispatchPath.push(rebuild);
-					if (rebuild === current) break;
-					rebuild = nextEventParent(rebuild);
+					);
+					next = slot ?? parent;
+				} else {
+					next = parent;
 				}
 			}
-			lastNode = current;
-			current = nextEventParent(current);
+			if (next !== null) dispatchPath.push(next);
+			cur = next;
 		}
 
-		const tail = lastNode;
+		const tail = dispatchPath[dispatchPath.length - 1];
 		const tailIsWindowDoc =
 			tail instanceof VirtualDocument &&
 			tail._windowEventTarget !== null &&
 			eventType !== 'load';
 		if (tailIsWindowDoc) {
-			const winTarget = tail._windowEventTarget!;
-			if (!hasListeners && checkHasListener(winTarget)) {
-				hasListeners = true;
-				dispatchPath = [self];
-				let rebuild: VirtualNode | null =
-					selfNode !== null ? nextEventParent(selfNode) : null;
-				while (rebuild !== null) {
-					dispatchPath.push(rebuild);
-					rebuild = nextEventParent(rebuild);
+			const winTarget = tail._windowEventTarget;
+			dispatchPath.push(winTarget);
+			if (!hasListeners) {
+				if (winTarget._hasAnyListeners) {
+					const list = EVENT_LISTENERS_MAP.get(winTarget)?.get(eventType);
+					if (list && list.length > 0) hasListeners = true;
 				}
-			}
-			if (dispatchPath !== null) {
-				dispatchPath.push(winTarget);
+				if (!hasListeners && winTarget._eventHandlers !== null) {
+					if (winTarget._eventHandlers.has(eventKey)) {
+						hasListeners = Boolean(winTarget._eventHandlers.get(eventKey));
+					}
+				}
 			}
 			if (eventType === 'DOMContentLoaded') {
 				event._dispatchedOnWindow = true;
@@ -1382,12 +1384,12 @@ export class VirtualEventTarget {
 		// Fast path when no node on the dispatch path has a listener or inline
 		// handler for this event type: skip dispatchPath/exposedPath allocation,
 		// target retargeting, and capture/bubble loops.
-		if (!hasListeners || dispatchPath === null) {
-			if (eventType === 'pointerdown' && selfNode !== null) {
+		if (!hasListeners) {
+			if (eventType === 'pointerdown' && selfIsNode) {
 				const downDoc =
-					selfNode instanceof VirtualDocument
-						? selfNode
-						: selfNode._ownerDocument;
+					self instanceof VirtualDocument
+						? self
+						: self._ownerDocument;
 				if (downDoc) {
 					const stack = docAutoPopoverStacks.get(downDoc);
 					docPointerDownPopovers.set(
@@ -1396,8 +1398,8 @@ export class VirtualEventTarget {
 					);
 				}
 			}
-			if (!event.defaultPrevented && selfNode !== null) {
-				selfNode._onDefaultEventAction(event);
+			if (!event.defaultPrevented && selfIsNode) {
+				self._onDefaultEventAction(event);
 			}
 			return !event.defaultPrevented;
 		}
