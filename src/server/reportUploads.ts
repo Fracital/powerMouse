@@ -16,6 +16,7 @@
 // upload, up to MAX_ATTEMPTS times.
 import type { BareCompatibleClient } from '@mercuryworkshop/proxy-transports';
 import { acceptLanguage } from '../acceptLanguage';
+import { fastCanonicalOrigin } from '../urlShape';
 import { preflightAllows } from './cors';
 
 /** how long Chrome's delivery waits after an upload before the next (measured) */
@@ -201,11 +202,16 @@ export function queueReport(
 		return RESOLVED;
 	}
 	if (!isReport(report)) return RESOLVED;
+	const fastOrigin = fastCanonicalOrigin(report.url);
 	let origin: string;
-	try {
-		origin = new URL(report.url).origin;
-	} catch (error) {
-		return RESOLVED;
+	if (fastOrigin !== null) {
+		origin = fastOrigin;
+	} else {
+		try {
+			origin = new URL(report.url).origin;
+		} catch (error) {
+			return RESOLVED;
+		}
 	}
 	return new Promise((done) => {
 		enqueuePending(groupOf(endpoint, origin, source), {
