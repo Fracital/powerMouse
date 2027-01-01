@@ -1,7 +1,7 @@
 import { BareCompatibleClient } from '@mercuryworkshop/proxy-transports';
 import type { SiteShields } from '../blocker/types';
 import { utf8Bytes } from '../byteString';
-import { canonicalHttpSpan, fastCanonicalOrigin } from '../urlShape';
+import { canonicalHttpSpan } from '../urlShape';
 import type GenericCodec from '../Codecs';
 import {
 	assetName,
