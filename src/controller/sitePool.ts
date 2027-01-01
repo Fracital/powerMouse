@@ -468,36 +468,164 @@ export function slotAllow(
 	if (given) {
 		named = new Set<string>();
 		const lowerOwn = own.toLowerCase();
-		const normalizedSlots =
-			slots.length > 0
-				? slots.map((slot) =>
-						(slot.endsWith('/') ? slot.slice(0, -1) : slot).toLowerCase(),
-					)
-				: null;
-		for (const entry of given.split(';')) {
-			const [feature, ...allowlist] = entry.trim().split(WS_RE);
-			if (!feature) continue;
-			named.add(feature.toLowerCase());
-			const list = allowlist.length ? allowlist : ["'src'"];
-			const normalized = new Set<string>();
-			for (const source of list)
-				normalized.add(
-					(source.endsWith('/') ? source.slice(0, -1) : source).toLowerCase(),
-				);
-			const ownToo =
-				normalized.has("'src'") ||
-				normalized.has("'self'") ||
-				normalized.has(lowerOwn);
-			const base = `${feature} ${list.join(' ')}`;
-			if (!ownToo || normalized.has('*') || !normalizedSlots) {
-				entries.push(base);
-			} else {
-				const extra: string[] = [];
-				for (let i = 0; i < slots.length; i++) {
-					if (!normalized.has(normalizedSlots[i])) extra.push(slots[i]);
+		const slotsLen = slots.length;
+		let normalizedSlots: string[] | null = null;
+		const givenLen = given.length;
+		let dStart = 0;
+		while (dStart <= givenLen) {
+			const semi = given.indexOf(';', dStart);
+			const dEnd = semi === -1 ? givenLen : semi;
+			let i = dStart;
+			let j = dEnd;
+			while (i < j && given.charCodeAt(i) <= 32) i++;
+			while (j > i && given.charCodeAt(j - 1) <= 32) j--;
+			if (i < j) {
+				let featEnd = i;
+				let hasNonAscii = false;
+				while (featEnd < j) {
+					const c = given.charCodeAt(featEnd);
+					if (c >= 128) {
+						hasNonAscii = true;
+						break;
+					}
+					if (c <= 32) break;
+					featEnd++;
 				}
-				entries.push(extra.length ? `${base} ${extra.join(' ')}` : base);
+				let feature: string;
+				let base: string;
+				let firstNorm = '';
+				let normalized: Set<string> | null = null;
+				let ownToo = false;
+				let hasStar = false;
+				if (hasNonAscii) {
+					const parts = given.slice(i, j).split(WS_RE);
+					feature = parts[0];
+					if (!feature) {
+						if (semi === -1) break;
+						dStart = semi + 1;
+						continue;
+					}
+					named.add(feature.toLowerCase());
+					if (parts.length <= 1) {
+						base = `${feature} 'src'`;
+						firstNorm = "'src'";
+						ownToo = true;
+					} else {
+						base = feature;
+						for (let k = 1; k < parts.length; k++) {
+							const src = parts[k];
+							base += ` ${src}`;
+							const norm = (
+								src.endsWith('/') ? src.slice(0, -1) : src
+							).toLowerCase();
+							if (norm === "'src'" || norm === "'self'" || norm === lowerOwn)
+								ownToo = true;
+							else if (norm === '*') hasStar = true;
+							if (k === 1) firstNorm = norm;
+							else {
+								if (normalized === null) {
+									normalized = new Set<string>();
+									normalized.add(firstNorm);
+								}
+								normalized.add(norm);
+							}
+						}
+					}
+				} else {
+					feature = given.slice(i, featEnd);
+					named.add(feature.toLowerCase());
+					if (featEnd >= j) {
+						base = `${feature} 'src'`;
+						firstNorm = "'src'";
+						ownToo = true;
+					} else {
+						base = feature;
+						let pos = featEnd;
+						let count = 0;
+						while (pos < j) {
+							while (pos < j && given.charCodeAt(pos) <= 32) pos++;
+							if (pos >= j) break;
+							const tokStart = pos;
+							while (pos < j) {
+								const c = given.charCodeAt(pos);
+								if (c >= 128) {
+									hasNonAscii = true;
+									break;
+								}
+								if (c <= 32) break;
+								pos++;
+							}
+							if (hasNonAscii) break;
+							const src = given.slice(tokStart, pos);
+							base += ` ${src}`;
+							const norm = (
+								src.charCodeAt(src.length - 1) === 47 ? src.slice(0, -1) : src
+							).toLowerCase();
+							if (norm === "'src'" || norm === "'self'" || norm === lowerOwn)
+								ownToo = true;
+							else if (norm === '*') hasStar = true;
+							if (count === 0) firstNorm = norm;
+							else {
+								if (normalized === null) {
+									normalized = new Set<string>();
+									normalized.add(firstNorm);
+								}
+								normalized.add(norm);
+							}
+							count++;
+						}
+						if (hasNonAscii) {
+							const parts = given.slice(i, j).split(WS_RE);
+							base = feature;
+							firstNorm = '';
+							normalized = null;
+							ownToo = false;
+							hasStar = false;
+							for (let k = 1; k < parts.length; k++) {
+								const src = parts[k];
+								base += ` ${src}`;
+								const norm = (
+									src.endsWith('/') ? src.slice(0, -1) : src
+								).toLowerCase();
+								if (norm === "'src'" || norm === "'self'" || norm === lowerOwn)
+									ownToo = true;
+								else if (norm === '*') hasStar = true;
+								if (k === 1) firstNorm = norm;
+								else {
+									if (normalized === null) {
+										normalized = new Set<string>();
+										normalized.add(firstNorm);
+									}
+									normalized.add(norm);
+								}
+							}
+						}
+					}
+				}
+				if (!ownToo || hasStar || slotsLen === 0) {
+					entries.push(base);
+				} else {
+					if (normalizedSlots === null) {
+						normalizedSlots = new Array<string>(slotsLen);
+						for (let k = 0; k < slotsLen; k++) {
+							const slot = slots[k];
+							normalizedSlots[k] = (
+								slot.endsWith('/') ? slot.slice(0, -1) : slot
+							).toLowerCase();
+						}
+					}
+					let out = base;
+					for (let k = 0; k < slotsLen; k++) {
+						const ns = normalizedSlots[k];
+						if (normalized ? !normalized.has(ns) : ns !== firstNorm) {
+							out += ` ${slots[k]}`;
+						}
+					}
+					entries.push(out);
+				}
 			}
+			if (semi === -1) break;
+			dStart = semi + 1;
 		}
 	}
 	// 'self' as well: a document of the frame may be of this page's origin
