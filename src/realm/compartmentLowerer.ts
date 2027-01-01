@@ -35,6 +35,10 @@ interface LowerCacheEntry {
 }
 
 const lowerCache = new Map<string, LowerCacheEntry>();
+const lowerCacheBySource = new Map<
+	string,
+	{ allowSloppy: boolean; cacheKey: string; result: CompartmentLowerResult }
+>();
 let lowerCacheBytes = 0;
 let persistentCacheHydration: Promise<void> | null = null;
 let persistentLowerCachePromise: Promise<Cache | null> | null = null;
@@ -225,6 +229,7 @@ function persistLoweredEntry(
 
 export function clearCompartmentLowerCache(): void {
 	lowerCache.clear();
+	lowerCacheBySource.clear();
 	lowerCacheBytes = 0;
 }
 
@@ -1668,6 +1673,18 @@ export function lowerCompartmentScript(
 	let cacheKey = '';
 	let fullHash: string | undefined;
 	if (cacheable) {
+		const direct = lowerCacheBySource.get(code);
+		if (direct !== undefined && direct.allowSloppy === allowSloppy) {
+			if (lastLowerCacheKey !== direct.cacheKey) {
+				const entry = lowerCache.get(direct.cacheKey);
+				if (entry !== undefined) {
+					lowerCache.delete(direct.cacheKey);
+					lowerCache.set(direct.cacheKey, entry);
+					lastLowerCacheKey = direct.cacheKey;
+				}
+			}
+			return direct.result;
+		}
 		const isFull = code.length <= FAST_HASH_THRESHOLD;
 		const keyHash = isFull
 			? (fullHash = hashLowerSourceFull(code))
@@ -1679,8 +1696,19 @@ export function lowerCompartmentScript(
 			(cached.source !== null
 				? cached.source === code
 				: cached.fullHash !== undefined &&
-					cached.fullHash === (fullHash ?? (fullHash = hashLowerSourceFull(code))))
+					cached.fullHash ===
+						(fullHash ?? (fullHash = hashLowerSourceFull(code))))
 		) {
+			if (lastLowerCacheKey !== cacheKey) {
+				lowerCache.delete(cacheKey);
+				lowerCache.set(cacheKey, cached);
+				lastLowerCacheKey = cacheKey;
+			}
+			lowerCacheBySource.set(code, {
+				allowSloppy,
+				cacheKey,
+				result: cached.result,
+			});
 			return cached.result;
 		}
 	}
@@ -1692,6 +1720,8 @@ export function lowerCompartmentScript(
 			if (prev) {
 				lowerCacheBytes = Math.max(0, lowerCacheBytes - prev.bytes);
 				lowerCache.delete(cacheKey);
+				if (prev.source !== null) lowerCacheBySource.delete(prev.source);
+				if (lastLowerCacheKey === cacheKey) lastLowerCacheKey = '';
 			}
 			while (
 				lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
@@ -1704,6 +1734,7 @@ export function lowerCompartmentScript(
 				lowerCache.delete(oldestKey);
 				if (oldest) {
 					lowerCacheBytes = Math.max(0, lowerCacheBytes - oldest.bytes);
+					if (oldest.source !== null) lowerCacheBySource.delete(oldest.source);
 				}
 			}
 			if (entryBytes <= LOWER_CACHE_MAX_TOTAL_BYTES) {
@@ -1712,6 +1743,7 @@ export function lowerCompartmentScript(
 					result,
 					bytes: entryBytes,
 				});
+				lowerCacheBySource.set(code, { allowSloppy, cacheKey, result });
 				lowerCacheBytes += entryBytes;
 			}
 			if (result.prelowered) {
