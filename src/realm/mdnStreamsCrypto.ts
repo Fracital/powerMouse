@@ -233,6 +233,10 @@ export class VirtualReadableStreamDefaultController<R = unknown> {
 }
 
 export class VirtualReadableStreamDefaultReader<R = unknown> {
+	get [Symbol.toStringTag](): string {
+		return 'ReadableStreamDefaultReader';
+	}
+
 	private _stream: VirtualReadableStream<R> | null;
 	private _closedDeferred: Deferred<void>;
 	/** @internal */
@@ -882,6 +886,10 @@ interface PendingWrite<W> {
 }
 
 export class VirtualWritableStreamDefaultWriter<W = unknown> {
+	get [Symbol.toStringTag](): string {
+		return 'WritableStreamDefaultWriter';
+	}
+
 	private _stream: VirtualWritableStream<W> | null;
 	private _closedDeferred: Deferred<void>;
 	private _readyDeferred: Deferred<void>;
@@ -1931,6 +1939,10 @@ class VirtualChannelEventTarget {
 }
 
 export class VirtualMessagePort extends VirtualChannelEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'MessagePort';
+	}
+
 	private _peer: VirtualMessagePort | null = null;
 	private _started = false;
 	private _closed = false;
