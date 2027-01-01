@@ -1854,28 +1854,15 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 						: this.frequency._getValueAtTime(startTime) *
 							Math.pow(2, detuneVal / 1200);
 				const inc = freq * twoPiInvSr;
-				if (inc > 0 && inc < twoPi) {
-					let p = 0;
-					for (let i = 0; i < length; i++) {
-						const t = startTime + i * invSr;
-						if (t < startAt || t >= stopAt) {
-							continue;
-						}
-						mono[i] = p <= halfTwoPi ? 1 : -1;
-						p += inc;
-						if (p >= twoPi) p -= twoPi;
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
 					}
-				} else {
-					for (let i = 0; i < length; i++) {
-						const t = startTime + i * invSr;
-						if (t < startAt || t >= stopAt) {
-							continue;
-						}
-						let p = phase % twoPi;
-						if (p < 0) p += twoPi;
-						mono[i] = p <= halfTwoPi ? 1 : -1;
-						phase += inc;
-					}
+					let p = phase % twoPi;
+					if (p < 0) p += twoPi;
+					mono[i] = p <= halfTwoPi ? 1 : -1;
+					phase += inc;
 				}
 			} else {
 				for (let i = 0; i < length; i++) {
@@ -1903,29 +1890,16 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 						? this.frequency._getValueAtTime(startTime)
 						: this.frequency._getValueAtTime(startTime) *
 							Math.pow(2, detuneVal / 1200);
-				const normInc = freq * invSr;
-				if (normInc > 0 && normInc < 1) {
-					let norm = 0;
-					for (let i = 0; i < length; i++) {
-						const t = startTime + i * invSr;
-						if (t < startAt || t >= stopAt) {
-							continue;
-						}
-						mono[i] = 2 * norm - 1;
-						norm += normInc;
-						if (norm >= 1) norm -= 1;
+				const inc = freq * twoPiInvSr;
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
 					}
-				} else {
-					for (let i = 0; i < length; i++) {
-						const t = startTime + i * invSr;
-						if (t < startAt || t >= stopAt) {
-							continue;
-						}
-						const cyc = (phase * invTwoPi) % 1;
-						const norm = cyc < 0 ? cyc + 1 : cyc;
-						mono[i] = 2 * norm - 1;
-						phase += freq * twoPiInvSr;
-					}
+					const cyc = (phase * invTwoPi) % 1;
+					const norm = cyc < 0 ? cyc + 1 : cyc;
+					mono[i] = 2 * norm - 1;
+					phase += inc;
 				}
 			} else {
 				for (let i = 0; i < length; i++) {
@@ -1953,39 +1927,17 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 						? this.frequency._getValueAtTime(startTime)
 						: this.frequency._getValueAtTime(startTime) *
 							Math.pow(2, detuneVal / 1200);
-				const normInc = freq * invSr;
-				if (normInc > 0 && normInc < 1) {
-					let norm = 0;
-					for (let i = 0; i < length; i++) {
-						const t = startTime + i * invSr;
-						if (t < startAt || t >= stopAt) {
-							continue;
-						}
-						mono[i] =
-							norm < 0.25
-								? 4 * norm
-								: norm < 0.75
-									? 2 - 4 * norm
-									: 4 * norm - 4;
-						norm += normInc;
-						if (norm >= 1) norm -= 1;
+				const inc = freq * twoPiInvSr;
+				for (let i = 0; i < length; i++) {
+					const t = startTime + i * invSr;
+					if (t < startAt || t >= stopAt) {
+						continue;
 					}
-				} else {
-					for (let i = 0; i < length; i++) {
-						const t = startTime + i * invSr;
-						if (t < startAt || t >= stopAt) {
-							continue;
-						}
-						const cyc = (phase * invTwoPi) % 1;
-						const norm = cyc < 0 ? cyc + 1 : cyc;
-						mono[i] =
-							norm < 0.25
-								? 4 * norm
-								: norm < 0.75
-									? 2 - 4 * norm
-									: 4 * norm - 4;
-						phase += freq * twoPiInvSr;
-					}
+					const cyc = (phase * invTwoPi) % 1;
+					const norm = cyc < 0 ? cyc + 1 : cyc;
+					mono[i] =
+						norm < 0.25 ? 4 * norm : norm < 0.75 ? 2 - 4 * norm : 4 * norm - 4;
+					phase += inc;
 				}
 			} else {
 				for (let i = 0; i < length; i++) {
