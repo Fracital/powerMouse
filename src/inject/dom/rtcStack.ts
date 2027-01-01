@@ -2490,14 +2490,30 @@ export default class WebRTCStack {
 			}
 			if (answer) {
 				state.localOffer = !remote;
-				state.slots = state.slots.filter((slot) => !slot.stopped);
+				const slots = state.slots;
+				let w = 0;
+				for (let i = 0; i < slots.length; i++) {
+					const slot = slots[i];
+					if (!slot.stopped) {
+						if (w !== i) slots[w] = slot;
+						w++;
+					}
+				}
+				if (w !== slots.length) slots.length = w;
 			}
 			return () => {
 				for (const slot of muted) setMuted(slot, true);
 				for (const [stream, slot] of leaves) {
-					slot.remoteStreams = slot.remoteStreams.filter(
-						(known) => known !== stream,
-					);
+					const rs = slot.remoteStreams;
+					let w = 0;
+					for (let i = 0; i < rs.length; i++) {
+						const known = rs[i];
+						if (known !== stream) {
+							if (w !== i) rs[w] = known;
+							w++;
+						}
+					}
+					if (w !== rs.length) rs.length = w;
 					Reflect.apply(streamRemove, stream, [slot.remote]);
 					stream.dispatchEvent(
 						new NativeStreamTrackEvent!('removetrack', { track: slot.remote }),
