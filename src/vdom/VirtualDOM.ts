@@ -10594,7 +10594,6 @@ function querySelectorIn(
 			const subject = parsed[0].compounds[0];
 			if (
 				parsed[0].compounds.length === 1 &&
-				subject.tag === null &&
 				subject.ids.length === 0 &&
 				subject.classes.length === 0 &&
 				subject.pseudos.length === 0 &&
@@ -10611,12 +10610,22 @@ function querySelectorIn(
 						attr.operator === null ? attr.name : attr.name + '\0' + attr.value!;
 					const cached = doc._attrQueryCache.get(attrKey);
 					if (cached !== undefined) {
+						const tag = subject.tag;
 						if (root instanceof VirtualDocument) {
-							return cached.length > 0 ? cached[0] : null;
+							if (tag === null) return cached.length > 0 ? cached[0] : null;
+							for (let i = 0; i < cached.length; i++) {
+								if (cached[i].localName === tag) return cached[i];
+							}
+							return null;
 						}
 						for (let i = 0; i < cached.length; i++) {
 							const el = cached[i];
-							if (el !== root && root.contains(el)) return el;
+							if (
+								(tag === null || el.localName === tag) &&
+								el !== root &&
+								root.contains(el)
+							)
+								return el;
 						}
 						return null;
 					}
@@ -10782,7 +10791,6 @@ function querySelectorAllIn(
 			const subject = parsed[0].compounds[0];
 			if (
 				parsed[0].compounds.length === 1 &&
-				subject.tag === null &&
 				subject.ids.length === 0 &&
 				subject.classes.length === 0 &&
 				subject.pseudos.length === 0 &&
@@ -10797,16 +10805,28 @@ function querySelectorAllIn(
 				) {
 					const attrKey =
 						attr.operator === null ? attr.name : attr.name + '\0' + attr.value!;
+					const tag = subject.tag;
 					const cached = doc._attrQueryCache.get(attrKey);
 					if (cached !== undefined) {
 						if (root instanceof VirtualDocument) {
-							return cached.slice();
+							if (tag === null) return cached.slice();
+							if (cached.length === 0) return [];
+							const out: VirtualElement[] = [];
+							for (let i = 0; i < cached.length; i++) {
+								if (cached[i].localName === tag) out.push(cached[i]);
+							}
+							return out;
 						}
 						if (cached.length === 0) return [];
 						const out: VirtualElement[] = [];
 						for (let i = 0; i < cached.length; i++) {
 							const el = cached[i];
-							if (el !== root && root.contains(el)) out.push(el);
+							if (
+								(tag === null || el.localName === tag) &&
+								el !== root &&
+								root.contains(el)
+							)
+								out.push(el);
 						}
 						return out;
 					}
@@ -10848,7 +10868,12 @@ function querySelectorAllIn(
 						}
 						doc._attrQueryCache.set(attrKey, out);
 						doc._attrQueryNames.add(attrName);
-						return out.slice();
+						if (tag === null) return out.slice();
+						const filtered: VirtualElement[] = [];
+						for (let i = 0; i < out.length; i++) {
+							if (out[i].localName === tag) filtered.push(out[i]);
+						}
+						return filtered;
 					}
 				}
 			}
