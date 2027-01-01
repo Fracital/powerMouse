@@ -3072,10 +3072,11 @@ function getCompiledUrlMatch(pattern: string): RegExp | null {
 					: parts[2].startsWith('*.')
 						? `(?:[^/]*\\.)?${escapePatternPart(parts[2].slice(2))}`
 						: escapePatternPart(parts[2]);
-			const path = (parts[3] ?? '/')
-				.split('*')
-				.map(escapePatternPart)
-				.join('.*');
+			const rawPath = parts[3] ?? '/';
+			const path =
+				rawPath.indexOf('*') === -1
+					? escapePatternPart(rawPath)
+					: rawPath.split('*').map(escapePatternPart).join('.*');
 			re = new RegExp(`^${scheme}:\\/\\/${host}(?::\\d+)?${path}$`);
 		}
 		if (urlMatchRegexCache.size >= URL_MATCH_CACHE_MAX) {
@@ -3218,22 +3219,54 @@ function rgbaOf(css: string | null): [number, number, number, number] | null {
 	}
 	const body = RGB_RE.exec(css)?.[1];
 	if (!body) return null;
-	const raw = body.split(RGB_SEP_RE);
 	let p0 = 0;
 	let p1 = 0;
 	let p2 = 0;
 	let p3: number | undefined;
 	let count = 0;
-	for (let i = 0; i < raw.length; i++) {
-		const tok = raw[i];
-		if (!tok) continue;
-		const n = Number(tok);
-		if (!Number.isFinite(n)) return null;
-		if (count === 0) p0 = n;
-		else if (count === 1) p1 = n;
-		else if (count === 2) p2 = n;
-		else if (count === 3) p3 = n;
-		count++;
+	let tokStart = -1;
+	let useFallback = false;
+	const blen = body.length;
+	for (let i = 0; i <= blen; i++) {
+		const c = i < blen ? body.charCodeAt(i) : 32;
+		if (c >= 127) {
+			useFallback = true;
+			break;
+		}
+		const isSep = c === 44 || c === 47 || c === 32 || (c >= 9 && c <= 13);
+		if (isSep) {
+			if (tokStart !== -1) {
+				const n = Number(body.slice(tokStart, i));
+				if (!Number.isFinite(n)) return null;
+				if (count === 0) p0 = n;
+				else if (count === 1) p1 = n;
+				else if (count === 2) p2 = n;
+				else if (count === 3) p3 = n;
+				count++;
+				tokStart = -1;
+			}
+		} else if (tokStart === -1) {
+			tokStart = i;
+		}
+	}
+	if (useFallback) {
+		const raw = body.split(RGB_SEP_RE);
+		p0 = 0;
+		p1 = 0;
+		p2 = 0;
+		p3 = undefined;
+		count = 0;
+		for (let i = 0; i < raw.length; i++) {
+			const tok = raw[i];
+			if (!tok) continue;
+			const n = Number(tok);
+			if (!Number.isFinite(n)) return null;
+			if (count === 0) p0 = n;
+			else if (count === 1) p1 = n;
+			else if (count === 2) p2 = n;
+			else if (count === 3) p3 = n;
+			count++;
+		}
 	}
 	if (count < 3) return null;
 	return [p0, p1, p2, p3 === undefined ? 255 : Math.round(p3 * 255)];
@@ -3468,12 +3501,19 @@ export async function installCommand(
 	let folder: string | undefined;
 	if (isFileList(source)) {
 		for (const file of Array.from(source)) {
-			const path = (file.webkitRelativePath || file.name).split('/');
-			// a folder's files name the folder first (Chrome's Source row shows it)
-			if (file.webkitRelativePath && path.length > 1) folder ??= path[0];
-			const name = file.webkitRelativePath
-				? path.slice(1).join('/')
-				: path.join('/');
+			const rel = file.webkitRelativePath;
+			let name: string;
+			if (rel) {
+				const slash = rel.indexOf('/');
+				if (slash !== -1) {
+					folder ??= rel.slice(0, slash);
+					name = rel.slice(slash + 1);
+				} else {
+					name = '';
+				}
+			} else {
+				name = file.name;
+			}
 			files[name] = await file.arrayBuffer();
 		}
 	} else if (source && typeof source === 'object') {
