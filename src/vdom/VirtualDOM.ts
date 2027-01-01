@@ -11834,7 +11834,7 @@ function getElementsByClassNameIn(
 	const trimmed = classNames.trim();
 	if (trimmed.length === 0) return [];
 	const required = /\s/.test(trimmed) ? trimmed.split(/\s+/) : null;
-	const cacheKey = isDoc ? (required ? required.join(' ') : trimmed) : '';
+	const cacheKey = required ? required.join(' ') : trimmed;
 	if (isDoc) {
 		if (cacheKey !== classNames) {
 			const cached = root._classQueryCache.get(cacheKey);
@@ -11880,10 +11880,9 @@ function getElementsByClassNameIn(
 		}
 	} else {
 		if (root._childNodes.length === 0) return [];
-		if (required === null) {
-			const found = getElementDocCachedMatches(root, 2, trimmed);
-			if (found !== null) return found;
-		} else {
+		const found = getElementDocCachedMatches(root, 2, cacheKey);
+		if (found !== null) return found;
+		if (required !== null) {
 			const doc = root.ownerDocument;
 			if (doc && doc._classQueryCache.size > 0 && root._isInLightDocument()) {
 				const cache = doc._classQueryCache;
