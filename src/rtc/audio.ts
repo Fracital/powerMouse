@@ -104,6 +104,9 @@ export function levelOf(squares: number, count: number): number {
  * A frame's samples as one channel (the mean of its channels) or as two
  * (the first two; one channel twice), one plane after the other
  */
+const MAX_PLANE_SCRATCH = 16_384;
+let planeScratch = new Float32Array(0);
+
 export function planes(
 	data: AudioData,
 	channels: 1 | 2,
@@ -121,12 +124,19 @@ export function planes(
 			});
 		else out.copyWithin(frames, 0, frames);
 	} else if (have > 1) {
-		const other = new Float32Array(frames);
+		let other: Float32Array<ArrayBuffer>;
+		if (frames <= MAX_PLANE_SCRATCH) {
+			if (planeScratch.length < frames) planeScratch = new Float32Array(frames);
+			other = planeScratch.subarray(0, frames);
+		} else {
+			other = new Float32Array(frames);
+		}
 		for (let plane = 1; plane < have; plane++) {
 			data.copyTo(other, { planeIndex: plane, format: 'f32-planar' });
 			for (let at = 0; at < frames; at++) first[at] += other[at];
 		}
-		for (let at = 0; at < frames; at++) first[at] /= have;
+		const inv = 1 / have;
+		for (let at = 0; at < frames; at++) first[at] *= inv;
 	}
 	return out;
 }
