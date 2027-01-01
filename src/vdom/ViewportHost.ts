@@ -1405,6 +1405,11 @@ function stripAsciiControlAndSpace(input: string): string {
 	return last < len ? out + input.slice(last) : out;
 }
 
+// eslint-disable-next-line no-control-regex
+const SVG_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
+// eslint-disable-next-line no-control-regex
+const SVG_CTRL_GLOBAL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]+/g;
+
 function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
 	if (!SAFE_DATA_IMAGE_RE.test(compact)) return false;
 	if (compact.slice(0, 18).toLowerCase() !== 'data:image/svg+xml') {
@@ -1446,13 +1451,9 @@ function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
 		}
 	}
 	// Strip ASCII control characters (except tab/newline/CR) before pattern checks.
-	let sanitizedCheck = '';
-	for (let i = 0; i < decoded.length; i++) {
-		const c = decoded.charCodeAt(i);
-		if (c >= 0x20 || c === 9 || c === 10 || c === 13) {
-			sanitizedCheck += decoded[i];
-		}
-	}
+	const sanitizedCheck = SVG_CTRL_RE.test(decoded)
+		? decoded.replace(SVG_CTRL_GLOBAL_RE, '')
+		: decoded;
 	return !SVG_DATA_UNSAFE_RE.test(sanitizedCheck);
 }
 
