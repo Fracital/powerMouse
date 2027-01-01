@@ -391,7 +391,7 @@ function shell(
 	document.write("Stomp bundle did not load. See devtools output for more information.");
 ${leftKept(names.client, url)}} else {
 	${controlled}if (!(${clientKey} in globalThis))
-		createClient(${JSON.stringify(config)}, ${JSON.stringify(url.codec.key)});
+		createClient(${safeJson(config)}, ${safeJson(url.codec.key)});
 	else {
 		delete globalThis.createClient;
 		${names.client}.takeNamedBase();${

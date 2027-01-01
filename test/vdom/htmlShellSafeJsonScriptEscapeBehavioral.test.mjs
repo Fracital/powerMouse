@@ -12,9 +12,19 @@ async function loadHtmlShell() {
 		`stomp-html-shell-safejson-${process.pid}-${Date.now()}`,
 	);
 	mkdirSync(outDir, { recursive: true });
+	const entry = join(outDir, 'entry.ts');
 	const outFile = join(outDir, 'htmlShell.mjs');
+	const { writeFileSync } = await import('node:fs');
+	writeFileSync(
+		entry,
+		[
+			`export { scriptFacts, modifyHTML } from ${JSON.stringify(join(process.cwd(), 'src/htmlShell.ts'))};`,
+			`export { default as StompURL } from ${JSON.stringify(join(process.cwd(), 'src/StompURL.ts'))};`,
+			`export { Base64Codec } from ${JSON.stringify(join(process.cwd(), 'src/Codecs.ts'))};`,
+		].join('\n'),
+	);
 	await esbuild.build({
-		entryPoints: ['src/htmlShell.ts'],
+		entryPoints: [entry],
 		bundle: true,
 		format: 'esm',
 		platform: 'neutral',
@@ -44,6 +54,35 @@ test('htmlShell scriptFacts escapes </script> and line separators via safeJson (
 		assert.equal(out.includes('<script>'), false);
 		assert.ok(out.includes('\\u003c/script>'));
 		assert.ok(out.includes('\\u003cscript>'));
+	} finally {
+		cleanup();
+	}
+});
+
+test('htmlShell modifyHTML escapes config and codec key inside createClient via safeJson (E953)', async () => {
+	const { mod, cleanup } = await loadHtmlShell();
+	try {
+		const { modifyHTML, StompURL, Base64Codec } = mod;
+		const codec = new Base64Codec();
+		codec.key = 'k</script><script>x</script>';
+		const config = {
+			directory: '/stomp/tab1/',
+			scope: '/stomp/',
+			codec,
+			userAgent: 'UA</script><script>alert(2)</script>',
+		};
+		const url = new StompURL('https://example.com/', codec, config.directory);
+		const out = modifyHTML(
+			'<!doctype html><html><head></head><body>ok</body></html>',
+			url,
+			config,
+			{},
+		);
+		const start = out.indexOf('createClient(');
+		assert.ok(start !== -1);
+		const call = out.slice(start, start + 300);
+		assert.equal(call.includes('</script>'), false);
+		assert.ok(call.includes('\\u003c/script>'));
 	} finally {
 		cleanup();
 	}
