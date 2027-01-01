@@ -1588,35 +1588,46 @@ function isDisabledElement(el: SelectorElement): boolean {
 	const tag = el.localName;
 	if (!isDisableableElement(tag)) return false;
 	if (el.hasAttribute('disabled')) return true;
-	if (tag === 'option') {
-		const parent = el.parentElement;
-		if (
-			parent &&
-			parent.localName === 'optgroup' &&
-			parent.hasAttribute('disabled')
-		) {
-			return true;
-		}
+	const rawParent = (el as { _parentNode?: { nodeType: number } | null })
+		._parentNode;
+	let cur: { nodeType: number } | null =
+		rawParent !== undefined ? rawParent : el.parentElement;
+	if (
+		tag === 'option' &&
+		cur &&
+		cur.nodeType === 1 &&
+		(cur as SelectorElement).localName === 'optgroup' &&
+		(cur as SelectorElement).hasAttribute('disabled')
+	) {
+		return true;
 	}
-	let cur = el.parentElement;
-	let childInFieldset: SelectorElement = el;
-	while (cur) {
-		if (cur.localName === 'fieldset' && cur.hasAttribute('disabled')) {
-			const children = cur._childNodes ?? cur.childNodes;
+	if (tag === 'fieldset' || tag === 'optgroup' || tag === 'option') {
+		return false;
+	}
+	// Direct _parentNode walk avoids VirtualElement.parentElement getter overhead.
+	let prevChild: SelectorElement = el;
+	while (cur && cur.nodeType === 1) {
+		const curEl = cur as SelectorElement;
+		if (curEl.localName === 'fieldset' && curEl.hasAttribute('disabled')) {
+			// HTML 4.10.16: descendants of the fieldset's first <legend> child stay enabled.
+			const children = curEl._childNodes ?? curEl.childNodes;
 			let firstLegend: SelectorElement | null = null;
 			for (let i = 0; i < children.length; i++) {
-				const c = children[i] as SelectorElement;
-				if (c.nodeType === 1 && c.localName === 'legend') {
-					firstLegend = c;
+				const ch = children[i];
+				if (
+					ch.nodeType === 1 &&
+					(ch as SelectorElement).localName === 'legend'
+				) {
+					firstLegend = ch as SelectorElement;
 					break;
 				}
 			}
-			if (firstLegend === null || childInFieldset !== firstLegend) {
-				return true;
-			}
+			if (firstLegend !== prevChild) return true;
 		}
-		childInFieldset = cur;
-		cur = cur.parentElement;
+		prevChild = curEl;
+		const nextParent = (curEl as { _parentNode?: { nodeType: number } | null })
+			._parentNode;
+		cur = nextParent !== undefined ? nextParent : curEl.parentElement;
 	}
 	return false;
 }
@@ -1702,26 +1713,31 @@ function matchPseudo(
 		case 'enabled':
 			return isDisableableElement(el.localName) && !isDisabledElement(el);
 		case 'checked': {
+			const tag = el.localName;
 			const live = el as {
 				checked?: boolean;
 				selected?: boolean;
 				type?: string;
 			};
-			if (el.localName === 'option') {
+			if (tag === 'option') {
 				return typeof live.selected === 'boolean'
 					? live.selected
 					: el.hasAttribute('selected');
 			}
-			if (el.localName === 'input') {
-				const t = (
+			if (tag === 'input') {
+				const isChecked =
+					typeof live.checked === 'boolean'
+						? live.checked
+						: el.hasAttribute('checked');
+				// Fast bail before reading live.type or lowercasing when unchecked.
+				if (!isChecked) return false;
+				const rawType =
 					typeof live.type === 'string'
 						? live.type
-						: (el.getAttribute('type') ?? 'text')
-				).toLowerCase();
-				if (t !== 'checkbox' && t !== 'radio') return false;
-				return typeof live.checked === 'boolean'
-					? live.checked
-					: el.hasAttribute('checked');
+						: (el.getAttribute('type') ?? '');
+				if (rawType === 'checkbox' || rawType === 'radio') return true;
+				const lower = rawType.toLowerCase();
+				return lower === 'checkbox' || lower === 'radio';
 			}
 			return false;
 		}
