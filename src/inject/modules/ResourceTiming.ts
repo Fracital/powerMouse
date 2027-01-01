@@ -570,18 +570,25 @@ export default class ResourceTimingModule extends Module<Client> {
 				} catch (error) {
 					// this entry alone
 				}
-				const urls = [...new Set(pending.map(routedName))];
+				const urls =
+					pending.length === 1
+						? [routedName(pending[0])]
+						: [...new Set(pending.map(routedName))];
 				try {
 					const answer = this.askKeptLoads(urls);
 					if (Array.isArray(answer))
 						urls.forEach((url, index) => {
 							const notes: unknown = answer[index];
 							if (!Array.isArray(notes)) return;
-							const have = new Set(
-								(keptNotes.get(url) ?? []).map(([at]) => at),
-							);
+							const existing = keptNotes.get(url);
+							let have: Set<number> | null = null;
+							if (existing?.length) {
+								have = new Set<number>();
+								for (let i = 0; i < existing.length; i++)
+									have.add(existing[i][0]);
+							}
 							for (const note of notes)
-								if (Array.isArray(note) && !have.has(note[0]))
+								if (Array.isArray(note) && (!have || !have.has(note[0])))
 									noteKept(url, [Number(note[0]), note[1] as Delivery]);
 						});
 				} catch (error) {
