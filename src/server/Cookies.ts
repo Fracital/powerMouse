@@ -417,7 +417,7 @@ function isSignedInt(value: string): boolean {
 	return true;
 }
 
-function parseSetCookie(header: string): ParsedCookie | null {
+function parseSetCookie(header: string, bytes: boolean): ParsedCookie | null {
 	let semi = header.indexOf(';');
 	const pair = semi < 0 ? header : header.slice(0, semi);
 	if (!pair.trim()) return null;
@@ -427,16 +427,24 @@ function parseSetCookie(header: string): ParsedCookie | null {
 		value: trimWsp(eq < 0 ? pair : pair.slice(eq + 1)),
 	};
 	const len = header.length;
+	const attrScale = bytes ? 1 : 3;
 	while (semi >= 0) {
 		const start = semi + 1;
 		semi = header.indexOf(';', start);
 		const attribute =
 			semi < 0 ? header.slice(start, len) : header.slice(start, semi);
 		const at = attribute.indexOf('=');
+		const value = at < 0 ? '' : attribute.slice(at + 1).trim();
+		if (
+			at >= 0 &&
+			value.length * attrScale > MAX_ATTRIBUTE_BYTES &&
+			(bytes ? value.length : utf8ByteLength(value)) > MAX_ATTRIBUTE_BYTES
+		) {
+			continue;
+		}
 		const key = (at < 0 ? attribute : attribute.slice(0, at))
 			.trim()
 			.toLowerCase();
-		const value = at < 0 ? '' : attribute.slice(at + 1).trim();
 		if (key === 'expires') {
 			const expires = new Date(value);
 			if (!Number.isNaN(expires.getTime())) cookie.expires = expires;
@@ -505,27 +513,11 @@ export function parseCookie(
 	}
 	// the limits count bytes
 	const size = (text: string) => (bytes ? text.length : utf8ByteLength(text));
-	// an oversize attribute is skipped as if it were absent, so an earlier
-	// Path or Domain of the same name still counts
-	const semi = header.indexOf(';');
-	if (
-		semi !== -1 &&
-		(header.length - semi - 1) * (bytes ? 1 : 3) > MAX_ATTRIBUTE_BYTES
-	) {
-		const [pair, ...attributes] = header.split(';');
-		header = [
-			pair,
-			...attributes.filter((attribute) => {
-				const eq = attribute.indexOf('=');
-				return (
-					eq < 0 || size(attribute.slice(eq + 1).trim()) <= MAX_ATTRIBUTE_BYTES
-				);
-			}),
-		].join(';');
-	}
 	// one Set-Cookie value (or one document.cookie write) is one cookie: a
-	// comma belongs to the value, it does not start another cookie
-	const parsed = parseSetCookie(header);
+	// comma belongs to the value, it does not start another cookie; oversize
+	// attributes are skipped inside parseSetCookie as if absent so an earlier
+	// Path or Domain of the same name still counts
+	const parsed = parseSetCookie(header, bytes);
 	if (!parsed) return null;
 	const { name, value } = parsed;
 	if (name === '' && value === '') return null;
