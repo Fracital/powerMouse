@@ -376,6 +376,13 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		// origin reads "null"
 		const isRoute = (value: string) => {
 			const prefix = scopePrefix(moduleClient);
+			if (
+				value.startsWith(prefix) &&
+				!value.includes('/..') &&
+				!value.includes('/.') &&
+				!value.includes('\\')
+			)
+				return true;
 			try {
 				return new URL(value, prefix).href.startsWith(prefix);
 			} catch (error) {
