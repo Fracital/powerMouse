@@ -4191,11 +4191,11 @@ export function createReactRuntime(
 					continue;
 				}
 				if (key === 'style' && typeof val === 'object') {
-					const entries = Object.entries(val as Record<string, unknown>);
+					const styleRec = val as Record<string, unknown>;
 					let cssText = '';
-					for (let ei = 0; ei < entries.length; ei++) {
-						const k = entries[ei][0];
-						const v = entries[ei][1];
+					for (const k in styleRec) {
+						if (!Object.prototype.hasOwnProperty.call(styleRec, k)) continue;
+						const v = styleRec[k];
 						let kebab = '';
 						let start = 0;
 						for (let ki = 0; ki < k.length; ki++) {
@@ -4206,8 +4206,8 @@ export function createReactRuntime(
 							}
 						}
 						kebab = start === 0 ? k : kebab + k.slice(start);
-						const decl = `${kebab}: ${String(v)}`;
-						cssText = ei === 0 ? decl : `${cssText}; ${decl}`;
+						const decl = `${kebab}: ${typeof v === 'string' ? v : String(v)}`;
+						cssText = cssText ? `${cssText}; ${decl}` : decl;
 					}
 					el.setAttribute('style', cssText);
 					continue;

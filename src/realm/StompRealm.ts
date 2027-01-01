@@ -3104,8 +3104,10 @@ export function createRealmBackend(
 			throw new TypeError('Failed to initialize isolated iframe realm');
 		}
 		if (initialSandbox) {
-			for (const [k, v] of Object.entries(initialSandbox)) {
-				win[k] = v;
+			for (const k in initialSandbox) {
+				if (Object.prototype.hasOwnProperty.call(initialSandbox, k)) {
+					win[k] = initialSandbox[k];
+				}
 			}
 		}
 		const wrapperFactory = win.eval(REALM_WRAPPER_FACTORY_SOURCE) as (
@@ -5054,7 +5056,9 @@ export class StompRealm {
 			installer(target);
 			return;
 		}
-		for (const [key, value] of Object.entries(installer)) {
+		for (const key in installer) {
+			if (!Object.prototype.hasOwnProperty.call(installer, key)) continue;
+			const value = installer[key];
 			try {
 				Object.defineProperty(target, key, {
 					value,

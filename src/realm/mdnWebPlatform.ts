@@ -4197,7 +4197,11 @@ export class VirtualPerformance {
 	}
 
 	getEntries(): VirtualPerformanceEntry[] {
-		return [...this.#entries].sort((a, b) => a.startTime - b.startTime);
+		const entries = this.#entries;
+		const len = entries.length;
+		if (len === 0) return [];
+		if (len === 1) return [entries[0]];
+		return entries.slice().sort((a, b) => a.startTime - b.startTime);
 	}
 
 	getEntriesByName(name: string, type?: string): VirtualPerformanceEntry[] {
@@ -4226,25 +4230,55 @@ export class VirtualPerformance {
 	}
 
 	clearMarks(markName?: string): void {
+		const entries = this.#entries;
+		const n = entries.length;
+		if (n === 0) return;
+		let w = 0;
 		if (markName === undefined) {
-			this.#entries = this.#entries.filter((e) => e.entryType !== 'mark');
+			for (let i = 0; i < n; i++) {
+				const e = entries[i];
+				if (e.entryType !== 'mark') {
+					if (w !== i) entries[w] = e;
+					w++;
+				}
+			}
 		} else {
 			const target = String(markName);
-			this.#entries = this.#entries.filter(
-				(e) => !(e.entryType === 'mark' && e.name === target),
-			);
+			for (let i = 0; i < n; i++) {
+				const e = entries[i];
+				if (!(e.entryType === 'mark' && e.name === target)) {
+					if (w !== i) entries[w] = e;
+					w++;
+				}
+			}
 		}
+		if (w !== n) entries.length = w;
 	}
 
 	clearMeasures(measureName?: string): void {
+		const entries = this.#entries;
+		const n = entries.length;
+		if (n === 0) return;
+		let w = 0;
 		if (measureName === undefined) {
-			this.#entries = this.#entries.filter((e) => e.entryType !== 'measure');
+			for (let i = 0; i < n; i++) {
+				const e = entries[i];
+				if (e.entryType !== 'measure') {
+					if (w !== i) entries[w] = e;
+					w++;
+				}
+			}
 		} else {
 			const target = String(measureName);
-			this.#entries = this.#entries.filter(
-				(e) => !(e.entryType === 'measure' && e.name === target),
-			);
+			for (let i = 0; i < n; i++) {
+				const e = entries[i];
+				if (!(e.entryType === 'measure' && e.name === target)) {
+					if (w !== i) entries[w] = e;
+					w++;
+				}
+			}
 		}
+		if (w !== n) entries.length = w;
 	}
 
 	toJSON(): Record<string, unknown> {
