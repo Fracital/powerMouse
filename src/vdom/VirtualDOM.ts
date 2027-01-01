@@ -7265,6 +7265,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	toggleAttribute(name: string, force?: boolean): boolean {
 		const attrName = String(name);
+		if (!isValidAttrName(attrName)) {
+			throw createDOMException(
+				`Failed to execute 'toggleAttribute' on 'Element': '${attrName}' is not a valid attribute name.`,
+				'InvalidCharacterError',
+			);
+		}
 		const has = this.hasAttribute(attrName);
 		if (force !== undefined) {
 			if (force) {
