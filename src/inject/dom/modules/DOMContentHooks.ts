@@ -910,14 +910,16 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		/** what the browser should run for `text` in `script`; null when its type names nothing the hooks rewrite */
 		const runnable = (script: Element, text: string): string | null =>
 			usePrototype(script, nativeElement, (element) => {
+				const rawType = element.getAttribute('type');
 				if (
-					(element.getAttribute('type') || '').trim().toLowerCase() ===
-					'importmap'
+					rawType !== null &&
+					rawType.length >= 9 &&
+					(rawType === 'importmap' ||
+						rawType.trim().toLowerCase() === 'importmap')
 				) {
 					return client.routeImportMap(text);
 				}
-				if (isSpeculationRules(element.getAttribute('type')))
-					return NO_SPECULATION;
+				if (isSpeculationRules(rawType)) return NO_SPECULATION;
 				if (!shouldRewriteScript(element)) return null;
 				// (the page's Trusted Types judge the text as the script runs;
 				// refused, the script holds nothing and runs nothing, the inject
@@ -966,14 +968,20 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 						])))
 			)
 				return null;
-			return usePrototype(node, nativeElement, (element) =>
-				shouldRewriteScript(element) ||
-				isSpeculationRules(element.getAttribute('type')) ||
-				(element.getAttribute('type') || '').trim().toLowerCase() ===
-					'importmap'
-					? node
-					: null,
-			);
+			return usePrototype(node, nativeElement, (element) => {
+				if (shouldRewriteScript(element)) return node;
+				const rawType = element.getAttribute('type');
+				if (
+					isSpeculationRules(rawType) ||
+					(rawType !== null &&
+						rawType.length >= 9 &&
+						(rawType === 'importmap' ||
+							rawType.trim().toLowerCase() === 'importmap'))
+				) {
+					return node;
+				}
+				return null;
+			});
 		};
 		/** `script` holds `output` from here, in the first of `texts`, for what the page wrote in them: the insertion hook leaves it, the page reads its own text */
 		const filled = (

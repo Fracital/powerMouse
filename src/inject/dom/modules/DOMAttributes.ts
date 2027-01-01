@@ -92,6 +92,9 @@ const classifyLinkRelSlow = (raw: string): number => {
 
 // Bitmask: 1 = stylesheet, 2 = preload|prefetch, 4 = manifest.
 const classifyLinkRel = (raw: string): number => {
+	if (raw === 'stylesheet') return 1;
+	if (raw === 'preload' || raw === 'prefetch') return 2;
+	if (raw === 'manifest') return 4;
 	const len = raw.length;
 	let flags = 0;
 	let i = 0;
@@ -103,6 +106,7 @@ const classifyLinkRel = (raw: string): number => {
 			continue;
 		}
 		const start = i;
+		const first = c | 32;
 		while (i < len) {
 			c = raw.charCodeAt(i);
 			if (c > 127) return classifyLinkRelSlow(raw);
@@ -111,13 +115,17 @@ const classifyLinkRel = (raw: string): number => {
 		}
 		const tlen = i - start;
 		if (tlen === 10) {
-			if (raw.slice(start, i).toLowerCase() === 'stylesheet') flags |= 1;
+			if (first === 115 && raw.slice(start, i).toLowerCase() === 'stylesheet')
+				flags |= 1;
 		} else if (tlen === 7) {
-			if (raw.slice(start, i).toLowerCase() === 'preload') flags |= 2;
+			if (first === 112 && raw.slice(start, i).toLowerCase() === 'preload')
+				flags |= 2;
 		} else if (tlen === 8) {
-			const w = raw.slice(start, i).toLowerCase();
-			if (w === 'prefetch') flags |= 2;
-			else if (w === 'manifest') flags |= 4;
+			if (first === 112) {
+				if (raw.slice(start, i).toLowerCase() === 'prefetch') flags |= 2;
+			} else if (first === 109) {
+				if (raw.slice(start, i).toLowerCase() === 'manifest') flags |= 4;
+			}
 		}
 	}
 	return flags;

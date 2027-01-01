@@ -237,9 +237,12 @@ export function syncRelay(
 
 	if (cross) {
 		const header = (name: string) => {
-			for (let i = 0; i < answer.headers.length; i++)
-				if (answer.headers[i][0].toLowerCase() === name)
+			const len = name.length;
+			for (let i = 0; i < answer.headers.length; i++) {
+				const k = answer.headers[i][0];
+				if (k.length === len && (k === name || k.toLowerCase() === name))
 					return answer.headers[i][1];
+			}
 			return undefined;
 		};
 		const allowed = header('access-control-allow-origin');
