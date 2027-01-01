@@ -12358,8 +12358,9 @@ function getElementsByTagNameIn(
 		}
 	}
 	if (isDoc) {
-		if (root._tagQueryCache.size < 256) {
-			root._tagQueryCache.set(wanted, out);
+		const doc = root as VirtualDocument;
+		if (doc._tagQueryCache.size < 256) {
+			doc._tagQueryCache.set(wanted, out);
 			return noCopy ? out : out.slice();
 		}
 	} else if (wildcardDoc !== null) {
