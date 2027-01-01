@@ -68,6 +68,7 @@ export type PseudoSelector =
 	| { kind: 'open' }
 	| { kind: 'focus' }
 	| { kind: 'focus-within' }
+	| { kind: 'target' }
 	| { kind: 'nth-child'; expr: NthExpr; of?: ComplexSelector[] }
 	| { kind: 'nth-last-child'; expr: NthExpr; of?: ComplexSelector[] }
 	| { kind: 'nth-of-type'; expr: NthExpr }
@@ -160,7 +161,6 @@ const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'right',
 	'seeking',
 	'stalled',
-	'target',
 	'target-within',
 	'user-invalid',
 	'user-valid',
@@ -571,6 +571,7 @@ class SelectorParser {
 			case 'open':
 			case 'focus':
 			case 'focus-within':
+			case 'target':
 				return { kind: name } as PseudoSelector;
 			default:
 				if (STANDARD_NON_FUNC_PSEUDOS.has(name) || isVendorPseudo(name)) {
@@ -2225,6 +2226,45 @@ function matchPseudo(
 		}
 		case 'focus':
 			return getDocActiveElement(el) === el;
+		case 'target': {
+			const id = el.id;
+			if (!id) return false;
+			const owner = el as {
+				_ownerDocument?: {
+					location?: { hash?: string } | null;
+					url?: string;
+					URL?: string;
+					documentURI?: string;
+				} | null;
+				ownerDocument?: {
+					location?: { hash?: string } | null;
+					url?: string;
+					URL?: string;
+					documentURI?: string;
+				} | null;
+			};
+			const doc = owner._ownerDocument ?? owner.ownerDocument ?? null;
+			if (!doc) return false;
+			let rawHash = '';
+			if (typeof doc.location?.hash === 'string') {
+				rawHash = doc.location.hash;
+			} else {
+				const rawUrl = doc.url ?? doc.URL ?? doc.documentURI ?? '';
+				const hashIdx = rawUrl.indexOf('#');
+				if (hashIdx >= 0) rawHash = rawUrl.slice(hashIdx);
+			}
+			if (rawHash.length > 0 && rawHash.charCodeAt(0) === 35) {
+				rawHash = rawHash.slice(1);
+			}
+			if (!rawHash) return false;
+			let decoded = rawHash;
+			try {
+				decoded = decodeURIComponent(rawHash);
+			} catch {
+				// Keep raw fragment when percent-encoding is malformed.
+			}
+			return id === decoded;
+		}
 		case 'focus-within': {
 			const active = getDocActiveElement(el);
 			if (!active) return false;
