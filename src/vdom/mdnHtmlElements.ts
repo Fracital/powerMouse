@@ -219,19 +219,6 @@ function visitElements(
 	return true;
 }
 
-function walkElements(
-	root: VirtualNode,
-	out: VirtualElement[] = [],
-): VirtualElement[] {
-	for (const child of root.childNodes) {
-		if (child instanceof VirtualElement) {
-			out.push(child);
-			walkElements(child, out);
-		}
-	}
-	return out;
-}
-
 function getTreeRoot(node: VirtualNode): VirtualNode {
 	let cur: VirtualNode = node;
 	while (cur.parentNode) {

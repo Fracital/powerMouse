@@ -10333,7 +10333,11 @@ export class VirtualDocument extends VirtualNode {
 
 	get title(): string {
 		const titleEl = this.querySelector('title');
-		return titleEl ? titleEl.textContent.trim() : '';
+		if (!titleEl) return '';
+		// WHATWG HTML 3.1.2: strip leading/trailing ASCII whitespace and collapse runs to a single space.
+		return titleEl.textContent
+			.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '')
+			.replace(/[\t\n\f\r ]+/g, ' ');
 	}
 
 	set title(value: string) {
