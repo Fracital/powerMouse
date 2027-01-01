@@ -12,9 +12,7 @@ export function ulawEncode(sample: number): number {
 	if (sign) sample = -sample;
 	if (sample > CLIP) sample = CLIP;
 	sample += BIAS;
-	let exponent = 7;
-	for (let mask = 0x4000; (sample & mask) === 0 && exponent > 0; mask >>= 1)
-		exponent--;
+	const exponent = 24 - Math.clz32(sample);
 	const mantissa = (sample >> (exponent + 3)) & 0x0f;
 	return ~(sign | (exponent << 4) | mantissa) & 0xff;
 }
@@ -26,9 +24,6 @@ export function ulawDecode(byte: number): number {
 	return byte & 0x80 ? BIAS - sample : sample - BIAS;
 }
 
-/** the top of each A-law segment, for a 13-bit magnitude */
-const SEGMENT_END = [0x1f, 0x3f, 0x7f, 0xff, 0x1ff, 0x3ff, 0x7ff, 0xfff];
-
 /** a 16-bit sample as an A-law byte */
 export function alawEncode(sample: number): number {
 	let value = sample >> 3;
@@ -37,9 +32,8 @@ export function alawEncode(sample: number): number {
 		mask = 0x55;
 		value = -value - 1;
 	}
-	let segment = 0;
-	while (segment < 8 && value > SEGMENT_END[segment]) segment++;
-	if (segment >= 8) return 0x7f ^ mask;
+	if (value > 0xfff) return 0x7f ^ mask;
+	const segment = value <= 0x1f ? 0 : 27 - Math.clz32(value);
 	const low = segment < 2 ? (value >> 1) & 0x0f : (value >> segment) & 0x0f;
 	return ((segment << 4) | low) ^ mask;
 }
@@ -83,13 +77,22 @@ export function g711Decode(law: 'PCMU' | 'PCMA', bytes: Uint8Array) {
 
 /** samples between -1 and 1 as a packet of either law */
 export function g711Encode(law: 'PCMU' | 'PCMA', samples: Float32Array) {
-	const encode = law === 'PCMU' ? ulawEncode : alawEncode;
-	const out = new Uint8Array(samples.length);
-	for (let at = 0; at < samples.length; at++) {
-		const scaled = Math.round(samples[at] * 32767);
-		out[at] = encode(
-			scaled > 32767 ? 32767 : scaled < -32768 ? -32768 : scaled,
-		);
+	const len = samples.length;
+	const out = new Uint8Array(len);
+	if (law === 'PCMU') {
+		for (let at = 0; at < len; at++) {
+			const scaled = Math.round(samples[at] * 32767);
+			out[at] = ulawEncode(
+				scaled > 32767 ? 32767 : scaled < -32768 ? -32768 : scaled,
+			);
+		}
+	} else {
+		for (let at = 0; at < len; at++) {
+			const scaled = Math.round(samples[at] * 32767);
+			out[at] = alawEncode(
+				scaled > 32767 ? 32767 : scaled < -32768 ? -32768 : scaled,
+			);
+		}
 	}
 	return out;
 }
