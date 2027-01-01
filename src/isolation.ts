@@ -22,6 +22,8 @@
 // runs in, and the inject of a document the shell says is not isolated
 // (`n`), and of a worker it starts, answers as one that is not.
 
+import { fastCanonicalOrigin } from './urlShape';
+
 /**
  * What the browser makes of cross-origin isolation where engines differ
  * (measured natively in Chrome 157, Firefox 157 and WebKitGTK 2.52):
@@ -245,6 +247,8 @@ export function policyAllowsSelf(
 }
 
 function sameOriginItem(item: string, origin: string): boolean {
+	const fast = fastCanonicalOrigin(item);
+	if (fast !== null) return fast === origin;
 	try {
 		return new URL(item).origin === origin;
 	} catch (error) {
