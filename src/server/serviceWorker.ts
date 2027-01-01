@@ -3333,12 +3333,82 @@ function pathnameOf(url: string): string {
 
 /** zero-alloc pathname+search extraction for canonical URLs, falling back to URL */
 function pathnameAndSearch(url: string): string {
-	const schemeEnd = url.indexOf('://');
-	if (schemeEnd !== -1) {
-		const slash = url.indexOf('/', schemeEnd + 3);
-		if (slash !== -1) {
+	const len = url.length;
+	let hostStart = 0;
+	if (len > 8 && url.startsWith('https://')) hostStart = 8;
+	else if (len > 7 && url.startsWith('http://')) hostStart = 7;
+	if (hostStart !== 0) {
+		let slash = -1;
+		let hostOk = true;
+		let lastDot = hostStart - 1;
+		for (let i = hostStart; i < len; i++) {
+			const c = url.charCodeAt(i);
+			if (c === 47) {
+				slash = i;
+				break;
+			}
+			if (c === 46) {
+				if (i === lastDot + 1) {
+					hostOk = false;
+					break;
+				}
+				lastDot = i;
+				continue;
+			}
+			if (
+				c === 45 &&
+				i === lastDot + 4 &&
+				url.charCodeAt(i - 3) === 120 &&
+				url.charCodeAt(i - 2) === 110 &&
+				url.charCodeAt(i - 1) === 45
+			) {
+				hostOk = false;
+				break;
+			}
+			if (
+				c === 63 || // ?
+				c === 35 || // #
+				c === 92 || // \
+				c === 64 || // @
+				c <= 32 ||
+				c >= 127
+			) {
+				hostOk = false;
+				break;
+			}
+		}
+		if (hostOk && slash > hostStart) {
 			const hash = url.indexOf('#', slash);
-			return hash === -1 ? url.slice(slash) : url.slice(slash, hash);
+			const end = hash === -1 ? len : hash;
+			let safe = true;
+			let prevSlash = true;
+			for (let i = slash + 1; i < end; i++) {
+				const c = url.charCodeAt(i);
+				if (
+					c <= 32 ||
+					c >= 127 ||
+					c === 34 || // "
+					c === 37 || // %
+					c === 39 || // '
+					c === 60 || // <
+					c === 62 || // >
+					c === 92 || // \
+					c === 94 || // ^
+					c === 96 || // `
+					c === 123 || // {
+					c === 124 || // |
+					c === 125 // }
+				) {
+					safe = false;
+					break;
+				}
+				if (c === 46 && prevSlash) {
+					safe = false;
+					break;
+				}
+				prevSlash = c === 47;
+			}
+			if (safe) return hash === -1 ? url.slice(slash) : url.slice(slash, hash);
 		}
 	}
 	const { pathname, search } = new URL(url);
