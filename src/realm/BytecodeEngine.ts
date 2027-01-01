@@ -4042,7 +4042,7 @@ class BinWriter {
 
 	str(s: string): void {
 		const len = s.length;
-		if (len <= 1024) {
+		if (len <= 16) {
 			this.ensure(4 + len);
 			const b = this.buf;
 			const start = this.pos + 4;
@@ -4062,7 +4062,16 @@ class BinWriter {
 			this.pos = start + len;
 			return;
 		}
-		this.bytes(textEncoder.encode(s));
+		this.ensure(4 + len * 3);
+		const b = this.buf;
+		const p = this.pos;
+		const start = p + 4;
+		const written = textEncoder.encodeInto(s, b.subarray(start)).written ?? 0;
+		b[p] = written & 0xff;
+		b[p + 1] = (written >>> 8) & 0xff;
+		b[p + 2] = (written >>> 16) & 0xff;
+		b[p + 3] = (written >>> 24) & 0xff;
+		this.pos = start + written;
 	}
 }
 
@@ -4132,10 +4141,22 @@ class BinReader {
 			return ASCII_CHAR_LUT[b[p]] + ASCII_CHAR_LUT[b[p + 1]];
 		}
 		// Fast ASCII path for short identifiers/keys (avoids slice + TextDecoder).
-		if (len <= 64) {
+		if (len <= 24) {
 			let out = '';
 			const end = p + len;
-			for (let i = p; i < end; i++) {
+			const main = p + (len & ~3);
+			let i = p;
+			for (; i < main; i += 4) {
+				const b0 = b[i];
+				const b1 = b[i + 1];
+				const b2 = b[i + 2];
+				const b3 = b[i + 3];
+				if ((b0 | b1 | b2 | b3) >= 0x80) {
+					return textDecoder.decode(b.subarray(p, end));
+				}
+				out += String.fromCharCode(b0, b1, b2, b3);
+			}
+			for (; i < end; i++) {
 				const c = b[i];
 				if (c >= 0x80) {
 					return textDecoder.decode(b.subarray(p, end));
