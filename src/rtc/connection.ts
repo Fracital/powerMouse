@@ -84,6 +84,8 @@ import { TurnAllocation } from './turn';
 import { MIN_BITRATE, VideoReceiver, VideoSender } from './video';
 import { wasiImports } from './wasi';
 
+const EMPTY_PAUSED = new Set<string>();
+
 /** what opens a wisp stream: the document's transport (StreamTransport.stream) */
 export interface StreamOpener {
 	stream(
@@ -1425,6 +1427,17 @@ export class Connection {
 					}
 				}
 			}
+			let paused: Set<string>;
+			if (state.ridsOff.size === 0 && state.ridsDeclined.size === 0) {
+				paused = EMPTY_PAUSED;
+			} else if (state.ridsDeclined.size === 0) {
+				paused = new Set(state.ridsOff);
+			} else if (state.ridsOff.size === 0) {
+				paused = new Set(state.ridsDeclined);
+			} else {
+				paused = new Set(state.ridsOff);
+				for (const rid of state.ridsDeclined) paused.add(rid);
+			}
 			styles.set(state.mid, {
 				direction: stopped ? 'inactive' : direction,
 				sender: named
@@ -1437,7 +1450,7 @@ export class Connection {
 				rejected: state.rejected,
 				legacy: state.legacyCodecs,
 				rids: state.rids,
-				paused: new Set([...state.ridsOff, ...state.ridsDeclined]),
+				paused,
 				layered: state.layered,
 			});
 		}
@@ -1524,7 +1537,7 @@ export class Connection {
 	/** what the agent pairs with now: the streams to the others go */
 	#remotes(list: string) {
 		this.#live = new Set(list ? list.split(',') : []);
-		for (const key of [...this.#streams.keys()])
+		for (const key of this.#streams.keys())
 			if (!this.#live.has(key) && key !== this.#sendPath) this.#drop(key);
 		for (const key of this.#refused)
 			if (!this.#live.has(key)) this.#refused.delete(key);
