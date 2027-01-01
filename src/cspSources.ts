@@ -66,11 +66,6 @@ function defaultPort(scheme: string): number | null {
 	}
 }
 
-/** the URL's port, or its scheme's default port (null for a scheme without one) */
-function portOf(url: URL): number | null {
-	return url.port ? Number(url.port) : defaultPort(url.protocol.slice(0, -1));
-}
-
 function decodePath(text: string): string {
 	try {
 		return decodeURIComponent(text);
@@ -96,6 +91,104 @@ function schemeMatches(allowed: string, scheme: string): boolean {
 const HOST_SOURCE =
 	/^(?:([a-z][a-z0-9+.-]*):\/\/)?(\*|\*\.[^:/]+|[^*:/]+)(?::(\*|\d+))?(\/[^?#]*)?$/i;
 
+interface UrlFacts {
+	protocol: string;
+	scheme: string;
+	hostname: string;
+	port: number | null;
+	selfProtocol: string;
+	selfScheme: string;
+	selfOrigin: string;
+	selfHostname: string;
+	selfPort: string | null;
+	selfPortNum: number | null;
+	url: URL;
+	redirected: boolean;
+}
+
+function makeUrlFacts(url: URL, self: URL, redirected: boolean): UrlFacts {
+	const protocol = url.protocol;
+	const scheme = protocol.slice(0, -1);
+	const selfProtocol = self.protocol;
+	const selfScheme = selfProtocol.slice(0, -1);
+	return {
+		protocol,
+		scheme,
+		hostname: url.hostname.toLowerCase(),
+		port: url.port ? Number(url.port) : defaultPort(scheme),
+		selfProtocol,
+		selfScheme,
+		selfOrigin: self.origin,
+		selfHostname: self.hostname,
+		selfPort: self.port || null,
+		selfPortNum: self.port ? Number(self.port) : defaultPort(selfScheme),
+		url,
+		redirected,
+	};
+}
+
+function isPlainHostSource(source: string): boolean {
+	const len = source.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = source.charCodeAt(i);
+		// Reject ':', '/', '?', '#', '*' so only plain hostnames/IPv4/wildcards-handled-elsewhere hit fast path
+		if (c === 58 || c === 47 || c === 63 || c === 35 || c === 42) return false;
+	}
+	return true;
+}
+
+function sourceMatchesFacts(source: string, f: UrlFacts): boolean {
+	const len = source.length;
+	if (len === 0) return false;
+	const c0 = source.charCodeAt(0);
+	if (c0 === 42 && len === 1) {
+		// any network URL, or one of the page's own scheme
+		return (
+			isNetworkScheme(f.protocol) ||
+			(f.scheme === f.selfScheme && !isLocalScheme(f.protocol))
+		);
+	}
+	if (c0 === 39) {
+		// 'self' (case-insensitive)
+		if (len === 6 && source.toLowerCase() === "'self'") {
+			if (f.selfOrigin === 'null') return false;
+			// the page's own host and port by WebSocket too (CSP3 §6.7.2.6)
+			if (
+				(f.protocol === 'ws:' || f.protocol === 'wss:') &&
+				f.hostname === f.selfHostname &&
+				f.port === f.selfPortNum &&
+				(f.protocol === 'wss:' || f.selfProtocol === 'http:')
+			)
+				return true;
+			return hostSourceMatchesFacts(
+				f.selfScheme,
+				f.selfHostname,
+				f.selfPort,
+				null,
+				f,
+			);
+		}
+		return false;
+	}
+	if (source.charCodeAt(len - 1) === 58) {
+		const lower = source.toLowerCase();
+		if (isScheme(lower)) return schemeMatches(lower.slice(0, -1), f.scheme);
+	}
+	if (isPlainHostSource(source)) {
+		return hostSourceMatchesFacts(null, source.toLowerCase(), null, null, f);
+	}
+	const match = HOST_SOURCE.exec(source);
+	if (!match) return false;
+	return hostSourceMatchesFacts(
+		match[1]?.toLowerCase() ?? null,
+		match[2].toLowerCase(),
+		match[3] ?? null,
+		match[4] ?? null,
+		f,
+	);
+}
+
 /**
  * Whether `url` matches the source expression `source` of a policy whose
  * own origin is `self` (the page's real URL), as Chrome matches it; paths
@@ -108,91 +201,42 @@ export function sourceMatches(
 	self: URL,
 	redirected = false,
 ): boolean {
-	const lower = source.toLowerCase();
-	const scheme = url.protocol.slice(0, -1);
-	if (lower === '*')
-		// any network URL, or one of the page's own scheme
-		return (
-			isNetworkScheme(url.protocol) ||
-			(scheme === self.protocol.slice(0, -1) && !isLocalScheme(url.protocol))
-		);
-	if (lower === "'self'") {
-		if (self.origin === 'null') return false;
-		// the page's own host and port by WebSocket too (CSP3 §6.7.2.6)
-		if (
-			(url.protocol === 'ws:' || url.protocol === 'wss:') &&
-			url.hostname === self.hostname &&
-			(portOf(url) === portOf(self) ||
-				(self.protocol === 'http:' &&
-					url.protocol === 'wss:' &&
-					portOf(self) === 80 &&
-					portOf(url) === 443)) &&
-			(url.protocol === 'wss:' || self.protocol === 'http:')
-		)
-			return true;
-		return hostSourceMatches(
-			self.protocol.slice(0, -1),
-			self.hostname,
-			self.port || null,
-			null,
-			url,
-			self,
-			redirected,
-		);
-	}
-	if (lower.startsWith("'")) return false;
-	if (isScheme(lower)) return schemeMatches(lower.slice(0, -1), scheme);
-	const match = HOST_SOURCE.exec(source);
-	if (!match) return false;
-	return hostSourceMatches(
-		match[1]?.toLowerCase() ?? null,
-		match[2].toLowerCase(),
-		match[3] ?? null,
-		match[4] ?? null,
-		url,
-		self,
-		redirected,
-	);
+	return sourceMatchesFacts(source, makeUrlFacts(url, self, redirected));
 }
 
-function hostSourceMatches(
+function hostSourceMatchesFacts(
 	sourceScheme: string | null,
 	host: string,
 	port: string | null,
 	path: string | null,
-	url: URL,
-	self: URL,
-	redirected: boolean,
+	f: UrlFacts,
 ): boolean {
-	const scheme = url.protocol.slice(0, -1);
 	// no scheme: the page's own, with its upgrades
-	const allowed = sourceScheme ?? self.protocol.slice(0, -1);
-	if (!allowed || !schemeMatches(allowed, scheme)) return false;
-	const urlHost = url.hostname.toLowerCase();
-	if (!urlHost) return false;
+	const allowed = sourceScheme ?? f.selfScheme;
+	if (!allowed || !schemeMatches(allowed, f.scheme)) return false;
+	if (!f.hostname) return false;
 	if (host === '*') {
 		// any host
 	} else if (host.startsWith('*.')) {
-		if (!urlHost.endsWith(host.slice(1))) return false;
-	} else if (host !== urlHost) return false;
+		if (!f.hostname.endsWith(host.slice(1))) return false;
+	} else if (host !== f.hostname) return false;
 	// no port: the URL's scheme's default; a source's port 80 lets 443 through
 	if (port !== '*') {
-		const urlPort = portOf(url);
 		if (
 			port === null
-				? urlPort !== defaultPort(scheme)
-				: urlPort !== Number(port) &&
+				? f.port !== defaultPort(f.scheme)
+				: f.port !== Number(port) &&
 					!(
 						port === '80' &&
-						urlPort === 443 &&
-						(scheme === 'https' || scheme === 'wss')
+						f.port === 443 &&
+						(f.scheme === 'https' || f.scheme === 'wss')
 					)
 		)
 			return false;
 	}
-	if (path && !redirected) {
+	if (path && !f.redirected) {
 		const wanted = decodePath(path);
-		const actual = decodePath(url.pathname);
+		const actual = decodePath(f.url.pathname);
 		if (wanted.endsWith('/') ? !actual.startsWith(wanted) : actual !== wanted)
 			return false;
 	}
@@ -228,5 +272,11 @@ export function sourcesMatch(
 		(url.protocol === 'https:' && isExtensionResourceHost(url.hostname))
 	)
 		return true;
-	return sources.some((source) => sourceMatches(source, url, self, redirected));
+	const n = sources.length;
+	if (n === 0) return false;
+	const facts = makeUrlFacts(url, self, redirected);
+	for (let i = 0; i < n; i++) {
+		if (sourceMatchesFacts(sources[i], facts)) return true;
+	}
+	return false;
 }
