@@ -56,6 +56,8 @@ test('serviceWorker dispatch and sweepBundles use fastCanonicalOrigin split matc
 		'https://example.com/a/../b',
 		'https://example.com/a/.',
 		'https://example.com/a/..',
+		'https://example.com/stomp/a/%2e%2e/b',
+		'https://example.com/stomp/a/%2E/b',
 		'http://localhost:8080/stomp/inject.js?v=1',
 		'https://EXAMPLE.COM/Upper',
 		'https://example.com/space here?q=1',
