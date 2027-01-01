@@ -3486,12 +3486,14 @@ function transformEsmToAsyncBody(
  * `import.meta`, member accesses (`obj.import(...)`), and method definitions
  * untouched.
  */
+const CLASSIC_IMPORT_CALL_RE = /\bimport\s*(?:\(|\/[/*])/;
+
 function rewriteClassicDynamicImports(
 	code: string,
 	importCallee: string,
 ): string {
 	const firstImport = code.indexOf('import');
-	if (firstImport === -1) {
+	if (firstImport === -1 || !CLASSIC_IMPORT_CALL_RE.test(code)) {
 		return code;
 	}
 	const lastImport = code.lastIndexOf('import');
