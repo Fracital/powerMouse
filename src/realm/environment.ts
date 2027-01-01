@@ -237,10 +237,13 @@ export class VirtualCookieJar {
 	}
 
 	#pathMatches(cookiePath: string, pathname: string): boolean {
-		if (pathname === cookiePath) return true;
-		if (pathname.startsWith(cookiePath)) {
-			if (cookiePath.endsWith('/')) return true;
-			if (pathname[cookiePath.length] === '/') return true;
+		if (cookiePath === '/' || pathname === cookiePath) return true;
+		const pLen = cookiePath.length;
+		if (pathname.length > pLen && pathname.startsWith(cookiePath)) {
+			return (
+				cookiePath.charCodeAt(pLen - 1) === 47 ||
+				pathname.charCodeAt(pLen) === 47
+			);
 		}
 		return false;
 	}
