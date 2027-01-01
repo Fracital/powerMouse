@@ -1024,7 +1024,7 @@ export class VideoReceiver {
 		if (frame.colour) this.#colour = frame.colour;
 		if (key) {
 			const space = colourSpace(this.#colour) ?? UNSTATED;
-			const spaceKey = JSON.stringify(space);
+			const spaceKey = `${space.primaries ?? ''}|${space.transfer ?? ''}|${space.matrix ?? ''}|${space.fullRange ?? ''}`;
 			if (!this.#decoder || this.#codec !== codec || this.#space !== spaceKey) {
 				this.#closeDecoder();
 				this.#start(codec, space, spaceKey);

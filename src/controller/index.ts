@@ -10491,8 +10491,9 @@ export class Frame extends EventTarget {
 	 */
 	#expect() {
 		const op = runsExpectation(this.#runs, this.#at);
+		if (!op) return;
 		const key = JSON.stringify(op);
-		if (!op || key === this.#expected) return;
+		if (key === this.#expected) return;
 		this.#expected = key;
 		const index = this.#index();
 		const win = window[index] as Window | undefined;
