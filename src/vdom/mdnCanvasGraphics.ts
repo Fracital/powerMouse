@@ -4138,6 +4138,23 @@ export class VirtualCanvasRenderingContext2D {
 			const saByte = clampByte(srcA * 255);
 			const buf = this.canvas.getPixelBuffer();
 			const clipMask = this._state.clipMask;
+			if (!clipMask && srcA === 1) {
+				const stride = cw * 4;
+				const rowStartOff = xStart * 4;
+				const rowEndOff = (xEnd + 1) * 4;
+				for (let py = yStart; py <= yEnd; py++) {
+					let off = py * stride + rowStartOff;
+					const endOff = py * stride + rowEndOff;
+					while (off < endOff) {
+						buf[off] = sr;
+						buf[off + 1] = sg;
+						buf[off + 2] = sb;
+						buf[off + 3] = 255;
+						off += 4;
+					}
+				}
+				return;
+			}
 			const invSrcA = 1 - srcA;
 			for (let py = yStart; py <= yEnd; py++) {
 				const row = py * cw;

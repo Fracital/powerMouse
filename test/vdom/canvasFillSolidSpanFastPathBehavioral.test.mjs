@@ -83,3 +83,41 @@ test('Canvas2D fill solid-span fast path handles nonzero, evenodd, clip, and alp
 	assert.equal(px[1], 255);
 	assert.ok(px[3] >= 127 && px[3] <= 128);
 });
+
+test('Canvas2D fillRect opaque unclipped fast path writes exact pixels and respects clip/alpha', async () => {
+	const { VirtualHTMLCanvasElement, VirtualPath2D } = await loadCanvas();
+	const canvas = new VirtualHTMLCanvasElement(64, 64);
+	const ctx = canvas.getContext('2d');
+
+	ctx.fillStyle = '#123456';
+	ctx.fillRect(8, 12, 10, 6);
+	assert.deepEqual(
+		Array.from(ctx.getImageData(8, 12, 1, 1).data),
+		[0x12, 0x34, 0x56, 255],
+	);
+	assert.deepEqual(
+		Array.from(ctx.getImageData(17, 17, 1, 1).data),
+		[0x12, 0x34, 0x56, 255],
+	);
+	assert.deepEqual(
+		Array.from(ctx.getImageData(18, 12, 1, 1).data),
+		[0, 0, 0, 0],
+	);
+
+	// Clipped fillRect falls back to clip-aware loop.
+	ctx.save();
+	const clip = new VirtualPath2D();
+	clip.rect(0, 0, 10, 64);
+	ctx.clip(clip);
+	ctx.fillStyle = '#abcdef';
+	ctx.fillRect(8, 12, 10, 6);
+	ctx.restore();
+	assert.deepEqual(
+		Array.from(ctx.getImageData(9, 13, 1, 1).data),
+		[0xab, 0xcd, 0xef, 255],
+	);
+	assert.deepEqual(
+		Array.from(ctx.getImageData(12, 13, 1, 1).data),
+		[0x12, 0x34, 0x56, 255],
+	);
+});
