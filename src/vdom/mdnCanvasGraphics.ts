@@ -6611,7 +6611,6 @@ export class VirtualCanvasRenderingContext2D {
 		if (
 			len > 0 &&
 			cap !== 'round' &&
-			!clipMask &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			typeof this._state.strokeStyle === 'string' &&
 			this._state.strokeColor.a * alpha >= 1 &&
@@ -6641,12 +6640,14 @@ export class VirtualCanvasRenderingContext2D {
 					const ryUx = ry * ux;
 					const rowBase = py * w;
 					for (let px = minX; px <= maxX; px++) {
+						const pIdx = rowBase + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
 						const rx = px + 0.5 - p0x;
 						const along = rx * ux + ryUy;
 						if (along < alongMin || along > alongMax) continue;
 						const perp = -rx * uy + ryUx;
 						if (perp >= -halfW && perp <= halfW) {
-							u32[rowBase + px] = packed;
+							u32[pIdx] = packed;
 						}
 					}
 				}
