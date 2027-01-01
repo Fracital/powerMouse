@@ -228,6 +228,7 @@ function dataAttrToCamel(attr: string): string {
 }
 
 function splitIncompleteWrite(buf: string): [ready: string, hold: string] {
+	if (!buf.includes('<')) return [buf, ''];
 	const lower = buf.toLowerCase();
 	const lastScriptOpen = lower.lastIndexOf('<script');
 	if (
