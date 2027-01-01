@@ -714,27 +714,27 @@ export default class WebRTCStack {
 			const size = said === undefined ? 65536 : Number(said);
 			return size === 0 ? MAX_MESSAGE_SIZE : Math.min(size, MAX_MESSAGE_SIZE);
 		};
+		// eslint-disable-next-line no-control-regex
+		const NON_ASCII_UTF8_RE = /[^\u0000-\u007f]/;
+		let utf8LenEncoder: TextEncoder | null = null;
+		let utf8LenScratch: Uint8Array | null = null;
 		const utf8Length = (text: string): number => {
-			let bytes = 0;
-			for (let i = 0; i < text.length; i++) {
-				const code = text.charCodeAt(i);
-				if (code < 0x80) {
-					bytes += 1;
-				} else if (code < 0x800) {
-					bytes += 2;
-				} else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-					const next = text.charCodeAt(i + 1);
-					if (next >= 0xdc00 && next <= 0xdfff) {
-						bytes += 4;
-						i++;
-					} else {
-						bytes += 3;
-					}
-				} else {
-					bytes += 3;
-				}
+			if (!NON_ASCII_UTF8_RE.test(text)) return text.length;
+			if (!utf8LenEncoder) utf8LenEncoder = new TextEncoder();
+			if (!utf8LenScratch) utf8LenScratch = new Uint8Array(16384);
+			let total = 0;
+			let pos = 0;
+			const len = text.length;
+			while (pos < len) {
+				const res = utf8LenEncoder.encodeInto(
+					pos === 0 ? text : text.slice(pos),
+					utf8LenScratch,
+				);
+				total += res.written;
+				pos += res.read;
+				if (res.read === 0) break;
 			}
-			return bytes;
+			return total;
 		};
 
 		dress(
