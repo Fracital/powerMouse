@@ -961,22 +961,27 @@ export default class Cookies {
 		drop(domain);
 		// A clear/clearSite on `domain` can also affect subdomains or parent
 		// domain cookies covering `domain`, so drop any overlapping cached keys.
-		const suffix = `.${domain}`;
-		for (const cached of Array.from(this.#domainCache.keys())) {
-			if (
-				cached !== domain &&
-				(cached.endsWith(suffix) || domain.endsWith(`.${cached}`))
-			) {
-				drop(cached);
+		const dLen = domain.length;
+		const overlaps = (other: string): boolean => {
+			if (other === domain) return false;
+			const oLen = other.length;
+			if (oLen > dLen) {
+				return (
+					other.charCodeAt(oLen - dLen - 1) === 46 && other.endsWith(domain)
+				);
 			}
+			if (dLen > oLen) {
+				return (
+					domain.charCodeAt(dLen - oLen - 1) === 46 && domain.endsWith(other)
+				);
+			}
+			return false;
+		};
+		for (const cached of this.#domainCache.keys()) {
+			if (overlaps(cached)) drop(cached);
 		}
-		for (const pending of Array.from(this.#domainCachePending.keys())) {
-			if (
-				pending !== domain &&
-				(pending.endsWith(suffix) || domain.endsWith(`.${pending}`))
-			) {
-				drop(pending);
-			}
+		for (const pending of this.#domainCachePending.keys()) {
+			if (overlaps(pending)) drop(pending);
 		}
 	}
 	#getDomainCookies(domain: string): Promise<JarCookie[]> {
