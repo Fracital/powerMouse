@@ -4857,14 +4857,21 @@ export class VirtualCanvasRenderingContext2D {
 			const right = x0 < x1 ? x1 : x0;
 			const top = y0 < y1 ? y0 : y1;
 			const bottom = y0 < y1 ? y1 : y0;
-			const xStart = Math.max(0, Math.ceil(left - 0.5));
-			const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
-			const yStart = Math.max(0, Math.ceil(top - 0.5));
-			const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			let xStart = Math.max(0, Math.ceil(left - 0.5));
+			let xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+			let yStart = Math.max(0, Math.ceil(top - 0.5));
+			let yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			const clipRect = this._state.clipRect;
+			if (clipRect) {
+				if (clipRect[0] > xStart) xStart = clipRect[0];
+				if (clipRect[1] > yStart) yStart = clipRect[1];
+				if (clipRect[2] < xEnd) xEnd = clipRect[2];
+				if (clipRect[3] < yEnd) yEnd = clipRect[3];
+			}
 			if (xStart > xEnd || yStart > yEnd) return;
 
 			const buf = this.canvas.getPixelBuffer();
-			const clipMask = this._ensureClipMask();
+			const clipMask = this._state.clipMask;
 			if (!clipMask) {
 				if (
 					xStart === 0 &&
@@ -6227,23 +6234,7 @@ export class VirtualCanvasRenderingContext2D {
 						((lastStop.color.g & 255) << 8) |
 						(lastStop.color.r & 255)) >>>
 					0;
-				if (stopCount === 2 && !clipMask && fullAlpha) {
-					this._fillRectGrad2StopSrcOverOpaque(
-						grad,
-						firstStop,
-						lastStop,
-						firstPacked,
-						lastPacked,
-						u32,
-						cw,
-						xStart,
-						xEnd,
-						yStart,
-						yEnd,
-					);
-					return;
-				}
-				if (stopCount >= 3 && !clipMask && fullAlpha) {
+				if (stopCount >= 2 && !clipMask && fullAlpha) {
 					this._fillRectGradMultiStopLut(
 						grad,
 						stops,
@@ -6258,7 +6249,7 @@ export class VirtualCanvasRenderingContext2D {
 					);
 					return;
 				}
-				if (stopCount >= 3) {
+				if (stopCount >= 2) {
 					this._fillRectGradMultiStopAlphaLut(
 						grad,
 						stops,
@@ -13310,116 +13301,6 @@ export class VirtualCanvasRenderingContext2D {
 		}
 	}
 
-	private _fillRectGrad2StopSrcOverOpaque(
-		grad: VirtualCanvasGradient,
-		s0: { offset: number; color: RGBA },
-		s1: { offset: number; color: RGBA },
-		firstPacked: number,
-		lastPacked: number,
-		u32: Uint32Array,
-		cw: number,
-		xStart: number,
-		xEnd: number,
-		yStart: number,
-		yEnd: number,
-	): void {
-		const o0 = s0.offset;
-		const o1 = s1.offset;
-		const span = o1 - o0;
-		const invSpan = span > 0 ? 1 / span : 0;
-		const r0 = s0.color.r;
-		const g0 = s0.color.g;
-		const b0 = s0.color.b;
-		const dr = s1.color.r - r0;
-		const dg = s1.color.g - g0;
-		const db = s1.color.b - b0;
-		const kind = grad.kind;
-		if (kind === 'linear') {
-			const [gx0, gy0, gx1, gy1] = grad.params;
-			const gdx = gx1 - gx0;
-			const gdy = gy1 - gy0;
-			const lenSq = gdx * gdx + gdy * gdy;
-			const startX = xStart + 0.5 - gx0;
-			for (let py = yStart; py <= yEnd; py++) {
-				let num = startX * gdx + (py + 0.5 - gy0) * gdy;
-				const rowOff = py * cw;
-				for (let px = xStart; px <= xEnd; px++) {
-					const t = lenSq > 0 ? num / lenSq : 0;
-					if (t <= o0) {
-						u32[rowOff + px] = firstPacked;
-					} else if (t >= o1) {
-						u32[rowOff + px] = lastPacked;
-					} else {
-						const f = (t - o0) / span;
-						const r = (r0 + dr * f + 0.5) | 0;
-						const g = (g0 + dg * f + 0.5) | 0;
-						const bl = (b0 + db * f + 0.5) | 0;
-						u32[rowOff + px] =
-							(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
-							0;
-					}
-					num += gdx;
-				}
-			}
-			return;
-		}
-		if (kind === 'radial') {
-			const [, , rad0, rx1, ry1, rad1] = grad.params;
-			const dRad = rad1 - rad0;
-			const invDr = dRad !== 0 ? 1 / dRad : 0;
-			for (let py = yStart; py <= yEnd; py++) {
-				const dyR = py + 0.5 - ry1;
-				const dySq = dyR * dyR;
-				const rowOff = py * cw;
-				for (let px = xStart; px <= xEnd; px++) {
-					const dxR = px + 0.5 - rx1;
-					const dist = Math.sqrt(dxR * dxR + dySq);
-					const t = dRad !== 0 ? (dist - rad0) * invDr : dist <= rad1 ? 0 : 1;
-					if (t <= o0) {
-						u32[rowOff + px] = firstPacked;
-					} else if (t >= o1) {
-						u32[rowOff + px] = lastPacked;
-					} else {
-						const f = (t - o0) * invSpan;
-						const r = (r0 + dr * f + 0.5) | 0;
-						const g = (g0 + dg * f + 0.5) | 0;
-						const bl = (b0 + db * f + 0.5) | 0;
-						u32[rowOff + px] =
-							(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
-							0;
-					}
-				}
-			}
-			return;
-		}
-		const [startAngle, cx, cy] = grad.params;
-		const twoPi = Math.PI * 2;
-		const invTwoPi = 1 / twoPi;
-		for (let py = yStart; py <= yEnd; py++) {
-			const dyC = py + 0.5 - cy;
-			const rowOff = py * cw;
-			for (let px = xStart; px <= xEnd; px++) {
-				let rawAngle = Math.atan2(dyC, px + 0.5 - cx) - startAngle;
-				while (rawAngle < 0) rawAngle += twoPi;
-				while (rawAngle >= twoPi) rawAngle -= twoPi;
-				const t = rawAngle * invTwoPi;
-				if (t <= o0) {
-					u32[rowOff + px] = firstPacked;
-				} else if (t >= o1) {
-					u32[rowOff + px] = lastPacked;
-				} else {
-					const f = (t - o0) * invSpan;
-					const r = (r0 + dr * f + 0.5) | 0;
-					const g = (g0 + dg * f + 0.5) | 0;
-					const bl = (b0 + db * f + 0.5) | 0;
-					u32[rowOff + px] =
-						(0xff000000 | ((bl & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>>
-						0;
-				}
-			}
-		}
-	}
-
 	private _fillRectGrad2StopMultiply(
 		style: VirtualCanvasGradient,
 		stops: ReadonlyArray<{ offset: number; color: RGBA }>,
@@ -13742,7 +13623,7 @@ export class VirtualCanvasRenderingContext2D {
 			}
 			const first = stops[0];
 			const last = stops[stopCount - 1];
-			let allOpaque = stopCount >= 3;
+			let allOpaque = stopCount >= 2;
 			if (allOpaque) {
 				for (let s = 0; s < stopCount; s++) {
 					if (stops[s].color.a !== 1) {
@@ -13765,7 +13646,7 @@ export class VirtualCanvasRenderingContext2D {
 							(last.color.r & 255)) >>>
 							0,
 					)
-				: stopCount >= 3
+				: stopCount >= 2
 					? buildGradLut256Alpha(stops)
 					: null;
 			const gaScale = ga / 255;
@@ -14715,7 +14596,7 @@ export class VirtualCanvasRenderingContext2D {
 		const crossDir: number[] = [];
 		const first = stops ? stops[0] : null;
 		const last = stops ? stops[stopCount - 1] : null;
-		let gradAllOpaque = Boolean(stops && stopCount >= 3);
+		let gradAllOpaque = Boolean(stops && stopCount >= 2);
 		if (gradAllOpaque && stops) {
 			for (let s = 0; s < stopCount; s++) {
 				if (stops[s].color.a !== 1) {
@@ -14725,7 +14606,7 @@ export class VirtualCanvasRenderingContext2D {
 			}
 		}
 		const gradMultiLut =
-			stops && first && last && stopCount >= 3
+			stops && first && last && stopCount >= 2
 				? gradAllOpaque
 					? buildGradLut256(
 							stops,
