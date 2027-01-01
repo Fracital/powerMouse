@@ -779,33 +779,45 @@ function shaped(
 	}
 
 	// the payloads, in Chrome's order
-	const isRed = (pt: string) => /^red\//i.test(own.map.get(pt) ?? '');
+	const isRed = (pt: string): boolean => {
+		const m = own.map.get(pt);
+		return (
+			m !== undefined &&
+			m.length >= 4 &&
+			(m.charCodeAt(0) | 32) === 114 &&
+			(m.charCodeAt(1) | 32) === 101 &&
+			(m.charCodeAt(2) | 32) === 100 &&
+			m.charCodeAt(3) === 47
+		);
+	};
 	let formats: string[];
 	if (offered) {
 		const taken = new Set(media.formats);
 		formats = offered.formats.filter((pt) => taken.has(pt));
 		for (const pt of media.formats) if (!formats.includes(pt)) formats.push(pt);
 	} else {
-		const after = new Map<string, string>();
+		let after: Map<string, string> | null = null;
 		for (const pt of media.formats) {
-			let carried: string | undefined;
-			if (isRed(pt)) {
-				const raw = own.fmtp.get(pt);
-				if (raw !== undefined) {
-					const slash = raw.indexOf('/');
-					carried = slash === -1 ? raw : raw.slice(0, slash);
-				}
+			if (!isRed(pt)) continue;
+			const raw = own.fmtp.get(pt);
+			if (raw === undefined) continue;
+			const slash = raw.indexOf('/');
+			const carried = slash === -1 ? raw : raw.slice(0, slash);
+			if (media.formats.includes(carried)) {
+				(after ??= new Map()).set(carried, pt);
 			}
-			if (carried !== undefined && media.formats.includes(carried))
-				after.set(carried, pt);
 		}
-		const moved = new Set(after.values());
-		formats = [];
-		for (const pt of media.formats) {
-			if (moved.has(pt)) continue;
-			formats.push(pt);
-			const red = after.get(pt);
-			if (red !== undefined) formats.push(red);
+		if (after === null) {
+			formats = media.formats.slice();
+		} else {
+			const moved = new Set(after.values());
+			formats = [];
+			for (const pt of media.formats) {
+				if (moved.has(pt)) continue;
+				formats.push(pt);
+				const red = after.get(pt);
+				if (red !== undefined) formats.push(red);
+			}
 		}
 	}
 	const twin = twinOf(own, browser);

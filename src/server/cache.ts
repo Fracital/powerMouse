@@ -811,16 +811,34 @@ export class HttpCache {
 		while (start <= len) {
 			const comma = vary.indexOf(',', start);
 			const end = comma === -1 ? len : comma;
-			const name = vary.slice(start, end).trim().toLowerCase();
-			if (name) {
-				if (name === '*') return `* ${Date.now()} ${Math.random()}`;
-				names.push(name);
+			let s = start;
+			let e = end;
+			while (s < e && isAsciiWs(vary.charCodeAt(s))) s++;
+			while (e > s && isAsciiWs(vary.charCodeAt(e - 1))) e--;
+			if (s < e) {
+				const raw = s === 0 && e === len ? vary : vary.slice(s, e);
+				const trimmed =
+					raw.charCodeAt(0) > 127 || raw.charCodeAt(raw.length - 1) > 127
+						? raw.trim()
+						: raw;
+				if (trimmed) {
+					if (trimmed === '*') return `* ${Date.now()} ${Math.random()}`;
+					const name =
+						trimmed === 'Accept-Encoding' || trimmed === 'accept-encoding'
+							? 'accept-encoding'
+							: trimmed === 'Origin' || trimmed === 'origin'
+								? 'origin'
+								: trimmed === 'User-Agent' || trimmed === 'user-agent'
+									? 'user-agent'
+									: trimmed.toLowerCase();
+					names.push(name);
+				}
 			}
 			if (comma === -1) break;
 			start = comma + 1;
 		}
 		if (names.length === 0) return '[]';
-		names.sort();
+		if (names.length > 1) names.sort();
 		let out = '[';
 		for (let i = 0; i < names.length; i++) {
 			const name = names[i];

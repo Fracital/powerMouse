@@ -537,14 +537,16 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 					rewriteSVGScript(element, willConnect),
 				);
 		};
+		const isImportMapType = (raw: string | null): boolean => {
+			if (raw === null || raw.length < 9) return false;
+			if (raw === 'importmap') return true;
+			const c0 = raw.charCodeAt(0);
+			if (c0 > 32 && c0 < 128 && c0 !== 105 && c0 !== 73) return false;
+			return raw.trim().toLowerCase() === 'importmap';
+		};
 		const rewriteScript = (script: HTMLScriptElement, willConnect = false) => {
 			// an import map's targets are routed once, before it connects
-			const typeAttr = script.type;
-			if (
-				typeAttr.length >= 9 &&
-				(typeAttr === 'importmap' ||
-					typeAttr.trim().toLowerCase() === 'importmap')
-			) {
+			if (isImportMapType(script.type)) {
 				if (rewrittenScripts.has(script)) return;
 				rewrittenScripts.set(script, script.text);
 				script.text = trustedScript(client.routeImportMap(script.text));
@@ -911,12 +913,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		const runnable = (script: Element, text: string): string | null =>
 			usePrototype(script, nativeElement, (element) => {
 				const rawType = element.getAttribute('type');
-				if (
-					rawType !== null &&
-					rawType.length >= 9 &&
-					(rawType === 'importmap' ||
-						rawType.trim().toLowerCase() === 'importmap')
-				) {
+				if (isImportMapType(rawType)) {
 					return client.routeImportMap(text);
 				}
 				if (isSpeculationRules(rawType)) return NO_SPECULATION;
@@ -971,13 +968,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			return usePrototype(node, nativeElement, (element) => {
 				if (shouldRewriteScript(element)) return node;
 				const rawType = element.getAttribute('type');
-				if (
-					isSpeculationRules(rawType) ||
-					(rawType !== null &&
-						rawType.length >= 9 &&
-						(rawType === 'importmap' ||
-							rawType.trim().toLowerCase() === 'importmap'))
-				) {
+				if (isSpeculationRules(rawType) || isImportMapType(rawType)) {
 					return node;
 				}
 				return null;
