@@ -6761,7 +6761,13 @@ export class VirtualCanvasRenderingContext2D {
 					drawOp === 'screen' ||
 					drawOp === 'darken' ||
 					drawOp === 'lighten' ||
-					drawOp === 'overlay') &&
+					drawOp === 'overlay' ||
+					drawOp === 'color-dodge' ||
+					drawOp === 'color-burn' ||
+					drawOp === 'hard-light' ||
+					drawOp === 'soft-light' ||
+					drawOp === 'difference' ||
+					drawOp === 'exclusion') &&
 					globalAlpha > 0 &&
 					globalAlpha <= 1 &&
 					!clipMask &&
@@ -6830,7 +6836,13 @@ export class VirtualCanvasRenderingContext2D {
 							drawOp === 'screen' ||
 							drawOp === 'darken' ||
 							drawOp === 'lighten' ||
-							drawOp === 'overlay'
+							drawOp === 'overlay' ||
+							drawOp === 'color-dodge' ||
+							drawOp === 'color-burn' ||
+							drawOp === 'hard-light' ||
+							drawOp === 'soft-light' ||
+							drawOp === 'difference' ||
+							drawOp === 'exclusion'
 						) {
 							for (let row = clipY0; row < clipY1; row++) {
 								for (let col = 0; col < copyW; col++) {
