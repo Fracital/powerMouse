@@ -167,7 +167,8 @@ export function orbMedia(bytes: Uint8Array): boolean {
 		(b0 === 0x1a && b1 === 0x45 && b2 === 0xdf && b3 === 0xa3) || // WebM, Matroska
 		(b0 === 0x49 && b1 === 0x44 && b2 === 0x33) || // MP3 with ID3
 		(b0 === 0x66 && b1 === 0x4c && b2 === 0x61 && b3 === 0x43) || // FLAC
-		(bytes[4] === 0x66 &&
+		(bytes.length >= 8 &&
+			bytes[4] === 0x66 &&
 			bytes[5] === 0x74 &&
 			bytes[6] === 0x79 &&
 			bytes[7] === 0x70) || // MP4, AVIF

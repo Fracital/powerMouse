@@ -409,7 +409,10 @@ export function corpBlocks(
 	target: URL,
 	sameSite: boolean,
 ): boolean {
-	const policy = headers.get('cross-origin-resource-policy')?.trim();
+	const policy = headers
+		.get('cross-origin-resource-policy')
+		?.trim()
+		.toLowerCase();
 	if (policy === 'same-origin') return origin !== target.origin;
 	if (policy === 'same-site')
 		return (
