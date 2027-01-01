@@ -539,12 +539,39 @@ function toCss(color: unknown): string {
 	throw new ApiError('The color specification could not be parsed.');
 }
 
+const HEX_RE = /^#([0-9a-f]+)$/i;
+
+function hexNibble(code: number): number {
+	return code <= 57 ? code - 48 : (code | 32) - 87;
+}
+
 function toArray(css: string | null): number[] {
 	if (!css) return [0, 0, 0, 0];
-	const hex = /^#([0-9a-f]+)$/i.exec(css)?.[1];
-	if (hex) {
+	if (css.charCodeAt(0) === 35 && HEX_RE.test(css)) {
+		const len = css.length - 1;
+		if (len === 3 || len === 4) {
+			const r = hexNibble(css.charCodeAt(1)) * 17;
+			const g = hexNibble(css.charCodeAt(2)) * 17;
+			const b = hexNibble(css.charCodeAt(3)) * 17;
+			const a = len === 4 ? hexNibble(css.charCodeAt(4)) * 17 : 255;
+			return [r, g, b, a];
+		}
+		if (len === 6 || len === 8) {
+			const r =
+				(hexNibble(css.charCodeAt(1)) << 4) | hexNibble(css.charCodeAt(2));
+			const g =
+				(hexNibble(css.charCodeAt(3)) << 4) | hexNibble(css.charCodeAt(4));
+			const b =
+				(hexNibble(css.charCodeAt(5)) << 4) | hexNibble(css.charCodeAt(6));
+			const a =
+				len === 8
+					? (hexNibble(css.charCodeAt(7)) << 4) | hexNibble(css.charCodeAt(8))
+					: 255;
+			return [r, g, b, a];
+		}
+		const hex = css.slice(1);
 		const full =
-			hex.length <= 4
+			len < 3
 				? hex
 						.split('')
 						.map((char) => char + char)
