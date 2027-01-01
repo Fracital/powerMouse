@@ -176,14 +176,25 @@ const f64ScratchBuf = new ArrayBuffer(8);
 const f64ScratchView = new DataView(f64ScratchBuf);
 
 function fnv1a64Bytes(bytes: Uint8Array): bigint {
-	let hash = 0xcbf29ce484222325n;
-	const prime = 0x100000001b3n;
-	const mask = 0xffffffffffffffffn;
+	// 0xcbf29ce484222325 in little-endian 16-bit limbs; multiply by 0x100000001b3 mod 2^64 without per-byte BigInts.
+	let h0 = 0x2325;
+	let h1 = 0x8422;
+	let h2 = 0x9ce4;
+	let h3 = 0xcbf2;
 	for (let i = 0; i < bytes.length; i++) {
-		hash ^= BigInt(bytes[i]);
-		hash = (hash * prime) & mask;
+		h0 ^= bytes[i];
+		const t0 = h0 * 0x01b3;
+		const t1 = h1 * 0x01b3 + (t0 >>> 16);
+		const t2 = h2 * 0x01b3 + (t1 >>> 16) + ((h0 & 0xff) << 8);
+		const t3 = h3 * 0x01b3 + (t2 >>> 16) + (h0 >>> 8) + ((h1 & 0xff) << 8);
+		h0 = t0 & 0xffff;
+		h1 = t1 & 0xffff;
+		h2 = t2 & 0xffff;
+		h3 = t3 & 0xffff;
 	}
-	return hash;
+	const lo = ((h1 << 16) | h0) >>> 0;
+	const hi = ((h3 << 16) | h2) >>> 0;
+	return (BigInt(hi) << 32n) | BigInt(lo);
 }
 
 // ---------------------------------------------------------------------------
