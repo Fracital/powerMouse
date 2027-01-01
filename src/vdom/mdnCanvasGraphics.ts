@@ -3585,7 +3585,7 @@ function cloneState(s: Context2DState): Context2DState {
 		strokeColor: { ...s.strokeColor },
 		shadowColorRgba: { ...s.shadowColorRgba },
 		lineDash: s.lineDash.slice(),
-		clipMask: s.clipMask ? new Uint8Array(s.clipMask) : null,
+		clipMask: s.clipMask,
 	};
 }
 

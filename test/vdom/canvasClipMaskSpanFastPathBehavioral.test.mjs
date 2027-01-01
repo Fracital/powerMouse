@@ -99,3 +99,26 @@ test('clip() span mask fill handles rect, circle, evenodd, nested intersection, 
 		}
 	}
 });
+
+test('save()/clip()/restore() preserves clipMask isolation with COW sharing', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const c = new VirtualOffscreenCanvas(64, 64);
+	const ctx = c.getContext('2d');
+	ctx.beginPath();
+	ctx.rect(8, 8, 48, 48);
+	ctx.clip();
+	ctx.save();
+	ctx.beginPath();
+	ctx.rect(20, 20, 16, 16);
+	ctx.clip();
+	ctx.fillStyle = '#ff0000';
+	ctx.fillRect(0, 0, 64, 64);
+	ctx.restore();
+	// After restore, outer clip [8..56) is intact (pixel at 12,12 can be painted; 4,4 cannot).
+	ctx.fillStyle = '#00ff00';
+	ctx.fillRect(0, 0, 64, 64);
+	const buf = c.getPixelBuffer();
+	assert.equal(buf[(4 * 64 + 4) * 4 + 3], 0);
+	assert.equal(buf[(12 * 64 + 12) * 4 + 1], 255);
+	assert.equal(buf[(28 * 64 + 28) * 4 + 1], 255);
+});
