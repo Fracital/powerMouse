@@ -4213,32 +4213,6 @@ function getBridgeTextEncoder(): TextEncoder {
 	return sharedBridgeEncoder;
 }
 
-function utf8ByteLength(s: string): number {
-	const len = s.length;
-	let bytes = 0;
-	for (let i = 0; i < len; i++) {
-		const c = s.charCodeAt(i);
-		if (c <= 0x7f) {
-			bytes += 1;
-		} else if (c <= 0x7ff) {
-			bytes += 2;
-		} else if (c >= 0xd800 && c <= 0xdbff) {
-			if (i + 1 < len) {
-				const c2 = s.charCodeAt(i + 1);
-				if (c2 >= 0xdc00 && c2 <= 0xdfff) {
-					bytes += 4;
-					i++;
-					continue;
-				}
-			}
-			bytes += 3;
-		} else {
-			bytes += 3;
-		}
-	}
-	return bytes;
-}
-
 function hasHeaderCaseInsensitive(
 	headers: Record<string, string>,
 	name: string,
