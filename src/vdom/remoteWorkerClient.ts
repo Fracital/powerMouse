@@ -15,7 +15,8 @@ function containsBinaryData(value: unknown, depth = 0): boolean {
 		return false;
 	}
 	const obj = value as Record<string, unknown>;
-	for (const key of Object.keys(obj)) {
+	for (const key in obj) {
+		if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
 		if (containsBinaryData(obj[key], depth + 1)) return true;
 	}
 	return false;

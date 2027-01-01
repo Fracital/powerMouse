@@ -535,10 +535,11 @@ export function safeJsonClone(
 			return out;
 		}
 		const out: Record<string, unknown> = {};
-		const keys = Object.keys(rec);
-		const limit = Math.min(keys.length, 256);
-		for (let i = 0; i < limit; i++) {
-			const k = keys[i];
+		let keyCount = 0;
+		for (const k in rec) {
+			if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+			if (keyCount >= 256) break;
+			keyCount++;
 			let propVal: unknown;
 			try {
 				propVal = rec[k];
