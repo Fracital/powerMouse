@@ -56,6 +56,7 @@ export type PseudoSelector =
 	| { kind: 'optional' }
 	| { kind: 'link' }
 	| { kind: 'any-link' }
+	| { kind: 'placeholder-shown' }
 	| { kind: 'scope' }
 	| { kind: 'popover-open' }
 	| { kind: 'modal' }
@@ -477,6 +478,7 @@ class SelectorParser {
 			case 'optional':
 			case 'link':
 			case 'any-link':
+			case 'placeholder-shown':
 			case 'scope':
 			case 'popover-open':
 			case 'modal':
@@ -1441,6 +1443,32 @@ function matchPseudo(
 		case 'any-link': {
 			const tag = el.localName;
 			return (tag === 'a' || tag === 'area') && el.hasAttribute('href');
+		}
+		case 'placeholder-shown': {
+			const tag = el.localName;
+			if (tag !== 'input' && tag !== 'textarea') return false;
+			if (tag === 'input') {
+				const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+				if (
+					type !== 'text' &&
+					type !== 'search' &&
+					type !== 'url' &&
+					type !== 'tel' &&
+					type !== 'email' &&
+					type !== 'password' &&
+					type !== 'number'
+				) {
+					return false;
+				}
+			}
+			const placeholder = el.getAttribute('placeholder');
+			if (!placeholder) return false;
+			const live = el as { value?: unknown };
+			const value =
+				typeof live.value === 'string'
+					? live.value
+					: (el.getAttribute('value') ?? '');
+			return value.length === 0;
 		}
 		case 'scope':
 			if (scopeRoot === undefined) {
