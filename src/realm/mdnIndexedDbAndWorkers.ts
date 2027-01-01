@@ -1560,7 +1560,12 @@ export class VirtualIDBObjectStore {
 		const req = new VirtualIDBRequest<number>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
 			if (!range) return this.#data.records.length;
-			return this.#data.records.filter((r) => range.includes(r.key)).length;
+			const records = this.#data.records;
+			let total = 0;
+			for (let i = 0; i < records.length; i++) {
+				if (range.includes(records[i].key)) total++;
+			}
+			return total;
 		});
 		return req;
 	}
@@ -2611,9 +2616,15 @@ export class VirtualCache {
 		}
 		const queryReq = toVirtualRequest(request, this.#origin);
 		const normalizedOpts = normalizeCacheQueryOptions(options);
-		return this.#entries
-			.filter((e) => this.#matches(e, queryReq, normalizedOpts))
-			.map((e) => e.request.clone());
+		const entries = this.#entries;
+		const out: Request[] = [];
+		for (let i = 0; i < entries.length; i++) {
+			const e = entries[i];
+			if (this.#matches(e, queryReq, normalizedOpts)) {
+				out.push(e.request.clone());
+			}
+		}
+		return out;
 	}
 }
 
@@ -2812,12 +2823,14 @@ export class VirtualCookieStore extends VirtualEventTarget {
 		const rawName = opts.name;
 		const targetName = rawName !== undefined ? String(rawName) : undefined;
 		const all = this.#jar.list();
-		const matched = all.filter((cookie) => {
-			if (!cookieMatchesUrl(cookie, targetUrl)) return false;
-			if (targetName !== undefined && cookie.name !== targetName) return false;
-			return true;
-		});
-		return matched.map(toCookieListItem);
+		const out: VirtualCookieListItem[] = [];
+		for (let i = 0; i < all.length; i++) {
+			const cookie = all[i];
+			if (!cookieMatchesUrl(cookie, targetUrl)) continue;
+			if (targetName !== undefined && cookie.name !== targetName) continue;
+			out.push(toCookieListItem(cookie));
+		}
+		return out;
 	}
 
 	async set(
