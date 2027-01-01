@@ -223,7 +223,9 @@ export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 	return out;
 }
 
-/** SHA-512 (or SHA-384, `short`) over 32-bit scalar halves with zero tuple allocations */
+const INV32 = 1 / 0x100000000;
+
+/** SHA-512 (or SHA-384, `short`) over 32-bit scalar halves with branchless float64 carry */
 function sha512(bytes: Uint8Array, short: boolean): string {
 	const h = Uint32Array.from(
 		short
@@ -272,16 +274,8 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 					((bh >>> 29) | (bl << 3)) ^
 					((bl >>> 6) | (bh << 26))) >>>
 				0;
-			const w7h = w[j - 14];
-			const w7l = w[j - 13];
-			const w16h = w[j - 32];
-			const w16l = w[j - 31];
-			let l = s1l + w7l;
-			let hi = s1h + w7h + (l > 0xffffffff ? 1 : 0);
-			l = (l >>> 0) + s0l;
-			hi += s0h + (l > 0xffffffff ? 1 : 0);
-			l = (l >>> 0) + w16l;
-			hi += w16h + (l > 0xffffffff ? 1 : 0);
+			const l = s1l + w[j - 13] + s0l + w[j - 31];
+			const hi = s1h + w[j - 14] + s0h + w[j - 32] + ((l * INV32) | 0);
 			w[j] = hi >>> 0;
 			w[j + 1] = l >>> 0;
 		}
@@ -317,16 +311,10 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 				0;
 			const chh = ((eh & fh) ^ (~eh & gh)) >>> 0;
 			const chl = ((el & fl) ^ (~el & gl)) >>> 0;
-			let t1l = kl + S1l;
-			let t1h = kh + S1h + (t1l > 0xffffffff ? 1 : 0);
-			t1l = (t1l >>> 0) + chl;
-			t1h += chh + (t1l > 0xffffffff ? 1 : 0);
-			t1l = (t1l >>> 0) + k512[j + 1];
-			t1h += k512[j] + (t1l > 0xffffffff ? 1 : 0);
-			t1l = (t1l >>> 0) + w[j + 1];
-			t1h += w[j] + (t1l > 0xffffffff ? 1 : 0);
-			t1l >>>= 0;
-			t1h >>>= 0;
+			const t1l = kl + S1l + chl + k512[j + 1] + w[j + 1];
+			const t1h =
+				(kh + S1h + chh + k512[j] + w[j] + ((t1l * INV32) | 0)) >>> 0;
+			const t1lo = t1l >>> 0;
 
 			// S0 = rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39)
 			// rotr(a, 34): m = 2; rotr(a, 39): m = 7
@@ -342,8 +330,9 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 				0;
 			const majh = ((ah & bh) ^ (ah & ch) ^ (bh & ch)) >>> 0;
 			const majl = ((al & bl) ^ (al & cl) ^ (bl & cl)) >>> 0;
-			const t2l = (S0l + majl) >>> 0;
-			const t2h = (S0h + majh + (S0l + majl > 0xffffffff ? 1 : 0)) >>> 0;
+			const t2lSum = S0l + majl;
+			const t2l = t2lSum >>> 0;
+			const t2h = (S0h + majh + ((t2lSum * INV32) | 0)) >>> 0;
 
 			kh = gh;
 			kl = gl;
@@ -351,43 +340,43 @@ function sha512(bytes: Uint8Array, short: boolean): string {
 			gl = fl;
 			fh = eh;
 			fl = el;
-			const nel = dl + t1l;
+			const nel = dl + t1lo;
 			el = nel >>> 0;
-			eh = (dh + t1h + (nel > 0xffffffff ? 1 : 0)) >>> 0;
+			eh = (dh + t1h + ((nel * INV32) | 0)) >>> 0;
 			dh = ch;
 			dl = cl;
 			ch = bh;
 			cl = bl;
 			bh = ah;
 			bl = al;
-			const nal = t1l + t2l;
+			const nal = t1lo + t2l;
 			al = nal >>> 0;
-			ah = (t1h + t2h + (nal > 0xffffffff ? 1 : 0)) >>> 0;
+			ah = (t1h + t2h + ((nal * INV32) | 0)) >>> 0;
 		}
 		let sum = h[1] + al;
 		h[1] = sum >>> 0;
-		h[0] = (h[0] + ah + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		h[0] = (h[0] + ah + ((sum * INV32) | 0)) >>> 0;
 		sum = h[3] + bl;
 		h[3] = sum >>> 0;
-		h[2] = (h[2] + bh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		h[2] = (h[2] + bh + ((sum * INV32) | 0)) >>> 0;
 		sum = h[5] + cl;
 		h[5] = sum >>> 0;
-		h[4] = (h[4] + ch + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		h[4] = (h[4] + ch + ((sum * INV32) | 0)) >>> 0;
 		sum = h[7] + dl;
 		h[7] = sum >>> 0;
-		h[6] = (h[6] + dh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		h[6] = (h[6] + dh + ((sum * INV32) | 0)) >>> 0;
 		sum = h[9] + el;
 		h[9] = sum >>> 0;
-		h[8] = (h[8] + eh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		h[8] = (h[8] + eh + ((sum * INV32) | 0)) >>> 0;
 		sum = h[11] + fl;
 		h[11] = sum >>> 0;
-		h[10] = (h[10] + fh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		h[10] = (h[10] + fh + ((sum * INV32) | 0)) >>> 0;
 		sum = h[13] + gl;
 		h[13] = sum >>> 0;
-		h[12] = (h[12] + gh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		h[12] = (h[12] + gh + ((sum * INV32) | 0)) >>> 0;
 		sum = h[15] + kl;
 		h[15] = sum >>> 0;
-		h[14] = (h[14] + kh + (sum > 0xffffffff ? 1 : 0)) >>> 0;
+		h[14] = (h[14] + kh + ((sum * INV32) | 0)) >>> 0;
 	}
 	return base64(h, short ? 12 : 16);
 }
