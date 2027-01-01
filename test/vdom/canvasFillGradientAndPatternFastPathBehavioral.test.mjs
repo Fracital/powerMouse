@@ -125,3 +125,82 @@ test('repeat pattern fill() u32 fast path matches _sampleStyle + _blendPixel acr
 		assert.deepEqual(run(false), run(true), `${rule} clip=${clip}`);
 	}
 });
+
+test('radial/conic gradient and repeat-x/repeat-y/no-repeat pattern fill() u32 fast paths match _sampleStyle + _blendPixel', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 150;
+	const h = 100;
+	const tile = new VirtualOffscreenCanvas(18, 16);
+	const tCtx = tile.getContext('2d');
+	tCtx.fillStyle = '#ee5522';
+	tCtx.fillRect(0, 0, 9, 8);
+	tCtx.fillStyle = 'rgba(40, 160, 220, 0.5)';
+	tCtx.fillRect(9, 0, 9, 16);
+	tCtx.fillStyle = 'rgba(120, 220, 80, 0.7)';
+	tCtx.fillRect(0, 8, 9, 8);
+
+	const styles = [
+		{
+			name: 'radial',
+			make: (ctx) => {
+				const g = ctx.createRadialGradient(75, 50, 5, 75, 50, 60);
+				g.addColorStop(0, '#ffaa00');
+				g.addColorStop(0.5, '#44cc66');
+				g.addColorStop(1, '#2244dd');
+				return g;
+			},
+		},
+		{
+			name: 'conic',
+			make: (ctx) => {
+				const g = ctx.createConicGradient(0.4, 75, 50);
+				g.addColorStop(0, '#ee2288');
+				g.addColorStop(0.5, '#22eecc');
+				g.addColorStop(1, '#2222ee');
+				return g;
+			},
+		},
+		{ name: 'repeat-x', make: (ctx) => ctx.createPattern(tile, 'repeat-x') },
+		{ name: 'repeat-y', make: (ctx) => ctx.createPattern(tile, 'repeat-y') },
+		{ name: 'no-repeat', make: (ctx) => ctx.createPattern(tile, 'no-repeat') },
+	];
+
+	for (const st of styles) {
+		for (const clip of [false, true]) {
+			const run = (useRef) => {
+				const c = new VirtualOffscreenCanvas(w, h);
+				const ctx = c.getContext('2d');
+				ctx.fillStyle = '#142434';
+				ctx.fillRect(50, 0, 50, h);
+				ctx.fillStyle = 'rgba(200, 90, 40, 0.45)';
+				ctx.fillRect(100, 0, 50, h);
+				if (clip) {
+					ctx.beginPath();
+					ctx.rect(8, 8, 120, 74);
+					ctx.clip();
+				}
+				const style = st.make(ctx);
+				ctx.fillStyle = style;
+				ctx.beginPath();
+				ctx.roundRect(4, 4, 136, 86, 14);
+				ctx.rect(45, 30, 60, 40);
+				if (useRef) {
+					ctx._rasterizeFillSubpaths(
+						ctx._path.getSubpaths(),
+						'evenodd',
+						(idx, px, py) => {
+							const col = ctx._sampleStyle(style, ctx._state.fillColor, px, py);
+							ctx._blendPixel(idx, col.r, col.g, col.b, col.a);
+						},
+						false,
+						null,
+					);
+				} else {
+					ctx.fill('evenodd');
+				}
+				return c.getPixelBuffer();
+			};
+			assert.deepEqual(run(false), run(true), `${st.name} clip=${clip}`);
+		}
+	}
+});

@@ -5856,8 +5856,7 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.globalCompositeOperation === 'source-over' &&
 			this._state.globalAlpha === 1 &&
 			IS_LITTLE_ENDIAN &&
-			fillStyle instanceof VirtualCanvasGradient &&
-			fillStyle.kind === 'linear'
+			fillStyle instanceof VirtualCanvasGradient
 		) {
 			const stops = fillStyle._getStops();
 			const stopCount = stops.length;
@@ -5890,7 +5889,6 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.globalAlpha === 1 &&
 			IS_LITTLE_ENDIAN &&
 			fillStyle instanceof VirtualCanvasPattern &&
-			fillStyle.repetition === 'repeat' &&
 			fillStyle._isIdentityTransform() &&
 			fillStyle.source !== this.canvas
 		) {
@@ -7783,11 +7781,23 @@ export class VirtualCanvasRenderingContext2D {
 		let gLastOff = 0;
 		let gFirstPacked = 0;
 		let gLastPacked = 0;
+		let gKind: string | null = null;
 		let gx0 = 0;
 		let gy0 = 0;
 		let gdx = 0;
 		let gdy = 0;
 		let gLenSq = 0;
+		let gr0 = 0;
+		let grx1 = 0;
+		let gry1 = 0;
+		let gr1 = 0;
+		let gdr = 0;
+		let gInvDr = 0;
+		let gStartAngle = 0;
+		let gcx = 0;
+		let gcy = 0;
+		const gTwoPi = Math.PI * 2;
+		const gInvTwoPi = 1 / gTwoPi;
 		if (linearGrad) {
 			const buf = this.canvas.getPixelBuffer();
 			dstU32 = new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2);
@@ -7809,15 +7819,31 @@ export class VirtualCanvasRenderingContext2D {
 					((ls.color.g & 255) << 8) |
 					(ls.color.r & 255)) >>>
 				0;
-			gx0 = linearGrad.params[0];
-			gy0 = linearGrad.params[1];
-			gdx = linearGrad.params[2] - gx0;
-			gdy = linearGrad.params[3] - gy0;
-			gLenSq = gdx * gdx + gdy * gdy;
+			gKind = linearGrad.kind;
+			if (gKind === 'linear') {
+				gx0 = linearGrad.params[0];
+				gy0 = linearGrad.params[1];
+				gdx = linearGrad.params[2] - gx0;
+				gdy = linearGrad.params[3] - gy0;
+				gLenSq = gdx * gdx + gdy * gdy;
+			} else if (gKind === 'radial') {
+				gr0 = linearGrad.params[2];
+				grx1 = linearGrad.params[3];
+				gry1 = linearGrad.params[4];
+				gr1 = linearGrad.params[5];
+				gdr = gr1 - gr0;
+				gInvDr = gdr !== 0 ? 1 / gdr : 0;
+			} else {
+				gStartAngle = linearGrad.params[0];
+				gcx = linearGrad.params[1];
+				gcy = linearGrad.params[2];
+			}
 		}
 		let patSrcU32: Uint32Array | null = null;
 		let patW = 0;
 		let patH = 0;
+		let patRepeatX = true;
+		let patRepeatY = true;
 		if (repeatPat) {
 			const buf = this.canvas.getPixelBuffer();
 			dstU32 = new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2);
@@ -7829,6 +7855,9 @@ export class VirtualCanvasRenderingContext2D {
 			);
 			patW = repeatPat.source.width;
 			patH = repeatPat.source.height;
+			const rep = repeatPat.repetition;
+			patRepeatX = rep === 'repeat' || rep === 'repeat-x';
+			patRepeatY = rep === 'repeat' || rep === 'repeat-y';
 		}
 
 		for (let y = yStart; y <= yEnd; y++) {
@@ -7868,12 +7897,26 @@ export class VirtualCanvasRenderingContext2D {
 				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
 				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
 				if (dstU32 && gStops) {
-					const baseT = (y + 0.5 - gy0) * gdy;
+					const py = y + 0.5;
+					const baseT = (py - gy0) * gdy;
+					const dyR = py - gry1;
+					const dyRSq = dyR * dyR;
+					const dyC = py - gcy;
 					for (let x = xStart; x <= xEnd; x++) {
 						const pIdx = rowBase + x;
 						if (clipMask && clipMask[pIdx] === 0) continue;
-						const rawT =
-							gLenSq > 0 ? ((x + 0.5 - gx0) * gdx + baseT) / gLenSq : 0;
+						const px = x + 0.5;
+						let rawT: number;
+						if (gKind === 'linear') {
+							rawT = gLenSq > 0 ? ((px - gx0) * gdx + baseT) / gLenSq : 0;
+						} else if (gKind === 'radial') {
+							const dxR = px - grx1;
+							const dist = Math.sqrt(dxR * dxR + dyRSq);
+							rawT = gdr !== 0 ? (dist - gr0) * gInvDr : dist <= gr1 ? 0 : 1;
+						} else {
+							const rawAngle = (Math.atan2(dyC, px - gcx) - gStartAngle) % gTwoPi;
+							rawT = (rawAngle < 0 ? rawAngle + gTwoPi : rawAngle) * gInvTwoPi;
+						}
 						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
 						let packed = gLastPacked;
 						if (t <= gFirstOff) {
@@ -7902,10 +7945,14 @@ export class VirtualCanvasRenderingContext2D {
 						dstU32[pIdx] = packed;
 					}
 				} else if (dstU32 && patSrcU32) {
-					const sy = ((y % patH) + patH) % patH;
+					if (!patRepeatY && (y < 0 || y >= patH)) continue;
+					const px0 = patRepeatX ? xStart : Math.max(xStart, 0);
+					const px1 = patRepeatX ? xEnd : Math.min(xEnd, patW - 1);
+					if (px0 > px1) continue;
+					const sy = patRepeatY ? ((y % patH) + patH) % patH : y;
 					const srcRow = sy * patW;
-					let sx = ((xStart % patW) + patW) % patW;
-					for (let x = xStart; x <= xEnd; x++) {
+					let sx = patRepeatX ? ((px0 % patW) + patW) % patW : px0;
+					for (let x = px0; x <= px1; x++) {
 						const pIdx = rowBase + x;
 						if (clipMask && clipMask[pIdx] === 0) {
 							sx++;
