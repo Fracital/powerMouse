@@ -7471,6 +7471,39 @@ mod tests {
 			let _ = read_u32(&out, 0);
 		}
 	}
+
+	#[test]
+	fn html_wave1358_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1358_1358;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<aside><article><div><ruby>base<rp>(</rp><rt>ann</rt><rp>)</rp></ruby></div></article></aside>",
+			"<div data-w=\"&#xD8A0;&#xDCA0;&#xDFF6;&#x1100A0;&amp;&lt;&gt;&quot;&apos;\" data-x=\"\u{00ed}\u{2616}\u{1f694}\"></div>",
+			"<template shadowrootmode=\"closed\"><slot name=\"s3\"></slot></template><progress value=\"30\" max=\"100\">30%</progress>",
+			"<svg><radialGradient><foreignObject><math><mi>s</mi></math></foreignObject></radialGradient></svg>",
+			"<script>let st=\"</script><style></style>\";</script><style>rt{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw</kbd></textarea><title>z3</title><noframes><em>st</em></noframes>",
+			"<param name=\"open&#x27",
+			"</fieldset",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
