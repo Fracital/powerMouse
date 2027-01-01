@@ -3797,7 +3797,6 @@ function cacheCssColor(input: string, result: RGBA | null): RGBA | null {
 }
 
 const COLOR_WS_SPLIT_RE = /\s+/;
-const COLOR_SLASH_RE = /\s*\/\s*/;
 
 function matchColorFuncBody(s: string, prefix: string): string | null {
 	const pLen = prefix.length;
@@ -3819,26 +3818,33 @@ function splitCssColorParts(body: string): string[] {
 	if (body.indexOf(',') !== -1) {
 		return body.split(',');
 	}
-	const s = body.indexOf('/') === -1 ? body : body.replace(COLOR_SLASH_RE, ' ');
-	const len = s.length;
+	const len = body.length;
 	const out: string[] = [];
 	let i = 0;
 	while (i < len) {
-		let c = s.charCodeAt(i);
-		if (c === 32 || (c >= 9 && c <= 13)) {
+		let c = body.charCodeAt(i);
+		if (c === 32 || c === 47 || (c >= 9 && c <= 13)) {
 			i++;
 			continue;
 		}
 		// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
-		if (c > 127) return s.split(COLOR_WS_SPLIT_RE);
+		if (c > 127) {
+			return (
+				body.indexOf('/') === -1 ? body : body.replace(/\s*\/\s*/, ' ')
+			).split(COLOR_WS_SPLIT_RE);
+		}
 		const start = i++;
 		while (i < len) {
-			c = s.charCodeAt(i);
-			if (c === 32 || (c >= 9 && c <= 13)) break;
-			if (c > 127) return s.split(COLOR_WS_SPLIT_RE);
+			c = body.charCodeAt(i);
+			if (c === 32 || c === 47 || (c >= 9 && c <= 13)) break;
+			if (c > 127) {
+				return (
+					body.indexOf('/') === -1 ? body : body.replace(/\s*\/\s*/, ' ')
+				).split(COLOR_WS_SPLIT_RE);
+			}
 			i++;
 		}
-		out.push(s.slice(start, i));
+		out.push(body.slice(start, i));
 	}
 	return out;
 }
