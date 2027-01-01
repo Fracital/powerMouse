@@ -17233,6 +17233,15 @@ function adler32(bytes: Uint8Array): number {
 	let i = 0;
 	while (i < len) {
 		const end = Math.min(i + 5552, len);
+		const end4 = end - 3;
+		for (; i < end4; i += 4) {
+			const b0 = bytes[i];
+			const b1 = bytes[i + 1];
+			const b2 = bytes[i + 2];
+			const b3 = bytes[i + 3];
+			b += (a << 2) + (b0 << 2) + b1 * 3 + (b2 << 1) + b3;
+			a += b0 + b1 + b2 + b3;
+		}
 		for (; i < end; i++) {
 			a += bytes[i];
 			b += a;

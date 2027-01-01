@@ -49,3 +49,42 @@ test('encodeBase64 matches Node base64 across 9663B, 65536B, and 262144B and toD
 		[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
 	);
 });
+
+test('adler32 4x unroll produces valid zlib checksum inside PNG IDAT across sizes', async () => {
+	const { VirtualHTMLCanvasElement } = await loadModule();
+	const { inflateSync } = await import('node:zlib');
+
+	for (const [cw, ch] of [
+		[1, 1],
+		[2, 2],
+		[3, 1],
+		[64, 48],
+		[256, 256],
+	]) {
+		const canvas = new VirtualHTMLCanvasElement();
+		canvas.width = cw;
+		canvas.height = ch;
+		const ctx = canvas.getContext('2d');
+		const g = ctx.createLinearGradient(0, 0, cw, ch);
+		g.addColorStop(0, '#ff3366');
+		g.addColorStop(1, '#3366ff');
+		ctx.fillStyle = g;
+		ctx.fillRect(0, 0, cw, ch);
+		const url = canvas.toDataURL('image/png');
+		const png = Buffer.from(
+			url.slice('data:image/png;base64,'.length),
+			'base64',
+		);
+		const idatChunks = [];
+		let off = 8;
+		while (off + 8 <= png.length) {
+			const len = png.readUInt32BE(off);
+			const type = png.subarray(off + 4, off + 8).toString('ascii');
+			if (type === 'IDAT')
+				idatChunks.push(png.subarray(off + 8, off + 8 + len));
+			off += 12 + len;
+		}
+		const raw = inflateSync(Buffer.concat(idatChunks));
+		assert.equal(raw.length, ch * (1 + cw * 4));
+	}
+});
