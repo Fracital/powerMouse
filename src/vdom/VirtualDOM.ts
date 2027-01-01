@@ -12232,7 +12232,10 @@ function getElementsByClassNameIn(
 			elementClassDoc = doc;
 			classCacheVer = root._isInLightDocument()
 				? doc._classCacheVersion
-				: doc._classCacheVersion + doc._detachedChildVersion + 1000000007;
+				: doc._classCacheVersion +
+					doc._detachedClassVersion +
+					doc._detachedChildVersion +
+					1000000007;
 			const entry = elementClassCache.get(root);
 			if (entry && entry.ver === classCacheVer) {
 				const hit = entry.map.get(cacheKey);
@@ -12355,6 +12358,7 @@ function getElementsByClassNameIn(
 		const ver = root._isInLightDocument()
 			? elementClassDoc._classCacheVersion
 			: elementClassDoc._classCacheVersion +
+				elementClassDoc._detachedClassVersion +
 				elementClassDoc._detachedChildVersion +
 				1000000007;
 		let entry = elementClassCache.get(root);
