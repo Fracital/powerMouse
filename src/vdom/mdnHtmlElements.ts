@@ -6835,6 +6835,110 @@ Object.defineProperty(VirtualHTMLProgressElement.prototype, 'value', {
 	},
 });
 
+export class VirtualHTMLMeterElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLMeterElement';
+	}
+
+	private readFloatAttr(name: string): number | null {
+		const raw = this.getAttribute(name);
+		if (raw === null) return null;
+		const parsed = Number.parseFloat(raw);
+		return Number.isFinite(parsed) ? parsed : null;
+	}
+
+	get min(): number {
+		return this.readFloatAttr('min') ?? 0;
+	}
+
+	set min(val: number) {
+		const next = Number(val);
+		if (!Number.isFinite(next)) return;
+		this.setAttribute('min', String(next));
+	}
+
+	get max(): number {
+		const minVal = this.min;
+		const parsed = this.readFloatAttr('max');
+		if (parsed === null) return minVal > 1 ? minVal : 1;
+		return parsed < minVal ? minVal : parsed;
+	}
+
+	set max(val: number) {
+		const next = Number(val);
+		if (!Number.isFinite(next)) return;
+		this.setAttribute('max', String(next));
+	}
+
+	get low(): number {
+		const minVal = this.min;
+		const maxVal = this.max;
+		const parsed = this.readFloatAttr('low');
+		if (parsed === null) return minVal;
+		return parsed < minVal ? minVal : parsed > maxVal ? maxVal : parsed;
+	}
+
+	set low(val: number) {
+		const next = Number(val);
+		if (!Number.isFinite(next)) return;
+		this.setAttribute('low', String(next));
+	}
+
+	get high(): number {
+		const minVal = this.min;
+		const maxVal = this.max;
+		const parsed = this.readFloatAttr('high');
+		if (parsed === null) return maxVal;
+		const clamped = parsed < minVal ? minVal : parsed > maxVal ? maxVal : parsed;
+		const lowVal = this.low;
+		return clamped < lowVal ? lowVal : clamped;
+	}
+
+	set high(val: number) {
+		const next = Number(val);
+		if (!Number.isFinite(next)) return;
+		this.setAttribute('high', String(next));
+	}
+
+	get optimum(): number {
+		const minVal = this.min;
+		const maxVal = this.max;
+		const parsed = this.readFloatAttr('optimum');
+		if (parsed === null) return (minVal + maxVal) / 2;
+		return parsed < minVal ? minVal : parsed > maxVal ? maxVal : parsed;
+	}
+
+	set optimum(val: number) {
+		const next = Number(val);
+		if (!Number.isFinite(next)) return;
+		this.setAttribute('optimum', String(next));
+	}
+
+	get labels(): VirtualHTMLElement[] {
+		return findLabelsForElement(this);
+	}
+}
+
+// VirtualHTMLElement declares `value: string`, so defining `value` on the
+// prototype exposes the numeric HTMLMeterElement getter/setter without TS2416.
+Object.defineProperty(VirtualHTMLMeterElement.prototype, 'value', {
+	configurable: true,
+	enumerable: true,
+	get(this: VirtualHTMLMeterElement): number {
+		const minVal = this.min;
+		const maxVal = this.max;
+		const raw = this.getAttribute('value');
+		const parsed = raw === null ? NaN : Number.parseFloat(raw);
+		const candidate = Number.isFinite(parsed) ? parsed : 0;
+		return candidate < minVal ? minVal : candidate > maxVal ? maxVal : candidate;
+	},
+	set(this: VirtualHTMLMeterElement, val: number): void {
+		const next = Number(val);
+		if (!Number.isFinite(next)) return;
+		this.setAttribute('value', String(next));
+	},
+});
+
 const LABELABLE_TAGS = new Set([
 	'button',
 	'input',
@@ -6994,6 +7098,8 @@ export function createHtmlElementForTag(
 			return new VirtualHTMLMetaElement(doc, id, lower);
 		case 'label':
 			return new VirtualHTMLLabelElement(doc, id, lower);
+		case 'meter':
+			return new VirtualHTMLMeterElement(doc, id, lower);
 		case 'progress':
 			return new VirtualHTMLProgressElement(doc, id, lower);
 		case 'style':
