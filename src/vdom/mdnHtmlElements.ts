@@ -2423,7 +2423,8 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get willValidate(): boolean {
-		if (this.disabled || this.readOnly || isInsideDatalist(this)) return false;
+		if (isFormControlDisabled(this) || this.readOnly || isInsideDatalist(this))
+			return false;
 		const t = this.type;
 		return t !== 'hidden' && t !== 'reset' && t !== 'button';
 	}
@@ -2707,7 +2708,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	override click(): void {
-		if (this.disabled || this.inert) return;
+		if (isFormControlDisabled(this) || this.inert) return;
 		const t = this.type;
 		const prevChecked = this.checked;
 		const prevDirty = this._dirtyChecked;
@@ -2778,7 +2779,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 			!event.isTrusted &&
 			(event as { key?: string }).key === 'Enter' &&
 			!(event as { shiftKey?: boolean }).shiftKey &&
-			!this.disabled &&
+			!isFormControlDisabled(this) &&
 			!this.inert
 		) {
 			const t = this.type;
@@ -2945,7 +2946,11 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	}
 
 	get willValidate(): boolean {
-		return !this.disabled && this.type === 'submit' && !isInsideDatalist(this);
+		return (
+			!isFormControlDisabled(this) &&
+			this.type === 'submit' &&
+			!isInsideDatalist(this)
+		);
 	}
 
 	private computeValidity(): ValidityFlags {
@@ -3017,7 +3022,7 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	}
 
 	override click(): void {
-		if (this.disabled || this.inert) return;
+		if (isFormControlDisabled(this) || this.inert) return;
 		const ev = new VirtualMouseEvent('click', {
 			bubbles: true,
 			cancelable: true,
@@ -4515,7 +4520,7 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	}
 
 	get willValidate(): boolean {
-		return !this.disabled && !isInsideDatalist(this);
+		return !isFormControlDisabled(this) && !isInsideDatalist(this);
 	}
 
 	private computeValidity(): ValidityFlags {
@@ -4749,7 +4754,11 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	get willValidate(): boolean {
-		return !this.disabled && !this.readOnly && !isInsideDatalist(this);
+		return (
+			!isFormControlDisabled(this) &&
+			!this.readOnly &&
+			!isInsideDatalist(this)
+		);
 	}
 
 	private computeValidity(): ValidityFlags {
