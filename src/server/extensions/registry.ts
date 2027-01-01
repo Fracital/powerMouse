@@ -910,8 +910,13 @@ export class ExtensionRegistry {
 	/** a hub told which tab a client's document is in */
 	placeClient(client: string, tabId: number) {
 		this.#clientTabs.set(client, tabId);
-		if (this.#clientTabs.size > 4096)
-			this.#clientTabs.delete(this.#clientTabs.keys().next().value!);
+		if (this.#clientTabs.size > 4096) {
+			let removed = 0;
+			for (const oldest of this.#clientTabs.keys()) {
+				this.#clientTabs.delete(oldest);
+				if (++removed >= 512) break;
+			}
+		}
 		// a new document in the tab ends the activeTab grants made on it
 		if (this.#tabDocuments.get(tabId) !== client) {
 			if (this.#tabDocuments.has(tabId))
@@ -938,8 +943,13 @@ export class ExtensionRegistry {
 
 	#keepFrameId(client: string, id: number) {
 		this.#frameIds.set(client, id);
-		if (this.#frameIds.size > 4096)
-			this.#frameIds.delete(this.#frameIds.keys().next().value!);
+		if (this.#frameIds.size > 4096) {
+			let removed = 0;
+			for (const oldest of this.#frameIds.keys()) {
+				this.#frameIds.delete(oldest);
+				if (++removed >= 512) break;
+			}
+		}
 	}
 
 	/** the host is sending a tab to `url`: its main frame's request is that tab's */
@@ -947,8 +957,13 @@ export class ExtensionRegistry {
 		const key = navigationKey(url);
 		this.#expected.delete(key);
 		this.#expected.set(key, { tabId, at: Date.now() });
-		if (this.#expected.size > 256)
-			this.#expected.delete(this.#expected.keys().next().value!);
+		if (this.#expected.size > 256) {
+			let removed = 0;
+			for (const oldest of this.#expected.keys()) {
+				this.#expected.delete(oldest);
+				if (++removed >= 32) break;
+			}
+		}
 	}
 
 	/** the tab the host sent to `url` lately (taken), -1 for none */

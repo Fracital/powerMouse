@@ -25,6 +25,10 @@ const EMPTY_METHOD_OPTS: { voidResult?: boolean } = {};
 const JSON_HEADERS = { 'content-type': 'application/json' };
 
 const URL_FILTER_REGEX_CACHE_MAX = 256;
+const URL_FILTER_REGEX_CACHE_EVICT_BATCH = Math.max(
+	1,
+	URL_FILTER_REGEX_CACHE_MAX >> 3,
+);
 const urlFilterRegexCache = new Map<string, RegExp | null>();
 
 function regexMatches(pattern: string, target: string): boolean {
@@ -36,8 +40,11 @@ function regexMatches(pattern: string, target: string): boolean {
 			re = null;
 		}
 		if (urlFilterRegexCache.size >= URL_FILTER_REGEX_CACHE_MAX) {
-			const oldest = urlFilterRegexCache.keys().next().value;
-			if (oldest !== undefined) urlFilterRegexCache.delete(oldest);
+			let removed = 0;
+			for (const oldest of urlFilterRegexCache.keys()) {
+				urlFilterRegexCache.delete(oldest);
+				if (++removed >= URL_FILTER_REGEX_CACHE_EVICT_BATCH) break;
+			}
 		}
 		urlFilterRegexCache.set(pattern, re);
 	}

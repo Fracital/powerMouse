@@ -182,8 +182,11 @@ export class ExtensionPipeline {
 		this.#ids.delete(key);
 		this.#ids.set(key, requestId);
 		if (this.#ids.size > 512) {
-			const oldest = this.#ids.keys().next().value;
-			if (oldest !== undefined) this.#ids.delete(oldest);
+			let removed = 0;
+			for (const oldest of this.#ids.keys()) {
+				this.#ids.delete(oldest);
+				if (++removed >= 64) break;
+			}
 		}
 		return {
 			requestId,

@@ -334,8 +334,11 @@ async function stylesheets(
 		);
 		css = parts.join('\n');
 		if (!cssKept.has(cacheKey) && cssKept.size >= 256) {
-			const oldest = cssKept.keys().next().value;
-			if (oldest !== undefined) cssKept.delete(oldest);
+			let removed = 0;
+			for (const oldest of cssKept.keys()) {
+				cssKept.delete(oldest);
+				if (++removed >= 32) break;
+			}
 		}
 		cssKept.set(cacheKey, css);
 	}

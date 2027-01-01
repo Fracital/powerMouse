@@ -210,8 +210,11 @@ async function standingOf(
 	if (standing) {
 		standings.set(key, standing);
 		if (standings.size > 2048) {
-			const oldest = standings.keys().next().value;
-			if (oldest !== undefined) standings.delete(oldest);
+			let removed = 0;
+			for (const oldest of standings.keys()) {
+				standings.delete(oldest);
+				if (++removed >= 256) break;
+			}
 		}
 	}
 	return standing;
