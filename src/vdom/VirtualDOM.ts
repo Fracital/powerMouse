@@ -6336,6 +6336,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'class') {
 			this._ownerDocument?._bumpClassCache(prev, next);
 		}
+		if (this._ownerDocument && this._ownerDocument._attrQueryNames.size > 0) {
+			this._ownerDocument._bumpAttrCache(key);
+		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this._ownerDocument?._markBaseElementDirty();
 		}
@@ -6488,6 +6491,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		if (key === 'class') {
 			this._ownerDocument?._bumpClassCache(prev, null);
+		}
+		if (this._ownerDocument && this._ownerDocument._attrQueryNames.size > 0) {
+			this._ownerDocument._bumpAttrCache(key);
 		}
 		if (key === 'href' && this.localName === 'base' && this.isConnected) {
 			this._ownerDocument?._markBaseElementDirty();
@@ -8583,6 +8589,10 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_classQueryCache: Map<string, VirtualElement[]> = new Map();
 	/** @internal */
+	_attrQueryCache: Map<string, VirtualElement[]> = new Map();
+	/** @internal */
+	_attrQueryNames: Set<string> = new Set();
+	/** @internal */
 	_onElementCreated: ((el: VirtualElement) => void) | null = null;
 	/** @internal Callback invoked after a top-level HTML parse completes with elements created outside inert `<template>` contents. */
 	_onParsedElementsReady: ((elements: VirtualElement[]) => void) | null = null;
@@ -9037,6 +9047,24 @@ export class VirtualDocument extends VirtualNode {
 		this._fragmentIdCacheVer++;
 		this._bumpTagCache();
 		this._bumpClassCache();
+		if (this._attrQueryCache.size > 0) {
+			this._attrQueryCache.clear();
+			this._attrQueryNames.clear();
+		}
+	}
+
+	/** @internal */
+	_bumpAttrCache(name: string): void {
+		const names = this._attrQueryNames;
+		if (names.size === 0 || !names.has(name)) return;
+		const cache = this._attrQueryCache;
+		const prefix = name + '\0';
+		for (const key of cache.keys()) {
+			if (key === name || key.startsWith(prefix)) {
+				cache.delete(key);
+			}
+		}
+		names.delete(name);
 	}
 
 	/** @internal */
@@ -10555,6 +10583,47 @@ function querySelectorIn(
 			: root instanceof VirtualDocument
 				? root.documentElement
 				: null;
+	if (parsed.length === 1) {
+		const doc =
+			root instanceof VirtualDocument
+				? root
+				: root instanceof VirtualElement && root._isInLightDocument()
+					? root.ownerDocument
+					: null;
+		if (doc !== null) {
+			const subject = parsed[0].compounds[0];
+			if (
+				parsed[0].compounds.length === 1 &&
+				subject.tag === null &&
+				subject.ids.length === 0 &&
+				subject.classes.length === 0 &&
+				subject.pseudos.length === 0 &&
+				subject.attrs.length === 1
+			) {
+				const attr = subject.attrs[0];
+				if (
+					!attr.caseInsensitive &&
+					attr.name !== 'style' &&
+					(attr.operator === null ||
+						(attr.operator === '=' && attr.value !== null))
+				) {
+					const attrKey =
+						attr.operator === null ? attr.name : attr.name + '\0' + attr.value!;
+					const cached = doc._attrQueryCache.get(attrKey);
+					if (cached !== undefined) {
+						if (root instanceof VirtualDocument) {
+							return cached.length > 0 ? cached[0] : null;
+						}
+						for (let i = 0; i < cached.length; i++) {
+							const el = cached[i];
+							if (el !== root && root.contains(el)) return el;
+						}
+						return null;
+					}
+				}
+			}
+		}
+	}
 	if (root instanceof VirtualDocument && parsed.length === 1) {
 		const subject = parsed[0].compounds[0];
 		if (subject.ids.length > 0) {
@@ -10702,37 +10771,128 @@ function querySelectorAllIn(
 			: root instanceof VirtualDocument
 				? root.documentElement
 				: null;
-	if (root instanceof VirtualDocument && parsed.length === 1) {
-		const subject = parsed[0].compounds[0];
-		if (subject.ids.length > 0) {
-			const list = root._getIdMatches(subject.ids[0]);
-			if (list !== undefined) {
-				const out: VirtualElement[] = [];
-				for (let i = 0; i < list.length; i++) {
-					const el = list[i];
-					if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
+	if (parsed.length === 1) {
+		const doc =
+			root instanceof VirtualDocument
+				? root
+				: root instanceof VirtualElement && root._isInLightDocument()
+					? root.ownerDocument
+					: null;
+		if (doc !== null) {
+			const subject = parsed[0].compounds[0];
+			if (
+				parsed[0].compounds.length === 1 &&
+				subject.tag === null &&
+				subject.ids.length === 0 &&
+				subject.classes.length === 0 &&
+				subject.pseudos.length === 0 &&
+				subject.attrs.length === 1
+			) {
+				const attr = subject.attrs[0];
+				if (
+					!attr.caseInsensitive &&
+					attr.name !== 'style' &&
+					(attr.operator === null ||
+						(attr.operator === '=' && attr.value !== null))
+				) {
+					const attrKey =
+						attr.operator === null ? attr.name : attr.name + '\0' + attr.value!;
+					const cached = doc._attrQueryCache.get(attrKey);
+					if (cached !== undefined) {
+						if (root instanceof VirtualDocument) {
+							return cached.slice();
+						}
+						if (cached.length === 0) return [];
+						const out: VirtualElement[] = [];
+						for (let i = 0; i < cached.length; i++) {
+							const el = cached[i];
+							if (el !== root && root.contains(el)) out.push(el);
+						}
+						return out;
+					}
+					if (
+						root instanceof VirtualDocument &&
+						doc._attrQueryCache.size < 256
+					) {
+						const out: VirtualElement[] = [];
+						const useScratch = !queryScratchInUse;
+						const stack = useScratch ? queryScratchStack : [];
+						if (useScratch) queryScratchInUse = true;
+						const attrName = attr.name;
+						const attrVal = attr.operator === '=' ? attr.value : null;
+						try {
+							for (let i = kids.length - 1; i >= 0; i--) {
+								const c = kids[i];
+								if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
+									stack.push(c as VirtualElement);
+							}
+							while (stack.length > 0) {
+								const el = stack.pop()!;
+								const cur = el.getAttribute(attrName);
+								if (cur !== null && (attrVal === null || cur === attrVal)) {
+									out.push(el);
+								}
+								const children = el._childNodes;
+								for (let i = children.length - 1; i >= 0; i--) {
+									const c = children[i];
+									if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+										stack.push(c as VirtualElement);
+									}
+								}
+							}
+						} finally {
+							if (useScratch) {
+								stack.length = 0;
+								queryScratchInUse = false;
+							}
+						}
+						doc._attrQueryCache.set(attrKey, out);
+						doc._attrQueryNames.add(attrName);
+						return out.slice();
+					}
 				}
-				return out;
 			}
-		}
-		if (subject.classes.length > 0) {
-			const cached = root._classQueryCache.get(subject.classes[0]);
-			if (cached !== undefined) {
-				const out: VirtualElement[] = [];
-				for (let i = 0; i < cached.length; i++) {
-					const el = cached[i];
-					if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
+			let candidates: readonly VirtualElement[] | null = null;
+			if (subject.ids.length > 0) {
+				const idList = doc._getIdMatches(subject.ids[0]);
+				candidates = idList ?? [];
+			} else {
+				const classes = subject.classes;
+				for (let i = 0; i < classes.length; i++) {
+					const cached = doc._classQueryCache.get(classes[i]);
+					if (cached !== undefined) {
+						if (cached.length === 0) return [];
+						if (candidates === null || cached.length < candidates.length) {
+							candidates = cached;
+							if (candidates.length === 1) break;
+						}
+					}
 				}
-				return out;
+				if (
+					(candidates === null || candidates.length > 1) &&
+					subject.tag !== null
+				) {
+					const tagCached = doc._tagQueryCache.get(subject.tag);
+					if (tagCached !== undefined) {
+						if (tagCached.length === 0) return [];
+						if (candidates === null || tagCached.length < candidates.length) {
+							candidates = tagCached;
+						}
+					}
+				}
 			}
-		}
-		if (subject.tag !== null) {
-			const cached = root._tagQueryCache.get(subject.tag);
-			if (cached !== undefined) {
+			if (candidates !== null) {
+				if (candidates.length === 0) return [];
 				const out: VirtualElement[] = [];
-				for (let i = 0; i < cached.length; i++) {
-					const el = cached[i];
-					if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
+				const checkSubtree = root instanceof VirtualElement;
+				for (let i = 0; i < candidates.length; i++) {
+					const el = candidates[i];
+					if (
+						(!checkSubtree || (el !== root && root.contains(el))) &&
+						matchesParsedList(el, parsed, scopeRoot)
+					) {
+						out.push(el);
+					}
 				}
 				return out;
 			}
