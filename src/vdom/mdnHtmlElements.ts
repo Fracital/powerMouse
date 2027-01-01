@@ -1893,7 +1893,23 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	set value(val: string) {
-		const next = this._sanitizeInputValue(String(val));
+		const raw = String(val);
+		if (this.type === 'file') {
+			if (raw !== '') {
+				throw new DOMException(
+					'Failed to set the value property on HTMLInputElement: This input element accepts a filename, which may only be programmatically set to the empty string.',
+					'InvalidStateError',
+				);
+			}
+			this._dirtyValue = true;
+			this._value = '';
+			const doc = this._ownerDocument;
+			if (doc && !doc._suppressHostValueSync && this.nodeId > 0) {
+				doc._onValueChange?.(this.nodeId, '');
+			}
+			return;
+		}
+		const next = this._sanitizeInputValue(raw);
 		this._dirtyValue = true;
 		this._value = next;
 		const len = next.length;
