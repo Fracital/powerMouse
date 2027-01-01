@@ -136,8 +136,11 @@ export function transformUrl(
 /** GetUpgradedUrl: http and ftp go to https, the rest of the URL kept */
 export function upgradeUrl(url: URL): string | null {
 	if (url.protocol !== 'http:' && url.protocol !== 'ftp:') return null;
+	const upgraded = `https:${url.href.slice(url.protocol.length)}`;
+	// Canonical http URLs already strip :80; only :443 changes on upgrade to https.
+	if (url.protocol === 'http:' && url.port !== '443') return upgraded;
 	try {
-		return new URL(`https:${url.href.slice(url.protocol.length)}`).href;
+		return new URL(upgraded).href;
 	} catch {
 		return null;
 	}
