@@ -89,11 +89,14 @@ export function partitionOf(
 		const topHostStart = (topSpan / 0x100000) | 0;
 		const ownHostStart = (ownSpan / 0x100000) | 0;
 		const topHost = topOrigin.slice(topHostStart, topSpan & 0xfffff);
+		if (topHostStart !== ownHostStart) {
+			return `^${topHostStart === 8 ? 'https:' : 'http:'}//${registrableDomain(topHost, publicSuffix)}`;
+		}
 		const ownHost = origin.slice(ownHostStart, ownSpan & 0xfffff);
-		if (topHostStart === ownHostStart && topHost === ownHost) return '';
-		const topSite = `${topHostStart === 8 ? 'https:' : 'http:'}//${registrableDomain(topHost, publicSuffix)}`;
-		const ownSite = `${ownHostStart === 8 ? 'https:' : 'http:'}//${registrableDomain(ownHost, publicSuffix)}`;
-		return topSite === ownSite ? '' : `^${topSite}`;
+		if (topHost === ownHost) return '';
+		const topReg = registrableDomain(topHost, publicSuffix);
+		if (topReg === registrableDomain(ownHost, publicSuffix)) return '';
+		return `^${topHostStart === 8 ? 'https:' : 'http:'}//${topReg}`;
 	}
 	const mTop = SIMPLE_ORIGIN.exec(topOrigin);
 	const mOwn = SIMPLE_ORIGIN.exec(origin);
