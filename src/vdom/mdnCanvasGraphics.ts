@@ -4251,6 +4251,12 @@ const BITMAP_FONT_5X7: Record<string, number[]> = {
 
 const FALLBACK_GLYPH = [0x1f, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1f];
 
+const GLYPH_BY_CODE: number[][] = new Array(128);
+for (let c = 0; c < 128; c++) {
+	GLYPH_BY_CODE[c] =
+		BITMAP_FONT_5X7[String.fromCharCode(c).toUpperCase()] ?? FALLBACK_GLYPH;
+}
+
 const FONT_SIZE_RE = /(\d+(?:\.\d+)?)\s*(px|pt|em|rem)\b/i;
 const fontSizeCache = new Map<string, number>();
 
@@ -8198,8 +8204,11 @@ export class VirtualCanvasRenderingContext2D {
 				let prevOut = 0;
 				let hasPrev = false;
 				for (let ci = 0; ci < text.length; ci++) {
-					const ch = text[ci].toUpperCase();
-					const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+					const code = text.charCodeAt(ci);
+					const glyph =
+						code < 128
+							? GLYPH_BY_CODE[code]
+							: (BITMAP_FONT_5X7[text[ci].toUpperCase()] ?? FALLBACK_GLYPH);
 					const gx0 = x + offsetX + ci * fontSize * 0.6 * scaleX;
 					for (let row = 0; row < 7; row++) {
 						const bits = glyph[row];
@@ -8358,8 +8367,11 @@ export class VirtualCanvasRenderingContext2D {
 				let prevOut = 0;
 				let hasPrev = false;
 				for (let ci = 0; ci < text.length; ci++) {
-					const ch = text[ci].toUpperCase();
-					const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+					const code = text.charCodeAt(ci);
+					const glyph =
+						code < 128
+							? GLYPH_BY_CODE[code]
+							: (BITMAP_FONT_5X7[text[ci].toUpperCase()] ?? FALLBACK_GLYPH);
 					const gx0 = x + offsetX + ci * fontSize * 0.6 * scaleX;
 					for (let row = 0; row < 7; row++) {
 						const bits = glyph[row];
@@ -8608,8 +8620,11 @@ export class VirtualCanvasRenderingContext2D {
 		}
 
 		for (let ci = 0; ci < text.length; ci++) {
-			const ch = text[ci].toUpperCase();
-			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const code = text.charCodeAt(ci);
+			const glyph =
+				code < 128
+					? GLYPH_BY_CODE[code]
+					: (BITMAP_FONT_5X7[text[ci].toUpperCase()] ?? FALLBACK_GLYPH);
 			const gx0 = x + offsetX + ci * fontSize * 0.6 * scaleX;
 			const gy0 = y + offsetY;
 
@@ -8709,8 +8724,11 @@ export class VirtualCanvasRenderingContext2D {
 		const ty = m[5];
 		const inv255 = 1 / 255;
 		for (let ci = 0; ci < text.length; ci++) {
-			const ch = text[ci].toUpperCase();
-			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const code = text.charCodeAt(ci);
+			const glyph =
+				code < 128
+					? GLYPH_BY_CODE[code]
+					: (BITMAP_FONT_5X7[text[ci].toUpperCase()] ?? FALLBACK_GLYPH);
 			const charX = x + offsetX + ci * fontSize * 0.6 * scaleX;
 			for (let row = 0; row < 7; row++) {
 				const bits = glyph[row];
@@ -8873,8 +8891,11 @@ export class VirtualCanvasRenderingContext2D {
 		const tx = m[4];
 		const ty = m[5];
 		for (let ci = 0; ci < text.length; ci++) {
-			const ch = text[ci].toUpperCase();
-			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const code = text.charCodeAt(ci);
+			const glyph =
+				code < 128
+					? GLYPH_BY_CODE[code]
+					: (BITMAP_FONT_5X7[text[ci].toUpperCase()] ?? FALLBACK_GLYPH);
 			const charX = x + offsetX + ci * fontSize * 0.6 * scaleX;
 			for (let row = 0; row < 7; row++) {
 				const bits = glyph[row];
@@ -9010,8 +9031,11 @@ export class VirtualCanvasRenderingContext2D {
 										? 6
 										: -1;
 		for (let ci = 0; ci < text.length; ci++) {
-			const ch = text[ci].toUpperCase();
-			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const code = text.charCodeAt(ci);
+			const glyph =
+				code < 128
+					? GLYPH_BY_CODE[code]
+					: (BITMAP_FONT_5X7[text[ci].toUpperCase()] ?? FALLBACK_GLYPH);
 			const charX = x + offsetX + ci * fontSize * 0.6 * scaleX;
 			for (let row = 0; row < 7; row++) {
 				const bits = glyph[row];
@@ -9203,8 +9227,11 @@ export class VirtualCanvasRenderingContext2D {
 		const tx = m[4];
 		const ty = m[5];
 		for (let ci = 0; ci < text.length; ci++) {
-			const ch = text[ci].toUpperCase();
-			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const code = text.charCodeAt(ci);
+			const glyph =
+				code < 128
+					? GLYPH_BY_CODE[code]
+					: (BITMAP_FONT_5X7[text[ci].toUpperCase()] ?? FALLBACK_GLYPH);
 			const charX = x + offsetX + ci * fontSize * 0.6 * scaleX;
 			for (let row = 0; row < 7; row++) {
 				const bits = glyph[row];
