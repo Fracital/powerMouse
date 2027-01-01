@@ -163,10 +163,6 @@ function encodeUtf8(input: string): Uint8Array {
 	return new Uint8Array(out);
 }
 
-const HOST_TEXT_ENCODER =
-	typeof globalThis.TextEncoder === 'function'
-		? new globalThis.TextEncoder()
-		: null;
 const HOST_TEXT_DECODER_UTF8 =
 	typeof globalThis.TextDecoder === 'function'
 		? new globalThis.TextDecoder('utf-8')
