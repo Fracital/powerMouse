@@ -552,11 +552,21 @@ export default class Http3Transport implements ProxyTransport {
 					brokenUntil,
 					refused,
 				})),
-			connections: [...this.#connections].map(([origin, conn]) => ({
-				origin,
-				alive: conn.alive,
-				stats: conn.alive ? conn.stats() : {},
-			})),
+			connections: (() => {
+				const out: {
+					origin: string;
+					alive: boolean;
+					stats: Record<string, number>;
+				}[] = [];
+				for (const [origin, conn] of this.#connections) {
+					out.push({
+						origin,
+						alive: conn.alive,
+						stats: conn.alive ? conn.stats() : {},
+					});
+				}
+				return out;
+			})(),
 			recent: [...this.#recent],
 		};
 	}

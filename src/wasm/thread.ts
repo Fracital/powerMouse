@@ -236,6 +236,7 @@ export function moduleOf(name: string): WebAssembly.Module | null {
 /** the modules this thread holds, once every compile it was asked for has settled (bytes not yet compiled count: a call compiles them synchronously) */
 export async function heldModules(): Promise<string[]> {
 	while (pending.size) await Promise.all(pending);
+	if (rawBytes.size === 0) return [...modules.keys()];
 	return [...new Set([...modules.keys(), ...rawBytes.keys()])];
 }
 

@@ -839,7 +839,14 @@ export function actionApi(ctx: Context, kind: string) {
 						Object.assign(icons, pickSizes(loaded));
 					else if (loaded[0]) Object.assign(icons, pickSizes(loaded[0]));
 				}
-				if (!Object.keys(icons).length)
+				let hasIcon = false;
+				for (const k in icons) {
+					if (Object.prototype.hasOwnProperty.call(icons, k)) {
+						hasIcon = true;
+						break;
+					}
+				}
+				if (!hasIcon)
 					throw new ApiError('Either path or imageData must be specified.');
 				return set(details, { icons });
 			},

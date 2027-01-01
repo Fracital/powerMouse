@@ -282,6 +282,7 @@ const callPageHTML = (
 		Number.isInteger(session.index) && session.index >= 0 && session.index < session.entries.length &&
 		types.includes(session.type) && (session.routed === undefined || text(session.routed, most)) &&
 		(session.scroll === undefined || (Array.isArray(session.scroll) && session.scroll.length === 2 && session.scroll.every(Number.isFinite)));
+	const isOneKey = (o) => { let n = 0; for (const k in o) if (Object.prototype.hasOwnProperty.call(o, k) && ++n > 1) return false; return n === 1; };
 	const listen = (event) => {
 		const data = event.data;
 		const ports = event.ports;
@@ -290,7 +291,7 @@ const callPageHTML = (
 			(above !== null &&
 				event.origin !== above &&
 				!(above === 'null' && event.origin === 'file://')) ||
-			!data || typeof data !== 'object' || Object.keys(data).length !== 1 ||
+			!data || typeof data !== 'object' || !isOneKey(data) ||
 			typeof data[key] !== 'string' || !shape.test(data[key]) ||
 			!ports || ports.length !== 1 || pending.size >= 8) return;
 		const token = data[key];
@@ -332,7 +333,7 @@ const callPageHTML = (
 		let asked = false;
 		let response = null;
 		port.onmessage = async ({ data: ask }) => {
-			if (!ask || typeof ask !== 'object' || Object.keys(ask).length !== 1) return;
+			if (!ask || typeof ask !== 'object' || !isOneKey(ask)) return;
 			// (the host asks, while its call is out, whether this page is here)
 			if (Number.isInteger(ask.ping)) return port.postMessage({ pong: ask.ping });
 			if (ask.call && !asked && !settled) {

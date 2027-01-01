@@ -875,10 +875,31 @@ export function stripCandidates(sdp: string): {
 	candidates: string[];
 } {
 	const candidates: string[] = [];
+	if (!sdp.includes('a=candidate:')) {
+		if (!sdp.includes('\n')) return { sdp, candidates };
+		// Only fast-path when every '\n' is already preceded by '\r'.
+		let allCrlf = true;
+		let pos = 0;
+		while ((pos = sdp.indexOf('\n', pos)) !== -1) {
+			if (pos === 0 || sdp.charCodeAt(pos - 1) !== 13) {
+				allCrlf = false;
+				break;
+			}
+			pos++;
+		}
+		if (allCrlf) return { sdp, candidates };
+	}
 	const out: string[] = [];
-	for (const raw of sdp.split(/\r?\n/)) {
+	const len = sdp.length;
+	let start = 0;
+	while (start <= len) {
+		const nl = sdp.indexOf('\n', start);
+		const lineEnd = nl === -1 ? len : nl > start && sdp.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+		const raw = sdp.slice(start, lineEnd);
 		if (raw.startsWith('a=candidate:')) candidates.push(raw.slice(2).trim());
 		else out.push(raw);
+		if (nl === -1) break;
+		start = nl + 1;
 	}
 	return { sdp: out.join(CRLF), candidates };
 }
@@ -951,10 +972,17 @@ export function withGroup(sdp: string): string {
 /** the first m-section's index whose mid is `mid` */
 export function midIndex(sdp: string, mid: string): number {
 	let index = -1;
-	for (const raw of sdp.split(/\r?\n/)) {
+	const len = sdp.length;
+	let start = 0;
+	while (start <= len) {
+		const nl = sdp.indexOf('\n', start);
+		const lineEnd = nl === -1 ? len : nl > start && sdp.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+		const raw = sdp.slice(start, lineEnd);
 		if (raw.startsWith('m=')) index++;
 		else if (raw.startsWith('a=mid:') && raw.slice(6).trim() === mid)
 			return index;
+		if (nl === -1) break;
+		start = nl + 1;
 	}
 	return -1;
 }
@@ -980,10 +1008,17 @@ export class MidNames {
 	}
 	/** a description, made here or set: the numbers among its names are used */
 	saw(sdp: string) {
-		for (const raw of sdp.split(/\r?\n/)) {
-			if (!raw.startsWith('a=mid:')) continue;
-			const name = raw.slice(6).trim();
-			if (/^\d{1,9}$/.test(name)) this.#known.add(Number(name));
+		const len = sdp.length;
+		let start = 0;
+		while (start <= len) {
+			const nl = sdp.indexOf('\n', start);
+			const lineEnd = nl === -1 ? len : nl > start && sdp.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+			if (sdp.startsWith('a=mid:', start)) {
+				const name = sdp.slice(start + 6, lineEnd).trim();
+				if (/^\d{1,9}$/.test(name)) this.#known.add(Number(name));
+			}
+			if (nl === -1) break;
+			start = nl + 1;
 		}
 	}
 }

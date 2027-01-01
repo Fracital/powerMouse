@@ -2164,16 +2164,45 @@ function common(c: string[]) {
 	return '';
 }
 function prefilterResult(re: Re) {
-	const cs = clauses(prefilter(re)).map((c) => [...new Set(c)]);
-	let required = [
-		...new Set(cs.map((c) => (c.length === 1 ? c[0] : common(c)))),
-	].filter(Boolean);
-	required = required.filter(
-		(s) => !required.some((t) => t !== s && t.includes(s)),
-	);
-	const multi = cs.filter(
-		(c) => c.length > 1 && !c.some((s) => required.some((r) => r.includes(s))),
-	);
+	const rawClauses = clauses(prefilter(re));
+	const cs = new Array<string[]>(rawClauses.length);
+	const reqSet = new Set<string>();
+	for (let i = 0; i < rawClauses.length; i++) {
+		const raw = rawClauses[i];
+		const c = raw.length <= 1 ? raw : [...new Set(raw)];
+		cs[i] = c;
+		const term = c.length === 1 ? c[0] : common(c);
+		if (term) reqSet.add(term);
+	}
+	const reqArr = [...reqSet];
+	const required: string[] = [];
+	for (let i = 0; i < reqArr.length; i++) {
+		const s = reqArr[i];
+		let covered = false;
+		for (let j = 0; j < reqArr.length; j++) {
+			if (i !== j && reqArr[j] !== s && reqArr[j].includes(s)) {
+				covered = true;
+				break;
+			}
+		}
+		if (!covered) required.push(s);
+	}
+	const multi: string[][] = [];
+	for (let i = 0; i < cs.length; i++) {
+		const c = cs[i];
+		if (c.length <= 1) continue;
+		let hit = false;
+		for (let j = 0; j < c.length && !hit; j++) {
+			const s = c[j];
+			for (let k = 0; k < required.length; k++) {
+				if (required[k].includes(s)) {
+					hit = true;
+					break;
+				}
+			}
+		}
+		if (!hit) multi.push(c);
+	}
 	return { required, anyOf: bestClause(multi) };
 }
 

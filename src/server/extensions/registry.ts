@@ -1392,7 +1392,9 @@ export class ExtensionRegistry {
 			next = {
 				withheld: true,
 				sites: current.withheld
-					? [...new Set([...current.sites, origin])]
+					? current.sites.includes(origin)
+						? current.sites
+						: [...current.sites, origin]
 					: [origin],
 			};
 		} else

@@ -1334,12 +1334,19 @@ function expectRuns(win: Window, op: RunsExpectation) {
 		replace: same ? op.before + op.count + op.after : op.before + op.index + 1,
 	});
 	for (const frame of expected.keys()) if (frame.closed) expected.delete(frame);
+	const runs = new Array<{ frame: Window; push: number; replace: number }>(
+		expected.size,
+	);
+	let ri = 0;
+	for (const [frame, lengths] of expected) {
+		runs[ri++] = Object.freeze({
+			frame,
+			push: lengths.push,
+			replace: lengths.replace,
+		});
+	}
 	Reflect.defineProperty(window, SITE_RUNS, {
-		value: Object.freeze(
-			[...expected].map(([frame, lengths]) =>
-				Object.freeze({ frame, ...lengths }),
-			),
-		),
+		value: Object.freeze(runs),
 		configurable: true,
 	});
 }
