@@ -26343,4 +26343,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave3480_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x3480_3480;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 2389) + 1;
+			let b = (next() % 2147) + 1;
+			let programs = [
+				format!("function cf3480_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1847 === 0) s += k; else continue; }} return s + {a}; }} cf3480_{i}({b});"),
+				format!("function cl3480_{i}(x = {a}) {{ let g = (y) => x * 1847 + y + {b}; return g(1848); }} cl3480_{i}();"),
+				format!("function tb3480_{i}() {{ let u = new Float64Array([{a}, {b}]); try {{ if ({a} > 2146) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb3480_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad3480_{i}() {{ let {{ a405 = {a} = {{ a405: {b} /* trunc")
+				} else {
+					format!("function ds3480_{i}() {{ let {{ a405, b406: bv }} = {{ a405: {a}, b406: {b} }}; let [d406, e406] = [a405 + 1022, bv + 1023]; return d406 * e406; }} ds3480_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w3480_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
