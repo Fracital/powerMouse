@@ -144,6 +144,10 @@ export interface TypoSuggestOptions {
  * Counts insertions, deletions, substitutions, and adjacent transpositions
  * (e.g. `kurnk` -> `krunk`, `gogole` -> `google`) each as cost 1.
  */
+let dlRow0 = new Int32Array(64);
+let dlRow1 = new Int32Array(64);
+let dlRow2 = new Int32Array(64);
+
 export function damerauLevenshtein(a: string, b: string): number {
 	const la = a.length;
 	const lb = b.length;
@@ -151,9 +155,16 @@ export function damerauLevenshtein(a: string, b: string): number {
 	if (la === 0) return lb;
 	if (lb === 0) return la;
 
-	let prevPrev = new Int32Array(lb + 1);
-	let prev = new Int32Array(lb + 1);
-	let curr = new Int32Array(lb + 1);
+	const need = lb + 1;
+	if (need > dlRow0.length) {
+		const cap = Math.max(need, dlRow0.length * 2);
+		dlRow0 = new Int32Array(cap);
+		dlRow1 = new Int32Array(cap);
+		dlRow2 = new Int32Array(cap);
+	}
+	let prevPrev = dlRow0;
+	let prev = dlRow1;
+	let curr = dlRow2;
 
 	for (let j = 0; j <= lb; j++) prev[j] = j;
 
