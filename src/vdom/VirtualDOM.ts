@@ -2400,6 +2400,39 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		return this.cloneNode(deep);
 	}
 
+	normalize(): void {
+		const kids = this._childNodes;
+		let i = 0;
+		while (i < kids.length) {
+			const child = kids[i];
+			if (child.nodeType === NODE_TYPE.TEXT_NODE) {
+				const textNode = child as VirtualText;
+				if (textNode.data.length === 0) {
+					this.removeChild(textNode);
+					continue;
+				}
+				let merged = textNode.data;
+				while (
+					i + 1 < kids.length &&
+					kids[i + 1].nodeType === NODE_TYPE.TEXT_NODE
+				) {
+					const toRemove = kids[i + 1] as VirtualText;
+					merged += toRemove.data;
+					this.removeChild(toRemove);
+				}
+				if (merged !== textNode.data) {
+					textNode.data = merged;
+				}
+				i++;
+				continue;
+			}
+			if (child._childNodes.length > 0) {
+				child.normalize();
+			}
+			i++;
+		}
+	}
+
 	private assertSameDocument(child: VirtualNode): void {
 		const myDoc = this._getOwningDocument();
 		const childDoc = getOwningDocumentSafe(child);
@@ -3108,6 +3141,25 @@ export class VirtualText extends VirtualNode {
 	/** @internal */
 	override _setTextContent(value: string): void {
 		this.data = value;
+	}
+
+	splitText(offset: number): VirtualText {
+		const raw = Number(offset);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+		const len = this._data.length;
+		if (idx < 0 || idx > len) {
+			throw createDOMException(
+				`Failed to execute 'splitText' on 'Text': The offset ${idx} is larger than the Text node's length.`,
+				'IndexSizeError',
+			);
+		}
+		const newData = this._data.slice(idx);
+		const newNode = this._getOwningDocument()!.createTextNode(newData);
+		if (this._parentNode) {
+			this._parentNode.insertBefore(newNode, this.nextSibling);
+		}
+		this.data = this._data.slice(0, idx);
+		return newNode;
 	}
 
 	cloneNode(): VirtualText {
