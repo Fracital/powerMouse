@@ -122,6 +122,10 @@ export interface VirtualQueuingStrategy<T = unknown> {
 }
 
 export class VirtualByteLengthQueuingStrategy {
+	get [Symbol.toStringTag](): string {
+		return 'ByteLengthQueuingStrategy';
+	}
+
 	readonly highWaterMark: number;
 
 	constructor(init: { highWaterMark: number }) {
@@ -141,6 +145,10 @@ export class VirtualByteLengthQueuingStrategy {
 }
 
 export class VirtualCountQueuingStrategy {
+	get [Symbol.toStringTag](): string {
+		return 'CountQueuingStrategy';
+	}
+
 	readonly highWaterMark: number;
 
 	constructor(init: { highWaterMark: number }) {
@@ -303,6 +311,10 @@ export class VirtualReadableStreamDefaultReader<R = unknown> {
 }
 
 export class VirtualReadableStream<R = unknown> {
+	get [Symbol.toStringTag](): string {
+		return 'ReadableStream';
+	}
+
 	/** @internal */
 	_state: 'readable' | 'closed' | 'errored' = 'readable';
 	/** @internal */
@@ -980,6 +992,10 @@ export class VirtualWritableStreamDefaultWriter<W = unknown> {
 }
 
 export class VirtualWritableStream<W = unknown> {
+	get [Symbol.toStringTag](): string {
+		return 'WritableStream';
+	}
+
 	/** @internal */
 	_state: 'writable' | 'closing' | 'closed' | 'errored' = 'writable';
 	/** @internal */
@@ -1269,6 +1285,10 @@ export class VirtualTransformStreamDefaultController<O = unknown> {
 }
 
 export class VirtualTransformStream<I = unknown, O = unknown> {
+	get [Symbol.toStringTag](): string {
+		return 'TransformStream';
+	}
+
 	readonly readable: VirtualReadableStream<O>;
 	readonly writable: VirtualWritableStream<I>;
 
@@ -1997,6 +2017,10 @@ export class VirtualMessagePort extends VirtualChannelEventTarget {
 }
 
 export class VirtualMessageChannel {
+	get [Symbol.toStringTag](): string {
+		return 'MessageChannel';
+	}
+
 	readonly port1: VirtualMessagePort;
 	readonly port2: VirtualMessagePort;
 
