@@ -1464,11 +1464,27 @@ export default class Cookies {
 			live.push(entry);
 		}
 		if (live.length <= MAX_COOKIES_PER_DOMAIN) return;
+		const excess = live.length - MAX_COOKIES_PER_DOMAIN;
+		if (excess === 1) {
+			let victim: JarCookie | null = null;
+			for (let i = 0; i < live.length; i++) {
+				const entry = live[i];
+				if (entry.id === keepId) continue;
+				if (
+					victim === null ||
+					Number(entry.secure) < Number(victim.secure) ||
+					(entry.secure === victim.secure && entry.created < victim.created)
+				) {
+					victim = entry;
+				}
+			}
+			if (victim !== null) await this.db.delete(STORE, victim.id);
+			return;
+		}
 		const evictable = live.filter((entry) => entry.id !== keepId);
 		evictable.sort(
 			(a, b) => Number(a.secure) - Number(b.secure) || a.created - b.created,
 		);
-		const excess = live.length - MAX_COOKIES_PER_DOMAIN;
 		for (let i = 0; i < excess && i < evictable.length; i++) {
 			await this.db.delete(STORE, evictable[i].id);
 		}

@@ -6300,19 +6300,42 @@ export class StompController extends EventTarget {
 						}
 					}
 					if (domainKeys.length > 180) {
-						const evictable = domainKeys.filter(([k]) => k !== key);
-						evictable.sort(
-							([, a], [, b]) => Number(a.secure) - Number(b.secure),
-						);
 						const excess = domainKeys.length - 180;
-						for (let idx = 0; idx < excess && idx < evictable.length; idx++) {
-							const [evKey, evRec] = evictable[idx];
-							this.#directCookies.delete(evKey);
-							this.#directCookieCreated.delete(evKey);
-							ops.push({
-								op: 'delete',
-								id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
-							});
+						if (excess === 1) {
+							let victim: [string, CookieRecord] | null = null;
+							for (let i = 0; i < domainKeys.length; i++) {
+								const pair = domainKeys[i];
+								if (pair[0] === key) continue;
+								if (
+									victim === null ||
+									Number(pair[1].secure) < Number(victim[1].secure)
+								) {
+									victim = pair;
+								}
+							}
+							if (victim !== null) {
+								const [evKey, evRec] = victim;
+								this.#directCookies.delete(evKey);
+								this.#directCookieCreated.delete(evKey);
+								ops.push({
+									op: 'delete',
+									id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
+								});
+							}
+						} else {
+							const evictable = domainKeys.filter(([k]) => k !== key);
+							evictable.sort(
+								([, a], [, b]) => Number(a.secure) - Number(b.secure),
+							);
+							for (let idx = 0; idx < excess && idx < evictable.length; idx++) {
+								const [evKey, evRec] = evictable[idx];
+								this.#directCookies.delete(evKey);
+								this.#directCookieCreated.delete(evKey);
+								ops.push({
+									op: 'delete',
+									id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
+								});
+							}
 						}
 					}
 				}
