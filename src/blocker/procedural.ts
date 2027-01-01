@@ -36,16 +36,33 @@ export interface Dom {
 
 type Test = (text: string) => boolean;
 
+const TEST_REGEX_CACHE_MAX = 256;
+const testRegexCache = new Map<string, RegExp | null>();
+const TEST_REGEX_RE = /^\/(.+)\/([dgimsuvy]*)$/s;
+
 /** a filter argument as a test: `/regex/flags`, or a literal that must be contained (or equal, when `whole`) */
 function testOf(arg: string, whole = false): Test {
-	const regex = /^\/(.+)\/([dgimsuvy]*)$/s.exec(arg);
-	if (regex)
-		try {
-			const compiled = new RegExp(regex[1], regex[2].replace(/[gy]/g, ''));
-			return (text) => compiled.test(text);
-		} catch (error) {
-			return () => false;
+	if (arg.length >= 2 && arg.charCodeAt(0) === 47) {
+		const cached = testRegexCache.get(arg);
+		if (cached !== undefined) {
+			return cached ? (text) => cached.test(text) : () => false;
 		}
+		const regex = TEST_REGEX_RE.exec(arg);
+		if (regex) {
+			let compiled: RegExp | null = null;
+			try {
+				compiled = new RegExp(regex[1], regex[2].replace(/[gy]/g, ''));
+			} catch (error) {
+				compiled = null;
+			}
+			if (testRegexCache.size >= TEST_REGEX_CACHE_MAX) {
+				const oldest = testRegexCache.keys().next().value;
+				if (oldest !== undefined) testRegexCache.delete(oldest);
+			}
+			testRegexCache.set(arg, compiled);
+			return compiled ? (text) => compiled.test(text) : () => false;
+		}
+	}
 	return whole ? (text) => text === arg : (text) => text.includes(arg);
 }
 
@@ -423,11 +440,53 @@ export function proceduralRunner(
 		removeClass: (element, name) => {
 			const classes = attribute(element, 'class');
 			if (classes === null || !classes.includes(name)) return;
-			const parts = classes.split(/\s+/);
+			if (classes === name) {
+				Reflect.apply(natives.setAttribute, element, ['class', '']);
+				return;
+			}
+			const len = classes.length;
 			let changed = false;
 			let out = '';
-			for (let i = 0; i < parts.length; i++) {
-				const token = parts[i];
+			let i = 0;
+			while (i < len) {
+				let c = classes.charCodeAt(i);
+				while (
+					i < len &&
+					(c === 32 || c === 9 || c === 10 || c === 13 || c === 12)
+				) {
+					c = classes.charCodeAt(++i);
+				}
+				if (i >= len) break;
+				const start = i;
+				while (
+					i < len &&
+					c !== 32 &&
+					c !== 9 &&
+					c !== 10 &&
+					c !== 13 &&
+					c !== 12
+				) {
+					if (c > 127) {
+						// Fall back to regex splitting for non-ASCII whitespace parity.
+						const parts = classes.split(/\s+/);
+						let fbChanged = false;
+						let fbOut = '';
+						for (let j = 0; j < parts.length; j++) {
+							const token = parts[j];
+							if (token === name) {
+								fbChanged = true;
+								continue;
+							}
+							fbOut = fbOut ? `${fbOut} ${token}` : token;
+						}
+						if (fbChanged) {
+							Reflect.apply(natives.setAttribute, element, ['class', fbOut]);
+						}
+						return;
+					}
+					c = classes.charCodeAt(++i);
+				}
+				const token = classes.slice(start, i);
 				if (token === name) {
 					changed = true;
 					continue;
