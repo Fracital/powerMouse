@@ -37,8 +37,10 @@ export class DirectCookieJar {
 	private domains = new Map<string, Map<string, StoredCookie>>();
 
 	setFromHeader(url: URL, rawHeader: string, fromScript = false): void {
-		const parts = rawHeader.split(';');
-		const first = parts[0]?.trim();
+		const rawLen = rawHeader.length;
+		let segEnd = rawHeader.indexOf(';');
+		if (segEnd === -1) segEnd = rawLen;
+		const first = rawHeader.slice(0, segEnd).trim();
 		if (!first) return;
 		const eq = first.indexOf('=');
 		if (eq <= 0) return;
@@ -47,7 +49,8 @@ export class DirectCookieJar {
 		const value = first.slice(eq + 1).trim();
 		if (!name) return;
 
-		const host = url.hostname.toLowerCase();
+		// WHATWG URL.hostname is already lowercase.
+		const host = url.hostname;
 		let domain = host;
 		let hostOnly = true;
 		let hasDomainAttr = false;
@@ -55,9 +58,14 @@ export class DirectCookieJar {
 		let secure = false;
 		let httpOnly = false;
 		let expires = Number.POSITIVE_INFINITY;
+		let now = -1;
 
-		for (let i = 1; i < parts.length; i++) {
-			const seg = parts[i]?.trim();
+		let pos = segEnd + 1;
+		while (pos < rawLen) {
+			let nextEnd = rawHeader.indexOf(';', pos);
+			if (nextEnd === -1) nextEnd = rawLen;
+			const seg = rawHeader.slice(pos, nextEnd).trim();
+			pos = nextEnd + 1;
 			if (!seg) continue;
 			const sep = seg.indexOf('=');
 			const attr = (sep < 0 ? seg : seg.slice(0, sep)).trim().toLowerCase();
@@ -92,7 +100,12 @@ export class DirectCookieJar {
 			} else if (attr === 'max-age') {
 				if (MAX_AGE_RE.test(attrVal)) {
 					const secs = Number(attrVal);
-					expires = secs <= 0 ? 0 : Date.now() + secs * 1000;
+					if (secs <= 0) {
+						expires = 0;
+					} else {
+						if (now < 0) now = Date.now();
+						expires = now + secs * 1000;
+					}
 				}
 			} else if (attr === 'expires' && expires === Number.POSITIVE_INFINITY) {
 				const parsed = Date.parse(attrVal);
@@ -119,9 +132,12 @@ export class DirectCookieJar {
 		// RFC 6265bis (leave secure cookies alone): plain http cannot overwrite or delete a Secure cookie.
 		if (existing?.secure && url.protocol !== 'https:') return;
 
-		if (expires <= Date.now()) {
-			bucket?.delete(key);
-			return;
+		if (expires !== Number.POSITIVE_INFINITY) {
+			if (now < 0) now = Date.now();
+			if (expires <= now) {
+				bucket?.delete(key);
+				return;
+			}
 		}
 		if (!bucket) {
 			bucket = new Map();
@@ -164,16 +180,15 @@ export class DirectCookieJar {
 	}
 
 	getHeader(url: URL, forScript = false): string {
-		const host = url.hostname.toLowerCase();
+		if (this.domains.size === 0) return '';
+		const host = url.hostname;
 		const reqPath = url.pathname || '/';
 		const isSecure = url.protocol === 'https:';
-		const now = Date.now();
+		let now = -1;
+		let out = '';
 		let matched: StoredCookie[] | null = null;
-		let firstBucketOut = '';
-		let firstBucketCount = 0;
 		let lastPathLen = Number.POSITIVE_INFINITY;
 		let needsSort = false;
-		let bucketsHit = 0;
 
 		// Walk host and its parent domain suffixes
 		let candidate = host;
@@ -181,55 +196,51 @@ export class DirectCookieJar {
 			const bucket = this.domains.get(candidate);
 			if (bucket) {
 				const isExactHost = candidate === host;
-				let hitInBucket = false;
-				for (const c of bucket.values()) {
-					if (c.expires <= now) {
-						bucket.delete(`${c.name}\0${c.path}`);
-						continue;
+				for (const [k, c] of bucket) {
+					if (c.expires !== Number.POSITIVE_INFINITY) {
+						if (now < 0) now = Date.now();
+						if (c.expires <= now) {
+							bucket.delete(k);
+							continue;
+						}
 					}
 					if (forScript && c.httpOnly) continue;
 					if (c.secure && !isSecure) continue;
 					if (!isExactHost && c.hostOnly) continue;
 					if (!pathMatches(reqPath, c.path)) continue;
-					if (!hitInBucket) {
-						hitInBucket = true;
-						bucketsHit++;
-					}
-					if (c.path.length > lastPathLen) needsSort = true;
-					lastPathLen = c.path.length;
-					if (bucketsHit === 1 && !matched) {
-						firstBucketOut =
-							firstBucketCount === 0
-								? `${c.name}=${c.value}`
-								: `${firstBucketOut}; ${c.name}=${c.value}`;
-						firstBucketCount++;
-					} else {
-						if (!matched) {
-							matched = [];
-							// Backfill matches from the first bucket when a second domain bucket matches.
-							let c2 = host;
-							while (c2 !== candidate) {
-								const b2 = this.domains.get(c2);
-								if (b2) {
-									const isExact2 = c2 === host;
-									for (const item of b2.values()) {
-										if (
-											item.expires > now &&
-											!(forScript && item.httpOnly) &&
-											!(item.secure && !isSecure) &&
-											(isExact2 || !item.hostOnly) &&
-											pathMatches(reqPath, item.path)
-										) {
-											matched.push(item);
-										}
+					if (!needsSort && c.path.length > lastPathLen) {
+						needsSort = true;
+						matched = [];
+						// Rare out-of-order path across domain buckets: backfill earlier matches once.
+						let c2 = host;
+						for (;;) {
+							const b2 = this.domains.get(c2);
+							if (b2) {
+								const isExact2 = c2 === host;
+								for (const item of b2.values()) {
+									if (item === c) break;
+									if (item.expires !== Number.POSITIVE_INFINITY) {
+										if (now < 0) now = Date.now();
+										if (item.expires <= now) continue;
 									}
+									if (forScript && item.httpOnly) continue;
+									if (item.secure && !isSecure) continue;
+									if (!isExact2 && item.hostOnly) continue;
+									if (!pathMatches(reqPath, item.path)) continue;
+									matched.push(item);
 								}
-								const d2 = c2.indexOf('.');
-								if (d2 < 0) break;
-								c2 = c2.slice(d2 + 1);
 							}
+							if (c2 === candidate) break;
+							const d2 = c2.indexOf('.');
+							if (d2 < 0) break;
+							c2 = c2.slice(d2 + 1);
 						}
+					}
+					lastPathLen = c.path.length;
+					if (matched) {
 						matched.push(c);
+					} else {
+						out = out ? `${out}; ${c.name}=${c.value}` : `${c.name}=${c.value}`;
 					}
 				}
 			}
@@ -238,16 +249,16 @@ export class DirectCookieJar {
 			candidate = candidate.slice(dot + 1);
 		}
 
-		if (!matched) return firstBucketOut;
-		if (needsSort) {
-			matched.sort((a, b) => b.path.length - a.path.length);
+		if (!matched) return out;
+		matched.sort((a, b) => b.path.length - a.path.length);
+		let sortedOut = '';
+		for (let i = 0; i < matched.length; i++) {
+			const c = matched[i];
+			sortedOut = sortedOut
+				? `${sortedOut}; ${c.name}=${c.value}`
+				: `${c.name}=${c.value}`;
 		}
-		if (matched.length === 0) return '';
-		let out = `${matched[0].name}=${matched[0].value}`;
-		for (let i = 1; i < matched.length; i++) {
-			out += `; ${matched[i].name}=${matched[i].value}`;
-		}
-		return out;
+		return sortedOut;
 	}
 
 	clear(): void {
