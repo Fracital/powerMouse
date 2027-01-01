@@ -77,6 +77,7 @@ export type PseudoSelector =
 	| { kind: 'where'; selectors: ComplexSelector[] }
 	| { kind: 'has'; selectors: ComplexSelector[] }
 	| { kind: 'lang'; tags: string[] }
+	| { kind: 'dir'; value: string }
 	| { kind: 'unknown'; name: string };
 
 export interface CompoundSelector {
@@ -530,6 +531,9 @@ class SelectorParser {
 					if (t.length > 0) tags.push(t.toLowerCase());
 				}
 				return { kind: 'lang', tags };
+			}
+			if (name === 'dir') {
+				return { kind: 'dir', value: arg.trim().toLowerCase() };
 			}
 			if (isStandardFuncPseudo(name) || isVendorPseudo(name)) {
 				return { kind: 'unknown', name };
@@ -2135,6 +2139,24 @@ function matchPseudo(
 				}
 			}
 			return false;
+		}
+		case 'dir': {
+			const wanted = pseudo.value;
+			if (wanted !== 'ltr' && wanted !== 'rtl') return false;
+			let resolved: 'ltr' | 'rtl' = 'ltr';
+			let cur: SelectorElement | null = el;
+			while (cur !== null) {
+				const attr = cur.getAttribute('dir');
+				if (attr !== null) {
+					const lower = attr.trim().toLowerCase();
+					if (lower === 'ltr' || lower === 'rtl') {
+						resolved = lower;
+						break;
+					}
+				}
+				cur = cur.parentElement;
+			}
+			return resolved === wanted;
 		}
 		case 'required': {
 			const tag = el.localName;
