@@ -110,7 +110,7 @@ export async function createVirtualPage(
 	): Promise<void> => {
 		if (depth > 8) return;
 		// Load @import sheets before the importing sheet so CSS cascade order matches spec.
-		if (transport) {
+		if (transport && /@(?:import|\\)/i.test(cssText)) {
 			const preScoped = scopeCSS(cssText, {
 				instanceId,
 				baseUrl,
