@@ -12397,6 +12397,7 @@ function getElementsByTagNameIn(
 	const wildcard = wanted === '*';
 	let wildcardDoc: VirtualDocument | null = null;
 	let elementTagDoc: VirtualDocument | null = null;
+	let elementTagVer = -1;
 	if (!isDoc) {
 		if (root._childNodes.length === 0) return [];
 		const doc = root._ownerDocument;
@@ -12409,10 +12410,13 @@ function getElementsByTagNameIn(
 				}
 			}
 		} else {
-			if (doc && root._isInLightDocument()) {
+			if (doc) {
 				elementTagDoc = doc;
+				elementTagVer = root._isInLightDocument()
+					? doc._tagCacheVersion
+					: doc._tagCacheVersion + doc._detachedChildVersion + 1000000007;
 				const entry = elementTagCache.get(root);
-				if (entry && entry.ver === doc._tagCacheVersion) {
+				if (entry && entry.ver === elementTagVer) {
 					const hit = entry.map.get(wanted);
 					if (hit !== undefined) return hit.slice();
 				}
@@ -12421,8 +12425,8 @@ function getElementsByTagNameIn(
 			if (found !== null) {
 				if (elementTagDoc !== null) {
 					let entry = elementTagCache.get(root);
-					if (!entry || entry.ver !== elementTagDoc._tagCacheVersion) {
-						entry = { ver: elementTagDoc._tagCacheVersion, map: new Map() };
+					if (!entry || entry.ver !== elementTagVer) {
+						entry = { ver: elementTagVer, map: new Map() };
 						elementTagCache.set(root, entry);
 					}
 					if (entry.map.size < 32) entry.map.set(wanted, found.slice());
@@ -12474,8 +12478,8 @@ function getElementsByTagNameIn(
 		return out.slice();
 	} else if (elementTagDoc !== null) {
 		let entry = elementTagCache.get(root);
-		if (!entry || entry.ver !== elementTagDoc._tagCacheVersion) {
-			entry = { ver: elementTagDoc._tagCacheVersion, map: new Map() };
+		if (!entry || entry.ver !== elementTagVer) {
+			entry = { ver: elementTagVer, map: new Map() };
 			elementTagCache.set(root, entry);
 		}
 		if (entry.map.size < 32) {
