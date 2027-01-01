@@ -172,26 +172,8 @@ const LINK_SPLIT_RE = /,(?=\s*<)/;
 const LINK_ENTRY_RE = /^\s*<([^>]*)>(.*)$/s;
 const LINK_INTEGRITY_RE = /;\s*integrity\s*=\s*(?:"[^"]*"|[^;]*)/gi;
 
-function parseLinkEntry(link: string): [string, string] | null {
-	let i = 0;
-	const len = link.length;
-	while (i < len) {
-		const c = link.charCodeAt(i);
-		if (c <= 32) {
-			i++;
-			continue;
-		}
-		if (c > 127) {
-			const match = LINK_ENTRY_RE.exec(link);
-			return match ? [match[1], match[2]] : null;
-		}
-		break;
-	}
-	if (i >= len || link.charCodeAt(i) !== 60) return null;
-	const gt = link.indexOf('>', i + 1);
-	if (gt === -1) return null;
-	return [link.slice(i + 1, gt), link.slice(gt + 1)];
-}
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
 
 function stripOuterQuotes(value: string): string {
 	const len = value.length;
@@ -199,6 +181,33 @@ function stripOuterQuotes(value: string): string {
 	const a = value.charCodeAt(0) === 34 ? 1 : 0;
 	const b = len > a && value.charCodeAt(len - 1) === 34 ? len - 1 : len;
 	return a === 0 && b === len ? value : value.slice(a, b);
+}
+
+function findNextLink(value: string, from: number, len: number): number {
+	let comma = value.indexOf(',', from);
+	while (comma !== -1) {
+		let j = comma + 1;
+		while (j < len && isAsciiWs(value.charCodeAt(j))) j++;
+		if (j < len) {
+			const c = value.charCodeAt(j);
+			if (c === 60) return comma;
+			if (c > 127) {
+				const m = LINK_SPLIT_RE.exec(value.slice(comma));
+				if (m && m.index === 0) return comma;
+			}
+		}
+		comma = value.indexOf(',', comma + 1);
+	}
+	return -1;
+}
+
+function sliceTrim(s: string, a: number, b: number): string {
+	while (a < b && isAsciiWs(s.charCodeAt(a))) a++;
+	while (b > a && isAsciiWs(s.charCodeAt(b - 1))) b--;
+	if (a >= b) return '';
+	if (s.charCodeAt(a) > 127 || s.charCodeAt(b - 1) > 127)
+		return s.slice(a, b).trim();
+	return s.slice(a, b);
 }
 
 export function rewriteLinkHeader(
@@ -209,54 +218,76 @@ export function rewriteLinkHeader(
 		raw: Record<string, string>,
 	) => { href: string; rewritten: boolean },
 ): string {
-	const parts = value.includes(',') ? value.split(LINK_SPLIT_RE) : [value];
+	const len = value.length;
+	let pos = 0;
 	let out = '';
-	for (let i = 0; i < parts.length; i++) {
-		if (i > 0) out += ',';
-		const link = parts[i];
-		const match = parseLinkEntry(link);
-		if (!match) {
-			out += link;
+	let first = true;
+	while (pos <= len) {
+		const comma = findNextLink(value, pos, len);
+		const entryEnd = comma === -1 ? len : comma;
+		if (!first) out += ',';
+		first = false;
+		let lt = pos;
+		while (lt < entryEnd && isAsciiWs(value.charCodeAt(lt))) lt++;
+		if (lt < entryEnd && value.charCodeAt(lt) > 127) {
+			const link = value.slice(pos, entryEnd);
+			const match = LINK_ENTRY_RE.exec(link);
+			if (!match) {
+				out += link;
+				if (comma === -1) break;
+				pos = comma + 1;
+				continue;
+			}
+			lt = pos + link.indexOf('<');
+		}
+		if (lt >= entryEnd || value.charCodeAt(lt) !== 60) {
+			out += pos === 0 && entryEnd === len ? value : value.slice(pos, entryEnd);
+			if (comma === -1) break;
+			pos = comma + 1;
 			continue;
 		}
+		const gt = value.indexOf('>', lt + 1);
+		if (gt === -1 || gt >= entryEnd) {
+			out += pos === 0 && entryEnd === len ? value : value.slice(pos, entryEnd);
+			if (comma === -1) break;
+			pos = comma + 1;
+			continue;
+		}
+		const target = value.slice(lt + 1, gt);
 		// each parameter lower-cased (`params`) and as written (`raw`: an
 		// integrity's digests are case-sensitive)
-		const tail = match[1];
 		const params: Record<string, string> = {};
 		const raw: Record<string, string> = {};
-		let start = 0;
-		const tailLen = tail.length;
-		while (start <= tailLen) {
-			const semi = tail.indexOf(';', start);
-			const end = semi === -1 ? tailLen : semi;
-			const eq = tail.indexOf('=', start);
-			let name: string;
-			let paramValue: string;
-			if (eq === -1 || eq >= end) {
-				name = tail.slice(start, end).trim();
-				paramValue = '';
-			} else {
-				name = tail.slice(start, eq).trim();
-				paramValue = stripOuterQuotes(tail.slice(eq + 1, end).trim());
-			}
+		let start = gt + 1;
+		while (start <= entryEnd) {
+			let semi = value.indexOf(';', start);
+			if (semi === -1 || semi > entryEnd) semi = entryEnd;
+			let eq = value.indexOf('=', start);
+			if (eq === -1 || eq >= semi) eq = -1;
+			const name = sliceTrim(value, start, eq === -1 ? semi : eq);
 			if (name) {
 				const lowerName = name.toLowerCase();
+				const paramValue =
+					eq === -1 ? '' : stripOuterQuotes(sliceTrim(value, eq + 1, semi));
 				raw[lowerName] = paramValue;
 				params[lowerName] = paramValue.toLowerCase();
 			}
-			if (semi === -1) break;
+			if (semi === entryEnd) break;
 			start = semi + 1;
 		}
 		try {
-			const { href, rewritten } = route(match[0], params, raw);
+			const { href, rewritten } = route(target, params, raw);
+			const tail = value.slice(gt + 1, entryEnd);
 			const rest =
 				rewritten && raw.integrity !== undefined
 					? tail.replace(LINK_INTEGRITY_RE, '')
 					: tail;
 			out += `<${href}>${rest}`;
 		} catch (error) {
-			out += link;
+			out += pos === 0 && entryEnd === len ? value : value.slice(pos, entryEnd);
 		}
+		if (comma === -1) break;
+		pos = comma + 1;
 	}
 	return out;
 }
