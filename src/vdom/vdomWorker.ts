@@ -13101,11 +13101,37 @@ export class VdomWorkerRuntime {
 								)?.location;
 								if (winLoc) {
 									let nextHash: string;
-									try {
-										nextHash = new URL(resolved).hash;
-									} catch {
-										const hashIdx = href.indexOf('#');
-										nextHash = hashIdx >= 0 ? href.slice(hashIdx) : '';
+									const resHashIdx = resolved.indexOf('#');
+									if (resHashIdx === -1) {
+										nextHash = '';
+									} else if (resHashIdx + 1 === resolved.length) {
+										nextHash = '';
+									} else {
+										let asciiSafe = true;
+										for (let i = resHashIdx + 1; i < resolved.length; i++) {
+											const c = resolved.charCodeAt(i);
+											if (
+												c <= 32 ||
+												c >= 127 ||
+												c === 34 ||
+												c === 60 ||
+												c === 62 ||
+												c === 96
+											) {
+												asciiSafe = false;
+												break;
+											}
+										}
+										if (asciiSafe) {
+											nextHash = resolved.slice(resHashIdx);
+										} else {
+											try {
+												nextHash = new URL(resolved).hash;
+											} catch {
+												const hashIdx = href.indexOf('#');
+												nextHash = hashIdx >= 0 ? href.slice(hashIdx) : '';
+											}
+										}
 									}
 									winLoc.hash = nextHash;
 								}

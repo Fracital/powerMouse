@@ -5492,10 +5492,94 @@ export class ViewportHost {
 	}
 
 	private resolveAbsUrl(rawUrl: string): string {
-		const trimmed = rawUrl.trim();
-		if (!trimmed) return '';
+		const rawLen = rawUrl.length;
+		if (rawLen === 0) return '';
+		const first = rawUrl.charCodeAt(0);
+		const last = rawUrl.charCodeAt(rawLen - 1);
+		const trimmed =
+			first > 32 && first < 127 && last > 32 && last < 127
+				? rawUrl
+				: rawUrl.trim();
+		const len = trimmed.length;
+		if (len === 0) return '';
 		const fast = fastRootRelativeUrl(trimmed, this.baseUrl);
 		if (fast !== null) return fast;
+		const schemeEnd = trimmed.startsWith('https://')
+			? 8
+			: trimmed.startsWith('http://')
+				? 7
+				: -1;
+		if (schemeEnd !== -1) {
+			let i = schemeEnd;
+			let ok = false;
+			while (i < len) {
+				const c = trimmed.charCodeAt(i);
+				if (c === 47) {
+					ok = i > schemeEnd;
+					break;
+				}
+				if (
+					!(
+						(c >= 97 && c <= 122) ||
+						(c >= 48 && c <= 57) ||
+						c === 46 ||
+						c === 45
+					)
+				) {
+					break;
+				}
+				i++;
+			}
+			if (ok && i < len) {
+				let inPath = true;
+				let validTail = true;
+				for (let j = i; j < len; j++) {
+					const c = trimmed.charCodeAt(j);
+					if (
+						c <= 32 ||
+						c >= 127 ||
+						c === 34 ||
+						c === 60 ||
+						c === 62 ||
+						c === 92 ||
+						c === 94 ||
+						c === 96 ||
+						c === 123 ||
+						c === 124 ||
+						c === 125
+					) {
+						validTail = false;
+						break;
+					}
+					if (inPath) {
+						if (c === 63 || c === 35) {
+							inPath = false;
+						} else if (
+							c === 47 &&
+							j + 1 < len &&
+							trimmed.charCodeAt(j + 1) === 46
+						) {
+							const n2 = j + 2 < len ? trimmed.charCodeAt(j + 2) : 0;
+							if (
+								j + 2 === len ||
+								n2 === 47 ||
+								n2 === 63 ||
+								n2 === 35 ||
+								(n2 === 46 &&
+									(j + 3 === len ||
+										trimmed.charCodeAt(j + 3) === 47 ||
+										trimmed.charCodeAt(j + 3) === 63 ||
+										trimmed.charCodeAt(j + 3) === 35))
+							) {
+								validTail = false;
+								break;
+							}
+						}
+					}
+				}
+				if (validTail) return trimmed;
+			}
+		}
 		try {
 			return new URL(trimmed, this.baseUrl).href;
 		} catch {
