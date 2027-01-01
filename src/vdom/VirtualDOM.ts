@@ -10639,8 +10639,8 @@ function querySelectorIn(
 				if (cached !== undefined) return cached.length > 0 ? cached[0] : null;
 				const list =
 					kind === 2
-						? getElementsByClassNameIn(root, val)
-						: getElementsByTagNameIn(root, val);
+						? getElementsByClassNameIn(root, val, true)
+						: getElementsByTagNameIn(root, val, true);
 				return list.length > 0 ? list[0] : null;
 			}
 			if (root._childNodes.length === 0) return null;
@@ -11078,6 +11078,39 @@ function querySelectorAllIn(
 			}
 		}
 	}
+	let seedTag: string | null = null;
+	let seedTagBucket: VirtualElement[] | null = null;
+	let seedClasses: string[] | null = null;
+	let seedClassBuckets: VirtualElement[][] | null = null;
+	if (root instanceof VirtualDocument && parsed.length === 1) {
+		const subject = parsed[0].compounds[0];
+		if (
+			subject.tag !== null &&
+			subject.tag !== '*' &&
+			subject.tag === subject.tag.toLowerCase() &&
+			root._tagQueryCache.size < 256 &&
+			!root._tagQueryCache.has(subject.tag)
+		) {
+			seedTag = subject.tag;
+			seedTagBucket = [];
+		}
+		if (subject.classes.length > 0 && root._classQueryCache.size < 256) {
+			const room = 256 - root._classQueryCache.size;
+			const names: string[] = [];
+			const buckets: VirtualElement[][] = [];
+			for (let i = 0; i < subject.classes.length && names.length < room; i++) {
+				const cls = subject.classes[i];
+				if (!names.includes(cls) && !root._classQueryCache.has(cls)) {
+					names.push(cls);
+					buckets.push([]);
+				}
+			}
+			if (names.length > 0) {
+				seedClasses = names;
+				seedClassBuckets = buckets;
+			}
+		}
+	}
 	const out: VirtualElement[] = [];
 	const useScratch = !queryScratchInUse;
 	const stack = useScratch ? queryScratchStack : [];
@@ -11090,12 +11123,35 @@ function querySelectorAllIn(
 		}
 		while (stack.length > 0) {
 			const el = stack.pop()!;
+			if (seedTagBucket !== null && el.localName === seedTag) {
+				seedTagBucket.push(el);
+			}
+			if (seedClasses !== null && seedClassBuckets !== null) {
+				for (let i = 0; i < seedClasses.length; i++) {
+					if (el.hasClass(seedClasses[i])) seedClassBuckets[i].push(el);
+				}
+			}
 			if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
 			const children = el._childNodes;
 			for (let i = children.length - 1; i >= 0; i--) {
 				const c = children[i];
 				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
 					stack.push(c as VirtualElement);
+				}
+			}
+		}
+		if (root instanceof VirtualDocument) {
+			if (
+				seedTag !== null &&
+				seedTagBucket !== null &&
+				root._tagQueryCache.size < 256
+			) {
+				root._tagQueryCache.set(seedTag, seedTagBucket);
+			}
+			if (seedClasses !== null && seedClassBuckets !== null) {
+				for (let i = 0; i < seedClasses.length; i++) {
+					if (root._classQueryCache.size >= 256) break;
+					root._classQueryCache.set(seedClasses[i], seedClassBuckets[i]);
 				}
 			}
 		}
@@ -11192,8 +11248,8 @@ function getElementDocCachedMatches(
 	if (list === undefined) {
 		list =
 			kind === 2
-				? getElementsByClassNameIn(doc, val)
-				: getElementsByTagNameIn(doc, val);
+				? getElementsByClassNameIn(doc, val, true)
+				: getElementsByTagNameIn(doc, val, true);
 	}
 	if (list.length === 0) return [];
 	if (
@@ -11227,8 +11283,8 @@ function getElementDocCachedFirst(
 	if (list === undefined) {
 		list =
 			kind === 2
-				? getElementsByClassNameIn(doc, val)
-				: getElementsByTagNameIn(doc, val);
+				? getElementsByClassNameIn(doc, val, true)
+				: getElementsByTagNameIn(doc, val, true);
 	}
 	if (list.length === 0) return null;
 	if (
@@ -11252,6 +11308,7 @@ function getElementDocCachedFirst(
 function getElementsByClassNameIn(
 	root: VirtualNode,
 	classNames: string,
+	noCopy = false,
 ): VirtualElement[] {
 	const trimmed = classNames.trim();
 	if (trimmed.length === 0) return [];
@@ -11311,7 +11368,7 @@ function getElementsByClassNameIn(
 	if (isDoc) {
 		if (root._classQueryCache.size < 256) {
 			root._classQueryCache.set(cacheKey, out);
-			return out.slice();
+			return noCopy ? out : out.slice();
 		}
 	}
 	return out;
@@ -11320,6 +11377,7 @@ function getElementsByClassNameIn(
 function getElementsByTagNameIn(
 	root: VirtualNode,
 	tagName: string,
+	noCopy = false,
 ): VirtualElement[] {
 	const wanted = tagName.toLowerCase();
 	const isDoc = root instanceof VirtualDocument;
@@ -11356,7 +11414,7 @@ function getElementsByTagNameIn(
 	if (isDoc) {
 		if (root._tagQueryCache.size < 256) {
 			root._tagQueryCache.set(wanted, out);
-			return out.slice();
+			return noCopy ? out : out.slice();
 		}
 	}
 	return out;
