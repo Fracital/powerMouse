@@ -682,6 +682,88 @@ export function matchesNth(index1Based: number, expr: NthExpr): boolean {
 	return diff < 0 && diff % a === 0;
 }
 
+function tryParseSimpleSelector(key: string): ComplexSelector[] | null {
+	const len = key.length;
+	if (len === 0) return null;
+	let i = 0;
+	let tag: string | null = null;
+	let ids: string[] | null = null;
+	let classes: string[] | null = null;
+	const c0 = key.charCodeAt(0);
+	if ((c0 >= 97 && c0 <= 122) || c0 === 95 || c0 === 45) {
+		i = 1;
+		while (i < len) {
+			const c = key.charCodeAt(i);
+			if (
+				(c >= 97 && c <= 122) ||
+				(c >= 48 && c <= 57) ||
+				c === 95 ||
+				c === 45
+			) {
+				i++;
+			} else {
+				break;
+			}
+		}
+		tag = key.slice(0, i);
+	} else if (c0 !== 46 && c0 !== 35) {
+		return null;
+	}
+	while (i < len) {
+		const sigil = key.charCodeAt(i);
+		if (sigil !== 46 && sigil !== 35) return null;
+		const start = ++i;
+		if (start >= len) return null;
+		const first = key.charCodeAt(start);
+		if (!(
+			(first >= 97 && first <= 122) ||
+			(first >= 65 && first <= 90) ||
+			first === 95 ||
+			first === 45
+		)) {
+			return null;
+		}
+		i++;
+		while (i < len) {
+			const c = key.charCodeAt(i);
+			if (
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57) ||
+				c === 95 ||
+				c === 45
+			) {
+				i++;
+			} else {
+				break;
+			}
+		}
+		const name = key.slice(start, i);
+		if (sigil === 35) {
+			if (ids === null) ids = [name];
+			else ids.push(name);
+		} else {
+			if (classes === null) classes = [name];
+			else classes.push(name);
+		}
+	}
+	return [
+		{
+			compounds: [
+				{
+					universal: false,
+					tag,
+					ids: ids ?? [],
+					classes: classes ?? [],
+					attrs: [],
+					pseudos: [],
+				},
+			],
+			combinators: [],
+		},
+	];
+}
+
 function parseSelectorListInternal(
 	selector: string,
 	depth: number,
@@ -709,7 +791,9 @@ function parseSelectorListInternal(
 		}
 	}
 
-	const parsed = new SelectorParser(key, depth, allowRelative).parseList();
+	const parsed =
+		(!allowRelative ? tryParseSimpleSelector(key) : null) ??
+		new SelectorParser(key, depth, allowRelative).parseList();
 	if (depth === 0 && selectorCache) {
 		if (selectorCache.size >= MAX_CACHE_SIZE) {
 			const firstKey = selectorCache.keys().next().value;
