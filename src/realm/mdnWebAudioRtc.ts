@@ -2129,22 +2129,63 @@ function isPowerOfTwo(n: number): boolean {
 	return n >= 32 && n <= 32768 && (n & (n - 1)) === 0;
 }
 
-function computeFftMagnitudes(timeDomain: Float32Array): Float32Array {
-	const n = timeDomain.length;
-	const real = new Float64Array(n);
-	const imag = new Float64Array(n);
+interface FftWorkspace {
+	window: Float64Array;
+	cosTable: Float64Array;
+	sinTable: Float64Array;
+	real: Float64Array;
+	imag: Float64Array;
+}
 
-	// Blackman window (alpha = 0.16 per WebAudio spec)
+const fftWorkspaceCache = new Map<number, FftWorkspace>();
+
+function getFftWorkspace(n: number): FftWorkspace {
+	const cached = fftWorkspaceCache.get(n);
+	if (cached) return cached;
+	const window = new Float64Array(n);
 	const a0 = 0.42;
 	const a1 = 0.5;
 	const a2 = 0.08;
 	const denom = Math.max(1, n - 1);
 	for (let i = 0; i < n; i++) {
-		const w =
+		window[i] =
 			a0 -
 			a1 * Math.cos((2 * Math.PI * i) / denom) +
 			a2 * Math.cos((4 * Math.PI * i) / denom);
-		real[i] = timeDomain[i] * w;
+	}
+	const cosTable = new Float64Array(n);
+	const sinTable = new Float64Array(n);
+	for (let size = 2; size <= n; size <<= 1) {
+		const half = size >> 1;
+		const angleStep = (-2 * Math.PI) / size;
+		for (let k = 0; k < half; k++) {
+			const angle = angleStep * k;
+			cosTable[half + k] = Math.cos(angle);
+			sinTable[half + k] = Math.sin(angle);
+		}
+	}
+	const ws: FftWorkspace = {
+		window,
+		cosTable,
+		sinTable,
+		real: new Float64Array(n),
+		imag: new Float64Array(n),
+	};
+	if (fftWorkspaceCache.size >= 8) {
+		const oldest = fftWorkspaceCache.keys().next().value;
+		if (oldest !== undefined) fftWorkspaceCache.delete(oldest);
+	}
+	fftWorkspaceCache.set(n, ws);
+	return ws;
+}
+
+function computeFftMagnitudes(timeDomain: Float32Array): Float32Array {
+	const n = timeDomain.length;
+	const { window, cosTable, sinTable, real, imag } = getFftWorkspace(n);
+	imag.fill(0);
+
+	for (let i = 0; i < n; i++) {
+		real[i] = timeDomain[i] * window[i];
 	}
 
 	// Bit-reversal permutation
@@ -2166,12 +2207,10 @@ function computeFftMagnitudes(timeDomain: Float32Array): Float32Array {
 	// Cooley-Tukey radix-2 DIT FFT
 	for (let size = 2; size <= n; size <<= 1) {
 		const half = size >> 1;
-		const angleStep = (-2 * Math.PI) / size;
 		for (let start = 0; start < n; start += size) {
 			for (let k = 0; k < half; k++) {
-				const angle = angleStep * k;
-				const wr = Math.cos(angle);
-				const wi = Math.sin(angle);
+				const wr = cosTable[half + k];
+				const wi = sinTable[half + k];
 				const evenIdx = start + k;
 				const oddIdx = evenIdx + half;
 				const tr = wr * real[oddIdx] - wi * imag[oddIdx];
@@ -2186,8 +2225,11 @@ function computeFftMagnitudes(timeDomain: Float32Array): Float32Array {
 
 	const bins = n >> 1;
 	const mags = new Float32Array(bins);
+	const invN = 1 / n;
 	for (let i = 0; i < bins; i++) {
-		mags[i] = Math.hypot(real[i], imag[i]) / n;
+		const r = real[i];
+		const im = imag[i];
+		mags[i] = Math.sqrt(r * r + im * im) * invN;
 	}
 	return mags;
 }
