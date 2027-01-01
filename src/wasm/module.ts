@@ -432,7 +432,36 @@ export class BufferInstance {
 	}
 	/** the module's answer for `input`, or null with the status when it declined */
 	call(input: string, flags = 0): { output: string } | { status: number } {
-		const status = this.#exports.r(...this.#give(encoder.encode(input)), flags);
+		const { i: buffer, x: run } = this.#exports;
+		let status: number;
+		if (buffer && run) {
+			let room = input.length + 8;
+			const first = encoder.encodeInto(input, this.#view(buffer(room), room));
+			let length = first.written;
+			if (first.read < input.length) {
+				room = length + (input.length - first.read) * 3;
+				length += encoder.encodeInto(
+					input.slice(first.read),
+					this.#view(buffer(room) + length, room - length),
+				).written;
+			}
+			status = run(length, flags);
+			if (status === 6) {
+				// Some modules (core scanner's `sx`) only handle a subset of flags
+				// on the kept-buffer entrypoint and return UNKNOWN (6) for others;
+				// copy the already-encoded bytes into an owned buffer for `r`.
+				const ptr = this.#exports.a(length);
+				if (length) {
+					this.#view(ptr, length).set(this.#view(buffer(length), length));
+				}
+				status = this.#exports.r(ptr, length, flags);
+			}
+		} else {
+			const bytes = encoder.encode(input);
+			const ptr = this.#exports.a(bytes.length);
+			if (bytes.length) this.#view(ptr, bytes.length).set(bytes);
+			status = this.#exports.r(ptr, bytes.length, flags);
+		}
 		if (status !== 0) return { status };
 		return {
 			output: decoder.decode(this.#view(this.#exports.p(), this.#exports.n())),
