@@ -4321,6 +4321,87 @@ export class VirtualCanvasRenderingContext2D {
 			m[1] === 0 &&
 			m[2] === 0 &&
 			typeof this._state.fillStyle === 'string' &&
+			fillOp === 'lighter' &&
+			IS_LITTLE_ENDIAN
+		) {
+			const cw = this.canvas.width;
+			const ch = this.canvas.height;
+			if (cw <= 0 || ch <= 0) return;
+			const x0 = x * m[0] + m[4];
+			const y0 = y * m[3] + m[5];
+			const x1 = (x + w) * m[0] + m[4];
+			const y1 = (y + h) * m[3] + m[5];
+			if (x0 === x1 || y0 === y1) return;
+			const left = x0 < x1 ? x0 : x1;
+			const right = x0 < x1 ? x1 : x0;
+			const top = y0 < y1 ? y0 : y1;
+			const bottom = y0 < y1 ? y1 : y0;
+			const xStart = Math.max(0, Math.ceil(left - 0.5));
+			const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+			const yStart = Math.max(0, Math.ceil(top - 0.5));
+			const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+			if (xStart > xEnd || yStart > yEnd) return;
+			const buf = this.canvas.getPixelBuffer();
+			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
+				const fc = this._state.fillColor;
+				const srcA = clampUnit(fc.a * this._state.globalAlpha);
+				const sr = fc.r;
+				const sg = fc.g;
+				const sb = fc.b;
+				const srA = sr * srcA;
+				const sgA = sg * srcA;
+				const sbA = sb * srcA;
+				const saByte = clampByte(srcA * 255);
+				const packedSrc =
+					((saByte << 24) |
+						((sb & 255) << 16) |
+						((sg & 255) << 8) |
+						(sr & 255)) >>>
+					0;
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const clipMask = this._state.clipMask;
+				for (let py = yStart; py <= yEnd; py++) {
+					const row = py * cw;
+					for (let px = xStart; px <= xEnd; px++) {
+						const pIdx = row + px;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const dp = u32[pIdx];
+						const da = dp >>> 24;
+						if (da === 0) {
+							u32[pIdx] = srcA === 0 ? 0 : packedSrc;
+						} else if (da === 255) {
+							const r = clampByte(srA + (dp & 255));
+							const g = clampByte(sgA + ((dp >>> 8) & 255));
+							const b = clampByte(sbA + ((dp >>> 16) & 255));
+							u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+						} else {
+							const dstA = da / 255;
+							const sumA = srcA + dstA;
+							const outA = sumA > 1 ? 1 : sumA;
+							const invOutA = 1 / outA;
+							const r = clampByte((srA + (dp & 255) * dstA) * invOutA);
+							const g = clampByte((sgA + ((dp >>> 8) & 255) * dstA) * invOutA);
+							const b = clampByte((sbA + ((dp >>> 16) & 255) * dstA) * invOutA);
+							u32[pIdx] =
+								((clampByte(outA * 255) << 24) |
+									(b << 16) |
+									(g << 8) |
+									r) >>>
+								0;
+						}
+					}
+				}
+				return;
+			}
+		}
+		if (
+			m[1] === 0 &&
+			m[2] === 0 &&
+			typeof this._state.fillStyle === 'string' &&
 			(fillOp === 'destination-out' || fillOp === 'destination-in') &&
 			IS_LITTLE_ENDIAN
 		) {
