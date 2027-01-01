@@ -389,14 +389,34 @@ class BitReader {
 	}
 
 	decodeSymbol(tree: HuffmanTree): number {
+		const data = this._data;
+		const dataLen = data.length;
+		let bytePos = this._bytePos;
+		let bitBuf = this._bitBuf;
+		let bitCount = this._bitCount;
+		const counts = tree.counts;
+		const symbols = tree.symbols;
+		const maxBits = tree.maxBits;
 		let code = 0;
 		let first = 0;
 		let index = 0;
-		for (let len = 1; len <= tree.maxBits; len++) {
-			code = (code << 1) | this.readBits(1);
-			const count = tree.counts[len];
+		for (let len = 1; len <= maxBits; len++) {
+			if (bitCount === 0) {
+				if (bytePos >= dataLen) {
+					throw new TypeError('Unexpected end of compressed data.');
+				}
+				bitBuf = data[bytePos++];
+				bitCount = 8;
+			}
+			code = (code << 1) | (bitBuf & 1);
+			bitBuf >>>= 1;
+			bitCount--;
+			const count = counts[len];
 			if (code - count < first) {
-				return tree.symbols[index + (code - first)];
+				this._bytePos = bytePos;
+				this._bitBuf = bitBuf;
+				this._bitCount = bitCount;
+				return symbols[index + (code - first)];
 			}
 			index += count;
 			first = (first + count) << 1;
@@ -453,7 +473,16 @@ function inflateRaw(
 	startOffset = 0,
 ): { bytes: Uint8Array; endOffset: number } {
 	const reader = new BitReader(data, startOffset);
-	const output: number[] = [];
+	let out = new Uint8Array(Math.max(256, data.length * 4));
+	let outLen = 0;
+	const growOut = (need: number): void => {
+		let cap = out.length;
+		const target = outLen + need;
+		while (cap < target) cap <<= 1;
+		const next = new Uint8Array(cap);
+		next.set(out.subarray(0, outLen));
+		out = next;
+	};
 
 	let isFinal = 0;
 	while (!isFinal) {
@@ -466,9 +495,9 @@ function inflateRaw(
 				throw new TypeError('Corrupt stored DEFLATE block length.');
 			}
 			const block = reader.readBytes(len);
-			for (let i = 0; i < block.length; i++) {
-				output.push(block[i]);
-			}
+			if (outLen + block.length > out.length) growOut(block.length);
+			out.set(block, outLen);
+			outLen += block.length;
 		} else if (btype === 1 || btype === 2) {
 			let litLenTree: HuffmanTree;
 			let distTree: HuffmanTree;
@@ -522,7 +551,8 @@ function inflateRaw(
 			for (;;) {
 				const sym = reader.decodeSymbol(litLenTree);
 				if (sym < 256) {
-					output.push(sym);
+					if (outLen === out.length) growOut(1);
+					out[outLen++] = sym;
 				} else if (sym === 256) {
 					break;
 				} else {
@@ -538,11 +568,22 @@ function inflateRaw(
 					}
 					const distance =
 						DIST_BASE[distSym] + reader.readBits(DIST_EXTRA[distSym]);
-					if (distance > output.length) {
+					if (distance > outLen) {
 						throw new TypeError('Invalid back-reference distance in DEFLATE.');
 					}
-					for (let i = 0; i < length; i++) {
-						output.push(output[output.length - distance]);
+					if (outLen + length > out.length) growOut(length);
+					if (distance >= length) {
+						out.copyWithin(
+							outLen,
+							outLen - distance,
+							outLen - distance + length,
+						);
+						outLen += length;
+					} else {
+						for (let i = 0; i < length; i++) {
+							out[outLen] = out[outLen - distance];
+							outLen++;
+						}
 					}
 				}
 			}
@@ -551,7 +592,7 @@ function inflateRaw(
 		}
 	}
 
-	return { bytes: new Uint8Array(output), endOffset: reader.bytePosition };
+	return { bytes: out.slice(0, outLen), endOffset: reader.bytePosition };
 }
 
 function pureDecompress(
