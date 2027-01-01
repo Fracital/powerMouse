@@ -11512,6 +11512,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2108_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2108_2108;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><details open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s608\"></slot></template></details></main>",
+			"<div data-k332=\"&#xD83D;&#xDE7B;&#xDFDF;&#x110051;&amp;&lt;&gt;&quot;&apos;\" data-m332=\"\u{0113}\u{2659}\u{1f67b}\"></div>",
+			"<track kind=\"descriptions\"/><var>v608</var><link rel=\"stylesheet\" href=\"/t.css\"/><input type=\"tel\"/><meta name=\"viewport\" content=\"width=device-width\"/>",
+			"<svg><defs><ellipse cx=\"6\" cy=\"6\" rx=\"5\" ry=\"2\" stroke=\"silver\" fill=\"none\"/></defs></svg>",
+			"<script>const c508=\"</script><listing></listing>\";</script><style>td{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw508</kbd></textarea><title>t608</title><iframe srcdoc=\"<small>s508</small>\"></iframe>",
+			"<object data=\"open&#x608",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
