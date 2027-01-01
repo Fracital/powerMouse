@@ -2028,6 +2028,36 @@ function stripAsciiWhitespaceAndNewlines(raw: string): string {
 		: noNewlines.slice(start, end);
 }
 
+const DATE_INPUT_RE = /^(\d{4,})-(\d{2})-(\d{2})$/;
+
+function parseDateInputValue(raw: string): number {
+	const m = DATE_INPUT_RE.exec(raw);
+	if (!m) return Number.NaN;
+	const year = Number(m[1]);
+	const month = Number(m[2]);
+	const day = Number(m[3]);
+	if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) {
+		return Number.NaN;
+	}
+	const d = new Date(0);
+	d.setUTCFullYear(year, month - 1, day);
+	if (
+		d.getUTCFullYear() !== year ||
+		d.getUTCMonth() !== month - 1 ||
+		d.getUTCDate() !== day
+	) {
+		return Number.NaN;
+	}
+	return d.getTime();
+}
+
+function formatDateInputValue(d: Date): string {
+	const year = String(d.getUTCFullYear()).padStart(4, '0');
+	const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+	const day = String(d.getUTCDate()).padStart(2, '0');
+	return `${year}-${month}-${day}`;
+}
+
 export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	get [Symbol.toStringTag](): string {
 		return 'HTMLInputElement';
@@ -2081,6 +2111,9 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		}
 		if (t === 'color') {
 			return /^#[0-9a-fA-F]{6}$/.test(raw) ? raw.toLowerCase() : '#000000';
+		}
+		if (t === 'date') {
+			return Number.isNaN(parseDateInputValue(raw)) ? '' : raw;
 		}
 		if (t === 'number') {
 			const trimmed = raw.trim();
@@ -2159,6 +2192,11 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 
 	get valueAsNumber(): number {
 		const t = this.type;
+		if (t === 'date') {
+			const raw = this.value;
+			if (!raw) return Number.NaN;
+			return parseDateInputValue(raw);
+		}
 		if (t !== 'number' && t !== 'range') return Number.NaN;
 		const raw = this.value.trim();
 		if (!raw) return Number.NaN;
@@ -2167,6 +2205,16 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 
 	set valueAsNumber(val: number) {
 		const t = this.type;
+		if (t === 'date') {
+			const n = Number(val);
+			if (!Number.isFinite(n)) {
+				this.value = '';
+			} else {
+				const d = new Date(n);
+				this.value = Number.isNaN(d.getTime()) ? '' : formatDateInputValue(d);
+			}
+			return;
+		}
 		if (t !== 'number' && t !== 'range') {
 			throw new DOMException(
 				"Failed to set the 'valueAsNumber' property on 'HTMLInputElement': This input element does not support Number values.",
@@ -2179,6 +2227,32 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		} else {
 			this.value = String(n);
 		}
+	}
+
+	get valueAsDate(): Date | null {
+		if (this.type !== 'date') return null;
+		const ms = this.valueAsNumber;
+		return Number.isNaN(ms) ? null : new Date(ms);
+	}
+
+	set valueAsDate(val: Date | null) {
+		if (this.type !== 'date') {
+			throw new DOMException(
+				"Failed to set the 'valueAsDate' property on 'HTMLInputElement': This input element does not support Date values.",
+				'InvalidStateError',
+			);
+		}
+		if (val === null) {
+			this.value = '';
+			return;
+		}
+		if (!(val instanceof Date)) {
+			throw new TypeError(
+				"Failed to set the 'valueAsDate' property on 'HTMLInputElement': parameter 1 is not of type 'object'.",
+			);
+		}
+		const ms = val.getTime();
+		this.value = Number.isNaN(ms) ? '' : formatDateInputValue(val);
 	}
 
 	private _stepBy(direction: 1 | -1, method: 'stepUp' | 'stepDown', n: number): void {
