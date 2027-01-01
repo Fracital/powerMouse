@@ -259,3 +259,46 @@ test('drawImage 1:1 identity translucent fast path (0 < globalAlpha < 1) matches
 	};
 	assert.deepEqual(run(false), run(true));
 });
+
+test('drawImage 1:1 identity u32 fast path respects active clipMask for both opaque and translucent alpha', async () => {
+	const { VirtualOffscreenCanvas, VirtualImageData } = await loadModule();
+	const src = makePatternCanvas(
+		VirtualOffscreenCanvas,
+		VirtualImageData,
+		128,
+		128,
+		true,
+	);
+	for (const alpha of [1, 0.5]) {
+		const dst = new VirtualOffscreenCanvas(128, 128);
+		const ctx = dst.getContext('2d');
+		ctx.fillStyle = '#112233';
+		ctx.fillRect(0, 0, 128, 128);
+		ctx.beginPath();
+		ctx.rect(20, 24, 60, 50);
+		ctx.clip();
+		ctx.globalAlpha = alpha;
+		ctx.drawImage(src, 0, 0);
+		const buf = dst.getPixelBuffer();
+		// Outside clipMask remains untouched #112233.
+		assert.deepEqual(Array.from(buf.subarray(0, 4)), [0x11, 0x22, 0x33, 255]);
+		assert.deepEqual(
+			Array.from(
+				buf.subarray((100 * 128 + 100) * 4, (100 * 128 + 100) * 4 + 4),
+			),
+			[0x11, 0x22, 0x33, 255],
+		);
+		// Compare against general matrix path (sub-pixel translate) with identical clipMask.
+		const ref = new VirtualOffscreenCanvas(128, 128);
+		const rCtx = ref.getContext('2d');
+		rCtx.fillStyle = '#112233';
+		rCtx.fillRect(0, 0, 128, 128);
+		rCtx.beginPath();
+		rCtx.rect(20, 24, 60, 50);
+		rCtx.clip();
+		rCtx.translate(1e-9, 0);
+		rCtx.globalAlpha = alpha;
+		rCtx.drawImage(src, 0, 0);
+		assert.deepEqual(buf, ref.getPixelBuffer());
+	}
+});

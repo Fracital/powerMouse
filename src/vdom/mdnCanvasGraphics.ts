@@ -5508,7 +5508,6 @@ export class VirtualCanvasRenderingContext2D {
 		const clipMask = this._state.clipMask;
 		const globalAlpha = this._state.globalAlpha;
 		if (
-			!clipMask &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			globalAlpha > 0 &&
 			globalAlpha <= 1 &&
@@ -5554,6 +5553,7 @@ export class VirtualCanvasRenderingContext2D {
 						if (globalAlpha === 1) {
 							for (let row = clipY0; row < clipY1; row++) {
 								for (let col = 0; col < copyW; col++) {
+									if (clipMask && clipMask[dstRowPx + col] === 0) continue;
 									const si = srcRowPx + col;
 									const sp = srcU32[si];
 									const sa = sp >>> 24;
@@ -5600,6 +5600,7 @@ export class VirtualCanvasRenderingContext2D {
 							const invGa = 1 - globalAlpha;
 							for (let row = clipY0; row < clipY1; row++) {
 								for (let col = 0; col < copyW; col++) {
+									if (clipMask && clipMask[dstRowPx + col] === 0) continue;
 									const si = srcRowPx + col;
 									const sp = srcU32[si];
 									const sa = sp >>> 24;
@@ -5658,7 +5659,7 @@ export class VirtualCanvasRenderingContext2D {
 						}
 						return;
 					}
-					if (globalAlpha === 1) {
+					if (!clipMask && globalAlpha === 1) {
 						const srcStride = imgW * 4;
 						const dstStride = cw * 4;
 						let srcRowOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
