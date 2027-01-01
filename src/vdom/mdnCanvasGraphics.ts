@@ -8,6 +8,8 @@
  * Pure TypeScript with zero side effects on import and no Node-only imports.
  */
 
+import { encodeBase64 } from '../base64';
+
 export interface VirtualDOMPointInit {
 	x?: number;
 	y?: number;
@@ -17555,26 +17557,6 @@ export function encodeRgbaToPng(
 	return png;
 }
 
-const BASE64_CHARS =
-	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-function bytesToBase64(bytes: Uint8Array): string {
-	let out = '';
-	for (let i = 0; i < bytes.length; i += 3) {
-		const b0 = bytes[i];
-		const has1 = i + 1 < bytes.length;
-		const has2 = i + 2 < bytes.length;
-		const b1 = has1 ? bytes[i + 1] : 0;
-		const b2 = has2 ? bytes[i + 2] : 0;
-		const triple = (b0 << 16) | (b1 << 8) | b2;
-		out += BASE64_CHARS[(triple >>> 18) & 63];
-		out += BASE64_CHARS[(triple >>> 12) & 63];
-		out += has1 ? BASE64_CHARS[(triple >>> 6) & 63] : '=';
-		out += has2 ? BASE64_CHARS[triple & 63] : '=';
-	}
-	return out;
-}
-
 // ---------------------------------------------------------------------------
 // HTMLCanvasElement & OffscreenCanvas
 // ---------------------------------------------------------------------------
@@ -17651,7 +17633,7 @@ export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
 		}
 		const mime = type === 'image/png' ? 'image/png' : 'image/png';
 		const png = encodeRgbaToPng(this._width, this._height, this._pixels);
-		return `data:${mime};base64,${bytesToBase64(png)}`;
+		return `data:${mime};base64,${encodeBase64(png)}`;
 	}
 
 	async convertToBlob(options?: {
@@ -17757,7 +17739,7 @@ export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
 		}
 		const mime = type === 'image/png' ? 'image/png' : 'image/png';
 		const png = encodeRgbaToPng(this._width, this._height, this._pixels);
-		return `data:${mime};base64,${bytesToBase64(png)}`;
+		return `data:${mime};base64,${encodeBase64(png)}`;
 	}
 
 	toBlob(
