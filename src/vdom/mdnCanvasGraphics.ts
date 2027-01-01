@@ -5395,16 +5395,36 @@ export class VirtualCanvasRenderingContext2D {
 					buf.byteOffset,
 					buf.byteLength >>> 2,
 				);
-				const clipMask = this._ensureClipMask();
-				for (let py = yStart; py <= yEnd; py++) {
+				const clipMask = this._state.clipMask;
+				const clipRect = this._state.clipRect;
+				let sx0 = xStart;
+				let sx1 = xEnd;
+				let sy0 = yStart;
+				let sy1 = yEnd;
+				if (clipRect) {
+					if (clipRect[0] > sx0) sx0 = clipRect[0];
+					if (clipRect[1] > sy0) sy0 = clipRect[1];
+					if (clipRect[2] < sx1) sx1 = clipRect[2];
+					if (clipRect[3] < sy1) sy1 = clipRect[3];
+				}
+				if (sx0 > sx1 || sy0 > sy1) return;
+				let prevDp = -1;
+				let prevOut = 0;
+				for (let py = sy0; py <= sy1; py++) {
 					const row = py * cw;
-					for (let px = xStart; px <= xEnd; px++) {
+					for (let px = sx0; px <= sx1; px++) {
 						const pIdx = row + px;
 						if (clipMask && clipMask[pIdx] === 0) continue;
 						const dp = u32[pIdx];
+						if (dp === prevDp) {
+							u32[pIdx] = prevOut;
+							continue;
+						}
 						const da = dp >>> 24;
 						if (da === 0) {
-							u32[pIdx] = srcA === 0 ? 0 : packedSrc;
+							prevDp = dp;
+							prevOut = srcA === 0 ? 0 : packedSrc;
+							u32[pIdx] = prevOut;
 							continue;
 						}
 						const dr = dp & 255;
@@ -5504,11 +5524,16 @@ export class VirtualCanvasRenderingContext2D {
 							const r = clampByte(invSrcA * dr + srcA * br);
 							const g = clampByte(invSrcA * dg + srcA * bg);
 							const b = clampByte(invSrcA * db + srcA * bb);
-							u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+							const out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+							prevDp = dp;
+							prevOut = out;
+							u32[pIdx] = out;
 						} else {
 							const dstA = da / 255;
 							const outA = srcA + dstA - srcA * dstA;
 							if (outA <= 0) {
+								prevDp = dp;
+								prevOut = 0;
 								u32[pIdx] = 0;
 								continue;
 							}
@@ -5518,12 +5543,15 @@ export class VirtualCanvasRenderingContext2D {
 							const r = clampByte((kSrc * sr + kDst * dr + kBoth * br) / outA);
 							const g = clampByte((kSrc * sg + kDst * dg + kBoth * bg) / outA);
 							const b = clampByte((kSrc * sb + kDst * db + kBoth * bb) / outA);
-							u32[pIdx] =
+							const out =
 								((clampByte(outA * 255) << 24) |
 									(b << 16) |
 									(g << 8) |
 									r) >>>
 								0;
+							prevDp = dp;
+							prevOut = out;
+							u32[pIdx] = out;
 						}
 					}
 				}
