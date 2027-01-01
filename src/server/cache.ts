@@ -91,12 +91,31 @@ const ignore = () => {};
  * page loaded). A Cache API key is a URL, so the three are put in one under
  * a host nothing resolves.
  */
+const SITE_PART_CACHE = new Map<string, string>();
+const SITE_PART_CACHE_MAX = 256;
+
+function encodeSitePart(site: string): string {
+	const cached = SITE_PART_CACHE.get(site);
+	if (cached !== undefined) return cached;
+	const encoded = encodeURIComponent(site);
+	if (site.length <= 256) {
+		if (SITE_PART_CACHE.size >= SITE_PART_CACHE_MAX) {
+			const oldest = SITE_PART_CACHE.keys().next().value;
+			if (oldest !== undefined) SITE_PART_CACHE.delete(oldest);
+		}
+		SITE_PART_CACHE.set(site, encoded);
+	}
+	return encoded;
+}
+
 export function partitionedKey(
 	url: string,
 	topSite: string,
 	frameSite: string,
 ): string {
-	return `https://partition.stomp.invalid/${encodeURIComponent(topSite)}/${encodeURIComponent(frameSite)}/${encodeURIComponent(url)}`;
+	const top = encodeSitePart(topSite);
+	const frame = topSite === frameSite ? top : encodeSitePart(frameSite);
+	return `https://partition.stomp.invalid/${top}/${frame}/${encodeURIComponent(url)}`;
 }
 
 const EMPTY_CACHE_CONTROL = new Map<string, string>();
