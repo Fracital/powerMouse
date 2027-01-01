@@ -112,8 +112,12 @@ export function responseParser({
 			return b64Utf8Decoder.decode(codes);
 		}
 		let binary = '';
-		for (let i = 0; i < len; i += 0x8000)
-			binary += String.fromCharCode(...view.subarray(i, i + 0x8000));
+		for (let i = 0; i < len; i += 0x2000)
+			binary += Reflect.apply(
+				String.fromCharCode,
+				null,
+				view.subarray(i, Math.min(i + 0x2000, len)),
+			);
 		return Reflect.apply(realmBtoa, client.global, [binary]);
 	};
 	const parseResponse: ResponseParser = (

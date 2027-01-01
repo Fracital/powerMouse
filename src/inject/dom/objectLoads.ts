@@ -68,8 +68,12 @@ function encodeBase64(
 	const Decoder = globalThis.TextDecoder;
 	if (typeof Decoder !== 'function') {
 		let binary = '';
-		for (let at = 0; at < len; at += 0x8000)
-			binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+		for (let at = 0; at < len; at += 0x2000)
+			binary += Reflect.apply(
+				String.fromCharCode,
+				null,
+				bytes.subarray(at, Math.min(at + 0x2000, len)),
+			);
 		return toBase64(binary);
 	}
 	if (!b64Codes) {
