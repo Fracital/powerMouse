@@ -1017,11 +1017,15 @@ export class VirtualEventTarget {
 	_getEventHandler(type: string): ((event: VirtualEvent) => unknown) | null {
 		const self = resolveEventTarget(this);
 		if (!self) return null;
+		const handlers = self._eventHandlers;
+		const canHaveInlineAttr =
+			self instanceof VirtualElement && self._hasOnAttr;
+		if (!handlers && !canHaveInlineAttr) return null;
 		const key = String(type).toLowerCase();
-		if (self._eventHandlers?.has(key)) {
-			return self._eventHandlers.get(key) ?? null;
+		if (handlers?.has(key)) {
+			return handlers.get(key) ?? null;
 		}
-		if (self instanceof VirtualElement) {
+		if (canHaveInlineAttr) {
 			const raw = self._getAttributeInternal(`on${key}`);
 			if (raw !== null) {
 				const compiled = compileInlineEventHandler(self, raw);
@@ -1038,9 +1042,13 @@ export class VirtualEventTarget {
 		const list = EVENT_LISTENERS_MAP.get(this)?.get(type);
 		if (list && list.length > 0) return true;
 		if (phase === EVENT_PHASE.CAPTURING_PHASE) return false;
+		const handlers = this._eventHandlers;
+		const canHaveInlineAttr =
+			this instanceof VirtualElement && this._hasOnAttr;
+		if (!handlers && !canHaveInlineAttr) return false;
 		const key = type.toLowerCase();
-		if (this._eventHandlers?.get(key)) return true;
-		if (this instanceof VirtualElement && this.hasAttribute(`on${key}`)) {
+		if (handlers?.get(key)) return true;
+		if (canHaveInlineAttr && this.hasAttribute(`on${key}`)) {
 			return true;
 		}
 		return false;
@@ -5850,6 +5858,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	declare _vdomShadowRoot: VirtualShadowRoot | null;
 	/** @internal */
 	declare _isCustomElementDefined: boolean;
+	/** @internal True once any `on*` attribute has been written on this element. */
+	declare _hasOnAttr: boolean;
 	declare private attrs: Map<string, string> | null;
 	declare private _classList: VirtualTokenList | null;
 	declare private _svgClassName: VirtualSVGAnimatedString | null;
@@ -6627,8 +6637,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._parentNode && this._nextSibling) {
 			this._parentNode._childListVer++;
 		}
-		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
-			this._eventHandlers.delete(key.slice(2));
+		if (
+			key.length > 2 &&
+			(key.charCodeAt(0) | 32) === 111 &&
+			(key.charCodeAt(1) | 32) === 110
+		) {
+			this._hasOnAttr = true;
+			if (this._eventHandlers) {
+				this._eventHandlers.delete(key.slice(2));
+			}
 		}
 		if (key === 'id') {
 			if (this._ownerDocument) this._ownerDocument._fragmentIdCacheVer++;
@@ -6786,8 +6803,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._parentNode && this._nextSibling) {
 			this._parentNode._childListVer++;
 		}
-		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
-			this._eventHandlers.delete(key.slice(2));
+		if (
+			key.length > 2 &&
+			(key.charCodeAt(0) | 32) === 111 &&
+			(key.charCodeAt(1) | 32) === 110
+		) {
+			this._hasOnAttr = true;
+			if (this._eventHandlers) {
+				this._eventHandlers.delete(key.slice(2));
+			}
 		}
 
 		if (key === 'id') {
@@ -8205,6 +8229,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					copied.set(k, v);
 				}
 				clone.attrs = copied;
+				if (this._hasOnAttr) clone._hasOnAttr = true;
 				clone._ownStyleVer++;
 				const styleVal = copied.get('style');
 				if (styleVal !== undefined) {
@@ -8785,6 +8810,7 @@ Object.assign(VirtualElement.prototype, {
 	nodeType: NODE_TYPE.ELEMENT_NODE,
 	_vdomShadowRoot: null,
 	_isCustomElementDefined: false,
+	_hasOnAttr: false,
 	attrs: null,
 	_classList: null,
 	_svgClassName: null,
