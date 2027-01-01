@@ -11982,9 +11982,13 @@ function getElementsByTagNameIn(
 	tagName: string,
 	noCopy = false,
 ): VirtualElement[] {
-	const wanted = tagName.toLowerCase();
 	const isDoc = root instanceof VirtualDocument;
 	if (isDoc) {
+		const rawCached = root._tagQueryCache.get(tagName);
+		if (rawCached !== undefined) return rawCached.slice();
+	}
+	const wanted = tagName.toLowerCase();
+	if (isDoc && wanted !== tagName) {
 		const cached = root._tagQueryCache.get(wanted);
 		if (cached !== undefined) return cached.slice();
 	}
@@ -11995,23 +11999,32 @@ function getElementsByTagNameIn(
 		if (found !== null) return found;
 	}
 	const out: VirtualElement[] = [];
-	const stack: VirtualElement[] = [];
-	const kids = root._childNodes;
-	for (let i = kids.length - 1; i >= 0; i--) {
-		const c = kids[i];
-		if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
-			stack.push(c as VirtualElement);
-		}
-	}
-	while (stack.length > 0) {
-		const el = stack.pop()!;
-		if (wildcard || el.localName === wanted) out.push(el);
-		const children = el._childNodes;
-		for (let i = children.length - 1; i >= 0; i--) {
-			const c = children[i];
+	const useScratch = !queryScratchInUse;
+	const stack = useScratch ? queryScratchStack : [];
+	if (useScratch) queryScratchInUse = true;
+	try {
+		const kids = root._childNodes;
+		for (let i = kids.length - 1; i >= 0; i--) {
+			const c = kids[i];
 			if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
 				stack.push(c as VirtualElement);
 			}
+		}
+		while (stack.length > 0) {
+			const el = stack.pop()!;
+			if (wildcard || el.localName === wanted) out.push(el);
+			const children = el._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const c = children[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					stack.push(c as VirtualElement);
+				}
+			}
+		}
+	} finally {
+		if (useScratch) {
+			stack.length = 0;
+			queryScratchInUse = false;
 		}
 	}
 	if (isDoc) {
