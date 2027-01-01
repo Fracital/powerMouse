@@ -9084,6 +9084,8 @@ export class VirtualDocument extends VirtualNode {
 	_tagQueryCache: Map<string, VirtualElement[]> = new Map();
 	/** @internal */
 	_classQueryCache: Map<string, VirtualElement[]> = new Map();
+	/** @internal Tag-scoped class buckets (`tag\0class`) seeded from large tag-bucket qsa scans. */
+	_tagClassCache: Map<string, VirtualElement[]> = new Map();
 	/** @internal */
 	_attrQueryCache: Map<string, VirtualElement[]> = new Map();
 	/** @internal */
@@ -9484,11 +9486,14 @@ export class VirtualDocument extends VirtualNode {
 		if (prev === undefined && next === undefined) {
 			this._classCacheVersion++;
 			if (cache.size > 0) cache.clear();
+			if (this._tagClassCache.size > 0) this._tagClassCache.clear();
 			return;
 		}
 		const p = prev ?? null;
 		const n = next ?? null;
-		if (p !== n) this._classCacheVersion++;
+		if (p === n) return;
+		this._classCacheVersion++;
+		if (this._tagClassCache.size > 0) this._tagClassCache.clear();
 		if (cache.size === 0) return;
 		if (cache.size <= 4) {
 			for (const key of cache.keys()) {
@@ -9581,6 +9586,7 @@ export class VirtualDocument extends VirtualNode {
 	_bumpTagCache(): void {
 		this._tagCacheVersion++;
 		if (this._tagQueryCache.size > 0) this._tagQueryCache.clear();
+		if (this._tagClassCache.size > 0) this._tagClassCache.clear();
 	}
 
 	/** @internal */
@@ -11443,11 +11449,13 @@ function querySelectorAllIn(
 				}
 			}
 			let candidates: readonly VirtualElement[] | null = null;
+			let tagCached: readonly VirtualElement[] | undefined;
 			if (subject.ids.length > 0) {
 				const idList = doc._getIdMatches(subject.ids[0]);
 				candidates = idList ?? [];
 			} else {
 				const classes = subject.classes;
+				const tag = subject.tag;
 				for (let i = 0; i < classes.length; i++) {
 					const cached = doc._classQueryCache.get(classes[i]);
 					if (cached !== undefined) {
@@ -11457,12 +11465,19 @@ function querySelectorAllIn(
 							if (candidates.length === 1) break;
 						}
 					}
+					if (tag !== null && doc._tagClassCache.size > 0) {
+						const tc = doc._tagClassCache.get(`${tag}\0${classes[i]}`);
+						if (tc !== undefined) {
+							if (tc.length === 0) return [];
+							if (candidates === null || tc.length < candidates.length) {
+								candidates = tc;
+								if (candidates.length === 1) break;
+							}
+						}
+					}
 				}
-				if (
-					(candidates === null || candidates.length > 1) &&
-					subject.tag !== null
-				) {
-					const tagCached = doc._tagQueryCache.get(subject.tag);
+				if ((candidates === null || candidates.length > 1) && tag !== null) {
+					tagCached = doc._tagQueryCache.get(tag);
 					if (tagCached !== undefined) {
 						if (tagCached.length === 0) return [];
 						if (candidates === null || tagCached.length < candidates.length) {
@@ -11514,13 +11529,51 @@ function querySelectorAllIn(
 					if (!exhausted) return out;
 					out.length = 0;
 				}
+				let seedTagClasses:
+					| { name: string; key: string; list: VirtualElement[] }[]
+					| null = null;
+				if (
+					tagCached !== undefined &&
+					candidates === tagCached &&
+					tagCached.length > 64 &&
+					subject.tag !== null &&
+					subject.classes.length > 0 &&
+					doc._tagClassCache.size < 256
+				) {
+					const cls = subject.classes;
+					const tag = subject.tag;
+					for (let i = 0; i < cls.length; i++) {
+						const name = cls[i];
+						const key = `${tag}\0${name}`;
+						if (cls.indexOf(name) === i && !doc._tagClassCache.has(key)) {
+							(seedTagClasses ??= []).push({ name, key, list: [] });
+						}
+					}
+				}
 				for (let i = 0; i < candidates.length; i++) {
 					const el = candidates[i];
+					if (seedTagClasses !== null) {
+						for (let s = 0; s < seedTagClasses.length; s++) {
+							if (el.hasClass(seedTagClasses[s].name)) {
+								seedTagClasses[s].list.push(el);
+							}
+						}
+					}
 					if (
 						(!checkSubtree || (el !== root && root.contains(el))) &&
 						matchesParsedList(el, parsed, scopeRoot)
 					) {
 						out.push(el);
+					}
+				}
+				if (seedTagClasses !== null) {
+					for (let s = 0; s < seedTagClasses.length; s++) {
+						if (doc._tagClassCache.size < 256) {
+							doc._tagClassCache.set(
+								seedTagClasses[s].key,
+								seedTagClasses[s].list,
+							);
+						}
 					}
 				}
 				return out;
