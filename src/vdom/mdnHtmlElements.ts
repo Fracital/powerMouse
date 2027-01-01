@@ -240,16 +240,19 @@ function resolveFormOwner(el: VirtualElement): VirtualHTMLFormElement | null {
 	const formId = el.getAttribute('form');
 	if (formId !== null) {
 		if (!formId) return null;
-		if (!el.ownerDocument) return null;
-		const target = el.ownerDocument.getElementById(formId);
-		if (
-			target instanceof VirtualHTMLFormElement ||
-			target?.localName === 'form'
-		) {
-			return target as VirtualHTMLFormElement;
+		const root = getTreeRoot(el);
+		if (root === el.ownerDocument && el.ownerDocument) {
+			const target = el.ownerDocument.getElementById(formId);
+			if (
+				target instanceof VirtualHTMLFormElement ||
+				target?.localName === 'form'
+			) {
+				return target as VirtualHTMLFormElement;
+			}
 		}
-		// Fallback tree search when disconnected from the document ID index.
-		const stack: VirtualNode[] = [getTreeRoot(el)];
+		// Tree search within the element's own root (handles ShadowRoot and
+		// disconnected trees without crossing shadow boundaries).
+		const stack: VirtualNode[] = [root];
 		while (stack.length > 0) {
 			const node = stack.pop()!;
 			const children = node._childNodes;

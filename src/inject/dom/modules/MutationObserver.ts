@@ -461,12 +461,12 @@ function enqueue(
 			deliver(only);
 			return;
 		}
-		const due = inOrder(
-			[...waiting.values()].map((waits): [MutationObserver, null] => [
-				waits,
-				null,
-			]),
-		);
+		const rawDue: [MutationObserver, null][] = new Array(waiting.size);
+		let dueIdx = 0;
+		for (const waits of waiting.values()) {
+			rawDue[dueIdx++] = [waits, null];
+		}
+		const due = inOrder(rawDue);
 		waiting.clear();
 		for (const [waits] of due) deliver(waits);
 	};
@@ -665,19 +665,22 @@ export function hookWrite<T>(
 	callback: () => T,
 ): T {
 	if (!live.size || writes.length) return callback();
+	const prefix = markerPrefix();
+	const written = new Set<string>();
+	for (const name of names()) {
+		written.add(name);
+		if (!name.startsWith(prefix)) {
+			const colon = name.indexOf(':');
+			if (colon !== -1) written.add(name.slice(colon + 1));
+		}
+	}
 	return run(
 		{
 			target: element,
 			name: null,
 			markers: new Set(),
 			// a prefixed attribute's records (xlink:href) carry its local name
-			written: new Set(
-				[...names()].flatMap((name) =>
-					!name.startsWith(markerPrefix()) && name.includes(':')
-						? [name, name.slice(name.indexOf(':') + 1)]
-						: [name],
-				),
-			),
+			written,
 			records: new Map(),
 		},
 		callback,
@@ -891,12 +894,17 @@ export default class MutationObserverModule extends Module<DocumentClient> {
 					typeof filter[Symbol.iterator] === 'function'
 				) {
 					const names = Array.from(filter, String);
-					const expanded = [
-						...names,
-						...names.map((name) => markerPrefix() + name),
-					];
+					const n = names.length;
+					const prefix = markerPrefix();
+					const expanded: string[] = new Array(n * 2);
+					for (let i = 0; i < n; i++) {
+						const name = names[i];
+						expanded[i] = name;
+						expanded[n + i] = prefix + name;
+					}
 					if (client.obfuscateAttrName) {
-						for (const name of names) {
+						for (let i = 0; i < n; i++) {
+							const name = names[i];
 							const obf = client.obfuscateAttrName(name);
 							if (obf !== name) expanded.push(obf);
 						}
