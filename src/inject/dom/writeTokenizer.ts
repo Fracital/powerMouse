@@ -55,15 +55,31 @@ function isRawTextTag(tag: string): boolean {
 	}
 }
 
-const isSpace = (c: string) =>
-	c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
-const isAlpha = (c: string) => {
-	const code = c.charCodeAt(0);
-	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-};
+const isSpaceCode = (c: number) =>
+	c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+const isAlphaCode = (c: number) =>
+	(c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 // what may follow an end tag name for the tag to count (`</scriptx` is text)
-const endsName = (c: string | undefined) =>
-	c === undefined || isSpace(c) || c === '/' || c === '>';
+const endsNameCode = (c: number) =>
+	c !== c || isSpaceCode(c) || c === 47 || c === 62;
+
+function readRawTextTag(text: string, start: number, end: number): string {
+	const len = end - start;
+	if (len < 3 || len > 9 || len === 4) return '';
+	const c0 = text.charCodeAt(start) | 32;
+	if (
+		c0 !== 115 && // s
+		c0 !== 120 && // x
+		c0 !== 105 && // i
+		c0 !== 110 && // n
+		c0 !== 116 && // t
+		c0 !== 112 // p
+	) {
+		return '';
+	}
+	const tag = text.slice(start, end).toLowerCase();
+	return isRawTextTag(tag) ? tag : '';
+}
 
 function startsWithIgnoreCase(text: string, at: number, what: string) {
 	return text.slice(at, at + what.length).toLowerCase() === what;
@@ -93,7 +109,7 @@ export function completeLength(text: string): number {
 	// the state after the tag just closed by `>`: a raw text element's start
 	// tag switches the tokenizer (plaintext never switches back: held whole)
 	const afterTag = (): State | null => {
-		if (endTag || !isRawTextTag(tagName)) return State.Data;
+		if (endTag || !tagName) return State.Data;
 		if (tagName === 'plaintext') return null;
 		rawTag = tagName;
 		escaped = false;
@@ -102,7 +118,7 @@ export function completeLength(text: string): number {
 	};
 
 	while (i < n) {
-		const c = text[i];
+		const c = text.charCodeAt(i);
 		switch (state) {
 			case State.Data: {
 				const next = text.indexOf('<', i);
@@ -113,44 +129,44 @@ export function completeLength(text: string): number {
 				break;
 			}
 			case State.TagOpen:
-				if (c === '!') {
+				if (c === 33) {
 					state = State.MarkupDeclarationOpen;
 					i++;
-				} else if (c === '/') {
+				} else if (c === 47) {
 					state = State.EndTagOpen;
 					i++;
-				} else if (isAlpha(c)) {
+				} else if (isAlphaCode(c)) {
 					state = State.TagName;
 					tagStart = i;
 					tagName = '';
 					endTag = false;
-				} else if (c === '?') {
+				} else if (c === 63) {
 					state = State.BogusComment;
 					i++;
 				} else state = State.Data;
 				break;
 			case State.EndTagOpen:
-				if (isAlpha(c)) {
+				if (isAlphaCode(c)) {
 					state = State.TagName;
 					tagStart = i;
 					tagName = '';
 					endTag = true;
-				} else if (c === '>') {
+				} else if (c === 62) {
 					state = State.Data;
 					i++;
 				} else state = State.BogusComment;
 				break;
 			case State.TagName:
-				if (isSpace(c)) {
-					if (!endTag) tagName = text.slice(tagStart, i).toLowerCase();
+				if (isSpaceCode(c)) {
+					if (!endTag) tagName = readRawTextTag(text, tagStart, i);
 					state = State.BeforeAttributeName;
 					i++;
-				} else if (c === '/') {
-					if (!endTag) tagName = text.slice(tagStart, i).toLowerCase();
+				} else if (c === 47) {
+					if (!endTag) tagName = readRawTextTag(text, tagStart, i);
 					state = State.SelfClosingStartTag;
 					i++;
-				} else if (c === '>') {
-					if (!endTag) tagName = text.slice(tagStart, i).toLowerCase();
+				} else if (c === 62) {
+					if (!endTag) tagName = readRawTextTag(text, tagStart, i);
 					i++;
 					const next = afterTag();
 					if (next === null) return anchor;
@@ -160,11 +176,11 @@ export function completeLength(text: string): number {
 				}
 				break;
 			case State.BeforeAttributeName:
-				if (isSpace(c)) i++;
-				else if (c === '/') {
+				if (isSpaceCode(c)) i++;
+				else if (c === 47) {
 					state = State.SelfClosingStartTag;
 					i++;
-				} else if (c === '>') {
+				} else if (c === 62) {
 					i++;
 					const next = afterTag();
 					if (next === null) return anchor;
@@ -172,22 +188,22 @@ export function completeLength(text: string): number {
 				} else state = State.AttributeName;
 				break;
 			case State.AttributeName:
-				if (isSpace(c) || c === '/' || c === '>')
+				if (isSpaceCode(c) || c === 47 || c === 62)
 					state = State.AfterAttributeName;
-				else if (c === '=') {
+				else if (c === 61) {
 					state = State.BeforeAttributeValue;
 					i++;
 				} else i++;
 				break;
 			case State.AfterAttributeName:
-				if (isSpace(c)) i++;
-				else if (c === '/') {
+				if (isSpaceCode(c)) i++;
+				else if (c === 47) {
 					state = State.SelfClosingStartTag;
 					i++;
-				} else if (c === '=') {
+				} else if (c === 61) {
 					state = State.BeforeAttributeValue;
 					i++;
-				} else if (c === '>') {
+				} else if (c === 62) {
 					i++;
 					const next = afterTag();
 					if (next === null) return anchor;
@@ -195,27 +211,30 @@ export function completeLength(text: string): number {
 				} else state = State.AttributeName;
 				break;
 			case State.BeforeAttributeValue:
-				if (isSpace(c)) i++;
-				else if (c === '"' || c === "'") {
-					quote = c;
+				if (isSpaceCode(c)) i++;
+				else if (c === 34 || c === 39) {
+					quote = c === 34 ? '"' : "'";
 					state = State.AttributeValueQuoted;
 					i++;
-				} else if (c === '>') {
+				} else if (c === 62) {
 					i++;
 					const next = afterTag();
 					if (next === null) return anchor;
 					state = next;
 				} else state = State.AttributeValueUnquoted;
 				break;
-			case State.AttributeValueQuoted:
-				if (c === quote) state = State.AfterAttributeValueQuoted;
-				i++;
+			case State.AttributeValueQuoted: {
+				const end = text.indexOf(quote, i);
+				if (end === -1) return anchor;
+				state = State.AfterAttributeValueQuoted;
+				i = end + 1;
 				break;
+			}
 			case State.AttributeValueUnquoted:
-				if (isSpace(c)) {
+				if (isSpaceCode(c)) {
 					state = State.BeforeAttributeName;
 					i++;
-				} else if (c === '>') {
+				} else if (c === 62) {
 					i++;
 					const next = afterTag();
 					if (next === null) return anchor;
@@ -223,13 +242,13 @@ export function completeLength(text: string): number {
 				} else i++;
 				break;
 			case State.AfterAttributeValueQuoted:
-				if (isSpace(c)) {
+				if (isSpaceCode(c)) {
 					state = State.BeforeAttributeName;
 					i++;
-				} else if (c === '/') {
+				} else if (c === 47) {
 					state = State.SelfClosingStartTag;
 					i++;
-				} else if (c === '>') {
+				} else if (c === 62) {
 					i++;
 					const next = afterTag();
 					if (next === null) return anchor;
@@ -237,7 +256,7 @@ export function completeLength(text: string): number {
 				} else state = State.BeforeAttributeName;
 				break;
 			case State.SelfClosingStartTag:
-				if (c === '>') {
+				if (c === 62) {
 					i++;
 					const next = afterTag();
 					if (next === null) return anchor;
@@ -269,7 +288,7 @@ export function completeLength(text: string): number {
 				break;
 			}
 			case State.BogusComment:
-				if (c === '>') state = State.Data;
+				if (c === 62) state = State.Data;
 				i++;
 				break;
 			case State.Comment: {
@@ -302,7 +321,7 @@ export function completeLength(text: string): number {
 				break;
 			}
 			case State.RawText: {
-				if (c !== '<') {
+				if (c !== 60) {
 					if (rawTag === 'script' && escaped) {
 						const nextLt = text.indexOf('<', i);
 						const nextEnd = text.indexOf('-->', i);
@@ -332,7 +351,7 @@ export function completeLength(text: string): number {
 						escaped &&
 						!doubleEscaped &&
 						startsWithIgnoreCase(text, i, '<script') &&
-						endsName(text[i + 7])
+						endsNameCode(text.charCodeAt(i + 7))
 					) {
 						doubleEscaped = true;
 						i += 7;
@@ -341,7 +360,7 @@ export function completeLength(text: string): number {
 				}
 				if (
 					startsWithIgnoreCase(text, i, '</' + rawTag) &&
-					endsName(text[i + 2 + rawTag.length])
+					endsNameCode(text.charCodeAt(i + 2 + rawTag.length))
 				) {
 					if (doubleEscaped) {
 						// `</script>` inside the double escape is script text
