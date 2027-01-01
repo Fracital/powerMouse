@@ -955,11 +955,12 @@ export class VirtualEventTarget {
 		if (!list) return;
 		const capture =
 			typeof options === 'boolean' ? options : Boolean(options?.capture);
+		const dedup = LISTENER_DEDUP_INDEX.get(list);
+		if (dedup && !(capture ? dedup.cap : dedup.bub).has(listener)) return;
 		for (let i = 0; i < list.length; i++) {
 			if (list[i].listener === listener && list[i].capture === capture) {
 				list[i].removed = true;
 				list.splice(i, 1);
-				const dedup = LISTENER_DEDUP_INDEX.get(list);
 				if (dedup) {
 					(capture ? dedup.cap : dedup.bub).delete(listener);
 				}
@@ -1043,12 +1044,17 @@ export class VirtualEventTarget {
 		let list = byType?.get(key);
 		if (fn === null) {
 			if (list) {
-				for (let i = list.length - 1; i >= 0; i--) {
-					if (list[i].handlerKey === key) {
-						list[i].removed = true;
-						list.splice(i, 1);
+				let write = 0;
+				for (let i = 0; i < list.length; i++) {
+					const entry = list[i];
+					if (entry.handlerKey === key) {
+						entry.removed = true;
+					} else {
+						if (write !== i) list[write] = entry;
+						write++;
 					}
 				}
+				if (write !== list.length) list.length = write;
 				if (list.length === 0 && byType) {
 					LISTENER_DEDUP_INDEX.delete(list);
 					byType.delete(key);

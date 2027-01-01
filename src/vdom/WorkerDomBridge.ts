@@ -1077,11 +1077,16 @@ export class BridgeDataTransferItemList {
 	/** @internal */
 	_deleteString(format?: string): void {
 		if (format === undefined) {
-			for (let i = this._items.length - 1; i >= 0; i--) {
-				if (this._items[i].kind === 'string') {
-					this._items.splice(i, 1);
+			const items = this._items;
+			let write = 0;
+			for (let i = 0; i < items.length; i++) {
+				const it = items[i];
+				if (it.kind !== 'string') {
+					if (write !== i) items[write] = it;
+					write++;
 				}
 			}
+			if (write !== items.length) items.length = write;
 			return;
 		}
 		const mime = normalizeDataTransferFormat(format);

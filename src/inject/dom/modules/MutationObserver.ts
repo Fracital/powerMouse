@@ -893,20 +893,40 @@ export default class MutationObserverModule extends Module<DocumentClient> {
 					filter !== null &&
 					typeof filter[Symbol.iterator] === 'function'
 				) {
-					const names = Array.from(filter, String);
-					const n = names.length;
 					const prefix = markerPrefix();
-					const expanded: string[] = new Array(n * 2);
-					for (let i = 0; i < n; i++) {
-						const name = names[i];
-						expanded[i] = name;
-						expanded[n + i] = prefix + name;
-					}
-					if (client.obfuscateAttrName) {
+					const obfFn = client.obfuscateAttrName;
+					let expanded: string[];
+					if (Array.isArray(filter)) {
+						const n = filter.length;
+						expanded = new Array(n * 2);
+						for (let i = 0; i < n; i++) {
+							const raw = filter[i];
+							const name = typeof raw === 'string' ? raw : String(raw);
+							expanded[i] = name;
+							expanded[n + i] = prefix + name;
+						}
+						if (obfFn) {
+							for (let i = 0; i < n; i++) {
+								const name = expanded[i];
+								const obf = obfFn(name);
+								if (obf !== name) expanded.push(obf);
+							}
+						}
+					} else {
+						const names = Array.from(filter, String);
+						const n = names.length;
+						expanded = new Array(n * 2);
 						for (let i = 0; i < n; i++) {
 							const name = names[i];
-							const obf = client.obfuscateAttrName(name);
-							if (obf !== name) expanded.push(obf);
+							expanded[i] = name;
+							expanded[n + i] = prefix + name;
+						}
+						if (obfFn) {
+							for (let i = 0; i < n; i++) {
+								const name = names[i];
+								const obf = obfFn(name);
+								if (obf !== name) expanded.push(obf);
+							}
 						}
 					}
 					copy.attributeFilter = expanded;

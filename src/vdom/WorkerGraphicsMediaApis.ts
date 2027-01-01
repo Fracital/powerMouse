@@ -811,11 +811,16 @@ function trackNativeWebGLContext(
 ): void {
 	if (!nativeCtx || typeof nativeCtx !== 'object') return;
 	const ctxObj = nativeCtx as object;
-	for (let i = activeWebGLContextPool.length - 1; i >= 0; i--) {
+	let poolWrite = 0;
+	for (let i = 0; i < activeWebGLContextPool.length; i++) {
 		const item = activeWebGLContextPool[i];
-		if (item.lost || !item.ref.deref()) {
-			activeWebGLContextPool.splice(i, 1);
+		if (!item.lost && item.ref.deref()) {
+			if (poolWrite !== i) activeWebGLContextPool[poolWrite] = item;
+			poolWrite++;
 		}
+	}
+	if (poolWrite !== activeWebGLContextPool.length) {
+		activeWebGLContextPool.length = poolWrite;
 	}
 	let entry = webGLContextPoolEntryMap.get(ctxObj);
 	if (entry && !entry.lost) {

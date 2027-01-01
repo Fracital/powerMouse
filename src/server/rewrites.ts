@@ -8606,14 +8606,30 @@ export function registerRewrites(
 		});
 		// where each handler's start tag ends, which V8 counts its positions
 		// from (the place handlerPlace finds in the page)
-		const endSet = new Set<number>();
+		const ends: number[] = [];
+		let lastEnd = -Infinity;
+		let needSort = false;
 		for (let i = 0; i < handlers.length; i++) {
 			const places = handlers[i][3];
 			for (let j = 0; j < places.length; j++) {
-				endSet.add(places[j][1]);
+				const tagEnd = places[j][1];
+				if (tagEnd === lastEnd) continue;
+				if (tagEnd < lastEnd) needSort = true;
+				ends.push(tagEnd);
+				lastEnd = tagEnd;
 			}
 		}
-		const ends = Array.from(endSet).sort((a, b) => a - b);
+		if (needSort) {
+			ends.sort((a, b) => a - b);
+			let write = 1;
+			for (let i = 1; i < ends.length; i++) {
+				if (ends[i] !== ends[write - 1]) {
+					if (write !== i) ends[write] = ends[i];
+					write++;
+				}
+			}
+			ends.length = write;
+		}
 		const tagPlaces = new Map<number, [number, number]>();
 		{
 			let [lines, lineStart] = [at[0], -at[1]];
