@@ -68,30 +68,31 @@ export interface VirtualWindowHierarchy {
 	dispose(): void;
 }
 
+const PARSED_ORIGIN_CACHE_MAX = 256;
+const PARSED_ORIGIN_CACHE = new Map<string, string>();
+
 function normalizeOrigin(origin: string): string {
 	if (!origin || origin === 'null') return 'null';
+	const cached = PARSED_ORIGIN_CACHE.get(origin);
+	if (cached !== undefined) return cached;
 	try {
-		return new URL(origin).origin;
+		const normalized = new URL(origin).origin;
+		if (normalized && normalized !== 'null') {
+			if (PARSED_ORIGIN_CACHE.size >= PARSED_ORIGIN_CACHE_MAX) {
+				const oldest = PARSED_ORIGIN_CACHE.keys().next().value;
+				if (oldest !== undefined) PARSED_ORIGIN_CACHE.delete(oldest);
+			}
+			PARSED_ORIGIN_CACHE.set(origin, normalized);
+		}
+		return normalized;
 	} catch {
 		return origin;
 	}
 }
 
-function parseTargetOrigin(targetOrigin: string): {
-	kind: 'wildcard' | 'same-origin' | 'origin';
-	origin: string;
-} {
-	if (typeof targetOrigin !== 'string' || targetOrigin.length === 0) {
-		throw new SyntaxError(
-			`Failed to execute 'postMessage': Invalid target origin '${String(targetOrigin)}'.`,
-		);
-	}
-	if (targetOrigin === '*') {
-		return { kind: 'wildcard', origin: '*' };
-	}
-	if (targetOrigin === '/') {
-		return { kind: 'same-origin', origin: '/' };
-	}
+function resolveOriginTarget(targetOrigin: string): string {
+	const cached = PARSED_ORIGIN_CACHE.get(targetOrigin);
+	if (cached !== undefined) return cached;
 	let parsed: URL;
 	try {
 		parsed = new URL(targetOrigin);
@@ -105,7 +106,12 @@ function parseTargetOrigin(targetOrigin: string): {
 			`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
 		);
 	}
-	return { kind: 'origin', origin: parsed.origin };
+	if (PARSED_ORIGIN_CACHE.size >= PARSED_ORIGIN_CACHE_MAX) {
+		const oldest = PARSED_ORIGIN_CACHE.keys().next().value;
+		if (oldest !== undefined) PARSED_ORIGIN_CACHE.delete(oldest);
+	}
+	PARSED_ORIGIN_CACHE.set(targetOrigin, parsed.origin);
+	return parsed.origin;
 }
 
 export class VirtualFrameProxy {
@@ -113,7 +119,7 @@ export class VirtualFrameProxy {
 	readonly origin: string;
 
 	private readonly normalizedPeerOrigin: string;
-	private readonly localOrigin: string | null;
+	private readonly normalizedLocalOrigin: string;
 	private port: FramePortLike | null;
 	private _parent: VirtualFrameProxy | null;
 	private readonly childFrames: VirtualFrameProxy[] = [];
@@ -127,7 +133,10 @@ export class VirtualFrameProxy {
 		this.frameId = options.frameId;
 		this.origin = options.origin;
 		this.normalizedPeerOrigin = normalizeOrigin(options.origin);
-		this.localOrigin = options.localOrigin ?? null;
+		this.normalizedLocalOrigin =
+			options.localOrigin !== null && options.localOrigin !== undefined
+				? normalizeOrigin(options.localOrigin)
+				: 'null';
 		this.port = options.port ?? null;
 		this._parent = options.parent ?? null;
 		this.onLocalDispatch = options.onLocalDispatch;
@@ -201,25 +210,30 @@ export class VirtualFrameProxy {
 		targetOrigin: string,
 		transfer?: Transferable[],
 	): void {
-		const parsed = parseTargetOrigin(targetOrigin);
-		if (this._closed) return;
-
-		if (parsed.kind === 'origin') {
+		if (typeof targetOrigin !== 'string' || targetOrigin.length === 0) {
+			throw new SyntaxError(
+				`Failed to execute 'postMessage': Invalid target origin '${String(targetOrigin)}'.`,
+			);
+		}
+		if (targetOrigin === '*') {
+			if (this._closed) return;
+		} else if (targetOrigin === '/') {
+			if (this._closed) return;
 			if (
+				this.normalizedLocalOrigin === 'null' ||
 				this.normalizedPeerOrigin === 'null' ||
-				parsed.origin !== this.normalizedPeerOrigin
+				this.normalizedLocalOrigin !== this.normalizedPeerOrigin
 			) {
-				// Silent drop on targetOrigin mismatch per the HTML spec.
 				return;
 			}
-		} else if (parsed.kind === 'same-origin') {
-			const normalizedLocal =
-				this.localOrigin !== null ? normalizeOrigin(this.localOrigin) : 'null';
+		} else {
+			const resolvedOrigin = resolveOriginTarget(targetOrigin);
+			if (this._closed) return;
 			if (
-				normalizedLocal === 'null' ||
 				this.normalizedPeerOrigin === 'null' ||
-				normalizedLocal !== this.normalizedPeerOrigin
+				resolvedOrigin !== this.normalizedPeerOrigin
 			) {
+				// Silent drop on targetOrigin mismatch per the HTML spec.
 				return;
 			}
 		}
