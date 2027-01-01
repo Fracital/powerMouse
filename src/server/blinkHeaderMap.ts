@@ -105,19 +105,11 @@ const hashes = new Map<string, number>();
 /** DeprecatedCaseFoldingHash of a field name (ASCII), as WTF keeps it */
 export function blinkHeaderHash(name: string): number {
 	const direct = hashes.get(name);
-	if (direct !== undefined) {
-		hashes.delete(name);
-		hashes.set(name, direct);
-		return direct;
-	}
+	if (direct !== undefined) return direct;
 	const lower = name.toLowerCase();
 	if (lower !== name) {
 		const cached = hashes.get(lower);
-		if (cached !== undefined) {
-			hashes.delete(lower);
-			hashes.set(lower, cached);
-			return cached;
-		}
+		if (cached !== undefined) return cached;
 	}
 	let result: number;
 	// a single code unit is read differently (ReadSmall folds one unit)
@@ -168,11 +160,7 @@ export function blinkHeaderMapOrder(names: string[]): string[] {
 	if (names.length <= 1) return names;
 	const key = names.join('\0');
 	const cached = orderCache.get(key);
-	if (cached !== undefined) {
-		orderCache.delete(key);
-		orderCache.set(key, cached);
-		return cached;
-	}
+	if (cached !== undefined) return cached;
 	let table: (string | undefined)[] = new Array(8);
 	let count = 0;
 	for (let i = 0; i < names.length; i++) {
