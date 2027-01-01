@@ -20,6 +20,11 @@ export interface Dom {
 	closest(element: Element, selector: string): Element | null;
 	text(element: Element): string;
 	attributes(element: Element): [string, string][];
+	hasAttrMatch?(
+		element: Element,
+		nameTest: (name: string) => boolean,
+		valueTest: ((value: string) => boolean) | null,
+	): boolean;
 	computed(element: Element, pseudo: string | null, property: string): string;
 	xpath(expression: string, context: Node): Element[];
 	remove(element: Element): void;
@@ -65,8 +70,29 @@ function select(selector: string): Step {
 	const sibling = /^\s*[+~]/.test(selector);
 	return (nodes, dom) => {
 		if (nodes === null) return dom.queryAll(dom.document, selector);
+		const len = nodes.length;
+		if (len === 0) return [];
+		if (len === 1) {
+			const node = nodes[0]!;
+			try {
+				if (sibling) {
+					const parent = dom.parent(node);
+					if (!parent) return [];
+					const place = dom.queryAll(parent, ':scope > *').indexOf(node) + 1;
+					return dom.queryAll(
+						parent,
+						`:scope > :nth-child(${place}) ${selector}`,
+					);
+				}
+				return dom.queryAll(node, relative ? `:scope ${selector}` : selector);
+			} catch (error) {
+				// not a selector this browser takes
+				return [];
+			}
+		}
 		const out = new Set<Element>();
-		for (const node of nodes)
+		for (let i = 0; i < len; i++) {
+			const node = nodes[i]!;
 			try {
 				let found: Element[];
 				if (sibling) {
@@ -82,10 +108,11 @@ function select(selector: string): Step {
 						node,
 						relative ? `:scope ${selector}` : selector,
 					);
-				for (const element of found) out.add(element);
+				for (let j = 0; j < found.length; j++) out.add(found[j]!);
 			} catch (error) {
 				// not a selector this browser takes
 			}
+		}
 		return [...out];
 	};
 }
@@ -120,14 +147,15 @@ function matchesAttr(arg: string): Step {
 	const name = testOf(unquote(split[1].trim()), true);
 	const value =
 		split[2] === undefined ? null : testOf(unquote(split[2].trim()), true);
-	return filtering((element, dom) =>
-		dom
-			.attributes(element)
-			.some(
-				([attribute, text]) =>
-					name(attribute) && (value === null || value(text)),
-			),
-	);
+	return filtering((element, dom) => {
+		if (dom.hasAttrMatch) return dom.hasAttrMatch(element, name, value);
+		const attrs = dom.attributes(element);
+		for (let i = 0; i < attrs.length; i++) {
+			const [attribute, text] = attrs[i]!;
+			if (name(attribute) && (value === null || value(text))) return true;
+		}
+		return false;
+	});
 }
 
 function upward(arg: string): Step {
@@ -313,6 +341,7 @@ export function proceduralRunner(
 			start = semi + 1;
 		}
 	};
+	let csPassActive = false;
 	let csPassCache: Map<Element, CSSStyleDeclaration> | null = null;
 	const dom: Dom = {
 		document,
@@ -328,15 +357,34 @@ export function proceduralRunner(
 			(Reflect.apply(natives.getAttributeNames, element, []) as string[]).map(
 				(name) => [name, attribute(element, name) ?? ''],
 			),
+		hasAttrMatch: (element, nameTest, valueTest) => {
+			const names = Reflect.apply(
+				natives.getAttributeNames,
+				element,
+				[],
+			) as string[];
+			for (let i = 0; i < names.length; i++) {
+				const attrName = names[i]!;
+				if (!nameTest(attrName)) continue;
+				if (valueTest === null || valueTest(attribute(element, attrName) ?? ''))
+					return true;
+			}
+			return false;
+		},
 		computed: (element, pseudo, property) => {
-			if (!pseudo && csPassCache) {
-				let cs = csPassCache.get(element);
+			if (!pseudo && csPassActive) {
+				let cache = csPassCache;
+				if (!cache) {
+					cache = new Map();
+					csPassCache = cache;
+				}
+				let cs = cache.get(element);
 				if (!cs) {
 					cs = Reflect.apply(natives.getComputedStyle, global, [
 						element,
 						null,
 					]) as CSSStyleDeclaration;
-					csPassCache.set(element, cs);
+					cache.set(element, cs);
 				}
 				return Reflect.apply(natives.getPropertyValue, cs, [
 					property,
@@ -393,9 +441,11 @@ export function proceduralRunner(
 	const handled = new LazyWeakSet<Element>();
 	return () => {
 		// Two-phase read-then-write pass: collect all matches with a shared
-		// getComputedStyle cache before applying any DOM/style mutations so
-		// multiple procedural filters do not thrash layout.
-		csPassCache = new Map();
+		// getComputedStyle cache (allocated lazily on the first non-pseudo
+		// lookup) before applying any DOM/style mutations so multiple
+		// procedural filters do not thrash layout.
+		csPassActive = true;
+		csPassCache = null;
 		const pending: { filter: CompiledFilter; element: Element }[] = [];
 		try {
 			for (const filter of filters) {
@@ -412,6 +462,7 @@ export function proceduralRunner(
 				}
 			}
 		} finally {
+			csPassActive = false;
 			csPassCache = null;
 		}
 		for (let i = 0; i < pending.length; i++) {
