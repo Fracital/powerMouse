@@ -474,11 +474,21 @@ export default class StorageModule extends Module<DocumentClient> {
 			// It has no answer the page reads: the worker tells the bundle's
 			// document when it landed (STORAGE_LANDED). One too long for a URL,
 			// or one the browser refuses, is a fetch with a body, as before.
-			const url = routeOf(directory);
-			for (const [name, value] of Object.entries(operation))
-				url.searchParams.set(name, value);
-			url.searchParams.set('args', client.codec.encode(JSON.stringify(args)));
-			if (beaconInURL(url.href)) {
+			let query = '';
+			for (const name in operation) {
+				if (Object.hasOwn(operation, name)) {
+					query +=
+						(query ? '&' : '?') +
+						encodeURIComponent(name) +
+						'=' +
+						encodeURIComponent(operation[name]);
+				}
+			}
+			query +=
+				(query ? '&' : '?') +
+				'args=' +
+				encodeURIComponent(client.codec.encode(JSON.stringify(args)));
+			if (beaconInURL(routeOf(directory).href + query)) {
 				const timer = nativeSetTimeout(
 					() => shadow.beacons.get(seq)?.(true),
 					LANDED_WAIT_MS,
