@@ -364,24 +364,27 @@ export async function extensionApi(
 				value = undefined;
 				break;
 			}
-			case 'commands':
+			case 'commands': {
 				// commands.getAll: the manifest's commands with the shortcuts they run on now
-				value = (await registry.commands())
-					.filter(
-						(command) =>
-							command.id === id &&
-							(command.name in (registry.get(id)?.manifest.commands ?? {}) ||
-								!!command.shortcut),
-					)
-					.map(({ name, shortcut }) => ({
+				const extCommands = registry.get(id)?.manifest.commands;
+				const allCommands = await registry.commands();
+				const out: { description: string; name: string; shortcut: string }[] =
+					[];
+				for (let i = 0; i < allCommands.length; i++) {
+					const command = allCommands[i];
+					if (command.id !== id) continue;
+					const { name, shortcut } = command;
+					if (!((extCommands && name in extCommands) || shortcut)) continue;
+					out.push({
 						// (the manifest's words: '' for an action command with none)
-						description: String(
-							registry.get(id)?.manifest.commands?.[name]?.description ?? '',
-						),
+						description: String(extCommands?.[name]?.description ?? ''),
 						name,
 						shortcut,
-					}));
+					});
+				}
+				value = out;
 				break;
+			}
 			case 'icon':
 				// setIcon's path: the file, which the runtime decodes (an
 				// extension page reads its own files; the host cannot route one)

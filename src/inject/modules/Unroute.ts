@@ -1037,7 +1037,13 @@ export default class UnrouteModule extends Module<Client> {
 						undefined,
 						true,
 					);
-					args = REPORT_KEYS.map((key) => report[key]);
+					args = [
+						report.message,
+						report.filename,
+						report.lineno,
+						report.colno,
+						report.error,
+					];
 				}
 				return Reflect.apply(handler, global, args);
 			};
@@ -1675,15 +1681,12 @@ export default class UnrouteModule extends Module<Client> {
 				]);
 				return clean(result);
 			}
-			return (
-				unrouteText(moduleClient, header(error)) +
-				shown
-					.map(
-						(site, index) =>
-							`\n    at ${placedFrame(site, cleanFrame(unnamed(String(site)), index, shown), index, shown)}`,
-					)
-					.join('')
-			);
+			let formatted = unrouteText(moduleClient, header(error));
+			for (let index = 0; index < shown.length; index++) {
+				const site = shown[index];
+				formatted += `\n    at ${placedFrame(site, cleanFrame(unnamed(String(site)), index, shown), index, shown)}`;
+			}
+			return formatted;
 		};
 
 		// V8 reads the formatter off the realm's own Error, and natively the

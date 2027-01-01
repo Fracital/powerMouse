@@ -566,10 +566,15 @@ export default async function createServer(
 	);
 	const keys = (await store.getAllKeys(range)) as string[];
 	const records = (await store.getAll(range)) as AddressRecord[];
-	const rows = keys
-		.map((key, i) => ({ key, at: records[i]?.at ?? 0 }))
-		.filter(({ key }) => isAddressSegment(key, scopeKey.length))
-		.sort((a, b) => a.at - b.at);
+	const rows: { key: string; at: number }[] = [];
+	const prefixLen = scopeKey.length;
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		if (isAddressSegment(key, prefixLen)) {
+			rows.push({ key, at: records[i]?.at ?? 0 });
+		}
+	}
+	rows.sort((a, b) => a.at - b.at);
 	for (const { key } of rows.slice(0, Math.max(0, rows.length - ADDRESS_ROWS)))
 		await store.delete(key);
 
