@@ -173,6 +173,49 @@ const HOST_TEXT_DECODER_UTF8 =
 	typeof globalThis.TextDecoder === 'function'
 		? new globalThis.TextDecoder('utf-8')
 		: null;
+const HOST_TEXT_DECODER_UTF8_KEEP_BOM =
+	typeof globalThis.TextDecoder === 'function'
+		? new globalThis.TextDecoder('utf-8', { ignoreBOM: true })
+		: null;
+
+function splitTrailingUtf8(bytes: Uint8Array, start: number): number {
+	const len = bytes.byteLength;
+	if (len <= start || bytes[len - 1] < 0x80) return len;
+	const minPos = Math.max(start, len - 3);
+	for (let p = len - 1; p >= minPos; p--) {
+		const b0 = bytes[p];
+		if (b0 < 0x80) return len;
+		if (b0 < 0xc2) continue;
+		if (b0 > 0xf4) return len;
+		const rem = len - p;
+		if (b0 <= 0xdf) {
+			return rem < 2 ? p : len;
+		}
+		if (b0 <= 0xef) {
+			if (rem >= 3) return len;
+			if (rem === 2) {
+				const b1 = bytes[p + 1];
+				const minB1 = b0 === 0xe0 ? 0xa0 : 0x80;
+				const maxB1 = b0 === 0xed ? 0x9f : 0xbf;
+				if (b1 < minB1 || b1 > maxB1) return len;
+			}
+			return p;
+		}
+		if (rem >= 4) return len;
+		if (rem >= 2) {
+			const b1 = bytes[p + 1];
+			const minB1 = b0 === 0xf0 ? 0x90 : 0x80;
+			const maxB1 = b0 === 0xf4 ? 0x8f : 0xbf;
+			if (b1 < minB1 || b1 > maxB1) return len;
+		}
+		if (rem === 3) {
+			const b2 = bytes[p + 2];
+			if (b2 < 0x80 || b2 > 0xbf) return len;
+		}
+		return p;
+	}
+	return len;
+}
 
 export class VirtualTextEncoder {
 	get [Symbol.toStringTag](): string {
@@ -384,14 +427,49 @@ export class VirtualTextDecoder {
 
 		try {
 			if (this.encoding === 'utf-8') {
-				if (
-					HOST_TEXT_DECODER_UTF8 &&
-					!stream &&
-					!this.fatal &&
-					!this.ignoreBOM &&
-					!this.#bomSeen
-				) {
-					return HOST_TEXT_DECODER_UTF8.decode(combined);
+				if (!this.fatal && HOST_TEXT_DECODER_UTF8_KEEP_BOM) {
+					if (!stream) {
+						if (!this.ignoreBOM && !this.#bomSeen && HOST_TEXT_DECODER_UTF8) {
+							return HOST_TEXT_DECODER_UTF8.decode(combined);
+						}
+						return HOST_TEXT_DECODER_UTF8_KEEP_BOM.decode(combined);
+					}
+					const len = combined.byteLength;
+					let start = 0;
+					if (!this.#bomSeen) {
+						if (len > 0 && len < 3) {
+							const matchesPrefix =
+								(len === 1 && combined[0] === 0xef) ||
+								(len === 2 && combined[0] === 0xef && combined[1] === 0xbb);
+							if (matchesPrefix) {
+								this.#pending = Array.from(combined);
+								return '';
+							}
+						}
+						if (
+							len >= 3 &&
+							combined[0] === 0xef &&
+							combined[1] === 0xbb &&
+							combined[2] === 0xbf
+						) {
+							this.#bomSeen = true;
+							if (!this.ignoreBOM) {
+								start = 3;
+							}
+						} else if (len > 0) {
+							this.#bomSeen = true;
+						}
+					}
+					const end = splitTrailingUtf8(combined, start);
+					if (end < len) {
+						this.#pending = Array.from(combined.subarray(end, len));
+					}
+					if (end === start) return '';
+					return HOST_TEXT_DECODER_UTF8_KEEP_BOM.decode(
+						start === 0 && end === len
+							? combined
+							: combined.subarray(start, end),
+					);
 				}
 				return this.#decodeUtf8(combined, stream);
 			}
@@ -1644,8 +1722,7 @@ export class VirtualBlob {
 			}
 		}
 
-		this.#bytes =
-			chunks.length === 1 ? chunks[0] : concatUint8Arrays(chunks);
+		this.#bytes = chunks.length === 1 ? chunks[0] : concatUint8Arrays(chunks);
 		const rawType = opts.type;
 		this.#type = rawType !== undefined ? normalizeMimeType(rawType) : '';
 	}
