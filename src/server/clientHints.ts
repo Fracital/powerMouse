@@ -225,36 +225,60 @@ export function parsePermissionsPolicy(
  * An iframe's `allow` attribute: features separated by semicolons, each
  * followed by its allowlist (`src` when none: the frame's own origin)
  */
+const isPolicyWs = (c: number): boolean =>
+	c === 32 ||
+	c === 9 ||
+	c === 10 ||
+	c === 13 ||
+	c === 12 ||
+	c === 11 ||
+	(c >= 128 && WS_RE.test(String.fromCharCode(c)));
+
 export function parseAllowAttribute(
 	value: string,
 	src: string,
 ): Map<string, Allowlist> {
 	const policy = new Map<string, Allowlist>();
-	if (!value) return policy;
-	for (const directive of value.split(';')) {
-		const trimmed = directive.trim();
-		if (!trimmed) continue;
-		const parts = trimmed.split(WS_RE);
-		const feature = parts[0];
-		const list: Allowlist = { all: false, self: false, origins: [] };
-		if (parts.length === 1) list.origins.push(src);
-		for (let i = 1; i < parts.length; i++) {
-			const item = parts[i];
-			let start = 0;
-			let end = item.length;
-			if (end > 0 && item.charCodeAt(0) === 39) start = 1;
-			if (end > start && item.charCodeAt(end - 1) === 39) end--;
-			const token =
-				start === 0 && end === item.length ? item : item.slice(start, end);
-			if (token === '*') list.all = true;
-			else if (token === 'src') list.origins.push(src);
-			else if (token === 'self') list.self = true;
-			else if (token !== 'none') {
-				const origin = originPattern(token);
-				if (origin) list.origins.push(origin);
+	const len = value.length;
+	if (!len) return policy;
+	let dStart = 0;
+	while (dStart < len) {
+		const semi = value.indexOf(';', dStart);
+		const dEnd = semi === -1 ? len : semi;
+		let pos = dStart;
+		while (pos < dEnd && isPolicyWs(value.charCodeAt(pos))) pos++;
+		if (pos < dEnd) {
+			let fEnd = pos;
+			while (fEnd < dEnd && !isPolicyWs(value.charCodeAt(fEnd))) fEnd++;
+			const feature = value.slice(pos, fEnd);
+			const list: Allowlist = { all: false, self: false, origins: [] };
+			let hasItem = false;
+			pos = fEnd;
+			while (pos < dEnd) {
+				while (pos < dEnd && isPolicyWs(value.charCodeAt(pos))) pos++;
+				if (pos >= dEnd) break;
+				let tEnd = pos;
+				while (tEnd < dEnd && !isPolicyWs(value.charCodeAt(tEnd))) tEnd++;
+				hasItem = true;
+				let start = pos;
+				let end = tEnd;
+				if (end > start && value.charCodeAt(start) === 39) start++;
+				if (end > start && value.charCodeAt(end - 1) === 39) end--;
+				const token = value.slice(start, end);
+				if (token === '*') list.all = true;
+				else if (token === 'src') list.origins.push(src);
+				else if (token === 'self') list.self = true;
+				else if (token !== 'none') {
+					const origin = originPattern(token);
+					if (origin) list.origins.push(origin);
+				}
+				pos = tEnd;
 			}
+			if (!hasItem) list.origins.push(src);
+			policy.set(feature.toLowerCase(), list);
 		}
-		policy.set(feature.toLowerCase(), list);
+		if (semi === -1) break;
+		dStart = semi + 1;
 	}
 	return policy;
 }
