@@ -5895,11 +5895,17 @@ export class VirtualCanvasRenderingContext2D {
 		const ch = this.canvas.height;
 		const clipMask = this._state.clipMask;
 		const globalAlpha = this._state.globalAlpha;
+		const m = this._state.matrix;
 		if (
 			this._state.globalCompositeOperation === 'source-over' &&
 			globalAlpha > 0 &&
 			globalAlpha <= 1 &&
-			isIdentity2D(this._state.matrix) &&
+			m[0] === 1 &&
+			m[1] === 0 &&
+			m[2] === 0 &&
+			m[3] === 1 &&
+			(m[4] | 0) === m[4] &&
+			(m[5] | 0) === m[5] &&
 			sw > 0 &&
 			sh > 0 &&
 			dw === sw &&
@@ -5911,10 +5917,12 @@ export class VirtualCanvasRenderingContext2D {
 			(dw | 0) === dw &&
 			(dh | 0) === dh
 		) {
-			const clipX0 = Math.max(0, -sx, -dx);
-			const clipY0 = Math.max(0, -sy, -dy);
-			const clipX1 = Math.min(sw, imgW - sx, cw - dx);
-			const clipY1 = Math.min(sh, imgH - sy, ch - dy);
+			const tdx = dx + m[4];
+			const tdy = dy + m[5];
+			const clipX0 = Math.max(0, -sx, -tdx);
+			const clipY0 = Math.max(0, -sy, -tdy);
+			const clipX1 = Math.min(sw, imgW - sx, cw - tdx);
+			const clipY1 = Math.min(sh, imgH - sy, ch - tdy);
 			if (clipX0 < clipX1 && clipY0 < clipY1) {
 				const dstBuf = this.canvas.getPixelBuffer();
 				if (srcBuf !== dstBuf) {
@@ -5937,7 +5945,7 @@ export class VirtualCanvasRenderingContext2D {
 							dstBuf.byteLength >>> 2,
 						);
 						let srcRowPx = (sy + clipY0) * imgW + (sx + clipX0);
-						let dstRowPx = (dy + clipY0) * cw + (dx + clipX0);
+						let dstRowPx = (tdy + clipY0) * cw + (tdx + clipX0);
 						if (globalAlpha === 1) {
 							for (let row = clipY0; row < clipY1; row++) {
 								for (let col = 0; col < copyW; col++) {
@@ -6051,7 +6059,7 @@ export class VirtualCanvasRenderingContext2D {
 						const srcStride = imgW * 4;
 						const dstStride = cw * 4;
 						let srcRowOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
-						let dstRowOff = (dy + clipY0) * dstStride + (dx + clipX0) * 4;
+						let dstRowOff = (tdy + clipY0) * dstStride + (tdx + clipX0) * 4;
 						for (let row = clipY0; row < clipY1; row++) {
 							let sOff = srcRowOff;
 							let dOff = dstRowOff;
