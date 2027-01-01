@@ -4906,16 +4906,20 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 		selector?: VirtualMediaStreamTrack | null,
 	): Promise<Map<string, Record<string, unknown>>> {
 		const report = new Map<string, Record<string, unknown>>();
+		let dataChannelsOpened = 0;
+		let dataChannelsClosed = 0;
+		const dcs = this.#dataChannels;
+		for (let i = 0; i < dcs.length; i++) {
+			const state = dcs[i].readyState;
+			if (state === 'open') dataChannelsOpened++;
+			else if (state === 'closed') dataChannelsClosed++;
+		}
 		report.set('peer-connection', {
 			type: 'peer-connection',
 			id: 'peer-connection',
 			timestamp: Date.now(),
-			dataChannelsOpened: this.#dataChannels.filter(
-				(c) => c.readyState === 'open',
-			).length,
-			dataChannelsClosed: this.#dataChannels.filter(
-				(c) => c.readyState === 'closed',
-			).length,
+			dataChannelsOpened,
+			dataChannelsClosed,
 		});
 		for (const dc of this.#dataChannels) {
 			const summary = dc._getStatsSummary();
