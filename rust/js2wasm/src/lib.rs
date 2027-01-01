@@ -12635,4 +12635,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave1692_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x1692_1692;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 347) + 1;
+			let b = (next() % 227) + 1;
+			let programs = [
+				format!("function cf1692_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 83 === 0) s += k; else continue; }} return s + {a}; }} cf1692_{i}({b});"),
+				format!("function cl1692_{i}(x = {a}) {{ let g = (y) => x * 83 + y + {b}; return g(84); }} cl1692_{i}();"),
+				format!("function tb1692_{i}() {{ let u = new Uint16Array([{a}, {b}]); try {{ if ({a} > 101) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb1692_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad1692_{i}() {{ let {{ w = {a} = {{ w: {b} /* trunc")
+				} else {
+					format!("function ds1692_{i}() {{ let {{ w, x }} = {{ w: {a}, x: {b} }}; let [y, z] = [w + 82, x + 83]; return y * z; }} ds1692_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w1692_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
