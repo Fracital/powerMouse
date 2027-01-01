@@ -9,6 +9,7 @@
  *   transparently falls back to the TypeScript implementation.
  */
 
+import { fastCanonicalOrigin } from '../urlShape';
 import type {
 	CSSRuleNode,
 	MediaQueryEnv,
@@ -483,6 +484,31 @@ function maybeTrimWasmInstance(ex: ScopedCssWasmExports): void {
 	}
 }
 
+function isSimpleRootRelativeUrl(raw: string): boolean {
+	const len = raw.length;
+	if (len === 0 || raw.charCodeAt(0) !== 47) return false;
+	if (len > 1 && raw.charCodeAt(1) === 47) return false;
+	let prevSlash = true;
+	for (let i = 1; i < len; i++) {
+		const c = raw.charCodeAt(i);
+		if (
+			c <= 0x20 ||
+			c >= 0x7f ||
+			c === 92 ||
+			c === 34 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 96
+		) {
+			return false;
+		}
+		if (c === 46 && prevSlash) return false;
+		prevSlash = c === 47;
+	}
+	return true;
+}
+
 function spliceUrlPatches(
 	bytes: Uint8Array,
 	patches: UrlPatch[],
@@ -495,6 +521,7 @@ function spliceUrlPatches(
 	if (patches.length === 0) {
 		return bytes.byteLength > 0 ? textDecoder.decode(bytes) : '';
 	}
+	const baseOrigin = baseUrl ? fastCanonicalOrigin(baseUrl) : null;
 	let out = '';
 	let cursor = 0;
 	for (let i = 0; i < patches.length; i++) {
@@ -505,7 +532,11 @@ function spliceUrlPatches(
 		const fn = p.isFont ? fontResolver : resolver;
 		let safe: string;
 		if (fn === defaultResolveUrl) {
-			safe = defaultResolveUrl(p.rawUrl, baseUrl);
+			const raw = p.rawUrl;
+			safe =
+				baseOrigin !== null && isSimpleRootRelativeUrl(raw)
+					? baseOrigin + raw
+					: defaultResolveUrl(raw, baseUrl);
 		} else {
 			const resolved = isUnsafeCssUrl(p.rawUrl)
 				? 'data:,'
