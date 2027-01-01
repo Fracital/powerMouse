@@ -1190,12 +1190,52 @@ function getFilteredSiblingMap(
 	return entry;
 }
 
+const scopePseudoCache = new WeakMap<ComplexSelector[], boolean>();
+
+function usesScopePseudo(selectors: ComplexSelector[]): boolean {
+	const cached = scopePseudoCache.get(selectors);
+	if (cached !== undefined) return cached;
+	let found = false;
+	for (let i = 0; i < selectors.length && !found; i++) {
+		const compounds = selectors[i].compounds;
+		for (let j = 0; j < compounds.length && !found; j++) {
+			const pseudos = compounds[j].pseudos;
+			for (let k = 0; k < pseudos.length; k++) {
+				const pseudo = pseudos[k];
+				if (pseudo.kind === 'scope') {
+					found = true;
+					break;
+				}
+				if (
+					(pseudo.kind === 'nth-child' || pseudo.kind === 'nth-last-child') &&
+					pseudo.of &&
+					usesScopePseudo(pseudo.of)
+				) {
+					found = true;
+					break;
+				}
+				if (
+					(pseudo.kind === 'not' ||
+						pseudo.kind === 'is' ||
+						pseudo.kind === 'where') &&
+					usesScopePseudo(pseudo.selectors)
+				) {
+					found = true;
+					break;
+				}
+			}
+		}
+	}
+	scopePseudoCache.set(selectors, found);
+	return found;
+}
+
 function elementFilteredIndexFromStart(
 	el: SelectorElement,
 	ofSelectors: ComplexSelector[],
 	scopeRoot?: SelectorElement | null,
 ): number {
-	if (!scopeRoot) {
+	if (!scopeRoot || !usesScopePseudo(ofSelectors)) {
 		const cache = getParentSiblingCache(el);
 		if (cache) {
 			const childNodes = (el.parentNode as ParentNodeLike).childNodes!;
@@ -1221,7 +1261,7 @@ function elementFilteredIndexFromEnd(
 	ofSelectors: ComplexSelector[],
 	scopeRoot?: SelectorElement | null,
 ): number {
-	if (!scopeRoot) {
+	if (!scopeRoot || !usesScopePseudo(ofSelectors)) {
 		const cache = getParentSiblingCache(el);
 		if (cache) {
 			const childNodes = (el.parentNode as ParentNodeLike).childNodes!;
