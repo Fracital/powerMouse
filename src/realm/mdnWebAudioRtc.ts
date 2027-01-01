@@ -4291,6 +4291,15 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 			this.#pendingLocalDescription = desc;
 			this.#setSignalingState('have-local-offer');
 		} else if (desc.type === 'answer') {
+			if (
+				this.#signalingState !== 'have-remote-offer' &&
+				this.#signalingState !== 'have-local-pranswer'
+			) {
+				throw new VirtualAudioRtcDOMException(
+					`Failed to set local answer sdp: Called in wrong state: ${this.#signalingState}`,
+					'InvalidStateError',
+				);
+			}
 			this.#currentLocalDescription = desc;
 			this.#pendingLocalDescription = null;
 			this.#currentRemoteDescription =
@@ -4393,6 +4402,16 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 	): VirtualRTCDataChannel {
 		this.#assertNotClosed();
 		const opts = options ?? {};
+		if (
+			opts.maxRetransmits !== undefined &&
+			opts.maxRetransmits !== null &&
+			opts.maxPacketLifeTime !== undefined &&
+			opts.maxPacketLifeTime !== null
+		) {
+			throw new TypeError(
+				'Both maxPacketLifeTime and maxRetransmits cannot be set.',
+			);
+		}
 		const id = opts.id ?? this.#nextChannelId++;
 		const channel = new VirtualRTCDataChannel(label, { ...opts, id });
 		this.#dataChannels.push(channel);
