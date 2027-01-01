@@ -4,6 +4,7 @@
 // until a page actually reads an API.
 
 import type { VirtualCookieJar } from '../realm/environment';
+import { fastCanonicalOrigin } from '../urlShape';
 import {
 	createVirtualMessageChannel,
 	SharedWorkerRegistry,
@@ -123,10 +124,15 @@ function resolveSafeUrlAndOrigin(
 	if (!origin) {
 		origin = parsedUrl ? parsedUrl.origin : 'https://example.invalid';
 	} else {
-		try {
-			origin = new URL(origin).origin;
-		} catch {
-			// Keep non-URL origin tokens such as "null" verbatim.
+		const fast = fastCanonicalOrigin(origin);
+		if (fast !== null) {
+			origin = fast;
+		} else {
+			try {
+				origin = new URL(origin).origin;
+			} catch {
+				// Keep non-URL origin tokens such as "null" verbatim.
+			}
 		}
 	}
 	return { url, origin };
