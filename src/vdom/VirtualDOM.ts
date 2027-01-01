@@ -12527,6 +12527,9 @@ export class VirtualHTMLFormControlsCollection implements Iterable<VirtualElemen
 		return 'HTMLFormControlsCollection';
 	}
 	private readonly _getItems: () => readonly VirtualElement[];
+	private _namedItemsRef: readonly VirtualElement[] | null = null;
+	private _namedMap: Map<string, VirtualElement | VirtualElement[]> | null =
+		null;
 	[index: number]: VirtualElement;
 	[name: string]: unknown;
 
@@ -12573,20 +12576,44 @@ export class VirtualHTMLFormControlsCollection implements Iterable<VirtualElemen
 		return idx < items.length ? items[idx] : null;
 	}
 
+	private _getNamedMap(
+		items: readonly VirtualElement[],
+	): Map<string, VirtualElement | VirtualElement[]> {
+		// _collectFormElements returns the exact same array reference until _layoutMutationVersion changes.
+		if (this._namedItemsRef === items && this._namedMap !== null) {
+			return this._namedMap;
+		}
+		const map = new Map<string, VirtualElement | VirtualElement[]>();
+		const add = (key: string, el: VirtualElement) => {
+			const prev = map.get(key);
+			if (prev === undefined) {
+				map.set(key, el);
+			} else if (Array.isArray(prev)) {
+				prev.push(el);
+			} else {
+				map.set(key, [prev, el]);
+			}
+		};
+		for (let i = 0; i < items.length; i++) {
+			const el = items[i];
+			const id = el.getAttribute('id');
+			const name = el.getAttribute('name');
+			if (id) add(id, el);
+			if (name && name !== id) add(name, el);
+		}
+		this._namedItemsRef = items;
+		this._namedMap = map;
+		return map;
+	}
+
 	namedItem(name: string): VirtualElement | VirtualRadioNodeList | null {
 		const key = String(name ?? '');
 		if (!key) return null;
 		const items = this._getItems();
-		const matches: VirtualElement[] = [];
-		for (let i = 0; i < items.length; i++) {
-			const el = items[i];
-			if (el.getAttribute('id') === key || el.getAttribute('name') === key) {
-				matches.push(el);
-			}
-		}
-		if (matches.length === 0) return null;
-		if (matches.length === 1) return matches[0];
-		return new VirtualRadioNodeList(matches);
+		const entry = this._getNamedMap(items).get(key);
+		if (entry === undefined) return null;
+		if (Array.isArray(entry)) return new VirtualRadioNodeList(entry);
+		return entry;
 	}
 
 	*[Symbol.iterator](): IterableIterator<VirtualElement> {
