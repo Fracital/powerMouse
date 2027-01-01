@@ -17479,8 +17479,9 @@ export class VirtualCanvasRenderingContext2D {
 		const rep = pat.repetition;
 		const repeatX = rep === 'repeat' || rep === 'repeat-x';
 		const repeatY = rep === 'repeat' || rep === 'repeat-y';
-		const patInv = pat._isIdentityTransform() ? null : pat._inverseFields();
-		if (!pat._isIdentityTransform() && !patInv) return false;
+		const isIdentityPat = pat._isIdentityTransform();
+		const patInv = isIdentityPat ? null : pat._inverseFields();
+		if (!isIdentityPat && !patInv) return false;
 		const xEnd = repeatX || patInv ? maxX : Math.min(maxX, sw - 1);
 		const yEnd = repeatY || patInv ? maxY : Math.min(maxY, sh - 1);
 		if (minX > xEnd || minY > yEnd) return true;
@@ -17507,35 +17508,57 @@ export class VirtualCanvasRenderingContext2D {
 		const maskX = sw - 1;
 		const pow2Y = (sh & (sh - 1)) === 0;
 		const maskY = sh - 1;
-		const sxStart = repeatX ? ((minX % sw) + sw) % sw : minX;
+		const invUx = ux !== 0 ? 1 / ux : 0;
+		const invUy = uy !== 0 ? 1 / uy : 0;
+		const p0x = p0.x;
+		const p0y = p0.y;
 
 		for (let py = minY; py <= yEnd; py++) {
 			const cy = py + 0.5;
-			const ry = cy - p0.y;
+			const ry = cy - p0y;
 			const dstRow = py * w;
 			const sy = repeatY ? ((py % sh) + sh) % sh : py;
 			const srcRow = sy * sw;
 			const rowUx = patInv ? patInv[2] * cy + patInv[4] : 0;
 			const rowUy = patInv ? patInv[3] * cy + patInv[5] : 0;
-			let sx = sxStart;
-			for (let px = minX; px <= xEnd; px++) {
+			let pxStart = minX;
+			let pxEnd = xEnd;
+			if (!isRound) {
+				if (
+					!computeStrokeRectRowSpan(
+						p0x,
+						ry * uy,
+						ry * ux,
+						ux,
+						uy,
+						invUx,
+						invUy,
+						alongMin,
+						alongMax,
+						halfW,
+						minX,
+						xEnd,
+					)
+				) {
+					continue;
+				}
+				pxStart = _strokeSpanLo;
+				pxEnd = _strokeSpanHi;
+			}
+			let sx = repeatX ? ((pxStart % sw) + sw) % sw : pxStart;
+			for (let px = pxStart; px <= pxEnd; px++) {
 				const pIdx = dstRow + px;
 				if (!clipMask || clipMask[pIdx] !== 0) {
 					const cx = px + 0.5;
-					let hit: boolean;
+					let hit = true;
 					if (isRound) {
-						const rx = cx - p0.x;
+						const rx = cx - p0x;
 						let tSeg = (rx * segDx + ry * segDy) * invSegLenSq;
 						if (tSeg < 0) tSeg = 0;
 						else if (tSeg > 1) tSeg = 1;
 						const ddx = rx - tSeg * segDx;
 						const ddy = ry - tSeg * segDy;
 						hit = ddx * ddx + ddy * ddy <= halfWSq;
-					} else {
-						const rx = cx - p0.x;
-						const along = rx * ux + ry * uy;
-						const perp = Math.abs(-rx * uy + ry * ux);
-						hit = along >= alongMin && along <= alongMax && perp <= halfW;
 					}
 					if (hit) {
 						let sp = 0;
