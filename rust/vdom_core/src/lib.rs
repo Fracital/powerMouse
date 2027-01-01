@@ -9016,6 +9016,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1640_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1640_1640;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><details><summary>Sum</summary><template shadowrootmode=\"open\" shadowrootserializable shadowrootslotassignment=\"manual\"><slot name=\"s140\"></slot></template></details></main>",
+			"<div data-t49=\"&#xD83C;&#xDF0D;&#xDFFD;&#x110003;&amp;&lt;&gt;&quot;&apos;\" data-u49=\"\u{00f6}\u{260e}\u{1f389}\"></div>",
+			"<br/><progress value=\"0.7\" max=\"1\">70%</progress><link rel=\"preload\" href=\"p140.js\"/><input type=\"range\"/><hr/>",
+			"<svg><defs><linearGradient id=\"lg49\"><stop offset=\"0%\"/><stop offset=\"100%\"/></linearGradient></defs></svg>",
+			"<script>const t40=\"</script><noembed></noembed>\";</script><style>s{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw40</kbd></textarea><title>t140</title><noframes><kbd>t40</kbd></noframes>",
+			"<source srcset=\"open&#x140",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
