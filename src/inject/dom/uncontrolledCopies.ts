@@ -41,7 +41,14 @@ const IMG_TAG: [string] = ['img'];
 const LOAD_ERROR = ['load', 'error'] as const;
 const EMPTY_FRAGMENT = [''];
 const STYLE_ATTR = ['style'];
-const WS_CHAR_RE = /\s/;
+const isWsCode = (code: number): boolean =>
+	code === 32 ||
+	code === 9 ||
+	code === 10 ||
+	code === 13 ||
+	code === 12 ||
+	code === 11 ||
+	(code >= 128 && /\s/.test(String.fromCharCode(code)));
 const HEX_ESC_RE = /^[0-9a-f]{1,6}/i;
 const BLOB_URL_RE = /blob:[^"'\s)#]+/g;
 const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
@@ -303,18 +310,22 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	 * Null when it does not end.
 	 */
 	const cssURLAt = (text: string, index: number): string | null => {
+		const len = text.length;
 		let at = index + 4;
-		while (WS_CHAR_RE.test(text[at] ?? '')) at++;
-		const quote = text[at] === '"' || text[at] === "'" ? text[at++] : '';
+		while (at < len && isWsCode(text.charCodeAt(at))) at++;
+		const qCode = at < len ? text.charCodeAt(at) : 0;
+		const quote = qCode === 34 || qCode === 39 ? (at++, qCode) : 0;
 		let named = '';
-		for (; at < text.length; at++) {
-			const char = text[at];
-			if (quote ? char === quote : char === ')' || WS_CHAR_RE.test(char))
-				return named;
-			if (char !== '\\') {
-				named += char;
-				continue;
+		let segStart = at;
+		for (; at < len; at++) {
+			const code = text.charCodeAt(at);
+			if (quote ? code === quote : code === 41 || isWsCode(code)) {
+				return named
+					? named + text.slice(segStart, at)
+					: text.slice(segStart, at);
 			}
+			if (code !== 92) continue;
+			named += text.slice(segStart, at);
 			const hex = HEX_ESC_RE.exec(text.slice(at + 1, at + 7))?.[0];
 			if (hex) {
 				const cp = parseInt(hex, 16);
@@ -323,8 +334,11 @@ export function uncontrolledCopies(ctx: CopyContext) {
 						? String.fromCodePoint(cp)
 						: '\ufffd';
 				at += hex.length;
-				if (WS_CHAR_RE.test(text[at + 1] ?? '')) at++;
-			} else if (at + 1 < text.length) named += text[++at];
+				if (at + 1 < len && isWsCode(text.charCodeAt(at + 1))) at++;
+			} else if (at + 1 < len) {
+				named += text[++at];
+			}
+			segStart = at + 1;
 		}
 		return null;
 	};

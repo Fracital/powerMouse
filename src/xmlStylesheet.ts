@@ -26,7 +26,8 @@ const ENTITIES = {
 
 const ENTITY_RE = /&(#x[\da-f]+|#\d+|\w+);/gi;
 const ATTR_RE = /([^\s=<>"'/]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
-const SPACE_RE = /\s/;
+const isXmlSpace = (code: number): boolean =>
+	code === 32 || code === 9 || code === 10 || code === 13;
 function escapeAttr(value: string): string {
 	const len = value.length;
 	let out = '';
@@ -75,7 +76,7 @@ export function pseudoAttributes(
 	let at = 0;
 	while (at < data.length) {
 		const start = at;
-		while (at < data.length && SPACE_RE.test(data[at])) at++;
+		while (at < data.length && isXmlSpace(data.charCodeAt(at))) at++;
 		if (at >= data.length) break;
 		// attributes are separated by whitespace
 		if (start > 0 && at === start) return null;
