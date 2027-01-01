@@ -6599,7 +6599,10 @@ export class VirtualCanvasRenderingContext2D {
 				((drawOp === 'destination-out' ||
 					drawOp === 'lighter' ||
 					drawOp === 'destination-in' ||
-					drawOp === 'destination-over') &&
+					drawOp === 'destination-over' ||
+					drawOp === 'source-in' ||
+					drawOp === 'source-out' ||
+					drawOp === 'source-atop') &&
 					globalAlpha > 0 &&
 					globalAlpha <= 1 &&
 					!clipMask &&
@@ -6663,6 +6666,102 @@ export class VirtualCanvasRenderingContext2D {
 						);
 						let srcRowPx = (sy + clipY0) * imgW + (sx + clipX0);
 						let dstRowPx = (tdy + clipY0) * cw + (tdx + clipX0);
+						if (drawOp === 'source-in') {
+							for (let row = clipY0; row < clipY1; row++) {
+								for (let col = 0; col < copyW; col++) {
+									const di = dstRowPx + col;
+									const dp = dstU32[di];
+									const da = dp >>> 24;
+									if (da === 0) {
+										dstU32[di] = 0;
+										continue;
+									}
+									const sp = srcU32[srcRowPx + col];
+									const sa = sp >>> 24;
+									if (sa === 0) {
+										dstU32[di] = 0;
+										continue;
+									}
+									const srcA = (sa / 255) * globalAlpha;
+									if (da === 255) {
+										dstU32[di] =
+											((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+									} else {
+										const na = clampByte(srcA * da);
+										dstU32[di] = ((na << 24) | (sp & 0x00ffffff)) >>> 0;
+									}
+								}
+								srcRowPx += imgW;
+								dstRowPx += cw;
+							}
+							return;
+						}
+						if (drawOp === 'source-out') {
+							for (let row = clipY0; row < clipY1; row++) {
+								for (let col = 0; col < copyW; col++) {
+									const di = dstRowPx + col;
+									const dp = dstU32[di];
+									const da = dp >>> 24;
+									if (da === 255) {
+										dstU32[di] = 0;
+										continue;
+									}
+									const sp = srcU32[srcRowPx + col];
+									const sa = sp >>> 24;
+									if (sa === 0) {
+										dstU32[di] = 0;
+										continue;
+									}
+									const srcA = (sa / 255) * globalAlpha;
+									if (da === 0) {
+										dstU32[di] =
+											((clampByte(srcA * 255) << 24) | (sp & 0x00ffffff)) >>> 0;
+									} else {
+										const na = clampByte(srcA * (1 - da / 255) * 255);
+										dstU32[di] = ((na << 24) | (sp & 0x00ffffff)) >>> 0;
+									}
+								}
+								srcRowPx += imgW;
+								dstRowPx += cw;
+							}
+							return;
+						}
+						if (drawOp === 'source-atop') {
+							for (let row = clipY0; row < clipY1; row++) {
+								for (let col = 0; col < copyW; col++) {
+									const di = dstRowPx + col;
+									const dp = dstU32[di];
+									const da = dp >>> 24;
+									if (da === 0) {
+										dstU32[di] = 0;
+										continue;
+									}
+									const sp = srcU32[srcRowPx + col];
+									const sa = sp >>> 24;
+									if (sa === 0) continue;
+									const srcA = (sa / 255) * globalAlpha;
+									if (srcA === 1) {
+										dstU32[di] = ((da << 24) | (sp & 0x00ffffff)) >>> 0;
+									} else {
+										const invSrcA = 1 - srcA;
+										const r = clampByte(
+											(sp & 255) * srcA + (dp & 255) * invSrcA,
+										);
+										const g = clampByte(
+											((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * invSrcA,
+										);
+										const b = clampByte(
+											((sp >>> 16) & 255) * srcA +
+												((dp >>> 16) & 255) * invSrcA,
+										);
+										dstU32[di] = ((da << 24) | (b << 16) | (g << 8) | r) >>> 0;
+									}
+								}
+								srcRowPx += imgW;
+								dstRowPx += cw;
+							}
+							return;
+						}
 						if (drawOp === 'destination-in') {
 							for (let row = clipY0; row < clipY1; row++) {
 								for (let col = 0; col < copyW; col++) {

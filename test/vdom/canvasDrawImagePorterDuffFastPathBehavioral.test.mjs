@@ -47,7 +47,13 @@ test('drawImage 1:1 Porter-Duff u32 fast paths match _blendPixel across empty, o
 	}
 	// Rightmost strip remains transparent (sa === 0).
 
-	for (const op of ['destination-in', 'destination-over']) {
+	for (const op of [
+		'destination-in',
+		'destination-over',
+		'source-in',
+		'source-out',
+		'source-atop',
+	]) {
 		for (const ga of [0.5, 1]) {
 			const make = () => {
 				const c = new VirtualOffscreenCanvas(cw, ch);
