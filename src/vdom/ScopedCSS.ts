@@ -3720,27 +3720,36 @@ const WOFF2_FONT_FACE_CANDIDATE_RE =
 const LOCAL_FONT_FACE_CANDIDATE_RE = /^local\(/i;
 
 function pruneLegacyFontFaceSrc(rawValue: string): string {
-	const parts = splitTopLevelByComma(rawValue)
-		.map((part) => part.trim())
-		.filter(Boolean);
-	if (parts.length === 0) return '';
-	const modern = parts.filter(
-		(part) => !LEGACY_FONT_FACE_CANDIDATE_RE.test(part),
-	);
-	if (modern.length === 0) return '';
-	const hasWoff2 = modern.some((part) =>
-		WOFF2_FONT_FACE_CANDIDATE_RE.test(part),
-	);
-	if (hasWoff2) {
-		return modern
-			.filter(
-				(part) =>
-					LOCAL_FONT_FACE_CANDIDATE_RE.test(part) ||
-					WOFF2_FONT_FACE_CANDIDATE_RE.test(part),
-			)
-			.join(', ');
+	const rawParts = splitTopLevelByComma(rawValue);
+	const modern: string[] = [];
+	let hasWoff2 = false;
+	for (let i = 0; i < rawParts.length; i++) {
+		const part = rawParts[i]!.trim();
+		if (!part || LEGACY_FONT_FACE_CANDIDATE_RE.test(part)) continue;
+		modern.push(part);
+		if (!hasWoff2 && WOFF2_FONT_FACE_CANDIDATE_RE.test(part)) {
+			hasWoff2 = true;
+		}
 	}
-	return modern.join(', ');
+	const n = modern.length;
+	if (n === 0) return '';
+	if (n === 1) return modern[0]!;
+	if (hasWoff2) {
+		let out = '';
+		for (let i = 0; i < n; i++) {
+			const part = modern[i]!;
+			if (
+				LOCAL_FONT_FACE_CANDIDATE_RE.test(part) ||
+				WOFF2_FONT_FACE_CANDIDATE_RE.test(part)
+			) {
+				out = out ? `${out}, ${part}` : part;
+			}
+		}
+		return out;
+	}
+	let out = modern[0]!;
+	for (let i = 1; i < n; i++) out += `, ${modern[i]!}`;
+	return out;
 }
 
 const SCOPE_CSS_CACHE_MAX_ENTRIES = 512;

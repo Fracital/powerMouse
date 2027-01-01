@@ -596,12 +596,12 @@ export interface OpenCarrier {
  * Wisp stream` (empty for one lane the client opened)
  */
 function shapeOf(lanes: number | undefined, server: boolean | undefined) {
-	return [
-		lanes && lanes > 1 && `${lanes} lanes`,
-		server && 'the relay opened the Wisp stream',
-	]
-		.filter(Boolean)
-		.join(', ');
+	if (lanes && lanes > 1) {
+		return server
+			? `${lanes} lanes, the relay opened the Wisp stream`
+			: `${lanes} lanes`;
+	}
+	return server ? 'the relay opened the Wisp stream' : '';
 }
 
 /**
@@ -2315,9 +2315,12 @@ export class CarrierTransport implements ProxyTransport {
 
 	/** the note of a carrier the host shares: what it rides, and since when */
 	#riding(given: CarrierGiven) {
-		const tell = [this.#what, shapeOf(given.lanes, given.serverStream)]
-			.filter(Boolean)
-			.join('; ');
+		const shape = shapeOf(given.lanes, given.serverStream);
+		const tell = this.#what
+			? shape
+				? `${this.#what}; ${shape}`
+				: this.#what
+			: shape;
 		const name =
 			given.carrier === 'webtransport' ? 'WebTransport session' : 'WebSocket';
 		wispNote(
@@ -2384,9 +2387,12 @@ export class CarrierTransport implements ProxyTransport {
 			const session = this.carrier === 'webtransport' && lanes !== undefined;
 			if (open && shared?.upMs) this.#riding(shared);
 			else if (this.carrier === 'webtransport') {
-				const tell = [this.#what, shapeOf(lanes, server)]
-					.filter(Boolean)
-					.join('; ');
+				const shape = shapeOf(lanes, server);
+				const tell = this.#what
+					? shape
+						? `${this.#what}; ${shape}`
+						: this.#what
+					: shape;
 				wispNote(
 					'info',
 					`WebTransport session established in ${ms} ms: wisp transport ${LABEL.webtransport} to ${open!.url}${tell ? ` (${tell})` : ''}`,
