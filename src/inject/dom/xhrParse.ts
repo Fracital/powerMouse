@@ -64,12 +64,55 @@ export function responseParser({
 	realmQuery,
 }: ParserRealm): ResponseParser {
 	let domParser: DOMParser | undefined;
+	const B64_CHARS =
+		'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	let b64Codes: Uint8Array | undefined;
+	let b64Latin1Decoder: TextDecoder | undefined;
 	const base64 = (bytes: ArrayBuffer): string => {
 		const view = new Uint8Array(bytes);
 		if (typeof toBase64 === 'function')
 			return Reflect.apply(toBase64, view, EMPTY);
+		const len = view.byteLength;
+		if (len === 0) return '';
+		const Decoder = globalThis.TextDecoder;
+		if (typeof Decoder === 'function') {
+			if (!b64Codes) {
+				b64Codes = new Uint8Array(64);
+				for (let i = 0; i < 64; i++) b64Codes[i] = B64_CHARS.charCodeAt(i);
+			}
+			const outLen = Math.ceil(len / 3) * 4;
+			const codes = new Uint8Array(outLen);
+			const mainEnd = len - (len % 3);
+			let i = 0;
+			let o = 0;
+			while (i < mainEnd) {
+				const n = (view[i]! << 16) | (view[i + 1]! << 8) | view[i + 2]!;
+				codes[o] = b64Codes[(n >>> 18) & 63]!;
+				codes[o + 1] = b64Codes[(n >>> 12) & 63]!;
+				codes[o + 2] = b64Codes[(n >>> 6) & 63]!;
+				codes[o + 3] = b64Codes[n & 63]!;
+				i += 3;
+				o += 4;
+			}
+			const rem = len - mainEnd;
+			if (rem === 1) {
+				const n = view[i]! << 16;
+				codes[o] = b64Codes[(n >>> 18) & 63]!;
+				codes[o + 1] = b64Codes[(n >>> 12) & 63]!;
+				codes[o + 2] = 61;
+				codes[o + 3] = 61;
+			} else if (rem === 2) {
+				const n = (view[i]! << 16) | (view[i + 1]! << 8);
+				codes[o] = b64Codes[(n >>> 18) & 63]!;
+				codes[o + 1] = b64Codes[(n >>> 12) & 63]!;
+				codes[o + 2] = b64Codes[(n >>> 6) & 63]!;
+				codes[o + 3] = 61;
+			}
+			b64Latin1Decoder ??= new Decoder('latin1');
+			return b64Latin1Decoder.decode(codes);
+		}
 		let binary = '';
-		for (let i = 0; i < view.length; i += 0x8000)
+		for (let i = 0; i < len; i += 0x8000)
 			binary += String.fromCharCode(...view.subarray(i, i + 0x8000));
 		return Reflect.apply(realmBtoa, client.global, [binary]);
 	};

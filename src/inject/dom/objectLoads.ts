@@ -54,6 +54,59 @@ const IMAGE_PATH =
 const TYPE_ARG: [string] = ['type'];
 const REPLACE_BLANK: [null, string, string] = [null, '', 'about:blank'];
 const HTML_BLOB_TYPE = { type: 'text/html' } as const;
+const B64_CHARS =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+let b64Codes: Uint8Array | undefined;
+let b64Latin1Decoder: TextDecoder | undefined;
+
+function encodeBase64(
+	bytes: Uint8Array,
+	toBase64: (data: string) => string,
+): string {
+	const len = bytes.byteLength;
+	if (len === 0) return '';
+	const Decoder = globalThis.TextDecoder;
+	if (typeof Decoder !== 'function') {
+		let binary = '';
+		for (let at = 0; at < len; at += 0x8000)
+			binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+		return toBase64(binary);
+	}
+	if (!b64Codes) {
+		b64Codes = new Uint8Array(64);
+		for (let i = 0; i < 64; i++) b64Codes[i] = B64_CHARS.charCodeAt(i);
+	}
+	const outLen = Math.ceil(len / 3) * 4;
+	const codes = new Uint8Array(outLen);
+	const mainEnd = len - (len % 3);
+	let i = 0;
+	let o = 0;
+	while (i < mainEnd) {
+		const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
+		codes[o] = b64Codes[(n >>> 18) & 63]!;
+		codes[o + 1] = b64Codes[(n >>> 12) & 63]!;
+		codes[o + 2] = b64Codes[(n >>> 6) & 63]!;
+		codes[o + 3] = b64Codes[n & 63]!;
+		i += 3;
+		o += 4;
+	}
+	const rem = len - mainEnd;
+	if (rem === 1) {
+		const n = bytes[i]! << 16;
+		codes[o] = b64Codes[(n >>> 18) & 63]!;
+		codes[o + 1] = b64Codes[(n >>> 12) & 63]!;
+		codes[o + 2] = 61;
+		codes[o + 3] = 61;
+	} else if (rem === 2) {
+		const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8);
+		codes[o] = b64Codes[(n >>> 18) & 63]!;
+		codes[o + 1] = b64Codes[(n >>> 12) & 63]!;
+		codes[o + 2] = b64Codes[(n >>> 6) & 63]!;
+		codes[o + 3] = 61;
+	}
+	b64Latin1Decoder ??= new Decoder('latin1');
+	return b64Latin1Decoder.decode(codes);
+}
 
 /**
  * The loads of a document's objects and embeds: `load` copies the URL the
@@ -436,10 +489,7 @@ export function objectLoads({
 						url = dataAllowed ? 'data:image/png,' : 'blob:null/failed';
 				} else if (shown === 'untyped' && dataAllowed) {
 					const bytes = new Uint8Array(await blob.arrayBuffer());
-					let binary = '';
-					for (let at = 0; at < bytes.length; at += 0x8000)
-						binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-					url = `data:${imageMime};base64,${toBase64(binary)}`;
+					url = `data:${imageMime};base64,${encodeBase64(bytes, toBase64)}`;
 				}
 				if (loads.get(element) !== state) return;
 				if (current?.url?.startsWith('blob:'))
