@@ -51,12 +51,12 @@ export default class FunctionModule extends Module<Client> {
 					const last = args.length - 1;
 					let params = '';
 					for (let i = 0; i < last; i++)
-						params += (i ? ',' : '') + String(args[i]);
+						params += (i ? ',' : '') + `${args[i]}`;
 					// the browser's shape of the source the page gave: rewritten as
 					// a whole function expression, so `yield` and `await` parse in
 					// their own function, and made by the realm's eval at global
 					// scope, as the constructor would
-					const written = `${prefix} anonymous(${params}\n) {\n${String(args[last])}\n}`;
+					const written = `${prefix} anonymous(${params}\n) {\n${args[last]}\n}`;
 					const wrapped = `(${written})`;
 					// the page's Trusted Types judge that source first (as Chrome
 					// does); then its script-src refuses code made from a string,
