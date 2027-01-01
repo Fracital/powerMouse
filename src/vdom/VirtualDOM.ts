@@ -3690,10 +3690,9 @@ export class VirtualText extends VirtualNode {
 	}
 
 	splitText(offset: number): VirtualText {
-		const raw = Number(offset);
-		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+		const idx = offset >>> 0;
 		const len = this._data.length;
-		if (idx < 0 || idx > len) {
+		if (idx > len) {
 			throw createDOMException(
 				`Failed to execute 'splitText' on 'Text': The offset ${idx} is larger than the Text node's length.`,
 				'IndexSizeError',
