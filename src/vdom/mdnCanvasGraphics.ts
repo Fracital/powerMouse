@@ -9399,25 +9399,32 @@ export class VirtualCanvasRenderingContext2D {
 			const invDh = 1 / dh;
 			if (drawOp === 'copy') {
 				if (globalAlpha === 1) {
-					for (let py = minY; py <= maxY; py++) {
-						const ty = py + 0.5;
-						const rowOff = py * cw;
-						const cty = ic * ty;
-						const dty = id * ty;
-						for (let px = minX; px <= maxX; px++) {
-							const pIdx = rowOff + px;
-							if (clipMask && clipMask[pIdx] === 0) continue;
-							const tx = px + 0.5;
-							const u = (ia * tx + cty + ie - dx) * invDw;
-							if (u < 0 || u >= 1) continue;
-							const v = (ib * tx + dty + if_ - dy) * invDh;
-							if (v < 0 || v >= 1) continue;
-							const ix = Math.floor(sx + u * sw);
-							const iy = Math.floor(sy + v * sh);
-							if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
-							dstU32[pIdx] = srcU32[iy * imgW + ix];
-						}
-					}
+					this._drawImageRotatedCopyGa1(
+						srcU32,
+						dstU32,
+						imgW,
+						imgH,
+						cw,
+						minX,
+						maxX,
+						minY,
+						maxY,
+						ia,
+						ib,
+						ic,
+						id,
+						ie,
+						if_,
+						dx,
+						dy,
+						invDw,
+						invDh,
+						sx,
+						sy,
+						sw,
+						sh,
+						clipMask,
+					);
 				} else {
 					for (let py = minY; py <= maxY; py++) {
 						const ty = py + 0.5;
@@ -10348,6 +10355,80 @@ export class VirtualCanvasRenderingContext2D {
 								0;
 						}
 					}
+				}
+			}
+		}
+	}
+
+	private _drawImageRotatedCopyGa1(
+		srcU32: Uint32Array,
+		dstU32: Uint32Array,
+		imgW: number,
+		imgH: number,
+		cw: number,
+		minX: number,
+		maxX: number,
+		minY: number,
+		maxY: number,
+		ia: number,
+		ib: number,
+		ic: number,
+		id: number,
+		ie: number,
+		if_: number,
+		dx: number,
+		dy: number,
+		invDw: number,
+		invDh: number,
+		sx: number,
+		sy: number,
+		sw: number,
+		sh: number,
+		clipMask: Uint8Array | null,
+	): void {
+		const duDx = ia * invDw;
+		const dvDx = ib * invDh;
+		const duDy = ic * invDw;
+		const dvDy = id * invDh;
+		const tx0 = minX + 0.5;
+		const baseU0 = (ia * tx0 + ie - dx) * invDw;
+		const baseV0 = (ib * tx0 + if_ - dy) * invDh;
+		if (!clipMask) {
+			for (let py = minY; py <= maxY; py++) {
+				const ty = py + 0.5;
+				let u = baseU0 + ty * duDy;
+				let v = baseV0 + ty * dvDy;
+				const rowOff = py * cw;
+				for (let px = minX; px <= maxX; px++) {
+					const cu = u;
+					const cv = v;
+					u += duDx;
+					v += dvDx;
+					if (cu < 0 || cu >= 1 || cv < 0 || cv >= 1) continue;
+					const ix = Math.floor(sx + cu * sw);
+					const iy = Math.floor(sy + cv * sh);
+					if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
+					dstU32[rowOff + px] = srcU32[iy * imgW + ix];
+				}
+			}
+		} else {
+			for (let py = minY; py <= maxY; py++) {
+				const ty = py + 0.5;
+				let u = baseU0 + ty * duDy;
+				let v = baseV0 + ty * dvDy;
+				const rowOff = py * cw;
+				for (let px = minX; px <= maxX; px++) {
+					const cu = u;
+					const cv = v;
+					u += duDx;
+					v += dvDx;
+					const pIdx = rowOff + px;
+					if (clipMask[pIdx] === 0) continue;
+					if (cu < 0 || cu >= 1 || cv < 0 || cv >= 1) continue;
+					const ix = Math.floor(sx + cu * sw);
+					const iy = Math.floor(sy + cv * sh);
+					if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
+					dstU32[pIdx] = srcU32[iy * imgW + ix];
 				}
 			}
 		}
