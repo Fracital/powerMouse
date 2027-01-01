@@ -213,7 +213,7 @@ function mask(
 let b64U16Pairs: Uint16Array | null = null;
 let b64Scratch = new Uint8Array(0);
 let b64ScratchU16 = new Uint16Array(b64Scratch.buffer);
-let b64Latin1Decoder: TextDecoder | null = null;
+let b64Utf8Decoder: TextDecoder | null = null;
 
 function getB64U16Pairs(): Uint16Array {
 	if (b64U16Pairs !== null) return b64U16Pairs;
@@ -258,8 +258,8 @@ export function base64(bytes: Uint8Array, length = bytes.length): string {
 				b64Scratch[outLen - 1] = ALPHABET.charCodeAt((bits >> 6) & 63);
 			}
 		}
-		b64Latin1Decoder ??= new TextDecoder('latin1');
-		return b64Latin1Decoder.decode(b64Scratch.subarray(0, outLen));
+		b64Utf8Decoder ??= new TextDecoder('utf-8');
+		return b64Utf8Decoder.decode(b64Scratch.subarray(0, outLen));
 	}
 	const pairs = getB64Pairs();
 	let out = '';
