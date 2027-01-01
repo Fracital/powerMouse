@@ -5005,7 +5005,15 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 	}
 
 	show(): void {
-		if (this.open) return;
+		if (this.open) {
+			if (this._isModal) {
+				throw new DOMException(
+					'The dialog is already open as a modal dialog, and therefore cannot be opened non-modally.',
+					'InvalidStateError',
+				);
+			}
+			return;
+		}
 		this._isModal = false;
 		this.setAttribute('open', '');
 	}
