@@ -16184,6 +16184,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2984_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2984_2984;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s484\"></slot></template></dialog></section>",
+			"<strong data-m768=\"&#xD83D;&#xE03A;&#xE0B7;&amp;&lt;&gt;&quot;&apos;\" data-n768=\"\u{02ff}\u{2811}\u{1f83a}\"></strong>",
+			"<hr/><progress value=\"64\" max=\"100\">v484</progress><link rel=\"modulepreload\" href=\"/n.js\"/><input type=\"week\"/><meta name=\"referrer\"/>",
+			"<svg><g><line x1=\"0\" y1=\"2\" x2=\"7\" y2=\"4\" stroke=\"gold\" fill=\"none\"/></g></svg>",
+			"<script>const r1384=\"</script><noscript></noscript>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><cite>raw1384</cite></textarea><title>t484</title><iframe srcdoc=\"<ruby>s1384</ruby>\"></iframe>",
+			"<param name=\"open&#x484",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
