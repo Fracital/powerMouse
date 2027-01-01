@@ -2422,6 +2422,16 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		end?: number,
 		selectionMode: 'select' | 'start' | 'end' | 'preserve' = 'preserve',
 	): void {
+		if (
+			selectionMode !== 'select' &&
+			selectionMode !== 'start' &&
+			selectionMode !== 'end' &&
+			selectionMode !== 'preserve'
+		) {
+			throw new TypeError(
+				`Failed to execute 'setRangeText': The provided value '${String(selectionMode)}' is not a valid enum value of type SelectionMode.`,
+			);
+		}
 		const rep = String(replacement);
 		const val = this.value;
 		const len = val.length;
@@ -4567,6 +4577,16 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 		end?: number,
 		selectionMode: 'select' | 'start' | 'end' | 'preserve' = 'preserve',
 	): void {
+		if (
+			selectionMode !== 'select' &&
+			selectionMode !== 'start' &&
+			selectionMode !== 'end' &&
+			selectionMode !== 'preserve'
+		) {
+			throw new TypeError(
+				`Failed to execute 'setRangeText': The provided value '${String(selectionMode)}' is not a valid enum value of type SelectionMode.`,
+			);
+		}
 		const rep = String(replacement);
 		const val = this.value;
 		const len = val.length;
