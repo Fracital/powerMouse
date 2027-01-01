@@ -36,7 +36,13 @@ function remember(
 	value: KeptEmbedderPolicy | null,
 ) {
 	map.delete(key);
-	if (map.size >= KEPT) map.delete(map.keys().next().value!);
+	if (map.size >= KEPT) {
+		let drop = Math.max(1, KEPT >> 3);
+		for (const old of map.keys()) {
+			map.delete(old);
+			if (--drop === 0) break;
+		}
+	}
 	map.set(key, value);
 }
 

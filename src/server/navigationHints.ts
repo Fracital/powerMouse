@@ -38,8 +38,11 @@ const keyOf = (url: string) => {
 function setCapped<V>(map: Map<string, V>, key: string, value: V): void {
 	map.delete(key);
 	if (map.size >= KEPT) {
-		const oldest = map.keys().next().value;
-		if (oldest !== undefined) map.delete(oldest);
+		let drop = Math.max(1, KEPT >> 3);
+		for (const oldest of map.keys()) {
+			map.delete(oldest);
+			if (--drop === 0) break;
+		}
 	}
 	map.set(key, value);
 }

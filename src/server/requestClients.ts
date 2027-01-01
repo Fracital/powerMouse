@@ -37,14 +37,25 @@ const MATCH_ALL_OPTIONS: ClientQueryOptions = {
 const ignore = () => {};
 
 function remember<V>(map: Map<string, V>, key: string, value: V) {
-	if (!map.has(key) && map.size >= LIMIT)
-		map.delete(map.keys().next().value as string);
+	if (!map.has(key) && map.size >= LIMIT) {
+		let drop = Math.max(1, LIMIT >> 3);
+		for (const old of map.keys()) {
+			map.delete(old);
+			if (--drop === 0) break;
+		}
+	}
 	map.set(key, value);
 }
 
 function rememberSet(set: Set<string>, key: string) {
 	if (set.has(key)) return;
-	if (set.size >= LIMIT) set.delete(set.values().next().value as string);
+	if (set.size >= LIMIT) {
+		let drop = Math.max(1, LIMIT >> 3);
+		for (const old of set.values()) {
+			set.delete(old);
+			if (--drop === 0) break;
+		}
+	}
 	set.add(key);
 }
 

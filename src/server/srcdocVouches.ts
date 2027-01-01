@@ -63,8 +63,13 @@ function settle(clientId: string, vouched: Vouched | null) {
 		unbound.delete(clientId);
 		recordBlobOrigin(keyOf(clientId), vouched.origin, clientId, vouched.top);
 	} else {
-		if (unbound.size >= UNBOUND_KEPT)
-			unbound.delete(unbound.values().next().value!);
+		if (unbound.size >= UNBOUND_KEPT) {
+			let drop = Math.max(1, UNBOUND_KEPT >> 3);
+			for (const old of unbound.values()) {
+				unbound.delete(old);
+				if (--drop === 0) break;
+			}
+		}
 		unbound.add(clientId);
 	}
 	const waiting = waiters.get(clientId);
@@ -85,7 +90,11 @@ export function vouch(token: string, vouched: Vouched) {
 	} else {
 		vouches.delete(token);
 		if (vouches.size >= MAX_PENDING) {
-			vouches.delete(vouches.keys().next().value!);
+			let drop = Math.max(1, MAX_PENDING >> 3);
+			for (const old of vouches.keys()) {
+				vouches.delete(old);
+				if (--drop === 0) break;
+			}
 		}
 		vouches.set(token, { ...vouched, expires: now + PAIR_MS });
 	}
@@ -100,7 +109,11 @@ export function bindCalled(clientId: string, origin: string, url?: string) {
 	if (url) {
 		calledUrls.delete(clientId);
 		if (calledUrls.size >= 512) {
-			calledUrls.delete(calledUrls.keys().next().value!);
+			let drop = 64;
+			for (const old of calledUrls.keys()) {
+				calledUrls.delete(old);
+				if (--drop === 0) break;
+			}
 		}
 		calledUrls.set(clientId, url);
 	}
@@ -125,7 +138,11 @@ export function claim(token: string, clientId: string) {
 	} else {
 		claimants.delete(token);
 		if (claimants.size >= MAX_PENDING) {
-			claimants.delete(claimants.keys().next().value!);
+			let drop = Math.max(1, MAX_PENDING >> 3);
+			for (const old of claimants.keys()) {
+				claimants.delete(old);
+				if (--drop === 0) break;
+			}
 		}
 		claimants.set(token, { client: clientId, expires: now + PAIR_MS });
 	}

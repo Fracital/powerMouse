@@ -59,7 +59,13 @@ export function rememberVisitedHop(url: string, hop: VisitedHop) {
 	if (hops.size) {
 		sweep(now);
 		hops.delete(key);
-		if (hops.size >= KEPT) hops.delete(hops.keys().next().value!);
+		if (hops.size >= KEPT) {
+			let drop = Math.max(1, KEPT >> 3);
+			for (const old of hops.keys()) {
+				hops.delete(old);
+				if (--drop === 0) break;
+			}
+		}
 	}
 	hops.set(key, { ...hop, at: now });
 }

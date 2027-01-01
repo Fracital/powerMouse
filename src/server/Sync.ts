@@ -91,8 +91,16 @@ function putExpiring<T>(
 ): void {
 	deleteExpiring(map, timers, key);
 	if (map.size >= limit) {
-		const oldest = map.keys().next().value;
-		if (oldest !== undefined) deleteExpiring(map, timers, oldest);
+		let drop = Math.max(1, limit >> 3);
+		for (const oldest of map.keys()) {
+			const timer = timers.get(oldest);
+			if (timer !== undefined) {
+				clearTimeout(timer);
+				timers.delete(oldest);
+			}
+			map.delete(oldest);
+			if (--drop === 0) break;
+		}
 	}
 	map.set(key, value);
 	timers.set(

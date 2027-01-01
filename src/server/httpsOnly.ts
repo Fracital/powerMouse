@@ -45,7 +45,13 @@ function remember<T extends { expires: number }>(
 			else break;
 		}
 		map.delete(key);
-		if (map.size >= MOST) map.delete(map.keys().next().value!);
+		if (map.size >= MOST) {
+			let drop = Math.max(1, MOST >> 3);
+			for (const old of map.keys()) {
+				map.delete(old);
+				if (--drop === 0) break;
+			}
+		}
 	}
 	map.set(key, value);
 }

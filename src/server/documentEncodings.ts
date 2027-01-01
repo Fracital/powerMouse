@@ -19,7 +19,13 @@ export function rememberDocumentEncoding(
 	if (!clientId) return;
 	encodings.delete(clientId);
 	if (encoding === 'utf-8' || encoding.startsWith('utf-16')) return;
-	if (encodings.size >= KEPT) encodings.delete(encodings.keys().next().value!);
+	if (encodings.size >= KEPT) {
+		let drop = Math.max(1, KEPT >> 3);
+		for (const old of encodings.keys()) {
+			encodings.delete(old);
+			if (--drop === 0) break;
+		}
+	}
 	encodings.set(clientId, encoding);
 }
 
