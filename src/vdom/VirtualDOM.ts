@@ -13758,10 +13758,20 @@ function parseHTMLInto(
 }
 
 function parseCollectionIndex(prop: string | symbol): number {
-	if (typeof prop !== 'string' || prop.length === 0) return -1;
-	const n = Number(prop);
-	if (!Number.isInteger(n) || n < 0 || String(n) !== prop) return -1;
-	return n;
+	if (typeof prop !== 'string') return -1;
+	const len = prop.length;
+	if (len === 0) return -1;
+	const c0 = prop.charCodeAt(0);
+	if (c0 < 48 || c0 > 57) return -1;
+	if (len === 1) return c0 - 48;
+	if (c0 === 48) return -1;
+	let n = c0 - 48;
+	for (let i = 1; i < len; i++) {
+		const c = prop.charCodeAt(i);
+		if (c < 48 || c > 57) return -1;
+		n = n * 10 + (c - 48);
+	}
+	return n <= 0x1fffffffffffff ? n : -1;
 }
 
 export class VirtualRadioNodeList implements Iterable<VirtualElement> {
