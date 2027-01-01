@@ -25,6 +25,7 @@ import {
 // ---------------------------------------------------------------------------
 
 const VENDOR_PREFIX_RE = /^(webkit|moz|ms|o)-/;
+const IMPORTANT_END_RE = /!important$/i;
 const MAX_CSS_NAME_CACHE_SIZE = 512;
 const camelToKebabCache = new Map<string, string>();
 const kebabToCamelCache = new Map<string, string>();
@@ -231,7 +232,11 @@ export class VirtualCSSStyleDeclaration {
 					target.removeProperty(kebab);
 				} else {
 					const raw = String(value).trim();
-					if (raw.toLowerCase().endsWith('!important')) {
+					if (
+						raw.length >= 10 &&
+						raw.charCodeAt(raw.length - 10) === 33 &&
+						(raw.endsWith('!important') || IMPORTANT_END_RE.test(raw))
+					) {
 						const val = raw.slice(0, -10).trim();
 						target.setProperty(kebab, val, 'important');
 					} else {

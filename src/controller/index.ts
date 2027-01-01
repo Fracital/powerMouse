@@ -420,6 +420,7 @@ export type {
 } from '../transport/messages';
 
 const HEX_CHARS = '0123456789abcdef';
+const UTF8_DECODER = new TextDecoder();
 
 function bytesToHex(bytes: Uint8Array): string {
 	let out = '';
@@ -7878,7 +7879,7 @@ export class StompController extends EventTarget {
 		}
 		const res = await this.#shadowFetchRaw(targetUrl, reqInit);
 		return {
-			text: new TextDecoder().decode(res.body),
+			text: UTF8_DECODER.decode(res.body),
 			finalUrl: res.url,
 			status: res.status,
 		};
@@ -8432,7 +8433,7 @@ export class StompController extends EventTarget {
 						throw new Error('Blocked by content blocker');
 					}
 					if (decision?.resource) {
-						return new TextDecoder().decode(decision.resource.body);
+						return UTF8_DECODER.decode(decision.resource.body);
 					}
 					if (decision?.url) {
 						fetchUrl = decision.url;
