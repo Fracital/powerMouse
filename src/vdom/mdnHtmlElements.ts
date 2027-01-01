@@ -1592,7 +1592,28 @@ export class VirtualHTMLElement extends VirtualElement {
 	}
 
 	focus(): void {
-		if (this.inert || isElementUnfocusable(this)) return;
+		if (this.inert) return;
+		const sr = this._vdomShadowRoot;
+		if (sr?.delegatesFocus) {
+			const stack: VirtualNode[] = [];
+			for (let i = sr.childNodes.length - 1; i >= 0; i--) {
+				stack.push(sr.childNodes[i]);
+			}
+			while (stack.length > 0) {
+				const node = stack.pop()!;
+				if (node instanceof VirtualElement) {
+					if (!isElementUnfocusable(node)) {
+						(node as { focus?: () => void }).focus?.();
+						return;
+					}
+					for (let i = node.childNodes.length - 1; i >= 0; i--) {
+						stack.push(node.childNodes[i]);
+					}
+				}
+			}
+			return;
+		}
+		if (isElementUnfocusable(this)) return;
 		const doc = this._getOwningDocument();
 		let prev: VirtualElement | null = null;
 		if (doc) {
