@@ -1841,13 +1841,24 @@ export class VirtualFile extends VirtualBlob {
 // ---------------------------------------------------------------------------
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_NAME_CACHE = new Map<string, string>();
+const HEADER_NAME_CACHE_CAP = 256;
 
 function normalizeHeaderName(name: string): string {
-	const str = String(name);
+	const str = typeof name === 'string' ? name : String(name);
+	const cached = HEADER_NAME_CACHE.get(str);
+	if (cached !== undefined) return cached;
 	if (!HEADER_NAME_RE.test(str)) {
 		throw new TypeError(`Invalid header name: '${str}'`);
 	}
-	return str.toLowerCase();
+	const lower = str.toLowerCase();
+	if (str.length <= 128) {
+		if (HEADER_NAME_CACHE.size >= HEADER_NAME_CACHE_CAP) {
+			HEADER_NAME_CACHE.clear();
+		}
+		HEADER_NAME_CACHE.set(str, lower);
+	}
+	return lower;
 }
 
 // eslint-disable-next-line no-control-regex
