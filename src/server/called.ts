@@ -100,8 +100,6 @@ const isCallToken = (token: string): boolean => {
 const MAX_PENDING = 1024;
 /** how many clients that called are remembered as done */
 const DONE_KEPT = 1024;
-/** the redirects a call follows (the page's fetch does, within the scope) */
-const REDIRECTS = [301, 302, 303, 307, 308];
 /** the longest URL a call names */
 const MAX_URL = 32_768;
 const isNumericSearch = (search: string): boolean => {
@@ -818,7 +816,19 @@ function calledRequest(request: Request): Request {
 		headers,
 	};
 	// (the fetch's own policy would strip the referrer the worker reads)
-	if (policy && POLICIES.includes(policy)) own.referrerPolicy = policy;
+	if (policy) {
+		switch (policy) {
+			case 'no-referrer':
+			case 'no-referrer-when-downgrade':
+			case 'origin':
+			case 'origin-when-cross-origin':
+			case 'same-origin':
+			case 'strict-origin':
+			case 'strict-origin-when-cross-origin':
+			case 'unsafe-url':
+				own.referrerPolicy = policy;
+		}
+	}
 	own.clone = () => calledRequest(request.clone());
 	return view(request, own);
 }
@@ -841,7 +851,7 @@ export async function calledEvent(
 		!clientId ||
 		!isCallToken(token) ||
 		done.has(clientId) ||
-		!CALL_TYPES.includes(type)
+		(type !== 'navigate' && type !== 'reload' && type !== 'back_forward')
 	)
 		return null;
 	const origin = realOrigin(request.url);
@@ -946,8 +956,14 @@ export async function answerOf(
 		void response.body?.cancel().catch(ignore);
 		return new Response(null, STATUS_403);
 	}
+	const status = response.status;
 	const redirect =
-		REDIRECTS.includes(response.status) && response.headers.get('location');
+		(status === 301 ||
+			status === 302 ||
+			status === 303 ||
+			status === 307 ||
+			status === 308) &&
+		response.headers.get('location');
 	if (redirect) {
 		try {
 			const next = new URL(redirect, event.request.url);

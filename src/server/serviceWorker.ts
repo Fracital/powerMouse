@@ -1128,7 +1128,16 @@ webStore.fetch = async (directory, url) => {
 			break;
 		const response = await client.fetch(url, { redirect: 'manual' });
 		const location = response.headers.get('location');
-		if (!REDIRECTS.includes(response.status) || !location) return response;
+		const status = response.status;
+		if (
+			(status !== 301 &&
+				status !== 302 &&
+				status !== 303 &&
+				status !== 307 &&
+				status !== 308) ||
+			!location
+		)
+			return response;
 		await response.body?.cancel().catch(() => {});
 		try {
 			url = new URL(location, url).href;
@@ -2621,9 +2630,15 @@ async function linkOnItsSlot(
 	ref: ControllerRef,
 	response: Response,
 ): Promise<Response> {
-	const location = REDIRECTS.includes(response.status)
-		? response.headers.get('location')
-		: null;
+	const status = response.status;
+	const location =
+		status === 301 ||
+		status === 302 ||
+		status === 303 ||
+		status === 307 ||
+		status === 308
+			? response.headers.get('location')
+			: null;
 	if (
 		!location ||
 		!isLinkRoute(location, `${self.location.origin}${ref.config.scope}`)
@@ -2639,7 +2654,6 @@ async function linkOnItsSlot(
 		headers,
 	});
 }
-const REDIRECTS = [301, 302, 303, 307, 308];
 
 /**
  * The site pool: navigations on their way here from another slot's worker
