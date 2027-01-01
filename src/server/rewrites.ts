@@ -10761,13 +10761,21 @@ export function registerRewrites(
 }
 
 /** the request headers that are STomp's own, never a page's */
-const OWN_HEADERS = [
+const OWN_HEADERS = new Set([
 	ABORT_HEADER,
 	LOAD_HEADER,
 	OPAQUE_HEADER,
 	CREDENTIALS_HEADER,
 	PREFLIGHT_HEADER,
-];
+]);
+
+function stripOwnHeaders(headers: Headers): [string, string][] {
+	const out: [string, string][] = [];
+	for (const entry of headers) {
+		if (!OWN_HEADERS.has(entry[0])) out.push(entry);
+	}
+	return out;
+}
 
 /**
  * A request's answer from the emulated service worker of the page that made
@@ -10869,9 +10877,7 @@ async function answerFromServiceWorker<N extends Response>(
 			request: {
 				url: url.url.href,
 				method: serverRequest.method,
-				headers: [...serverRequest.headers].filter(
-					([name]) => !OWN_HEADERS.includes(name),
-				),
+				headers: stripOwnHeaders(serverRequest.headers),
 				body,
 				mode: serverRequest.mode,
 				credentials: serverRequest.credentials,
@@ -10938,9 +10944,7 @@ async function answerFromExtensionWorker(
 		{
 			url: displayExtensionURL(url.url.href),
 			method: serverRequest.method,
-			headers: [...serverRequest.headers].filter(
-				([name]) => !OWN_HEADERS.includes(name),
-			),
+			headers: stripOwnHeaders(serverRequest.headers),
 			body,
 			mode: serverRequest.mode,
 			credentials: serverRequest.credentials,

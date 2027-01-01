@@ -2479,14 +2479,21 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			}
 			for (const element of elements)
 				usePrototype(element, CustomElement.prototype, (element) => {
-					const names = all
-						? LOADS
-						: OBJECT_LOADS.filter(([tag]) => tag === element.localName).map(
-								([, name]) => name,
-							);
-					for (const name of names) {
+					if (all) {
+						for (let i = 0; i < LOADS.length; i++) {
+							const name = LOADS[i];
+							const page = element.getAttributeOG(name);
+							if (page === null || element.hasAttribute(name)) continue;
+							element.setAttribute(name, page);
+							domHooksModule.updateAttributeHooks(element, name);
+						}
+					} else {
+						const local = element.localName;
+						const name =
+							local === 'object' ? 'data' : local === 'embed' ? 'src' : null;
+						if (name === null) return;
 						const page = element.getAttributeOG(name);
-						if (page === null || element.hasAttribute(name)) continue;
+						if (page === null || element.hasAttribute(name)) return;
 						element.setAttribute(name, page);
 						domHooksModule.updateAttributeHooks(element, name);
 					}
