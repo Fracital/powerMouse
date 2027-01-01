@@ -6,7 +6,10 @@ async function loadWorkerPlatformApis() {
 	const result = await esbuild.build({
 		stdin: {
 			contents: `
-				export { installWorkerPlatformApis } from './src/vdom/WorkerPlatformApis.ts';
+				export {
+					VirtualMessageChannel,
+					installWorkerPlatformApis,
+				} from './src/vdom/WorkerPlatformApis.ts';
 			`,
 			resolveDir: process.cwd(),
 			loader: 'ts',
@@ -23,7 +26,20 @@ async function loadWorkerPlatformApis() {
 }
 
 test('installWorkerPlatformApis installs MessageChannel/indexedDB/caches and dispose cleans up', async () => {
-	const { installWorkerPlatformApis } = await loadWorkerPlatformApis();
+	const { VirtualMessageChannel, installWorkerPlatformApis } =
+		await loadWorkerPlatformApis();
+	assert.equal(
+		Object.prototype.toString.call(new VirtualMessageChannel()),
+		'[object MessageChannel]',
+	);
+	const desc = Object.getOwnPropertyDescriptor(
+		VirtualMessageChannel.prototype,
+		Symbol.toStringTag,
+	);
+	assert.equal(desc?.value, 'MessageChannel');
+	assert.equal(desc?.enumerable, false);
+	assert.equal(desc?.configurable, true);
+
 	const target = {};
 	const handle = installWorkerPlatformApis(target, {
 		url: 'https://example.com/app',

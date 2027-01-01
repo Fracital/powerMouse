@@ -78,6 +78,10 @@ export class VirtualMessageChannel {
 		this.port2 = port2;
 	}
 }
+Object.defineProperty(VirtualMessageChannel.prototype, Symbol.toStringTag, {
+	value: 'MessageChannel',
+	configurable: true,
+});
 
 interface InstalledProperty {
 	obj: Record<string, unknown>;
