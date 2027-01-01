@@ -1702,10 +1702,28 @@ function matchPseudo(
 		case 'enabled':
 			return isDisableableElement(el.localName) && !isDisabledElement(el);
 		case 'checked': {
-			const live = el as { checked?: boolean; selected?: boolean };
-			if (typeof live.checked === 'boolean') return live.checked;
-			if (typeof live.selected === 'boolean') return live.selected;
-			return el.hasAttribute('checked');
+			const live = el as {
+				checked?: boolean;
+				selected?: boolean;
+				type?: string;
+			};
+			if (el.localName === 'option') {
+				return typeof live.selected === 'boolean'
+					? live.selected
+					: el.hasAttribute('selected');
+			}
+			if (el.localName === 'input') {
+				const t = (
+					typeof live.type === 'string'
+						? live.type
+						: (el.getAttribute('type') ?? 'text')
+				).toLowerCase();
+				if (t !== 'checkbox' && t !== 'radio') return false;
+				return typeof live.checked === 'boolean'
+					? live.checked
+					: el.hasAttribute('checked');
+			}
+			return false;
 		}
 		case 'required': {
 			const tag = el.localName;
