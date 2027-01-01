@@ -205,7 +205,10 @@ export class AESCodec extends GenericCodec {
 		const salt = MD5(`${this.key}\n${input}`);
 		salt.sigBytes = 8;
 		salt.clamp();
-		return encodeCodecURI(AES.encrypt(input, this.key, { salt }).toString());
+		const { key, iv } = this.#keyForSalt(salt);
+		const encrypted = AES.encrypt(input, key, { iv });
+		encrypted.salt = salt;
+		return encodeCodecURI(encrypted.toString());
 	}
 	decode(input: string): string {
 		input = decodeCodecURI(input);
