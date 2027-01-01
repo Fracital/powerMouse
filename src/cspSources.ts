@@ -81,13 +81,15 @@ function decodePath(text: string): string {
 
 /**
  * Whether a source's scheme (`allowed`, no colon) lets a URL of `scheme`
- * through: itself and its secure form (an http: source matches no ws: URL,
- * measured)
+ * through per CSP3 scheme-part matching: `http` matches `http`, `https`,
+ * `ws`, and `wss`; `https` matches `https` and `wss`; `ws` matches `ws` and
+ * `wss`.
  */
 function schemeMatches(allowed: string, scheme: string): boolean {
 	if (allowed === scheme) return true;
-	if (allowed === 'http') return scheme === 'https';
-	if (allowed === 'ws') return scheme === 'wss';
+	if (allowed === 'http')
+		return scheme === 'https' || scheme === 'ws' || scheme === 'wss';
+	if (allowed === 'https' || allowed === 'ws') return scheme === 'wss';
 	return false;
 }
 
