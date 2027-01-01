@@ -10776,6 +10776,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1970_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1970_1970;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<dialog><form><template shadowrootmode=\"closed\" shadowrootserializable shadowrootslotassignment=\"named\"><slot name=\"s470\"></slot></template></form></dialog>",
+			"<div data-k309=\"&#xD83D;&#xDE64;&#xDFE2;&#x11003A;&amp;&lt;&gt;&quot;&apos;\" data-m309=\"\u{00fc}\u{2642}\u{1f664}\"></div>",
+			"<param/><progress value=\"0.73\" max=\"1\">73%</progress><link rel=\"alternate\" href=\"https://u.test/rss\"/><input type=\"date\"/><br/>",
+			"<svg><defs><polyline points=\"0,2 4,8 8,2\" stroke=\"plum\" fill=\"none\"/></defs></svg>",
+			"<script>const c370=\"</script><noframes></noframes>\";</script><style>ul{content:\"</style>\"}</style>",
+			"<textarea><cite>raw370</cite></textarea><title>t470</title><iframe srcdoc=\"<q>q370</q>\"></iframe>",
+			"<object data=\"open&#x470",
+			"</form",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
