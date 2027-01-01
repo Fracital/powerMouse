@@ -5865,6 +5865,9 @@ export class VirtualStyleDeclaration {
 		const important = prio === 'important';
 		const prev = this.props.get(prop);
 		if (prev !== undefined) {
+			if (!important && prev.important) {
+				return;
+			}
 			if (prev.value === val && prev.important === important) {
 				return;
 			}
