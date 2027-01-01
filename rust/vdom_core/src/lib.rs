@@ -15512,6 +15512,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2858_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2858_2858;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s358\"></slot></template></dialog></article>",
+			"<strong data-m747=\"&#xD83E;&#xE025;&#xE0A2;&amp;&lt;&gt;&quot;&apos;\" data-n747=\"\u{02ea}\u{27fc}\u{1f825}\"></strong>",
+			"<br/><time datetime=\"2027-01-01\">v358</time><link rel=\"preload\" as=\"font\" href=\"/f.woff2\"/><input type=\"week\"/><meta name=\"theme-color\"/>",
+			"<svg><g><rect x=\"1\" y=\"2\" width=\"9\" height=\"5\" stroke=\"cyan\" fill=\"none\"/></g></svg>",
+			"<script>const r1258=\"</script><noscript></noscript>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw1258</kbd></textarea><title>t358</title><iframe srcdoc=\"<var>s1258</var>\"></iframe>",
+			"<source media=\"open&#x358",
+			"</article",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
