@@ -70,12 +70,19 @@ export interface VirtualWindowHierarchy {
 }
 
 const PARSED_ORIGIN_CACHE_MAX = 256;
+const PARSED_ORIGIN_CACHE_EVICT_BATCH = Math.max(
+	1,
+	PARSED_ORIGIN_CACHE_MAX >> 3,
+);
 const PARSED_ORIGIN_CACHE = new Map<string, string>();
 
 function cacheOrigin(raw: string, normalized: string): string {
 	if (PARSED_ORIGIN_CACHE.size >= PARSED_ORIGIN_CACHE_MAX) {
-		const oldest = PARSED_ORIGIN_CACHE.keys().next().value;
-		if (oldest !== undefined) PARSED_ORIGIN_CACHE.delete(oldest);
+		let removed = 0;
+		for (const oldKey of PARSED_ORIGIN_CACHE.keys()) {
+			PARSED_ORIGIN_CACHE.delete(oldKey);
+			if (++removed >= PARSED_ORIGIN_CACHE_EVICT_BATCH) break;
+		}
 	}
 	PARSED_ORIGIN_CACHE.set(raw, normalized);
 	return normalized;

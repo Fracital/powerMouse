@@ -942,6 +942,7 @@ export function complexSpecificity(selector: ComplexSelector): Specificity {
 }
 
 const SPECIFICITY_CACHE_MAX = 2048;
+const SPECIFICITY_CACHE_EVICT_BATCH = Math.max(1, SPECIFICITY_CACHE_MAX >> 3);
 const specificityCache = new Map<string, Specificity>();
 
 export function computeSpecificity(selector: string): Specificity {
@@ -949,8 +950,11 @@ export function computeSpecificity(selector: string): Specificity {
 	if (cached === undefined) {
 		cached = maxSpecificity(parseSelectorList(selector));
 		if (specificityCache.size >= SPECIFICITY_CACHE_MAX) {
-			const oldest = specificityCache.keys().next().value;
-			if (oldest !== undefined) specificityCache.delete(oldest);
+			let removed = 0;
+			for (const oldKey of specificityCache.keys()) {
+				specificityCache.delete(oldKey);
+				if (++removed >= SPECIFICITY_CACHE_EVICT_BATCH) break;
+			}
 		}
 		specificityCache.set(selector, cached);
 	}
