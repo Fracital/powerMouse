@@ -1628,6 +1628,10 @@ function installGuestStackSanitizer(
 
 const BASE64_CHARS =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_LUT = new Int8Array(128).fill(-1);
+for (let i = 0; i < BASE64_CHARS.length; i++) {
+	BASE64_LUT[BASE64_CHARS.charCodeAt(i)] = i;
+}
 
 function fallbackBtoa(input: string): string {
 	const str = String(input);
@@ -1973,7 +1977,8 @@ function fallbackAtob(input: string): string {
 	let buffer = 0;
 	let bits = 0;
 	for (let i = 0; i < padded.length; i++) {
-		const idx = BASE64_CHARS.indexOf(padded[i]);
+		const code = padded.charCodeAt(i);
+		const idx = code < 128 ? BASE64_LUT[code] : -1;
 		if (idx < 0) {
 			throw createBridgeDOMException(
 				'The string to be decoded is not correctly encoded.',
@@ -2001,13 +2006,13 @@ function createBridgeDOMException(message: string, name: string): Error {
 
 function safeClone<T>(
 	value: T,
-	seen = new WeakMap<object, unknown>(),
+	seen?: WeakMap<object, unknown>,
 	isRoot = true,
 ): T {
 	if (value === null || value === undefined || typeof value !== 'object') {
 		return value;
 	}
-	if (seen.has(value as object)) {
+	if (seen && seen.has(value as object)) {
 		return seen.get(value as object) as T;
 	}
 	if (isRoot && typeof structuredClone === 'function') {
@@ -2018,12 +2023,13 @@ function safeClone<T>(
 		}
 	}
 	if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
+	const map = seen ?? new WeakMap<object, unknown>();
 	if (Array.isArray(value)) {
 		const out: unknown[] = [];
-		seen.set(value as object, out);
+		map.set(value as object, out);
 		for (let i = 0; i < value.length; i++) {
 			try {
-				out[i] = safeClone(value[i], seen, false);
+				out[i] = safeClone(value[i], map, false);
 			} catch {
 				out[i] = undefined;
 			}
@@ -2031,7 +2037,7 @@ function safeClone<T>(
 		return out as unknown as T;
 	}
 	const out: Record<string, unknown> = {};
-	seen.set(value as object, out);
+	map.set(value as object, out);
 	let keys: string[];
 	try {
 		keys = Object.keys(value as Record<string, unknown>);
@@ -2042,7 +2048,7 @@ function safeClone<T>(
 		try {
 			const cloned = safeClone(
 				(value as Record<string, unknown>)[key],
-				seen,
+				map,
 				false,
 			);
 			if (key === '__proto__') {
