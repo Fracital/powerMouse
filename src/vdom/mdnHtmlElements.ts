@@ -5699,6 +5699,64 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 	}
 }
 
+export class VirtualHTMLTableSectionElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLTableSectionElement';
+	}
+
+	get rows(): VirtualHTMLTableRowElement[] {
+		const out: VirtualHTMLTableRowElement[] = [];
+		const children = this._childNodes;
+		for (let i = 0; i < children.length; i++) {
+			const child = children[i];
+			if (child.nodeType === 1 && (child as VirtualElement).localName === 'tr') {
+				out.push(child as VirtualHTMLTableRowElement);
+			}
+		}
+		return out;
+	}
+
+	insertRow(index = -1): VirtualHTMLTableRowElement {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		const allRows = this.rows;
+		if (!Number.isFinite(idx) || idx < -1 || idx > allRows.length) {
+			throw new DOMException(
+				`Row index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		const tr = createHtmlElementForTag(
+			this.ownerDocument!,
+			'tr',
+		) as VirtualHTMLTableRowElement;
+		if (idx === -1 || idx === allRows.length) {
+			this.appendChild(tr);
+		} else {
+			this.insertBefore(tr, allRows[idx]);
+		}
+		return tr;
+	}
+
+	deleteRow(index: number): void {
+		const raw = Number(index);
+		const idx = Number.isFinite(raw) ? Math.trunc(raw) : NaN;
+		const allRows = this.rows;
+		const resolved = idx === -1 ? allRows.length - 1 : idx;
+		if (
+			!Number.isFinite(resolved) ||
+			resolved < 0 ||
+			resolved >= allRows.length
+		) {
+			throw new DOMException(
+				`Row index ${raw} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		this.removeChild(allRows[resolved]);
+	}
+}
+
 export class VirtualHTMLTableRowElement extends VirtualHTMLElement {
 	get [Symbol.toStringTag](): string {
 		return 'HTMLTableRowElement';
@@ -6607,6 +6665,10 @@ export function createHtmlElementForTag(
 			return new VirtualHTMLAudioElement(doc, id, lower);
 		case 'table':
 			return new VirtualHTMLTableElement(doc, id, lower);
+		case 'thead':
+		case 'tbody':
+		case 'tfoot':
+			return new VirtualHTMLTableSectionElement(doc, id, lower);
 		case 'tr':
 			return new VirtualHTMLTableRowElement(doc, id, lower);
 		case 'td':
