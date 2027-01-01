@@ -71,6 +71,7 @@ export type PseudoSelector =
 	| { kind: 'modal' }
 	| { kind: 'open' }
 	| { kind: 'focus' }
+	| { kind: 'focus-visible' }
 	| { kind: 'focus-within' }
 	| { kind: 'target' }
 	| { kind: 'nth-child'; expr: NthExpr; of?: ComplexSelector[] }
@@ -143,7 +144,6 @@ const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'current',
 	'fullscreen',
 	'future',
-	'focus-visible',
 	'host',
 	'hover',
 	'indeterminate',
@@ -574,6 +574,7 @@ class SelectorParser {
 			case 'modal':
 			case 'open':
 			case 'focus':
+			case 'focus-visible':
 			case 'focus-within':
 			case 'target':
 				return { kind: name } as PseudoSelector;
@@ -2371,6 +2372,38 @@ function matchPseudo(
 		}
 		case 'focus':
 			return getDocActiveElement(el) === el;
+		case 'focus-visible': {
+			if (getDocActiveElement(el) !== el) return false;
+			const tag = el.localName;
+			if (tag === 'textarea') return true;
+			if (tag === 'input') {
+				const rawType = (
+					el.getAttribute('type') ??
+					(el as { type?: string }).type ??
+					'text'
+				).toLowerCase();
+				return (
+					rawType === 'text' ||
+					rawType === 'search' ||
+					rawType === 'url' ||
+					rawType === 'tel' ||
+					rawType === 'email' ||
+					rawType === 'password' ||
+					rawType === 'number' ||
+					rawType === 'date' ||
+					rawType === 'month' ||
+					rawType === 'week' ||
+					rawType === 'time' ||
+					rawType === 'datetime-local'
+				);
+			}
+			const ce = el.getAttribute('contenteditable');
+			if (ce !== null) {
+				const v = ce.toLowerCase();
+				if (v === '' || v === 'true' || v === 'plaintext-only') return true;
+			}
+			return false;
+		}
 		case 'target': {
 			const id = el.id;
 			if (!id) return false;
