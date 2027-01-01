@@ -162,6 +162,21 @@ function setBooleanAttribute(
 	}
 }
 
+function visitElements(
+	root: VirtualNode,
+	fn: (el: VirtualElement) => boolean | void,
+): boolean {
+	if (root.nodeType === 1 && fn(root as VirtualElement) === false) {
+		return false;
+	}
+	const children = root._childNodes;
+	for (let i = 0; i < children.length; i++) {
+		const child = children[i];
+		if (child.nodeType === 1 && !visitElements(child, fn)) return false;
+	}
+	return true;
+}
+
 function walkElements(
 	root: VirtualNode,
 	out: VirtualElement[] = [],
@@ -346,7 +361,18 @@ export function collectFormEntries(
 		} else if (tag === 'select') {
 			if (!name) continue;
 			const multiple = el.hasAttribute('multiple');
-			const opts = walkElements(el).filter((o) => o.localName === 'option');
+			const selectEl = el as unknown as {
+				_getOptionsInternal?: () => VirtualElement[];
+			};
+			let opts: VirtualElement[];
+			if (typeof selectEl._getOptionsInternal === 'function') {
+				opts = selectEl._getOptionsInternal();
+			} else {
+				opts = [];
+				visitElements(el, (o) => {
+					if (o.localName === 'option') opts.push(o);
+				});
+			}
 			let emittedSingle = false;
 			for (const opt of opts) {
 				const optDisabled =
@@ -2079,28 +2105,39 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		if (!this.name) return [this];
 		const ownerForm = this.form;
 		const scopeRoot = ownerForm ?? getTreeRoot(this);
+		const targetName = this.name;
 		const radios: VirtualHTMLInputElement[] = [];
-		for (const el of walkElements(scopeRoot)) {
+		visitElements(scopeRoot, (el) => {
 			if (
 				el instanceof VirtualHTMLInputElement &&
 				el.type === 'radio' &&
-				el.name === this.name &&
+				el.name === targetName &&
 				el.form === ownerForm
 			) {
 				radios.push(el);
 			}
-		}
+		});
 		if (!radios.includes(this)) radios.push(this);
 		return radios;
 	}
 
 	private uncheckSiblingRadios(): void {
-		for (const radio of this.getRadioGroup()) {
-			if (radio !== this) {
-				radio._dirtyChecked = true;
-				radio._checked = false;
+		const targetName = this.name;
+		if (!targetName) return;
+		const ownerForm = this.form;
+		const scopeRoot = ownerForm ?? getTreeRoot(this);
+		visitElements(scopeRoot, (el) => {
+			if (
+				el !== this &&
+				el instanceof VirtualHTMLInputElement &&
+				el.type === 'radio' &&
+				el.name === targetName &&
+				el.form === ownerForm
+			) {
+				el._dirtyChecked = true;
+				el._checked = false;
 			}
-		}
+		});
 	}
 
 	get disabled(): boolean {
@@ -5932,7 +5969,7 @@ export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
 		if (!groupName) return;
 		const root = this.getRootNode();
 		if (!(root instanceof VirtualNode)) return;
-		for (const el of walkElements(root)) {
+		visitElements(root, (el) => {
 			if (
 				el !== this &&
 				el.localName === 'details' &&
@@ -5946,7 +5983,7 @@ export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
 					el.removeAttribute('open');
 				}
 			}
-		}
+		});
 	}
 
 	get name(): string {
@@ -6021,15 +6058,18 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 		const slotName = this.name;
 		if (inShadow) {
 			// Only the first <slot> with this name in tree order receives automatic matches.
-			for (const el of walkElements(root)) {
-				if (el === this) break;
+			let shadowed = false;
+			visitElements(root, (el) => {
+				if (el === this) return false;
 				if (
 					el.localName === 'slot' &&
 					(el.getAttribute('name') ?? '') === slotName
 				) {
-					return [];
+					shadowed = true;
+					return false;
 				}
-			}
+			});
+			if (shadowed) return [];
 		}
 		const matched: VirtualNode[] = [];
 		for (const child of host.childNodes) {
