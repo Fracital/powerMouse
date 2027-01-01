@@ -29,38 +29,44 @@ export const IMPORT_MAP_ROUTE = 'sri/importmap';
 
 export type Algorithm = 'sha256' | 'sha384' | 'sha512';
 
-/** an algorithm by every name Chrome takes for it (lower case only) */
-const ALGORITHMS: Record<string, Algorithm> = {
-	sha256: 'sha256',
-	'sha-256': 'sha256',
-	sha384: 'sha384',
-	'sha-384': 'sha384',
-	sha512: 'sha512',
-	'sha-512': 'sha512',
-};
-
 const DASH_RE = /-/g;
 const UNDER_RE = /_/g;
 const PADS = ['', '=', '==', '==='];
-const WS_RE = /[\t\n\f\r ]+/;
-const ITEM_RE = /^(sha-?(?:256|384|512))-([A-Za-z0-9+/_-]+={0,2})(?:\?.*)?$/;
-function base64UrlNoPad(digest: string): string {
-	let end = digest.length;
-	while (end > 0 && digest.charCodeAt(end - 1) === 61) end--;
+function isSriWs(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+}
+function isBase64Char(c: number): boolean {
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		(c >= 48 && c <= 57) ||
+		c === 43 ||
+		c === 47 ||
+		c === 95 ||
+		c === 45
+	);
+}
+function base64UrlNoPadSlice(
+	source: string,
+	start: number,
+	end: number,
+): string {
+	while (end > start && source.charCodeAt(end - 1) === 61) end--;
 	let out = '';
-	let last = 0;
-	for (let i = 0; i < end; i++) {
-		const c = digest.charCodeAt(i);
+	let last = start;
+	for (let i = start; i < end; i++) {
+		const c = source.charCodeAt(i);
 		if (c === 43) {
-			out += digest.slice(last, i) + '-';
+			out += source.slice(last, i) + '-';
 			last = i + 1;
 		} else if (c === 47) {
-			out += digest.slice(last, i) + '_';
+			out += source.slice(last, i) + '_';
 			last = i + 1;
 		}
 	}
-	if (last === 0) return end === digest.length ? digest : digest.slice(0, end);
-	return out + digest.slice(last, end);
+	return last === start
+		? source.slice(start, end)
+		: out + source.slice(last, end);
 }
 const RANK: Record<Algorithm, number> = { sha256: 0, sha384: 1, sha512: 2 };
 
@@ -82,6 +88,60 @@ export function base64Standard(value: string): string {
 	return (end === plain.length ? plain : plain.slice(0, end)) + PADS[pad];
 }
 
+function scanToken(
+	metadata: string,
+	start: number,
+	end: number,
+	onItem: (
+		algorithm: Algorithm,
+		algoDigits: string,
+		digestStart: number,
+		digestEnd: number,
+	) => void,
+): void {
+	if (end - start < 8) return;
+	if (
+		metadata.charCodeAt(start) !== 115 ||
+		metadata.charCodeAt(start + 1) !== 104 ||
+		metadata.charCodeAt(start + 2) !== 97
+	)
+		return;
+	let pos = start + 3;
+	if (metadata.charCodeAt(pos) === 45) pos++;
+	if (pos + 4 >= end) return;
+	const d0 = metadata.charCodeAt(pos);
+	const d1 = metadata.charCodeAt(pos + 1);
+	const d2 = metadata.charCodeAt(pos + 2);
+	let algorithm: Algorithm;
+	let algoDigits: string;
+	if (d0 === 50 && d1 === 53 && d2 === 54) {
+		algorithm = 'sha256';
+		algoDigits = '256';
+	} else if (d0 === 51 && d1 === 56 && d2 === 52) {
+		algorithm = 'sha384';
+		algoDigits = '384';
+	} else if (d0 === 53 && d1 === 49 && d2 === 50) {
+		algorithm = 'sha512';
+		algoDigits = '512';
+	} else {
+		return;
+	}
+	pos += 3;
+	if (metadata.charCodeAt(pos) !== 45) return;
+	pos++;
+	const digestStart = pos;
+	while (pos < end && isBase64Char(metadata.charCodeAt(pos))) pos++;
+	if (pos === digestStart) return;
+	let eq = 0;
+	while (pos < end && metadata.charCodeAt(pos) === 61 && eq < 2) {
+		pos++;
+		eq++;
+	}
+	const digestEnd = pos;
+	if (pos < end && metadata.charCodeAt(pos) !== 63) return;
+	onItem(algorithm, algoDigits, digestStart, digestEnd);
+}
+
 /**
  * The metadata's valid items (the SRI spec's "parse metadata"): a token
  * that names no known algorithm or has no digest is ignored, and so are
@@ -89,12 +149,18 @@ export function base64Standard(value: string): string {
  */
 function parseIntegrity(metadata: string): IntegrityItem[] {
 	const items: IntegrityItem[] = [];
-	for (const token of metadata.split(WS_RE)) {
-		const match = ITEM_RE.exec(token);
-		if (!match) continue;
-		items.push({
-			algorithm: ALGORITHMS[match[1]],
-			digest: base64Standard(match[2]),
+	const len = metadata.length;
+	let i = 0;
+	while (i < len) {
+		while (i < len && isSriWs(metadata.charCodeAt(i))) i++;
+		if (i >= len) break;
+		const start = i;
+		while (i < len && !isSriWs(metadata.charCodeAt(i))) i++;
+		scanToken(metadata, start, i, (algorithm, _digits, ds, de) => {
+			items.push({
+				algorithm,
+				digest: base64Standard(metadata.slice(ds, de)),
+			});
 		});
 	}
 	return items;
@@ -107,17 +173,20 @@ function parseIntegrity(metadata: string): IntegrityItem[] {
  */
 export function integrityMark(metadata: string | null | undefined): string {
 	if (metadata === null || metadata === undefined) return '';
-	const items = parseIntegrity(metadata);
-	if (!items.length) return INTEGRITY_MARK + NO_INTEGRITY;
-	return (
-		INTEGRITY_MARK +
-		items
-			.map(
-				({ algorithm, digest }) =>
-					`${algorithm.slice(3)}-${base64UrlNoPad(digest)}`,
-			)
-			.join('.')
-	);
+	let out = '';
+	const len = metadata.length;
+	let i = 0;
+	while (i < len) {
+		while (i < len && isSriWs(metadata.charCodeAt(i))) i++;
+		if (i >= len) break;
+		const start = i;
+		while (i < len && !isSriWs(metadata.charCodeAt(i))) i++;
+		scanToken(metadata, start, i, (_algorithm, digits, ds, de) => {
+			const part = `${digits}-${base64UrlNoPadSlice(metadata, ds, de)}`;
+			out = out ? `${out}.${part}` : `${INTEGRITY_MARK}${part}`;
+		});
+	}
+	return out || INTEGRITY_MARK + NO_INTEGRITY;
 }
 
 /**
