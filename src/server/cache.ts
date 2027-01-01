@@ -241,15 +241,17 @@ export function freshnessLifetime(
 	const control = parseCacheControl(headers.get('cache-control'));
 	const value = control.get('max-age');
 	if (value !== undefined && isAsciiDigits(value)) return Number(value);
-	const parsedDate = Date.parse(headers.get('date') || '');
+	const rawDate = headers.get('date');
+	const parsedDate = rawDate ? Date.parse(rawDate) : Number.NaN;
 	const date = Number.isNaN(parsedDate) ? at : parsedDate;
 	const expires = headers.get('expires');
 	if (expires !== null) {
-		const until = Date.parse(expires);
+		const until = expires ? Date.parse(expires) : Number.NaN;
 		return Number.isNaN(until) ? 0 : Math.max(0, (until - date) / 1000);
 	}
 	if (isHeuristic(status)) {
-		const modified = Date.parse(headers.get('last-modified') || '');
+		const rawModified = headers.get('last-modified');
+		const modified = rawModified ? Date.parse(rawModified) : Number.NaN;
 		if (!Number.isNaN(modified) && modified <= date)
 			return (date - modified) / 1000 / 10;
 	}

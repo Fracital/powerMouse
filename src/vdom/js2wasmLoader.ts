@@ -245,16 +245,25 @@ function loadWasmBytesSyncXhr(): Uint8Array | null {
 				xhr.responseText.length > 8
 			) {
 				const text = xhr.responseText;
-				const bytes = new Uint8Array(text.length);
-				for (let i = 0; i < text.length; i++) {
-					bytes[i] = text.charCodeAt(i) & 0xff;
-				}
 				if (
-					bytes[0] === 0x00 &&
-					bytes[1] === 0x61 &&
-					bytes[2] === 0x73 &&
-					bytes[3] === 0x6d
+					(text.charCodeAt(0) & 0xff) === 0x00 &&
+					(text.charCodeAt(1) & 0xff) === 0x61 &&
+					(text.charCodeAt(2) & 0xff) === 0x73 &&
+					(text.charCodeAt(3) & 0xff) === 0x6d
 				) {
+					const NodeBuf = (
+						globalThis as {
+							Buffer?: { from(s: string, enc: string): Uint8Array };
+						}
+					).Buffer;
+					if (NodeBuf && typeof NodeBuf.from === 'function') {
+						const buf = NodeBuf.from(text, 'latin1');
+						return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+					}
+					const bytes = new Uint8Array(text.length);
+					for (let i = 0; i < text.length; i++) {
+						bytes[i] = text.charCodeAt(i) & 0xff;
+					}
 					return bytes;
 				}
 			}
