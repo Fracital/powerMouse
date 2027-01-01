@@ -7090,6 +7090,20 @@ export class VirtualHTMLLabelElement extends VirtualHTMLElement {
 		const ctrl = this.control as { form?: VirtualHTMLFormElement | null } | null;
 		return ctrl?.form ?? null;
 	}
+
+	override click(): void {
+		if (this.inert) return;
+		const ev = new VirtualMouseEvent('click', {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+		});
+		if (!this.dispatchEvent(ev)) return;
+		const ctrl = this.control;
+		if (!ctrl || ctrl.inert || isFormControlDisabled(ctrl)) return;
+		if (ev.target instanceof VirtualNode && ctrl.contains(ev.target)) return;
+		ctrl.click();
+	}
 }
 
 export class VirtualHTMLOListElement extends VirtualHTMLElement {
