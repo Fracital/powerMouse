@@ -3885,7 +3885,8 @@ export function createReactRuntime(
 		const nextProps: Record<string, unknown> = {};
 		let key: string | null = null;
 		if (props) {
-			for (const k of Object.keys(props)) {
+			for (const k in props) {
+				if (!Object.prototype.hasOwnProperty.call(props, k)) continue;
 				if (k === 'key') {
 					key =
 						props[k] === undefined || props[k] === null
@@ -4189,7 +4190,8 @@ export function createReactRuntime(
 			el: VirtualDomElementLike,
 			props: Record<string, unknown>,
 		): void {
-			for (const key of Object.keys(props)) {
+			for (const key in props) {
+				if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
 				if (key === 'children' || key === 'key' || key === 'ref') continue;
 				const val = props[key];
 				if (val === undefined || val === null || val === false) continue;

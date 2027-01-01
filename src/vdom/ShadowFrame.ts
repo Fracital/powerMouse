@@ -5993,6 +5993,26 @@ export class ShadowFrame {
 		};
 	}
 
+	#hasCustomCoalesceHeader(
+		headers: Record<string, string> | undefined,
+	): boolean {
+		if (headers === undefined) return false;
+		for (const k in headers) {
+			if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
+			const len = k.length;
+			if (len === 6) {
+				if (k === 'accept' || k.toLowerCase() === 'accept') continue;
+			} else if (len === 7) {
+				if (k === 'referer' || k.toLowerCase() === 'referer') continue;
+			} else if (len === 15) {
+				if (k === 'accept-language' || k.toLowerCase() === 'accept-language')
+					continue;
+			}
+			return true;
+		}
+		return false;
+	}
+
 	private enqueueBinaryFetch(
 		url: string,
 		init?: Parameters<WorkerBinaryFetchFn>[1],
@@ -6002,17 +6022,7 @@ export class ShadowFrame {
 		if (method !== 'GET' && method !== 'HEAD') {
 			return fetcher(url, init);
 		}
-		const hdrs = init?.headers;
-		const hasCustomHeader =
-			hdrs !== undefined &&
-			Object.keys(hdrs).some((k) => {
-				const lower = k.toLowerCase();
-				return (
-					lower !== 'accept' &&
-					lower !== 'accept-language' &&
-					lower !== 'referer'
-				);
-			});
+		const hasCustomHeader = this.#hasCustomCoalesceHeader(init?.headers);
 		const canCoalesce =
 			method === 'GET' && init?.body === undefined && !hasCustomHeader;
 		if (canCoalesce) {
@@ -7846,16 +7856,7 @@ export class ShadowFrame {
 					navSignal.removeEventListener('abort', onNavAbort);
 				}
 			};
-			const hasCustomHeader =
-				headers !== undefined &&
-				Object.keys(headers).some((k) => {
-					const lower = k.toLowerCase();
-					return (
-						lower !== 'accept' &&
-						lower !== 'accept-language' &&
-						lower !== 'referer'
-					);
-				});
+			const hasCustomHeader = this.#hasCustomCoalesceHeader(headers);
 			const canCoalesceGet =
 				!wantStream &&
 				method.toUpperCase() === 'GET' &&

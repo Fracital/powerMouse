@@ -1564,11 +1564,17 @@ export default class DocumentClient extends Client {
 	 */
 	set policyTexts(texts: PolicyText[]) {
 		this.#policyTexts = texts;
-		this.#policyFlags = policySandbox(
-			texts.flatMap(([, page, disposition]) =>
-				parsePolicies(page, disposition, 'header'),
-			),
-		);
+		if (!texts.length) {
+			this.#policyFlags = null;
+			this.refreshSandbox();
+			return;
+		}
+		const policies: Policy[] = [];
+		for (let i = 0; i < texts.length; i++) {
+			const parsed = parsePolicies(texts[i][1], texts[i][2], 'header');
+			for (let j = 0; j < parsed.length; j++) policies.push(parsed[j]);
+		}
+		this.#policyFlags = policySandbox(policies);
 		this.refreshSandbox();
 	}
 	#policyTexts: PolicyText[] = [];
