@@ -4100,7 +4100,7 @@ export function scopeCSS(
 		inheritedRootSelectors?: string[],
 		inheritedRootRemDecls?: string[],
 	): string {
-		const chunks: string[] = [];
+		let out = '';
 		for (let idx = 0; idx < list.length; idx++) {
 			const rule = list[idx];
 			if (rule.type === 'style') {
@@ -4130,17 +4130,17 @@ export function scopeCSS(
 								extraRootRemDecls,
 							)
 						: '';
+				let line: string;
 				if (declStr && nestedStr) {
-					chunks.push(`${scopedSelector} { ${declStr} ${nestedStr} }`);
+					line = `${scopedSelector} { ${declStr} ${nestedStr} }`;
 				} else if (nestedStr) {
-					chunks.push(`${scopedSelector} { ${nestedStr} }`);
+					line = `${scopedSelector} { ${nestedStr} }`;
 				} else {
-					chunks.push(`${scopedSelector} { ${declStr} }`);
+					line = `${scopedSelector} { ${declStr} }`;
 				}
+				out = out ? `${out}\n${line}` : line;
 				if (extraRootRemDecls && extraRootRemDecls.length > 0) {
-					chunks.push(
-						`${rootInfo.rootSelectors.join(', ')} { ${extraRootRemDecls.join(' ')} }`,
-					);
+					out += `\n${rootInfo.rootSelectors.join(', ')} { ${extraRootRemDecls.join(' ')} }`;
 				}
 			} else if (rule.name === 'import') {
 				// @import rules are resolved through the virtual network, never left raw.
@@ -4156,7 +4156,12 @@ export function scopeCSS(
 					options.baseUrl,
 					resolver,
 				);
-				if (LIGHT_DARK_FUNC_RE.test(rawBlock)) {
+				if (
+					rawBlock.length >= 12 &&
+					rawBlock.indexOf('(') >= 0 &&
+					rawBlock.indexOf('-') >= 0 &&
+					LIGHT_DARK_FUNC_RE.test(rawBlock)
+				) {
 					hasMediaRules = true;
 				}
 				if (namespaceCustomProps) {
@@ -4171,7 +4176,8 @@ export function scopeCSS(
 				if (scopeRemUnits) {
 					rawBlock = scopeRemUnitsInValue(rawBlock);
 				}
-				chunks.push(`@${rule.name} ${formatKeyframeName(mapped)} { ${rawBlock} }`);
+				const line = `@${rule.name} ${formatKeyframeName(mapped)} { ${rawBlock} }`;
+				out = out ? `${out}\n${line}` : line;
 			} else if (rule.name === 'font-face' && rule.declarations) {
 				const decls = rule.declarations;
 				const declParts: string[] = [];
@@ -4214,7 +4220,7 @@ export function scopeCSS(
 				const fontRule = `@font-face { ${declParts.join(' ')} }`;
 				fontFaceChunks.push(fontRule);
 				if (!hoistFontFaces) {
-					chunks.push(fontRule);
+					out = out ? `${out}\n${fontRule}` : fontRule;
 				}
 			} else if (rule.name === 'media' && (rule.block || rule.declarations)) {
 				hasMediaRules = true;
@@ -4241,7 +4247,7 @@ export function scopeCSS(
 						declStr && innerCss
 							? `${declStr} ${innerCss}`
 							: declStr || innerCss;
-					if (body) chunks.push(body);
+					if (body) out = out ? `${out}\n${body}` : body;
 				} else {
 					const localExtraRem: string[] = [];
 					const declStr = rule.declarations
@@ -4270,7 +4276,8 @@ export function scopeCSS(
 					const head = rule.prelude
 						? `@${rule.name} ${rule.prelude}`
 						: `@${rule.name}`;
-					chunks.push(`${head} { ${body} }`);
+					const line = `${head} { ${body} }`;
+					out = out ? `${out}\n${line}` : line;
 				}
 			} else if (rule.block || rule.declarations) {
 				const prelude =
@@ -4305,7 +4312,8 @@ export function scopeCSS(
 					body = body ? `${body} ${extraRule}` : extraRule;
 				}
 				const head = prelude ? `@${rule.name} ${prelude}` : `@${rule.name}`;
-				chunks.push(`${head} { ${body} }`);
+				const line = `${head} { ${body} }`;
+				out = out ? `${out}\n${line}` : line;
 			} else if (rule.rawBlock !== null) {
 				const prelude =
 					namespaceCustomProps &&
@@ -4327,16 +4335,17 @@ export function scopeCSS(
 				if (rule.name === 'property') {
 					propertyChunks.push(atRuleCss);
 					if (!hoistProperties) {
-						chunks.push(atRuleCss);
+						out = out ? `${out}\n${atRuleCss}` : atRuleCss;
 					}
 				} else {
-					chunks.push(atRuleCss);
+					out = out ? `${out}\n${atRuleCss}` : atRuleCss;
 				}
 			} else {
-				chunks.push(`@${rule.name} ${rule.prelude};`);
+				const line = `@${rule.name} ${rule.prelude};`;
+				out = out ? `${out}\n${line}` : line;
 			}
 		}
-		return chunks.join('\n');
+		return out;
 	}
 
 	const rawCss = emitRules(rules);
