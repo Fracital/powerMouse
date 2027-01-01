@@ -10168,6 +10168,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1856_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1856_1856;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><aside><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s356\"></slot></template></aside></article>",
+			"<div data-u265=\"&#xD83D;&#xDE51;&#xDFF5;&#x110027;&amp;&lt;&gt;&quot;&apos;\" data-v265=\"\u{00e9}\u{262f}\u{1f651}\"></div>",
+			"<br/><meter value=\"0.9\" max=\"1\">90%</meter><link rel=\"alternate\" href=\"https://q.test/rss\"/><input type=\"password\"/><wbr/>",
+			"<svg><defs><polyline points=\"0,5 5,0 10,5\" stroke=\"indigo\" fill=\"none\"/></defs></svg>",
+			"<script>const g256=\"</script><xmp></xmp>\";</script><style>caption{content:\"</style>\"}</style>",
+			"<textarea><cite>raw256</cite></textarea><title>t356</title><noembed><cite>w256</cite></noembed>",
+			"<picture><source srcset=\"open&#x356",
+			"</aside",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
