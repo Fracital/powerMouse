@@ -4012,6 +4012,7 @@ export class VirtualHTMLStyleElement extends VirtualHTMLElement {
 	}
 
 	get sheet(): VirtualStyleSheet | null {
+		if (!this.isConnected) return null;
 		if (!this._sheet) {
 			this._sheet = createElementStyleSheet(this, true);
 		}
