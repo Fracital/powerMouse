@@ -1474,6 +1474,18 @@ export class VirtualIDBObjectStore {
 		const limit = normalizeIDBCount(count);
 		const req = new VirtualIDBRequest<unknown[]>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
+			if (range && limit > 0) {
+				const records = this.#data.records;
+				const out: unknown[] = [];
+				for (let i = 0; i < records.length; i++) {
+					const r = records[i];
+					if (range.includes(r.key)) {
+						out.push(cloneValue(r.value));
+						if (out.length >= limit) break;
+					}
+				}
+				return out;
+			}
 			const matched = range
 				? this.#data.records.filter((r) => range.includes(r.key))
 				: this.#data.records;
@@ -1488,6 +1500,18 @@ export class VirtualIDBObjectStore {
 		const limit = normalizeIDBCount(count);
 		const req = new VirtualIDBRequest<unknown[]>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
+			if (range && limit > 0) {
+				const records = this.#data.records;
+				const out: unknown[] = [];
+				for (let i = 0; i < records.length; i++) {
+					const r = records[i];
+					if (range.includes(r.key)) {
+						out.push(cloneValue(r.key));
+						if (out.length >= limit) break;
+					}
+				}
+				return out;
+			}
 			const matched = range
 				? this.#data.records.filter((r) => range.includes(r.key))
 				: this.#data.records;
@@ -3141,21 +3165,32 @@ export class VirtualLockManager {
 			options?.clientId ?? `client-${Math.random().toString(36).slice(2, 10)}`;
 	}
 
+	#isLockCompatible(
+		held: OriginLockState['held'],
+		name: string,
+		mode: VirtualLockMode,
+	): boolean {
+		for (let i = 0; i < held.length; i++) {
+			const h = held[i];
+			if (h.name === name && (mode === 'exclusive' || h.mode === 'exclusive')) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	#canGrant(
 		state: OriginLockState,
 		name: string,
 		mode: VirtualLockMode,
 		ignorePending: boolean,
 	): boolean {
-		const heldForName = state.held.filter((h) => h.name === name);
-		if (mode === 'exclusive') {
-			if (heldForName.length > 0) return false;
-		} else {
-			if (heldForName.some((h) => h.mode === 'exclusive')) return false;
-		}
+		if (!this.#isLockCompatible(state.held, name, mode)) return false;
 		if (!ignorePending) {
-			const pendingForName = state.pending.some((p) => p.name === name);
-			if (pendingForName) return false;
+			const pending = state.pending;
+			for (let i = 0; i < pending.length; i++) {
+				if (pending[i].name === name) return false;
+			}
 		}
 		return true;
 	}
@@ -3169,12 +3204,7 @@ export class VirtualLockManager {
 				continue;
 			}
 			// Check compatibility with currently held locks on this resource.
-			const heldForName = state.held.filter((h) => h.name === name);
-			const compatible =
-				req.mode === 'exclusive'
-					? heldForName.length === 0
-					: !heldForName.some((h) => h.mode === 'exclusive');
-			if (!compatible) {
+			if (!this.#isLockCompatible(state.held, name, req.mode)) {
 				// FIFO: do not let later requests for the same name jump ahead.
 				break;
 			}
