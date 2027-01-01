@@ -3223,22 +3223,24 @@ async function answerLink(event: FetchEvent, scope: string): Promise<Response> {
 		: undefined;
 	// the document that started the navigation, when the browser names it
 	let referrer: { ref: ControllerRef; kind: string } | undefined;
-	try {
-		const from = new URL(request.referrer);
-		const ref =
-			from.origin === location.origin ? controllerFor(from.pathname) : null;
-		if (ref?.ready && ref.config.scope === scope) {
-			const kindEnd = from.pathname.indexOf('/', ref.directory.length);
-			referrer = {
-				ref,
-				kind:
-					kindEnd === -1
-						? from.pathname.slice(ref.directory.length)
-						: from.pathname.slice(ref.directory.length, kindEnd),
-			};
+	if (request.referrer) {
+		try {
+			const from = new URL(request.referrer);
+			const ref =
+				from.origin === location.origin ? controllerFor(from.pathname) : null;
+			if (ref?.ready && ref.config.scope === scope) {
+				const kindEnd = from.pathname.indexOf('/', ref.directory.length);
+				referrer = {
+					ref,
+					kind:
+						kindEnd === -1
+							? from.pathname.slice(ref.directory.length)
+							: from.pathname.slice(ref.directory.length, kindEnd),
+				};
+			}
+		} catch (error) {
+			// no referrer
 		}
-	} catch (error) {
-		// no referrer
 	}
 	let parsed: ReturnType<StompServer['linkOf']> = null;
 	for (const ref of [stated, referrer?.ref, ...live]) {
