@@ -71,4 +71,12 @@ test('VirtualDocument.body supports frameset and spec-compliant setter', async (
 		},
 		(err) => err && err.name === 'HierarchyRequestError',
 	);
+
+	// scrollingElement returns documentElement in standards mode and body in BackCompat.
+	assert.equal(doc.scrollingElement, html);
+	Object.defineProperty(doc, 'compatMode', {
+		value: 'BackCompat',
+		configurable: true,
+	});
+	assert.equal(doc.scrollingElement, fs);
 });

@@ -10301,6 +10301,10 @@ export class VirtualDocument extends VirtualNode {
 		return null;
 	}
 
+	get scrollingElement(): VirtualElement | null {
+		return this.compatMode === 'BackCompat' ? this.body : this.documentElement;
+	}
+
 	get head(): VirtualElement | null {
 		const root = this.documentElement;
 		if (!root) return null;
