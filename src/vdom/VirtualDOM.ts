@@ -15025,18 +15025,32 @@ function parseHTMLInto(
 					dsdHost !== null &&
 					dsdHost._vdomShadowRoot === null
 				) {
-					const sr = dsdHost.attachShadow({
-						mode: srMode,
-						delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
-						clonable: el.hasAttribute('shadowrootclonable'),
-						serializable: el.hasAttribute('shadowrootserializable'),
-						_declarative: true,
-					});
-					if (!selfClosing) {
-						stack.push(sr);
-						shadowDepth++;
+					const rawSlotAssign = (
+						el.getAttribute('shadowrootslotassignment') ?? ''
+					)
+						.trim()
+						.toLowerCase();
+					let sr: VirtualShadowRoot | null = null;
+					try {
+						sr = dsdHost.attachShadow({
+							mode: srMode,
+							delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
+							clonable: el.hasAttribute('shadowrootclonable'),
+							serializable: el.hasAttribute('shadowrootserializable'),
+							slotAssignment:
+								rawSlotAssign === 'manual' ? 'manual' : 'named',
+							_declarative: true,
+						});
+					} catch {
+						// Non-shadow-host elements fall back to an inert <template> per HTML 13.2.6.4.7.
 					}
-					continue;
+					if (sr) {
+						if (!selfClosing) {
+							stack.push(sr);
+							shadowDepth++;
+						}
+						continue;
+					}
 				}
 			}
 			if (!inSvg && tagName === 'form') {
