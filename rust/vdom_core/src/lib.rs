@@ -10264,6 +10264,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1874_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1874_1874;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<nav><footer><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s374\"></slot></template></footer></nav>",
+			"<p data-a283=\"&#xD83D;&#xDE54;&#xDFF2;&#x11002A;&amp;&lt;&gt;&quot;&apos;\" data-b283=\"\u{00ec}\u{2632}\u{1f654}\"></p>",
+			"<track kind=\"descriptions\"/><dialog open>ok</dialog><link rel=\"preload\" as=\"font\" href=\"https://t.test/f.woff2\"/><input type=\"search\"/><param name=\"q\" value=\"2\"/>",
+			"<svg><defs><rect x=\"2\" y=\"2\" width=\"6\" height=\"8\" stroke=\"khaki\" fill=\"none\"/></defs></svg>",
+			"<script>const k274=\"</script><xmp></xmp>\";</script><style>td{content:\"</style>\"}</style>",
+			"<textarea><mark>raw274</mark></textarea><title>t374</title><iframe srcdoc=\"<b>i274</b>\"></iframe>",
+			"<audio><source src=\"open&#x374",
+			"</footer",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
