@@ -1622,19 +1622,19 @@ function viewSlice(
 	if (e <= csStart + chStart.length) {
 		return chStart.slice(s - csStart, e - csStart);
 	}
-	const parts: string[] = [chStart.slice(s - csStart)];
+	let out = chStart.slice(s - csStart);
 	let ci = ciStart + 1;
 	while (ci < view.chunks.length) {
 		const cs = view.starts[ci];
 		const ch = view.chunks[ci];
 		if (e <= cs + ch.length) {
-			parts.push(ch.slice(0, e - cs));
+			out += ch.slice(0, e - cs);
 			break;
 		}
-		parts.push(ch);
+		out += ch;
 		ci++;
 	}
-	return parts.join('');
+	return out;
 }
 
 function viewAppendSlice(
@@ -11349,19 +11349,19 @@ export class VdomWorkerRuntime {
 				return wrapped;
 			}),
 		);
-		const parts: string[] = [];
+		let out = '';
 		let cursor = 0;
 		for (let i = 0; i < matches.length; i++) {
 			if (matches[i].start > cursor) {
-				parts.push(cssText.slice(cursor, matches[i].start));
+				out += cssText.slice(cursor, matches[i].start);
 			}
-			if (fetched[i]) parts.push(fetched[i]);
+			if (fetched[i]) out += fetched[i];
 			cursor = matches[i].end;
 		}
 		if (cursor < cssText.length) {
-			parts.push(cssText.slice(cursor));
+			out += cssText.slice(cursor);
 		}
-		return parts.join('');
+		return out;
 	}
 
 	private queueAsyncModuleScript(
