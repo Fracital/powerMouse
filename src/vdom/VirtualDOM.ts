@@ -6418,11 +6418,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	getElementsByClassName(classNames: string): VirtualElement[] {
-		return getElementsByClassNameIn(this, classNames);
+		return createLiveElementsCollection(this, () =>
+			getElementsByClassNameIn(this, classNames),
+		);
 	}
 
 	getElementsByTagName(tagName: string): VirtualElement[] {
-		return getElementsByTagNameIn(this, tagName);
+		return createLiveElementsCollection(this, () =>
+			getElementsByTagNameIn(this, tagName),
+		);
 	}
 
 	/** @internal */
@@ -9027,11 +9031,15 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	getElementsByClassName(classNames: string): VirtualElement[] {
-		return getElementsByClassNameIn(this, classNames);
+		return createLiveElementsCollection(this, () =>
+			getElementsByClassNameIn(this, classNames),
+		);
 	}
 
 	getElementsByTagName(tagName: string): VirtualElement[] {
-		return getElementsByTagNameIn(this, tagName);
+		return createLiveElementsCollection(this, () =>
+			getElementsByTagNameIn(this, tagName),
+		);
 	}
 
 	querySelector(selector: string): VirtualElement | null {
@@ -9910,6 +9918,77 @@ function querySelectorAllIn(
 			queryScratchInUse = false;
 		}
 	}
+}
+
+function createLiveElementsCollection(
+	root: VirtualNode,
+	collect: () => VirtualElement[],
+): VirtualElement[] {
+	const getDoc = (): VirtualDocument | null =>
+		root instanceof VirtualDocument ? root : root.ownerDocument;
+	let cachedVersion = -1;
+	let cachedList: VirtualElement[] = [];
+	const sync = (): VirtualElement[] => {
+		const doc = getDoc();
+		if (doc) {
+			const ver = doc._layoutMutationVersion;
+			if (ver === cachedVersion) return cachedList;
+			cachedList = collect();
+			cachedVersion = ver;
+			return cachedList;
+		}
+		cachedList = collect();
+		return cachedList;
+	};
+	return new Proxy([] as VirtualElement[], {
+		get(_target, prop, receiver) {
+			const list = sync();
+			if (prop === 'length') return list.length;
+			if (prop === 'item') {
+				return (index: number): VirtualElement | null => {
+					const cur = sync();
+					const i = Math.trunc(Number(index));
+					return i >= 0 && i < cur.length ? cur[i] : null;
+				};
+			}
+			if (prop === 'namedItem') {
+				return (name: string): VirtualElement | null => {
+					const cur = sync();
+					for (let i = 0; i < cur.length; i++) {
+						if (cur[i].id === name) return cur[i];
+					}
+					for (let i = 0; i < cur.length; i++) {
+						if (cur[i].getAttribute('name') === name) return cur[i];
+					}
+					return null;
+				};
+			}
+			if (prop === Symbol.iterator) {
+				return () => list[Symbol.iterator]();
+			}
+			if (typeof prop === 'string') {
+				const idx = Number(prop);
+				if (Number.isInteger(idx) && idx >= 0 && String(idx) === prop) {
+					return list[idx];
+				}
+			}
+			const val = Reflect.get(list, prop, list);
+			return typeof val === 'function' ? val.bind(list) : val ?? Reflect.get(_target, prop, receiver);
+		},
+		has(_target, prop) {
+			return Reflect.has(sync(), prop);
+		},
+		ownKeys() {
+			return Reflect.ownKeys(sync());
+		},
+		getOwnPropertyDescriptor(_target, prop) {
+			const desc = Reflect.getOwnPropertyDescriptor(sync(), prop);
+			if (desc && prop !== 'length') {
+				return { ...desc, configurable: true };
+			}
+			return desc;
+		},
+	});
 }
 
 function getElementsByClassNameIn(
