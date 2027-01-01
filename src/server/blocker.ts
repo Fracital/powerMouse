@@ -1035,14 +1035,16 @@ export class Blocker implements BlockerLike {
 		/** only the host's own filters judge it (standard mode's first-party request) */
 		own = false,
 	): Verdict | null {
-		const input = `${url}\t${source}\t${type}\t${method.toLowerCase()}`;
-		const cacheKey = `${own ? '1' : '0'}\t${input}`;
+		const m =
+			method === 'get' || method === 'GET'
+				? 'get'
+				: method === 'post' || method === 'POST'
+					? 'post'
+					: method.toLowerCase();
+		const cacheKey = `${own ? '1' : '0'}\t${url}\t${source}\t${type}\t${m}`;
 		const cached = this.#checkCache.get(cacheKey);
-		if (cached !== undefined) {
-			this.#checkCache.delete(cacheKey);
-			this.#checkCache.set(cacheKey, cached);
-			return cached;
-		}
+		if (cached !== undefined) return cached;
+		const input = cacheKey.slice(2);
 		const answer = own ? this.#askOwn(input) : this.#call(input, OP.check);
 		if (answer === null) return null;
 		try {
