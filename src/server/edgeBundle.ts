@@ -196,7 +196,11 @@ function isSafeCacheTail(raw: string, start: number, end: number): boolean {
 export function normalizeCacheUrl(
 	raw: string,
 ): { key: string; origin: string; href: string } | null {
-	const origin = fastCanonicalOrigin(raw);
+	// fastCanonicalOrigin also accepts ws/wss, which normalizeCacheUrl rejects.
+	const origin =
+		raw.length > 0 && raw.charCodeAt(0) === 104
+			? fastCanonicalOrigin(raw)
+			: null;
 	if (origin !== null) {
 		const restStart = origin.length;
 		const hash = raw.indexOf('#', restStart);
