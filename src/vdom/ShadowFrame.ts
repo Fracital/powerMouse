@@ -8,6 +8,7 @@
 
 import { decodeManifestPayload, PB_FLAG } from '../edgeBundleWire';
 import { suggestUrlTypo } from '../omnibox/typoSuggest';
+import { fastHttpStripHash } from '../urlShape';
 import {
 	decodeReadyStatePayload,
 	verifyReadyBundle,
@@ -430,6 +431,8 @@ const edgeTextDecoder = new TextDecoder();
 function normalizeEdgeBundleUrl(rawUrl: string, baseUrl?: string): string {
 	const trimmed = String(rawUrl ?? '').trim();
 	if (!trimmed) return '';
+	const fast = fastHttpStripHash(trimmed);
+	if (fast !== null) return fast;
 	try {
 		const parsed = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed);
 		parsed.hash = '';
