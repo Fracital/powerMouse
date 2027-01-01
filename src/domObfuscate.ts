@@ -700,6 +700,43 @@ export function deobfuscateHTMLTags(html: string, key: string): string {
 	return rewriteHTMLCustomTags(html, key, false);
 }
 
+function isAsciiWs(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+}
+
+function mapClassTokens(
+	value: string,
+	key: string,
+	obfuscate: boolean,
+): string {
+	const len = value.length;
+	for (let k = 0; k < len; k++) {
+		if (value.charCodeAt(k) >= 128) {
+			return obfuscate
+				? value.replace(/\S+/g, (token) => obfuscateToken(token, key))
+				: value.replace(
+						/\S+/g,
+						(token) => deobfuscateToken(token, key) ?? token,
+					);
+		}
+	}
+	let out = '';
+	let i = 0;
+	while (i < len) {
+		const wsStart = i;
+		while (i < len && isAsciiWs(value.charCodeAt(i))) i++;
+		if (i > wsStart) out += value.slice(wsStart, i);
+		if (i >= len) break;
+		const tokStart = i;
+		while (i < len && !isAsciiWs(value.charCodeAt(i))) i++;
+		const tok = value.slice(tokStart, i);
+		out += obfuscate
+			? obfuscateToken(tok, key)
+			: (deobfuscateToken(tok, key) ?? tok);
+	}
+	return out;
+}
+
 export function obfuscateClassList(value: string, key: string): string {
 	if (!value) return value;
 	const ks = keyState(key);
@@ -711,7 +748,7 @@ export function obfuscateClassList(value: string, key: string): string {
 		value.indexOf('\n') < 0 &&
 		value.indexOf('\r') < 0
 			? obfuscateToken(value, key)
-			: value.replace(/\S+/g, (token) => obfuscateToken(token, key));
+			: mapClassTokens(value, key, true);
 	evictOldest(ks.clsObfCache, CACHE_LIMIT);
 	ks.clsObfCache.set(value, out);
 	ks.clsObfCache.set(out, out);
@@ -731,7 +768,7 @@ export function deobfuscateClassList(value: string, key: string): string {
 		value.indexOf('\n') < 0 &&
 		value.indexOf('\r') < 0
 			? (deobfuscateToken(value, key) ?? value)
-			: value.replace(/\S+/g, (token) => deobfuscateToken(token, key) ?? token);
+			: mapClassTokens(value, key, false);
 	evictOldest(ks.clsDeobfCache, CACHE_LIMIT);
 	ks.clsDeobfCache.set(value, out);
 	return out;
