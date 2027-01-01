@@ -50,3 +50,29 @@ test('overlapping self drawImage snapshots source pixels before writing', async 
 	assert.deepEqual(Array.from(vbuf.subarray(4, 8)), [0, 0, 255, 255]);
 	assert.deepEqual(Array.from(vbuf.subarray(8, 12)), [255, 255, 0, 255]);
 });
+
+test('1:1 self-scroll drawImage on 64x64 and 128x128 matches fallback path parity', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+
+	for (const size of [64, 128]) {
+		const make = () => {
+			const c = new VirtualOffscreenCanvas(size, size);
+			const ctx = c.getContext('2d');
+			const buf = c.getPixelBuffer();
+			for (let i = 0; i < buf.length; i += 4) {
+				const p = i >>> 2;
+				buf[i] = (p * 31) & 255;
+				buf[i + 1] = (p * 67 + 13) & 255;
+				buf[i + 2] = (p * 113 + 41) & 255;
+				buf[i + 3] = 255;
+			}
+			return { c, ctx };
+		};
+		const fast = make();
+		const slow = make();
+		slow.ctx.translate(0.0001, 0);
+		fast.ctx.drawImage(fast.c, 8, 4);
+		slow.ctx.drawImage(slow.c, 8, 4);
+		assert.deepEqual(fast.c.getPixelBuffer(), slow.c.getPixelBuffer());
+	}
+});

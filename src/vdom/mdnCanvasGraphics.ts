@@ -4994,7 +4994,6 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.globalCompositeOperation === 'source-over' &&
 			globalAlpha === 1 &&
 			isIdentity2D(this._state.matrix) &&
-			image !== this.canvas &&
 			sw > 0 &&
 			sh > 0 &&
 			dw === sw &&
