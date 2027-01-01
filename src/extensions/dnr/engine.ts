@@ -817,7 +817,9 @@ export class DnrEngine {
 		const after = getActions(STAGE_HEADERS_RECEIVED);
 		const allowPriority =
 			after.length && isAllow(after[0]) ? after[0].priority : 0;
-		before = before.filter((action) => action.priority >= allowPriority);
+		if (allowPriority > 0) {
+			before = before.filter((action) => action.priority >= allowPriority);
+		}
 		if (!before.length || intercepted(after)) return report(after);
 		if (!after.length) return report(before);
 		if (isAllow(before[0])) return report(after);
@@ -1044,6 +1046,7 @@ export class DnrEngine {
 
 	/** WebRequestInfo::EraseOutprioritizedDNRActions */
 	private eraseOutprioritized(state: DnrRequestState) {
+		if (!state.actions.length || !state.params.maxAllow.size) return;
 		state.actions = state.actions.filter((action) => {
 			const allow = state.params.maxAllow.get(action.extensionId);
 			return action.priority >= (allow ? allow.priority : 0);

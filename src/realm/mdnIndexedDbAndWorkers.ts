@@ -5695,7 +5695,14 @@ export function transformWorkerEsmToAsyncBody(
 					'',
 				])[0].length;
 				const names = extractWorkerVarDeclNames(code, afterWs + kwLen, declEnd);
-				const assigns = names.map((n) => `exports.${n} = ${n};`).join(' ');
+				let assigns = '';
+				for (let k = 0; k < names.length; k++) {
+					const n = names[k];
+					assigns =
+						k === 0
+							? `exports.${n} = ${n};`
+							: `${assigns} exports.${n} = ${n};`;
+				}
 				const declBody = transformWorkerEsmToAsyncBody(
 					code.slice(afterWs, declEnd),
 					true,
