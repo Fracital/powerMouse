@@ -4256,6 +4256,8 @@ for (let c = 0; c < 128; c++) {
 	GLYPH_BY_CODE[c] =
 		BITMAP_FONT_5X7[String.fromCharCode(c).toUpperCase()] ?? FALLBACK_GLYPH;
 }
+const TEXT_ROW_MIN_Y = new Int32Array(7);
+const TEXT_ROW_MAX_Y = new Int32Array(7);
 
 const FONT_SIZE_RE = /(\d+(?:\.\d+)?)\s*(px|pt|em|rem)\b/i;
 const fontSizeCache = new Map<string, number>();
@@ -8199,6 +8201,22 @@ export class VirtualCanvasRenderingContext2D {
 				const tx = m[4];
 				const ty = m[5];
 				const gy0 = y + offsetY;
+				let anyRowVisible = false;
+				for (let row = 0; row < 7; row++) {
+					const ly = gy0 + row * cellH;
+					const p0y = ly * syM + ty;
+					const p1y = (ly + cellH) * syM + ty;
+					let minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+					let maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+					if (clipRect) {
+						if (clipRect[1] > minPy) minPy = clipRect[1];
+						if (clipRect[3] < maxPy) maxPy = clipRect[3];
+					}
+					TEXT_ROW_MIN_Y[row] = minPy;
+					TEXT_ROW_MAX_Y[row] = maxPy;
+					if (minPy <= maxPy) anyRowVisible = true;
+				}
+				if (!anyRowVisible) return;
 				const inv255 = 1 / 255;
 				let prevDp = 0;
 				let prevOut = 0;
@@ -8213,15 +8231,8 @@ export class VirtualCanvasRenderingContext2D {
 					for (let row = 0; row < 7; row++) {
 						const bits = glyph[row];
 						if (bits === 0) continue;
-						const ly = gy0 + row * cellH;
-						const p0y = ly * syM + ty;
-						const p1y = (ly + cellH) * syM + ty;
-						let minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
-						let maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
-						if (clipRect) {
-							if (clipRect[1] > minPy) minPy = clipRect[1];
-							if (clipRect[3] < maxPy) maxPy = clipRect[3];
-						}
+						const minPy = TEXT_ROW_MIN_Y[row];
+						const maxPy = TEXT_ROW_MAX_Y[row];
 						if (minPy > maxPy) continue;
 						for (let col = 0; col < 5; col++) {
 							if ((bits & (1 << (4 - col))) === 0) continue;
@@ -8363,6 +8374,22 @@ export class VirtualCanvasRenderingContext2D {
 				const tx = m[4];
 				const ty = m[5];
 				const gy0 = y + offsetY;
+				let anyRowVisible = false;
+				for (let row = 0; row < 7; row++) {
+					const ly = gy0 + row * cellH;
+					const p0y = ly * syM + ty;
+					const p1y = (ly + cellH) * syM + ty;
+					let minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+					let maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+					if (clipRect) {
+						if (clipRect[1] > minPy) minPy = clipRect[1];
+						if (clipRect[3] < maxPy) maxPy = clipRect[3];
+					}
+					TEXT_ROW_MIN_Y[row] = minPy;
+					TEXT_ROW_MAX_Y[row] = maxPy;
+					if (minPy <= maxPy) anyRowVisible = true;
+				}
+				if (!anyRowVisible) return;
 				let prevDp = 0;
 				let prevOut = 0;
 				let hasPrev = false;
@@ -8376,15 +8403,8 @@ export class VirtualCanvasRenderingContext2D {
 					for (let row = 0; row < 7; row++) {
 						const bits = glyph[row];
 						if (bits === 0) continue;
-						const ly = gy0 + row * cellH;
-						const p0y = ly * syM + ty;
-						const p1y = (ly + cellH) * syM + ty;
-						let minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
-						let maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
-						if (clipRect) {
-							if (clipRect[1] > minPy) minPy = clipRect[1];
-							if (clipRect[3] < maxPy) maxPy = clipRect[3];
-						}
+						const minPy = TEXT_ROW_MIN_Y[row];
+						const maxPy = TEXT_ROW_MAX_Y[row];
 						if (minPy > maxPy) continue;
 						for (let col = 0; col < 5; col++) {
 							if ((bits & (1 << (4 - col))) === 0) continue;
