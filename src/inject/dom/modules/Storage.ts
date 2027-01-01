@@ -670,11 +670,21 @@ export default class StorageModule extends Module<DocumentClient> {
 				syncModule.jsonAPI(`${dirOf(directory)}getKeys`, keyOf(directory));
 			if (cache && !cache.keys) cache.keys = keys.slice();
 			if (!shadow?.values.size) return keys;
-			const merged = keys.filter(
-				(key) => shadow.values.get(key)?.value !== null,
-			);
-			for (const [key, entry] of shadow.values)
-				if (entry.value !== null && !merged.includes(key)) merged.push(key);
+			const values = shadow.values;
+			const merged: string[] = [];
+			const seen = new Set<string>();
+			for (let i = 0; i < keys.length; i++) {
+				const key = keys[i];
+				const entry = values.get(key);
+				if (entry !== undefined) {
+					if (entry.value === null) continue;
+					seen.add(key);
+				}
+				merged.push(key);
+			}
+			for (const [key, entry] of values) {
+				if (entry.value !== null && !seen.has(key)) merged.push(key);
+			}
 			return merged;
 		};
 

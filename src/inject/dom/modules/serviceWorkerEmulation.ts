@@ -73,24 +73,53 @@ export function emulateServiceWorker(
 	const snapshotsOf = (value: unknown) =>
 		(Array.isArray(value) ? value : [value]).filter(isSnapshot);
 	/** the held steps of a registration up to `serial` */
-	const heldSteps = (id: string, serial: number) =>
-		held.flatMap(([event]) =>
-			event.kind === 'steps' && ownEvent(event) && event.registration.id === id
-				? event.steps.filter((step) => step.serial <= serial)
-				: [],
-		);
+	const heldSteps = (id: string, serial: number) => {
+		const out: Extract<PageEvent, { kind: 'steps' }>['steps'] = [];
+		for (let i = 0; i < held.length; i++) {
+			const event = held[i][0];
+			if (
+				event.kind !== 'steps' ||
+				!ownEvent(event) ||
+				event.registration.id !== id
+			)
+				continue;
+			const steps = event.steps;
+			for (let j = 0; j < steps.length; j++) {
+				const step = steps[j];
+				if (step.serial <= serial) out.push(step);
+			}
+		}
+		return out;
+	};
 	/** whether every step `snapshot` includes is applied or held */
 	const complete = (snapshot: RegistrationSnapshot) => {
 		const object = objects.known(snapshot.id);
 		if (!object) return true;
 		const have = objects.snapshotOf(object).serial;
 		if (have >= snapshot.serial) return true;
-		const serials = new Set(
-			heldSteps(snapshot.id, snapshot.serial)
-				.map((step) => step.serial)
-				.filter((serial) => serial > have),
-		);
-		return serials.size >= snapshot.serial - have;
+		if (!held.length) return false;
+		const need = snapshot.serial - have;
+		const id = snapshot.id;
+		const serial = snapshot.serial;
+		const serials = new Set<number>();
+		for (let i = 0; i < held.length; i++) {
+			const event = held[i][0];
+			if (
+				event.kind !== 'steps' ||
+				!ownEvent(event) ||
+				event.registration.id !== id
+			)
+				continue;
+			const steps = event.steps;
+			for (let j = 0; j < steps.length; j++) {
+				const s = steps[j].serial;
+				if (s > have && s <= serial) {
+					serials.add(s);
+					if (serials.size >= need) return true;
+				}
+			}
+		}
+		return false;
 	};
 	/** apply the held steps the snapshots already include, in one pass each */
 	const catchUp = (snapshots: RegistrationSnapshot[]) => {
