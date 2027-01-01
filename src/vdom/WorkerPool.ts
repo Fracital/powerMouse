@@ -2,6 +2,7 @@
 // DISPOSED lifecycle states, automatic background tab freezing and multiplexing,
 // and zero workers or timers created until requested.
 
+import { fastCanonicalOrigin } from '../urlShape';
 import { registerWasmOomReclaimer } from '../wasm/oom';
 import {
 	encodeWireFrame,
@@ -297,20 +298,32 @@ export function extractSchemefulSite(url: string): string {
 		return 'null';
 	}
 	const target = lower.startsWith('blob:') ? trimmed.slice(5) : trimmed;
-	let parsed: URL;
-	try {
-		parsed = new URL(target);
-	} catch {
-		return 'null';
+	let scheme: string;
+	let rawHost: string;
+	const fastOrigin =
+		target.length > 0 && target.charCodeAt(0) === 104
+			? fastCanonicalOrigin(target)
+			: null;
+	if (fastOrigin !== null) {
+		const isHttps = fastOrigin.charCodeAt(4) === 115;
+		scheme = isHttps ? 'https:' : 'http:';
+		rawHost = fastOrigin.slice(isHttps ? 8 : 7);
+	} else {
+		let parsed: URL;
+		try {
+			parsed = new URL(target);
+		} catch {
+			return 'null';
+		}
+		if (parsed.protocol === 'file:') {
+			return 'file://';
+		}
+		if (parsed.origin === 'null' || !parsed.hostname) {
+			return 'null';
+		}
+		scheme = parsed.protocol.toLowerCase();
+		rawHost = parsed.hostname.toLowerCase();
 	}
-	if (parsed.protocol === 'file:') {
-		return 'file://';
-	}
-	if (parsed.origin === 'null' || !parsed.hostname) {
-		return 'null';
-	}
-	const scheme = parsed.protocol.toLowerCase();
-	const rawHost = parsed.hostname.toLowerCase();
 	let hostEnd = rawHost.length;
 	while (hostEnd > 0 && rawHost.charCodeAt(hostEnd - 1) === 46) hostEnd--;
 	const host = hostEnd === rawHost.length ? rawHost : rawHost.slice(0, hostEnd);
@@ -369,6 +382,8 @@ function normalizeSiteKey(siteOrUrl: string): string {
 function extractOriginValue(siteOrUrl: string): string {
 	if (!siteOrUrl) return 'null';
 	if (siteOrUrl.includes('://')) {
+		const fast = fastCanonicalOrigin(siteOrUrl);
+		if (fast !== null) return fast;
 		try {
 			const parsed = new URL(siteOrUrl);
 			return parsed.origin === 'null' ? 'null' : parsed.origin;
