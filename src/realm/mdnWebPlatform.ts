@@ -2823,8 +2823,16 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 				'InvalidStateError',
 			);
 		}
+		const val = String(value);
+		for (let i = 0; i < val.length; i++) {
+			if (val.charCodeAt(i) > 0xff) {
+				throw new TypeError(
+					`Failed to execute 'setRequestHeader' on 'XMLHttpRequest': String contains non ISO-8859-1 code point.`,
+				);
+			}
+		}
 		if (isForbiddenXhrRequestHeader(String(name))) return;
-		this.#requestHeaders.append(name, value);
+		this.#requestHeaders.append(name, val);
 	}
 
 	overrideMimeType(mime: string): void {
