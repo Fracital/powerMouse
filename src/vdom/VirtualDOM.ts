@@ -9999,8 +9999,17 @@ export class VirtualDocument extends VirtualNode {
 		return this._adoptedStyleSheets;
 	}
 
-	set adoptedStyleSheets(value: unknown[]) {
-		this._adoptedStyleSheets = value;
+	set adoptedStyleSheets(value: Iterable<unknown>) {
+		const next = Array.isArray(value)
+			? [...value]
+			: value &&
+				  typeof (value as Iterable<unknown>)[Symbol.iterator] === 'function'
+				? Array.from(value as Iterable<unknown>)
+				: [];
+		this._adoptedStyleSheets.length = 0;
+		for (let i = 0; i < next.length; i++) {
+			this._adoptedStyleSheets.push(next[i]);
+		}
 	}
 
 	private nextNodeId = 1;
