@@ -2606,6 +2606,16 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			}
 		}
 
+		// Re-inserting an existing child immediately before its next sibling
+		// (or appending the last child) is a no-op when no observers watch it.
+		if (
+			node._parentNode === this &&
+			doc._activeObserverCount === 0 &&
+			node._childIndex === refIndex - 1
+		) {
+			return node;
+		}
+
 		if (isVirtualDocumentFragmentLike(node)) {
 			const fragChildren = Array.isArray(node._childNodes)
 				? node._childNodes
