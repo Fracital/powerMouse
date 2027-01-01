@@ -1779,48 +1779,53 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			(element) => {
 				element.restoreAttributesOG('srcset');
 
-				if (
-					element.hasAttribute('srcset') &&
-					element.getAttribute('srcset') !== ''
-				) {
-					element.setAttributeOG('srcset', element.getAttribute('srcset')!);
+				const raw = element.getAttribute('srcset');
+				if (raw) {
+					element.setAttributeOG('srcset', raw);
 
-					const parsed = parseSrcset(element.getAttribute('srcset')!);
-					const updated: { url: string; width?: number; density?: number }[] =
-						[];
+					const parsed = parseSrcset(raw);
+					const len = parsed.length;
+					const updated = new Array<{
+						url: string;
+						width?: number;
+						density?: number;
+					}>(len);
+					const targets = new Array<{ routed: string; page: string }>(len);
 
 					// a candidate that is no URL (`https://[`) stays as written: the
 					// browser keeps it in the list and fails it if it picks it
-					const pages = parsed.map((src) => {
+					for (let i = 0; i < len; i++) {
+						const src = parsed[i];
+						let page: URL | null;
 						try {
-							return moduleClient.encodingParse(src.url, moduleClient.baseHref);
+							page = moduleClient.encodingParse(src.url, moduleClient.baseHref);
 						} catch (error) {
-							return null;
+							page = null;
 						}
-					});
-					parsed.forEach((src, index) => {
-						const page = pages[index];
-						updated.push({
-							...src,
-							url: page ? routeImageSet(moduleClient.atBase(page)) : src.url,
-						});
-					});
+						const rawUrl = src.url;
+						const routed = page
+							? routeImageSet(moduleClient.atBase(page))
+							: rawUrl;
+						src.url = routed;
+						updated[i] = src;
+						targets[i] = { routed, page: page ? page.href : rawUrl };
+					}
 
 					placeLoad(
 						element,
 						'srcset',
 						stringifySrcset(updated),
-						updated.map((candidate, index) => ({
-							routed: candidate.url,
-							page: pages[index]?.href ?? parsed[index].url,
-						})),
-						(copied) =>
-							stringifySrcset(
-								updated.map((candidate, index) => ({
-									...candidate,
-									url: copied[index],
-								})),
-							),
+						targets,
+						(copied) => {
+							const out = new Array<{
+								url: string;
+								width?: number;
+								density?: number;
+							}>(len);
+							for (let i = 0; i < len; i++)
+								out[i] = { ...updated[i], url: copied[i] };
+							return stringifySrcset(out);
+						},
 					);
 				}
 			},
@@ -2774,23 +2779,13 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		domHooksModule.useAttributes(
 			(element) => {
 				element.restoreAttributesOG('imagesrcset');
-				if (
-					element.hasAttribute('imagesrcset') &&
-					element.getAttribute('imagesrcset') !== ''
-				) {
-					element.setAttributeOG(
-						'imagesrcset',
-						element.getAttribute('imagesrcset')!,
-					);
-					element.setAttribute(
-						'imagesrcset',
-						stringifySrcset(
-							parseSrcset(element.getAttribute('imagesrcset')!).map((src) => ({
-								...src,
-								url: routeBinary(pageURL(src.url)),
-							})),
-						),
-					);
+				const raw = element.getAttribute('imagesrcset');
+				if (raw) {
+					element.setAttributeOG('imagesrcset', raw);
+					const parsed = parseSrcset(raw);
+					for (let i = 0; i < parsed.length; i++)
+						parsed[i].url = routeBinary(pageURL(parsed[i].url));
+					element.setAttribute('imagesrcset', stringifySrcset(parsed));
 				}
 			},
 			[
