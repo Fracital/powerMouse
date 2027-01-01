@@ -4004,6 +4004,7 @@ export class VirtualWebGLRenderingContext {
 		eboData: Uint8Array | null,
 		elemSize: number,
 		eboOffset: number,
+		step = 3,
 	): void {
 		if (this._capabilities.get(GL2_CONSTANTS.RASTERIZER_DISCARD)) return;
 		const surface = this._getActiveColorSurface(false);
@@ -4063,13 +4064,13 @@ export class VirtualWebGLRenderingContext {
 		const packed = ((c3 << 24) | (c2 << 16) | (c1 << 8) | c0) >>> 0;
 
 		const eboLen = eboData ? eboData.byteLength : 0;
-		const triCount = (count / 3) | 0;
+		const triCount = step === 3 ? (count / 3) | 0 : Math.max(0, count - 2);
 		for (let t = 0; t < triCount; t++) {
 			let i0: number;
 			let i1: number;
 			let i2: number;
 			if (eboData) {
-				const p0 = eboOffset + t * 3 * elemSize;
+				const p0 = eboOffset + t * step * elemSize;
 				const p1 = p0 + elemSize;
 				const p2 = p1 + elemSize;
 				if (p2 + elemSize > eboLen) break;
@@ -4102,7 +4103,7 @@ export class VirtualWebGLRenderingContext {
 						0;
 				}
 			} else {
-				i0 = first + t * 3;
+				i0 = first + t * step;
 				i1 = i0 + 1;
 				i2 = i0 + 2;
 			}
@@ -4262,8 +4263,18 @@ export class VirtualWebGLRenderingContext {
 		}
 		this._drawCallCount++;
 		if (count === 0) return;
-		if (mode === GL_CONSTANTS.TRIANGLES) {
-			this._drawTrianglesDirect(first, count, null, 0, 0);
+		if (
+			mode === GL_CONSTANTS.TRIANGLES ||
+			mode === GL_CONSTANTS.TRIANGLE_STRIP
+		) {
+			this._drawTrianglesDirect(
+				first,
+				count,
+				null,
+				0,
+				0,
+				mode === GL_CONSTANTS.TRIANGLES ? 3 : 1,
+			);
 			return;
 		}
 		const indices: number[] = [];
@@ -4319,8 +4330,18 @@ export class VirtualWebGLRenderingContext {
 				: type === GL_CONSTANTS.UNSIGNED_SHORT
 					? 2
 					: 4;
-		if (mode === GL_CONSTANTS.TRIANGLES) {
-			this._drawTrianglesDirect(0, count, eboData, elemSize, offset);
+		if (
+			mode === GL_CONSTANTS.TRIANGLES ||
+			mode === GL_CONSTANTS.TRIANGLE_STRIP
+		) {
+			this._drawTrianglesDirect(
+				0,
+				count,
+				eboData,
+				elemSize,
+				offset,
+				mode === GL_CONSTANTS.TRIANGLES ? 3 : 1,
+			);
 			return;
 		}
 		const indices: number[] = [];
