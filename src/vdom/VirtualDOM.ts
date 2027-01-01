@@ -12052,7 +12052,7 @@ function getElementDocCachedMatches(
 	kind: 2 | 3,
 	val: string,
 ): VirtualElement[] | null {
-	const doc = root.ownerDocument;
+	const doc = root._ownerDocument;
 	if (!doc || !root._isInLightDocument()) return null;
 	const cache = kind === 2 ? doc._classQueryCache : doc._tagQueryCache;
 	let list = cache.get(val);
@@ -12067,17 +12067,20 @@ function getElementDocCachedMatches(
 		list.length > 512 &&
 		root._parentNode !== doc &&
 		!(
-			root instanceof VirtualElement &&
-			root.localName === 'body' &&
+			root.nodeType === NODE_TYPE.ELEMENT_NODE &&
+			(root as VirtualElement).localName === 'body' &&
 			root._parentNode?._parentNode === doc
 		)
 	) {
 		return null;
 	}
 	const out: VirtualElement[] = [];
+	const directDocChild = root._parentNode === doc;
 	for (let i = 0; i < list.length; i++) {
 		const el = list[i];
-		if (isStrictDescendant(root, el)) out.push(el);
+		if (directDocChild ? el !== root : isStrictDescendant(root, el)) {
+			out.push(el);
+		}
 	}
 	return out;
 }
@@ -12087,7 +12090,7 @@ function getElementDocCachedFirst(
 	kind: 2 | 3,
 	val: string,
 ): VirtualElement | null | undefined {
-	const doc = root.ownerDocument;
+	const doc = root._ownerDocument;
 	if (!doc || !root._isInLightDocument()) return undefined;
 	const cache = kind === 2 ? doc._classQueryCache : doc._tagQueryCache;
 	let list = cache.get(val);
@@ -12102,16 +12105,17 @@ function getElementDocCachedFirst(
 		list.length > 512 &&
 		root._parentNode !== doc &&
 		!(
-			root instanceof VirtualElement &&
-			root.localName === 'body' &&
+			root.nodeType === NODE_TYPE.ELEMENT_NODE &&
+			(root as VirtualElement).localName === 'body' &&
 			root._parentNode?._parentNode === doc
 		)
 	) {
 		return undefined;
 	}
+	const directDocChild = root._parentNode === doc;
 	for (let i = 0; i < list.length; i++) {
 		const el = list[i];
-		if (isStrictDescendant(root, el)) return el;
+		if (directDocChild ? el !== root : isStrictDescendant(root, el)) return el;
 	}
 	return null;
 }
