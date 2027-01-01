@@ -1014,17 +1014,45 @@ function decodeFormUrlEncodedComponent(raw: string): string {
 	const len = raw.length;
 	let hasPlus = false;
 	let needsSlow = false;
+	let hasNonAscii = false;
 	for (let i = 0; i < len; i++) {
 		const c = raw.charCodeAt(i);
 		if (c === 43) {
 			hasPlus = true;
-		} else if (c === 37 || c >= 0x80) {
+		} else if (c === 37) {
 			needsSlow = true;
+		} else if (c >= 0x80) {
+			needsSlow = true;
+			hasNonAscii = true;
 			break;
 		}
 	}
 	if (!needsSlow) {
 		return hasPlus ? raw.replace(/\+/g, ' ') : raw;
+	}
+	if (!hasNonAscii) {
+		const bytes = new Uint8Array(len);
+		let outLen = 0;
+		for (let i = 0; i < len; i++) {
+			const c = raw.charCodeAt(i);
+			if (c === 43) {
+				bytes[outLen++] = 32;
+			} else if (c === 37 && i + 2 < len) {
+				const d0 = hexDigitVal(raw.charCodeAt(i + 1));
+				const d1 = hexDigitVal(raw.charCodeAt(i + 2));
+				if (d0 >= 0 && d1 >= 0) {
+					bytes[outLen++] = (d0 << 4) | d1;
+					i += 2;
+				} else {
+					bytes[outLen++] = 37;
+				}
+			} else {
+				bytes[outLen++] = c;
+			}
+		}
+		return (formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(
+			outLen === len ? bytes : bytes.subarray(0, outLen),
+		);
 	}
 	const bytes: number[] = [];
 	for (let i = 0; i < len; i++) {
