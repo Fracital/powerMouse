@@ -6022,6 +6022,29 @@ export class VirtualHTMLTableCellElement extends VirtualHTMLElement {
 		}
 		return -1;
 	}
+
+	get colSpan(): number {
+		const n = parseNonNegativeInt(this.getAttribute('colspan'), 1);
+		if (n === 0) return 1;
+		return n > 1000 ? 1000 : n;
+	}
+
+	set colSpan(value: number) {
+		const raw = Number(value);
+		const n = Number.isFinite(raw) && raw >= 1 ? Math.trunc(raw) : 1;
+		this.setAttribute('colspan', String(n > 1000 ? 1000 : n));
+	}
+
+	get rowSpan(): number {
+		const n = parseNonNegativeInt(this.getAttribute('rowspan'), 1);
+		return n > 65534 ? 65534 : n;
+	}
+
+	set rowSpan(value: number) {
+		const raw = Number(value);
+		const n = Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : 0;
+		this.setAttribute('rowspan', String(n > 65534 ? 65534 : n));
+	}
 }
 
 export class VirtualHTMLDialogElement extends VirtualHTMLElement {
