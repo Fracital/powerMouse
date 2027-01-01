@@ -112,6 +112,27 @@ export interface HubTabs {
 }
 
 /** a controller's frame as a tab (Frame, RemoteFrame) */
+function iconsEqual(
+	a: Record<string, string> | null,
+	b: Record<string, string> | null,
+): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	let aCount = 0;
+	for (const k in a) {
+		if (!Object.prototype.hasOwnProperty.call(a, k)) continue;
+		aCount++;
+		if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) {
+			return false;
+		}
+	}
+	let bCount = 0;
+	for (const k in b) {
+		if (Object.prototype.hasOwnProperty.call(b, k)) bCount++;
+	}
+	return aCount === bCount;
+}
+
 export interface TabFrame {
 	element: HTMLIFrameElement;
 	url: string | null;
@@ -2202,7 +2223,7 @@ export class ExtensionHub {
 				else ext.contentState.delete(tabId);
 				if (
 					!!before?.show !== show ||
-					JSON.stringify(before?.icons ?? null) !== JSON.stringify(icons)
+					!iconsEqual(before?.icons ?? null, icons)
 				)
 					this.#host.notify({ type: 'action', id: ext.info.id, tabId });
 			};

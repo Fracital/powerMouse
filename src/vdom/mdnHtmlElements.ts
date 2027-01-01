@@ -399,7 +399,12 @@ export function collectFormEntries(
 			entries.push([name, String(el.value ?? '')]);
 		} else if (tag === 'textarea') {
 			if (!name) continue;
-			entries.push([name, String(el.value ?? el.textContent ?? '')]);
+			const raw = String(el.value ?? el.textContent ?? '');
+			const normalized =
+				raw.indexOf('\n') !== -1 || raw.indexOf('\r') !== -1
+					? raw.replace(/\r\n|\r|\n/g, '\r\n')
+					: raw;
+			entries.push([name, normalized]);
 		} else if (tag === 'select') {
 			if (!name) continue;
 			const multiple = el.hasAttribute('multiple');
