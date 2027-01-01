@@ -420,31 +420,58 @@ function parseMatrixString(str: string): { m: Float64Array; is2D: boolean } {
 		matchedAny = true;
 		pos = fnRe.lastIndex;
 		const fn = match[1].toLowerCase();
+		if (fn === 'matrix' || fn === 'matrix3d') {
+			const expected = fn === 'matrix' ? 6 : 16;
+			const raw = match[2];
+			const rLen = raw.length;
+			const next =
+				expected === 6 ? createIdentityArray() : new Float64Array(16);
+			let count = 0;
+			let start = 0;
+			let valid = true;
+			for (let i = 0; i <= rLen; i++) {
+				if (i === rLen || raw.charCodeAt(i) === 44) {
+					let s = start;
+					let e = i;
+					while (s < e && raw.charCodeAt(s) <= 32) s++;
+					while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+					if (s < e) {
+						if (count >= expected) {
+							valid = false;
+							break;
+						}
+						const n = Number(raw.slice(s, e));
+						if (!Number.isFinite(n)) {
+							valid = false;
+							break;
+						}
+						if (expected === 6) {
+							if (count === 0) next[0] = n;
+							else if (count === 1) next[1] = n;
+							else if (count === 2) next[4] = n;
+							else if (count === 3) next[5] = n;
+							else if (count === 4) next[12] = n;
+							else next[13] = n;
+						} else {
+							next[count] = n;
+						}
+						count++;
+					}
+					start = i + 1;
+				}
+			}
+			if (!valid || count !== expected) {
+				throw new SyntaxError(`Invalid ${fn} string: ${str}`);
+			}
+			m = multiply4x4(m, next);
+			if (expected === 16) is2D = false;
+			continue;
+		}
 		const args = match[2]
 			.split(',')
 			.map((s) => s.trim())
 			.filter((s) => s.length > 0);
-		if (fn === 'matrix') {
-			const parts = args.map(Number);
-			if (parts.length !== 6 || parts.some((n) => !Number.isFinite(n))) {
-				throw new SyntaxError(`Invalid matrix string: ${str}`);
-			}
-			const next = createIdentityArray();
-			next[0] = parts[0];
-			next[1] = parts[1];
-			next[4] = parts[2];
-			next[5] = parts[3];
-			next[12] = parts[4];
-			next[13] = parts[5];
-			m = multiply4x4(m, next);
-		} else if (fn === 'matrix3d') {
-			const parts = args.map(Number);
-			if (parts.length !== 16 || parts.some((n) => !Number.isFinite(n))) {
-				throw new SyntaxError(`Invalid matrix3d string: ${str}`);
-			}
-			m = multiply4x4(m, new Float64Array(parts));
-			is2D = false;
-		} else if (fn === 'translate') {
+		if (fn === 'translate') {
 			if (args.length < 1 || args.length > 2) {
 				throw new SyntaxError(`Invalid translate string: ${str}`);
 			}

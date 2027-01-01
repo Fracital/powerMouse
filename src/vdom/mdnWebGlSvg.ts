@@ -10037,10 +10037,15 @@ export class VirtualSVGPolygonElement extends VirtualSVGGeometryElement {
 
 	protected override _getGeometrySubpaths(): Subpath[] {
 		const pts = this._parsePoints();
-		if (pts.length === 0) return [];
-		const coords: Array<[number, number]> = pts.map((p) => [p.x, p.y]);
-		if (pts.length >= 2) {
-			coords.push([pts[0].x, pts[0].y]);
+		const len = pts.length;
+		if (len === 0) return [];
+		const coords = new Array<[number, number]>(len >= 2 ? len + 1 : len);
+		for (let i = 0; i < len; i++) {
+			const p = pts[i];
+			coords[i] = [p.x, p.y];
+		}
+		if (len >= 2) {
+			coords[len] = [pts[0].x, pts[0].y];
 		}
 		return [{ points: coords, closed: true }];
 	}
