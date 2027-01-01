@@ -1,5 +1,6 @@
 import { routeHTML } from '../../../rewriteHTML';
 import StompURL from '../../../StompURL';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
 import { unrouteURL } from '../../modules/Unroute';
@@ -464,7 +465,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 			const raw = Reflect.apply(nativeEntryURL, entry, EMPTY) as string | null;
 			if (raw === null) return 'null';
 			const real = unrouteURL(moduleClient, raw) ?? raw;
-			const fast = fastOrigin(real);
+			const fast = fastCanonicalOrigin(real);
 			if (fast !== null) return fast;
 			try {
 				return new URL(real).origin;
