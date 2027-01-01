@@ -9124,6 +9124,36 @@ export class VirtualDocument extends VirtualNode {
 			}
 			return;
 		}
+		if (p !== n && p !== null && n !== null) {
+			const shorter = p.length <= n.length ? p : n;
+			const longer = p.length <= n.length ? n : p;
+			if (
+				longer.length > shorter.length + 1 &&
+				longer.charCodeAt(shorter.length) === 32 &&
+				longer.startsWith(shorter)
+			) {
+				const tail = longer.slice(shorter.length + 1);
+				if (tail.length > 0 && !hasClassWhitespace(tail)) {
+					cache.delete(tail);
+					const tLen = tail.length;
+					for (const key of cache.keys()) {
+						if (!key.includes(' ')) continue;
+						let idx = key.indexOf(tail);
+						while (idx !== -1) {
+							const beforeOk = idx === 0 || key.charCodeAt(idx - 1) === 32;
+							const end = idx + tLen;
+							const afterOk = end === key.length || key.charCodeAt(end) === 32;
+							if (beforeOk && afterOk) {
+								cache.delete(key);
+								break;
+							}
+							idx = key.indexOf(tail, idx + 1);
+						}
+					}
+					return;
+				}
+			}
+		}
 		CLASS_CACHE_PREV_SET.clear();
 		CLASS_CACHE_NEXT_SET.clear();
 		CLASS_CACHE_CHANGED_SET.clear();
