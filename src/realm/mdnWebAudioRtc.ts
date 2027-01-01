@@ -676,6 +676,9 @@ export interface VirtualAudioBufferOptions {
 }
 
 export class VirtualAudioBuffer {
+	get [Symbol.toStringTag](): string {
+		return 'AudioBuffer';
+	}
 	readonly sampleRate: number;
 	readonly length: number;
 	readonly duration: number;
@@ -3197,6 +3200,9 @@ export interface VirtualOfflineAudioContextOptions {
 }
 
 export class VirtualOfflineAudioContext extends VirtualBaseAudioContext {
+	get [Symbol.toStringTag](): string {
+		return 'OfflineAudioContext';
+	}
 	readonly length: number;
 	readonly #numberOfChannels: number;
 	#renderingStarted = false;
@@ -3462,6 +3468,9 @@ export class VirtualMediaStreamTrackEvent extends VirtualAudioRtcEvent {
 }
 
 export class VirtualMediaStream extends VirtualAudioRtcEventTarget {
+	get [Symbol.toStringTag](): string {
+		return 'MediaStream';
+	}
 	readonly id: string;
 	readonly #tracks: VirtualMediaStreamTrack[] = [];
 
@@ -3550,6 +3559,9 @@ export interface VirtualRTCSessionDescriptionInit {
 }
 
 export class VirtualRTCSessionDescription {
+	get [Symbol.toStringTag](): string {
+		return 'RTCSessionDescription';
+	}
 	readonly type: VirtualRTCSdpType;
 	readonly sdp: string;
 
@@ -3585,6 +3597,9 @@ export interface VirtualRTCIceCandidateInit {
 }
 
 export class VirtualRTCIceCandidate {
+	get [Symbol.toStringTag](): string {
+		return 'RTCIceCandidate';
+	}
 	readonly candidate: string;
 	readonly sdpMid: string | null;
 	readonly sdpMLineIndex: number | null;
