@@ -6690,11 +6690,11 @@ function genericForward(
 				insecureFrom && routed
 					? httpsOnlyPage(
 							insecureFrom,
-							`${new URL(serverRequest.url).origin}${rewriter.directory}${routed.resource}/${new StompURL(
+							`${fastCanonicalOrigin(serverRequest.url) ?? new URL(serverRequest.url).origin}${rewriter.directory}${routed.resource}/${new StompURL(
 								new URL(insecureFrom),
 								routed.url,
 							).encode()}`,
-							`${new URL(serverRequest.url).origin}${rewriter.directory}${HTTPS_ONLY_ROUTE}`,
+							`${fastCanonicalOrigin(serverRequest.url) ?? new URL(serverRequest.url).origin}${rewriter.directory}${HTTPS_ONLY_ROUTE}`,
 							context?.clientId,
 						)
 					: // the report says 0 (no response); the document needs a status: 502
@@ -8128,7 +8128,7 @@ export function registerRewrites(
 			return parseRoutedURL(
 				found.url,
 				rewriter.codec,
-				`${new URL(found.url).origin}${rewriter.directory}`,
+				`${fastCanonicalOrigin(found.url) ?? new URL(found.url).origin}${rewriter.directory}`,
 			).url.url.origin;
 		} catch (error) {
 			// a client at no routed URL names no origin
@@ -8149,7 +8149,7 @@ export function registerRewrites(
 			return parseRoutedURL(
 				routed,
 				rewriter.codec,
-				`${new URL(routed).origin}${rewriter.directory}`,
+				`${fastCanonicalOrigin(routed) ?? new URL(routed).origin}${rewriter.directory}`,
 			).url.toString();
 		} catch (error) {
 			return routed;
@@ -9389,7 +9389,7 @@ export function registerRewrites(
 				try {
 					recordInlineOrigin(
 						request.url,
-						new URL(entry.url).origin,
+						fastCanonicalOrigin(entry.url) ?? new URL(entry.url).origin,
 						partitionSite(entry.partition ?? ''),
 					);
 				} catch (error) {
@@ -9611,7 +9611,7 @@ export function registerRewrites(
 				const top =
 					request.navigation &&
 					nestedTopOf(
-						new URL(request.routed).pathname,
+						(fastPathnameOf(request.routed) ?? new URL(request.routed).pathname),
 						rewriter.directory,
 						rewriter.codec,
 					) === null;
@@ -9777,7 +9777,7 @@ export function registerRewrites(
 				let documentTop: string | null = null;
 				try {
 					documentTop = nestedTopOf(
-						new URL(request.routed).pathname,
+						(fastPathnameOf(request.routed) ?? new URL(request.routed).pathname),
 						rewriter.directory,
 						rewriter.codec,
 					);
@@ -10007,11 +10007,11 @@ export function registerRewrites(
 							rewriter.blocker!.documentCsp(
 								url.url.href,
 								nestedTopOf(
-									new URL(request.routed).pathname,
+									(fastPathnameOf(request.routed) ?? new URL(request.routed).pathname),
 									rewriter.directory,
 									rewriter.codec,
 								),
-								`${new URL(request.routed).origin}${rewriter.directory}${SEALER_ROUTE}`,
+								`${fastCanonicalOrigin(request.routed) ?? new URL(request.routed).origin}${rewriter.directory}${SEALER_ROUTE}`,
 							),
 						])
 					: [null, null];
@@ -10035,7 +10035,7 @@ export function registerRewrites(
 				// (./syncFrozen.ts): asked of the controller once
 				await learnSyncFrozen();
 				const seedMark = nestedMarkOf(
-					new URL(request.routed).pathname,
+					(fastPathnameOf(request.routed) ?? new URL(request.routed).pathname),
 					rewriter.directory,
 					rewriter.codec,
 				);
@@ -10536,7 +10536,7 @@ export function registerRewrites(
 				typeof clients === 'undefined'
 			)
 				return refused();
-			const prefix = `${new URL(serverRequest.url).origin}${rewriter.directory}`;
+			const prefix = `${fastCanonicalOrigin(serverRequest.url) ?? new URL(serverRequest.url).origin}${rewriter.directory}`;
 			const found = await clients.get(context.clientId);
 			if (!found?.url.startsWith(prefix)) return refused();
 			let origin: string;
@@ -10604,7 +10604,7 @@ export function registerRewrites(
 						const from = new URL(told.referrer);
 						if (!proxyOrigins(rewriter.config).includes(from.origin))
 							return refused();
-						initiator.referrer = `${new URL(serverRequest.url).origin}${from.pathname}${from.search}`;
+						initiator.referrer = `${fastCanonicalOrigin(serverRequest.url) ?? new URL(serverRequest.url).origin}${from.pathname}${from.search}`;
 						initiator.origin = parseRoutedURL(
 							initiator.referrer,
 							rewriter.codec,
@@ -10731,7 +10731,7 @@ async function answerFromServiceWorker<N extends Response>(
 		partition: nonSubresource
 			? kindPartition(
 					firstSegment(
-						new URL(serverRequest.url).pathname,
+						fastPathnameOf(serverRequest.url) ?? new URL(serverRequest.url).pathname,
 						rewriter.directory.length,
 					),
 					url.url.origin,
@@ -10914,7 +10914,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 		parseRoutedURL(
 			request.url,
 			rewriter.codec,
-			`${new URL(request.url).origin}${rewriter.directory}`,
+			`${fastCanonicalOrigin(request.url) ?? new URL(request.url).origin}${rewriter.directory}`,
 		).url;
 
 	router.routes.set(
