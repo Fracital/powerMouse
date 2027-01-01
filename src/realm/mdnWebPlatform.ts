@@ -1669,25 +1669,27 @@ function normalizeHeaderName(name: string): string {
 
 function normalizeHeaderValue(value: string): string {
 	const str = String(value);
-	for (let i = 0; i < str.length; i++) {
-		const c = str.charCodeAt(i);
-		if (c > 0xff || c === 0 || c === 0x0a || c === 0x0d) {
-			throw new TypeError(`Invalid header value: '${str}'`);
-		}
-	}
 	let start = 0;
 	let end = str.length;
 	while (start < end) {
 		const c = str.charCodeAt(start);
-		if (c !== 0x20 && c !== 0x09) break;
+		if (c !== 0x20 && c !== 0x09 && c !== 0x0d && c !== 0x0a) break;
 		start++;
 	}
 	while (end > start) {
 		const c = str.charCodeAt(end - 1);
-		if (c !== 0x20 && c !== 0x09) break;
+		if (c !== 0x20 && c !== 0x09 && c !== 0x0d && c !== 0x0a) break;
 		end--;
 	}
-	return start === 0 && end === str.length ? str : str.slice(start, end);
+	const trimmed =
+		start === 0 && end === str.length ? str : str.slice(start, end);
+	for (let i = 0; i < trimmed.length; i++) {
+		const c = trimmed.charCodeAt(i);
+		if (c === 0 || c === 0x0d || c === 0x0a || c > 0xff) {
+			throw new TypeError(`Invalid header value: '${str}'`);
+		}
+	}
+	return trimmed;
 }
 
 export type VirtualHeadersInit =
