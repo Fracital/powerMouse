@@ -1129,6 +1129,16 @@ extensionRegistry.onChange((change) => {
 });
 
 function controllerFor(pathname: string): ControllerRef | undefined {
+	if (controllers.size === 0) return undefined;
+	// Fast O(1) lookup by first directory segment under the scope (e.g. `/stomp/<id>/`).
+	const scope = scopePathname();
+	if (pathname.startsWith(scope)) {
+		const slash = pathname.indexOf('/', scope.length);
+		if (slash !== -1) {
+			const direct = controllers.get(pathname.slice(0, slash + 1));
+			if (direct) return direct;
+		}
+	}
 	let match: ControllerRef | undefined;
 
 	for (const ref of controllers.values())
