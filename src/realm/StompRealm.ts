@@ -1323,9 +1323,11 @@ function isIdentCharCode(c: number): boolean {
  * Avoids running the full pure-JS tokenizer over multi-megabyte bundles when
  * no `typeof` unary operand can possibly reference `.all`, `['all']`, or `["all"]`.
  */
+const TYPEOF_DOC_ALL_HINT_RE = /\.\s*all\b|\[\s*['"`]all['"`]/;
+
 function fastRewriteTypeofDocumentAll(code: string): string {
 	let pos = code.indexOf('typeof');
-	if (pos === -1 || code.indexOf('all') === -1) {
+	if (pos === -1 || !TYPEOF_DOC_ALL_HINT_RE.test(code)) {
 		return code;
 	}
 	const len = code.length;
@@ -4510,11 +4512,13 @@ interface ParsedReexport {
 	namespaceName?: string;
 }
 
+const EXPORT_KW_RE = /\bexport\b/;
+
 function parseModuleExports(source: string): {
 	code: string;
 	reexports: ParsedReexport[];
 } {
-	if (!source.includes('export')) {
+	if (!EXPORT_KW_RE.test(source)) {
 		return {
 			code: `(function(__stomp_exports__) {\n'use strict';\n${source}\n\nreturn __stomp_exports__;\n})(Object.create(null))`,
 			reexports: [],
