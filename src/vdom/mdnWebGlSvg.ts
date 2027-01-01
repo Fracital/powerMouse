@@ -8027,37 +8027,54 @@ function readSvgNumbers(s: string, start: number, end: number): number[] {
 		}
 		if (pos >= end) break;
 		const ns = pos;
-		if (s.charCodeAt(pos) === 43 || s.charCodeAt(pos) === 45) pos++;
-		let hasDigits = false;
-		let c: number;
-		while (pos < end && (c = s.charCodeAt(pos)) >= 48 && c <= 57) {
-			hasDigits = true;
+		let neg = false;
+		const first = s.charCodeAt(pos);
+		if (first === 43 || first === 45) {
+			neg = first === 45;
 			pos++;
 		}
+		let val = 0;
+		let intDigits = 0;
+		let c: number;
+		while (pos < end && (c = s.charCodeAt(pos)) >= 48 && c <= 57) {
+			val = val * 10 + (c - 48);
+			intDigits++;
+			pos++;
+		}
+		let fracDigits = 0;
+		let fracScale = 1;
 		if (pos < end && s.charCodeAt(pos) === 46) {
 			pos++;
 			while (pos < end && (c = s.charCodeAt(pos)) >= 48 && c <= 57) {
-				hasDigits = true;
+				val = val * 10 + (c - 48);
+				fracScale *= 10;
+				fracDigits++;
 				pos++;
 			}
 		}
-		if (!hasDigits) {
+		const totalDigits = intDigits + fracDigits;
+		if (totalDigits === 0) {
 			pos++;
 			continue;
 		}
+		let hasExp = false;
 		if (pos < end && (s.charCodeAt(pos) === 101 || s.charCodeAt(pos) === 69)) {
 			const expStart = pos++;
 			if (pos < end && (s.charCodeAt(pos) === 43 || s.charCodeAt(pos) === 45)) {
 				pos++;
 			}
-			let hasExp = false;
 			while (pos < end && (c = s.charCodeAt(pos)) >= 48 && c <= 57) {
 				hasExp = true;
 				pos++;
 			}
 			if (!hasExp) pos = expStart;
 		}
-		nums.push(Number(s.slice(ns, pos)));
+		if (!hasExp && totalDigits <= 15) {
+			const out = fracDigits > 0 ? val / fracScale : val;
+			nums.push(neg ? -out : out);
+		} else {
+			nums.push(Number(s.slice(ns, pos)));
+		}
 	}
 	return nums;
 }

@@ -3691,14 +3691,24 @@ const BITMAP_FONT_5X7: Record<string, number[]> = {
 
 const FALLBACK_GLYPH = [0x1f, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1f];
 
+const FONT_SIZE_RE = /(\d+(?:\.\d+)?)\s*(px|pt|em|rem)\b/i;
+const fontSizeCache = new Map<string, number>();
+
 function parseFontSize(font: string): number {
-	const m = /(\d+(?:\.\d+)?)\s*(px|pt|em|rem)\b/i.exec(font);
-	if (!m) return 10;
-	const n = parseFloat(m[1]);
-	const unit = m[2].toLowerCase();
-	if (unit === 'pt') return n * (96 / 72);
-	if (unit === 'em' || unit === 'rem') return n * 16;
-	return Math.max(1, n);
+	const cached = fontSizeCache.get(font);
+	if (cached !== undefined) return cached;
+	const m = FONT_SIZE_RE.exec(font);
+	let size = 10;
+	if (m) {
+		const n = parseFloat(m[1]);
+		const unit = m[2].toLowerCase();
+		if (unit === 'pt') size = n * (96 / 72);
+		else if (unit === 'em' || unit === 'rem') size = n * 16;
+		else size = Math.max(1, n);
+	}
+	if (fontSizeCache.size >= 128) fontSizeCache.clear();
+	fontSizeCache.set(font, size);
+	return size;
 }
 
 // ---------------------------------------------------------------------------
