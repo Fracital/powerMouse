@@ -239,6 +239,17 @@ test('_rasterizeStrokeSegment Porter-Duff u32 fast paths match _blendPixel for c
 		'source-atop',
 		'destination-atop',
 		'xor',
+		'multiply',
+		'screen',
+		'darken',
+		'lighten',
+		'overlay',
+		'color-dodge',
+		'color-burn',
+		'hard-light',
+		'soft-light',
+		'difference',
+		'exclusion',
 	]) {
 		for (const ga of [0, 0.5, 1]) {
 			for (const cap of ['butt', 'square', 'round']) {
