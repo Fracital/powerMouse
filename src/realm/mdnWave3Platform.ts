@@ -5,6 +5,7 @@
 // ReportingObserver / Report, Geolocation, Notification, and Screen Wake Lock.
 // Zero side effects on import and no host global mutations.
 
+import { encodeBase64 } from '../base64';
 import { VirtualRange } from '../vdom/mdnDomCore';
 import {
 	VirtualMouseEvent,
@@ -30,7 +31,6 @@ import {
 } from './mdnStreamsCrypto';
 import {
 	VirtualBlob,
-	virtualBtoa,
 	VirtualDOMException,
 	VirtualFile,
 	virtualStructuredClone,
@@ -109,20 +109,6 @@ function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
 		offset += chunks[i].byteLength;
 	}
 	return out;
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-	let binary = '';
-	const step = 0x8000;
-	for (let i = 0; i < bytes.byteLength; i += step) {
-		const slice = bytes.subarray(i, Math.min(i + step, bytes.byteLength));
-		let part = '';
-		for (let j = 0; j < slice.length; j++) {
-			part += String.fromCharCode(slice[j]);
-		}
-		binary += part;
-	}
-	return virtualBtoa(binary);
 }
 
 // ---------------------------------------------------------------------------
@@ -978,9 +964,13 @@ export class VirtualFileReader extends VirtualEventTarget {
 
 	readAsBinaryString(blob: VirtualBlob): void {
 		this._startRead(blob, (bytes) => {
+			const len = bytes.byteLength;
 			let out = '';
-			for (let i = 0; i < bytes.byteLength; i++) {
-				out += String.fromCharCode(bytes[i]);
+			for (let i = 0; i < len; i += 0x2000) {
+				out += String.fromCharCode.apply(
+					null,
+					bytes.subarray(i, Math.min(i + 0x2000, len)) as unknown as number[],
+				);
 			}
 			return out;
 		});
