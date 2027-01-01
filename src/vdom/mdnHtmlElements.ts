@@ -4287,6 +4287,77 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 			direction === 'forward' || direction === 'backward' ? direction : 'none';
 	}
 
+	setRangeText(
+		replacement: string,
+		start?: number,
+		end?: number,
+		selectionMode: 'select' | 'start' | 'end' | 'preserve' = 'preserve',
+	): void {
+		const rep = String(replacement);
+		const val = this.value;
+		const len = val.length;
+		let s: number;
+		let e: number;
+		if (start === undefined && end === undefined) {
+			s = this.selectionStart;
+			e = this.selectionEnd;
+		} else {
+			const rawS = Number(start ?? 0);
+			const rawE = Number(end ?? len);
+			if (rawS > rawE) {
+				throw new DOMException(
+					'The index provided is greater than the end index.',
+					'IndexSizeError',
+				);
+			}
+			s = Math.max(
+				0,
+				Math.min(len, Number.isFinite(rawS) ? Math.trunc(rawS) : 0),
+			);
+			e = Math.max(
+				0,
+				Math.min(len, Number.isFinite(rawE) ? Math.trunc(rawE) : len),
+			);
+		}
+
+		let newSelStart = this.selectionStart;
+		let newSelEnd = this.selectionEnd;
+		const next = val.slice(0, s) + rep + val.slice(e);
+		const repLen = rep.length;
+		const delta = repLen - (e - s);
+
+		if (selectionMode === 'select') {
+			newSelStart = s;
+			newSelEnd = s + repLen;
+		} else if (selectionMode === 'start') {
+			newSelStart = s;
+			newSelEnd = s;
+		} else if (selectionMode === 'end') {
+			newSelStart = s + repLen;
+			newSelEnd = newSelStart;
+		} else {
+			const repEnd = s + repLen;
+			if (newSelStart > e) {
+				newSelStart += delta;
+			} else if (newSelStart > s) {
+				newSelStart = s;
+			}
+			if (newSelEnd > e) {
+				newSelEnd += delta;
+			} else if (newSelEnd > s) {
+				newSelEnd = repEnd;
+			}
+		}
+
+		this.value = next;
+		const nextLen = next.length;
+		this._selectionStart = Math.max(0, Math.min(nextLen, newSelStart));
+		this._selectionEnd = Math.max(
+			this._selectionStart,
+			Math.min(nextLen, newSelEnd),
+		);
+	}
+
 	/** @internal */
 	_reset(): void {
 		this._dirtyValue = false;
