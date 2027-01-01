@@ -580,8 +580,62 @@ function reportURL(url: StompURL): string {
 	return marker === -1 ? text : text.slice(0, marker);
 }
 
+function canonicalHostOf(url: string): string | null {
+	let start: number;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	else return null;
+	const len = url.length;
+	let labelStart = start;
+	let i = start;
+	for (; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) break; // / ? #
+		if (c === 46) {
+			if (i === labelStart) return null;
+			labelStart = i + 1;
+			continue;
+		}
+		if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45))
+			return null;
+	}
+	if (i === start || i === labelStart) return null;
+	const lastFirst = url.charCodeAt(labelStart);
+	if (lastFirst < 97 || lastFirst > 122) return null;
+	return url.slice(start, i);
+}
+
+function fastPathnameOf(url: string): string | null {
+	let start: number;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	else return null;
+	const len = url.length;
+	let i = start;
+	for (; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 47) break;
+		if (c === 63 || c === 35) return '/';
+		if (c === 92 || c <= 32 || c >= 127) return null;
+	}
+	if (i === start) return null;
+	if (i === len) return '/';
+	let end = i;
+	for (; end < len; end++) {
+		const c = url.charCodeAt(end);
+		if (c === 63 || c === 35) break;
+		if (c === 92 || c <= 32 || c >= 127) return null;
+	}
+	const path = url.slice(i, end);
+	// Dot segments need URL normalization; fall back to new URL().
+	if (path.includes('/.')) return null;
+	return path;
+}
+
 /** the hostname of a real URL, '' when it is not a URL (for the shields key) */
 function hostOf(url: string): string {
+	const fast = canonicalHostOf(url);
+	if (fast !== null) return fast;
 	try {
 		return new URL(url).hostname;
 	} catch (error) {
@@ -1734,17 +1788,20 @@ function clientShieldsTop(
 	directory: string,
 	codec: GenericCodec,
 ): string | null {
-	if (facts.clientRoute)
-		try {
-			const top = nestedTopOf(
-				new URL(facts.clientRoute).pathname,
-				directory,
-				codec,
-			);
-			if (top) return hostOf(top);
-		} catch (error) {
-			// not a URL: no top to name
+	if (facts.clientRoute) {
+		let pathname = fastPathnameOf(facts.clientRoute);
+		if (pathname === null) {
+			try {
+				pathname = new URL(facts.clientRoute).pathname;
+			} catch (error) {
+				// not a URL: no top to name
+			}
 		}
+		if (pathname !== null) {
+			const top = nestedTopOf(pathname, directory, codec);
+			if (top) return hostOf(top);
+		}
+	}
 	const recorded = id ? shieldsTops.get(id) : undefined;
 	if (recorded) return recorded;
 	const site =
@@ -1805,11 +1862,13 @@ function routeTopSite(
 	directory: string,
 	codec: GenericCodec,
 ): string | null {
-	let pathname: string;
-	try {
-		pathname = new URL(routed).pathname;
-	} catch (error) {
-		return null;
+	let pathname = fastPathnameOf(routed);
+	if (pathname === null) {
+		try {
+			pathname = new URL(routed).pathname;
+		} catch (error) {
+			return null;
+		}
 	}
 	const nested = nestedTopOf(pathname, directory, codec);
 	if (nested) return siteOf(nested, publicSuffix);
@@ -1828,11 +1887,13 @@ function routePartition(
 	origin: string,
 	codec: GenericCodec,
 ): string {
-	let pathname: string;
-	try {
-		pathname = new URL(routed).pathname;
-	} catch (error) {
-		return '';
+	let pathname = fastPathnameOf(routed);
+	if (pathname === null) {
+		try {
+			pathname = new URL(routed).pathname;
+		} catch (error) {
+			return '';
+		}
 	}
 	if (!pathname.startsWith(directory)) return '';
 	const kind = firstSegment(pathname, directory.length);
