@@ -42,4 +42,10 @@ test('setAttributeNode throws InUseAttributeError, detaches replaced Attr, and r
 
 	// Setting the exact same Attr returns itself.
 	assert.equal(el1.setAttributeNode(a2), a2);
+
+	// removeAttribute detaches cached Attr and preserves its last value.
+	el1.removeAttribute('data-shared');
+	assert.equal(a2.ownerElement, null);
+	assert.equal(a2.value, 'second');
+	assert.equal(el1.getAttributeNode('data-shared'), null);
 });

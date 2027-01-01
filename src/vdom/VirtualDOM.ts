@@ -7746,6 +7746,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'popover' && this._popoverOpen) {
 			this._forceHidePopover(true);
 		}
+		const attrNode = this._attrNodes?.get(key);
+		if (attrNode) {
+			void attrNode.value;
+			attrNode.ownerElement = null;
+			this._attrNodes!.delete(key);
+		}
 		this.attrs.delete(key);
 		this._ownStyleVer++;
 		if (this._parentNode && this._nextSibling) {
