@@ -14,6 +14,7 @@ import {
 	verifyReadyBundle,
 	type ReadyStatePayload,
 } from '../readyStateWire';
+import { fastCanonicalOrigin } from '../urlShape';
 import {
 	buildBrowserIdentityHeaders,
 	ClientCacheManifest,
@@ -702,15 +703,17 @@ function injectAdblockScript(html: string, script: string): string {
 	// Guard YouTube's replaceNodeText scriptlet when window.ytcfg is not yet
 	// initialized during early <head> execution so it never throws
 	// "Cannot read properties of undefined (reading 'data_')".
-	const nullSafe = trimmed
-		.replace(
-			/const e=window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent;/g,
-			'const e=window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client?.userAgent;',
-		)
-		.replace(
-			/window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent=([^;,}]+)/g,
-			'if(window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client)window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent=$1',
-		);
+	const nullSafe = trimmed.includes('window.ytcfg.data_')
+		? trimmed
+				.replace(
+					/const e=window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent;/g,
+					'const e=window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client?.userAgent;',
+				)
+				.replace(
+					/window\.ytcfg\.data_\.INNERTUBE_CONTEXT\.client\.userAgent=([^;,}]+)/g,
+					'if(window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client)window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent=$1',
+				)
+		: trimmed;
 	const safe = nullSafe.includes('</')
 		? nullSafe.replace(CLOSE_SCRIPT_RE, '<\\/script')
 		: nullSafe;
@@ -813,6 +816,8 @@ function normalizeUserAgentString(ua: string): string {
 }
 
 function originOf(url: string): string {
+	const fast = fastCanonicalOrigin(url);
+	if (fast !== null) return fast;
 	try {
 		const parsed = new URL(url);
 		return parsed.origin === 'null' ? 'null' : parsed.origin;
