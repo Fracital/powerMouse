@@ -570,12 +570,16 @@ function entriesOf(headers: Headers): [string, string][] {
  */
 export function pageHeaderRecord(
 	headers: Headers,
-	add: Record<string, string> = {},
+	add?: Record<string, string>,
 ): Record<string, string> {
 	const record = Object.create(null) as Record<string, string>;
 	for (const [name, value] of entriesOf(headers))
 		if (!isStompHeader(name)) record[name] = value;
-	for (const name of Object.keys(add)) record[name] = add[name];
+	if (add) {
+		const hasOwn = Object.prototype.hasOwnProperty;
+		for (const name in add)
+			if (hasOwn.call(add, name)) record[name] = add[name];
+	}
 	return record;
 }
 
@@ -587,14 +591,18 @@ export function pageHeaderRecord(
  */
 export function pageRequest(
 	request: Request,
-	add: Record<string, string> = {},
+	add?: Record<string, string>,
 ): Request {
 	const copy = new Request(request);
 	const inside = Reflect.apply(nativeRequestHeaders, copy, EMPTY) as Headers;
 	for (const [name] of entriesOf(inside))
 		if (isStompHeader(name)) Reflect.apply(nativeHeadersDelete, inside, [name]);
-	for (const name of Object.keys(add))
-		Reflect.apply(nativeHeadersSet, inside, [name, add[name]]);
+	if (add) {
+		const hasOwn = Object.prototype.hasOwnProperty;
+		for (const name in add)
+			if (hasOwn.call(add, name))
+				Reflect.apply(nativeHeadersSet, inside, [name, add[name]]);
+	}
 	Reflect.defineProperty(copy, 'headers', {
 		value: pageHeaderRecord(inside),
 		configurable: true,

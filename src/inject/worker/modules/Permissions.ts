@@ -1,12 +1,12 @@
 import { routeBinary } from '../../../routeURL';
 import StompURL from '../../../StompURL';
-import { fastCanonicalOrigin } from '../../../urlShape';
 import {
 	PERMISSION_ROUTE,
 	type PermissionOp,
 	type PermissionState,
 	type PermissionStates,
 } from '../../../transport/messages';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import { hookDevices } from '../../deviceGrants';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
@@ -96,7 +96,9 @@ export default class WorkerPermissionsModule extends Module<WorkerClient> {
 				const next: Record<string, PermissionState> = Object.create(null);
 				const incoming = (answer as PermissionStates).states;
 				if (incoming && typeof incoming === 'object') {
-					for (const key of Object.keys(incoming)) next[key] = incoming[key];
+					const hasOwn = Object.prototype.hasOwnProperty;
+					for (const key in incoming)
+						if (hasOwn.call(incoming, key)) next[key] = incoming[key];
 				}
 				states = next;
 			}

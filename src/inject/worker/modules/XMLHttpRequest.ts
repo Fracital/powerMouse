@@ -134,7 +134,9 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 			// throws TimeoutError
 			if (timeout > 0) Reflect.apply(nativeTimeout, xhr, [timeout]);
 			const sent = init.headers as Record<string, string>;
-			for (const name of Object.keys(sent)) {
+			const hasOwn = Object.prototype.hasOwnProperty;
+			for (const name in sent) {
+				if (!hasOwn.call(sent, name)) continue;
 				const value = sent[name];
 				try {
 					Reflect.apply(nativeSetHeader, xhr, [name, value]);
