@@ -14157,6 +14157,8 @@ const P_IMPLICIT_CLOSERS = new Set([
 	'ul',
 ]);
 
+const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
 function applyImplicitOpenRules(
 	tagName: string,
 	stack: VirtualNode[],
@@ -14166,34 +14168,88 @@ function applyImplicitOpenRules(
 	templateDepth: number,
 ): boolean {
 	if (inSvg || stack.length <= 1) return false;
-	const top = stack[stack.length - 1];
-	if (!(top instanceof VirtualElement)) return false;
-	const topTag = top.localName;
-	if (topTag === 'p' && P_IMPLICIT_CLOSERS.has(tagName)) {
-		stack.pop();
-		return true;
-	}
-	if (topTag === 'li' && tagName === 'li') {
-		stack.pop();
-		return true;
-	}
-	if (
-		(topTag === 'dt' || topTag === 'dd') &&
-		(tagName === 'dt' || tagName === 'dd')
-	) {
-		stack.pop();
-		return true;
-	}
-	if (topTag === 'table' && tagName === 'tr') {
-		const tbody = elDoc._createElementTrusted('tbody', HTML_NS);
-		top.appendChild(tbody);
-		if (createdElements && templateDepth === 0) {
-			createdElements.push(tbody);
+	let changed = false;
+	while (stack.length > 1) {
+		const top = stack[stack.length - 1];
+		if (!(top instanceof VirtualElement)) break;
+		const topTag = top.localName;
+		if (topTag === 'p' && P_IMPLICIT_CLOSERS.has(tagName)) {
+			stack.pop();
+			changed = true;
+			continue;
 		}
-		stack.push(tbody);
-		return true;
+		if (topTag === 'li' && tagName === 'li') {
+			stack.pop();
+			changed = true;
+			continue;
+		}
+		if (
+			(topTag === 'dt' || topTag === 'dd') &&
+			(tagName === 'dt' || tagName === 'dd')
+		) {
+			stack.pop();
+			changed = true;
+			continue;
+		}
+		if (topTag === 'option' && (tagName === 'option' || tagName === 'optgroup')) {
+			stack.pop();
+			changed = true;
+			continue;
+		}
+		if (topTag === 'optgroup' && tagName === 'optgroup') {
+			stack.pop();
+			changed = true;
+			continue;
+		}
+		if (
+			(topTag === 'td' || topTag === 'th') &&
+			(tagName === 'td' ||
+				tagName === 'th' ||
+				tagName === 'tr' ||
+				tagName === 'thead' ||
+				tagName === 'tbody' ||
+				tagName === 'tfoot')
+		) {
+			stack.pop();
+			changed = true;
+			continue;
+		}
+		if (
+			topTag === 'tr' &&
+			(tagName === 'tr' ||
+				tagName === 'thead' ||
+				tagName === 'tbody' ||
+				tagName === 'tfoot')
+		) {
+			stack.pop();
+			changed = true;
+			continue;
+		}
+		if (
+			(topTag === 'thead' || topTag === 'tbody' || topTag === 'tfoot') &&
+			(tagName === 'thead' || tagName === 'tbody' || tagName === 'tfoot')
+		) {
+			stack.pop();
+			changed = true;
+			continue;
+		}
+		if (HEADING_TAGS.has(topTag) && HEADING_TAGS.has(tagName)) {
+			stack.pop();
+			changed = true;
+			continue;
+		}
+		if (topTag === 'table' && tagName === 'tr') {
+			const tbody = elDoc._createElementTrusted('tbody', HTML_NS);
+			top.appendChild(tbody);
+			if (createdElements && templateDepth === 0) {
+				createdElements.push(tbody);
+			}
+			stack.push(tbody);
+			return true;
+		}
+		break;
 	}
-	return false;
+	return changed;
 }
 
 function parseHTMLInto(
