@@ -1763,6 +1763,11 @@ export interface VirtualShadowRootInit {
 	_declarative?: boolean;
 }
 
+export interface VirtualGetHTMLOptions {
+	serializableShadowRoots?: boolean;
+	shadowRoots?: Iterable<VirtualShadowRoot>;
+}
+
 const pendingSlotChangeQueue = new Set<VirtualElement>();
 let slotChangeMicrotaskScheduled = false;
 let slotChangeFlushCount = 0;
@@ -4202,6 +4207,10 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 
 	get innerHTML(): string {
 		return serializeChildren(this);
+	}
+
+	getHTML(options?: VirtualGetHTMLOptions): string {
+		return serializeGetHTMLChildren(this, options);
 	}
 
 	set innerHTML(html: string) {
@@ -7530,6 +7539,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			return serializeChildren(this.content);
 		}
 		return serializeChildren(this);
+	}
+
+	getHTML(options?: VirtualGetHTMLOptions): string {
+		if (this.localName === 'template' && this.content) {
+			return serializeGetHTMLChildren(this.content, options);
+		}
+		return serializeGetHTMLChildren(this, options);
 	}
 
 	set innerHTML(html: string) {
@@ -13981,7 +13997,11 @@ const CLOSING_SCRIPT_RE = /<\/script/gi;
 const CLOSING_STYLE_RE = /<\/style/gi;
 const COMMENT_CLOSE_RE = /--!?>/g;
 
-function serializeNodeTo(node: VirtualNode): string {
+function serializeNodeTo(
+	node: VirtualNode,
+	serializableShadowRoots = false,
+	shadowRootsSet: Set<VirtualShadowRoot> | null = null,
+): string {
 	const nt = node.nodeType;
 	if (nt === NODE_TYPE.TEXT_NODE) {
 		const data = (node as VirtualText).data;
@@ -14032,19 +14052,73 @@ function serializeNodeTo(node: VirtualNode): string {
 		if (VOID_ELEMENTS.has(name)) {
 			return out;
 		}
+		const sr = el._vdomShadowRoot;
+		if (
+			sr !== null &&
+			((serializableShadowRoots && sr.serializable) ||
+				(shadowRootsSet !== null && shadowRootsSet.has(sr)))
+		) {
+			out += '<template shadowrootmode="' + sr.mode + '"';
+			if (sr.delegatesFocus) out += ' shadowrootdelegatesfocus=""';
+			if (sr.clonable) out += ' shadowrootclonable=""';
+			if (sr.serializable) out += ' shadowrootserializable=""';
+			out += '>';
+			const srChildren = sr._childNodes;
+			for (let i = 0; i < srChildren.length; i++) {
+				out += serializeNodeTo(
+					srChildren[i],
+					serializableShadowRoots,
+					shadowRootsSet,
+				);
+			}
+			out += '</template>';
+		}
 		const children =
 			name === 'template' && el.content
 				? el.content._childNodes
 				: el._childNodes;
 		for (let i = 0; i < children.length; i++) {
-			out += serializeNodeTo(children[i]);
+			out += serializeNodeTo(
+				children[i],
+				serializableShadowRoots,
+				shadowRootsSet,
+			);
 		}
 		return out + '</' + name + '>';
 	}
 	let out = '';
 	const children = node._childNodes;
 	for (let i = 0; i < children.length; i++) {
-		out += serializeNodeTo(children[i]);
+		out += serializeNodeTo(
+			children[i],
+			serializableShadowRoots,
+			shadowRootsSet,
+		);
+	}
+	return out;
+}
+
+function serializeGetHTMLChildren(
+	node: VirtualNode,
+	options?: VirtualGetHTMLOptions,
+): string {
+	const serializable = Boolean(options?.serializableShadowRoots);
+	const rawRoots = options?.shadowRoots;
+	let rootsSet: Set<VirtualShadowRoot> | null = null;
+	if (rawRoots !== undefined) {
+		for (const sr of rawRoots) {
+			if (rootsSet === null) rootsSet = new Set();
+			rootsSet.add(sr);
+		}
+	}
+	if (!serializable && rootsSet === null) {
+		return serializeChildren(node);
+	}
+	const children = node._childNodes;
+	if (children.length === 0) return '';
+	let out = '';
+	for (let i = 0; i < children.length; i++) {
+		out += serializeNodeTo(children[i], serializable, rootsSet);
 	}
 	return out;
 }
