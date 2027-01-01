@@ -298,6 +298,9 @@ export function documentContentType(
  * document's own encoding is needed, and a lone surrogate the markup held
  * survives as it is.
  */
+// eslint-disable-next-line no-control-regex
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+
 export function encodeShell(
 	text: string,
 	encoding: string,
@@ -312,7 +315,7 @@ export function encodeShell(
 		}
 		return bytes;
 	}
-	if (encoding !== 'utf-8') {
+	if (encoding !== 'utf-8' && NON_ASCII_RE.test(text)) {
 		let last = 0;
 		let out = '';
 		const len = text.length;
