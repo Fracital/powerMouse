@@ -54,6 +54,7 @@
 
 import { assetName, type Config } from '../config';
 import { proxyOrigins } from '../routeURL';
+import { fastHttpStripHash } from '../urlShape';
 import {
 	CALL_HEADER,
 	CALL_HERE,

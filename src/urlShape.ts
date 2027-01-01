@@ -169,3 +169,47 @@ export function fastCanonicalOrigin(url: string): string | null {
 	const end = span & 0xfffff;
 	return end === url.length ? url : url.slice(0, end);
 }
+
+/**
+ * Strip the fragment from a canonical lowercase `http://` or `https://` URL
+ * without allocating a `URL` instance, or return `null` when full `URL`
+ * parsing/normalization is required.
+ */
+export function fastHttpStripHash(url: string): string | null {
+	const span = canonicalHttpSpan(url);
+	if (!span) return null;
+	const i = span & 0xfffff;
+	const len = url.length;
+	if (i >= len || url.charCodeAt(i) !== 47) return null;
+	let hash = -1;
+	for (let j = i; j < len; j++) {
+		const c = url.charCodeAt(j);
+		if (c === 35) {
+			hash = j;
+			break;
+		}
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		)
+			return null;
+		if (c === 46 && url.charCodeAt(j - 1) === 47) {
+			const next = j + 1 < len ? url.charCodeAt(j + 1) : 0;
+			if (next === 0 || next === 47 || next === 63 || next === 35) return null;
+			if (next === 46) {
+				const after = j + 2 < len ? url.charCodeAt(j + 2) : 0;
+				if (after === 0 || after === 47 || after === 63 || after === 35)
+					return null;
+			}
+		}
+	}
+	return hash === -1 ? url : url.slice(0, hash);
+}

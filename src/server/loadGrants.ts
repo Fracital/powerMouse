@@ -28,6 +28,7 @@
  * inject then tells its last few announcements again.
  */
 import { SW_REVIVE } from '../transport/messages';
+import { fastHttpStripHash } from '../urlShape';
 import { isInlineToken } from './inline';
 
 /** how long an announced load waits for its request */

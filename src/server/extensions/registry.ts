@@ -10,6 +10,7 @@
 // declarativeNetRequest rules make of it (each server's DnrHost, src/server/dnr.ts,
 // which it installs the rulesets into and whose state it keeps).
 import { utf8Bytes } from '../../byteString';
+import { fastHttpStripHash } from '../../urlShape';
 import {
 	ACTION_COMMANDS,
 	ACTION_DESCRIPTION,
