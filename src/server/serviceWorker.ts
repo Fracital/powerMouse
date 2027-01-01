@@ -1,7 +1,6 @@
 import { BareCompatibleClient } from '@mercuryworkshop/proxy-transports';
 import type { SiteShields } from '../blocker/types';
 import { utf8Bytes } from '../byteString';
-import { canonicalHttpSpan } from '../urlShape';
 import type GenericCodec from '../Codecs';
 import {
 	assetName,
@@ -93,7 +92,11 @@ import {
 } from '../transport/messages';
 import RemoteTransport from '../transport/RemoteTransport';
 import { RpcHelper } from '../transport/rpc';
-import { fastCanonicalHost, fastCanonicalOrigin } from '../urlShape';
+import {
+	canonicalHttpSpan,
+	fastCanonicalHost,
+	fastCanonicalOrigin,
+} from '../urlShape';
 import {
 	BUILD,
 	DOCUMENT,
@@ -1375,9 +1378,12 @@ const isControllerId = (id: string): boolean => {
 
 /** the ready controllers of a scope, newest first */
 function scopeControllers(scope: string): ControllerRef[] {
-	return [...controllers.values()]
-		.filter((ref) => ref.config.scope === scope && ref.ready)
-		.sort((a, b) => b.serial - a.serial);
+	const out: ControllerRef[] = [];
+	for (const ref of controllers.values()) {
+		if (ref.config.scope === scope && ref.ready) out.push(ref);
+	}
+	if (out.length > 1) out.sort((a, b) => b.serial - a.serial);
+	return out;
 }
 
 /** a routed URL whose address names no live controller, under a scope that has some */

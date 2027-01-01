@@ -1599,20 +1599,29 @@ export default class UnrouteModule extends Module<Client> {
 			if (!Array.isArray(sites)) sites = [];
 			let shown: CallSite[];
 			try {
-				const internal = sites.map(isInternal);
-				shown = sites.filter(
-					(site, index) =>
-						!internal[index] &&
-						// the arrow the rewriter hands set1 / set2 to write with
-						// (`(t$t, t$p, t$v) => t$t[t$p] = t$v`) is in the page's
-						// script, and a write it does that throws (a setter, a
-						// strict-mode write) has it as a frame of the page's: natively
-						// the write is in the page's own function
-						!(
-							internal[index + 1] &&
-							WRITERS.includes(sites[index + 1].getFunctionName() ?? '')
-						),
-				);
+				shown = [];
+				const sLen = sites.length;
+				if (sLen > 0) {
+					let currInt = isInternal(sites[0]);
+					for (let i = 0; i < sLen; i++) {
+						const nextInt = i + 1 < sLen ? isInternal(sites[i + 1]) : false;
+						if (
+							!currInt &&
+							// the arrow the rewriter hands set1 / set2 to write with
+							// (`(t$t, t$p, t$v) => t$t[t$p] = t$v`) is in the page's
+							// script, and a write it does that throws (a setter, a
+							// strict-mode write) has it as a frame of the page's: natively
+							// the write is in the page's own function
+							!(
+								nextInt &&
+								WRITERS.includes(sites[i + 1].getFunctionName() ?? '')
+							)
+						) {
+							shown.push(sites[i]);
+						}
+						currInt = nextInt;
+					}
+				}
 			} catch (error) {
 				shown = sites;
 			}
