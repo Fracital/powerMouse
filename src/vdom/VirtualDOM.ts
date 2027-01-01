@@ -7303,6 +7303,54 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		else this.removeAttribute('hidden');
 	}
 
+	get draggable(): boolean {
+		const raw = this.getAttribute('draggable');
+		if (raw !== null) {
+			if (raw === 'true') return true;
+			if (raw === 'false') return false;
+			if (raw.length === 4 && raw.toLowerCase() === 'true') return true;
+			if (raw.length === 5 && raw.toLowerCase() === 'false') return false;
+		}
+		if (this.localName === 'img') return true;
+		if (this.localName === 'a' && this.hasAttribute('href')) return true;
+		return false;
+	}
+
+	set draggable(val: boolean) {
+		this.setAttribute('draggable', val ? 'true' : 'false');
+	}
+
+	get spellcheck(): boolean {
+		const raw = this.getAttribute('spellcheck');
+		if (
+			raw !== null &&
+			(raw === 'false' || (raw.length === 5 && raw.toLowerCase() === 'false'))
+		) {
+			return false;
+		}
+		return true;
+	}
+
+	set spellcheck(val: boolean) {
+		this.setAttribute('spellcheck', val ? 'true' : 'false');
+	}
+
+	get translate(): boolean {
+		const raw = this.getAttribute('translate');
+		if (raw !== null) {
+			if (raw === '' || raw === 'yes') return true;
+			if (raw === 'no') return false;
+			if (raw.length === 3 && raw.toLowerCase() === 'yes') return true;
+			if (raw.length === 2 && raw.toLowerCase() === 'no') return false;
+		}
+		const parent = this.parentElement;
+		return parent ? parent.translate : true;
+	}
+
+	set translate(val: boolean) {
+		this.setAttribute('translate', val ? 'yes' : 'no');
+	}
+
 	get readOnly(): boolean {
 		return this.attrs?.has('readonly') ?? false;
 	}
