@@ -26,12 +26,15 @@ test('parseDelegateCH normalizes origins, handles empty/duplicate entries, and d
 	assert.equal(parseDelegateCH('').size, 0);
 	assert.equal(parseDelegateCH('   ; ;  ').size, 0);
 
-	// Duplicate hint within a single delegate-ch header uses last-wins Map.set
+	// Duplicate hint within a single delegate-ch header merges origins (E426)
 	const dup = parseDelegateCH(
 		'Sec-CH-UA-Arch https://first.example/a?x=1; ' +
 			'sec-ch-ua-arch https://second.example:443/b#frag',
 	);
-	assert.deepEqual(dup.get('sec-ch-ua-arch'), ['https://second.example']);
+	assert.deepEqual(dup.get('sec-ch-ua-arch'), [
+		'https://first.example',
+		'https://second.example',
+	]);
 
 	// Hint with no valid origins keeps an empty origin list
 	const noValid = parseDelegateCH(
