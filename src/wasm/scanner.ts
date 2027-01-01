@@ -237,44 +237,82 @@ export interface MarkupScan {
 	styles: MarkupElement[];
 }
 
-/** the module's scan of `text`: lines of a letter and numbers, or null */
-function scan(text: string, flags: number): [string, number[]][] | null {
-	const answer = withInstance(SCANNER, (instance) => {
-		const result = instance.call(text, flags);
-		return 'output' in result ? result.output : null;
-	});
-	if (answer === null) return null;
-	const lines: [string, number[]][] = [];
-	for (const line of answer.split('\n')) {
-		if (!line) continue;
-		const numbers = line.slice(2).split(' ').map(Number);
-		// an answer this code does not read is no answer
-		if (
-			numbers.some(
-				(value) => !Number.isInteger(value) || value < 0 || value > text.length,
-			)
-		)
+/** parse the module's scan output directly without intermediate split/map arrays */
+function parseMarkupAnswer(answer: string, max: number): MarkupScan | null {
+	const found: MarkupScan = { base: false, scripts: [], styles: [] };
+	let based = false;
+	const total = answer.length;
+	let pos = 0;
+
+	while (pos < total) {
+		let lineEnd = answer.indexOf('\n', pos);
+		if (lineEnd === -1) lineEnd = total;
+		if (lineEnd === pos) {
+			pos++;
+			continue;
+		}
+		if (lineEnd - pos < 3 || answer.charCodeAt(pos + 1) !== 32) return null;
+		const kind = answer.charCodeAt(pos);
+		let p = pos + 2;
+
+		if (kind === 66 /* 'B' */) {
+			let v = 0;
+			if (p >= lineEnd) return null;
+			while (p < lineEnd) {
+				const d = answer.charCodeAt(p++) - 48;
+				if (d < 0 || d > 9) return null;
+				v = v * 10 + d;
+				if (v > max) return null;
+			}
+			found.base = v === 1;
+			based = true;
+		} else if (kind === 74 /* 'J' */ || kind === 67 /* 'C' */) {
+			let n0 = 0;
+			let n1 = 0;
+			let n2 = 0;
+			let n3 = 0;
+			for (let k = 0; k < 4; k++) {
+				if (p >= lineEnd) return null;
+				const start = p;
+				let v = 0;
+				while (p < lineEnd) {
+					const c = answer.charCodeAt(p);
+					if (c === 32) break;
+					const d = c - 48;
+					if (d < 0 || d > 9) return null;
+					v = v * 10 + d;
+					if (v > max) return null;
+					p++;
+				}
+				if (p === start) return null;
+				if (k < 3) {
+					if (p >= lineEnd || answer.charCodeAt(p) !== 32) return null;
+					p++;
+				} else if (p !== lineEnd) {
+					return null;
+				}
+				if (k === 0) n0 = v;
+				else if (k === 1) n1 = v;
+				else if (k === 2) n2 = v;
+				else n3 = v;
+			}
+			(kind === 74 ? found.scripts : found.styles).push([n0, n1, n2, n3]);
+		} else {
 			return null;
-		lines.push([line[0], numbers]);
+		}
+
+		pos = lineEnd + 1;
 	}
-	return lines;
+
+	return based ? found : null;
 }
 
 /** the `<script>` and `<style>` elements of `markup`, and whether it sets a base URL */
 export function scanMarkup(markup: string): MarkupScan | null {
-	const lines = scan(markup, MARKUP);
-	if (!lines) return null;
-	const found: MarkupScan = { base: false, scripts: [], styles: [] };
-	let based = false;
-	for (const [kind, numbers] of lines) {
-		if (kind === 'B' && numbers.length === 1) {
-			found.base = numbers[0] === 1;
-			based = true;
-		} else if ((kind === 'J' || kind === 'C') && numbers.length === 4)
-			(kind === 'J' ? found.scripts : found.styles).push(
-				numbers as MarkupElement,
-			);
-		else return null;
-	}
-	return based ? found : null;
+	const answer = withInstance(SCANNER, (instance) => {
+		const result = instance.call(markup, MARKUP);
+		return 'output' in result ? result.output : null;
+	});
+	if (answer === null) return null;
+	return parseMarkupAnswer(answer, markup.length);
 }
