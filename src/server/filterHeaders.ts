@@ -177,41 +177,73 @@ function paramKey(part: string): string {
 // application/javascript, which importScripts runs), and a value that names
 // no charset keeps the one an earlier value of the same type named; a comma
 // inside a quoted parameter is not a separator.
+function trimHeaderSlice(value: string, from: number, to: number): string {
+	let s = from;
+	let e = to;
+	while (s < e && isAsciiWs(value.charCodeAt(s))) s++;
+	while (e > s && isAsciiWs(value.charCodeAt(e - 1))) e--;
+	const out = value.slice(s, e);
+	if (
+		out.length > 0 &&
+		(out.charCodeAt(0) > 127 || out.charCodeAt(out.length - 1) > 127)
+	) {
+		return out.trim();
+	}
+	return out;
+}
+
 function singleContentType(value: string): string {
 	if (value.indexOf(',') === -1) return value.trim();
-	const values: string[] = [];
-	let quoted = false;
-	let from = 0;
-	for (let i = 0; i < value.length; i++) {
-		const ch = value[i];
-		if (ch === '\\' && quoted) {
-			i++;
-			continue;
-		}
-		if (ch === '"') quoted = !quoted;
-		else if (ch === ',' && !quoted) {
-			values.push(value.slice(from, i).trim());
-			from = i + 1;
-		}
-	}
-	values.push(value.slice(from).trim());
-	if (values.length === 1) return values[0];
+	const len = value.length;
+	let first: string | null = null;
 	let type: string | null = null;
 	let typeEssence: string | null = null;
 	let charset: string | null = null;
-	for (let i = 0; i < values.length; i++) {
-		const one = values[i];
+	let typeHasCharset = false;
+	const accept = (one: string) => {
+		if (first === null) first = one;
 		const essence = essenceOf(one);
-		if (!MIME_ESSENCE_RE.test(essence) || essence === '*/*') continue;
+		if (!MIME_ESSENCE_RE.test(essence) || essence === '*/*') return;
 		const named = charsetOf(one);
 		if (type === null || typeEssence !== essence) charset = named;
 		else if (named !== null) charset = named;
 		type = one;
 		typeEssence = essence;
+		typeHasCharset = named !== null;
+	};
+	if (value.indexOf('"') === -1) {
+		let from = 0;
+		while (from <= len) {
+			const comma = value.indexOf(',', from);
+			const end = comma === -1 ? len : comma;
+			accept(trimHeaderSlice(value, from, end));
+			if (comma === -1) break;
+			from = comma + 1;
+		}
+	} else {
+		let quoted = false;
+		let from = 0;
+		let count = 0;
+		for (let i = 0; i < len; i++) {
+			const ch = value.charCodeAt(i);
+			if (ch === 92 && quoted) {
+				i++;
+				continue;
+			}
+			if (ch === 34) quoted = !quoted;
+			else if (ch === 44 && !quoted) {
+				count++;
+				accept(trimHeaderSlice(value, from, i));
+				from = i + 1;
+			}
+		}
+		const last = trimHeaderSlice(value, from, len);
+		if (count === 0) return last;
+		accept(last);
 	}
 	// none of them is a type: the first, as it came
-	if (type === null) return values[0];
-	return charset !== null && charsetOf(type) === null
+	if (type === null) return first ?? '';
+	return charset !== null && !typeHasCharset
 		? `${type};charset=${charset}`
 		: type;
 }
