@@ -86,8 +86,17 @@ export function rewriteBytesInWasm(
 			if (omitHolder && outMeta) {
 				const meta = instance.call('', FLAG_META);
 				if ('output' in meta) {
-					const [marks, key] = meta.output.split('\t');
-					if (Number(marks) > 0 && key) outMeta.key = key;
+					const outText = meta.output;
+					const tab = outText.indexOf('\t');
+					if (tab !== -1) {
+						const marks = outText.slice(0, tab);
+						const tab2 = outText.indexOf('\t', tab + 1);
+						const key =
+							tab2 === -1
+								? outText.slice(tab + 1)
+								: outText.slice(tab + 1, tab2);
+						if (Number(marks) > 0 && key) outMeta.key = key;
+					}
 				}
 			}
 			return blob;

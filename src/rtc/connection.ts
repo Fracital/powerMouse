@@ -1079,7 +1079,23 @@ export class Connection {
 				)
 			: undefined;
 		if (!map) return null;
-		const [name, clock, channels] = map.slice(map.indexOf(' ') + 1).split('/');
+		const sp = map.indexOf(' ');
+		const s1 = map.indexOf('/', sp + 1);
+		const name = s1 === -1 ? map.slice(sp + 1) : map.slice(sp + 1, s1);
+		const s2 = s1 === -1 ? -1 : map.indexOf('/', s1 + 1);
+		const clock =
+			s1 === -1
+				? undefined
+				: s2 === -1
+					? map.slice(s1 + 1)
+					: map.slice(s1 + 1, s2);
+		const s3 = s2 === -1 ? -1 : map.indexOf('/', s2 + 1);
+		const channels =
+			s2 === -1
+				? undefined
+				: s3 === -1
+					? map.slice(s2 + 1)
+					: map.slice(s2 + 1, s3);
 		const fmtp = all(model!.attributes, 'fmtp').find((value) =>
 			value.startsWith(`${pt} `),
 		);
@@ -1310,10 +1326,22 @@ export class Connection {
 	 * transceiver for it.
 	 */
 	#takeMids(list: string | undefined, offer?: ParsedSdp) {
+		if (!list) {
+			for (const state of this.#medias.values()) state.mid = null;
+			return;
+		}
 		const named = new Map<number, string>();
-		for (const entry of (list ?? '').split(',')) {
-			const at = entry.indexOf(':');
-			if (at !== -1) named.set(Number(entry.slice(0, at)), entry.slice(at + 1));
+		const len = list.length;
+		let start = 0;
+		while (start <= len) {
+			const comma = list.indexOf(',', start);
+			const end = comma === -1 ? len : comma;
+			const at = list.indexOf(':', start);
+			if (at !== -1 && at < end) {
+				named.set(Number(list.slice(start, at)), list.slice(at + 1, end));
+			}
+			if (comma === -1) break;
+			start = comma + 1;
 		}
 		for (const state of this.#medias.values())
 			if (!named.has(state.index)) state.mid = null;

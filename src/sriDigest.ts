@@ -29,11 +29,12 @@ export function integrityHoldsSync(
  * (integrityHoldsSync), for the browser to refuse; null when the metadata
  * names nothing valid, which anything matches
  */
+const textEncoder = new TextEncoder();
+
 export function refusalBytes(metadata: string): Uint8Array | null {
 	if (!strongestItems(metadata).length) return null;
-	const encoder = new TextEncoder();
 	for (let n = 0; ; n++) {
-		const bytes = encoder.encode(n ? `/*${n}*/` : '');
+		const bytes = textEncoder.encode(n ? `/*${n}*/` : '');
 		if (!integrityHoldsSync(bytes, metadata)) return bytes;
 	}
 }
@@ -43,7 +44,6 @@ export function refusalBytes(metadata: string): Uint8Array | null {
  * them: the body percent-decoded, and base64-decoded where the type says
  * `;base64`; null for one the browser would not load
  */
-const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8');
 const B64_CLEAN_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
