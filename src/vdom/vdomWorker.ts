@@ -2770,6 +2770,9 @@ function viewExtractDeclaredNamesFromVarDecl(
  * `import()`) into an async function body that uses injected `exports`,
  * `__import(spec)`, and `__importMeta`.
  */
+const ESM_KW_RE = /\b(?:import|export)\b/;
+const ESM_IMPORT_KW_RE = /\bimport\b/;
+
 function transformEsmToAsyncBody(
 	code: string,
 	collectedSpecifiers?: Set<string>,
@@ -2781,6 +2784,9 @@ function transformEsmToAsyncBody(
 	const firstImport = code.indexOf('import');
 	const firstExport = nestedOnly ? -1 : code.indexOf('export');
 	if (firstImport === -1 && firstExport === -1) {
+		return code;
+	}
+	if (len >= 256 && !(nestedOnly ? ESM_IMPORT_KW_RE : ESM_KW_RE).test(code)) {
 		return code;
 	}
 	const lastImport = firstImport === -1 ? -1 : code.lastIndexOf('import');
@@ -3758,6 +3764,9 @@ function hasTopLevelEsmSyntax(code: string): boolean {
 	const firstImport = code.indexOf('import');
 	const firstExport = code.indexOf('export');
 	if (firstImport === -1 && firstExport === -1) {
+		return false;
+	}
+	if (code.length >= 256 && !ESM_KW_RE.test(code)) {
 		return false;
 	}
 	const lastImport = firstImport === -1 ? -1 : code.lastIndexOf('import');
