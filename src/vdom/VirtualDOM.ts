@@ -7062,6 +7062,51 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this._getAttributeInternal(name);
 	}
 
+	getAttributeNode(name: string): {
+		nodeType: 2;
+		name: string;
+		nodeName: string;
+		localName: string;
+		value: string;
+		nodeValue: string;
+		textContent: string;
+		specified: true;
+		ownerElement: VirtualElement;
+		ownerDocument: VirtualDocument | null;
+	} | null {
+		const key = this._attrKey(name);
+		const value = this._getAttributeInternal(key);
+		if (value === null) return null;
+		const self = this;
+		return {
+			nodeType: 2 as const,
+			name: key,
+			nodeName: key,
+			localName: key,
+			get value(): string {
+				return self._getAttributeInternal(key) ?? '';
+			},
+			set value(v: string) {
+				self.setAttribute(key, String(v));
+			},
+			get nodeValue(): string {
+				return this.value;
+			},
+			set nodeValue(v: string) {
+				this.value = v;
+			},
+			get textContent(): string {
+				return this.value;
+			},
+			set textContent(v: string) {
+				this.value = v;
+			},
+			specified: true as const,
+			ownerElement: this,
+			ownerDocument: this._ownerDocument,
+		};
+	}
+
 	private _attrKey(name: string): string {
 		return this._namespaceURI === HTML_NS ? name.toLowerCase() : name;
 	}
