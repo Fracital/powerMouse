@@ -121,12 +121,9 @@ const tierOf = (word: string, text: string): number => {
 	return 0.5;
 };
 
-/** How well `text` matches the typed `q`: exact 1, prefix 0.85, word prefix 0.7, substring 0.5, else 0. Every word of a multi-word query must hit. */
-export function matchScore(q: string, text: string): number {
-	const fq = fold(q);
+function scoreFolded(fq: string, words: string[], text: string): number {
 	const ft = fold(text);
-	if (!fq || !ft) return 0;
-	const words = fq.split(' ');
+	if (!ft) return 0;
 	if (words.length === 1) return tierOf(fq, ft);
 	let total = 0;
 	for (const w of words) {
@@ -135,6 +132,13 @@ export function matchScore(q: string, text: string): number {
 		total += t;
 	}
 	return total / words.length;
+}
+
+/** How well `text` matches the typed `q`: exact 1, prefix 0.85, word prefix 0.7, substring 0.5, else 0. Every word of a multi-word query must hit. */
+export function matchScore(q: string, text: string): number {
+	const fq = fold(q);
+	if (!fq) return 0;
+	return scoreFolded(fq, fq.split(' '), text);
 }
 
 const stripWww = (host: string): string =>
@@ -147,6 +151,39 @@ const stripTrailingSlashes = (path: string): string => {
 };
 
 export const hostOf = (url: string) => {
+	const len = url.length;
+	let start = 0;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	if (start > 0) {
+		let lastDot = -1;
+		let i = start;
+		let ok = true;
+		while (i < len) {
+			const c = url.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) break; // / ? #
+			if (c === 46) {
+				if (i === start || i === lastDot + 1) {
+					ok = false;
+					break;
+				}
+				lastDot = i;
+			} else if (
+				!(
+					(c >= 97 && c <= 122) || // a-z
+					(c >= 48 && c <= 57) || // 0-9
+					c === 45 // -
+				)
+			) {
+				ok = false;
+				break;
+			}
+			i++;
+		}
+		if (ok && i > start && lastDot !== i - 1) {
+			return stripWww(url.slice(start, i));
+		}
+	}
 	try {
 		return stripWww(new URL(url).hostname);
 	} catch {
@@ -166,16 +203,26 @@ export const canonicalUrl = (url: string) => {
 
 /** The best of matching the site's name ("youtube"), its host, the whole address and the title. */
 export const urlMatch = (q: string, url: string, title?: string) => {
+	const fq = fold(q);
+	if (!fq) return 0;
+	const words = fq.split(' ');
 	const host = hostOf(url);
 	const dot = host.lastIndexOf('.');
 	const baseHost =
 		dot === -1 || dot === host.length - 1 ? host : host.slice(0, dot);
-	return Math.max(
-		matchScore(q, baseHost),
-		matchScore(q, host),
-		matchScore(q, url),
-		title ? matchScore(q, title) : 0,
-	);
+	let best = scoreFolded(fq, words, baseHost);
+	if (best === 1) return 1;
+	const sHost = scoreFolded(fq, words, host);
+	if (sHost === 1) return 1;
+	if (sHost > best) best = sHost;
+	const sUrl = scoreFolded(fq, words, url);
+	if (sUrl === 1) return 1;
+	if (sUrl > best) best = sUrl;
+	if (title) {
+		const sTitle = scoreFolded(fq, words, title);
+		if (sTitle > best) best = sTitle;
+	}
+	return best;
 };
 
 const HOUR = 3_600_000;
