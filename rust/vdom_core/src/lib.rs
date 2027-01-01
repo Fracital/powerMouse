@@ -10520,6 +10520,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1922_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1922_1922;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s422\"></slot></template></header></article>",
+			"<span data-t301=\"&#xD83D;&#xDE5C;&#xDFEA;&#x110032;&amp;&lt;&gt;&quot;&apos;\" data-u301=\"\u{00f4}\u{263a}\u{1f65c}\"></span>",
+			"<area/><meter value=\"0.31\" min=\"0\" max=\"1\">31%</meter><link rel=\"preconnect\" href=\"https://u.test\"/><input type=\"week\"/><hr/>",
+			"<svg><defs><ellipse cx=\"5\" cy=\"4\" rx=\"4\" ry=\"2\" stroke=\"lime\" fill=\"none\"/></defs></svg>",
+			"<script>const u322=\"</script><xmp></xmp>\";</script><style>ol{content:\"</style>\"}</style>",
+			"<textarea><cite>raw322</cite></textarea><title>t422</title><iframe srcdoc=\"<dfn>d322</dfn>\"></iframe>",
+			"<audio src=\"open&#x422",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
