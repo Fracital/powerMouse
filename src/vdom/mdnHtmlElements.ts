@@ -4086,7 +4086,7 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 			for (let i = opts.length - 1; i >= 0; i--) {
 				if (opts[i]._hasExplicitSelected()) return i;
 			}
-			if (!this._explicitNoneSelected) {
+			if (!this._explicitNoneSelected && this.size <= 1) {
 				for (let i = 0; i < opts.length; i++) {
 					if (!isFormControlDisabled(opts[i])) return i;
 				}
