@@ -2093,12 +2093,43 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 			return result;
 		};
 
+		const attributesDescriptor = Reflect.getOwnPropertyDescriptor(
+			realm.Element.prototype,
+			'attributes',
+		)!;
+		const nativeAttributesLength = Reflect.getOwnPropertyDescriptor(
+			realm.NamedNodeMap.prototype,
+			'length',
+		)?.get;
+		const nativeNamedNodeMapItem = realm.NamedNodeMap.prototype.item;
+
 		realm.Element.prototype.getAttributeNames = proxyModule.wrapFunction(
 			realm.Element.prototype.getAttributeNames,
-			(target, that, args) =>
-				visibleNames(Reflect.apply(target, that, args) as string[]).filter(
-					(name) => !isHidden(that, name),
-				),
+			(target, that, args) => {
+				const names = Reflect.apply(target, that, args) as string[];
+				let hasMarker = false;
+				let hasHiddenCandidate = false;
+				for (let i = 0; i < names.length; i++) {
+					const name = names[i];
+					if (isMarker(name)) {
+						hasMarker = true;
+						break;
+					}
+					if (name === 'type' || name === 'allow') hasHiddenCandidate = true;
+				}
+				if (!hasMarker) {
+					if (!hasHiddenCandidate) return names;
+					let anyHidden = false;
+					for (let i = 0; i < names.length; i++) {
+						if (isHidden(that, names[i])) {
+							anyHidden = true;
+							break;
+						}
+					}
+					if (!anyHidden) return names;
+				}
+				return visibleNames(names).filter((name) => !isHidden(that, name));
+			},
 		);
 
 		// an element whose one attribute is one the page has none of (a
@@ -2107,12 +2138,21 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 			realm.Element.prototype.hasAttributes,
 			(target, that, args) => {
 				if (!Reflect.apply(target, that, args)) return false;
-				const names = Reflect.apply(
-					nativeElement.getAttributeNames,
+				const map = Reflect.apply(
+					attributesDescriptor.get!,
 					that,
 					[],
-				) as string[];
-				return names.length !== 1 || !isHidden(that, names[0]);
+				) as NamedNodeMap;
+				const len = nativeAttributesLength
+					? (Reflect.apply(nativeAttributesLength, map, []) as number)
+					: map.length;
+				if (len !== 1) return true;
+				const attr = Reflect.apply(
+					nativeNamedNodeMapItem,
+					map,
+					[0],
+				) as Attr | null;
+				return !attr || !isHidden(that, attr.name);
 			},
 		);
 
@@ -2167,10 +2207,6 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 			realm.Node.prototype,
 			'ownerDocument',
 		)!.get!;
-		const attributesDescriptor = Reflect.getOwnPropertyDescriptor(
-			realm.Element.prototype,
-			'attributes',
-		)!;
 		Reflect.defineProperty(realm.Element.prototype, 'attributes', {
 			...attributesDescriptor,
 			get: proxyModule.wrapFunction(
