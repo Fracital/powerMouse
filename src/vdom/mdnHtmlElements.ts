@@ -5032,7 +5032,7 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 }
 
 export class VirtualHTMLTableRowElement extends VirtualHTMLElement {
-	override get [Symbol.toStringTag](): string {
+	get [Symbol.toStringTag](): string {
 		return 'HTMLTableRowElement';
 	}
 
