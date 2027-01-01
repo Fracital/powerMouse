@@ -694,10 +694,11 @@ export async function forgetSiteStorage(
 	// origin (first-party) or begins `origin^` (this site under another),
 	// in this worker's profile (src/profile.ts: the key's end)
 	const profile = realmProfile();
+	const nativeSuffix = `@${nativeStoreKey(origin, profile)}`;
+	const partMark = `@${origin}^`;
 	const mine = (name: string): boolean =>
 		profileOfName(name) === profile &&
-		(name.endsWith(`@${nativeStoreKey(origin, profile)}`) ||
-			name.includes(`@${origin}^`));
+		(name.endsWith(nativeSuffix) || name.includes(partMark));
 	try {
 		const databases = (await indexedDB.databases?.()) ?? [];
 		await Promise.all(
@@ -741,7 +742,8 @@ export async function clearStorageKey(
 	// Partition modules), the key in this worker's profile; a key of the
 	// same origin in a partition has more after it
 	const native = nativeStoreKey(key, realmProfile());
-	const mine = (name: string) => name.endsWith(`@${native}`);
+	const nativeSuffix = `@${native}`;
+	const mine = (name: string) => name.endsWith(nativeSuffix);
 	try {
 		const databases = (await indexedDB.databases?.()) ?? [];
 		await Promise.all(

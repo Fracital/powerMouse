@@ -1318,8 +1318,17 @@ export default class Cookies {
 	async clearSite(url: URL, partitionKey?: string): Promise<void> {
 		const site = registrableDomain(url.hostname, this.#publicSuffix);
 		let changed = false;
+		const sLen = site.length;
 		for (const cookie of (await this.db.getAll(STORE)) as JarCookie[]) {
-			if (cookie.domain !== site && !cookie.domain.endsWith(`.${site}`))
+			const cd = cookie.domain;
+			if (
+				cd !== site &&
+				!(
+					cd.length > sLen &&
+					cd.charCodeAt(cd.length - sLen - 1) === 46 &&
+					cd.endsWith(site)
+				)
+			)
 				continue;
 			if (
 				(cookie.partitioned || cookie.partitionKey !== undefined) &&
@@ -1560,9 +1569,19 @@ async function postChange(change: CookiesChange) {
 		includeUncontrolled: true,
 	});
 	const { domain } = change;
+	const dLen = domain.length;
 	for (const client of windows) {
 		const host = domain === '' ? null : windowURL(client.url)?.hostname;
-		if (host && host !== domain && !host.endsWith(`.${domain}`)) continue;
+		if (
+			host &&
+			host !== domain &&
+			!(
+				host.length > dLen &&
+				host.charCodeAt(host.length - dLen - 1) === 46 &&
+				host.endsWith(domain)
+			)
+		)
+			continue;
 		try {
 			client.postMessage({ [COOKIES_CHANGED]: change });
 		} catch {

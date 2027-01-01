@@ -3412,11 +3412,17 @@ export class ShadowFrame {
 
 	private rebuildCosmeticCss(): void {
 		if (this.disposed) return;
-		const parts: string[] = [...this.cosmeticBaseRules];
-		for (const sel of this.cosmeticClassIdSelectors) {
-			parts.push(`${sel}{display:none!important}`);
+		let css = '';
+		const base = this.cosmeticBaseRules;
+		for (let i = 0; i < base.length; i++) {
+			css = i === 0 ? base[0] : `${css}\n${base[i]}`;
 		}
-		this.viewport.setCosmeticCss(parts.join('\n'));
+		for (const sel of this.cosmeticClassIdSelectors) {
+			css = css
+				? `${css}\n${sel}{display:none!important}`
+				: `${sel}{display:none!important}`;
+		}
+		this.viewport.setCosmeticCss(css);
 	}
 
 	private pagePathOf(url: string): string {
