@@ -149,8 +149,6 @@ export async function matchScriptSourceSlice(
 	let text: string | undefined;
 	const entry = memory.get(key);
 	if (entry) {
-		memory.delete(key);
-		memory.set(key, entry);
 		if (entry.text === undefined) {
 			let pending = entry.decoding;
 			if (!pending) {
@@ -201,9 +199,6 @@ export async function matchScriptSource(key: string): Promise<Response> {
 	if (!isSourceKey(key)) return new Response(null, NOT_FOUND_INIT);
 	const entry = memory.get(key);
 	if (entry) {
-		// Refresh LRU order.
-		memory.delete(key);
-		memory.set(key, entry);
 		return sourceResponse(entry.blob);
 	}
 	if (typeof caches !== 'undefined') {
