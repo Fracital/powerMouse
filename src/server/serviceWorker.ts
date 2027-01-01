@@ -2457,20 +2457,25 @@ async function isolatedHost(
 	// (measured: without it the frame does not load)
 	const redirect = response.status >= 300 && response.status < 400;
 	if (
-		// the network's own answer (a file of the host's server), a network
-		// error, or one that has its policy already
+		// the network's own answer (a file of the host's server), or a network error
 		response.url !== '' ||
-		response.type !== 'default' ||
-		(redirect
-			? !navigation || response.headers.has('cross-origin-resource-policy')
-			: navigation
-				? response.headers.has('cross-origin-embedder-policy')
-				: worker
-					? response.headers.has('cross-origin-embedder-policy') &&
-						response.headers.has('cross-origin-resource-policy')
-					: response.headers.has('cross-origin-resource-policy'))
+		response.type !== 'default'
 	)
 		return response;
+	let hasCoep = false;
+	let hasCorp = false;
+	if (redirect) {
+		if (!navigation || response.headers.has('cross-origin-resource-policy'))
+			return response;
+	} else if (navigation) {
+		if (response.headers.has('cross-origin-embedder-policy')) return response;
+	} else if (worker) {
+		hasCoep = response.headers.has('cross-origin-embedder-policy');
+		hasCorp = response.headers.has('cross-origin-resource-policy');
+		if (hasCoep && hasCorp) return response;
+	} else if (response.headers.has('cross-origin-resource-policy')) {
+		return response;
+	}
 	const headers = new Headers(response.headers);
 	if (redirect) headers.set('cross-origin-resource-policy', 'cross-origin');
 	else if (navigation)
@@ -2479,10 +2484,9 @@ async function isolatedHost(
 			topLevel: request.destination === 'document',
 		});
 	else if (worker) {
-		if (!headers.has('cross-origin-embedder-policy'))
+		if (!hasCoep)
 			headers.set('cross-origin-embedder-policy', SERVED_EMBEDDER_POLICY);
-		if (!headers.has('cross-origin-resource-policy'))
-			headers.set('cross-origin-resource-policy', 'cross-origin');
+		if (!hasCorp) headers.set('cross-origin-resource-policy', 'cross-origin');
 	} else headers.set('cross-origin-resource-policy', 'cross-origin');
 	return new Response(redirect ? null : response.body, {
 		status: response.status,
