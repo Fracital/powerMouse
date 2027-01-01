@@ -537,11 +537,13 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		if (!value.startsWith(scopePrefix(client))) return value;
 		if (value.startsWith(`${routedPrefix(client)}inline:`)) {
 			const hash = value.indexOf('#');
-			const url = new URL(client.url.toString());
-			url.hash =
-				hash === -1
-					? ''
-					: `#${openFragment(client.codec, value.slice(hash + 1))}`;
+			const base = client.url.toString();
+			if (hash === -1) {
+				const baseHash = base.indexOf('#');
+				return baseHash === -1 ? base : base.slice(0, baseHash);
+			}
+			const url = new URL(base);
+			url.hash = `#${openFragment(client.codec, value.slice(hash + 1))}`;
 			return url.href;
 		}
 		return unrouteURL(client, value) ?? value;
