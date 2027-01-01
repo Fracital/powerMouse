@@ -185,13 +185,29 @@ function titleCaseHeader(name: string): string {
 	return start === 0 ? name : out + name.slice(start);
 }
 
+const CHROME_CASE_CACHE_MAX = 256;
+const chromeCaseCache = new Map<string, string>();
+
 /** Chrome's spelling: client hints and Priority lowercase, the rest title case */
 function chromeCase(name: string): string {
-	if (isHintName(name) || name.startsWith('sec-ch-') || name === 'priority')
-		return name;
-	const standard = capitalizeHeader(name);
-	if (standard !== name) return standard;
-	return titleCaseHeader(name);
+	const cached = chromeCaseCache.get(name);
+	if (cached !== undefined) return cached;
+	let out: string;
+	if (isHintName(name) || name.startsWith('sec-ch-') || name === 'priority') {
+		out = name;
+	} else {
+		const standard = capitalizeHeader(name);
+		out = standard !== name ? standard : titleCaseHeader(name);
+	}
+	if (chromeCaseCache.size >= CHROME_CASE_CACHE_MAX) {
+		let drop = Math.max(1, CHROME_CASE_CACHE_MAX >> 3);
+		for (const oldest of chromeCaseCache.keys()) {
+			chromeCaseCache.delete(oldest);
+			if (--drop <= 0) break;
+		}
+	}
+	chromeCaseCache.set(name, out);
+	return out;
 }
 
 function takeHeader(
@@ -320,7 +336,13 @@ export function chromeOrderedHeaders(
 			}
 		}
 		if (fields.has('user-agent')) mapped.push('user-agent');
-		takeAllHeaders(fields, out, blinkHeaderMapOrder(mapped));
+		if (mapped.length > 0) {
+			takeAllHeaders(
+				fields,
+				out,
+				mapped.length === 1 ? mapped : blinkHeaderMapOrder(mapped),
+			);
+		}
 		takeHeader(fields, out, 'accept');
 		takeHeader(fields, out, 'origin');
 	}

@@ -146,6 +146,23 @@ const acceptChCache = new Map<string, readonly string[] | null>();
 const isAsciiWs = (c: number): boolean =>
 	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
 
+function evictAcceptChCache(): void {
+	if (acceptChCache.size < ACCEPT_CH_CACHE_MAX) return;
+	let drop = Math.max(1, ACCEPT_CH_CACHE_MAX >> 3);
+	for (const oldest of acceptChCache.keys()) {
+		acceptChCache.delete(oldest);
+		if (--drop <= 0) break;
+	}
+}
+
+function asciiLower(s: string): string {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c >= 65 && c <= 90) return s.toLowerCase();
+	}
+	return s;
+}
+
 export function parseAcceptCH(value: string): string[] | null {
 	const cached = acceptChCache.get(value);
 	if (cached !== undefined) return cached === null ? null : cached.slice();
@@ -181,16 +198,9 @@ export function parseAcceptCH(value: string): string[] | null {
 						? trimmed.trim()
 						: trimmed
 					: trimmed.slice(itemStart, itemEnd).trim();
-			const item = rawItem.toLowerCase();
+			const item = asciiLower(rawItem);
 			if (!ACCEPT_CH_ITEM_RE.test(item)) {
-				if (acceptChCache.size >= ACCEPT_CH_CACHE_MAX) {
-					const batch = Math.max(1, ACCEPT_CH_CACHE_MAX >> 3);
-					let evicted = 0;
-					for (const oldKey of acceptChCache.keys()) {
-						acceptChCache.delete(oldKey);
-						if (++evicted >= batch) break;
-					}
-				}
+				evictAcceptChCache();
 				acceptChCache.set(value, null);
 				return null;
 			}
@@ -199,14 +209,7 @@ export function parseAcceptCH(value: string): string[] | null {
 			at = comma + 1;
 		}
 	}
-	if (acceptChCache.size >= ACCEPT_CH_CACHE_MAX) {
-		const batch = Math.max(1, ACCEPT_CH_CACHE_MAX >> 3);
-		let evicted = 0;
-		for (const oldKey of acceptChCache.keys()) {
-			acceptChCache.delete(oldKey);
-			if (++evicted >= batch) break;
-		}
-	}
+	evictAcceptChCache();
 	acceptChCache.set(value, hints);
 	return hints.slice();
 }
