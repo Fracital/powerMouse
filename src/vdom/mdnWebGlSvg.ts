@@ -3252,27 +3252,62 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		const pixels = new Uint8Array(Math.trunc(width) * Math.trunc(height) * 4);
-		this.readPixels(
-			x,
-			y,
-			width,
-			height,
-			GL_CONSTANTS.RGBA,
-			GL_CONSTANTS.UNSIGNED_BYTE,
-			pixels,
-		);
-		this.texSubImage2D(
-			target,
-			level,
-			xoffset,
-			yoffset,
-			width,
-			height,
-			GL_CONSTANTS.RGBA,
-			GL_CONSTANTS.UNSIGNED_BYTE,
-			pixels,
-		);
+		const tex = this._getBoundTexture(target);
+		if (!tex) {
+			this._setError(GL_CONSTANTS.INVALID_OPERATION);
+			return;
+		}
+		const lvl = tex._levels.get(level);
+		if (!lvl) {
+			this._setError(GL_CONSTANTS.INVALID_OPERATION);
+			return;
+		}
+		const xoff = Math.trunc(xoffset);
+		const yoff = Math.trunc(yoffset);
+		const sx0 = Math.trunc(x);
+		const sy0 = Math.trunc(y);
+		const w = Math.trunc(width);
+		const h = Math.trunc(height);
+		if (xoff + w > lvl.width || yoff + h > lvl.height) {
+			this._setError(GL_CONSTANTS.INVALID_VALUE);
+			return;
+		}
+		const surface = this._getActiveColorSurface(true);
+		if (!surface) {
+			this._setError(GL_CONSTANTS.INVALID_FRAMEBUFFER_OPERATION);
+			return;
+		}
+		if (w === 0 || h === 0) return;
+
+		const dst = lvl.pixels;
+		const src =
+			surface.pixels.buffer === dst.buffer
+				? surface.pixels.slice()
+				: surface.pixels;
+		const sw = surface.width;
+		const sh = surface.height;
+		const srcStride = sw * 4;
+		const dstStride = lvl.width * 4;
+		const validX0 = Math.max(0, -sx0);
+		const validX1 = Math.min(w, sw - sx0);
+		const copyBytes = validX1 > validX0 ? (validX1 - validX0) * 4 : 0;
+
+		for (let row = 0; row < h; row++) {
+			const sy = sy0 + row;
+			const dstRowOff = (yoff + row) * dstStride + xoff * 4;
+			if (sy < 0 || sy >= sh || copyBytes === 0) {
+				dst.fill(0, dstRowOff, dstRowOff + w * 4);
+				continue;
+			}
+			if (validX0 > 0) {
+				dst.fill(0, dstRowOff, dstRowOff + validX0 * 4);
+			}
+			const srcOff = sy * srcStride + (sx0 + validX0) * 4;
+			dst.set(src.subarray(srcOff, srcOff + copyBytes), dstRowOff + validX0 * 4);
+			if (validX1 < w) {
+				dst.fill(0, dstRowOff + validX1 * 4, dstRowOff + w * 4);
+			}
+		}
 	}
 
 	compressedTexImage2D(
