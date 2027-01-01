@@ -40,6 +40,7 @@ interface KeyState {
 	attrObfCache: Map<string, string>;
 	attrDeobfCache: Map<string, string>;
 	selCache: Map<string, string>;
+	deobfSelCache: Map<string, string>;
 	dynSelCache: Map<string, { selector: string; filters: DynamicAttrFilter[] }>;
 }
 
@@ -115,6 +116,7 @@ function keyState(key: string, markerPrefix = ''): KeyState {
 		attrObfCache: new Map(),
 		attrDeobfCache: new Map(),
 		selCache: new Map(),
+		deobfSelCache: new Map(),
 		dynSelCache: new Map(),
 	};
 	if (keyStates.size >= KEY_CACHE_LIMIT) {
@@ -1238,7 +1240,13 @@ export function obfuscateSelector(
 
 /** Reverse `obfuscateSelector` back to original selectors. */
 export function deobfuscateSelector(selector: string, key: string): string {
-	return transformSelector(selector, key, false, '');
+	const ks = keyState(key, '');
+	const hit = ks.deobfSelCache.get(selector);
+	if (hit !== undefined) return hit;
+	const result = transformSelector(selector, key, false, '');
+	evictOldest(ks.deobfSelCache, SEL_CACHE_LIMIT);
+	ks.deobfSelCache.set(selector, result);
+	return result;
 }
 
 const NESTED_AT_RULES = new Set([
