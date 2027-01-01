@@ -10456,6 +10456,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1910_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1910_1910;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<dialog><form><template shadowrootmode=\"closed\" shadowrootclonable shadowrootslotassignment=\"named\"><slot name=\"s410\"></slot></template></form></dialog>",
+			"<p data-p299=\"&#xD83D;&#xDE5A;&#xDFEC;&#x110030;&amp;&lt;&gt;&quot;&apos;\" data-q299=\"\u{00f2}\u{2638}\u{1f65a}\"></p>",
+			"<param/><progress value=\"0.88\" max=\"1\">88%</progress><link rel=\"canonical\" href=\"https://u.test/c\"/><input type=\"date\"/><wbr/>",
+			"<svg><defs><circle cx=\"6\" cy=\"6\" r=\"4\" stroke=\"navy\" fill=\"none\"/></defs></svg>",
+			"<script>const s310=\"</script><noframes></noframes>\";</script><style>li{content:\"</style>\"}</style>",
+			"<textarea><small>raw310</small></textarea><title>t410</title><iframe srcdoc=\"<s>s310</s>\"></iframe>",
+			"<embed src=\"open&#x410",
+			"</form",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
