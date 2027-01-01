@@ -1908,74 +1908,85 @@ function parseXMLDocument(
 	const len = xml.length;
 	let pos = 0;
 	let rootCount = 0;
-
-	while (pos < len) {
-		const lt = xml.indexOf('<', pos);
-		if (lt < 0) {
-			const text = decodeXmlEntities(xml.slice(pos));
-			if (text) {
-				if (stack.length === 1) {
-					if (text.trim().length > 0) {
-						return createParserErrorDocument(
-							'XML parsing error: unexpected text outside root element',
+	let rootEl: VirtualElement | null = null;
+	const prevSkipDetached = doc._skipDetachedRegister;
+	doc._skipDetachedRegister = true;
+	try {
+		while (pos < len) {
+			const lt = xml.indexOf('<', pos);
+			if (lt < 0) {
+				const text = decodeXmlEntities(xml.slice(pos));
+				if (text) {
+					if (stack.length === 1) {
+						if (text.trim().length > 0) {
+							return createParserErrorDocument(
+								'XML parsing error: unexpected text outside root element',
+							);
+						}
+					} else {
+						stack[stack.length - 1]._appendParsedChild(
+							doc.createTextNode(text),
+							doc,
 						);
 					}
-				} else {
-					stack[stack.length - 1].appendChild(doc.createTextNode(text));
 				}
+				break;
 			}
-			break;
-		}
 
-		if (lt > pos) {
-			const text = decodeXmlEntities(xml.slice(pos, lt));
-			if (text) {
-				if (stack.length === 1) {
-					if (text.trim().length > 0) {
-						return createParserErrorDocument(
-							'XML parsing error: unexpected text outside root element',
+			if (lt > pos) {
+				const text = decodeXmlEntities(xml.slice(pos, lt));
+				if (text) {
+					if (stack.length === 1) {
+						if (text.trim().length > 0) {
+							return createParserErrorDocument(
+								'XML parsing error: unexpected text outside root element',
+							);
+						}
+					} else {
+						stack[stack.length - 1]._appendParsedChild(
+							doc.createTextNode(text),
+							doc,
 						);
 					}
-				} else {
-					stack[stack.length - 1].appendChild(doc.createTextNode(text));
 				}
+				pos = lt;
 			}
-			pos = lt;
-		}
 
-		// CDATA section: <![CDATA[ ... ]]>
-		if (xml.startsWith('<![CDATA[', pos)) {
-			const end = xml.indexOf(']]>', pos + 9);
-			if (end < 0) {
-				return createParserErrorDocument(
-					'XML parsing error: unterminated CDATA section',
-				);
+			// CDATA section: <![CDATA[ ... ]]>
+			if (xml.startsWith('<![CDATA[', pos)) {
+				const end = xml.indexOf(']]>', pos + 9);
+				if (end < 0) {
+					return createParserErrorDocument(
+						'XML parsing error: unterminated CDATA section',
+					);
+				}
+				if (stack.length > 1) {
+					stack[stack.length - 1]._appendParsedChild(
+						doc.createTextNode(xml.slice(pos + 9, end)),
+						doc,
+					);
+				}
+				pos = end + 3;
+				continue;
 			}
-			if (stack.length > 1) {
-				stack[stack.length - 1].appendChild(
-					doc.createTextNode(xml.slice(pos + 9, end)),
-				);
-			}
-			pos = end + 3;
-			continue;
-		}
 
-		// Comment: <!-- ... -->
-		if (xml.startsWith('<!--', pos)) {
-			const end = xml.indexOf('-->', pos + 4);
-			if (end < 0) {
-				return createParserErrorDocument(
-					'XML parsing error: unterminated comment',
-				);
+			// Comment: <!-- ... -->
+			if (xml.startsWith('<!--', pos)) {
+				const end = xml.indexOf('-->', pos + 4);
+				if (end < 0) {
+					return createParserErrorDocument(
+						'XML parsing error: unterminated comment',
+					);
+				}
+				if (stack.length > 1) {
+					stack[stack.length - 1]._appendParsedChild(
+						doc.createComment(xml.slice(pos + 4, end)),
+						doc,
+					);
+				}
+				pos = end + 3;
+				continue;
 			}
-			if (stack.length > 1) {
-				stack[stack.length - 1].appendChild(
-					doc.createComment(xml.slice(pos + 4, end)),
-				);
-			}
-			pos = end + 3;
-			continue;
-		}
 
 		// Processing instruction: <? ... ?>
 		if (xml.startsWith('<?', pos)) {
@@ -2122,20 +2133,25 @@ function parseXMLDocument(
 					'XML parsing error: multiple root elements',
 				);
 			}
+			rootEl = el;
+		} else {
+			stack[stack.length - 1]._appendParsedChild(el, doc);
 		}
-
-		stack[stack.length - 1].appendChild(el);
 		if (!selfClosing) {
 			stack.push(el);
 		}
 		pos = p;
+		}
+	} finally {
+		doc._skipDetachedRegister = prevSkipDetached;
 	}
 
-	if (stack.length !== 1 || rootCount === 0) {
+	if (stack.length !== 1 || rootCount === 0 || !rootEl) {
 		return createParserErrorDocument(
 			'XML parsing error: unclosed element or empty document',
 		);
 	}
+	doc.appendChild(rootEl);
 	return doc;
 }
 
