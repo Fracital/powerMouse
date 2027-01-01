@@ -374,6 +374,7 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 		button = 0,
 		relatedTarget: VirtualEventTarget | null = null,
 	): void {
+		if (this._eventPhase !== 0) return;
 		this.initUIEvent(type, bubbles, cancelable, view, detail);
 		this._screenX = Number(screenX);
 		this._screenY = Number(screenY);
@@ -389,7 +390,7 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 		this._altKey = Boolean(altKey);
 		this._shiftKey = Boolean(shiftKey);
 		this._metaKey = Boolean(metaKey);
-		this._button = toWebIdlInt(button);
+		this._button = readShort(button);
 		this._relatedTarget = relatedTarget ?? null;
 		this._modifiers = buildModifierSet({
 			ctrlKey: this._ctrlKey,
@@ -534,9 +535,10 @@ export class VirtualKeyboardEvent extends VirtualUIEvent {
 		shiftKey = false,
 		metaKey = false,
 	): void {
+		if (this._eventPhase !== 0) return;
 		this.initUIEvent(type, bubbles, cancelable, view, 0);
 		this._key = String(key);
-		this._location = toWebIdlInt(location);
+		this._location = readUint(location);
 		this._ctrlKey = Boolean(ctrlKey);
 		this._altKey = Boolean(altKey);
 		this._shiftKey = Boolean(shiftKey);
