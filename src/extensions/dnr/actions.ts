@@ -50,17 +50,16 @@ export function modifiedQuery(
 			}
 		}
 		if (replace < 0) {
-			const val = equals < 0 ? '' : query.slice(equals + 1, end);
-			const piece = `${key}=${val}`;
-			out = hasOut ? `${out}&${piece}` : piece;
+			if (hasOut) out += '&';
+			out += equals < 0 ? key + '=' : query.slice(at, end);
 			hasOut = true;
 		} else {
 			if (!pendingCopied) {
 				pending = pending!.slice();
 				pendingCopied = true;
 			}
-			const piece = `${key}=${pending![replace].value}`;
-			out = hasOut ? `${out}&${piece}` : piece;
+			if (hasOut) out += '&';
+			out += key + '=' + pending![replace].value;
 			hasOut = true;
 			changed = true;
 			pending!.splice(replace, 1);
@@ -71,8 +70,8 @@ export function modifiedQuery(
 		for (let i = 0; i < pending.length; i++) {
 			const pair = pending[i];
 			if (!pair.replaceOnly) {
-				const piece = `${pair.key}=${pair.value}`;
-				out = hasOut ? `${out}&${piece}` : piece;
+				if (hasOut) out += '&';
+				out += pair.key + '=' + pair.value;
 				hasOut = true;
 				changed = true;
 			}
