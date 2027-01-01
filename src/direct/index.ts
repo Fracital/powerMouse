@@ -460,6 +460,21 @@ function replaceCssUrlsSafe(
 	);
 }
 
+const WARM_ATTR_VAL_RE_CACHE = new Map<string, RegExp>();
+
+function warmAttrVal(attrs: string, name: string): string | null {
+	let re = WARM_ATTR_VAL_RE_CACHE.get(name);
+	if (!re) {
+		re = new RegExp(
+			`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+			'i',
+		);
+		WARM_ATTR_VAL_RE_CACHE.set(name, re);
+	}
+	const m = re.exec(attrs);
+	return m ? (m[1] ?? m[2] ?? m[3] ?? '').trim() : null;
+}
+
 class DirectLoaderImpl implements DirectLoader {
 	private transport: ProxyTransport;
 	private externalRewriter: JsRewriter | null;
@@ -1865,14 +1880,7 @@ class DirectLoaderImpl implements DirectLoader {
 		if (!html) return;
 		const seen = new Set<string>();
 		let count = 0;
-		const attrVal = (attrs: string, name: string): string | null => {
-			const re = new RegExp(
-				`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
-				'i',
-			);
-			const m = re.exec(attrs);
-			return m ? (m[1] ?? m[2] ?? m[3] ?? '').trim() : null;
-		};
+		const attrVal = warmAttrVal;
 		const pushUrl = (
 			kind: 'script' | 'style' | 'raw',
 			raw: string | null,
