@@ -1659,13 +1659,23 @@ function shellSites(
 	directory?: string,
 ): SiteFacts[] {
 	const hosts = [url.url.hostname];
-	if (routed !== undefined && directory !== undefined)
-		try {
-			const top = nestedTopOf(new URL(routed).pathname, directory, url.codec);
-			if (top) hosts.push(new URL(top).hostname);
-		} catch (error) {
-			// no top to name
+	if (routed !== undefined && directory !== undefined) {
+		let pathname = fastPathnameOf(routed);
+		if (pathname === null) {
+			try {
+				pathname = new URL(routed).pathname;
+			} catch (error) {
+				// no top to name
+			}
 		}
+		if (pathname !== null) {
+			const top = nestedTopOf(pathname, directory, url.codec);
+			if (top) {
+				const topHost = hostOf(top);
+				if (topHost) hosts.push(topHost);
+			}
+		}
+	}
 	const sites: SiteFacts[] = [];
 	for (const host of new Set(hosts)) {
 		const facts = siteFacts(host, { getDomain, getPublicSuffix });
@@ -2657,16 +2667,22 @@ function genericForward(
 			);
 		else {
 			let refererTop: string | null = null;
-			if (referrer)
-				try {
+			if (referrer) {
+				let pathname = fastPathnameOf(referrer);
+				if (pathname === null) {
+					try {
+						pathname = new URL(referrer).pathname;
+					} catch (error) {
+						// not a URL: no top to name
+					}
+				}
+				if (pathname !== null)
 					refererTop = nestedTopOf(
-						new URL(referrer).pathname,
+						pathname,
 						rewriter.directory,
 						rewriter.codec,
 					);
-				} catch (error) {
-					// not a URL: no top to name
-				}
+			}
 			shieldsHost =
 				(context?.clientId
 					? clientShieldsTop(
@@ -2701,16 +2717,18 @@ function genericForward(
 		if (!(navigation && topLevel)) {
 			const contextRoute = navigation ? referrer : (clientRoute ?? referrer);
 			let top: string | null = navigation ? nestedRoute : null;
-			if (!navigation && contextRoute)
-				try {
-					top = nestedTopOf(
-						new URL(contextRoute).pathname,
-						rewriter.directory,
-						rewriter.codec,
-					);
-				} catch (error) {
-					// not a URL: no top to name
+			if (!navigation && contextRoute) {
+				let pathname = fastPathnameOf(contextRoute);
+				if (pathname === null) {
+					try {
+						pathname = new URL(contextRoute).pathname;
+					} catch (error) {
+						// not a URL: no top to name
+					}
 				}
+				if (pathname !== null)
+					top = nestedTopOf(pathname, rewriter.directory, rewriter.codec);
+			}
 			upgradeInsecure =
 				upgradesInsecure(
 					navigation ? undefined : context?.clientId,
@@ -2812,7 +2830,7 @@ function genericForward(
 				nestedRoute ??
 				(referrer
 					? nestedTopOf(
-							new URL(referrer).pathname,
+							fastPathnameOf(referrer) ?? new URL(referrer).pathname,
 							rewriter.directory,
 							rewriter.codec,
 						)
