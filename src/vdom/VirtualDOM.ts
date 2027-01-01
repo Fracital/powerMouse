@@ -10388,18 +10388,6 @@ function hasNonWhitespaceText(s: string): boolean {
 	return false;
 }
 
-function collectTextParts(node: VirtualNode, parts: string[]): void {
-	const kids = node._childNodes;
-	for (let i = 0; i < kids.length; i++) {
-		const child = kids[i];
-		if (child instanceof VirtualText) {
-			if (child.data.length > 0) parts.push(child.data);
-		} else if (child instanceof VirtualElement) {
-			collectTextParts(child, parts);
-		}
-	}
-}
-
 function collectText(node: VirtualNode): string {
 	const kids = node._childNodes;
 	const len = kids.length;
@@ -10410,13 +10398,17 @@ function collectText(node: VirtualNode): string {
 		if (only instanceof VirtualElement) return collectText(only);
 		return '';
 	}
-	const parts: string[] = [];
-	collectTextParts(node, parts);
-	return parts.length === 0
-		? ''
-		: parts.length === 1
-			? parts[0]
-			: parts.join('');
+	let out = '';
+	for (let i = 0; i < len; i++) {
+		const child = kids[i];
+		if (child instanceof VirtualText) {
+			if (child.data.length > 0) out += child.data;
+		} else if (child instanceof VirtualElement) {
+			const sub = collectText(child);
+			if (sub.length > 0) out += sub;
+		}
+	}
+	return out;
 }
 
 function replaceWithText(node: VirtualNode, value: string): void {
