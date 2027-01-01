@@ -2081,9 +2081,10 @@ export class ClientCacheManifest {
 		if (this.entries.has(key)) {
 			this.entries.delete(key);
 		} else if (this.entries.size >= this.maxEntries) {
-			const oldest = this.entries.keys().next().value;
-			if (oldest !== undefined) {
+			let drop = Math.max(1, this.maxEntries >> 3);
+			for (const oldest of this.entries.keys()) {
 				this.entries.delete(oldest);
+				if (--drop <= 0) break;
 			}
 		}
 		this.entries.set(key, {

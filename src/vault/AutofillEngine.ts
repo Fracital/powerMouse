@@ -13,8 +13,11 @@ function getCompiledUriRegex(pattern: string): RegExp | null {
 			re = null;
 		}
 		if (autofillUriRegexCache.size >= AUTOFILL_URI_REGEX_CACHE_MAX) {
-			const oldest = autofillUriRegexCache.keys().next().value;
-			if (oldest !== undefined) autofillUriRegexCache.delete(oldest);
+			let drop = Math.max(1, AUTOFILL_URI_REGEX_CACHE_MAX >> 3);
+			for (const oldest of autofillUriRegexCache.keys()) {
+				autofillUriRegexCache.delete(oldest);
+				if (--drop <= 0) break;
+			}
 		}
 		autofillUriRegexCache.set(pattern, re);
 	}
@@ -179,8 +182,11 @@ function getParsedUriInfo(rawUri: string): ParsedUriInfo | null {
 		};
 	}
 	if (parsedUriCache.size >= PARSED_URI_CACHE_MAX) {
-		const oldest = parsedUriCache.keys().next().value;
-		if (oldest !== undefined) parsedUriCache.delete(oldest);
+		let drop = Math.max(1, PARSED_URI_CACHE_MAX >> 3);
+		for (const oldest of parsedUriCache.keys()) {
+			parsedUriCache.delete(oldest);
+			if (--drop <= 0) break;
+		}
 	}
 	parsedUriCache.set(rawUri, info);
 	return info;
