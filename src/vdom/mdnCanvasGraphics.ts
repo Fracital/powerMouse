@@ -7786,7 +7786,6 @@ export class VirtualCanvasRenderingContext2D {
 		if (
 			style instanceof VirtualCanvasGradient &&
 			style.kind === 'linear' &&
-			!strokeOnly &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			this._state.globalAlpha === 1 &&
 			m[1] === 0 &&
@@ -7806,6 +7805,36 @@ export class VirtualCanvasRenderingContext2D {
 					h,
 					m,
 					clipMask,
+					strokeOnly,
+				)
+			) {
+				return;
+			}
+		}
+
+		if (
+			style instanceof VirtualCanvasPattern &&
+			style.source !== this.canvas &&
+			this._state.globalCompositeOperation === 'source-over' &&
+			this._state.globalAlpha === 1 &&
+			m[1] === 0 &&
+			m[2] === 0 &&
+			IS_LITTLE_ENDIAN
+		) {
+			if (
+				this._renderTextPatternSourceOver(
+					style,
+					text,
+					x + offsetX,
+					y + offsetY,
+					fontSize * 0.6 * scaleX,
+					cellW,
+					cellH,
+					w,
+					h,
+					m,
+					clipMask,
+					strokeOnly,
 				)
 			) {
 				return;
@@ -7868,6 +7897,7 @@ export class VirtualCanvasRenderingContext2D {
 		h: number,
 		m: Float64Array,
 		clipMask: Uint8Array | null,
+		strokeOnly: boolean,
 	): boolean {
 		const stops = grad._getStops();
 		const stopCount = stops.length;
@@ -7922,6 +7952,13 @@ export class VirtualCanvasRenderingContext2D {
 				if (minPy > maxPy) continue;
 				for (let col = 0; col < 5; col++) {
 					if ((bits & (1 << (4 - col))) === 0) continue;
+					if (strokeOnly) {
+						const up = row > 0 && (glyph[row - 1] & (1 << (4 - col))) !== 0;
+						const dn = row < 6 && (glyph[row + 1] & (1 << (4 - col))) !== 0;
+						const lf = col > 0 && (bits & (1 << (5 - col))) !== 0;
+						const rt = col < 4 && (bits & (1 << (3 - col))) !== 0;
+						if (up && dn && lf && rt) continue;
+					}
 					const lx = charX + col * cellW;
 					const p0x = lx * sxM + tx;
 					const p1x = (lx + cellW) * sxM + tx;
@@ -7954,6 +7991,175 @@ export class VirtualCanvasRenderingContext2D {
 								if (clipMask[pIdx] !== 0) {
 									u32[pIdx] =
 										lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+	private _renderTextPatternSourceOver(
+		pat: VirtualCanvasPattern,
+		text: string,
+		baseX: number,
+		baseY: number,
+		charAdvance: number,
+		cellW: number,
+		cellH: number,
+		w: number,
+		h: number,
+		m: Float64Array,
+		clipMask: Uint8Array | null,
+		strokeOnly: boolean,
+	): boolean {
+		const isId = pat._isIdentityTransform();
+		const patInv = isId ? null : pat._inverseFields();
+		if (!isId && !patInv) return false;
+		const src = pat.source;
+		const sw = src.width;
+		const sh = src.height;
+		const dstBuf = this.canvas.getPixelBuffer();
+		const srcBuf = src.getPixelBuffer();
+		if (
+			sw <= 0 ||
+			sh <= 0 ||
+			srcBuf === dstBuf ||
+			(srcBuf.byteOffset & 3) !== 0 ||
+			(srcBuf.byteLength & 3) !== 0 ||
+			(dstBuf.byteOffset & 3) !== 0 ||
+			(dstBuf.byteLength & 3) !== 0
+		) {
+			return false;
+		}
+		const srcU32 = new Uint32Array(
+			srcBuf.buffer,
+			srcBuf.byteOffset,
+			srcBuf.byteLength >>> 2,
+		);
+		const dstU32 = new Uint32Array(
+			dstBuf.buffer,
+			dstBuf.byteOffset,
+			dstBuf.byteLength >>> 2,
+		);
+		const rep = pat.repetition;
+		const repeatX = rep === 'repeat' || rep === 'repeat-x';
+		const repeatY = rep === 'repeat' || rep === 'repeat-y';
+		const pow2X = (sw & (sw - 1)) === 0;
+		const maskX = sw - 1;
+		const pow2Y = (sh & (sh - 1)) === 0;
+		const maskY = sh - 1;
+		const inv255 = 1 / 255;
+		const sxM = m[0];
+		const syM = m[3];
+		const tx = m[4];
+		const ty = m[5];
+		for (let ci = 0; ci < text.length; ci++) {
+			const ch = text[ci].toUpperCase();
+			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const charX = baseX + ci * charAdvance;
+			for (let row = 0; row < 7; row++) {
+				const bits = glyph[row];
+				if (bits === 0) continue;
+				const ly = baseY + row * cellH;
+				const p0y = ly * syM + ty;
+				const p1y = (ly + cellH) * syM + ty;
+				const minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+				const maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+				if (minPy > maxPy) continue;
+				for (let col = 0; col < 5; col++) {
+					if ((bits & (1 << (4 - col))) === 0) continue;
+					if (strokeOnly) {
+						const up = row > 0 && (glyph[row - 1] & (1 << (4 - col))) !== 0;
+						const dn = row < 6 && (glyph[row + 1] & (1 << (4 - col))) !== 0;
+						const lf = col > 0 && (bits & (1 << (5 - col))) !== 0;
+						const rt = col < 4 && (bits & (1 << (3 - col))) !== 0;
+						if (up && dn && lf && rt) continue;
+					}
+					const lx = charX + col * cellW;
+					const p0x = lx * sxM + tx;
+					const p1x = (lx + cellW) * sxM + tx;
+					const minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
+					const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
+					if (minPx > maxPx) continue;
+					for (let py = minPy; py <= maxPy; py++) {
+						const rowOff = py * w;
+						const cy = py + 0.5;
+						const rowUx = patInv ? patInv[2] * cy + patInv[4] : 0;
+						const rowUy = patInv ? patInv[3] * cy + patInv[5] : 0;
+						for (let px = minPx; px <= maxPx; px++) {
+							const pIdx = rowOff + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							let sx: number;
+							let sy: number;
+							if (patInv) {
+								const cx = px + 0.5;
+								sx = Math.floor(patInv[0] * cx + rowUx);
+								sy = Math.floor(patInv[1] * cx + rowUy);
+							} else {
+								sx = px;
+								sy = py;
+							}
+							if (repeatX) {
+								if (pow2X) sx &= maskX;
+								else {
+									sx %= sw;
+									if (sx < 0) sx += sw;
+								}
+							} else if (sx < 0 || sx >= sw) continue;
+							if (repeatY) {
+								if (pow2Y) sy &= maskY;
+								else {
+									sy %= sh;
+									if (sy < 0) sy += sh;
+								}
+							} else if (sy < 0 || sy >= sh) continue;
+							const sp = srcU32[sy * sw + sx];
+							const saByte = sp >>> 24;
+							if (saByte === 0) continue;
+							if (saByte === 255) {
+								dstU32[pIdx] = sp;
+							} else {
+								const dp = dstU32[pIdx];
+								const daByte = dp >>> 24;
+								if (daByte === 0) {
+									dstU32[pIdx] = sp;
+								} else if (daByte === 255) {
+									const srcA = saByte * inv255;
+									const invA = 1 - srcA;
+									const r = clampByte((sp & 255) * srcA + (dp & 255) * invA);
+									const g = clampByte(
+										((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * invA,
+									);
+									const b = clampByte(
+										((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * invA,
+									);
+									dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								} else {
+									const srcA = saByte * inv255;
+									const dstA = daByte * inv255;
+									const dstW = dstA * (1 - srcA);
+									const outA = srcA + dstW;
+									const invOutA = 1 / outA;
+									const r = clampByte(
+										((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+									);
+									const g = clampByte(
+										(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
+											invOutA,
+									);
+									const b = clampByte(
+										(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
+											invOutA,
+									);
+									dstU32[pIdx] =
+										((clampByte(outA * 255) << 24) |
+											(b << 16) |
+											(g << 8) |
+											r) >>>
+										0;
 								}
 							}
 						}
