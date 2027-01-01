@@ -7512,21 +7512,30 @@ export class VirtualCanvasRenderingContext2D {
 							u32.fill(packed, row + xs, row + endX);
 						}
 					} else {
+						const inv255 = 1 / 255;
+						let prevDp = 0;
+						let prevOut = 0;
+						let hasPrev = false;
 						for (let py = ys; py <= ye; py++) {
 							const row = py * cw;
 							for (let px = xs; px <= xe; px++) {
 								const pIdx = row + px;
 								const dp = u32[pIdx];
+								if (hasPrev && dp === prevDp) {
+									u32[pIdx] = prevOut;
+									continue;
+								}
 								const da = dp >>> 24;
+								let out: number;
 								if (da === 0) {
-									u32[pIdx] = packed;
+									out = packed;
 								} else if (da === 255) {
 									const r = clampByte(srA + (dp & 255) * invSrcA);
 									const g = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
 									const b = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
-									u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+									out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 								} else {
-									const dstFactor = (da / 255) * invSrcA;
+									const dstFactor = da * inv255 * invSrcA;
 									const outA = srcA + dstFactor;
 									const invA = 1 / outA;
 									const r = clampByte((srA + (dp & 255) * dstFactor) * invA);
@@ -7536,13 +7545,17 @@ export class VirtualCanvasRenderingContext2D {
 									const b = clampByte(
 										(sbA + ((dp >>> 16) & 255) * dstFactor) * invA,
 									);
-									u32[pIdx] =
+									out =
 										((clampByte(outA * 255) << 24) |
 											(b << 16) |
 											(g << 8) |
 											r) >>>
 										0;
 								}
+								prevDp = dp;
+								prevOut = out;
+								hasPrev = true;
+								u32[pIdx] = out;
 							}
 						}
 					}
@@ -8254,6 +8267,9 @@ export class VirtualCanvasRenderingContext2D {
 				const tx = m[4];
 				const ty = m[5];
 				const gy0 = y + offsetY;
+				let prevDp = 0;
+				let prevOut = 0;
+				let hasPrev = false;
 				for (let ci = 0; ci < text.length; ci++) {
 					const ch = text[ci].toUpperCase();
 					const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
@@ -8296,6 +8312,11 @@ export class VirtualCanvasRenderingContext2D {
 									const pIdx = rowBase + px;
 									if (clipMask && clipMask[pIdx] === 0) continue;
 									const dp = u32[pIdx];
+									if (hasPrev && dp === prevDp) {
+										u32[pIdx] = prevOut;
+										continue;
+									}
+									let out: number;
 									if (opCode >= 0 && dp >>> 24 === 255) {
 										const dr = dp & 255;
 										const dg = (dp >>> 8) & 255;
@@ -8347,9 +8368,9 @@ export class VirtualCanvasRenderingContext2D {
 											g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
 											b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
 										}
-										u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+										out = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 									} else {
-										u32[pIdx] = blendPackedOpU32(
+										out = blendPackedOpU32(
 											textOp,
 											dp,
 											sr,
@@ -8358,6 +8379,10 @@ export class VirtualCanvasRenderingContext2D {
 											effAlpha,
 										);
 									}
+									prevDp = dp;
+									prevOut = out;
+									hasPrev = true;
+									u32[pIdx] = out;
 								}
 							}
 						}
