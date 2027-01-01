@@ -5122,6 +5122,87 @@ export class VirtualCanvasRenderingContext2D {
 				return;
 			}
 		}
+		const dstBufScaled = this.canvas.getPixelBuffer();
+		if (
+			!clipMask &&
+			this._state.globalCompositeOperation === 'source-over' &&
+			globalAlpha === 1 &&
+			isIdentity2D(this._state.matrix) &&
+			IS_LITTLE_ENDIAN &&
+			srcBuf !== dstBufScaled &&
+			(srcBuf.byteOffset & 3) === 0 &&
+			(srcBuf.byteLength & 3) === 0 &&
+			(dstBufScaled.byteOffset & 3) === 0 &&
+			(dstBufScaled.byteLength & 3) === 0
+		) {
+			const minX = Math.max(0, Math.floor(Math.min(dx, dx + dw)));
+			const maxX = Math.min(cw - 1, Math.ceil(Math.max(dx, dx + dw)));
+			const minY = Math.max(0, Math.floor(Math.min(dy, dy + dh)));
+			const maxY = Math.min(ch - 1, Math.ceil(Math.max(dy, dy + dh)));
+			if (minX <= maxX && minY <= maxY) {
+				const srcU32 = new Uint32Array(
+					srcBuf.buffer,
+					srcBuf.byteOffset,
+					srcBuf.byteLength >>> 2,
+				);
+				const dstU32 = new Uint32Array(
+					dstBufScaled.buffer,
+					dstBufScaled.byteOffset,
+					dstBufScaled.byteLength >>> 2,
+				);
+				for (let py = minY; py <= maxY; py++) {
+					const v = (py + 0.5 - dy) / dh;
+					if (v < 0 || v >= 1) continue;
+					const iy = Math.floor(sy + v * sh);
+					if (iy < 0 || iy >= imgH) continue;
+					const srcRowPx = iy * imgW;
+					const dstRowPx = py * cw;
+					for (let px = minX; px <= maxX; px++) {
+						const u = (px + 0.5 - dx) / dw;
+						if (u < 0 || u >= 1) continue;
+						const ix = Math.floor(sx + u * sw);
+						if (ix < 0 || ix >= imgW) continue;
+						const sp = srcU32[srcRowPx + ix];
+						const sa = sp >>> 24;
+						if (sa === 255) {
+							dstU32[dstRowPx + px] = sp;
+						} else if (sa !== 0) {
+							const di = dstRowPx + px;
+							const dp = dstU32[di];
+							const da = dp >>> 24;
+							if (da === 0) {
+								dstU32[di] = sp;
+							} else {
+								const srcA = sa / 255;
+								const dstA = da / 255;
+								const invSrcA = 1 - srcA;
+								const outA = srcA + dstA * invSrcA;
+								const invOutA = 1 / outA;
+								const dstW = dstA * invSrcA;
+								const r = clampByte(
+									((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+								);
+								const g = clampByte(
+									(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
+										invOutA,
+								);
+								const b = clampByte(
+									(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
+										invOutA,
+								);
+								dstU32[di] =
+									((clampByte(outA * 255) << 24) |
+										(b << 16) |
+										(g << 8) |
+										r) >>>
+									0;
+							}
+						}
+					}
+				}
+			}
+			return;
+		}
 		const inv = this._ctmMatrix().inverse();
 		const ia = inv.a;
 		const ib = inv.b;
