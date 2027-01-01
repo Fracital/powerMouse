@@ -4995,17 +4995,17 @@ function parseCalcExpr(input: string): number | null {
 function parseMediaLengthPx(raw: string): number | null {
 	const s = raw.trim().toLowerCase();
 	if (s === '0') return 0;
-	if (
-		(s.startsWith('calc(') ||
-			s.startsWith('min(') ||
-			s.startsWith('max(') ||
-			s.startsWith('clamp(')) &&
-		s.endsWith(')')
-	) {
-		return parseCalcExpr(s);
-	}
 	const len = s.length;
 	if (len === 0) return null;
+	if (len >= 5 && s.charCodeAt(len - 1) === 41) {
+		const f0 = s.charCodeAt(0);
+		if (
+			(f0 === 99 && (s.startsWith('calc(') || s.startsWith('clamp('))) ||
+			(f0 === 109 && (s.startsWith('min(') || s.startsWith('max(')))
+		) {
+			return parseCalcExpr(s);
+		}
+	}
 	let i = 0;
 	if (s.charCodeAt(0) === 45) {
 		i = 1;
@@ -6907,17 +6907,17 @@ function parseComputedLengthPx(
 	const s = raw.trim().toLowerCase();
 	if (!s) return null;
 	if (s === '0') return 0;
-	if (
-		(s.startsWith('calc(') ||
-			s.startsWith('min(') ||
-			s.startsWith('max(') ||
-			s.startsWith('clamp(')) &&
-		s.endsWith(')')
-	) {
-		return parseComputedCalcPx(s, ctx);
-	}
 	const len = s.length;
 	if (len === 0) return null;
+	if (len >= 5 && s.charCodeAt(len - 1) === 41) {
+		const f0 = s.charCodeAt(0);
+		if (
+			(f0 === 99 && (s.startsWith('calc(') || s.startsWith('clamp('))) ||
+			(f0 === 109 && (s.startsWith('min(') || s.startsWith('max(')))
+		) {
+			return parseComputedCalcPx(s, ctx);
+		}
+	}
 	let i = 0;
 	const c0 = s.charCodeAt(0);
 	if (c0 === 43 || c0 === 45) {
@@ -8690,12 +8690,30 @@ export class ScopedStyleEngine {
 				return Number.isFinite(f) ? f : 0;
 			};
 			const parseAngle = (tok: string): number => {
-				const t = tok.trim().toLowerCase();
-				const n = Number.parseFloat(t);
+				const n = Number.parseFloat(tok);
 				if (!Number.isFinite(n)) return 0;
-				if (t.endsWith('grad')) return (n * Math.PI) / 200;
-				if (t.endsWith('turn')) return n * Math.PI * 2;
-				if (t.endsWith('rad')) return n;
+				let end = tok.length;
+				while (end > 0 && isCssWsAt(tok, end - 1)) end--;
+				if (end >= 3) {
+					const c1 = tok.charCodeAt(end - 1) | 32;
+					const c2 = tok.charCodeAt(end - 2) | 32;
+					const c3 = tok.charCodeAt(end - 3) | 32;
+					if (c3 === 114 && c2 === 97 && c1 === 100) {
+						if (end >= 4 && (tok.charCodeAt(end - 4) | 32) === 103) {
+							return (n * Math.PI) / 200;
+						}
+						return n;
+					}
+					if (
+						end >= 4 &&
+						(tok.charCodeAt(end - 4) | 32) === 116 &&
+						c3 === 117 &&
+						c2 === 114 &&
+						c1 === 110
+					) {
+						return n * Math.PI * 2;
+					}
+				}
 				return (n * Math.PI) / 180;
 			};
 			const parseNum = (tok: string, fallback: number): number => {
@@ -8703,7 +8721,7 @@ export class ScopedStyleEngine {
 				return Number.isFinite(n) ? n : fallback;
 			};
 			const mul4 = (a: number[], b: number[]): number[] => {
-				const out = new Array<number>(16).fill(0);
+				const out = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 				for (let col = 0; col < 4; col++) {
 					for (let row = 0; row < 4; row++) {
 						out[col * 4 + row] =
@@ -8925,13 +8943,27 @@ export class ScopedStyleEngine {
 					: hasVarFunction(rawDisplay)
 						? resolveVarFunctions(rawDisplay, propLookup)
 						: rawDisplay;
-			const displayLower = resolvedDisplay.trim().toLowerCase();
 			if (
-				displayLower === 'none' ||
-				displayLower === 'inline' ||
-				displayLower === 'contents'
+				resolvedDisplay === 'none' ||
+				resolvedDisplay === 'inline' ||
+				resolvedDisplay === 'contents'
 			) {
 				return null;
+			}
+			if (
+				resolvedDisplay !== 'block' &&
+				resolvedDisplay !== 'flex' &&
+				resolvedDisplay !== 'grid' &&
+				resolvedDisplay !== 'inline-block'
+			) {
+				const displayLower = resolvedDisplay.trim().toLowerCase();
+				if (
+					displayLower === 'none' ||
+					displayLower === 'inline' ||
+					displayLower === 'contents'
+				) {
+					return null;
+				}
 			}
 			const geom = element.ownerDocument?._readGeometry(element.nodeId);
 			if (!geom) return null;
@@ -8944,17 +8976,17 @@ export class ScopedStyleEngine {
 				return null;
 			}
 			const rawBoxSizing = lookupRaw('box-sizing');
-			const boxSizing = (
-				rawBoxSizing === undefined
-					? 'content-box'
-					: hasVarFunction(rawBoxSizing)
-						? resolveVarFunctions(rawBoxSizing, propLookup)
-						: rawBoxSizing
-			)
-				.trim()
-				.toLowerCase();
-			if (boxSizing === 'border-box') {
-				return formatComputedPx(borderBox);
+			if (rawBoxSizing !== undefined && rawBoxSizing !== 'content-box') {
+				const resolvedBoxSizing = hasVarFunction(rawBoxSizing)
+					? resolveVarFunctions(rawBoxSizing, propLookup)
+					: rawBoxSizing;
+				if (
+					resolvedBoxSizing === 'border-box' ||
+					(resolvedBoxSizing !== 'content-box' &&
+						resolvedBoxSizing.trim().toLowerCase() === 'border-box')
+				) {
+					return formatComputedPx(borderBox);
+				}
 			}
 			const resolveLenTokenPx = (
 				propName: string,
