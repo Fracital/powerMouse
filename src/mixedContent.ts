@@ -27,6 +27,8 @@
  * block-all-mixed-content changes nothing in Chrome 152 (measured).
  */
 
+import { collectMetaTags } from './server/metaScan';
+
 /** the scheme an insecure URL is upgraded to */
 const UPGRADED: Record<string, string> = { 'http:': 'https:', 'ws:': 'wss:' };
 
@@ -35,9 +37,6 @@ const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 const UIR_DIRECTIVE_RE = /(?:^|[,;])\s*upgrade-insecure-requests(?:\s|[,;]|$)/i;
 const UIR_QUICK_RE = /upgrade-insecure-requests/i;
 const BODY_TAG_RE = /<body[\s>]/i;
-const META_TAG_RE = /<meta\b[^>]*>/gi;
-const SKIP_HEAD_RE =
-	/<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|xmp|noembed|noframes|iframe)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
 const CSP_EQUIV_RE =
 	/(?:^|[\s"'/])http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
 const CONTENT_ATTR_RE =
@@ -238,18 +237,11 @@ export function upgradesInsecureRequests(policy: string | null): boolean {
  * with upgrade-insecure-requests (a meta policy counts in the head only)
  */
 export function metaUpgradesInsecureRequests(markup: string): boolean {
-	if (!UIR_QUICK_RE.test(markup)) return false;
-	const source =
-		markup.includes('<!--') ||
-		/<(?:script|style|title|textarea|xmp|noembed|noframes|iframe)\b/i.test(
-			markup,
-		)
-			? markup.replace(SKIP_HEAD_RE, '')
-			: markup;
-	const body = source.search(BODY_TAG_RE);
-	const head = body === -1 ? source : source.slice(0, body);
-	META_TAG_RE.lastIndex = 0;
-	for (const [tag] of head.matchAll(META_TAG_RE)) {
+	// Bound the scan to <head> first so large <body> payloads never get scanned.
+	const body = markup.search(BODY_TAG_RE);
+	const head = body === -1 ? markup : markup.slice(0, body);
+	if (!UIR_QUICK_RE.test(head)) return false;
+	for (const tag of collectMetaTags(head)) {
 		if (!CSP_EQUIV_RE.test(tag)) continue;
 		const content = CONTENT_ATTR_RE.exec(tag);
 		if (
