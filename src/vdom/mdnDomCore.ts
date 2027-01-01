@@ -1314,28 +1314,32 @@ export class VirtualRange {
 			newOffset = childIndex(ref) + 1;
 		}
 
-		const startAncestors = new Set(getAncestors(startNode));
-		const endAncestors = new Set(getAncestors(endNode));
-
-		let firstPartiallyContained: VirtualNode | null = null;
-		let lastPartiallyContained: VirtualNode | null = null;
-		const containedChildren: VirtualNode[] = [];
-
-		for (const child of common.childNodes.slice()) {
-			const inStart = startAncestors.has(child);
-			const inEnd = endAncestors.has(child);
-			if (inStart && !inEnd) {
-				firstPartiallyContained = child;
-			} else if (!inStart && inEnd) {
-				lastPartiallyContained = child;
-			} else if (!inStart && !inEnd) {
-				const idx = childIndex(child);
-				const cmpStart = comparePoints(common, idx, startNode, startOffset);
-				const cmpEnd = comparePoints(common, idx + 1, endNode, endOffset);
-				if (cmpStart >= 0 && cmpEnd <= 0) {
-					containedChildren.push(child);
-				}
+		let startDirectChild: VirtualNode | null = null;
+		if (startNode !== common) {
+			let cur: VirtualNode = startNode;
+			while (cur.parentNode && cur.parentNode !== common) {
+				cur = cur.parentNode;
 			}
+			if (cur.parentNode === common) startDirectChild = cur;
+		}
+		let endDirectChild: VirtualNode | null = null;
+		if (endNode !== common) {
+			let cur: VirtualNode = endNode;
+			while (cur.parentNode && cur.parentNode !== common) {
+				cur = cur.parentNode;
+			}
+			if (cur.parentNode === common) endDirectChild = cur;
+		}
+		const firstPartiallyContained: VirtualNode | null = startDirectChild;
+		const lastPartiallyContained: VirtualNode | null = endDirectChild;
+		const firstIdx = startDirectChild
+			? childIndex(startDirectChild) + 1
+			: startOffset;
+		const lastIdx = endDirectChild ? childIndex(endDirectChild) : endOffset;
+		const containedChildren: VirtualNode[] = [];
+		const commonChildren = common.childNodes;
+		for (let i = firstIdx; i < lastIdx; i++) {
+			containedChildren.push(commonChildren[i]);
 		}
 
 		if (firstPartiallyContained) {
@@ -1431,28 +1435,32 @@ export class VirtualRange {
 		}
 
 		const common = this.commonAncestorContainer;
-		const startAncestors = new Set(getAncestors(startNode));
-		const endAncestors = new Set(getAncestors(endNode));
-
-		let firstPartiallyContained: VirtualNode | null = null;
-		let lastPartiallyContained: VirtualNode | null = null;
-		const containedChildren: VirtualNode[] = [];
-
-		for (let i = 0; i < common.childNodes.length; i++) {
-			const child = common.childNodes[i];
-			const inStart = startAncestors.has(child);
-			const inEnd = endAncestors.has(child);
-			if (inStart && !inEnd) {
-				firstPartiallyContained = child;
-			} else if (!inStart && inEnd) {
-				lastPartiallyContained = child;
-			} else if (!inStart && !inEnd) {
-				const cmpStart = comparePoints(common, i, startNode, startOffset);
-				const cmpEnd = comparePoints(common, i + 1, endNode, endOffset);
-				if (cmpStart >= 0 && cmpEnd <= 0) {
-					containedChildren.push(child);
-				}
+		let startDirectChild: VirtualNode | null = null;
+		if (startNode !== common) {
+			let cur: VirtualNode = startNode;
+			while (cur.parentNode && cur.parentNode !== common) {
+				cur = cur.parentNode;
 			}
+			if (cur.parentNode === common) startDirectChild = cur;
+		}
+		let endDirectChild: VirtualNode | null = null;
+		if (endNode !== common) {
+			let cur: VirtualNode = endNode;
+			while (cur.parentNode && cur.parentNode !== common) {
+				cur = cur.parentNode;
+			}
+			if (cur.parentNode === common) endDirectChild = cur;
+		}
+		const firstPartiallyContained: VirtualNode | null = startDirectChild;
+		const lastPartiallyContained: VirtualNode | null = endDirectChild;
+		const firstIdx = startDirectChild
+			? childIndex(startDirectChild) + 1
+			: startOffset;
+		const lastIdx = endDirectChild ? childIndex(endDirectChild) : endOffset;
+		const containedChildren: VirtualNode[] = [];
+		const commonChildren = common.childNodes;
+		for (let i = firstIdx; i < lastIdx; i++) {
+			containedChildren.push(commonChildren[i]);
 		}
 
 		if (firstPartiallyContained) {
@@ -1654,38 +1662,53 @@ export class VirtualRange {
 		}
 
 		let result = '';
+		let started = false;
+		let done = false;
 		const common = this.commonAncestorContainer;
 
 		const walk = (node: VirtualNode): void => {
-			if (node instanceof VirtualText) {
-				const parent: VirtualNode | null = node.parentNode;
-				const idx = parent ? childIndex(node) : 0;
-				const nodeStartBefore =
-					node === startNode
-						? 0
-						: parent
-							? comparePoints(parent, idx, startNode, startOffset)
-							: 0;
-				const nodeEndAfter =
-					node === endNode
-						? 0
-						: parent
-							? comparePoints(parent, idx + 1, endNode, endOffset)
-							: 0;
-
-				if (node === startNode && node === endNode) {
-					result += node.data.slice(startOffset, endOffset);
-				} else if (node === startNode) {
+			if (done) return;
+			if (node === startNode && node === endNode) {
+				started = true;
+				const children = node.childNodes;
+				for (let i = startOffset; i < endOffset && !done; i++) {
+					walk(children[i]);
+				}
+				done = true;
+				return;
+			}
+			if (node === startNode) {
+				started = true;
+				if (node instanceof VirtualText) {
 					result += node.data.slice(startOffset);
-				} else if (node === endNode) {
-					result += node.data.slice(0, endOffset);
-				} else if (nodeStartBefore >= 0 && nodeEndAfter <= 0) {
-					result += node.data;
+					return;
+				}
+				const children = node.childNodes;
+				for (let i = startOffset; i < children.length && !done; i++) {
+					walk(children[i]);
 				}
 				return;
 			}
-			for (let i = 0; i < node.childNodes.length; i++) {
-				walk(node.childNodes[i]);
+			if (node === endNode) {
+				if (node instanceof VirtualText) {
+					result += node.data.slice(0, endOffset);
+					done = true;
+					return;
+				}
+				const children = node.childNodes;
+				for (let i = 0; i < endOffset && !done; i++) {
+					walk(children[i]);
+				}
+				done = true;
+				return;
+			}
+			if (node instanceof VirtualText) {
+				if (started) result += node.data;
+				return;
+			}
+			const children = node.childNodes;
+			for (let i = 0; i < children.length && !done; i++) {
+				walk(children[i]);
 			}
 		};
 
