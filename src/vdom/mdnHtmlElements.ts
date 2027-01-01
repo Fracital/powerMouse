@@ -5794,9 +5794,15 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 	}
 
 	get tBodies(): VirtualHTMLElement[] {
-		return this.children.filter(
-			(c) => c.localName === 'tbody',
-		) as VirtualHTMLElement[];
+		const out: VirtualHTMLElement[] = [];
+		const kids = this._childNodes;
+		for (let i = 0; i < kids.length; i++) {
+			const c = kids[i];
+			if (c.nodeType === 1 && (c as VirtualElement).localName === 'tbody') {
+				out.push(c as VirtualHTMLElement);
+			}
+		}
+		return out;
 	}
 
 	get rows(): VirtualHTMLElement[] {
@@ -6297,9 +6303,19 @@ export class VirtualHTMLTableRowElement extends VirtualHTMLElement {
 	}
 
 	get cells(): VirtualHTMLElement[] {
-		return this.children.filter(
-			(c) => c.localName === 'td' || c.localName === 'th',
-		) as VirtualHTMLElement[];
+		const out: VirtualHTMLElement[] = [];
+		const kids = this._childNodes;
+		for (let i = 0; i < kids.length; i++) {
+			const c = kids[i];
+			if (
+				c.nodeType === 1 &&
+				((c as VirtualElement).localName === 'td' ||
+					(c as VirtualElement).localName === 'th')
+			) {
+				out.push(c as VirtualHTMLElement);
+			}
+		}
+		return out;
 	}
 
 	private _cellAt(index: number): VirtualHTMLElement | null {
@@ -6747,7 +6763,7 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 		}
 	}
 
-	private findMatchingSlottables(): VirtualNode[] {
+	private findMatchingSlottables(elementsOnly = false): VirtualNode[] {
 		const root = this.getRootNode();
 		const inShadow = root instanceof VirtualShadowRoot;
 		const manual = slotManualNodes.get(this);
@@ -6794,7 +6810,7 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 				) {
 					matched.push(child);
 				}
-			} else if (slotName === '' && child.nodeType === 3) {
+			} else if (!elementsOnly && slotName === '' && child.nodeType === 3) {
 				matched.push(child);
 			}
 		}
@@ -6802,17 +6818,18 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 	}
 
 	assignedNodes(options?: VirtualAssignedNodesOptions): VirtualNode[] {
-		if (!options?.flatten) return this.findMatchingSlottables();
-		return this.assignedNodesInternal(true, new Set());
+		if (!options?.flatten) return this.findMatchingSlottables(false);
+		return this.assignedNodesInternal(true, new Set(), false);
 	}
 
 	private assignedNodesInternal(
 		flatten: boolean,
 		visited: Set<VirtualNode>,
+		elementsOnly = false,
 	): VirtualNode[] {
 		if (visited.has(this)) return [];
 		visited.add(this);
-		const direct = this.findMatchingSlottables();
+		const direct = this.findMatchingSlottables(flatten ? false : elementsOnly);
 		if (!flatten) return direct;
 
 		const source = direct.length > 0 ? direct : this.childNodes;
@@ -6825,16 +6842,19 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 				if (visited.has(node)) continue;
 				const sub =
 					node instanceof VirtualHTMLSlotElement
-						? node.assignedNodesInternal(true, visited)
+						? node.assignedNodesInternal(true, visited, elementsOnly)
 						: (node as VirtualHTMLSlotElement).assignedNodes?.({
 								flatten: true,
 							});
 				if (sub) {
-					for (let j = 0; j < sub.length; j++) out.push(sub[j]);
-				} else {
+					for (let j = 0; j < sub.length; j++) {
+						const item = sub[j];
+						if (!elementsOnly || item instanceof VirtualElement) out.push(item);
+					}
+				} else if (!elementsOnly || node instanceof VirtualElement) {
 					out.push(node);
 				}
-			} else {
+			} else if (!elementsOnly || node instanceof VirtualElement) {
 				out.push(node);
 			}
 		}
@@ -6842,9 +6862,14 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 	}
 
 	assignedElements(options?: VirtualAssignedNodesOptions): VirtualElement[] {
-		return this.assignedNodes(options).filter(
-			(n): n is VirtualElement => n instanceof VirtualElement,
-		);
+		if (!options?.flatten) {
+			return this.findMatchingSlottables(true) as VirtualElement[];
+		}
+		return this.assignedNodesInternal(
+			true,
+			new Set(),
+			true,
+		) as VirtualElement[];
 	}
 }
 
