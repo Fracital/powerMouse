@@ -5252,6 +5252,38 @@ export class VirtualCanvasRenderingContext2D {
 				return;
 			}
 		}
+		if (
+			this._state.globalCompositeOperation === 'source-over' &&
+			this._state.globalAlpha === 1 &&
+			IS_LITTLE_ENDIAN &&
+			fillStyle instanceof VirtualCanvasPattern &&
+			fillStyle.repetition === 'repeat' &&
+			fillStyle._isIdentityTransform() &&
+			fillStyle.source !== this.canvas
+		) {
+			const srcBuf = fillStyle.source.getPixelBuffer();
+			const dstBuf = this.canvas.getPixelBuffer();
+			if (
+				fillStyle.source.width > 0 &&
+				fillStyle.source.height > 0 &&
+				srcBuf !== dstBuf &&
+				(srcBuf.byteOffset & 3) === 0 &&
+				(srcBuf.byteLength & 3) === 0 &&
+				(dstBuf.byteOffset & 3) === 0 &&
+				(dstBuf.byteLength & 3) === 0
+			) {
+				this._rasterizeFillSubpaths(
+					subpaths,
+					rule,
+					() => {},
+					false,
+					transform,
+					null,
+					fillStyle,
+				);
+				return;
+			}
+		}
 		this._rasterizeFillSubpaths(
 			subpaths,
 			rule,
@@ -6950,6 +6982,7 @@ export class VirtualCanvasRenderingContext2D {
 		ignoreClip = false,
 		transform: Float64Array | null = null,
 		linearGrad: VirtualCanvasGradient | null = null,
+		repeatPat: VirtualCanvasPattern | null = null,
 	): void {
 		const w = this.canvas.width;
 		const h = this.canvas.height;
@@ -7046,6 +7079,21 @@ export class VirtualCanvasRenderingContext2D {
 			gdy = linearGrad.params[3] - gy0;
 			gLenSq = gdx * gdx + gdy * gdy;
 		}
+		let patSrcU32: Uint32Array | null = null;
+		let patW = 0;
+		let patH = 0;
+		if (repeatPat) {
+			const buf = this.canvas.getPixelBuffer();
+			dstU32 = new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2);
+			const sBuf = repeatPat.source.getPixelBuffer();
+			patSrcU32 = new Uint32Array(
+				sBuf.buffer,
+				sBuf.byteOffset,
+				sBuf.byteLength >>> 2,
+			);
+			patW = repeatPat.source.width;
+			patH = repeatPat.source.height;
+		}
 
 		for (let y = yStart; y <= yEnd; y++) {
 			const sy = y + 0.5;
@@ -7116,6 +7164,55 @@ export class VirtualCanvasRenderingContext2D {
 							}
 						}
 						dstU32[pIdx] = packed;
+					}
+				} else if (dstU32 && patSrcU32) {
+					const sy = ((y % patH) + patH) % patH;
+					const srcRow = sy * patW;
+					let sx = ((xStart % patW) + patW) % patW;
+					for (let x = xStart; x <= xEnd; x++) {
+						const pIdx = rowBase + x;
+						if (clipMask && clipMask[pIdx] === 0) {
+							sx++;
+							if (sx === patW) sx = 0;
+							continue;
+						}
+						const sp = patSrcU32[srcRow + sx];
+						const sa = sp >>> 24;
+						if (sa === 255) {
+							dstU32[pIdx] = sp;
+						} else if (sa !== 0) {
+							const dp = dstU32[pIdx];
+							const da = dp >>> 24;
+							if (da === 0) {
+								dstU32[pIdx] = sp;
+							} else {
+								const srcA = sa / 255;
+								const dstA = da / 255;
+								const invSrcA = 1 - srcA;
+								const dstW = dstA * invSrcA;
+								const outA = srcA + dstW;
+								const invOutA = 1 / outA;
+								const r = clampByte(
+									((sp & 255) * srcA + (dp & 255) * dstW) * invOutA,
+								);
+								const g = clampByte(
+									(((sp >>> 8) & 255) * srcA + ((dp >>> 8) & 255) * dstW) *
+										invOutA,
+								);
+								const bl = clampByte(
+									(((sp >>> 16) & 255) * srcA + ((dp >>> 16) & 255) * dstW) *
+										invOutA,
+								);
+								dstU32[pIdx] =
+									((clampByte(outA * 255) << 24) |
+										(bl << 16) |
+										(g << 8) |
+										r) >>>
+									0;
+							}
+						}
+						sx++;
+						if (sx === patW) sx = 0;
 					}
 				} else {
 					for (let x = xStart; x <= xEnd; x++) {

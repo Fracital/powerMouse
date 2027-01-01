@@ -69,3 +69,59 @@ test('opaque linearGradient fill() u32 fast path matches _sampleStyle + _blendPi
 		assert.deepEqual(run(false), run(true), `${rule} clip=${clip}`);
 	}
 });
+
+test('repeat pattern fill() u32 fast path matches _sampleStyle + _blendPixel across roundRect, evenodd, empty/opaque/partial dst, and clip', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 150;
+	const h = 100;
+	const tile = new VirtualOffscreenCanvas(12, 10);
+	const tCtx = tile.getContext('2d');
+	tCtx.fillStyle = '#ee5522';
+	tCtx.fillRect(0, 0, 6, 5);
+	tCtx.fillStyle = 'rgba(40, 160, 220, 0.5)';
+	tCtx.fillRect(6, 0, 6, 10);
+	tCtx.fillStyle = 'rgba(120, 220, 80, 0.7)';
+	tCtx.fillRect(0, 5, 6, 5);
+
+	for (const { rule, clip } of [
+		{ rule: 'nonzero', clip: false },
+		{ rule: 'evenodd', clip: false },
+		{ rule: 'nonzero', clip: true },
+		{ rule: 'evenodd', clip: true },
+	]) {
+		const run = (useRef) => {
+			const c = new VirtualOffscreenCanvas(w, h);
+			const ctx = c.getContext('2d');
+			ctx.fillStyle = '#142434';
+			ctx.fillRect(50, 0, 50, h);
+			ctx.fillStyle = 'rgba(200, 90, 40, 0.45)';
+			ctx.fillRect(100, 0, 50, h);
+			if (clip) {
+				ctx.beginPath();
+				ctx.rect(20, 14, 110, 72);
+				ctx.clip();
+			}
+			const pat = ctx.createPattern(tile, 'repeat');
+			ctx.fillStyle = pat;
+			ctx.beginPath();
+			ctx.roundRect(10, 10, 130, 80, 16);
+			ctx.rect(45, 30, 60, 40);
+			if (useRef) {
+				ctx._rasterizeFillSubpaths(
+					ctx._path.getSubpaths(),
+					rule,
+					(idx, px, py) => {
+						const col = ctx._sampleStyle(pat, ctx._state.fillColor, px, py);
+						ctx._blendPixel(idx, col.r, col.g, col.b, col.a);
+					},
+					false,
+					null,
+				);
+			} else {
+				ctx.fill(rule);
+			}
+			return c.getPixelBuffer();
+		};
+		assert.deepEqual(run(false), run(true), `${rule} clip=${clip}`);
+	}
+});
