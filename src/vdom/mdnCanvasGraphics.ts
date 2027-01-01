@@ -11394,8 +11394,86 @@ export class VirtualCanvasRenderingContext2D {
 	): void {
 		const inv255 = 1 / 255;
 		const gaScale = globalAlpha * inv255;
+		const fastOp =
+			globalAlpha === 1
+				? drawOp === 'multiply'
+					? 0
+					: drawOp === 'screen'
+						? 1
+						: drawOp === 'overlay'
+							? 2
+							: -1
+				: -1;
 		for (let row = clipY0; row < clipY1; row++) {
-			for (let col = 0; col < copyW; col++) {
+			let col = 0;
+			if (fastOp === 0) {
+				for (; col < copyW; col++) {
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + col];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const r = ((sp & 255) * (dp & 255) * inv255 + 0.5) | 0;
+					const g = (((sp >>> 8) & 255) * ((dp >>> 8) & 255) * inv255 + 0.5) | 0;
+					const b =
+						(((sp >>> 16) & 255) * ((dp >>> 16) & 255) * inv255 + 0.5) | 0;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (fastOp === 1) {
+				for (; col < copyW; col++) {
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + col];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const r =
+						(255 - (255 - (sp & 255)) * (255 - (dp & 255)) * inv255 + 0.5) | 0;
+					const g =
+						(255 -
+							(255 - ((sp >>> 8) & 255)) * (255 - ((dp >>> 8) & 255)) * inv255 +
+							0.5) |
+						0;
+					const b =
+						(255 -
+							(255 - ((sp >>> 16) & 255)) *
+								(255 - ((dp >>> 16) & 255)) *
+								inv255 +
+							0.5) |
+						0;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			} else if (fastOp === 2) {
+				for (; col < copyW; col++) {
+					const di = dstRowPx + col;
+					const dp = dstU32[di];
+					const sp = srcU32[srcRowPx + col];
+					if (((dp & sp) >>> 24) !== 255) break;
+					const sr = sp & 255;
+					const sg = (sp >>> 8) & 255;
+					const sb = (sp >>> 16) & 255;
+					const dr = dp & 255;
+					const dg = (dp >>> 8) & 255;
+					const db = (dp >>> 16) & 255;
+					const r =
+						((dr <= 127
+							? 2 * sr * dr * inv255
+							: 255 - 2 * (255 - sr) * (255 - dr) * inv255) +
+							0.5) |
+						0;
+					const g =
+						((dg <= 127
+							? 2 * sg * dg * inv255
+							: 255 - 2 * (255 - sg) * (255 - dg) * inv255) +
+							0.5) |
+						0;
+					const b =
+						((db <= 127
+							? 2 * sb * db * inv255
+							: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
+							0.5) |
+						0;
+					dstU32[di] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+				}
+			}
+			for (; col < copyW; col++) {
 				const di = dstRowPx + col;
 				const dp = dstU32[di];
 				const da = dp >>> 24;
