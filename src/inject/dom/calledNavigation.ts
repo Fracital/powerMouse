@@ -30,6 +30,7 @@
 
 import { formQuery } from '../../routeURL';
 import type { CalledSession } from '../../transport/messages';
+import { fastCanonicalOrigin } from '../../urlShape';
 import ProxyModule from '../modules/Proxy';
 import { unrouteURL } from '../modules/Unroute';
 import { withStack } from '../nativeErrors';
@@ -221,6 +222,8 @@ export function calledNavigation(
 	const ownDocument = entries[index].document;
 	const current = () => entries[index];
 	const originOf = (url: string) => {
+		const fast = fastCanonicalOrigin(url);
+		if (fast !== null) return fast;
 		try {
 			return new URL(url).origin;
 		} catch (error) {

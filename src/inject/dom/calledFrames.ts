@@ -313,6 +313,8 @@ export function calledFrames(
 	};
 	/** the call page a navigation with `referrer` is called from: its document's origin */
 	const pageFor = (referrer: string) => {
+		const fast = fastCanonicalOrigin(referrer);
+		if (fast !== null) return origins.includes(fast) ? pageOn(fast) : kidPage;
 		try {
 			const at = new URL(referrer).origin;
 			if (origins.includes(at)) return pageOn(at);
@@ -324,7 +326,8 @@ export function calledFrames(
 	/** `routed` on the origin of the call page `on` */
 	const rebased = (routed: string, on: string) => {
 		const { pathname, search, hash } = new URL(routed);
-		return `${new URL(on).origin}${pathname}${search}${hash}`;
+		const onOrigin = fastCanonicalOrigin(on) ?? new URL(on).origin;
+		return `${onOrigin}${pathname}${search}${hash}`;
 	};
 	/** the windows of frames sent to another origin's call page, not written yet */
 	const waiting = new WeakSet<object>();
@@ -480,7 +483,8 @@ export function calledFrames(
 		win.location.replace(kid.page);
 		// (a call page of another origin, which this realm cannot read, takes
 		// no message of the page's until its document is written)
-		if (new URL(kid.page).origin !== origin) waiting.add(win);
+		if ((fastCanonicalOrigin(kid.page) ?? new URL(kid.page).origin) !== origin)
+			waiting.add(win);
 		return true;
 	};
 
@@ -808,7 +812,9 @@ export function calledFrames(
 				{ [CALL_MESSAGE]: token },
 				// (a file: page's frames are of an origin that reads "null",
 				// which no target names: offline.html's)
-				client.fileRoutes ? '*' : new URL(kid.page).origin,
+				client.fileRoutes
+					? '*'
+					: (fastCanonicalOrigin(kid.page) ?? new URL(kid.page).origin),
 				[port2],
 			]);
 		} catch (error) {
@@ -836,8 +842,9 @@ export function calledFrames(
 			const moved = routeOn(answer.moved);
 			const moves = (want.moves ?? 0) + 1;
 			if (!moved || moves > MOVES) return release(kid);
-			const at = new URL(moved).origin;
-			if (at === new URL(kid.page).origin) return release(kid);
+			const at = fastCanonicalOrigin(moved) ?? new URL(moved).origin;
+			if (at === (fastCanonicalOrigin(kid.page) ?? new URL(kid.page).origin))
+				return release(kid);
 			kid.page = pageOn(at);
 			kid.want = {
 				...want,
