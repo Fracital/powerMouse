@@ -267,17 +267,98 @@ export function policyAllowsSelf(
 			});
 		}
 	}
-	if (featurePolicy !== null && featurePolicy.includes('cross-origin-isolated'))
-		for (const directive of featurePolicy.split(/[;,]/)) {
-			const [name, ...items] = directive.trim().split(/\s+/);
-			if (name !== 'cross-origin-isolated') continue;
-			// a directive without an allowlist is 'self'
-			if (!items.length) return true;
-			return items.some(
-				(item) =>
-					item === '*' || item === "'self'" || sameOriginItem(item, origin),
-			);
+	if (
+		featurePolicy !== null &&
+		featurePolicy.includes('cross-origin-isolated')
+	) {
+		const fpLen = featurePolicy.length;
+		let dStart = 0;
+		while (dStart <= fpLen) {
+			const semi = featurePolicy.indexOf(';', dStart);
+			const comma = featurePolicy.indexOf(',', dStart);
+			const dEnd =
+				semi === -1
+					? comma === -1
+						? fpLen
+						: comma
+					: comma === -1
+						? semi
+						: semi < comma
+							? semi
+							: comma;
+			let i = dStart;
+			let j = dEnd;
+			while (i < j && featurePolicy.charCodeAt(i) <= 32) i++;
+			while (j > i && featurePolicy.charCodeAt(j - 1) <= 32) j--;
+			if (i < j) {
+				let nameEnd = i;
+				let hasNonAscii = false;
+				while (nameEnd < j) {
+					const c = featurePolicy.charCodeAt(nameEnd);
+					if (c >= 128) {
+						hasNonAscii = true;
+						break;
+					}
+					if (c <= 32) break;
+					nameEnd++;
+				}
+				if (hasNonAscii) {
+					const [name, ...items] = featurePolicy.slice(i, j).split(/\s+/);
+					if (name === 'cross-origin-isolated') {
+						if (!items.length) return true;
+						return items.some(
+							(item) =>
+								item === '*' ||
+								item === "'self'" ||
+								sameOriginItem(item, origin),
+						);
+					}
+				} else if (
+					nameEnd - i === 21 &&
+					featurePolicy.startsWith('cross-origin-isolated', i)
+				) {
+					// a directive without an allowlist is 'self'
+					let pos = nameEnd;
+					let hasItem = false;
+					while (pos < j) {
+						while (pos < j && featurePolicy.charCodeAt(pos) <= 32) pos++;
+						if (pos >= j) break;
+						const tokStart = pos;
+						while (pos < j) {
+							const c = featurePolicy.charCodeAt(pos);
+							if (c >= 128) {
+								hasNonAscii = true;
+								break;
+							}
+							if (c <= 32) break;
+							pos++;
+						}
+						if (hasNonAscii) {
+							const [, ...items] = featurePolicy.slice(i, j).split(/\s+/);
+							if (!items.length) return true;
+							return items.some(
+								(item) =>
+									item === '*' ||
+									item === "'self'" ||
+									sameOriginItem(item, origin),
+							);
+						}
+						hasItem = true;
+						const item = featurePolicy.slice(tokStart, pos);
+						if (
+							item === '*' ||
+							item === "'self'" ||
+							sameOriginItem(item, origin)
+						)
+							return true;
+					}
+					return !hasItem;
+				}
+			}
+			if (dEnd >= fpLen) break;
+			dStart = dEnd + 1;
 		}
+	}
 	return true;
 }
 

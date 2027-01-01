@@ -412,12 +412,33 @@ function remoteOf(media: Media): NonNullable<MediaSection['remote']> {
 function layersOf(media: Media): string[] {
 	const value = first(media.attributes, 'simulcast');
 	if (!value) return [];
-	const words = value.trim().split(/\s+/);
-	const at = words.indexOf('recv');
-	if (at === -1 || !words[at + 1]) return [];
-	return words[at + 1]
-		.split(/[;,]/)
-		.filter((rid) => rid && !rid.startsWith('~'));
+	const len = value.length;
+	let pos = 0;
+	let foundRecv = false;
+	while (pos < len) {
+		while (pos < len && value.charCodeAt(pos) <= 32) pos++;
+		if (pos >= len) break;
+		const wStart = pos;
+		while (pos < len && value.charCodeAt(pos) > 32) pos++;
+		if (foundRecv) {
+			const out: string[] = [];
+			let tStart = wStart;
+			for (let k = wStart; k <= pos; k++) {
+				const c = k < pos ? value.charCodeAt(k) : 59;
+				if (c === 59 || c === 44) {
+					if (k > tStart && value.charCodeAt(tStart) !== 126) {
+						out.push(value.slice(tStart, k));
+					}
+					tStart = k + 1;
+				}
+			}
+			return out;
+		}
+		if (pos - wStart === 4 && value.startsWith('recv', wStart)) {
+			foundRecv = true;
+		}
+	}
+	return [];
 }
 
 /** something that gathers a candidate: a Binding request, a TURN allocation */
