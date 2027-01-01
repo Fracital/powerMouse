@@ -1422,23 +1422,56 @@ interface MemoryEntry {
 	varyPairs: [string, string | null][] | 'never' | null;
 }
 
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+
 function buildVaryPairs(
 	vary: string | null,
 	requestHeaders: Headers,
 ): [string, string | null][] | 'never' {
 	if (!vary) return [];
-	if (!vary.includes(',')) {
-		const single = vary.trim().toLowerCase();
-		if (!single) return [];
+	const len = vary.length;
+	const firstComma = vary.indexOf(',');
+	if (firstComma === -1) {
+		let s = 0;
+		let e = len;
+		while (s < e && isAsciiWs(vary.charCodeAt(s))) s++;
+		while (e > s && isAsciiWs(vary.charCodeAt(e - 1))) e--;
+		if (s === e) return [];
+		const raw = s === 0 && e === len ? vary : vary.slice(s, e);
+		const trimmed =
+			raw.charCodeAt(0) > 127 || raw.charCodeAt(raw.length - 1) > 127
+				? raw.trim()
+				: raw;
+		if (!trimmed) return [];
+		const single = trimmed.toLowerCase();
 		if (single === '*') return 'never';
 		return [[single, requestHeaders.get(single)]];
 	}
-	const names = vary
-		.split(',')
-		.map((name) => name.trim().toLowerCase())
-		.filter(Boolean);
-	if (names.includes('*')) return 'never';
-	return names.map((name) => [name, requestHeaders.get(name)]);
+	const pairs: [string, string | null][] = [];
+	for (let at = 0; at <= len;) {
+		const comma = at === 0 ? firstComma : vary.indexOf(',', at);
+		const end = comma === -1 ? len : comma;
+		let s = at;
+		let e = end;
+		while (s < e && isAsciiWs(vary.charCodeAt(s))) s++;
+		while (e > s && isAsciiWs(vary.charCodeAt(e - 1))) e--;
+		if (s < e) {
+			const raw = vary.slice(s, e);
+			const trimmed =
+				raw.charCodeAt(0) > 127 || raw.charCodeAt(raw.length - 1) > 127
+					? raw.trim()
+					: raw;
+			if (trimmed) {
+				const name = trimmed.toLowerCase();
+				if (name === '*') return 'never';
+				pairs.push([name, requestHeaders.get(name)]);
+			}
+		}
+		if (comma === -1) break;
+		at = comma + 1;
+	}
+	return pairs;
 }
 
 /**
