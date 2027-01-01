@@ -15128,6 +15128,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2786_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2786_2786;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<figure><dialog open><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s286\"></slot></template></dialog></figure>",
+			"<dfn data-m680=\"&#xD83D;&#xDFE2;&#xE05F;&amp;&lt;&gt;&quot;&apos;\" data-n680=\"\u{02a7}\u{27b9}\u{1f7e2}\"></dfn>",
+			"<br/><data value=\"2786\">v286</data><link rel=\"manifest\" href=\"/m.json\"/><input type=\"email\"/><meta name=\"description\"/>",
+			"<svg><g><line x1=\"0\" y1=\"4\" x2=\"8\" y2=\"4\" stroke=\"crimson\" fill=\"none\"/></g></svg>",
+			"<script>const r1186=\"</script><noscript></noscript>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><time>raw1186</time></textarea><title>t286</title><iframe srcdoc=\"<data>s1186</data>\"></iframe>",
+			"<area coords=\"open&#x286",
+			"</figure",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
