@@ -1154,6 +1154,13 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	}
 	try {
 		const resolved = new URL(trimmed, baseUrl).href;
+		const r0 = resolved.charCodeAt(0);
+		if (
+			(r0 === 104 || r0 === 72) &&
+			(resolved.startsWith('https://') || resolved.startsWith('http://'))
+		) {
+			return resolved;
+		}
 		return isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
 	} catch {
 		return trimmed;
