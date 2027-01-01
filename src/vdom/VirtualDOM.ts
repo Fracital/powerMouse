@@ -2333,6 +2333,28 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				'HierarchyRequestError',
 			);
 		}
+		if (this.nodeType === NODE_TYPE.DOCUMENT_NODE) {
+			if (child.nodeType === NODE_TYPE.TEXT_NODE) {
+				throw createDOMException(
+					'HierarchyRequestError: Text nodes cannot be inserted directly into a Document.',
+					'HierarchyRequestError',
+				);
+			}
+			if (child.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				for (let i = 0; i < this._childNodes.length; i++) {
+					const existing = this._childNodes[i];
+					if (
+						existing.nodeType === NODE_TYPE.ELEMENT_NODE &&
+						existing !== child
+					) {
+						throw createDOMException(
+							'HierarchyRequestError: Only one element on document allowed.',
+							'HierarchyRequestError',
+						);
+					}
+				}
+			}
+		}
 	}
 
 	appendChild<T extends VirtualNode>(node: T): T {
