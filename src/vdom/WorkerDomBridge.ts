@@ -2277,7 +2277,14 @@ function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
 		},
 		get cssText() {
 			const { obj: o, keys: k } = ensure();
-			return k.map((key) => `${key}: ${o[key]};`).join(' ');
+			const len = k.length;
+			if (len === 0) return '';
+			let out = `${k[0]}: ${o[k[0]]};`;
+			for (let i = 1; i < len; i++) {
+				const key = k[i];
+				out += ` ${key}: ${o[key]};`;
+			}
+			return out;
 		},
 		getPropertyValue(property: string): string {
 			return computed.getPropertyValue(String(property));
@@ -3436,6 +3443,10 @@ class BridgeGPU {
 }
 
 function splitTopLevelUnion(expr: string): string[] {
+	if (expr.indexOf('|') === -1) {
+		const trimmed = expr.trim();
+		return trimmed ? [trimmed] : [];
+	}
 	const out: string[] = [];
 	let depth = 0;
 	let quote: string | null = null;
@@ -3453,12 +3464,14 @@ function splitTopLevelUnion(expr: string): string[] {
 		} else if (ch === ']' || ch === ')') {
 			if (depth > 0) depth--;
 		} else if (ch === '|' && depth === 0) {
-			out.push(expr.slice(start, i).trim());
+			const part = expr.slice(start, i).trim();
+			if (part) out.push(part);
 			start = i + 1;
 		}
 	}
-	out.push(expr.slice(start).trim());
-	return out.filter(Boolean);
+	const tail = expr.slice(start).trim();
+	if (tail) out.push(tail);
+	return out;
 }
 
 function splitXPathSteps(
@@ -6582,8 +6595,13 @@ export function installWorkerDomGlobals(
 			const childFunction = markNative(
 				function FunctionCtor(...args: unknown[]): unknown {
 					const body = args.length > 0 ? String(args[args.length - 1]) : '';
-					const params =
-						args.length > 1 ? args.slice(0, -1).map(String).join(',') : '';
+					let params = '';
+					if (args.length > 1) {
+						params = String(args[0]);
+						for (let i = 1; i < args.length - 1; i++) {
+							params += `,${String(args[i])}`;
+						}
+					}
 					return childEval(`(function anonymous(${params}\n) {\n${body}\n})`);
 				},
 				'Function',
@@ -8216,9 +8234,16 @@ export function installWorkerDomGlobals(
 			new BridgeCDATASection(doc, doc._allocateNodeId(), String(data)),
 		open: openDocument,
 		close: closeDocument,
-		write: (...chunks: string[]) => writeHtml(chunks.map(String).join('')),
-		writeln: (...chunks: string[]) =>
-			writeHtml(`${chunks.map(String).join('')}\n`),
+		write: (...chunks: string[]) => {
+			let out = '';
+			for (let i = 0; i < chunks.length; i++) out += String(chunks[i]);
+			return writeHtml(out);
+		},
+		writeln: (...chunks: string[]) => {
+			let out = '';
+			for (let i = 0; i < chunks.length; i++) out += String(chunks[i]);
+			return writeHtml(`${out}\n`);
+		},
 		evaluate: evaluateDocumentXPath,
 		createExpression: (expression: string) => ({
 			evaluate: (
@@ -10050,7 +10075,8 @@ export function installWorkerDomGlobals(
 			BridgeMarginSpec,
 			BridgeMarginSpec,
 		],
-	): string => margins.map((m) => `${m.value}${m.unit}`).join(' ');
+	): string =>
+		`${margins[0].value}${margins[0].unit} ${margins[1].value}${margins[1].unit} ${margins[2].value}${margins[2].unit} ${margins[3].value}${margins[3].unit}`;
 
 	class BridgeIntersectionObserver {
 		readonly root: VirtualElement | VirtualDocument | null;

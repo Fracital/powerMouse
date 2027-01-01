@@ -132,6 +132,16 @@ export interface WorkerGraphicsMediaApisHandle {
 // Lazy property helper
 // ---------------------------------------------------------------------------
 
+function cloneRanges(arr: Array<[number, number]>): Array<[number, number]> {
+	const len = arr.length;
+	const out: Array<[number, number]> = new Array(len);
+	for (let i = 0; i < len; i++) {
+		const entry = arr[i];
+		out[i] = [Number(entry[0]), Number(entry[1])];
+	}
+	return out;
+}
+
 function defineLazyProperty(
 	obj: Record<string, unknown>,
 	key: string,
@@ -3644,9 +3654,7 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 			this._bridgeUnsub = bridge.onMediaEvent((ev) => {
 				if (ev.kind !== 'sb' || Number(ev.sbId) !== this._sbId) return;
 				if (Array.isArray(ev.buffered)) {
-					this._ranges = (ev.buffered as Array<[number, number]>).map(
-						([s, e]) => [Number(s), Number(e)],
-					);
+					this._ranges = cloneRanges(ev.buffered as Array<[number, number]>);
 				}
 				const evType = String(ev.type ?? '');
 				switch (evType) {
@@ -6721,18 +6729,18 @@ export function installWorkerGraphicsMediaApis(
 					state.playbackRate = incoming.playbackRate;
 				}
 				if (Array.isArray(incoming.buffered)) {
-					state.buffered = (incoming.buffered as Array<[number, number]>).map(
-						([s, e]) => [Number(s), Number(e)],
+					state.buffered = cloneRanges(
+						incoming.buffered as Array<[number, number]>,
 					);
 				}
 				if (Array.isArray(incoming.played)) {
-					state.played = (incoming.played as Array<[number, number]>).map(
-						([s, e]) => [Number(s), Number(e)],
+					state.played = cloneRanges(
+						incoming.played as Array<[number, number]>,
 					);
 				}
 				if (Array.isArray(incoming.seekable)) {
-					state.seekable = (incoming.seekable as Array<[number, number]>).map(
-						([s, e]) => [Number(s), Number(e)],
+					state.seekable = cloneRanges(
+						incoming.seekable as Array<[number, number]>,
 					);
 				}
 				if ('error' in incoming) {
