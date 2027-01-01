@@ -495,6 +495,48 @@ function firstSegment(s: string, from = 0): string {
 	return slash === -1 ? s.slice(from) : s.slice(from, slash);
 }
 
+/** Extract the route kind segment directly from a routed URL without allocating `new URL()`. */
+function firstSegmentOfRouted(routed: string, directory: string): string | null {
+	const scheme = routed.indexOf('://');
+	if (scheme > 0) {
+		const slash = routed.indexOf('/', scheme + 3);
+		if (slash !== -1 && routed.startsWith(directory, slash)) {
+			const start = slash + directory.length;
+			let end = routed.length;
+			const nextSlash = routed.indexOf('/', start);
+			if (nextSlash !== -1 && nextSlash < end) end = nextSlash;
+			const q = routed.indexOf('?', start);
+			if (q !== -1 && q < end) end = q;
+			const h = routed.indexOf('#', start);
+			if (h !== -1 && h < end) end = h;
+			// Fall back if the segment contains percent escapes or backslashes that URL normalizes.
+			const seg = routed.slice(start, end);
+			if (
+				seg.indexOf('%') === -1 &&
+				seg.indexOf('\\') === -1 &&
+				seg !== '.' &&
+				seg !== '..'
+			) {
+				// Also reject dot-segments before the segment inside directory path.
+				if (
+					routed.indexOf('/.', slash) === -1 &&
+					routed.indexOf('\\', slash) === -1
+				) {
+					return seg;
+				}
+			}
+		}
+	}
+	let pathname: string;
+	try {
+		pathname = new URL(routed).pathname;
+	} catch (error) {
+		return null;
+	}
+	if (!pathname.startsWith(directory)) return null;
+	return firstSegment(pathname, directory.length);
+}
+
 function coerceSyntheticMime(
 	type: string,
 	destination: RequestDestination,
@@ -1887,16 +1929,8 @@ function routePartition(
 	origin: string,
 	codec: GenericCodec,
 ): string {
-	let pathname = fastPathnameOf(routed);
-	if (pathname === null) {
-		try {
-			pathname = new URL(routed).pathname;
-		} catch (error) {
-			return '';
-		}
-	}
-	if (!pathname.startsWith(directory)) return '';
-	const kind = firstSegment(pathname, directory.length);
+	const kind = firstSegmentOfRouted(routed, directory);
+	if (kind === null) return '';
 	if (kind.startsWith('sw:'))
 		return serviceWorkers.versionPartition(kind.slice(3));
 	return kindPartition(kind, origin, publicSuffix, codec);
