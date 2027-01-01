@@ -505,6 +505,8 @@ interface PageSpawnConfig {
 	defaultTimeout: number;
 }
 
+const DRIVER_TEXT_DECODER = new TextDecoder();
+
 export class StompPage extends SimpleEmitter {
 	private child: NodeChildProcessHandle | null = null;
 	private nextId = 1;
@@ -586,7 +588,7 @@ export class StompPage extends SimpleEmitter {
 				const text =
 					typeof chunk === 'string'
 						? chunk
-						: new TextDecoder().decode(chunk as Uint8Array);
+						: DRIVER_TEXT_DECODER.decode(chunk as Uint8Array);
 				this.stderrTail = (this.stderrTail + text).slice(-2000);
 			});
 
@@ -594,12 +596,13 @@ export class StompPage extends SimpleEmitter {
 				const text =
 					typeof chunk === 'string'
 						? chunk
-						: new TextDecoder().decode(chunk as Uint8Array);
-				this.stdoutBuf += text;
-				let nl = this.stdoutBuf.indexOf('\n');
+						: DRIVER_TEXT_DECODER.decode(chunk as Uint8Array);
+				const buf = this.stdoutBuf + text;
+				let start = 0;
+				let nl = buf.indexOf('\n');
 				while (nl !== -1) {
-					const line = this.stdoutBuf.slice(0, nl).trim();
-					this.stdoutBuf = this.stdoutBuf.slice(nl + 1);
+					const line = buf.slice(start, nl).trim();
+					start = nl + 1;
 					if (line.length > 0) {
 						this.handleLine(line, () => {
 							if (!settled) {
@@ -609,8 +612,10 @@ export class StompPage extends SimpleEmitter {
 							}
 						});
 					}
-					nl = this.stdoutBuf.indexOf('\n');
+					nl = buf.indexOf('\n', start);
 				}
+				this.stdoutBuf =
+					start === 0 ? buf : start === buf.length ? '' : buf.slice(start);
 			});
 
 			child.once('error', (err) => {
