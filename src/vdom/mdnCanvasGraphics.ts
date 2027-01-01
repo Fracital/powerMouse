@@ -794,15 +794,21 @@ export class VirtualDOMMatrixReadOnly {
 	}
 
 	flipX(): VirtualDOMMatrix {
-		return this._cloneMutable().multiplySelf(
-			new VirtualDOMMatrix([-1, 0, 0, 1, 0, 0]),
-		);
+		const out = this._cloneMutable();
+		out._m[0] = out._m[0] === 0 ? 0 : -out._m[0];
+		out._m[1] = out._m[1] === 0 ? 0 : -out._m[1];
+		out._m[2] = out._m[2] === 0 ? 0 : -out._m[2];
+		out._m[3] = out._m[3] === 0 ? 0 : -out._m[3];
+		return out;
 	}
 
 	flipY(): VirtualDOMMatrix {
-		return this._cloneMutable().multiplySelf(
-			new VirtualDOMMatrix([1, 0, 0, -1, 0, 0]),
-		);
+		const out = this._cloneMutable();
+		out._m[4] = out._m[4] === 0 ? 0 : -out._m[4];
+		out._m[5] = out._m[5] === 0 ? 0 : -out._m[5];
+		out._m[6] = out._m[6] === 0 ? 0 : -out._m[6];
+		out._m[7] = out._m[7] === 0 ? 0 : -out._m[7];
+		return out;
 	}
 
 	inverse(): VirtualDOMMatrix {
