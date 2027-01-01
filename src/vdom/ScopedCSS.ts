@@ -3387,7 +3387,7 @@ export function scopeRemUnitsInValue(
 	remBase = 'var(--vdom-rem, 16px)',
 ): string {
 	if (!REM_UNIT_HINT_RE.test(value)) return value;
-	const parts: string[] = [];
+	let out = '';
 	const len = value.length;
 	let lastCopy = 0;
 	let i = 0;
@@ -3535,10 +3535,13 @@ export function scopeRemUnitsInValue(
 					(j >= len || !isIdentCharCode(value.charCodeAt(j)))
 				) {
 					const numText = value.slice(numStart, unitStart);
-					parts.push(
-						value.slice(lastCopy, numStart),
-						`calc(${numText} * ${remBase})`,
-					);
+					out +=
+						value.slice(lastCopy, numStart) +
+						'calc(' +
+						numText +
+						' * ' +
+						remBase +
+						')';
 					lastCopy = j;
 					i = j;
 					continue;
@@ -3551,9 +3554,8 @@ export function scopeRemUnitsInValue(
 		i++;
 	}
 
-	if (parts.length === 0) return value;
-	if (lastCopy < len) parts.push(value.slice(lastCopy));
-	return parts.join('');
+	if (lastCopy === 0) return value;
+	return lastCopy < len ? out + value.slice(lastCopy) : out;
 }
 
 /**
