@@ -5337,6 +5337,46 @@ export class VirtualHTMLTableRowElement extends VirtualHTMLElement {
 		return 'HTMLTableRowElement';
 	}
 
+	get rowIndex(): number {
+		const parent = this.parentElement;
+		if (!parent) return -1;
+		const table =
+			parent.localName === 'table'
+				? parent
+				: (parent.localName === 'thead' ||
+							parent.localName === 'tbody' ||
+							parent.localName === 'tfoot') &&
+					  parent.parentElement?.localName === 'table'
+					? parent.parentElement
+					: null;
+		if (!table) return -1;
+		const rows = (table as VirtualHTMLTableElement).rows;
+		if (!Array.isArray(rows)) return -1;
+		return rows.indexOf(this);
+	}
+
+	get sectionRowIndex(): number {
+		const parent = this.parentElement;
+		if (!parent) return -1;
+		const pTag = parent.localName;
+		if (
+			pTag !== 'table' &&
+			pTag !== 'thead' &&
+			pTag !== 'tbody' &&
+			pTag !== 'tfoot'
+		) {
+			return -1;
+		}
+		let idx = 0;
+		for (const child of parent.children) {
+			if (child.localName === 'tr') {
+				if (child === this) return idx;
+				idx++;
+			}
+		}
+		return -1;
+	}
+
 	get cells(): VirtualHTMLElement[] {
 		return this.children.filter(
 			(c) => c.localName === 'td' || c.localName === 'th',
@@ -5381,6 +5421,25 @@ export class VirtualHTMLTableRowElement extends VirtualHTMLElement {
 			);
 		}
 		this.removeChild(allCells[resolved]);
+	}
+}
+
+export class VirtualHTMLTableCellElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLTableCellElement';
+	}
+
+	get cellIndex(): number {
+		const parent = this.parentElement;
+		if (!parent || parent.localName !== 'tr') return -1;
+		let idx = 0;
+		for (const child of parent.children) {
+			if (child.localName === 'td' || child.localName === 'th') {
+				if (child === this) return idx;
+				idx++;
+			}
+		}
+		return -1;
 	}
 }
 
@@ -6042,6 +6101,9 @@ export function createHtmlElementForTag(
 			return new VirtualHTMLTableElement(doc, id, lower);
 		case 'tr':
 			return new VirtualHTMLTableRowElement(doc, id, lower);
+		case 'td':
+		case 'th':
+			return new VirtualHTMLTableCellElement(doc, id, lower);
 		case 'dialog':
 			return new VirtualHTMLDialogElement(doc, id, lower);
 		case 'details':
