@@ -9976,6 +9976,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1820_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1820_1820;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<details open><summary><template shadowrootmode=\"open\" shadowrootdelegatesfocus shadowrootslotassignment=\"manual\"><slot name=\"s320\"></slot></template></summary></details>",
+			"<div data-f229=\"&#xD83D;&#xDE45;&#xDFFB;&#x110021;&amp;&lt;&gt;&quot;&apos;\" data-g229=\"\u{00e3}\u{2629}\u{1f645}\"></div>",
+			"<wbr/><progress value=\"0.8\" max=\"1\">80%</progress><link rel=\"modulepreload\" href=\"https://k.test/m.js\"/><input type=\"url\"/><source/>",
+			"<svg><defs><path d=\"M0 0 L10 10 Z\" stroke=\"navy\" fill=\"none\"/></defs></svg>",
+			"<script>const a220=\"</script><noframes></noframes>\";</script><style>th{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw220</kbd></textarea><title>t320</title><noembed><kbd>w220</kbd></noembed>",
+			"<audio><source src=\"open&#x320",
+			"</summary",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
