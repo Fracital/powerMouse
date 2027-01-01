@@ -783,20 +783,75 @@ export function parseHostsFile(
 			rawEnd > lineStart && text.charCodeAt(rawEnd - 1) === 13
 				? rawEnd - 1
 				: rawEnd;
-		const rawLine = text.slice(lineStart, lineEnd);
-		lineStart = nl === -1 ? textLen + 1 : nl + 1;
-		const hashIdx = rawLine.indexOf('#');
-		const line = (hashIdx === -1 ? rawLine : rawLine.slice(0, hashIdx)).trim();
-		if (!line) continue;
-		const tokens = line.split(/\s+/);
-		if (tokens.length < 2) continue;
-		const ip = tokens[0].trim();
-		if (!ip) continue;
-		for (let i = 1; i < tokens.length; i++) {
-			const host = normalizeHostname(tokens[i]);
+		const nextStart = nl === -1 ? textLen + 1 : nl + 1;
+		const hashIdx = text.indexOf('#', lineStart);
+		const end = hashIdx !== -1 && hashIdx < lineEnd ? hashIdx : lineEnd;
+		let pos = lineStart;
+		while (pos < end) {
+			const c = text.charCodeAt(pos);
+			if (c !== 32 && (c < 9 || c > 13)) break;
+			pos++;
+		}
+		if (pos >= end) {
+			lineStart = nextStart;
+			continue;
+		}
+		let hasNonAscii = false;
+		for (let i = pos; i < end; i++) {
+			if (text.charCodeAt(i) > 127) {
+				hasNonAscii = true;
+				break;
+			}
+		}
+		if (hasNonAscii) {
+			const line = text.slice(pos, end).trim();
+			if (!line) {
+				lineStart = nextStart;
+				continue;
+			}
+			const tokens = line.split(/\s+/);
+			if (tokens.length < 2) {
+				lineStart = nextStart;
+				continue;
+			}
+			const ip = tokens[0].trim();
+			if (ip) {
+				for (let i = 1; i < tokens.length; i++) {
+					const host = normalizeHostname(tokens[i]);
+					if (!host) continue;
+					results.push({ host, ip });
+				}
+			}
+			lineStart = nextStart;
+			continue;
+		}
+		let ipEnd = pos;
+		while (ipEnd < end) {
+			const c = text.charCodeAt(ipEnd);
+			if (c === 32 || (c >= 9 && c <= 13)) break;
+			ipEnd++;
+		}
+		const ip = text.slice(pos, ipEnd);
+		pos = ipEnd;
+		while (pos < end) {
+			while (pos < end) {
+				const c = text.charCodeAt(pos);
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				pos++;
+			}
+			if (pos >= end) break;
+			let tokEnd = pos;
+			while (tokEnd < end) {
+				const c = text.charCodeAt(tokEnd);
+				if (c === 32 || (c >= 9 && c <= 13)) break;
+				tokEnd++;
+			}
+			const host = normalizeHostname(text.slice(pos, tokEnd));
+			pos = tokEnd;
 			if (!host) continue;
 			results.push({ host, ip });
 		}
+		lineStart = nextStart;
 	}
 	return results;
 }
