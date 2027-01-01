@@ -120,9 +120,14 @@ export type Messages = Record<string, Message>;
 export function normalizeMessages(raw: unknown): Messages {
 	const out: Messages = Object.create(null);
 	if (!raw || typeof raw !== 'object') return out;
-	for (const [key, value] of Object.entries(raw as Record<string, Message>))
+	const messages = raw as Record<string, Message>;
+	const hasOwn = Object.prototype.hasOwnProperty;
+	for (const key in messages) {
+		if (!hasOwn.call(messages, key)) continue;
+		const value = messages[key];
 		if (value && typeof value.message === 'string')
 			out[key.toLowerCase()] = value;
+	}
 	return out;
 }
 

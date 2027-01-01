@@ -760,20 +760,24 @@ export class DnrEngine {
 		// ParseHeaders: names are tokens; so must the values be (Chrome checks
 		// them with IsValidHeaderName); an empty list is one empty value
 		const lines: HeaderLines = [];
-		for (const [header, values] of Object.entries(
-			request.responseHeaders ?? {},
-		)) {
-			if (!isValidHeaderName(header))
-				throw new Error(`Invalid header name "${header}".`);
-			if (!Array.isArray(values))
-				throw new Error(
-					`Values for header "${header}" must be specified as a list.`,
-				);
-			if (!values.length) lines.push([header, '']);
-			for (const value of values) {
-				if (typeof value !== 'string' || !isValidHeaderName(value))
-					throw new Error(`Invalid header value for header "${header}".`);
-				lines.push([header, value]);
+		const responseHeaders = request.responseHeaders;
+		if (responseHeaders) {
+			const hasOwn = Object.prototype.hasOwnProperty;
+			for (const header in responseHeaders) {
+				if (!hasOwn.call(responseHeaders, header)) continue;
+				const values = responseHeaders[header];
+				if (!isValidHeaderName(header))
+					throw new Error(`Invalid header name "${header}".`);
+				if (!Array.isArray(values))
+					throw new Error(
+						`Values for header "${header}" must be specified as a list.`,
+					);
+				if (!values.length) lines.push([header, '']);
+				for (const value of values) {
+					if (typeof value !== 'string' || !isValidHeaderName(value))
+						throw new Error(`Invalid header value for header "${header}".`);
+					lines.push([header, value]);
+				}
 			}
 		}
 		const installed = this.extensions.get(extensionId);

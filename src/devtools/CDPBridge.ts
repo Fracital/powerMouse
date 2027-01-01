@@ -190,7 +190,10 @@ function normalizeDomain(
 ): StoredDomain {
 	const methods = new Map<string, CDPMethodHandler>();
 	const source = isDomainModule(domain) ? domain.methods : domain;
-	for (const [key, handler] of Object.entries(source)) {
+	const hasOwn = Object.prototype.hasOwnProperty;
+	for (const key in source) {
+		if (!hasOwn.call(source, key)) continue;
+		const handler = source[key];
 		if (typeof handler === 'function') {
 			methods.set(key, handler);
 		}
