@@ -20,14 +20,37 @@ export function hopRefusals(
 	directive: string,
 	url: URL,
 ): HopPolicy[] {
-	return policies.filter(([name, sources, , self]) => {
-		if (name !== directive) return false;
-		try {
-			return !sourcesMatch(sources, url, new URL(self), true);
-		} catch (error) {
-			return false;
+	const n = policies.length;
+	if (n === 0) return [];
+	let out: HopPolicy[] | null = null;
+	let lastSelf = '';
+	let lastSelfUrl: URL | null = null;
+	for (let i = 0; i < n; i++) {
+		const policy = policies[i];
+		if (policy[0] !== directive) continue;
+		const self = policy[3];
+		let selfUrl: URL;
+		if (self === lastSelf && lastSelfUrl !== null) {
+			selfUrl = lastSelfUrl;
+		} else {
+			try {
+				selfUrl = new URL(self);
+			} catch (error) {
+				continue;
+			}
+			lastSelf = self;
+			lastSelfUrl = selfUrl;
 		}
-	});
+		try {
+			if (!sourcesMatch(policy[1], url, selfUrl, true)) {
+				if (out === null) out = [policy];
+				else out.push(policy);
+			}
+		} catch (error) {
+			// skip malformed source list entry
+		}
+	}
+	return out ?? [];
 }
 
 /**
