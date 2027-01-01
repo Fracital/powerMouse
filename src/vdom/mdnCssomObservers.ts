@@ -2440,13 +2440,33 @@ function splitRootMarginTokens(raw: string): string[] {
 	return out;
 }
 
+const ZERO_MARGIN_SPEC: MarginSpec = Object.freeze({ value: 0, unit: 'px' });
+const ZERO_MARGIN_QUAD: [MarginSpec, MarginSpec, MarginSpec, MarginSpec] = [
+	ZERO_MARGIN_SPEC,
+	ZERO_MARGIN_SPEC,
+	ZERO_MARGIN_SPEC,
+	ZERO_MARGIN_SPEC,
+];
+
 function parseRootMargin(
 	raw = '0px',
 ): [MarginSpec, MarginSpec, MarginSpec, MarginSpec] {
+	if (raw === '0px') {
+		return ZERO_MARGIN_QUAD.slice() as [
+			MarginSpec,
+			MarginSpec,
+			MarginSpec,
+			MarginSpec,
+		];
+	}
 	const tokens = splitRootMarginTokens(raw);
 	if (tokens.length === 0) {
-		const zero: MarginSpec = { value: 0, unit: 'px' };
-		return [zero, zero, zero, zero];
+		return ZERO_MARGIN_QUAD.slice() as [
+			MarginSpec,
+			MarginSpec,
+			MarginSpec,
+			MarginSpec,
+		];
 	}
 	if (tokens.length > 4) {
 		throw new DOMException(`Invalid rootMargin: "${raw}"`, 'SyntaxError');
@@ -2476,7 +2496,7 @@ function parseRootMargin(
 function formatRootMargin(
 	margins: [MarginSpec, MarginSpec, MarginSpec, MarginSpec],
 ): string {
-	return margins.map((m) => `${m.value}${m.unit}`).join(' ');
+	return `${margins[0].value}${margins[0].unit} ${margins[1].value}${margins[1].unit} ${margins[2].value}${margins[2].unit} ${margins[3].value}${margins[3].unit}`;
 }
 
 function expandRectByMargin(
