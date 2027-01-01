@@ -11419,6 +11419,54 @@ function findRawTextEnd(html: string, start: number, tagLower: string): number {
 	return len;
 }
 
+// HTML5 §13.2.6.5 foreign-content breakout start tags that exit SVG back to HTML.
+const SVG_BREAKOUT_TAGS = new Set([
+	'b',
+	'big',
+	'blockquote',
+	'body',
+	'br',
+	'center',
+	'code',
+	'dd',
+	'div',
+	'dl',
+	'dt',
+	'em',
+	'embed',
+	'h1',
+	'h2',
+	'h3',
+	'h4',
+	'h5',
+	'h6',
+	'head',
+	'hr',
+	'i',
+	'img',
+	'li',
+	'listing',
+	'menu',
+	'meta',
+	'nobr',
+	'ol',
+	'p',
+	'pre',
+	'ruby',
+	's',
+	'small',
+	'span',
+	'strong',
+	'strike',
+	'sub',
+	'sup',
+	'table',
+	'tt',
+	'u',
+	'ul',
+	'var',
+]);
+
 function findOpenHtmlElement(
 	stack: VirtualNode[],
 	container: VirtualNode,
@@ -11556,8 +11604,8 @@ function parseHTMLTokensInto(
 			const kind = tok.kind;
 			if (kind === VDOM_TOK_DOCTYPE) return;
 
-			const current = stack[stack.length - 1];
-			const target =
+			let current = stack[stack.length - 1];
+			let target =
 				current instanceof VirtualElement &&
 				current.localName === 'template' &&
 				current.content
@@ -11629,6 +11677,33 @@ function parseHTMLTokensInto(
 
 			if (kind === VDOM_TOK_START_TAG) {
 				const tagName = tok.readName();
+				if (
+					tagName !== 'svg' &&
+					SVG_BREAKOUT_TAGS.has(tagName) &&
+					current instanceof VirtualElement &&
+					current.namespaceURI === SVG_NS &&
+					current.localName !== 'foreignobject'
+				) {
+					while (stack.length > 1) {
+						const top = stack[stack.length - 1];
+						if (
+							top instanceof VirtualElement &&
+							top.namespaceURI === SVG_NS &&
+							top.localName !== 'foreignobject'
+						) {
+							stack.pop();
+						} else {
+							break;
+						}
+					}
+					current = stack[stack.length - 1];
+					target =
+						current instanceof VirtualElement &&
+						current.localName === 'template' &&
+						current.content
+							? current.content
+							: current;
+				}
 				const inSvg =
 					tagName === 'svg' ||
 					(current instanceof VirtualElement
@@ -11815,8 +11890,8 @@ function parseHTMLInto(
 	doc._inHtmlParseDepth++;
 	try {
 		while (pos < len) {
-			const current = stack[stack.length - 1];
-			const target =
+			let current = stack[stack.length - 1];
+			let target =
 				current instanceof VirtualElement &&
 				current.localName === 'template' &&
 				current.content
@@ -11977,6 +12052,33 @@ function parseHTMLInto(
 			}
 
 			const tagName = html.slice(pos + 1, p).toLowerCase();
+			if (
+				tagName !== 'svg' &&
+				SVG_BREAKOUT_TAGS.has(tagName) &&
+				current instanceof VirtualElement &&
+				current.namespaceURI === SVG_NS &&
+				current.localName !== 'foreignobject'
+			) {
+				while (stack.length > 1) {
+					const top = stack[stack.length - 1];
+					if (
+						top instanceof VirtualElement &&
+						top.namespaceURI === SVG_NS &&
+						top.localName !== 'foreignobject'
+					) {
+						stack.pop();
+					} else {
+						break;
+					}
+				}
+				current = stack[stack.length - 1];
+				target =
+					current instanceof VirtualElement &&
+					current.localName === 'template' &&
+					current.content
+						? current.content
+						: current;
+			}
 			const inSvg =
 				tagName === 'svg' ||
 				(current instanceof VirtualElement
