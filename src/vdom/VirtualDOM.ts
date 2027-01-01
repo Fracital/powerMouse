@@ -8,16 +8,6 @@ import {
 	parseSelectorList,
 	type SelectorElement,
 } from './SelectorEngine';
-import {
-	forEachVdomHtmlToken,
-	isVdomCoreWasmReady,
-	tokenizeHtmlWasm,
-	VDOM_TOK_COMMENT,
-	VDOM_TOK_DOCTYPE,
-	VDOM_TOK_END_TAG,
-	VDOM_TOK_START_TAG,
-	VDOM_TOK_TEXT,
-} from './vdomCoreWasm';
 
 const BLOCK_GEOM_FALLBACK_TAGS = new Set([
 	'div',
@@ -8662,7 +8652,7 @@ export class VirtualDocument extends VirtualNode {
 	_onInertDocumentCreated: ((subDoc: VirtualDocument) => void) | null = null;
 	/** @internal Depth counter > 0 while parsing/cloning inert `<template>` contents (suppresses custom element upgrades per HTML spec). */
 	_inertTemplateDepth = 0;
-	/** @internal Depth counter > 0 while inside `parseHTMLInto` / `parseHTMLTokensInto`. */
+	/** @internal Depth counter > 0 while inside `parseHTMLInto`. */
 	_inHtmlParseDepth = 0;
 	/** @internal Depth counter > 0 while emitting attach mutations for a node/fragment insert batch. */
 	_insertBatchDepth = 0;
@@ -12106,11 +12096,6 @@ function isAttrNameStop(c: number): boolean {
 	return isAsciiSpace(c) || c === 61 || c === 47 || c === 62;
 }
 
-// In js2wasm, 4-8 KB innerHTML SVGs incur ~3.5x higher allocation overhead via
-// JSON + base64 + Uint8Array + TextDecoder than the pure-JS html.slice() parser.
-// Reserve the WASM tokenizer for >= 64 KB documents.
-const WASM_TOKENIZE_MIN_CHARS = 65536;
-
 function findRawTextEnd(html: string, start: number, tagLower: string): number {
 	const len = html.length;
 	const tlen = tagLower.length;
@@ -12303,277 +12288,6 @@ function applyImplicitOpenRules(
 	return false;
 }
 
-function parseHTMLTokensInto(
-	tokenBuf: Uint8Array,
-	container: VirtualNode,
-	doc: VirtualDocument,
-	contextNamespace?: string | null,
-	shadowHost?: VirtualElement,
-): void {
-	const stack: VirtualNode[] = [container];
-	let templateDepth = 0;
-	const startInertDepth = doc._inertTemplateDepth;
-	const createdElements: VirtualElement[] | null = doc._onParsedElementsReady
-		? []
-		: null;
-	let shadowDepth =
-		container instanceof VirtualShadowRoot ||
-		(doc._shadowRoots.size > 0 &&
-			container.getRootNode() instanceof VirtualShadowRoot)
-			? 1
-			: 0;
-	doc._inHtmlParseDepth++;
-	try {
-		forEachVdomHtmlToken(tokenBuf, (tok) => {
-			const kind = tok.kind;
-			if (kind === VDOM_TOK_DOCTYPE) return;
-
-			let current = stack[stack.length - 1];
-			let target =
-				current instanceof VirtualElement &&
-				current.localName === 'template' &&
-				current.content
-					? current.content
-					: current;
-
-			if (kind === VDOM_TOK_TEXT) {
-				const raw = tok.readText();
-				const isScript =
-					current instanceof VirtualElement && current.localName === 'script';
-				const isRawScriptOrStyle =
-					isScript ||
-					(current instanceof VirtualElement && current.localName === 'style');
-				const text = isRawScriptOrStyle ? raw : decodeEntities(raw);
-				if (text) {
-					const textDoc =
-						templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
-					if (isScript) {
-						const prevSuppress = textDoc._suppressTextMutations;
-						textDoc._suppressTextMutations = true;
-						try {
-							target.appendChild(textDoc.createTextNode(text));
-						} finally {
-							textDoc._suppressTextMutations = prevSuppress;
-						}
-					} else {
-						target.appendChild(textDoc.createTextNode(text));
-					}
-				}
-				return;
-			}
-
-			if (kind === VDOM_TOK_COMMENT) {
-				const commentDoc =
-					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
-				target.appendChild(commentDoc.createComment(tok.readText()));
-				return;
-			}
-
-			if (kind === VDOM_TOK_END_TAG) {
-				const tagName = tok.readName();
-				for (let i = stack.length - 1; i >= 1; i--) {
-					const node = stack[i];
-					if (
-						(node instanceof VirtualElement &&
-							(node.localName === tagName ||
-								(node.namespaceURI === SVG_NS &&
-									node.localName.toLowerCase() === tagName))) ||
-						(tagName === 'template' && node instanceof VirtualShadowRoot)
-					) {
-						for (let j = stack.length - 1; j >= i; j--) {
-							const popped = stack[j];
-							if (
-								popped instanceof VirtualElement &&
-								popped.localName === 'template'
-							) {
-								templateDepth--;
-								doc._inertTemplateDepth = Math.max(
-									startInertDepth,
-									doc._inertTemplateDepth - 1,
-								);
-							} else if (popped instanceof VirtualShadowRoot) {
-								shadowDepth--;
-							}
-						}
-						stack.length = i;
-						break;
-					}
-				}
-				return;
-			}
-
-			if (kind === VDOM_TOK_START_TAG) {
-				const tagName = tok.readName();
-				if (
-					tagName !== 'svg' &&
-					SVG_BREAKOUT_TAGS.has(tagName) &&
-					current instanceof VirtualElement &&
-					current.namespaceURI === SVG_NS &&
-					!SVG_HTML_INTEGRATION_POINTS.has(current.localName)
-				) {
-					while (stack.length > 1) {
-						const top = stack[stack.length - 1];
-						if (
-							top instanceof VirtualElement &&
-							top.namespaceURI === SVG_NS &&
-							!SVG_HTML_INTEGRATION_POINTS.has(top.localName)
-						) {
-							stack.pop();
-						} else {
-							break;
-						}
-					}
-					current = stack[stack.length - 1];
-					target =
-						current instanceof VirtualElement &&
-						current.localName === 'template' &&
-						current.content
-							? current.content
-							: current;
-				}
-				const inSvg =
-					tagName === 'svg' ||
-					(current instanceof VirtualElement
-						? current.namespaceURI === SVG_NS &&
-							!SVG_HTML_INTEGRATION_POINTS.has(current.localName)
-						: current === container && contextNamespace === SVG_NS);
-				const inMathMl =
-					!inSvg &&
-					(tagName === 'math' ||
-						(current instanceof VirtualElement
-							? current.namespaceURI === MATHML_NS &&
-								(!MATHML_TEXT_INTEGRATION_POINTS.has(current.localName) ||
-									tagName === 'mglyph' ||
-									tagName === 'malignmark')
-							: current === container && contextNamespace === MATHML_NS));
-				// HTML5 §13.2.6.4.4 / §13.2.6.4.7: a duplicate <html> start tag merges
-				// any missing attributes onto the existing open <html> element instead
-				// of nesting a second <html> child.
-				if (tagName === 'html' && !inSvg && !inMathMl) {
-					const existingHtml = findOpenHtmlElement(stack, container);
-					if (existingHtml) {
-						while (tok.nextAttr()) {
-							const attrName = tok.attrKey;
-							if (attrName && !existingHtml.hasAttribute(attrName)) {
-								existingHtml._setAttributeInternal(
-									attrName,
-									decodeEntities(tok.attrVal, true),
-								);
-							}
-						}
-						return;
-					}
-				}
-				const elDoc =
-					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
-				const adjustedTag = inSvg
-					? (ADJUST_SVG_TAGS[tagName] ?? tagName)
-					: tagName;
-				const el = elDoc._createElementTrusted(
-					adjustedTag,
-					inSvg ? SVG_NS : inMathMl ? MATHML_NS : HTML_NS,
-				);
-				while (tok.nextAttr()) {
-					const rawAttrName = tok.attrKey;
-					if (rawAttrName) {
-						const attrName = inSvg
-							? (ADJUST_SVG_ATTRS[rawAttrName] ?? rawAttrName)
-							: inMathMl && rawAttrName === 'definitionurl'
-								? 'definitionURL'
-								: rawAttrName;
-						if (!el._hasAttributeInternal(attrName)) {
-							el._setAttributeInternal(
-								attrName,
-								decodeEntities(tok.attrVal, true),
-							);
-						}
-					}
-				}
-				// Declarative Shadow DOM: <template shadowrootmode="open|closed">
-				if (tagName === 'template' && el.hasAttribute('shadowrootmode')) {
-					const srMode = (el.getAttribute('shadowrootmode') ?? '')
-						.trim()
-						.toLowerCase();
-					const dsdHost =
-						current instanceof VirtualElement
-							? current.localName === 'template'
-								? null
-								: current
-							: current === container && shadowHost
-								? shadowHost
-								: null;
-					if (
-						(srMode === 'open' || srMode === 'closed') &&
-						dsdHost !== null &&
-						dsdHost._vdomShadowRoot === null
-					) {
-						const sr = dsdHost.attachShadow({
-							mode: srMode,
-							delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
-							clonable: el.hasAttribute('shadowrootclonable'),
-							serializable: el.hasAttribute('shadowrootserializable'),
-							_declarative: true,
-						});
-						if (!tok.selfClosing) {
-							stack.push(sr);
-							shadowDepth++;
-						}
-						return;
-					}
-				}
-				if (createdElements && templateDepth === 0) {
-					createdElements.push(el);
-				}
-				if (
-					applyImplicitOpenRules(
-						tagName,
-						stack,
-						elDoc,
-						inSvg,
-						createdElements,
-						templateDepth,
-					)
-				) {
-					const nextCurrent = stack[stack.length - 1];
-					const nextTarget =
-						nextCurrent instanceof VirtualElement &&
-						nextCurrent.localName === 'template' &&
-						nextCurrent.content
-							? nextCurrent.content
-							: nextCurrent;
-					nextTarget.appendChild(el);
-				} else {
-					target.appendChild(el);
-				}
-				if (shadowDepth > 0 && tagName === 'slot') {
-					scheduleSlotChangeEvent(el);
-				}
-				if (!(tok.selfClosing && inSvg) && !VOID_ELEMENTS.has(tagName)) {
-					stack.push(el);
-					if (tagName === 'template') {
-						templateDepth++;
-						doc._inertTemplateDepth++;
-					}
-				}
-			}
-		});
-	} finally {
-		doc._inertTemplateDepth = startInertDepth;
-		doc._inHtmlParseDepth--;
-		if (doc._inHtmlParseDepth === 0) {
-			doc._flushPendingDetachedNodes();
-		}
-		if (
-			doc._inHtmlParseDepth === 0 &&
-			createdElements &&
-			createdElements.length > 0 &&
-			doc._onParsedElementsReady
-		) {
-			doc._onParsedElementsReady(createdElements);
-		}
-	}
-}
-
 function parseHTMLInto(
 	html: string,
 	container: VirtualNode,
@@ -12584,23 +12298,9 @@ function parseHTMLInto(
 	html = String(html ?? '');
 	const len = html.length;
 	if (len === 0) return;
-	if (
-		len >= WASM_TOKENIZE_MIN_CHARS &&
-		contextNamespace !== SVG_NS &&
-		isVdomCoreWasmReady()
-	) {
-		const tokenBuf = tokenizeHtmlWasm(html);
-		if (tokenBuf) {
-			parseHTMLTokensInto(
-				tokenBuf,
-				container,
-				doc,
-				contextNamespace,
-				shadowHost,
-			);
-			return;
-		}
-	}
+	// Always use the zero-copy html.slice() tokenizer here: the WASM token
+	// buffer copies UTF-8 bytes and decodes slices back into JS strings, which
+	// measured ~26% slower on 77 KB HTML documents.
 
 	const stack: VirtualNode[] = [container];
 	let templateDepth = 0;
