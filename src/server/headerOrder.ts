@@ -194,6 +194,27 @@ function chromeCase(name: string): string {
 	return titleCaseHeader(name);
 }
 
+function takeHeader(
+	fields: Map<string, string>,
+	out: RawHeaders,
+	name: string,
+): void {
+	const value = fields.get(name);
+	if (value === undefined) return;
+	out.push([chromeCase(name), value]);
+	fields.delete(name);
+}
+
+function takeAllHeaders(
+	fields: Map<string, string>,
+	out: RawHeaders,
+	names: readonly string[],
+): void {
+	for (let i = 0; i < names.length; i++) {
+		takeHeader(fields, out, names[i]);
+	}
+}
+
 /**
  * `headers` as Chrome would send them for a request of this shape, with
  * Accept-Encoding and Priority added as Chrome adds them.
@@ -249,39 +270,31 @@ export function chromeOrderedHeaders(
 		fields.set('priority', priority);
 
 	const out: RawHeaders = [];
-	const len = fields.size;
-	const take = (name: string) => {
-		if (fields.size === 0) return;
-		const value = fields.get(name);
-		if (value === undefined) return;
-		out.push([chromeCase(name), value]);
-		fields.delete(name);
-	};
-	const takeAll = (names: readonly string[]) => {
-		for (let i = 0; i < names.length && fields.size > 0; i++) {
-			const name = names[i];
-			const value = fields.get(name);
-			if (value === undefined) continue;
-			out.push([chromeCase(name), value]);
-			fields.delete(name);
-		}
-	};
 	if (shape.preflight) {
-		takeAll(PREFLIGHT);
+		takeAllHeaders(fields, out, PREFLIGHT);
 		if (fields.size > 0) {
 			for (const [name, value] of fields) out.push([chromeCase(name), value]);
 		}
 		return out;
 	}
+<<<<<<< HEAD
 	if (len > 0) {
 		take('content-length');
 		if ((own & OWN_PRAGMA) === 0) take('pragma');
 		if ((own & OWN_CACHE_CONTROL) === 0) take('cache-control');
 	}
+=======
+	takeHeader(fields, out, 'content-length');
+	if ((own & OWN_PRAGMA) === 0) takeHeader(fields, out, 'pragma');
+	if ((own & OWN_CACHE_CONTROL) === 0) takeHeader(fields, out, 'cache-control');
+>>>>>>> 94daafce (server: hoist takeHeader helpers and guard hint scan in chromeOrderedHeaders)
 	if (shape.navigation) {
-		takeAll(NAVIGATION_FIRST);
+		takeAllHeaders(fields, out, NAVIGATION_FIRST);
 		// anything else, before the network stack's fields
-		for (const name of fields.keys()) if (!NETWORK_SET.has(name)) take(name);
+		if (fields.size > 0) {
+			for (const name of fields.keys())
+				if (!NETWORK_SET.has(name)) takeHeader(fields, out, name);
+		}
 	} else {
 		// Blink sets Origin in its map for a CORS load an element starts (a
 		// module script, a crossorigin image); for a fetch or an XHR
@@ -294,27 +307,35 @@ export function chromeOrderedHeaders(
 			(shape.method === 'GET' || shape.method === 'HEAD');
 		const mapped: string[] = [];
 		if (blinkOrigin && fields.has('origin')) mapped.push('origin');
-		for (const name of fields.keys())
+		let hasHint = false;
+		for (const name of fields.keys()) {
+			const hint = isHintName(name);
+			if (hint) hasHint = true;
 			if (
 				isOwn(own, name) ||
 				(!NETWORK_SET.has(name) &&
 					name !== 'origin' &&
 					name !== 'accept' &&
 					name !== 'user-agent' &&
-					!isHintName(name))
+					!hint)
 			)
 				mapped.push(name);
-		for (let i = 0; i < SUBRESOURCE_HINT_ORDER.length; i++) {
-			const name = SUBRESOURCE_HINT_ORDER[i];
-			if (fields.has(name)) mapped.push(name);
+		}
+		if (hasHint) {
+			for (let i = 0; i < SUBRESOURCE_HINT_ORDER.length; i++) {
+				const name = SUBRESOURCE_HINT_ORDER[i];
+				if (fields.has(name)) mapped.push(name);
+			}
 		}
 		if (fields.has('user-agent')) mapped.push('user-agent');
-		takeAll(blinkHeaderMapOrder(mapped));
-		take('accept');
-		take('origin');
+		takeAllHeaders(fields, out, blinkHeaderMapOrder(mapped));
+		takeHeader(fields, out, 'accept');
+		takeHeader(fields, out, 'origin');
 	}
-	takeAll(NETWORK);
+	takeAllHeaders(fields, out, NETWORK);
 	// nothing is dropped
-	for (const [name, value] of fields) out.push([chromeCase(name), value]);
+	if (fields.size > 0) {
+		for (const [name, value] of fields) out.push([chromeCase(name), value]);
+	}
 	return out;
 }
