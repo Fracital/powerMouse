@@ -72,5 +72,11 @@ describe('src/vdom/VirtualDOM.ts selective _bumpClassCache invalidation', () => 
 		assert.equal(doc.getElementsByClassName('alt').length, 0);
 		assert.equal(doc.getElementsByClassName('card alt').length, 0);
 		assert.equal(doc.getElementsByClassName('item-3').length, 1);
+
+		// Duplicate tokens in next must still invalidate the added class token.
+		target.setAttribute('class', 'alt alt');
+		assert.equal(doc._classQueryCache.has('alt'), false);
+		assert.equal(doc._classQueryCache.has('item-3'), true);
+		assert.equal(doc.getElementsByClassName('alt').length, 1);
 	});
 });
