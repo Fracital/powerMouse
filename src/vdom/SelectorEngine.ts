@@ -932,7 +932,7 @@ export function complexSpecificity(selector: ComplexSelector): Specificity {
 	return [a, b, c];
 }
 
-const SPECIFICITY_CACHE_MAX = 1024;
+const SPECIFICITY_CACHE_MAX = 2048;
 const specificityCache = new Map<string, Specificity>();
 
 export function computeSpecificity(selector: string): Specificity {
