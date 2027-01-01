@@ -33,10 +33,13 @@ test('VirtualDOMTokenList deduplicates tokens and handles single-token fast path
 	assert.equal(el.classList.length, 2);
 	assert.deepEqual([...el.classList], ['foo', 'bar']);
 
-	// Non-ASCII whitespace fallback also deduplicates tokens.
+	// NBSP is not WHATWG ASCII whitespace so it remains part of the token.
 	el.classList.value = '\u00a0alpha\u00a0beta\u00a0alpha\u00a0';
-	assert.equal(el.classList.length, 2);
-	assert.deepEqual([...el.classList], ['alpha', 'beta']);
+	assert.equal(el.classList.length, 1);
+	assert.deepEqual(
+		[...el.classList],
+		['\u00a0alpha\u00a0beta\u00a0alpha\u00a0'],
+	);
 
 	// Single-token add/remove/toggle fast paths.
 	el.classList.value = 'a b c';

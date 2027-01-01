@@ -62,10 +62,10 @@ describe('src/vdom/VirtualDOM DOMTokenList removeSingleValidated fast path', () 
 		assert.equal(el.hasAttribute('class'), true);
 		assert.equal(el.getAttribute('class'), '');
 
-		// Non-ASCII whitespace and unicode tokens fall back cleanly.
+		// NBSP is not WHATWG ASCII whitespace so it stays inside the token.
 		el.setAttribute('class', 'a\u00a0b c');
 		el.classList.remove('c');
-		assert.equal(el.getAttribute('class'), 'a b');
+		assert.equal(el.getAttribute('class'), 'a\u00a0b');
 
 		el.setAttribute('class', 'caf\u00e9  caf\u00e9  drop');
 		el.classList.remove('drop');

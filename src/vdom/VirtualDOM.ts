@@ -4596,14 +4596,10 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	}
 }
 
-const CLASS_WS_RE = /\s/;
-const CLASS_WS_SPLIT_RE = /\s+/;
-
 function hasClassWhitespace(s: string): boolean {
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
-		if (c === 32 || (c >= 9 && c <= 13)) return true;
-		if (c > 127) return CLASS_WS_RE.test(s);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) return true;
 	}
 	return false;
 }
@@ -4657,19 +4653,6 @@ export class VirtualTokenList implements Iterable<string> {
 		});
 	}
 
-	private splitDedupTokens(raw: string): string[] {
-		const trimmed = raw.trim();
-		if (!trimmed) return [];
-		const parts = trimmed.split(CLASS_WS_SPLIT_RE);
-		if (parts.length <= 1) return parts;
-		const out: string[] = [];
-		for (let i = 0; i < parts.length; i++) {
-			const tok = parts[i];
-			if (tok && !out.includes(tok)) out.push(tok);
-		}
-		return out;
-	}
-
 	private getTokens(): string[] {
 		const raw = this.element.getAttribute('class');
 		if (!raw) return [];
@@ -4678,17 +4661,14 @@ export class VirtualTokenList implements Iterable<string> {
 		let i = 0;
 		while (i < len) {
 			let c = raw.charCodeAt(i);
-			if (c === 32 || (c >= 9 && c <= 13)) {
+			if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
 				i++;
 				continue;
 			}
-			// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
-			if (c > 127) return this.splitDedupTokens(raw);
 			const start = i++;
 			while (i < len) {
 				c = raw.charCodeAt(i);
-				if (c === 32 || (c >= 9 && c <= 13)) break;
-				if (c > 127) return this.splitDedupTokens(raw);
+				if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) break;
 				i++;
 			}
 			const tok = raw.slice(start, i);
@@ -4786,29 +4766,18 @@ export class VirtualTokenList implements Iterable<string> {
 		const tLen = target.length;
 		let out = '';
 		let i = 0;
-		let fallback = false;
 		while (i < len) {
 			let c = raw.charCodeAt(i);
-			if (c === 32 || (c >= 9 && c <= 13)) {
+			if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
 				i++;
 				continue;
-			}
-			// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
-			if (c > 127) {
-				fallback = true;
-				break;
 			}
 			const start = i++;
 			while (i < len) {
 				c = raw.charCodeAt(i);
-				if (c === 32 || (c >= 9 && c <= 13)) break;
-				if (c > 127) {
-					fallback = true;
-					break;
-				}
+				if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) break;
 				i++;
 			}
-			if (fallback) break;
 			if (i - start === tLen && raw.startsWith(target, start)) continue;
 			const tok = raw.slice(start, i);
 			if (out === '') {
@@ -4831,15 +4800,6 @@ export class VirtualTokenList implements Iterable<string> {
 				}
 				if (!dup) out += ` ${tok}`;
 			}
-		}
-		if (fallback) {
-			const current = this.splitDedupTokens(raw);
-			const next: string[] = [];
-			for (let j = 0; j < current.length; j++) {
-				if (current[j] !== target) next.push(current[j]);
-			}
-			this.setTokens(next);
-			return;
 		}
 		if (out === '') {
 			this.element.setAttribute('class', '');
