@@ -4,23 +4,35 @@ import test from 'node:test';
 import esbuild from 'esbuild';
 
 async function loadSameOrigin(filePath) {
+	const built = await esbuild.build({
+		entryPoints: ['src/urlShape.ts'],
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		write: false,
+	});
+	const urlShapeSrc = built.outputFiles[0].text.replace(
+		/export\s*\{[^}]*\};?/,
+		'',
+	);
 	const src = fs.readFileSync(filePath, 'utf8');
-	const start = src.indexOf('canonicalOriginEnd');
-	const fnDecl = src.lastIndexOf('\n', start) + 1;
+	const start = src.indexOf('const sameOrigin =');
+	const fnStart = start !== -1 ? start : src.indexOf('function sameOrigin(');
 	const endMarker = filePath.includes('calledFrames')
 		? '\nconst TOLD_OPS'
 		: '\n/** a submission';
-	const end = src.indexOf(endMarker, start);
+	const end = src.indexOf(endMarker, fnStart);
 	assert.ok(
-		fnDecl > 0 && end > fnDecl,
+		fnStart > 0 && end > fnStart,
 		`could not slice sameOrigin from ${filePath}`,
 	);
 	const snippet = `
+${urlShapeSrc}
 const originOf = (url) => {
 	try { return new URL(url, 'https://host.example/base/').origin; } catch { return ''; }
 };
-${src.slice(fnDecl, end)}
-export { sameOrigin, canonicalOriginEnd };
+${src.slice(fnStart, end)}
+export { sameOrigin, fastCanonicalOrigin };
 `;
 	const transformed = await esbuild.transform(snippet, { loader: 'ts' });
 	const b64 = Buffer.from(transformed.code).toString('base64');
@@ -41,18 +53,23 @@ const CASES = [
 	['http://0x7f.1/a', 'http://127.0.0.1/b', true],
 	['http://999.999.999.999/a', 'http://999.999.999.999/b', false],
 	['https://[::1]:8443/a', 'https://[::1]:8443/b', true],
+	['https://xn--/a', 'https://xn--/b', false],
 	['data:text/plain,a', 'data:text/plain,a', false],
 	['about:blank', 'about:blank', false],
 	['not-a-url', 'not-a-url', false],
 ];
 
 test('calledFrames.sameOrigin matches URL origin comparison across canonical and edge cases', async () => {
-	const { sameOrigin, canonicalOriginEnd } = await loadSameOrigin(
+	const { sameOrigin, fastCanonicalOrigin } = await loadSameOrigin(
 		'src/inject/dom/calledFrames.ts',
 	);
-	assert.ok(canonicalOriginEnd('https://example.com/path') > 0);
-	assert.equal(canonicalOriginEnd('http://127.0.0.1/path'), -1);
-	assert.equal(canonicalOriginEnd('https://EXAMPLE.COM/'), -1);
+	assert.equal(
+		fastCanonicalOrigin('https://example.com/path'),
+		'https://example.com',
+	);
+	assert.equal(fastCanonicalOrigin('http://127.0.0.1/path'), null);
+	assert.equal(fastCanonicalOrigin('https://EXAMPLE.COM/'), null);
+	assert.equal(fastCanonicalOrigin('https://xn--/a'), null);
 	for (const [a, b, expected] of CASES) {
 		assert.equal(
 			sameOrigin(a, b),

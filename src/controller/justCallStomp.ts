@@ -70,6 +70,7 @@ import {
 	CALL_WAIT_MS,
 	type CalledSession,
 } from '../transport/messages';
+import { fastCanonicalOrigin } from '../urlShape';
 import { frameColorScheme } from './colorScheme';
 import { tellHardReload } from './history';
 import type { Frame, StompController } from './index';
@@ -391,59 +392,14 @@ export function callAnswerOf(data: unknown): CallAnswer | null {
 	return null;
 }
 
-const canonicalOriginEnd = (url: string): number => {
-	const len = url.length;
-	let hostStart = 0;
-	if (
-		len > 8 &&
-		url.charCodeAt(0) === 104 &&
-		url.charCodeAt(1) === 116 &&
-		url.charCodeAt(2) === 116 &&
-		url.charCodeAt(3) === 112
-	) {
-		if (
-			url.charCodeAt(4) === 115 &&
-			url.charCodeAt(5) === 58 &&
-			url.charCodeAt(6) === 47 &&
-			url.charCodeAt(7) === 47
-		)
-			hostStart = 8;
-		else if (
-			url.charCodeAt(4) === 58 &&
-			url.charCodeAt(5) === 47 &&
-			url.charCodeAt(6) === 47
-		)
-			hostStart = 7;
-	}
-	if (!hostStart) return -1;
-	let end = hostStart;
-	let lastDot = hostStart - 1;
-	while (end < len) {
-		const c = url.charCodeAt(end);
-		if (c === 47 || c === 63 || c === 35) break;
-		if (c === 46) lastDot = end;
-		else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45))
-			return -1;
-		end++;
-	}
-	if (end <= hostStart || lastDot + 1 >= end) return -1;
-	const tld0 = url.charCodeAt(lastDot + 1);
-	return tld0 >= 97 && tld0 <= 122 ? end : -1;
-};
-
 const randomId = () => crypto.randomUUID();
 /** whether two pages' URLs are of one origin (an opaque one is of none) */
 const sameOrigin = (a: string, b: string) => {
-	const endA = canonicalOriginEnd(a);
-	if (endA > 0) {
+	const fastA = fastCanonicalOrigin(a);
+	if (fastA !== null) {
 		if (a === b) return true;
-		const endB = canonicalOriginEnd(b);
-		if (endB > 0) {
-			if (endA !== endB) return false;
-			for (let i = 0; i < endA; i++)
-				if (a.charCodeAt(i) !== b.charCodeAt(i)) return false;
-			return true;
-		}
+		const fastB = fastCanonicalOrigin(b);
+		if (fastB !== null) return fastA === fastB;
 	}
 	const origin = originOf(a);
 	return !!origin && origin !== 'null' && origin === originOf(b);
