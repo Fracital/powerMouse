@@ -165,18 +165,28 @@ interface Stun {
 }
 
 const HEX_CHARS = '0123456789abcdef';
+const UTF8_DECODER = new TextDecoder();
+
+const readU16 = (bytes: Uint8Array, at: number): number =>
+	(bytes[at] << 8) | bytes[at + 1];
+
+const readU32 = (bytes: Uint8Array, at: number): number =>
+	((bytes[at] << 24) |
+		(bytes[at + 1] << 16) |
+		(bytes[at + 2] << 8) |
+		bytes[at + 3]) >>>
+	0;
 
 function readStun(bytes: Uint8Array): Stun | null {
 	if (bytes.length < 20 || bytes[0] > 1) return null;
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	if (view.getUint32(4) !== STUN_COOKIE) return null;
+	if (readU32(bytes, 4) !== STUN_COOKIE) return null;
 	let transaction = '';
 	for (let at = 8; at < 20; at++) {
 		const b = bytes[at]!;
 		transaction += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
 	}
 	const stun: Stun = {
-		type: view.getUint16(0),
+		type: readU16(bytes, 0),
 		transaction,
 		priority: null,
 		ufrag: null,
@@ -184,18 +194,16 @@ function readStun(bytes: Uint8Array): Stun | null {
 		nominates: false,
 	};
 	for (let at = 20; at + 4 <= bytes.length;) {
-		const type = view.getUint16(at);
-		const length = view.getUint16(at + 2);
+		const type = readU16(bytes, at);
+		const length = readU16(bytes, at + 2);
 		const value = at + 4;
 		if (value + length > bytes.length) break;
-		if (type === 0x0024 && length === 4) stun.priority = view.getUint32(value);
+		if (type === 0x0024 && length === 4) stun.priority = readU32(bytes, value);
 		else if (type === 0x802a) stun.role = 'controlling';
 		else if (type === 0x8029) stun.role = 'controlled';
 		else if (type === 0x0025) stun.nominates = true;
 		else if (type === 0x0006) {
-			const name = new TextDecoder().decode(
-				bytes.subarray(value, value + length),
-			);
+			const name = UTF8_DECODER.decode(bytes.subarray(value, value + length));
 			const colon = name.indexOf(':');
 			if (colon >= 0) stun.ufrag = name.slice(colon + 1);
 		}
@@ -589,15 +597,14 @@ export class TransportStats {
 		// RFC 7983: 128 to 191 is RTP or RTCP; RTCP's types are 192 to 223
 		if (bytes.length < 12 || bytes[0] < 128 || bytes[0] > 191) return;
 		if (bytes[1] >= 192 && bytes[1] <= 223) return;
-		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		let header = 12 + (bytes[0] & 0x0f) * 4;
 		if (bytes[0] & 0x10 && header + 4 <= bytes.length)
-			header += 4 + view.getUint16(header + 2) * 4;
+			header += 4 + readU16(bytes, header + 2) * 4;
 		const tag = TAGS[this.#hello?.srtp ?? 7] ?? 16;
 		const payload = bytes.length - header - tag;
 		if (payload < 0) return;
 		const pt = bytes[1] & 0x7f;
-		const ssrc = view.getUint32(8);
+		const ssrc = readU32(bytes, 8);
 		const kind = this.#payloads.get(pt);
 		const now = Date.now();
 		if (sent) {
@@ -613,7 +620,7 @@ export class TransportStats {
 			if (kind?.sound !== false) count.pt = pt;
 			return;
 		}
-		const sequence = view.getUint16(2);
+		const sequence = readU16(bytes, 2);
 		let count = this.#receivedRtp.get(ssrc);
 		if (!count) {
 			count = {
@@ -646,7 +653,7 @@ export class TransportStats {
 		count.lost = count.highest - count.base + 1 - count.packets;
 		// the jitter, on the payload's clock (RFC 3550 A.8), kept in seconds
 		if (kind) {
-			const transit = performance.now() / 1000 - view.getUint32(4) / kind.clock;
+			const transit = performance.now() / 1000 - readU32(bytes, 4) / kind.clock;
 			if (count.transit !== null) {
 				let d = Math.abs(transit - count.transit);
 				// a jump of the RTP time (a new talkspurt's) is not jitter
