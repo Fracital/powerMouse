@@ -52,7 +52,10 @@ const SIMPLE_URL_RE =
 
 /** the URL as match patterns read it: no fragment, no credentials */
 function bare(url: string): string | null {
-	if (SIMPLE_URL_RE.test(url) && !url.includes('/.')) return url;
+	const hash = url.indexOf('#');
+	const candidate = hash === -1 ? url : url.slice(0, hash);
+	if (SIMPLE_URL_RE.test(candidate) && !candidate.includes('/.'))
+		return candidate;
 	try {
 		const parsed = new URL(url);
 		return `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}`;
