@@ -5771,7 +5771,24 @@ const WORKER_REALM_BOOTSTRAP = `
 				state.flushing = false;
 				return;
 			}
-			const next = state.queue.shift();
+			const head = state.queueHead || 0;
+			if (head >= state.queue.length) {
+				state.queue.length = 0;
+				state.queueHead = 0;
+				state.flushing = false;
+				return;
+			}
+			const next = state.queue[head];
+			const nextHead = head + 1;
+			if (nextHead >= state.queue.length) {
+				state.queue.length = 0;
+				state.queueHead = 0;
+			} else if (nextHead >= 64 && nextHead * 2 >= state.queue.length) {
+				state.queue.splice(0, nextHead);
+				state.queueHead = 0;
+			} else {
+				state.queueHead = nextHead;
+			}
 			if (!next) {
 				state.flushing = false;
 				return;
@@ -5808,9 +5825,11 @@ const WORKER_REALM_BOOTSTRAP = `
 					}
 				}
 			}
-			if (state.queue.length > 0) {
+			if (state.queueHead < state.queue.length) {
 				queueMicrotask(pump);
 			} else {
+				state.queue.length = 0;
+				state.queueHead = 0;
 				state.flushing = false;
 			}
 		};
@@ -5861,13 +5880,16 @@ const WORKER_REALM_BOOTSTRAP = `
 			state.transferredBridgeId = id;
 			state.closed = true;
 			state.queue.length = 0;
+			state.queueHead = 0;
 			state.bridgeId = undefined;
 			bridgedPortsById.delete(id);
 			return id;
 		}
 		const id = nextWorkerPortId--;
 		const peer = state.peer;
-		const queued = state.queue.splice(0);
+		const queued = state.queue.splice(state.queueHead || 0);
+		state.queue.length = 0;
+		state.queueHead = 0;
 		state.transferredBridgeId = id;
 		state.closed = true;
 		state.peer = null;
@@ -6097,6 +6119,7 @@ const WORKER_REALM_BOOTSTRAP = `
 		const bid = state.bridgeId;
 		state.closed = true;
 		state.queue.length = 0;
+		state.queueHead = 0;
 		state.peer = null;
 		state.bridgeId = undefined;
 		if (bid !== undefined) {
@@ -7414,7 +7437,24 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 					state.flushing = false;
 					return;
 				}
-				const next = state.queue.shift();
+				const head = state.queueHead || 0;
+				if (head >= state.queue.length) {
+					state.queue.length = 0;
+					state.queueHead = 0;
+					state.flushing = false;
+					return;
+				}
+				const next = state.queue[head];
+				const nextHead = head + 1;
+				if (nextHead >= state.queue.length) {
+					state.queue.length = 0;
+					state.queueHead = 0;
+				} else if (nextHead >= 64 && nextHead * 2 >= state.queue.length) {
+					state.queue.splice(0, nextHead);
+					state.queueHead = 0;
+				} else {
+					state.queueHead = nextHead;
+				}
 				if (!next) {
 					state.flushing = false;
 					return;
@@ -7447,9 +7487,11 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 						}
 					}
 				}
-				if (state.queue.length > 0) {
+				if (state.queueHead < state.queue.length) {
 					queueMicrotask(pump);
 				} else {
+					state.queue.length = 0;
+					state.queueHead = 0;
 					state.flushing = false;
 				}
 			};
@@ -7469,6 +7511,7 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 			if (!state) return;
 			state.closed = true;
 			state.queue.length = 0;
+			state.queueHead = 0;
 			state.peer = null;
 		};
 		MessagePort.prototype.postMessage = function postMessage(data, transfer) {
