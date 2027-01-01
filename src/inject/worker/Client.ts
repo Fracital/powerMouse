@@ -405,21 +405,26 @@ export default class WorkerClient extends Client {
 		// (the bootstrap's import of a blob: worker's own script is not one)
 		if (directive === 'script-src-elem' && url.href === this.#bootstrapped)
 			return false;
-		const refusing = judged.policies.filter(({ policy, self }) => {
-			const governed = governing(policy, directive);
-			return (
+		const list = judged.policies;
+		let refusing: typeof list | null = null;
+		let refused = false;
+		for (let i = 0; i < list.length; i++) {
+			const entry = list[i];
+			const governed = governing(entry.policy, directive);
+			if (
 				governed !== null &&
 				// a script list that decides by more than the URL is left to
 				// the browser, which judges no worker's (as the service worker,
 				// src/server/contentPolicies.ts refusingPolicies)
 				(directive !== 'script-src-elem' || hostsApply(governed.sources)) &&
-				!sourcesMatch(governed.sources, url, self)
-			);
-		});
-		if (!refusing.length) return false;
-		const refused = refusing.some(
-			({ policy }) => policy.disposition === 'enforce',
-		);
+				!sourcesMatch(governed.sources, url, entry.self)
+			) {
+				if (refusing === null) refusing = [entry];
+				else refusing.push(entry);
+				if (entry.policy.disposition === 'enforce') refused = true;
+			}
+		}
+		if (!refusing) return false;
 		if (typeof NativeViolationEvent !== 'function') return refused;
 		const stripHash = (href: string) => {
 			const at = href.indexOf('#');

@@ -21,9 +21,14 @@ export default class ImportScriptsModule extends Module<WorkerClient> {
 			(target, that, args) => {
 				// the browser parses every URL before it loads any: one that does
 				// not parse gets its own SyntaxError, and nothing loads
-				const rawArgs = args.map((arg) => `${arg}`);
-				if (rawArgs.some((raw) => failsToParse(client, raw)))
-					return Reflect.apply(target, that, rawArgs);
+				const rawArgs = new Array<string>(args.length);
+				let bad = false;
+				for (let i = 0; i < args.length; i++) {
+					const raw = `${args[i]}`;
+					rawArgs[i] = raw;
+					if (!bad && failsToParse(client, raw)) bad = true;
+				}
+				if (bad) return Reflect.apply(target, that, rawArgs);
 
 				// a module worker's: the browser's TypeError, before anything is
 				// judged (called with nothing, it loads nothing)

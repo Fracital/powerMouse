@@ -921,6 +921,11 @@ export function deobfuscateAttrName(name: string, key: string): string {
 
 export function obfuscateExportParts(value: string, key: string): string {
 	if (!value) return value;
+	if (value.indexOf(',') === -1) {
+		const colon = value.indexOf(':');
+		if (colon < 0) return obfuscateClassList(value, key);
+		return `${obfuscateClassList(value.slice(0, colon), key)}:${obfuscateClassList(value.slice(colon + 1), key)}`;
+	}
 	return value
 		.split(',')
 		.map((entry) => {
@@ -933,6 +938,11 @@ export function obfuscateExportParts(value: string, key: string): string {
 
 export function deobfuscateExportParts(value: string, key: string): string {
 	if (!value) return value;
+	if (value.indexOf(',') === -1) {
+		const colon = value.indexOf(':');
+		if (colon < 0) return deobfuscateClassList(value, key);
+		return `${deobfuscateClassList(value.slice(0, colon), key)}:${deobfuscateClassList(value.slice(colon + 1), key)}`;
+	}
 	return value
 		.split(',')
 		.map((entry) => {

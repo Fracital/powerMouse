@@ -976,7 +976,7 @@ export class SiteHub {
 	 * (they are asked again later; ClientFrames bounds what it keeps)
 	 */
 	async goneClients(clients: string[]): Promise<string[]> {
-		let gone = clients;
+		const gone = clients.slice();
 		for (const agent of this.#agents.values()) {
 			if (!gone.length) break;
 			try {
@@ -986,7 +986,16 @@ export class SiteHub {
 			}
 			try {
 				const left = new Set(await this.#ask(agent, 'goneClients', gone));
-				gone = gone.filter((client) => left.has(client));
+				let w = 0;
+				const n = gone.length;
+				for (let i = 0; i < n; i++) {
+					const client = gone[i];
+					if (left.has(client)) {
+						if (w !== i) gone[w] = client;
+						w++;
+					}
+				}
+				if (w !== n) gone.length = w;
 			} catch (error) {
 				return [];
 			}

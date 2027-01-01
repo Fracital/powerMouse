@@ -460,7 +460,8 @@ export class RemoteController extends EventTarget {
 		this.#extensionTabs = framesAsTabs<RemoteFrame>({
 			frames: () => this.frames,
 			closed: (frame) => {
-				this.frames = this.frames.filter((other) => other !== frame);
+				const idx = this.frames.indexOf(frame);
+				if (idx !== -1) this.frames.splice(idx, 1);
 			},
 			active: () => this.activeTab,
 			activate: (frame) => {
