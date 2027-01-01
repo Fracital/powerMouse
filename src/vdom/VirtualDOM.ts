@@ -6172,13 +6172,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		qualifiedName: string,
 		value: string,
 	): void {
-		const { qname } = validateAndExtractQName(
+		const { qname, localName } = validateAndExtractQName(
 			'setAttributeNS',
 			namespace,
 			qualifiedName,
 		);
-		const storedKey = this._attrKey(qname);
 		const nsVal = namespace ? String(namespace) : null;
+		const existingKey = this._findAttrKeyNS(nsVal, localName);
+		if (existingKey !== null) {
+			this._setAttributeInternal(existingKey, value);
+			return;
+		}
+		const storedKey = this._attrKey(qname);
 		if (nsVal !== null || this._attrNamespaces !== null) {
 			if (!this._attrNamespaces) {
 				this._attrNamespaces = new Map();
@@ -6336,6 +6341,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		return null;
 	}
+
 
 	getAttributeNS(namespace: string | null, localName: string): string | null {
 		const key = this._findAttrKeyNS(namespace, String(localName));
