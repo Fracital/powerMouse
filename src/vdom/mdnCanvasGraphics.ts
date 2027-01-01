@@ -4316,12 +4316,14 @@ export class VirtualCanvasRenderingContext2D {
 			return;
 		}
 		const m = this._state.matrix;
+		const fillOp = this._state.globalCompositeOperation;
 		if (
 			m[1] === 0 &&
 			m[2] === 0 &&
 			typeof this._state.fillStyle === 'string' &&
-			this._state.globalCompositeOperation === 'source-over'
+			(fillOp === 'source-over' || fillOp === 'copy')
 		) {
+			const isCopy = fillOp === 'copy';
 			const cw = this.canvas.width;
 			const ch = this.canvas.height;
 			if (cw <= 0 || ch <= 0) return;
@@ -4342,14 +4344,14 @@ export class VirtualCanvasRenderingContext2D {
 
 			const fc = this._state.fillColor;
 			const srcA = clampUnit(fc.a * this._state.globalAlpha);
-			if (srcA === 0) return;
+			if (srcA === 0 && !isCopy) return;
 			const sr = fc.r;
 			const sg = fc.g;
 			const sb = fc.b;
 			const saByte = clampByte(srcA * 255);
 			const buf = this.canvas.getPixelBuffer();
 			const clipMask = this._state.clipMask;
-			if (!clipMask && srcA === 1) {
+			if (!clipMask && (srcA === 1 || isCopy)) {
 				if (
 					IS_LITTLE_ENDIAN &&
 					(buf.byteOffset & 3) === 0 &&
@@ -4361,7 +4363,7 @@ export class VirtualCanvasRenderingContext2D {
 						buf.byteLength >>> 2,
 					);
 					const packed =
-						((255 << 24) |
+						(((saByte & 255) << 24) |
 							((sb & 255) << 16) |
 							((sg & 255) << 8) |
 							(sr & 255)) >>>
@@ -4387,8 +4389,48 @@ export class VirtualCanvasRenderingContext2D {
 						buf[off] = sr;
 						buf[off + 1] = sg;
 						buf[off + 2] = sb;
-						buf[off + 3] = 255;
+						buf[off + 3] = saByte;
 						off += 4;
+					}
+				}
+				return;
+			}
+			if (clipMask && isCopy) {
+				if (
+					IS_LITTLE_ENDIAN &&
+					(buf.byteOffset & 3) === 0 &&
+					(buf.byteLength & 3) === 0
+				) {
+					const u32 = new Uint32Array(
+						buf.buffer,
+						buf.byteOffset,
+						buf.byteLength >>> 2,
+					);
+					const packed =
+						(((saByte & 255) << 24) |
+							((sb & 255) << 16) |
+							((sg & 255) << 8) |
+							(sr & 255)) >>>
+						0;
+					for (let py = yStart; py <= yEnd; py++) {
+						const row = py * cw;
+						for (let px = xStart; px <= xEnd; px++) {
+							const pIdx = row + px;
+							if (clipMask[pIdx] !== 0) u32[pIdx] = packed;
+						}
+					}
+					return;
+				}
+				for (let py = yStart; py <= yEnd; py++) {
+					const row = py * cw;
+					for (let px = xStart; px <= xEnd; px++) {
+						const pIdx = row + px;
+						if (clipMask[pIdx] === 0) continue;
+						const off = pIdx * 4;
+						buf[off] = sr;
+						buf[off + 1] = sg;
+						buf[off + 2] = sb;
+						buf[off + 3] = saByte;
 					}
 				}
 				return;
