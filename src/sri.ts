@@ -107,8 +107,6 @@ function scanToken(
 	)
 		return;
 	let pos = start + 3;
-	if (metadata.charCodeAt(pos) === 45) pos++;
-	if (pos + 4 >= end) return;
 	const d0 = metadata.charCodeAt(pos);
 	const d1 = metadata.charCodeAt(pos + 1);
 	const d2 = metadata.charCodeAt(pos + 2);
