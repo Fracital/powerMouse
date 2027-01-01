@@ -6481,7 +6481,11 @@ export class VirtualCanvasRenderingContext2D {
 				(compOp === 'copy' ||
 					compOp === 'destination-out' ||
 					compOp === 'destination-in' ||
-					compOp === 'lighter') &&
+					compOp === 'lighter' ||
+					compOp === 'destination-over' ||
+					compOp === 'source-in' ||
+					compOp === 'source-out' ||
+					compOp === 'source-atop') &&
 				alpha >= 0 &&
 				alpha <= 1 &&
 				IS_LITTLE_ENDIAN
@@ -10434,6 +10438,115 @@ export class VirtualCanvasRenderingContext2D {
 										nr) >>>
 									0;
 							}
+						}
+					}
+				} else if (compOp === 'destination-over' && u32) {
+					if (srcAlpha > 0) {
+						for (let x = xStart; x <= xEnd; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const dp = u32[pIdx];
+							const da = dp >>> 24;
+							if (da === 255) continue;
+							if (da === 0) {
+								u32[pIdx] = packed;
+							} else {
+								const dstA = da / 255;
+								const wSrc = srcAlpha * (1 - dstA);
+								const outA = wSrc + dstA;
+								const nr = clampByte((r * wSrc + (dp & 255) * dstA) / outA);
+								const ng = clampByte(
+									(g * wSrc + ((dp >>> 8) & 255) * dstA) / outA,
+								);
+								const nb = clampByte(
+									(b * wSrc + ((dp >>> 16) & 255) * dstA) / outA,
+								);
+								u32[pIdx] =
+									((clampByte(outA * 255) << 24) |
+										(nb << 16) |
+										(ng << 8) |
+										nr) >>>
+									0;
+							}
+						}
+					}
+				} else if (compOp === 'source-in' && u32) {
+					if (srcAlpha <= 0) {
+						if (!clipMask) {
+							if (xStart <= xEnd) {
+								u32.fill(0, rowBase + xStart, rowBase + xEnd + 1);
+							}
+						} else {
+							for (let x = xStart; x <= xEnd; x++) {
+								const pIdx = rowBase + x;
+								if (clipMask[pIdx] !== 0) u32[pIdx] = 0;
+							}
+						}
+					} else {
+						const rgb =
+							(((bByte & 255) << 16) |
+								((gByte & 255) << 8) |
+								(rByte & 255)) >>>
+							0;
+						for (let x = xStart; x <= xEnd; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const da = u32[pIdx] >>> 24;
+							if (da === 0) {
+								u32[pIdx] = 0;
+							} else if (da === 255) {
+								u32[pIdx] = packed;
+							} else {
+								const na = clampByte(srcAlpha * da);
+								u32[pIdx] = ((na << 24) | rgb) >>> 0;
+							}
+						}
+					}
+				} else if (compOp === 'source-out' && u32) {
+					if (srcAlpha <= 0) {
+						if (!clipMask) {
+							if (xStart <= xEnd) {
+								u32.fill(0, rowBase + xStart, rowBase + xEnd + 1);
+							}
+						} else {
+							for (let x = xStart; x <= xEnd; x++) {
+								const pIdx = rowBase + x;
+								if (clipMask[pIdx] !== 0) u32[pIdx] = 0;
+							}
+						}
+					} else {
+						const rgb =
+							(((bByte & 255) << 16) |
+								((gByte & 255) << 8) |
+								(rByte & 255)) >>>
+							0;
+						for (let x = xStart; x <= xEnd; x++) {
+							const pIdx = rowBase + x;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const da = u32[pIdx] >>> 24;
+							if (da === 255) {
+								u32[pIdx] = 0;
+							} else if (da === 0) {
+								u32[pIdx] = packed;
+							} else {
+								const na = clampByte(srcAlpha * (1 - da / 255) * 255);
+								u32[pIdx] = ((na << 24) | rgb) >>> 0;
+							}
+						}
+					}
+				} else if (compOp === 'source-atop' && u32) {
+					for (let x = xStart; x <= xEnd; x++) {
+						const pIdx = rowBase + x;
+						if (clipMask && clipMask[pIdx] === 0) continue;
+						const dp = u32[pIdx];
+						const da = dp >>> 24;
+						if (da === 0) {
+							u32[pIdx] = 0;
+						} else if (srcAlpha > 0) {
+							const nr = clampByte(srA + (dp & 255) * invSrcA);
+							const ng = clampByte(sgA + ((dp >>> 8) & 255) * invSrcA);
+							const nb = clampByte(sbA + ((dp >>> 16) & 255) * invSrcA);
+							u32[pIdx] = ((da << 24) | (nb << 16) | (ng << 8) | nr) >>> 0;
 						}
 					}
 				} else if (isTranslucent) {
