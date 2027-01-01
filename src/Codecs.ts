@@ -38,10 +38,27 @@ for (let c = 0; c < 128; c++) {
 	}
 }
 
+const CODEC_URI_NEEDS_ESC_RE = /[^0-9A-Za-z\-_~:]/;
+const CODEC_URI_ESC_RE = /[^0-9A-Za-z\-_~:]/g;
+const NON_ASCII_RE = /[\u0080-\uffff]/;
+
 export function encodeCodecURI(input: string) {
+	const len = input.length;
+	if (len >= 128) {
+		if (!CODEC_URI_NEEDS_ESC_RE.test(input)) return input;
+		return input.replace(CODEC_URI_ESC_RE, (ch) => {
+			const code = ch.charCodeAt(0);
+			if (code < 128) return ASCII_ENC[code]!;
+			return (
+				encodeChar +
+				(code < 256
+					? HEX_CHARS[code >> 4] + HEX_CHARS[code & 15]
+					: 'u' + code.toString(16).padStart(4, '0'))
+			);
+		});
+	}
 	let result = '';
 	let runStart = 0;
-	const len = input.length;
 	for (let i = 0; i < len; i++) {
 		const code = input.charCodeAt(i);
 		if (code < 128) {
@@ -87,9 +104,7 @@ export function decodeCodecURI(uri: string) {
 			const h2 = hexVal(uri.charCodeAt(at + 4));
 			const h3 = hexVal(uri.charCodeAt(at + 5));
 			if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
-				result += String.fromCharCode(
-					(h0 << 12) | (h1 << 8) | (h2 << 4) | h3,
-				);
+				result += String.fromCharCode((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
 				runStart = at + 6;
 				at = uri.indexOf(encodeChar, runStart);
 				continue;
@@ -225,6 +240,7 @@ let b64Encoder: TextEncoder | undefined;
 let b64Decoder: TextDecoder | undefined;
 
 function isAscii(s: string): boolean {
+	if (s.length >= 128) return !NON_ASCII_RE.test(s);
 	for (let i = 0; i < s.length; i++) {
 		if (s.charCodeAt(i) > 0x7f) return false;
 	}
