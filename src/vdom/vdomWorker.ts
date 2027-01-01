@@ -594,13 +594,15 @@ interface PeerPortEntry {
 	port: MessagePortLike;
 }
 
+// eslint-disable-next-line no-control-regex
+const ASCII_CTRL_TEST_RE = /[\x00-\x1f\x7f]/;
+// eslint-disable-next-line no-control-regex
+const ASCII_CTRL_STRIP_RE = /[\x00-\x1f\x7f]+/g;
+
 function stripAsciiControls(raw: string): string {
-	let out = '';
-	for (let i = 0; i < raw.length; i++) {
-		const c = raw.charCodeAt(i);
-		if (c >= 0x20 && c !== 0x7f) out += raw[i];
-	}
-	return out.trimStart();
+	return (
+		ASCII_CTRL_TEST_RE.test(raw) ? raw.replace(ASCII_CTRL_STRIP_RE, '') : raw
+	).trimStart();
 }
 
 const GLOBAL_ENV_ASSIGN_RE = /\bGLOBAL_ENV\s*=/;

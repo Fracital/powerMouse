@@ -1955,26 +1955,11 @@ function hasBridgeRelToken(lower: string, token: string): boolean {
 	return false;
 }
 
+const ATOB_WS_STRIP_RE = /[ \t\n\f\r]+/g;
+
 function fallbackAtob(input: string): string {
 	const raw = String(input);
-	let hasWs = false;
-	for (let i = 0; i < raw.length; i++) {
-		const c = raw.charCodeAt(i);
-		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
-			hasWs = true;
-			break;
-		}
-	}
-	let cleaned = raw;
-	if (hasWs) {
-		cleaned = '';
-		for (let i = 0; i < raw.length; i++) {
-			const c = raw.charCodeAt(i);
-			if (c !== 32 && c !== 9 && c !== 10 && c !== 12 && c !== 13) {
-				cleaned += raw[i];
-			}
-		}
-	}
+	const cleaned = raw.replace(ATOB_WS_STRIP_RE, '');
 	if (cleaned.length % 4 === 1) {
 		throw createBridgeDOMException(
 			'The string to be decoded is not correctly encoded.',
