@@ -4170,11 +4170,23 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 			}
 		}
 		const opts: VirtualHTMLOptionElement[] = [];
-		for (const el of walkElements(this)) {
-			if (el instanceof VirtualHTMLOptionElement || el.localName === 'option') {
-				opts.push(el as VirtualHTMLOptionElement);
+		const collect = (parent: VirtualNode): void => {
+			let child = parent.firstChild;
+			while (child) {
+				if (child.nodeType === 1) {
+					const el = child as VirtualElement;
+					if (
+						el instanceof VirtualHTMLOptionElement ||
+						el.localName === 'option'
+					) {
+						opts.push(el as VirtualHTMLOptionElement);
+					}
+					if (el.firstChild) collect(el);
+				}
+				child = child.nextSibling;
 			}
-		}
+		};
+		collect(this);
 		if (this.isConnected && doc) {
 			this._cachedOptions = opts;
 			this._cachedOptionsVer = doc._layoutMutationVersion;
