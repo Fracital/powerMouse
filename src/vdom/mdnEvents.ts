@@ -90,6 +90,9 @@ export interface VirtualUIEventInit extends VirtualEventInit {
 }
 
 export class VirtualUIEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'UIEvent';
+	}
 	private _view: unknown | null;
 	private _detail: number;
 	private _which: number;
@@ -151,6 +154,9 @@ export interface VirtualMouseEventInit extends VirtualEventModifierInit {
 }
 
 export class VirtualMouseEvent extends VirtualUIEvent {
+	get [Symbol.toStringTag](): string {
+		return 'MouseEvent';
+	}
 	private _screenX: number;
 	private _screenY: number;
 	private _clientX: number;
@@ -366,6 +372,9 @@ export interface VirtualKeyboardEventInit extends VirtualEventModifierInit {
 }
 
 export class VirtualKeyboardEvent extends VirtualUIEvent {
+	get [Symbol.toStringTag](): string {
+		return 'KeyboardEvent';
+	}
 	static readonly DOM_KEY_LOCATION_STANDARD = 0;
 	static readonly DOM_KEY_LOCATION_LEFT = 1;
 	static readonly DOM_KEY_LOCATION_RIGHT = 2;
@@ -507,6 +516,9 @@ export interface VirtualInputEventInit extends VirtualUIEventInit {
 }
 
 export class VirtualInputEvent extends VirtualUIEvent {
+	get [Symbol.toStringTag](): string {
+		return 'InputEvent';
+	}
 	readonly data: string | null;
 	readonly isComposing: boolean;
 	readonly inputType: string;
@@ -537,6 +549,9 @@ export interface VirtualFocusEventInit extends VirtualUIEventInit {
 }
 
 export class VirtualFocusEvent extends VirtualUIEvent {
+	get [Symbol.toStringTag](): string {
+		return 'FocusEvent';
+	}
 	readonly relatedTarget: VirtualEventTarget | null;
 
 	constructor(type: string, init: VirtualFocusEventInit | null = {}) {
@@ -569,6 +584,9 @@ export interface VirtualPointerEventInit extends VirtualMouseEventInit {
 }
 
 export class VirtualPointerEvent extends VirtualMouseEvent {
+	get [Symbol.toStringTag](): string {
+		return 'PointerEvent';
+	}
 	readonly pointerId: number;
 	readonly width: number;
 	readonly height: number;
@@ -632,6 +650,9 @@ export interface VirtualWheelEventInit extends VirtualMouseEventInit {
 }
 
 export class VirtualWheelEvent extends VirtualMouseEvent {
+	get [Symbol.toStringTag](): string {
+		return 'WheelEvent';
+	}
 	static readonly DOM_DELTA_PIXEL = 0;
 	static readonly DOM_DELTA_LINE = 1;
 	static readonly DOM_DELTA_PAGE = 2;
@@ -676,6 +697,9 @@ export interface VirtualMessageEventInit<T = unknown> extends VirtualEventInit {
 }
 
 export class VirtualMessageEvent<T = unknown> extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'MessageEvent';
+	}
 	private _data: T;
 	private _origin: string;
 	private _lastEventId: string;
@@ -747,6 +771,9 @@ export interface VirtualErrorEventInit extends VirtualEventInit {
 }
 
 export class VirtualErrorEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'ErrorEvent';
+	}
 	readonly message: string;
 	readonly filename: string;
 	readonly lineno: number;
@@ -774,6 +801,9 @@ export interface VirtualPromiseRejectionEventInit extends VirtualEventInit {
 }
 
 export class VirtualPromiseRejectionEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'PromiseRejectionEvent';
+	}
 	readonly promise: Promise<unknown>;
 	readonly reason: unknown;
 
@@ -801,6 +831,9 @@ export interface VirtualCloseEventInit extends VirtualEventInit {
 }
 
 export class VirtualCloseEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'CloseEvent';
+	}
 	readonly wasClean: boolean;
 	readonly code: number;
 	readonly reason: string;
@@ -825,6 +858,9 @@ export interface VirtualProgressEventInit extends VirtualEventInit {
 }
 
 export class VirtualProgressEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'ProgressEvent';
+	}
 	readonly lengthComputable: boolean;
 	readonly loaded: number;
 	readonly total: number;
@@ -851,6 +887,9 @@ export interface VirtualStorageEventInit extends VirtualEventInit {
 }
 
 export class VirtualStorageEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'StorageEvent';
+	}
 	private _key: string | null;
 	private _oldValue: string | null;
 	private _newValue: string | null;
@@ -917,6 +956,9 @@ export interface VirtualHashChangeEventInit extends VirtualEventInit {
 }
 
 export class VirtualHashChangeEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'HashChangeEvent';
+	}
 	readonly oldURL: string;
 	readonly newURL: string;
 
@@ -938,6 +980,9 @@ export interface VirtualPopStateEventInit extends VirtualEventInit {
 }
 
 export class VirtualPopStateEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'PopStateEvent';
+	}
 	readonly state: unknown;
 	readonly hasUAVisualTransition: boolean;
 
@@ -958,6 +1003,9 @@ export interface VirtualSubmitEventInit extends VirtualEventInit {
 }
 
 export class VirtualSubmitEvent extends VirtualEvent {
+	get [Symbol.toStringTag](): string {
+		return 'SubmitEvent';
+	}
 	readonly submitter: VirtualElement | null;
 
 	constructor(type: string, init: VirtualSubmitEventInit | null = {}) {
