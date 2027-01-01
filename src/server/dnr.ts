@@ -220,6 +220,15 @@ export const originOf = (url: string): string | null => {
 };
 
 const HOST_PATTERN_RE = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i;
+const HOST_PATTERN_CACHE_MAX = 256;
+interface ParsedHostPattern {
+	scheme: string;
+	wanted: string;
+	wildcard: boolean;
+	base: string;
+}
+const hostPatternCache = new Map<string, ParsedHostPattern | null>();
+
 const stripPortSuffix = (host: string): string => {
 	const len = host.length;
 	let i = len - 1;
@@ -232,6 +241,31 @@ const stripPortSuffix = (host: string): string => {
 		? host.slice(0, i)
 		: host;
 };
+
+function getParsedHostPattern(pattern: string): ParsedHostPattern | null {
+	let entry = hostPatternCache.get(pattern);
+	if (entry !== undefined) return entry;
+	const parsed = HOST_PATTERN_RE.exec(pattern);
+	if (!parsed) {
+		entry = null;
+	} else {
+		const scheme = parsed[1] === '*' ? '*' : parsed[1].toLowerCase();
+		const wanted = stripPortSuffix(parsed[2]).toLowerCase();
+		const wildcard = wanted.startsWith('*.');
+		entry = {
+			scheme,
+			wanted,
+			wildcard,
+			base: wildcard ? wanted.slice(2) : '',
+		};
+	}
+	if (hostPatternCache.size >= HOST_PATTERN_CACHE_MAX) {
+		const oldest = hostPatternCache.keys().next().value;
+		if (oldest !== undefined) hostPatternCache.delete(oldest);
+	}
+	hostPatternCache.set(pattern, entry);
+	return entry;
+}
 
 function matchesAny(patterns: string[], parsed: URL): boolean {
 	for (let i = 0; i < patterns.length; i++)
@@ -251,24 +285,22 @@ export function hostPermissionMatches(pattern: string, url: URL): boolean {
 			proto === 'ftp:' ||
 			proto === 'file:'
 		);
-	const parsed = HOST_PATTERN_RE.exec(pattern);
+	const parsed = getParsedHostPattern(pattern);
 	if (!parsed) return false;
-	const [, scheme, host] = parsed;
 	const protocol = proto.slice(0, -1);
 	// a web scheme's pattern covers its socket scheme (ws for http, wss for https)
 	const effective =
 		protocol === 'ws' ? 'http' : protocol === 'wss' ? 'https' : protocol;
 	if (
-		scheme === '*'
+		parsed.scheme === '*'
 			? effective !== 'http' && effective !== 'https'
-			: scheme.toLowerCase() !== effective
+			: parsed.scheme !== effective
 	)
 		return false;
 	const hostname = url.hostname;
-	const wanted = stripPortSuffix(host).toLowerCase();
-	if (wanted === '*') return true;
-	if (wanted.startsWith('*.')) {
-		const base = wanted.slice(2);
+	if (parsed.wanted === '*') return true;
+	if (parsed.wildcard) {
+		const base = parsed.base;
 		return (
 			hostname === base ||
 			(hostname.length > base.length &&
@@ -276,7 +308,7 @@ export function hostPermissionMatches(pattern: string, url: URL): boolean {
 				hostname.endsWith(base))
 		);
 	}
-	return hostname === wanted;
+	return hostname === parsed.wanted;
 }
 
 /** the Web Store's pages and requests, which Chrome keeps from every extension (webRequest's too) */
