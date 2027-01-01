@@ -169,8 +169,16 @@ export function concat(parts: ArrayLike<number>[]): Uint8Array {
 	return out;
 }
 
+const SCRATCH = new CborBuf();
+
 export function encodeCBOR(value: CBORValue): Uint8Array {
-	const w = new CborBuf();
-	writeValue(w, value);
-	return w.buf.slice(0, w.pos);
+	SCRATCH.pos = 0;
+	try {
+		writeValue(SCRATCH, value);
+		return SCRATCH.buf.slice(0, SCRATCH.pos);
+	} finally {
+		SCRATCH.pos = 0;
+		// Shrink back if a large attestation grew the shared buffer past 64 KiB.
+		if (SCRATCH.buf.length > 65536) SCRATCH.buf = new Uint8Array(512);
+	}
 }
