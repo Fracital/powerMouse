@@ -8,7 +8,7 @@ const apiSrc = fs.readFileSync(
 	path.resolve('src/extensions/runtime/api.ts'),
 	'utf8',
 );
-const apiStart = apiSrc.indexOf('const RGB_RE =');
+const apiStart = apiSrc.indexOf('const HEX_RE =');
 const apiEnd = apiSrc.indexOf('\nfunction imageDataUrl(');
 assert.ok(apiStart >= 0 && apiEnd > apiStart, 'api toArray not found');
 const apiBuilt = esbuild.transformSync(
