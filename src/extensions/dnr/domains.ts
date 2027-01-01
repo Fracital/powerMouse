@@ -38,25 +38,30 @@ export function longestMatchingSubdomain(
 	host: string,
 	domains: string[],
 ): number {
-	if (!host.length) return 0;
-	let end = host.length;
+	const hLen = host.length;
+	if (!hLen) return 0;
+	let end = hLen;
 	while (end > 1 && host.charCodeAt(end - 1) === 0x2e) end--;
-	if (end !== host.length) host = host.slice(0, end);
-	if (domains.length <= 5) {
-		for (let i = 0; i < domains.length; i++)
+	if (end !== hLen) host = host.slice(0, end);
+	const dCount = domains.length;
+	if (dCount <= 5) {
+		for (let i = 0; i < dCount; i++)
 			if (domainIs(host, domains[i])) return domains[i].length;
 		return 0;
 	}
 	let left = 0;
 	for (let position = 0; ; position++) {
 		const subdomain = position === 0 ? host : host.slice(position);
-		let right = domains.length;
+		const subLen = subdomain.length;
+		let right = dCount;
 		while (left + 1 < right) {
 			const middle = left + ((right - left) >> 1);
-			if (compareDomains(domains[middle], subdomain) <= 0) left = middle;
+			const mid = domains[middle];
+			const mLen = mid.length;
+			if (mLen > subLen || (mLen === subLen && mid <= subdomain)) left = middle;
 			else right = middle;
 		}
-		if (domains[left] === subdomain) return subdomain.length;
+		if (domains[left] === subdomain) return subLen;
 		position = host.indexOf('.', position);
 		if (position < 0) break;
 	}
