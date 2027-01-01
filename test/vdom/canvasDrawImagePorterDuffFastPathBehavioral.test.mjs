@@ -48,6 +48,7 @@ test('drawImage 1:1 Porter-Duff u32 fast paths match _blendPixel across empty, o
 	// Rightmost strip remains transparent (sa === 0).
 
 	for (const op of [
+		'copy',
 		'destination-in',
 		'destination-over',
 		'source-in',
@@ -140,6 +141,7 @@ test('drawImage scaled ixLut copy, destination-out, and destination-in u32 fast 
 
 	const cases = [
 		{ op: 'copy', ga: 1, clip: false },
+		{ op: 'copy', ga: 0.5, clip: false },
 		{ op: 'copy', ga: 1, clip: true },
 		{ op: 'destination-out', ga: 1, clip: false },
 		{ op: 'destination-out', ga: 0.5, clip: true },
@@ -268,6 +270,7 @@ test('drawImage rotated copy, destination-out, and lighter u32 fast paths match 
 
 	const cases = [
 		{ op: 'copy', ga: 1, clip: false },
+		{ op: 'copy', ga: 0.5, clip: false },
 		{ op: 'copy', ga: 1, clip: true },
 		{ op: 'destination-out', ga: 1, clip: false },
 		{ op: 'destination-out', ga: 0.5, clip: true },

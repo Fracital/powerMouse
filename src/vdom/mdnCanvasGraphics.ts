@@ -7235,7 +7235,7 @@ export class VirtualCanvasRenderingContext2D {
 		const drawOp = this._state.globalCompositeOperation;
 		if (
 			((drawOp === 'source-over' && globalAlpha > 0 && globalAlpha <= 1) ||
-				(drawOp === 'copy' && globalAlpha === 1 && !clipMask) ||
+				(drawOp === 'copy' && globalAlpha > 0 && globalAlpha <= 1 && !clipMask) ||
 				((drawOp === 'destination-out' ||
 					drawOp === 'lighter' ||
 					drawOp === 'destination-in' ||
@@ -7292,17 +7292,55 @@ export class VirtualCanvasRenderingContext2D {
 				if (srcBuf !== dstBuf) {
 					const copyW = clipX1 - clipX0;
 					if (drawOp === 'copy') {
-						const srcStride = imgW * 4;
-						const dstStride = cw * 4;
-						const rowBytes = copyW * 4;
-						let srcOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
-						let dstOff = (tdy + clipY0) * dstStride + (tdx + clipX0) * 4;
-						for (let row = clipY0; row < clipY1; row++) {
-							dstBuf.set(srcBuf.subarray(srcOff, srcOff + rowBytes), dstOff);
-							srcOff += srcStride;
-							dstOff += dstStride;
+						if (globalAlpha === 1) {
+							const srcStride = imgW * 4;
+							const dstStride = cw * 4;
+							const rowBytes = copyW * 4;
+							let srcOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
+							let dstOff = (tdy + clipY0) * dstStride + (tdx + clipX0) * 4;
+							for (let row = clipY0; row < clipY1; row++) {
+								dstBuf.set(srcBuf.subarray(srcOff, srcOff + rowBytes), dstOff);
+								srcOff += srcStride;
+								dstOff += dstStride;
+							}
+							return;
 						}
-						return;
+						if (
+							IS_LITTLE_ENDIAN &&
+							(srcBuf.byteOffset & 3) === 0 &&
+							(srcBuf.byteLength & 3) === 0 &&
+							(dstBuf.byteOffset & 3) === 0 &&
+							(dstBuf.byteLength & 3) === 0
+						) {
+							const srcU32 = new Uint32Array(
+								srcBuf.buffer,
+								srcBuf.byteOffset,
+								srcBuf.byteLength >>> 2,
+							);
+							const dstU32 = new Uint32Array(
+								dstBuf.buffer,
+								dstBuf.byteOffset,
+								dstBuf.byteLength >>> 2,
+							);
+							let srcRowPx = (sy + clipY0) * imgW + (sx + clipX0);
+							let dstRowPx = (tdy + clipY0) * cw + (tdx + clipX0);
+							for (let row = clipY0; row < clipY1; row++) {
+								for (let col = 0; col < copyW; col++) {
+									const sp = srcU32[srcRowPx + col];
+									const sa = sp >>> 24;
+									if (sa === 0) {
+										dstU32[dstRowPx + col] = 0;
+									} else {
+										const na = clampByte((sa / 255) * globalAlpha * 255);
+										dstU32[dstRowPx + col] =
+											((na << 24) | (sp & 0x00ffffff)) >>> 0;
+									}
+								}
+								srcRowPx += imgW;
+								dstRowPx += cw;
+							}
+							return;
+						}
 					}
 					if (
 						IS_LITTLE_ENDIAN &&
@@ -8066,7 +8104,7 @@ export class VirtualCanvasRenderingContext2D {
 		const dstBufScaled = this.canvas.getPixelBuffer();
 		if (
 			((drawOp === 'source-over' && globalAlpha > 0 && globalAlpha <= 1) ||
-				(drawOp === 'copy' && globalAlpha === 1) ||
+				(drawOp === 'copy' && globalAlpha > 0 && globalAlpha <= 1) ||
 				((drawOp === 'destination-out' ||
 					drawOp === 'destination-in' ||
 					drawOp === 'lighter' ||
@@ -8739,18 +8777,43 @@ export class VirtualCanvasRenderingContext2D {
 					return;
 				}
 				if (drawOp === 'copy') {
-					for (let py = minY; py <= maxY; py++) {
-						const v = (py + 0.5 - tdy) / tdh;
-						if (v < 0 || v >= 1) continue;
-						const iy = Math.floor(sy + v * sh);
-						if (iy < 0 || iy >= imgH) continue;
-						const srcRowPx = iy * imgW;
-						const dstRowPx = py * cw + minX;
-						for (let col = 0; col < spanW; col++) {
-							if (clipMask && clipMask[dstRowPx + col] === 0) continue;
-							const ix = ixLut[col];
-							if (ix < 0) continue;
-							dstU32[dstRowPx + col] = srcU32[srcRowPx + ix];
+					if (globalAlpha === 1) {
+						for (let py = minY; py <= maxY; py++) {
+							const v = (py + 0.5 - tdy) / tdh;
+							if (v < 0 || v >= 1) continue;
+							const iy = Math.floor(sy + v * sh);
+							if (iy < 0 || iy >= imgH) continue;
+							const srcRowPx = iy * imgW;
+							const dstRowPx = py * cw + minX;
+							for (let col = 0; col < spanW; col++) {
+								if (clipMask && clipMask[dstRowPx + col] === 0) continue;
+								const ix = ixLut[col];
+								if (ix < 0) continue;
+								dstU32[dstRowPx + col] = srcU32[srcRowPx + ix];
+							}
+						}
+					} else {
+						for (let py = minY; py <= maxY; py++) {
+							const v = (py + 0.5 - tdy) / tdh;
+							if (v < 0 || v >= 1) continue;
+							const iy = Math.floor(sy + v * sh);
+							if (iy < 0 || iy >= imgH) continue;
+							const srcRowPx = iy * imgW;
+							const dstRowPx = py * cw + minX;
+							for (let col = 0; col < spanW; col++) {
+								if (clipMask && clipMask[dstRowPx + col] === 0) continue;
+								const ix = ixLut[col];
+								if (ix < 0) continue;
+								const sp = srcU32[srcRowPx + ix];
+								const sa = sp >>> 24;
+								if (sa === 0) {
+									dstU32[dstRowPx + col] = 0;
+								} else {
+									const na = clampByte((sa / 255) * globalAlpha * 255);
+									dstU32[dstRowPx + col] =
+										((na << 24) | (sp & 0x00ffffff)) >>> 0;
+								}
+							}
 						}
 					}
 					return;
@@ -8956,7 +9019,7 @@ export class VirtualCanvasRenderingContext2D {
 
 		if (
 			((drawOp === 'source-over' && globalAlpha > 0 && globalAlpha <= 1) ||
-				(drawOp === 'copy' && globalAlpha === 1) ||
+				(drawOp === 'copy' && globalAlpha > 0 && globalAlpha <= 1) ||
 				((drawOp === 'destination-out' ||
 					drawOp === 'lighter' ||
 					drawOp === 'destination-in' ||
@@ -9003,23 +9066,52 @@ export class VirtualCanvasRenderingContext2D {
 			const invDw = 1 / dw;
 			const invDh = 1 / dh;
 			if (drawOp === 'copy') {
-				for (let py = minY; py <= maxY; py++) {
-					const ty = py + 0.5;
-					const rowOff = py * cw;
-					const cty = ic * ty;
-					const dty = id * ty;
-					for (let px = minX; px <= maxX; px++) {
-						const pIdx = rowOff + px;
-						if (clipMask && clipMask[pIdx] === 0) continue;
-						const tx = px + 0.5;
-						const u = (ia * tx + cty + ie - dx) * invDw;
-						if (u < 0 || u >= 1) continue;
-						const v = (ib * tx + dty + if_ - dy) * invDh;
-						if (v < 0 || v >= 1) continue;
-						const ix = Math.floor(sx + u * sw);
-						const iy = Math.floor(sy + v * sh);
-						if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
-						dstU32[pIdx] = srcU32[iy * imgW + ix];
+				if (globalAlpha === 1) {
+					for (let py = minY; py <= maxY; py++) {
+						const ty = py + 0.5;
+						const rowOff = py * cw;
+						const cty = ic * ty;
+						const dty = id * ty;
+						for (let px = minX; px <= maxX; px++) {
+							const pIdx = rowOff + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const tx = px + 0.5;
+							const u = (ia * tx + cty + ie - dx) * invDw;
+							if (u < 0 || u >= 1) continue;
+							const v = (ib * tx + dty + if_ - dy) * invDh;
+							if (v < 0 || v >= 1) continue;
+							const ix = Math.floor(sx + u * sw);
+							const iy = Math.floor(sy + v * sh);
+							if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
+							dstU32[pIdx] = srcU32[iy * imgW + ix];
+						}
+					}
+				} else {
+					for (let py = minY; py <= maxY; py++) {
+						const ty = py + 0.5;
+						const rowOff = py * cw;
+						const cty = ic * ty;
+						const dty = id * ty;
+						for (let px = minX; px <= maxX; px++) {
+							const pIdx = rowOff + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const tx = px + 0.5;
+							const u = (ia * tx + cty + ie - dx) * invDw;
+							if (u < 0 || u >= 1) continue;
+							const v = (ib * tx + dty + if_ - dy) * invDh;
+							if (v < 0 || v >= 1) continue;
+							const ix = Math.floor(sx + u * sw);
+							const iy = Math.floor(sy + v * sh);
+							if (ix < 0 || ix >= imgW || iy < 0 || iy >= imgH) continue;
+							const sp = srcU32[iy * imgW + ix];
+							const sa = sp >>> 24;
+							if (sa === 0) {
+								dstU32[pIdx] = 0;
+							} else {
+								const na = clampByte((sa / 255) * globalAlpha * 255);
+								dstU32[pIdx] = ((na << 24) | (sp & 0x00ffffff)) >>> 0;
+							}
+						}
 					}
 				}
 				return;
