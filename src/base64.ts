@@ -28,9 +28,22 @@ function getAlphabetPairs(): string[] {
 	return pairs;
 }
 
+const NODE_BUFFER_MIN_LEN = 1024;
+const NODE_BUFFER =
+	typeof Buffer === 'function' && typeof Buffer.from === 'function'
+		? Buffer
+		: null;
+
 export function encodeBase64(bytes: Uint8Array): string {
 	const len = bytes.length;
 	if (len === 0) return '';
+	if (len >= NODE_BUFFER_MIN_LEN && NODE_BUFFER !== null) {
+		return NODE_BUFFER.from(
+			bytes.buffer,
+			bytes.byteOffset,
+			len,
+		).toString('base64');
+	}
 	const rem = len % 3;
 	const full = len - rem;
 	if (len <= 48) {
@@ -87,6 +100,12 @@ export function encodeBase64(bytes: Uint8Array): string {
 }
 
 export function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
+	if (text.length >= NODE_BUFFER_MIN_LEN && NODE_BUFFER !== null) {
+		const buf = NODE_BUFFER.from(text, 'base64');
+		const out = new Uint8Array(buf.byteLength);
+		out.set(buf);
+		return out;
+	}
 	let end = text.length;
 	while (end > 0 && text.charCodeAt(end - 1) === 61) end--;
 	const bytes = new Uint8Array(Math.floor((end * 3) / 4));
