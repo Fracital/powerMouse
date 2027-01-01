@@ -11016,6 +11016,51 @@ export class VirtualDocument extends VirtualNode {
 		return nodeResolver ?? null;
 	}
 
+	createCDATASection(data: string): {
+		nodeType: 4;
+		nodeName: '#cdata-section';
+		data: string;
+		nodeValue: string;
+		textContent: string;
+		length: number;
+		ownerDocument: VirtualDocument;
+	} {
+		if (!this._isXML) {
+			throw createDOMException(
+				"Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.",
+				'NotSupportedError',
+			);
+		}
+		const d = String(data);
+		if (d.includes(']]>')) {
+			throw createDOMException(
+				"Failed to execute 'createCDATASection' on 'Document': String contains the ']]>' sequence.",
+				'InvalidCharacterError',
+			);
+		}
+		return {
+			nodeType: 4 as const,
+			nodeName: '#cdata-section' as const,
+			data: d,
+			get nodeValue(): string {
+				return this.data;
+			},
+			set nodeValue(v: string) {
+				this.data = String(v ?? '');
+			},
+			get textContent(): string {
+				return this.data;
+			},
+			set textContent(v: string) {
+				this.data = String(v ?? '');
+			},
+			get length(): number {
+				return this.data.length;
+			},
+			ownerDocument: this,
+		};
+	}
+
 	createMutationObserver(
 		callback: VirtualMutationCallback,
 	): VirtualMutationObserver {
