@@ -70,6 +70,7 @@ function styleRoute(url: StompURL): RouteImport {
 	// routes
 	let base: string | undefined;
 	let seenBinary: Map<string, string | null> | undefined;
+	let seenStyle: Map<string, string | null> | undefined;
 	let lastKind = -1;
 	let lastText: string | undefined;
 	let lastResult: string | null | undefined;
@@ -78,6 +79,9 @@ function styleRoute(url: StompURL): RouteImport {
 		const isStyle = kind === ROUTE_STYLE || kind === ROUTE_IMPORT;
 		if (!isStyle && seenBinary) {
 			const hit = seenBinary.get(text);
+			if (hit !== undefined) return hit;
+		} else if (kind === ROUTE_STYLE && seenStyle) {
+			const hit = seenStyle.get(text);
 			if (hit !== undefined) return hit;
 		}
 		let result: string | null;
@@ -119,6 +123,14 @@ function styleRoute(url: StompURL): RouteImport {
 						seenBinary.set(lastText, lastResult!);
 				}
 				seenBinary.set(text, result);
+			}
+		} else if (kind === ROUTE_STYLE) {
+			if (lastText !== undefined) {
+				if (!seenStyle) {
+					seenStyle = new Map();
+					if (lastKind === ROUTE_STYLE) seenStyle.set(lastText, lastResult!);
+				}
+				seenStyle.set(text, result);
 			}
 		}
 		lastKind = kind;
