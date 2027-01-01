@@ -12,6 +12,7 @@
  *    10 = pong
  */
 
+import { decodeBase64 } from '../base64';
 import type { WsHandoffFrame, WsHandoffPayload } from '../edgeBundleWire';
 import type { StreamMessage } from '../transport/messages';
 
@@ -121,7 +122,15 @@ export class HandoffWireStreamDecoder {
 	}
 }
 
+const B64_VALID_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
 function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+	if (b64.length % 4 === 0 && B64_VALID_RE.test(b64)) {
+		const out = decodeBase64(b64);
+		return out.byteOffset === 0 && out.byteLength === out.buffer.byteLength
+			? out.buffer
+			: out.slice().buffer;
+	}
 	if (typeof atob === 'function') {
 		try {
 			const bin = atob(b64);

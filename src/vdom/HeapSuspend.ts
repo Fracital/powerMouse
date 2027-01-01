@@ -18,6 +18,7 @@
  *    DOM node references, event listeners, and pending timers.
  */
 
+import { decodeBase64 } from '../base64';
 import { liftScopesWithRust } from './js2wasmLoader';
 import {
 	VirtualDocument,
@@ -250,12 +251,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function base64ToBytes(b64: string): Uint8Array {
-	const binary = globalThis.atob(b64);
-	const out = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) {
-		out[i] = binary.charCodeAt(i);
-	}
-	return out;
+	return decodeBase64(b64);
 }
 
 /**
