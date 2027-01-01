@@ -289,6 +289,14 @@ test('drawImage rotated copy, destination-out, and lighter u32 fast paths match 
 		{ op: 'destination-atop', ga: 0.5, clip: true },
 		{ op: 'xor', ga: 1, clip: false },
 		{ op: 'xor', ga: 0.5, clip: true },
+		{ op: 'screen', ga: 1, clip: false },
+		{ op: 'screen', ga: 0.5, clip: true },
+		{ op: 'darken', ga: 1, clip: false },
+		{ op: 'darken', ga: 0.5, clip: true },
+		{ op: 'lighten', ga: 1, clip: false },
+		{ op: 'lighten', ga: 0.5, clip: true },
+		{ op: 'overlay', ga: 1, clip: false },
+		{ op: 'overlay', ga: 0.5, clip: true },
 	];
 
 	for (const tc of cases) {

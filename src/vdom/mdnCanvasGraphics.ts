@@ -8966,7 +8966,11 @@ export class VirtualCanvasRenderingContext2D {
 					drawOp === 'source-atop' ||
 					drawOp === 'destination-atop' ||
 					drawOp === 'xor' ||
-					drawOp === 'multiply') &&
+					drawOp === 'multiply' ||
+					drawOp === 'screen' ||
+					drawOp === 'darken' ||
+					drawOp === 'lighten' ||
+					drawOp === 'overlay') &&
 					globalAlpha > 0 &&
 					globalAlpha <= 1)) &&
 			IS_LITTLE_ENDIAN &&
@@ -9374,7 +9378,13 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				return;
 			}
-			if (drawOp === 'multiply') {
+			if (
+				drawOp === 'multiply' ||
+				drawOp === 'screen' ||
+				drawOp === 'darken' ||
+				drawOp === 'lighten' ||
+				drawOp === 'overlay'
+			) {
 				for (let py = minY; py <= maxY; py++) {
 					const ty = py + 0.5;
 					const rowOff = py * cw;
@@ -9411,9 +9421,39 @@ export class VirtualCanvasRenderingContext2D {
 						const dr = dp & 255;
 						const dg = (dp >>> 8) & 255;
 						const db = (dp >>> 16) & 255;
-						const br = (sr * dr) / 255;
-						const bg = (sg * dg) / 255;
-						const bb = (sb * db) / 255;
+						let br: number;
+						let bg: number;
+						let bb: number;
+						if (drawOp === 'multiply') {
+							br = (sr * dr) / 255;
+							bg = (sg * dg) / 255;
+							bb = (sb * db) / 255;
+						} else if (drawOp === 'screen') {
+							br = 255 - ((255 - sr) * (255 - dr)) / 255;
+							bg = 255 - ((255 - sg) * (255 - dg)) / 255;
+							bb = 255 - ((255 - sb) * (255 - db)) / 255;
+						} else if (drawOp === 'darken') {
+							br = dr < sr ? dr : sr;
+							bg = dg < sg ? dg : sg;
+							bb = db < sb ? db : sb;
+						} else if (drawOp === 'lighten') {
+							br = dr > sr ? dr : sr;
+							bg = dg > sg ? dg : sg;
+							bb = db > sb ? db : sb;
+						} else {
+							br =
+								dr <= 127.5
+									? (2 * dr * sr) / 255
+									: 255 - (2 * (255 - dr) * (255 - sr)) / 255;
+							bg =
+								dg <= 127.5
+									? (2 * dg * sg) / 255
+									: 255 - (2 * (255 - dg) * (255 - sg)) / 255;
+							bb =
+								db <= 127.5
+									? (2 * db * sb) / 255
+									: 255 - (2 * (255 - db) * (255 - sb)) / 255;
+						}
 						const invSrcA = 1 - srcA;
 						if (da === 255) {
 							const r = clampByte(invSrcA * dr + srcA * br);
