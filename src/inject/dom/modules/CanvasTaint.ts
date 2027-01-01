@@ -162,6 +162,45 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 			return kind;
 		};
 
+		const canonicalOriginEnd = (url: string): number => {
+			const len = url.length;
+			let hostStart = 0;
+			if (
+				len > 8 &&
+				url.charCodeAt(0) === 104 &&
+				url.charCodeAt(1) === 116 &&
+				url.charCodeAt(2) === 116 &&
+				url.charCodeAt(3) === 112
+			) {
+				if (
+					url.charCodeAt(4) === 115 &&
+					url.charCodeAt(5) === 58 &&
+					url.charCodeAt(6) === 47 &&
+					url.charCodeAt(7) === 47
+				)
+					hostStart = 8;
+				else if (
+					url.charCodeAt(4) === 58 &&
+					url.charCodeAt(5) === 47 &&
+					url.charCodeAt(6) === 47
+				)
+					hostStart = 7;
+			}
+			if (!hostStart) return -1;
+			let end = hostStart;
+			let lastDot = hostStart - 1;
+			while (end < len) {
+				const c = url.charCodeAt(end);
+				if (c === 47 || c === 63 || c === 35) break;
+				if (c === 46) lastDot = end;
+				else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45))
+					return -1;
+				end++;
+			}
+			if (end <= hostStart || lastDot + 1 >= end) return -1;
+			const tld0 = url.charCodeAt(lastDot + 1);
+			return tld0 >= 97 && tld0 <= 122 ? end : -1;
+		};
 		const own = () => (client.opaqueRequests ? 'null' : client.url.url.origin);
 		/** whether a loaded URL (as the browser has it) is another origin's */
 		const crossOrigin = (loaded: string): boolean => {
@@ -174,6 +213,15 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 				? blobLoads.get(loaded)
 				: (unrouteURL(client, loaded) ?? loaded);
 			if (real === undefined || real.startsWith('blob:')) return false;
+			const end = canonicalOriginEnd(real);
+			if (end > 0) {
+				const selfOrigin = own();
+				if (selfOrigin.length !== end) return true;
+				for (let i = 0; i < end; i++) {
+					if (real.charCodeAt(i) !== selfOrigin.charCodeAt(i)) return true;
+				}
+				return false;
+			}
 			try {
 				const origin = new URL(real).origin;
 				return origin !== own();
