@@ -265,9 +265,11 @@ function writeBytesRaw(bytes: Uint8Array): void {
 	wPos += bytes.length;
 }
 
+let internEnabled = true;
+
 function writeStringInterned(s: string): void {
 	const len = s.length;
-	if (len <= MAX_INTERNED_STRING_LEN) {
+	if (internEnabled && len <= MAX_INTERNED_STRING_LEN) {
 		const existing = sharedStrings.get(s);
 		if (existing !== undefined) {
 			writeU8(TAG.STRING_REF);
@@ -764,10 +766,23 @@ export function encodeWireFrame(
 		return frame.buffer;
 	}
 
-	sharedStrings.clear();
+	if (internEnabled) sharedStrings.clear();
 	wPos = WIRE_HEADER_BYTES;
 	try {
-		writeValue(payload);
+		if (
+			payload !== null &&
+			typeof payload === 'object' &&
+			!Array.isArray(payload) &&
+			(Object.getPrototypeOf(payload) === Object.prototype ||
+				Object.getPrototypeOf(payload) === null)
+		) {
+			internEnabled = false;
+			writeValue(payload, 0);
+		} else {
+			internEnabled = true;
+			sharedStrings.clear();
+			writeValue(payload, 0);
+		}
 
 		const totalLen = wPos;
 		const rawLen = totalLen - WIRE_HEADER_BYTES;
