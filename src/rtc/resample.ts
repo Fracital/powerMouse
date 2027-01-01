@@ -71,11 +71,18 @@ export class Resampler {
 				grown.set(plane.subarray(0, this.#length));
 				return grown;
 			});
-		for (let channel = 0; channel < channels; channel++)
-			this.#held[channel].set(
-				input.subarray(channel * frames, (channel + 1) * frames),
-				this.#length,
-			);
+		for (let channel = 0; channel < channels; channel++) {
+			const plane = this.#held[channel];
+			const srcOffset = channel * frames;
+			if (srcOffset === 0 && input.length === frames) {
+				plane.set(input, this.#length);
+			} else {
+				const dstOffset = this.#length;
+				for (let i = 0; i < frames; i++) {
+					plane[dstOffset + i] = input[srcOffset + i];
+				}
+			}
+		}
 		this.#length += frames;
 		const step = this.#step;
 		const table = this.#table;
@@ -87,9 +94,9 @@ export class Resampler {
 			at += step;
 		}
 		const out = new Float32Array(made * channels);
-		for (let channel = 0; channel < channels; channel++) {
-			const held = this.#held[channel];
-			const outOffset = channel * made;
+		if (channels === 2) {
+			const held0 = this.#held[0];
+			const held1 = this.#held[1];
 			let position = this.#at;
 			for (let index = 0; index < made; index++, position += step) {
 				const base = Math.floor(position);
@@ -100,36 +107,102 @@ export class Resampler {
 				const high = low + TAPS;
 				const first = base - (HALF - 1);
 				if (mix === 0) {
-					let sum = 0;
+					let sum0 = 0;
+					let sum1 = 0;
 					for (let tap = 0; tap < TAPS; tap += 4) {
-						sum +=
-							held[first + tap] * table[low + tap] +
-							held[first + tap + 1] * table[low + tap + 1] +
-							held[first + tap + 2] * table[low + tap + 2] +
-							held[first + tap + 3] * table[low + tap + 3];
+						const l0 = table[low + tap];
+						const l1 = table[low + tap + 1];
+						const l2 = table[low + tap + 2];
+						const l3 = table[low + tap + 3];
+						sum0 +=
+							held0[first + tap] * l0 +
+							held0[first + tap + 1] * l1 +
+							held0[first + tap + 2] * l2 +
+							held0[first + tap + 3] * l3;
+						sum1 +=
+							held1[first + tap] * l0 +
+							held1[first + tap + 1] * l1 +
+							held1[first + tap + 2] * l2 +
+							held1[first + tap + 3] * l3;
 					}
-					out[outOffset + index] = sum;
+					out[index] = sum0;
+					out[made + index] = sum1;
 					continue;
 				}
-				let lowSum = 0;
-				let highSum = 0;
+				let lowSum0 = 0;
+				let highSum0 = 0;
+				let lowSum1 = 0;
+				let highSum1 = 0;
 				for (let tap = 0; tap < TAPS; tap += 4) {
-					const s0 = held[first + tap];
-					const s1 = held[first + tap + 1];
-					const s2 = held[first + tap + 2];
-					const s3 = held[first + tap + 3];
-					lowSum +=
-						s0 * table[low + tap] +
-						s1 * table[low + tap + 1] +
-						s2 * table[low + tap + 2] +
-						s3 * table[low + tap + 3];
-					highSum +=
-						s0 * table[high + tap] +
-						s1 * table[high + tap + 1] +
-						s2 * table[high + tap + 2] +
-						s3 * table[high + tap + 3];
+					const l0 = table[low + tap];
+					const l1 = table[low + tap + 1];
+					const l2 = table[low + tap + 2];
+					const l3 = table[low + tap + 3];
+					const h0 = table[high + tap];
+					const h1 = table[high + tap + 1];
+					const h2 = table[high + tap + 2];
+					const h3 = table[high + tap + 3];
+					const a0 = held0[first + tap];
+					const a1 = held0[first + tap + 1];
+					const a2 = held0[first + tap + 2];
+					const a3 = held0[first + tap + 3];
+					lowSum0 += a0 * l0 + a1 * l1 + a2 * l2 + a3 * l3;
+					highSum0 += a0 * h0 + a1 * h1 + a2 * h2 + a3 * h3;
+					const b0 = held1[first + tap];
+					const b1 = held1[first + tap + 1];
+					const b2 = held1[first + tap + 2];
+					const b3 = held1[first + tap + 3];
+					lowSum1 += b0 * l0 + b1 * l1 + b2 * l2 + b3 * l3;
+					highSum1 += b0 * h0 + b1 * h1 + b2 * h2 + b3 * h3;
 				}
-				out[outOffset + index] = lowSum + (highSum - lowSum) * mix;
+				out[index] = lowSum0 + (highSum0 - lowSum0) * mix;
+				out[made + index] = lowSum1 + (highSum1 - lowSum1) * mix;
+			}
+		} else {
+			for (let channel = 0; channel < channels; channel++) {
+				const held = this.#held[channel];
+				const outOffset = channel * made;
+				let position = this.#at;
+				for (let index = 0; index < made; index++, position += step) {
+					const base = Math.floor(position);
+					const place = (position - base) * FRACTIONS;
+					const fraction = Math.floor(place);
+					const mix = place - fraction;
+					const low = fraction * TAPS;
+					const high = low + TAPS;
+					const first = base - (HALF - 1);
+					if (mix === 0) {
+						let sum = 0;
+						for (let tap = 0; tap < TAPS; tap += 4) {
+							sum +=
+								held[first + tap] * table[low + tap] +
+								held[first + tap + 1] * table[low + tap + 1] +
+								held[first + tap + 2] * table[low + tap + 2] +
+								held[first + tap + 3] * table[low + tap + 3];
+						}
+						out[outOffset + index] = sum;
+						continue;
+					}
+					let lowSum = 0;
+					let highSum = 0;
+					for (let tap = 0; tap < TAPS; tap += 4) {
+						const s0 = held[first + tap];
+						const s1 = held[first + tap + 1];
+						const s2 = held[first + tap + 2];
+						const s3 = held[first + tap + 3];
+						lowSum +=
+							s0 * table[low + tap] +
+							s1 * table[low + tap + 1] +
+							s2 * table[low + tap + 2] +
+							s3 * table[low + tap + 3];
+						highSum +=
+							s0 * table[high + tap] +
+							s1 * table[high + tap + 1] +
+							s2 * table[high + tap + 2] +
+							s3 * table[high + tap + 3];
+					}
+					out[outOffset + index] = lowSum + (highSum - lowSum) * mix;
+				}
 			}
 		}
 		// what the next output needs is kept
