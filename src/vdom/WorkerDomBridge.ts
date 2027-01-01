@@ -3,6 +3,7 @@
 // real-world website scripts can execute inside VdomWorkerRuntime without
 // touching host globals. Zero side effects on module import.
 
+import { fastCanonicalOrigin } from '../urlShape';
 import { lowerCompartmentScript } from '../realm/compartmentLowerer';
 import { VirtualCookieJar } from '../realm/environment';
 import { VirtualFileReader, VirtualSelection } from '../realm/mdnWave3Platform';
@@ -11085,6 +11086,56 @@ export function installWorkerDomGlobals(
 		}
 		return null;
 	};
+	const resolveImageUrl = (raw: string): string => {
+		const len = raw.length;
+		if (len > 0 && raw.charCodeAt(0) === 47) {
+			if (len === 1 || raw.charCodeAt(1) !== 47) {
+				let clean = true;
+				for (let i = 1; i < len; i++) {
+					const c = raw.charCodeAt(i);
+					if (
+						c <= 32 ||
+						c >= 127 ||
+						c === 34 ||
+						c === 60 ||
+						c === 62 ||
+						c === 92 ||
+						c === 96 ||
+						c === 123 ||
+						c === 125
+					) {
+						clean = false;
+						break;
+					}
+					if (
+						c === 46 &&
+						raw.charCodeAt(i - 1) === 47 &&
+						(i + 1 === len ||
+							raw.charCodeAt(i + 1) === 47 ||
+							raw.charCodeAt(i + 1) === 63 ||
+							raw.charCodeAt(i + 1) === 35 ||
+							(raw.charCodeAt(i + 1) === 46 &&
+								(i + 2 === len ||
+									raw.charCodeAt(i + 2) === 47 ||
+									raw.charCodeAt(i + 2) === 63 ||
+									raw.charCodeAt(i + 2) === 35)))
+					) {
+						clean = false;
+						break;
+					}
+				}
+				if (clean) {
+					const origin = fastCanonicalOrigin(currentUrl);
+					if (origin !== null) return origin + raw;
+				}
+			}
+		}
+		try {
+			return new URL(raw, currentUrl).href;
+		} catch {
+			return raw;
+		}
+	};
 	const startImageLoad = (el: VirtualElement, rawSrc: string): void => {
 		hostImageSyncedStates.delete(el);
 		let state = imageLoadStates.get(el);
@@ -11132,11 +11183,7 @@ export function installWorkerDomGlobals(
 			currentUrl &&
 			currentUrl !== 'about:blank'
 		) {
-			try {
-				resolvedUrl = new URL(trimmed, currentUrl).href;
-			} catch {
-				resolvedUrl = trimmed;
-			}
+			resolvedUrl = resolveImageUrl(trimmed);
 		}
 		closeOldBitmap();
 		state.complete = false;
@@ -11342,11 +11389,7 @@ export function installWorkerDomGlobals(
 				) {
 					return raw;
 				}
-				try {
-					return new URL(raw, currentUrl).href;
-				} catch {
-					return raw;
-				}
+				return resolveImageUrl(raw);
 			},
 			set(this: VirtualElement, value: string) {
 				const str = String(value);
