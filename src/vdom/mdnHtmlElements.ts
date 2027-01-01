@@ -7551,6 +7551,20 @@ export class VirtualHTMLBaseElement extends VirtualHTMLElement {
 	}
 }
 
+export class VirtualHTMLTitleElement extends VirtualHTMLElement {
+	get [Symbol.toStringTag](): string {
+		return 'HTMLTitleElement';
+	}
+
+	get text(): string {
+		return this.textContent ?? '';
+	}
+
+	set text(value: string) {
+		this.textContent = value === null || value === undefined ? '' : String(value);
+	}
+}
+
 export function createHtmlElementForTag(
 	doc: VirtualDocument,
 	tagName: string,
@@ -7560,6 +7574,8 @@ export function createHtmlElementForTag(
 	const lower = tagName.toLowerCase();
 
 	switch (lower) {
+		case 'title':
+			return new VirtualHTMLTitleElement(doc, id, lower);
 		case 'base':
 			return new VirtualHTMLBaseElement(doc, id, lower);
 		case 'a':
