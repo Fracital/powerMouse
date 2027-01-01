@@ -8011,11 +8011,21 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					_declarative: this._vdomShadowRoot._declarative,
 				});
 				const srKids = this._vdomShadowRoot._childNodes;
-				for (let i = 0; i < srKids.length; i++) {
-					clonedSr._insertBeforeInternal(
-						srKids[i]._cloneNodeInternal(true),
-						null,
-					);
+				if (srKids.length > 0) {
+					const srChildren = clonedSr._ensureChildNodes();
+					let srPrev: VirtualNode | null = null;
+					for (let i = 0; i < srKids.length; i++) {
+						const srChild = srKids[i]._cloneNodeInternal(true);
+						srChild._parentNode = clonedSr;
+						srChild._prevSibling = srPrev;
+						srChild._nextSibling = null;
+						srChild._childIndex = i;
+						if (srPrev) srPrev._nextSibling = srChild;
+						srChildren.push(srChild);
+						srPrev = srChild;
+					}
+					clonedSr._childListVer++;
+					clonedSr._ownStyleVer++;
 				}
 			}
 			if (this.localName === 'template' && this.content && clone.content) {
@@ -8036,9 +8046,20 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 					const prevSkip = ownerDoc._skipDetachedRegister;
 					ownerDoc._skipDetachedRegister = true;
 					try {
+						const children = clone._ensureChildNodes();
+						let prev: VirtualNode | null = null;
 						for (let i = 0; i < kids.length; i++) {
-							clone._insertBeforeInternal(kids[i]._cloneNodeInternal(true), null);
+							const child = kids[i]._cloneNodeInternal(true);
+							child._parentNode = clone;
+							child._prevSibling = prev;
+							child._nextSibling = null;
+							child._childIndex = i;
+							if (prev) prev._nextSibling = child;
+							children.push(child);
+							prev = child;
 						}
+						clone._childListVer++;
+						clone._ownStyleVer++;
 					} finally {
 						ownerDoc._skipDetachedRegister = prevSkip;
 					}
