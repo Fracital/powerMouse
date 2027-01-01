@@ -38,6 +38,9 @@ opt-level = 3
 [profile.release.package.edits]
 opt-level = 3
 
+[profile.release.package.codec]
+opt-level = 3
+
 # str0m-rust-crypto 0.7.0 as published, minus dimpl's `rcgen` feature: it
 # generates the DTLS certificate with rcgen on aws-lc-rs (C, no wasm build);
 # the WebRTC worker generates the certificate with WebCrypto instead and
