@@ -11343,6 +11343,66 @@ function querySelectorIn(
 						}
 						return null;
 					}
+					if (doc._attrQueryCache.size < 256) {
+						const docKids = doc._childNodes;
+						const out: VirtualElement[] = [];
+						const useScratch = !queryScratchInUse;
+						const stack = useScratch ? queryScratchStack : [];
+						if (useScratch) queryScratchInUse = true;
+						const attrName = attr.name;
+						const attrVal = attr.operator === '=' ? attr.value : null;
+						try {
+							for (let i = docKids.length - 1; i >= 0; i--) {
+								const c = docKids[i];
+								if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
+									stack.push(c as VirtualElement);
+							}
+							while (stack.length > 0) {
+								const el = stack.pop()!;
+								const rawAttrs = (
+									el as unknown as { attrs: Map<string, string> | null }
+								).attrs;
+								if (rawAttrs !== null) {
+									const cur = rawAttrs.get(attrName);
+									if (cur !== undefined && (attrVal === null || cur === attrVal)) {
+										out.push(el);
+									}
+								}
+								const children = el._childNodes;
+								for (let i = children.length - 1; i >= 0; i--) {
+									const c = children[i];
+									if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+										stack.push(c as VirtualElement);
+									}
+								}
+							}
+						} finally {
+							if (useScratch) {
+								stack.length = 0;
+								queryScratchInUse = false;
+							}
+						}
+						doc._attrQueryCache.set(attrKey, out);
+						doc._attrQueryNames.add(attrName);
+						const tag = subject.tag;
+						if (root instanceof VirtualDocument) {
+							if (tag === null) return out.length > 0 ? out[0] : null;
+							for (let i = 0; i < out.length; i++) {
+								if (out[i].localName === tag) return out[i];
+							}
+							return null;
+						}
+						for (let i = 0; i < out.length; i++) {
+							const el = out[i];
+							if (
+								(tag === null || el.localName === tag) &&
+								isStrictDescendant(root, el)
+							) {
+								return el;
+							}
+						}
+						return null;
+					}
 				}
 			}
 		}
