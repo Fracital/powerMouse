@@ -35,22 +35,27 @@ export class VirtualAudioRtcDOMException extends Error {
 export interface VirtualAudioRtcEventInit {
 	bubbles?: boolean;
 	cancelable?: boolean;
+	composed?: boolean;
 }
 
 export class VirtualAudioRtcEvent {
 	readonly type: string;
 	readonly bubbles: boolean;
 	readonly cancelable: boolean;
+	readonly composed: boolean;
+	readonly isTrusted: boolean = false;
 	readonly timeStamp: number;
 	target: unknown = null;
 	currentTarget: unknown = null;
 	defaultPrevented = false;
+	_stopImmediatePropagation = false;
 
 	constructor(type: string, init: VirtualAudioRtcEventInit | null = {}) {
 		const opts = init ?? {};
 		this.type = String(type);
 		this.bubbles = Boolean(opts.bubbles);
 		this.cancelable = Boolean(opts.cancelable);
+		this.composed = Boolean(opts.composed);
 		this.timeStamp = Date.now();
 	}
 
@@ -65,7 +70,7 @@ export class VirtualAudioRtcEvent {
 	}
 
 	stopImmediatePropagation(): void {
-		// Handled by VirtualAudioRtcEventTarget when needed.
+		this._stopImmediatePropagation = true;
 	}
 }
 
@@ -135,28 +140,38 @@ export class VirtualAudioRtcEventTarget {
 	dispatchEvent(event: VirtualAudioRtcEvent): boolean {
 		event.target = this;
 		event.currentTarget = this;
+		event._stopImmediatePropagation = false;
 
-		const handlerKey = `on${event.type}`;
-		const propHandler = (this as unknown as Record<string, unknown>)[
-			handlerKey
-		];
-		if (typeof propHandler === 'function') {
-			(propHandler as (ev: VirtualAudioRtcEvent) => void).call(this, event);
-		}
+		try {
+			const handlerKey = `on${event.type}`;
+			const propHandler = (this as unknown as Record<string, unknown>)[
+				handlerKey
+			];
+			if (typeof propHandler === 'function') {
+				(propHandler as (ev: VirtualAudioRtcEvent) => void).call(this, event);
+			}
 
-		const list = this.#listeners.get(event.type);
-		if (list && list.length > 0) {
-			const snapshot = [...list];
-			for (const entry of snapshot) {
-				if (entry.once) {
-					this.removeEventListener(event.type, entry.callback);
-				}
-				if (typeof entry.callback === 'function') {
-					entry.callback.call(this, event);
-				} else if (typeof entry.callback.handleEvent === 'function') {
-					entry.callback.handleEvent(event);
+			if (!event._stopImmediatePropagation) {
+				const list = this.#listeners.get(event.type);
+				if (list && list.length > 0) {
+					const snapshot = [...list];
+					for (const entry of snapshot) {
+						if (entry.once) {
+							this.removeEventListener(event.type, entry.callback);
+						}
+						if (typeof entry.callback === 'function') {
+							entry.callback.call(this, event);
+						} else if (typeof entry.callback.handleEvent === 'function') {
+							entry.callback.handleEvent(event);
+						}
+						if (event._stopImmediatePropagation) {
+							break;
+						}
+					}
 				}
 			}
+		} finally {
+			event._stopImmediatePropagation = false;
 		}
 
 		return !event.defaultPrevented;
