@@ -1197,12 +1197,15 @@ export default class DocumentClient extends Client {
 		const narrowed = (
 			flags: Set<string> | null,
 			other: Set<string> | null,
-		): Set<string> | null =>
-			!other
-				? flags
-				: flags
-					? new Set([...flags].filter((token) => other.has(token)))
-					: new Set(other);
+		): Set<string> | null => {
+			if (!other) return flags;
+			if (!flags) return new Set(other);
+			const out = new Set<string>();
+			for (const token of flags) {
+				if (other.has(token)) out.add(token);
+			}
+			return out;
+		};
 		// what its frame gives it: its frame element's sandbox and its
 		// parent's flags, or (the site pool, a parent of another slot) what
 		// its route says the parent gave it
