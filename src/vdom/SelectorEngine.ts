@@ -59,6 +59,8 @@ export type PseudoSelector =
 	| { kind: 'optional' }
 	| { kind: 'valid' }
 	| { kind: 'invalid' }
+	| { kind: 'in-range' }
+	| { kind: 'out-of-range' }
 	| { kind: 'link' }
 	| { kind: 'any-link' }
 	| { kind: 'placeholder-shown' }
@@ -144,13 +146,11 @@ const STANDARD_NON_FUNC_PSEUDOS = new Set([
 	'focus-visible',
 	'host',
 	'hover',
-	'in-range',
 	'indeterminate',
 	'invalid',
 	'left',
 	'local-link',
 	'muted',
-	'out-of-range',
 	'past',
 	'paused',
 	'picture-in-picture',
@@ -562,6 +562,8 @@ class SelectorParser {
 			case 'optional':
 			case 'valid':
 			case 'invalid':
+			case 'in-range':
+			case 'out-of-range':
 			case 'link':
 			case 'any-link':
 			case 'placeholder-shown':
@@ -2179,6 +2181,57 @@ function matchPseudo(
 			const isValid = evaluateElementValidity(el, tag);
 			if (isValid === null) return false;
 			return pseudo.kind === 'valid' ? isValid : !isValid;
+		}
+		case 'in-range':
+		case 'out-of-range': {
+			if (el.localName !== 'input') return false;
+			const raw = el as {
+				willValidate?: boolean;
+				value?: unknown;
+				validity?: { rangeUnderflow?: boolean; rangeOverflow?: boolean };
+			};
+			if (raw.willValidate === false) return false;
+			const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+			if (
+				type !== 'number' &&
+				type !== 'range' &&
+				type !== 'date' &&
+				type !== 'month' &&
+				type !== 'week' &&
+				type !== 'time' &&
+				type !== 'datetime-local'
+			) {
+				return false;
+			}
+			const minAttr = el.getAttribute('min');
+			const maxAttr = el.getAttribute('max');
+			const hasMinAttr = minAttr !== null && minAttr !== '';
+			const hasMaxAttr = maxAttr !== null && maxAttr !== '';
+			if (!hasMinAttr && !hasMaxAttr) return false;
+			const rawVal =
+				typeof raw.value === 'string'
+					? raw.value
+					: (el.getAttribute('value') ?? '');
+			if (rawVal === '') return false;
+			let outOfRange: boolean;
+			if (type === 'number' || type === 'range') {
+				const num = Number(rawVal);
+				if (!Number.isFinite(num)) return false;
+				const minNum = hasMinAttr ? Number(minAttr) : NaN;
+				const maxNum = hasMaxAttr ? Number(maxAttr) : NaN;
+				const hasMin = hasMinAttr && Number.isFinite(minNum);
+				const hasMax = hasMaxAttr && Number.isFinite(maxNum);
+				if (!hasMin && !hasMax) return false;
+				outOfRange = (hasMin && num < minNum) || (hasMax && num > maxNum);
+			} else if (raw.validity) {
+				outOfRange = Boolean(
+					raw.validity.rangeUnderflow || raw.validity.rangeOverflow,
+				);
+			} else {
+				outOfRange =
+					(hasMinAttr && rawVal < minAttr) || (hasMaxAttr && rawVal > maxAttr);
+			}
+			return pseudo.kind === 'out-of-range' ? outOfRange : !outOfRange;
 		}
 		case 'link':
 		case 'any-link': {
