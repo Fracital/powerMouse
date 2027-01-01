@@ -14283,6 +14283,22 @@ function applyImplicitOpenRules(
 			changed = true;
 			continue;
 		}
+		if (
+			topTag === 'caption' &&
+			(tagName === 'tr' ||
+				tagName === 'thead' ||
+				tagName === 'tbody' ||
+				tagName === 'tfoot' ||
+				tagName === 'td' ||
+				tagName === 'th' ||
+				tagName === 'caption' ||
+				tagName === 'colgroup' ||
+				tagName === 'col')
+		) {
+			stack.pop();
+			changed = true;
+			continue;
+		}
 		if (topTag === 'table' && tagName === 'tr') {
 			const tbody = elDoc._createElementTrusted('tbody', HTML_NS);
 			top.appendChild(tbody);
