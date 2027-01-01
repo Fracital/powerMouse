@@ -5926,7 +5926,9 @@ const WORKER_REALM_BOOTSTRAP = `
 			search = m[4] || '';
 			hash = m[5] || '';
 		}
-	} catch {}
+	} catch {
+		/* Keep default location fields if URL regex parsing fails. */
+	}
 	Object.defineProperties(locObj, {
 		href: { value: parsedHref, enumerable: true },
 		origin: { value: workerOrigin, enumerable: true },
@@ -7245,7 +7247,9 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 			search = m[4] || '';
 			hash = m[5] || '';
 		}
-	} catch {}
+	} catch {
+		/* Keep default location fields if URL regex parsing fails. */
+	}
 	Object.defineProperties(locObj, {
 		href: { value: parsedHref, enumerable: true },
 		origin: { value: workerOrigin, enumerable: true },
