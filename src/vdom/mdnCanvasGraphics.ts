@@ -4505,13 +4505,13 @@ export class VirtualCanvasRenderingContext2D {
 			return;
 		}
 		if (
-			!this._state.clipMask &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			this._state.globalAlpha === 1 &&
 			isIdentity2D(m) &&
 			IS_LITTLE_ENDIAN &&
 			this._state.fillStyle instanceof VirtualCanvasGradient
 		) {
+			const clipMask = this._state.clipMask;
 			const grad = this._state.fillStyle;
 			const stops = grad._getStops();
 			const stopCount = stops.length;
@@ -4569,6 +4569,7 @@ export class VirtualCanvasRenderingContext2D {
 						const baseT = (py + 0.5 - gy0) * gdy;
 						const rowOff = py * cw;
 						for (let px = xStart; px <= xEnd; px++) {
+							if (clipMask && clipMask[rowOff + px] === 0) continue;
 							const rawT =
 								lenSq > 0 ? ((px + 0.5 - gx0) * gdx + baseT) / lenSq : 0;
 							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
@@ -4610,6 +4611,7 @@ export class VirtualCanvasRenderingContext2D {
 						const dySq = dyR * dyR;
 						const rowOff = py * cw;
 						for (let px = xStart; px <= xEnd; px++) {
+							if (clipMask && clipMask[rowOff + px] === 0) continue;
 							const dxR = px + 0.5 - rx1;
 							const dist = Math.sqrt(dxR * dxR + dySq);
 							const rawT =
@@ -4652,6 +4654,7 @@ export class VirtualCanvasRenderingContext2D {
 						const dyC = py + 0.5 - cy;
 						const rowOff = py * cw;
 						for (let px = xStart; px <= xEnd; px++) {
+							if (clipMask && clipMask[rowOff + px] === 0) continue;
 							const rawAngle =
 								(Math.atan2(dyC, px + 0.5 - cx) - startAngle) % twoPi;
 							const rawT =
@@ -4691,7 +4694,6 @@ export class VirtualCanvasRenderingContext2D {
 			}
 		}
 		if (
-			!this._state.clipMask &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			this._state.globalAlpha === 1 &&
 			isIdentity2D(m) &&
@@ -4701,6 +4703,7 @@ export class VirtualCanvasRenderingContext2D {
 			this._state.fillStyle._isIdentityTransform() &&
 			this._state.fillStyle.source !== this.canvas
 		) {
+			const clipMask = this._state.clipMask;
 			const pat = this._state.fillStyle;
 			const src = pat.source;
 			const sw = src.width;
@@ -4746,6 +4749,11 @@ export class VirtualCanvasRenderingContext2D {
 					const dstRow = py * cw;
 					let sx = sxStart;
 					for (let px = xStart; px <= xEnd; px++) {
+						if (clipMask && clipMask[dstRow + px] === 0) {
+							sx++;
+							if (sx === sw) sx = 0;
+							continue;
+						}
 						const sp = srcU32[srcRow + sx];
 						const sa = sp >>> 24;
 						if (sa === 255) {

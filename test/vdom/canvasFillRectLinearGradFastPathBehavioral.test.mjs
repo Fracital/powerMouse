@@ -69,7 +69,7 @@ test('linearGradient fillRect fast path matches clipped fallback path across mul
 	assert.deepEqual(run(translucent, false), run(translucent, true));
 });
 
-test('linearGradient fillRect fast path beats clipped path on 200x120 (15r paired/rotated)', async () => {
+test('linearGradient fillRect fast path beats per-pixel sample() loop on 200x120 (15r paired/rotated)', async () => {
 	const { VirtualOffscreenCanvas } = await loadModule();
 	const w = 200;
 	const h = 120;
@@ -83,23 +83,32 @@ test('linearGradient fillRect fast path beats clipped path on 200x120 (15r paire
 
 	const cSlow = new VirtualOffscreenCanvas(w, h);
 	const sCtx = cSlow.getContext('2d');
-	sCtx.beginPath();
-	sCtx.rect(0, 0, w, h);
-	sCtx.clip();
 	const sg = sCtx.createLinearGradient(0, 0, w, h);
 	sg.addColorStop(0, '#ff2020');
 	sg.addColorStop(0.5, '#20ff20');
 	sg.addColorStop(1, '#2020ff');
-	sCtx.fillStyle = sg;
 
 	const bufF = cFast.getPixelBuffer();
 	const bufS = cSlow.getPixelBuffer();
 	const iters = 15;
 	let sink = 0;
+	const runSlow = () => {
+		for (let y = 0; y < h; y++) {
+			for (let x = 0; x < w; x++) {
+				const col = sg.sample(x + 0.5, y + 0.5);
+				const off = (y * w + x) * 4;
+				bufS[off] = col.r;
+				bufS[off + 1] = col.g;
+				bufS[off + 2] = col.b;
+				bufS[off + 3] = 255;
+			}
+		}
+		sink += bufS[0];
+	};
 	for (let i = 0; i < 6; i++) {
 		fCtx.fillRect(0, 0, w, h);
-		sCtx.fillRect(0, 0, w, h);
-		sink += bufF[0] + bufS[0];
+		runSlow();
+		sink += bufF[0];
 	}
 	const tf = [];
 	const ts = [];
@@ -115,8 +124,7 @@ test('linearGradient fillRect fast path beats clipped path on 200x120 (15r paire
 		const ms = () => {
 			const t0 = performance.now();
 			for (let i = 0; i < iters; i++) {
-				sCtx.fillRect(0, 0, w, h);
-				sink += bufS[0];
+				runSlow();
 			}
 			return ((performance.now() - t0) * 1000) / iters;
 		};
@@ -133,6 +141,6 @@ test('linearGradient fillRect fast path beats clipped path on 200x120 (15r paire
 	assert.ok(sink > 0);
 	assert.ok(
 		tf[7] < ts[7],
-		`200x120: expected fast linearGrad p50 (${tf[7].toFixed(2)}us) < clipped p50 (${ts[7].toFixed(2)}us)`,
+		`200x120: expected fast linearGrad p50 (${tf[7].toFixed(2)}us) < sample() p50 (${ts[7].toFixed(2)}us)`,
 	);
 });
