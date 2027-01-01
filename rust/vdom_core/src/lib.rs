@@ -9880,6 +9880,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave1802_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x1802_1802;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s302\"></slot></template></header></article>",
+			"<span data-z211=\"&#xD83D;&#xDE42;&#xDFFE;&#x11001E;&amp;&lt;&gt;&quot;&apos;\" data-a211=\"\u{00e0}\u{2626}\u{1f642}\"></span>",
+			"<area/><output>102</output><meta name=\"robots\" content=\"follow\"/><input type=\"search\"/><wbr/>",
+			"<svg><defs><ellipse cx=\"9\" cy=\"5\" rx=\"8\" ry=\"3\" stroke=\"gold\" fill=\"none\"/></defs></svg>",
+			"<script>const x202=\"</script><noframes></noframes>\";</script><style>col{content:\"</style>\"}</style>",
+			"<textarea><del>raw202</del></textarea><title>t302</title><iframe srcdoc=\"<b>i202</b>\"></iframe>",
+			"<object data=\"open&#x302",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
