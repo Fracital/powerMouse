@@ -2895,9 +2895,9 @@ function blendPackedOpU32(
 		if (srcA >= 1 && dstA >= 1) {
 			return (
 				(0xff000000 |
-					(clampByte((sb * db) / 255) << 16) |
-					(clampByte((sg * dg) / 255) << 8) |
-					clampByte((sr * dr) / 255)) >>>
+					((((sb * db) / 255 + 0.5) | 0) << 16) |
+					((((sg * dg) / 255 + 0.5) | 0) << 8) |
+					(((sr * dr) / 255 + 0.5) | 0)) >>>
 				0
 			);
 		}
@@ -2922,9 +2922,9 @@ function blendPackedOpU32(
 		if (srcA >= 1 && dstA >= 1) {
 			return (
 				(0xff000000 |
-					(clampByte(255 - ((255 - sb) * (255 - db)) / 255) << 16) |
-					(clampByte(255 - ((255 - sg) * (255 - dg)) / 255) << 8) |
-					clampByte(255 - ((255 - sr) * (255 - dr)) / 255)) >>>
+					(((255 - ((255 - sb) * (255 - db)) / 255 + 0.5) | 0) << 16) |
+					(((255 - ((255 - sg) * (255 - dg)) / 255 + 0.5) | 0) << 8) |
+					((255 - ((255 - sr) * (255 - dr)) / 255 + 0.5) | 0)) >>>
 				0
 			);
 		}
@@ -17650,25 +17650,28 @@ export class VirtualCanvasRenderingContext2D {
 						g = (sg * dg * inv255 + 0.5) | 0;
 						b = (sb * db * inv255 + 0.5) | 0;
 					} else if (opCode === 1) {
-						r = clampByte(255 - (255 - sr) * (255 - dr) * inv255);
-						g = clampByte(255 - (255 - sg) * (255 - dg) * inv255);
-						b = clampByte(255 - (255 - sb) * (255 - db) * inv255);
+						r = (255 - (255 - sr) * (255 - dr) * inv255 + 0.5) | 0;
+						g = (255 - (255 - sg) * (255 - dg) * inv255 + 0.5) | 0;
+						b = (255 - (255 - sb) * (255 - db) * inv255 + 0.5) | 0;
 					} else {
-						r = clampByte(
-							dr < 128
+						r =
+							((dr < 128
 								? 2 * dr * sr * inv255
-								: 255 - 2 * (255 - dr) * (255 - sr) * inv255,
-						);
-						g = clampByte(
-							dg < 128
+								: 255 - 2 * (255 - dr) * (255 - sr) * inv255) +
+								0.5) |
+							0;
+						g =
+							((dg < 128
 								? 2 * dg * sg * inv255
-								: 255 - 2 * (255 - dg) * (255 - sg) * inv255,
-						);
-						b = clampByte(
-							db < 128
+								: 255 - 2 * (255 - dg) * (255 - sg) * inv255) +
+								0.5) |
+							0;
+						b =
+							((db < 128
 								? 2 * db * sb * inv255
-								: 255 - 2 * (255 - db) * (255 - sb) * inv255,
-						);
+								: 255 - 2 * (255 - db) * (255 - sb) * inv255) +
+								0.5) |
+							0;
 					}
 					dstU32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
 				} else if (da === 0) {
@@ -18634,25 +18637,28 @@ export class VirtualCanvasRenderingContext2D {
 					g = (sg * dg * inv255 + 0.5) | 0;
 					b = (sb * db * inv255 + 0.5) | 0;
 				} else if (opCode === 1) {
-					r = clampByte(255 - (255 - sr) * (255 - dr) * inv255);
-					g = clampByte(255 - (255 - sg) * (255 - dg) * inv255);
-					b = clampByte(255 - (255 - sb) * (255 - db) * inv255);
+					r = (255 - (255 - sr) * (255 - dr) * inv255 + 0.5) | 0;
+					g = (255 - (255 - sg) * (255 - dg) * inv255 + 0.5) | 0;
+					b = (255 - (255 - sb) * (255 - db) * inv255 + 0.5) | 0;
 				} else if (opCode === 2) {
-					r = clampByte(
-						dr < 128
+					r =
+						((dr < 128
 							? 2 * dr * sr * inv255
-							: 255 - 2 * (255 - dr) * (255 - sr) * inv255,
-					);
-					g = clampByte(
-						dg < 128
+							: 255 - 2 * (255 - dr) * (255 - sr) * inv255) +
+							0.5) |
+						0;
+					g =
+						((dg < 128
 							? 2 * dg * sg * inv255
-							: 255 - 2 * (255 - dg) * (255 - sg) * inv255,
-					);
-					b = clampByte(
-						db < 128
+							: 255 - 2 * (255 - dg) * (255 - sg) * inv255) +
+							0.5) |
+						0;
+					b =
+						((db < 128
 							? 2 * db * sb * inv255
-							: 255 - 2 * (255 - db) * (255 - sb) * inv255,
-					);
+							: 255 - 2 * (255 - db) * (255 - sb) * inv255) +
+							0.5) |
+						0;
 				} else if (opCode === 3) {
 					r = sr < dr ? sr : dr;
 					g = sg < dg ? sg : dg;
