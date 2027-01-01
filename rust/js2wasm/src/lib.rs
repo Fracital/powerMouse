@@ -21743,4 +21743,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave2880_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x2880_2880;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 1627) + 1;
+			let b = (next() % 1459) + 1;
+			let programs = [
+				format!("function cf2880_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1151 === 0) s += k; else continue; }} return s + {a}; }} cf2880_{i}({b});"),
+				format!("function cl2880_{i}(x = {a}) {{ let g = (y) => x * 1151 + y + {b}; return g(1152); }} cl2880_{i}();"),
+				format!("function tb2880_{i}() {{ let u = new Uint8Array([{a}, {b}]); try {{ if ({a} > 1458) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb2880_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad2880_{i}() {{ let {{ w180 = {a} = {{ w180: {b} /* trunc")
+				} else {
+					format!("function ds2880_{i}() {{ let {{ w180, y180: yv }} = {{ w180: {a}, y180: {b} }}; let [a181, c181] = [w180 + 722, yv + 723]; return a181 * c181; }} ds2880_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w2880_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
