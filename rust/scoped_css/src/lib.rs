@@ -22320,4 +22320,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave3295_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x3295_3295;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            "@media (any-pointer: fine) { @supports (caret-color: currentcolor) { .z\\:562[data-f=\"\u{0332}\u{2844}\"] { border-inline-start-color: currentcolor; background: url(\"s\\69 t.svg\"); place-content: start end; } } }",
+            "@container shell839 (min-width: 749rem) { @layer comp839 { :is(.a839, .b839\\:839):where(.c839):has(> .d839) { place-items: end start; } } }",
+            "@font-face { font-family: 'U3295'; src: url('u3295.woff2') format('woff2'); unicode-range: U+0BEE-0BFD, U+2844-2854; }",
+            ".bad\\:975[title=\"</style>\" i][data-g= { column-gap: 15rem; }",
+            "/* unclosed </style> .skip975 { text-emphasis-position: under left; }",
+            ".eof[data-w=\"open { background: url('eof975",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w3295-{i} {{ row-gap: 14.5rem;")
+            } else {
+                format!("{r1} {r2} .w3295-{i} {{ font-variant-ligatures: no-discretionary-ligatures; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
