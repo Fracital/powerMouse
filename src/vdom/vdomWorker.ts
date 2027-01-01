@@ -9,7 +9,6 @@
 import { decodeBase64 } from '../base64';
 import { fnv1a64UrlHash } from '../edgeBundleHash';
 import type { StateHydratePayload } from '../edgeBundleWire';
-import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
 import {
 	hydratePersistentLowerCache,
 	initCompartmentLowererWasm,
@@ -18,6 +17,7 @@ import {
 } from '../realm/compartmentLowerer';
 import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
+import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
 import {
 	buildSsrNodeMap,
 	installHeapSuspendRuntime,
@@ -49,8 +49,8 @@ import {
 import { markNative } from './nativeSpoof';
 import {
 	evaluateMediaQuery as evaluateCssMediaQuery,
-	type MediaQueryEnv,
 	ScopedStyleEngine,
+	type MediaQueryEnv,
 } from './ScopedCSS';
 import { initScopedCssWasm } from './scopedCssWasm';
 import { initVdomCoreWasm } from './vdomCoreWasm';
@@ -629,27 +629,23 @@ function isJsIdent(s: string): boolean {
 	const len = s.length;
 	if (len === 0) return false;
 	const c0 = s.charCodeAt(0);
-	if (
-		!(
-			(c0 >= 65 && c0 <= 90) ||
-			(c0 >= 97 && c0 <= 122) ||
-			c0 === 95 ||
-			c0 === 36
-		)
-	) {
+	if (!(
+		(c0 >= 65 && c0 <= 90) ||
+		(c0 >= 97 && c0 <= 122) ||
+		c0 === 95 ||
+		c0 === 36
+	)) {
 		return false;
 	}
 	for (let i = 1; i < len; i++) {
 		const c = s.charCodeAt(i);
-		if (
-			!(
-				(c >= 65 && c <= 90) ||
-				(c >= 97 && c <= 122) ||
-				(c >= 48 && c <= 57) ||
-				c === 95 ||
-				c === 36
-			)
-		) {
+		if (!(
+			(c >= 65 && c <= 90) ||
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 36
+		)) {
 			return false;
 		}
 	}
@@ -5489,6 +5485,7 @@ export class VdomWorkerRuntime {
 		result: PreloadedScriptResult | null;
 		run: (res: PreloadedScriptResult) => void;
 	}> = [];
+	private orderedDynamicScriptsHead = 0;
 	private preloadedBlockingScripts = new WeakMap<
 		VirtualElement,
 		PreloadedBlockingScript
@@ -9843,6 +9840,7 @@ export class VdomWorkerRuntime {
 			this.skipScriptKeys.add(key);
 		}
 		this.orderedDynamicScripts.length = 0;
+		this.orderedDynamicScriptsHead = 0;
 		this.preloadedBlockingScripts = new WeakMap<
 			VirtualElement,
 			PreloadedBlockingScript
@@ -10967,7 +10965,11 @@ export class VdomWorkerRuntime {
 			const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
 			void this.preloadResource(resolvedUrl, 'script')
 				.then((res) => {
-					if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
 						return;
 					}
 					if (!res.ok) {
@@ -11011,10 +11013,7 @@ export class VdomWorkerRuntime {
 		const hydrationPromise = hydratePersistentLowerCache();
 		const codes = await Promise.all(
 			queue.map(async (entry) => {
-				const [code] = await Promise.all([
-					entry.codePromise,
-					hydrationPromise,
-				]);
+				const [code] = await Promise.all([entry.codePromise, hydrationPromise]);
 				if (
 					code !== '__STOMP_LOAD_ERROR__' &&
 					entry.kind !== 'module' &&
@@ -11999,10 +11998,30 @@ export class VdomWorkerRuntime {
 				};
 				const drainOrdered = () => {
 					while (
-						this.orderedDynamicScripts.length > 0 &&
-						this.orderedDynamicScripts[0]!.settled
+						this.orderedDynamicScriptsHead <
+							this.orderedDynamicScripts.length &&
+						this.orderedDynamicScripts[this.orderedDynamicScriptsHead]!.settled
 					) {
-						const head = this.orderedDynamicScripts.shift()! as typeof entry;
+						const head = this.orderedDynamicScripts[
+							this.orderedDynamicScriptsHead++
+						]! as typeof entry;
+						if (
+							this.orderedDynamicScriptsHead >=
+							this.orderedDynamicScripts.length
+						) {
+							this.orderedDynamicScripts.length = 0;
+							this.orderedDynamicScriptsHead = 0;
+						} else if (
+							this.orderedDynamicScriptsHead >= 64 &&
+							this.orderedDynamicScriptsHead * 2 >=
+								this.orderedDynamicScripts.length
+						) {
+							this.orderedDynamicScripts.splice(
+								0,
+								this.orderedDynamicScriptsHead,
+							);
+							this.orderedDynamicScriptsHead = 0;
+						}
 						if (head.result) {
 							head.run(head.result);
 						}
@@ -14094,6 +14113,7 @@ export class VdomWorkerRuntime {
 		this.lastResumeResult = null;
 		this.pendingSsrState = null;
 		this.orderedDynamicScripts.length = 0;
+		this.orderedDynamicScriptsHead = 0;
 		this.preloadedBlockingScripts = new WeakMap<
 			VirtualElement,
 			PreloadedBlockingScript
