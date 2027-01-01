@@ -504,15 +504,34 @@ class BinaryReader {
 	}
 
 	readVarUint(): number {
-		let shift = 0;
-		let result = 0;
+		const buf = this.buf;
+		const len = buf.length;
+		let pos = this.pos;
+		if (pos >= len) {
+			throw new RangeError('WireProtocol: unexpected EOF');
+		}
+		const b0 = buf[pos++];
+		if (b0 < 0x80) {
+			this.pos = pos;
+			return b0;
+		}
+		let result = b0 & 0x7f;
+		let shift = 7;
 		while (true) {
-			const b = this.readU8();
+			if (pos >= len) {
+				this.pos = pos;
+				throw new RangeError('WireProtocol: unexpected EOF');
+			}
+			const b = buf[pos++];
 			if (shift === 28 && (b & 0xf0) !== 0) {
+				this.pos = pos;
 				throw new RangeError('WireProtocol: varint overflow');
 			}
 			result |= (b & 0x7f) << shift;
-			if ((b & 0x80) === 0) return result >>> 0;
+			if ((b & 0x80) === 0) {
+				this.pos = pos;
+				return result >>> 0;
+			}
 			shift += 7;
 		}
 	}
