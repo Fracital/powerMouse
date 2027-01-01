@@ -19539,6 +19539,20 @@ export class VirtualCanvasRenderingContext2D {
 							lutB[d] = blendChannel(strokeOp, dn, sbN) * 255;
 						}
 					}
+					const opaqueNoClip = effAlpha === 1 && !clipMask;
+					let lutRu8: Uint8Array | null = null;
+					let lutGu8: Uint8Array | null = null;
+					let lutBu8: Uint8Array | null = null;
+					if (opaqueNoClip) {
+						lutRu8 = new Uint8Array(256);
+						lutGu8 = new Uint8Array(256);
+						lutBu8 = new Uint8Array(256);
+						for (let d = 0; d < 256; d++) {
+							lutRu8[d] = clampByte(lutR[d]);
+							lutGu8[d] = clampByte(lutG[d]);
+							lutBu8[d] = clampByte(lutB[d]);
+						}
+					}
 					const invUx = ux !== 0 ? 1 / ux : 0;
 					const invUy = uy !== 0 ? 1 / uy : 0;
 					for (let py = minY; py <= maxY; py++) {
@@ -19595,13 +19609,22 @@ export class VirtualCanvasRenderingContext2D {
 							if (da === 0) {
 								u32[pIdx] = effAlpha === 0 ? 0 : packed;
 							} else if (da === 255) {
-								const dr = dp & 255;
-								const dg = (dp >>> 8) & 255;
-								const db = (dp >>> 16) & 255;
-								const r = clampByte(invSrcA * dr + effAlpha * lutR[dr]);
-								const g = clampByte(invSrcA * dg + effAlpha * lutG[dg]);
-								const b = clampByte(invSrcA * db + effAlpha * lutB[db]);
-								u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								if (lutRu8 && lutGu8 && lutBu8) {
+									u32[pIdx] =
+										(0xff000000 |
+											(lutBu8[(dp >>> 16) & 255] << 16) |
+											(lutGu8[(dp >>> 8) & 255] << 8) |
+											lutRu8[dp & 255]) >>>
+										0;
+								} else {
+									const dr = dp & 255;
+									const dg = (dp >>> 8) & 255;
+									const db = (dp >>> 16) & 255;
+									const r = clampByte(invSrcA * dr + effAlpha * lutR[dr]);
+									const g = clampByte(invSrcA * dg + effAlpha * lutG[dg]);
+									const b = clampByte(invSrcA * db + effAlpha * lutB[db]);
+									u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+								}
 							} else {
 								const dstA = da / 255;
 								const outA = effAlpha + dstA - effAlpha * dstA;
