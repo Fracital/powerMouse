@@ -2469,14 +2469,27 @@ function emitJitStmt(stmt: Stmt, locals: JitScope, isTopLevel = false): string {
 		case 'While':
 			return `while (${emitJitExpr(stmt.test, locals)}) ${emitJitStmt(stmt.body, locals, isTopLevel)}`;
 		case 'For': {
+			let innerLocals = locals;
+			if (
+				stmt.init &&
+				stmt.init.type === 'VarDecl' &&
+				!(isTopLevel && stmt.init.kind === 'var') &&
+				stmt.init.decls.length > 0
+			) {
+				const innerSet = new Set<string>();
+				for (let i = 0; i < stmt.init.decls.length; i++) {
+					innerSet.add(stmt.init.decls[i].name);
+				}
+				innerLocals = { set: innerSet, parent: locals };
+			}
 			const init = stmt.init
 				? stmt.init.type === 'VarDecl'
 					? emitJitStmt(stmt.init, locals, isTopLevel).slice(0, -1)
 					: emitJitExpr(stmt.init as Expr, locals)
 				: '';
-			const test = stmt.test ? emitJitExpr(stmt.test, locals) : '';
-			const update = stmt.update ? emitJitExpr(stmt.update, locals) : '';
-			return `for (${init}; ${test}; ${update}) ${emitJitStmt(stmt.body, locals, isTopLevel)}`;
+			const test = stmt.test ? emitJitExpr(stmt.test, innerLocals) : '';
+			const update = stmt.update ? emitJitExpr(stmt.update, innerLocals) : '';
+			return `for (${init}; ${test}; ${update}) ${emitJitStmt(stmt.body, innerLocals, isTopLevel)}`;
 		}
 		case 'Return':
 			return stmt.arg ? `return ${emitJitExpr(stmt.arg, locals)};` : 'return;';
