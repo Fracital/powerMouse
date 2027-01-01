@@ -60,8 +60,12 @@ const keyOf = (url: string) => {
 function rememberCrossed(key: string) {
 	crossed.delete(key);
 	if (crossed.size >= KEPT) {
-		const oldest = crossed.values().next().value;
-		if (oldest !== undefined) crossed.delete(oldest);
+		let removed = 0;
+		const target = Math.max(1, KEPT >> 3);
+		for (const oldest of crossed.values()) {
+			crossed.delete(oldest);
+			if (++removed >= target) break;
+		}
 	}
 	crossed.add(key);
 }

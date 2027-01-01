@@ -66,7 +66,14 @@ async function sweep() {
 	for (const [client, aborts] of held)
 		if (live.has(client)) {
 			if (seen.has(client)) seen.delete(client);
-			else if (seen.size >= SEEN_KEPT) seen.delete(seen.values().next().value!);
+			else if (seen.size >= SEEN_KEPT) {
+				let removed = 0;
+				const target = Math.max(1, SEEN_KEPT >> 3);
+				for (const oldest of seen.values()) {
+					seen.delete(oldest);
+					if (++removed >= target) break;
+				}
+			}
 			seen.add(client);
 		} else if (seen.has(client)) {
 			held.delete(client);

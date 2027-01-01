@@ -99,8 +99,14 @@ const KEPT_CLIENTS = 512;
 export function rememberApartClient(id: string | undefined) {
 	if (!id) return;
 	apartClients.delete(id);
-	if (apartClients.size >= KEPT_CLIENTS)
-		apartClients.delete(apartClients.values().next().value!);
+	if (apartClients.size >= KEPT_CLIENTS) {
+		let removed = 0;
+		const target = Math.max(1, KEPT_CLIENTS >> 3);
+		for (const oldest of apartClients.values()) {
+			apartClients.delete(oldest);
+			if (++removed >= target) break;
+		}
+	}
 	apartClients.add(id);
 }
 

@@ -95,8 +95,12 @@ function forget(token: string, known?: Grant) {
 function spend(token: string) {
 	spent.add(token);
 	if (spent.size > SPENT_KEPT) {
-		const oldest = spent.values().next().value;
-		if (oldest !== undefined) spent.delete(oldest);
+		let removed = 0;
+		const target = Math.max(1, SPENT_KEPT >> 3);
+		for (const oldest of spent.values()) {
+			spent.delete(oldest);
+			if (++removed >= target) break;
+		}
 	}
 }
 
@@ -159,8 +163,12 @@ export function servedLoadClient(client: string | undefined) {
 	if (!client) return;
 	served.add(client);
 	if (served.size > SERVED_KEPT) {
-		const oldest = served.values().next().value;
-		if (oldest !== undefined) served.delete(oldest);
+		let removed = 0;
+		const target = Math.max(1, SERVED_KEPT >> 3);
+		for (const oldest of served.values()) {
+			served.delete(oldest);
+			if (++removed >= target) break;
+		}
 	}
 }
 
@@ -290,8 +298,12 @@ function ask(client: string): boolean {
 	challenges.delete(client);
 	challenges.set(client, challenge);
 	if (challenges.size > CHANNELS_KEPT) {
-		const oldest = challenges.keys().next().value;
-		if (oldest !== undefined) challenges.delete(oldest);
+		let removed = 0;
+		const target = Math.max(1, CHANNELS_KEPT >> 3);
+		for (const oldest of challenges.keys()) {
+			challenges.delete(oldest);
+			if (++removed >= target) break;
+		}
 	}
 	(self as unknown as ServiceWorkerGlobalScope).clients
 		.get(client)

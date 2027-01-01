@@ -68,8 +68,14 @@ export function registerIntegrityLoads(router: Router) {
 			}
 			if (map) {
 				if (existing) maps.delete(clientId);
-				else if (maps.size >= MAP_CLIENTS)
-					maps.delete(maps.keys().next().value!);
+				else if (maps.size >= MAP_CLIENTS) {
+					let removed = 0;
+					const target = Math.max(1, MAP_CLIENTS >> 3);
+					for (const oldest of maps.keys()) {
+						maps.delete(oldest);
+						if (++removed >= target) break;
+					}
+				}
 				maps.set(clientId, map);
 			}
 			return json(200, true);

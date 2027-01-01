@@ -64,7 +64,13 @@ export default class TrustedTypesModule extends Module<Client> {
 		client.trustedApprove = (value) => {
 			if (!callbacks[1]) return;
 			approved.add(value);
-			if (approved.size > 64) approved.delete(approved.values().next().value!);
+			if (approved.size > 64) {
+				let removed = 0;
+				for (const oldest of approved.values()) {
+					approved.delete(oldest);
+					if (++removed >= 8) break;
+				}
+			}
 		};
 
 		// a createPolicy the page's trusted-types directive refuses throws

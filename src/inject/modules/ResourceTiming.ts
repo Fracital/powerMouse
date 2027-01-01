@@ -330,8 +330,14 @@ export default class ResourceTimingModule extends Module<Client> {
 			const name = String(Reflect.apply(nativeEntryName!, entry, EMPTY));
 			if (!loaded.has(name)) {
 				loaded.add(name);
-				if (loaded.size > LOADED_NAMES)
-					loaded.delete(loaded.values().next().value!);
+				if (loaded.size > LOADED_NAMES) {
+					let removed = 0;
+					const target = Math.max(1, LOADED_NAMES >> 3);
+					for (const oldest of loaded.values()) {
+						loaded.delete(oldest);
+						if (++removed >= target) break;
+					}
+				}
 			} else if (delivery(entry) === 'memory') hidden.add(entry);
 		};
 		const look = () => {

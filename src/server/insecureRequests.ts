@@ -23,7 +23,14 @@ const withoutHash = (url: string) => {
 
 function remember(set: Set<string>, key: string) {
 	set.delete(key);
-	if (set.size >= KEPT) set.delete(set.values().next().value!);
+	if (set.size >= KEPT) {
+		let removed = 0;
+		const target = Math.max(1, KEPT >> 3);
+		for (const oldest of set.values()) {
+			set.delete(oldest);
+			if (++removed >= target) break;
+		}
+	}
 	set.add(key);
 }
 
