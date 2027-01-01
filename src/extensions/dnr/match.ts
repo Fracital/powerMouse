@@ -872,38 +872,62 @@ export class ExtensionMatcher {
 			regex: new Array(size).fill(null),
 			modify: [],
 		};
-		const walk = (list: Entry[] | undefined) => {
-			if (list)
-				for (const entry of list) this.visit(entry, p, found, allowAllOnly);
-		};
-		for (const group of this.groups)
-			this.scanIndex(group.stages[stage], p, walk);
+		const groups = this.groups;
+		for (let g = 0; g < groups.length; g++) {
+			this.scanIndex(groups[g].stages[stage], p, found, allowAllOnly);
+		}
 		return found;
 	}
 
 	private scanIndex(
 		index: StageIndex,
 		p: Params,
-		walk: (list: Entry[] | undefined) => void,
+		found: Found,
+		allowAllOnly: boolean,
 	) {
 		if (!index.count) return;
 		if (index.table.size) {
 			const grams = p.ngrams;
 			const table = index.table;
-			for (let i = 0, count = p.ngramCount; i < count; i++)
-				walk(table.get(grams[i]));
+			for (let i = 0, count = p.ngramCount; i < count; i++) {
+				const list = table.get(grams[i]);
+				if (list !== undefined) {
+					for (let j = 0; j < list.length; j++) {
+						this.visit(list[j], p, found, allowAllOnly);
+					}
+				}
+			}
 		}
 		if (index.requestTable.size) {
 			const hashes = p.hostSuffixes;
-			for (let i = 0, count = p.hostSuffixCount; i < count; i++)
-				walk(index.requestTable.get(hashes[i]));
+			const reqTable = index.requestTable;
+			for (let i = 0, count = p.hostSuffixCount; i < count; i++) {
+				const list = reqTable.get(hashes[i]);
+				if (list !== undefined) {
+					for (let j = 0; j < list.length; j++) {
+						this.visit(list[j], p, found, allowAllOnly);
+					}
+				}
+			}
 		}
 		if (index.initiatorTable.size && p.initiatorHost !== null) {
 			const hashes = p.initiatorHostSuffixes;
-			for (let i = 0, count = p.initiatorHostSuffixCount; i < count; i++)
-				walk(index.initiatorTable.get(hashes[i]));
+			const initTable = index.initiatorTable;
+			for (let i = 0, count = p.initiatorHostSuffixCount; i < count; i++) {
+				const list = initTable.get(hashes[i]);
+				if (list !== undefined) {
+					for (let j = 0; j < list.length; j++) {
+						this.visit(list[j], p, found, allowAllOnly);
+					}
+				}
+			}
 		}
-		walk(index.fallback);
+		const fallback = index.fallback;
+		if (fallback.length > 0) {
+			for (let j = 0; j < fallback.length; j++) {
+				this.visit(fallback[j], p, found, allowAllOnly);
+			}
+		}
 	}
 
 	private actionFor(entry: Entry, p: Params): DnrAction | null {
