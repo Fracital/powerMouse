@@ -508,37 +508,47 @@ export function parseErrorFrame(payload: Uint8Array): {
 	return { status, message };
 }
 
+const EMPTY_BYTES = new Uint8Array(0);
+
 /** Streaming TLV reassembler for frames split across or coalesced in DATA packets. */
 export class TlvDecoder {
-	#buf: Uint8Array = new Uint8Array(0);
+	#buf: Uint8Array = EMPTY_BYTES;
 
 	push(chunk: Uint8Array): { type: number; payload: Uint8Array }[] {
-		if (chunk.byteLength === 0) return [];
+		const chunkLen = chunk.byteLength;
+		if (chunkLen === 0) return [];
 		if (this.#buf.byteLength === 0) {
+			if (chunkLen >= 5) {
+				const len = readU32LE(chunk, 1);
+				if (5 + len === chunkLen) {
+					return [{ type: chunk[0], payload: chunk.subarray(5, chunkLen) }];
+				}
+			}
 			this.#buf = chunk;
 		} else {
-			const merged = new Uint8Array(this.#buf.byteLength + chunk.byteLength);
+			const merged = new Uint8Array(this.#buf.byteLength + chunkLen);
 			merged.set(this.#buf, 0);
 			merged.set(chunk, this.#buf.byteLength);
 			this.#buf = merged;
 		}
 		const frames: { type: number; payload: Uint8Array }[] = [];
+		const buf = this.#buf;
+		const bufLen = buf.byteLength;
 		let off = 0;
-		while (off + 5 <= this.#buf.byteLength) {
-			const type = this.#buf[off];
-			const len = readU32LE(this.#buf, off + 1);
-			if (off + 5 + len > this.#buf.byteLength) break;
+		while (off + 5 <= bufLen) {
+			const type = buf[off];
+			const len = readU32LE(buf, off + 1);
+			if (off + 5 + len > bufLen) break;
 			// Subarray is zero-copy when the entire packet is consumed on this pass
 			const payload =
-				off + 5 + len === this.#buf.byteLength && frames.length === 0
-					? this.#buf.subarray(off + 5, off + 5 + len)
-					: this.#buf.slice(off + 5, off + 5 + len);
+				off + 5 + len === bufLen && frames.length === 0
+					? buf.subarray(off + 5, off + 5 + len)
+					: buf.slice(off + 5, off + 5 + len);
 			frames.push({ type, payload });
 			off += 5 + len;
 		}
 		if (off > 0) {
-			this.#buf =
-				off === this.#buf.byteLength ? new Uint8Array(0) : this.#buf.slice(off);
+			this.#buf = off === bufLen ? EMPTY_BYTES : buf.slice(off);
 		}
 		return frames;
 	}
