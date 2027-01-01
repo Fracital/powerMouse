@@ -4543,25 +4543,27 @@ function parseModuleExports(source: string): {
 	let body = source;
 
 	if (body.includes('from')) {
-		// `export * as ns from './b.js'`
-		body = body.replace(
-			/(^|[\n;])\s*export\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(['"])([^'"]+)\3\s*;?/g,
-			(_m, lead: string, ns: string, _q: string, spec: string) => {
-				const idx = reexports.length;
-				reexports.push({ specifier: spec, kind: 'namespace', namespaceName: ns });
-				return `${lead}__stomp_exports__[${JSON.stringify(ns)}] = __stomp_reexports__[${idx}];`;
-			},
-		);
+		if (body.indexOf('*') !== -1) {
+			// `export * as ns from './b.js'`
+			body = body.replace(
+				/(^|[\n;])\s*export\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(['"])([^'"]+)\3\s*;?/g,
+				(_m, lead: string, ns: string, _q: string, spec: string) => {
+					const idx = reexports.length;
+					reexports.push({ specifier: spec, kind: 'namespace', namespaceName: ns });
+					return `${lead}__stomp_exports__[${JSON.stringify(ns)}] = __stomp_reexports__[${idx}];`;
+				},
+			);
 
-		// `export * from './b.js'`
-		body = body.replace(
-			/(^|[\n;])\s*export\s*\*\s*from\s*(['"])([^'"]+)\2\s*;?/g,
-			(_m, lead: string, _q: string, spec: string) => {
-				const idx = reexports.length;
-				reexports.push({ specifier: spec, kind: 'all' });
-				return `${lead}for (const __k of Object.keys(__stomp_reexports__[${idx}])) { if (__k !== 'default') __stomp_exports__[__k] = __stomp_reexports__[${idx}][__k]; }`;
-			},
-		);
+			// `export * from './b.js'`
+			body = body.replace(
+				/(^|[\n;])\s*export\s*\*\s*from\s*(['"])([^'"]+)\2\s*;?/g,
+				(_m, lead: string, _q: string, spec: string) => {
+					const idx = reexports.length;
+					reexports.push({ specifier: spec, kind: 'all' });
+					return `${lead}for (const __k of Object.keys(__stomp_reexports__[${idx}])) { if (__k !== 'default') __stomp_exports__[__k] = __stomp_reexports__[${idx}][__k]; }`;
+				},
+			);
+		}
 
 		// `export { a, b as c } from './b.js'`
 		body = body.replace(
