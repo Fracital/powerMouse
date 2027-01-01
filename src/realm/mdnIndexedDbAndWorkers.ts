@@ -4888,23 +4888,34 @@ function formatWorkerPropAccess(obj: string, prop: string): string {
 	return `${obj}[${trimmed}]`;
 }
 
+const WORKER_COMMENT_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+const WORKER_AS_SPEC_RE =
+	/^(['"][^'"]*['"]|[A-Za-z_$][\w$]*)\s+as\s+(['"][^'"]*['"]|[A-Za-z_$][\w$]*)$/;
+
 function parseWorkerImportExportSpecifiers(
 	listText: string,
 ): Array<{ imported: string; local: string }> {
 	const pairs: Array<{ imported: string; local: string }> = [];
-	const parts = listText.split(',');
-	for (const raw of parts) {
-		const item = raw.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').trim();
-		if (!item) continue;
-		const asMatch =
-			/^(['"][^'"]*['"]|[A-Za-z_$][\w$]*)\s+as\s+(['"][^'"]*['"]|[A-Za-z_$][\w$]*)$/.exec(
-				item,
-			);
-		if (asMatch) {
-			pairs.push({ imported: asMatch[1]!, local: asMatch[2]! });
-		} else {
-			pairs.push({ imported: item, local: item });
+	const len = listText.length;
+	let start = 0;
+	while (start <= len) {
+		const comma = listText.indexOf(',', start);
+		const end = comma === -1 ? len : comma;
+		const raw = listText.slice(start, end);
+		const item = (
+			raw.indexOf('/') >= 0 ? raw.replace(WORKER_COMMENT_RE, '') : raw
+		).trim();
+		if (item) {
+			const asMatch =
+				item.indexOf('as') >= 0 ? WORKER_AS_SPEC_RE.exec(item) : null;
+			if (asMatch) {
+				pairs.push({ imported: asMatch[1]!, local: asMatch[2]! });
+			} else {
+				pairs.push({ imported: item, local: item });
+			}
 		}
+		if (comma === -1) break;
+		start = comma + 1;
 	}
 	return pairs;
 }

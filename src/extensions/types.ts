@@ -626,6 +626,17 @@ export function serviceWorkerPage(script: string): string {
 	let end = script.length;
 	if (q !== -1 && q < end) end = q;
 	if (h !== -1 && h < end) end = h;
+	const lastSlash = script.lastIndexOf('/', end - 1);
+	if (lastSlash === -1) return SERVICE_WORKER_PAGE;
+	if (lastSlash > 0) {
+		const c0 = script.charCodeAt(0);
+		if (c0 !== 47 && c0 !== 46) {
+			const dir = script.slice(0, lastSlash);
+			if (dir.indexOf('//') === -1 && dir.indexOf('/.') === -1) {
+				return `${dir}/${SERVICE_WORKER_PAGE}`;
+			}
+		}
+	}
 	const path = end === script.length ? script : script.slice(0, end);
 	const parts = path.split('/');
 	const folder: string[] = [];

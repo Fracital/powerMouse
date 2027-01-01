@@ -376,32 +376,82 @@ export function parseAllowAttribute(
 export function parseDelegateCH(value: string): Map<string, string[]> {
 	const delegated = new Map<string, string[]>();
 	const lower = value.toLowerCase();
+	const totalLen = lower.length;
 	let start = 0;
-	while (start <= lower.length) {
+	while (start <= totalLen) {
 		const semi = lower.indexOf(';', start);
-		const end = semi === -1 ? lower.length : semi;
-		const parts = lower.slice(start, end).trim().split(WS_RE);
-		const hint = parts[0];
-		if (hint && isHintName(hint)) {
-			const valid: string[] = [];
-			for (let i = 1; i < parts.length; i++) {
-				const token = parts[i];
-				const fast = fastHttpOrigin(token, false);
-				if (fast !== null) {
-					valid.push(fast);
-					continue;
+		const end = semi === -1 ? totalLen : semi;
+		let i = start;
+		let j = end;
+		while (i < j && lower.charCodeAt(i) <= 32) i++;
+		while (j > i && lower.charCodeAt(j - 1) <= 32) j--;
+		if (i < j) {
+			let hintEnd = i;
+			let hasNonAscii = false;
+			while (hintEnd < j) {
+				const c = lower.charCodeAt(hintEnd);
+				if (c >= 128) {
+					hasNonAscii = true;
+					break;
 				}
-				try {
-					const url = new URL(token);
-					if (url.protocol === 'http:' || url.protocol === 'https:')
-						valid.push(url.origin);
-				} catch (error) {
-					// an invalid origin is dropped
+				if (c <= 32) break;
+				hintEnd++;
+			}
+			if (hasNonAscii) {
+				const parts = lower.slice(i, j).split(WS_RE);
+				const hint = parts[0];
+				if (hint && isHintName(hint)) {
+					let target = delegated.get(hint);
+					if (!target) {
+						target = [];
+						delegated.set(hint, target);
+					}
+					for (let k = 1; k < parts.length; k++) {
+						const token = parts[k];
+						const fast = fastHttpOrigin(token, false);
+						if (fast !== null) {
+							target.push(fast);
+							continue;
+						}
+						try {
+							const url = new URL(token);
+							if (url.protocol === 'http:' || url.protocol === 'https:')
+								target.push(url.origin);
+						} catch (error) {
+							// an invalid origin is dropped
+						}
+					}
+				}
+			} else {
+				const hint = lower.slice(i, hintEnd);
+				if (hint && isHintName(hint)) {
+					let target = delegated.get(hint);
+					if (!target) {
+						target = [];
+						delegated.set(hint, target);
+					}
+					let pos = hintEnd;
+					while (pos < j) {
+						while (pos < j && lower.charCodeAt(pos) <= 32) pos++;
+						if (pos >= j) break;
+						const tokStart = pos;
+						while (pos < j && lower.charCodeAt(pos) > 32) pos++;
+						const token = lower.slice(tokStart, pos);
+						const fast = fastHttpOrigin(token, false);
+						if (fast !== null) {
+							target.push(fast);
+							continue;
+						}
+						try {
+							const url = new URL(token);
+							if (url.protocol === 'http:' || url.protocol === 'https:')
+								target.push(url.origin);
+						} catch (error) {
+							// an invalid origin is dropped
+						}
+					}
 				}
 			}
-			const existing = delegated.get(hint);
-			if (!existing) delegated.set(hint, valid);
-			else for (let i = 0; i < valid.length; i++) existing.push(valid[i]);
 		}
 		if (semi === -1) break;
 		start = semi + 1;
