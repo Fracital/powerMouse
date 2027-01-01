@@ -554,27 +554,65 @@ function registrable(host: string): string | null {
 
 /** base::MatchPattern: `*` any run, `?` one character or none */
 function matchHeaderPattern(text: string, pattern: string): boolean {
-	const memo = new Map<number, boolean>();
-	const step = (t: number, p: number): boolean => {
-		const key = t * (pattern.length + 1) + p;
-		const known = memo.get(key);
-		if (known !== undefined) return known;
-		let result: boolean;
-		if (p === pattern.length) result = t === text.length;
-		else if (pattern[p] === '*')
-			result = step(t, p + 1) || (t < text.length && step(t + 1, p));
-		else if (pattern[p] === '?')
-			result = step(t, p + 1) || (t < text.length && step(t + 1, p + 1));
-		// a backslash makes the next character literal (`\*`, `\?`, `\\`)
-		else if (pattern[p] === '\\' && p + 1 < pattern.length)
-			result =
-				t < text.length && text[t] === pattern[p + 1] && step(t + 1, p + 2);
-		else
-			result = t < text.length && text[t] === pattern[p] && step(t + 1, p + 1);
-		memo.set(key, result);
-		return result;
-	};
-	return step(0, 0);
+	const tLen = text.length;
+	const pLen = pattern.length;
+	const hasQ = pattern.indexOf('?') >= 0;
+	const hasBs = pattern.indexOf('\\') >= 0;
+	if (!hasQ && !hasBs) {
+		const star = pattern.indexOf('*');
+		if (star < 0) return text === pattern;
+		if (star === pLen - 1) {
+			return tLen >= star && text.startsWith(pattern.slice(0, star));
+		}
+		if (star === 0 && pattern.indexOf('*', 1) < 0) {
+			const tailLen = pLen - 1;
+			return tLen >= tailLen && text.endsWith(pattern.slice(1));
+		}
+	}
+	// Tokenize escapes once so DP works in a single flat Uint8Array row.
+	const kinds = new Uint8Array(pLen);
+	const codes = new Uint16Array(pLen);
+	let m = 0;
+	for (let i = 0; i < pLen; i++) {
+		const c = pattern.charCodeAt(i);
+		if (c === 42) {
+			// Collapse consecutive '*' tokens.
+			if (m > 0 && kinds[m - 1] === 1) continue;
+			kinds[m++] = 1;
+		} else if (c === 63) {
+			kinds[m++] = 2;
+		} else if (c === 92 && i + 1 < pLen) {
+			kinds[m] = 0;
+			codes[m++] = pattern.charCodeAt(++i);
+		} else {
+			kinds[m] = 0;
+			codes[m++] = c;
+		}
+	}
+	const dp = new Uint8Array(m + 1);
+	dp[0] = 1;
+	for (let k = 0; k < m; k++) {
+		if (kinds[k] === 1 || kinds[k] === 2) dp[k + 1] = dp[k];
+		else break;
+	}
+	for (let t = 0; t < tLen; t++) {
+		const tc = text.charCodeAt(t);
+		let prevDiag = dp[0];
+		dp[0] = 0;
+		for (let k = 0; k < m; k++) {
+			const old = dp[k + 1];
+			const kind = kinds[k];
+			if (kind === 1) {
+				dp[k + 1] = dp[k] | old;
+			} else if (kind === 2) {
+				dp[k + 1] = dp[k] | prevDiag;
+			} else {
+				dp[k + 1] = prevDiag && tc === codes[k] ? 1 : 0;
+			}
+			prevDiag = old;
+		}
+	}
+	return dp[m] === 1;
 }
 
 /** MatchesHeaderConditions */
@@ -633,17 +671,54 @@ function matchesHeaderConditions(
 	lines: HeaderLines,
 	conditions: HeaderCondition[],
 ): boolean {
-	for (const condition of conditions) {
+	for (let ci = 0; ci < conditions.length; ci++) {
+		const condition = conditions[ci];
 		const name = condition.header.toLowerCase();
+		const nameLen = name.length;
+		const presenceOnly = !condition.values && !condition.excludedValues;
+		if (presenceOnly) {
+			for (let li = 0; li < lines.length; li++) {
+				const header = lines[li][0];
+				if (header.length === nameLen && header.toLowerCase() === name) {
+					return true;
+				}
+			}
+			continue;
+		}
 		const values: string[] = [];
-		for (const [header, value] of lines)
-			if (header.toLowerCase() === name) pushValues(values, name, value);
-		if (!values.length) continue;
-		if (!condition.values && !condition.excludedValues) return true;
-		const has = (pattern: string) =>
-			values.some((value) => matchHeaderPattern(value.toLowerCase(), pattern));
-		if (condition.excludedValues?.some(has)) continue;
-		if (!condition.values || condition.values.some(has)) return true;
+		for (let li = 0; li < lines.length; li++) {
+			const entry = lines[li];
+			if (entry[0].length === nameLen && entry[0].toLowerCase() === name) {
+				pushValues(values, name, entry[1]);
+			}
+		}
+		const vLen = values.length;
+		if (vLen === 0) continue;
+		for (let v = 0; v < vLen; v++) {
+			values[v] = values[v].toLowerCase();
+		}
+		const excluded = condition.excludedValues;
+		if (excluded) {
+			let isExcluded = false;
+			for (let p = 0; p < excluded.length && !isExcluded; p++) {
+				const pat = excluded[p];
+				for (let v = 0; v < vLen; v++) {
+					if (matchHeaderPattern(values[v], pat)) {
+						isExcluded = true;
+						break;
+					}
+				}
+			}
+			if (isExcluded) continue;
+		}
+		const allowed = condition.values;
+		if (!allowed) return true;
+		for (let p = 0; p < allowed.length; p++) {
+			const pat = allowed[p];
+			for (let v = 0; v < vLen; v++) {
+				if (matchHeaderPattern(values[v], pat)) return true;
+			}
+		}
 	}
 	return false;
 }
