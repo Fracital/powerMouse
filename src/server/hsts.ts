@@ -141,7 +141,8 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 		if (nLen === 7) {
 			if (
 				(value.charCodeAt(a) | 32) === 109 &&
-				value.slice(a, nEnd).toLowerCase() === 'max-age'
+				(value.startsWith('max-age', a) ||
+					value.slice(a, nEnd).toLowerCase() === 'max-age')
 			) {
 				if (maxAge !== null || !hasEq) return null;
 				if (!hasEscape) {
@@ -156,7 +157,9 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 		} else if (nLen === 17) {
 			if (
 				(value.charCodeAt(a) | 32) === 105 &&
-				value.slice(a, nEnd).toLowerCase() === 'includesubdomains'
+				(value.startsWith('includeSubDomains', a) ||
+					value.startsWith('includesubdomains', a) ||
+					value.slice(a, nEnd).toLowerCase() === 'includesubdomains')
 			) {
 				if (includeSubDomains || hasEq) return null;
 				includeSubDomains = true;

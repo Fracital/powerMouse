@@ -93,7 +93,23 @@ function essence(headers: Headers): string {
 	const raw = headers.get('content-type');
 	if (!raw) return '';
 	const semi = raw.indexOf(';');
-	return (semi < 0 ? raw : raw.slice(0, semi)).trim().toLowerCase();
+	let end = semi < 0 ? raw.length : semi;
+	let start = 0;
+	while (start < end) {
+		const c = raw.charCodeAt(start);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) start++;
+		else if (c > 127) return (semi < 0 ? raw : raw.slice(0, semi)).trim().toLowerCase();
+		else break;
+	}
+	while (end > start) {
+		const c = raw.charCodeAt(end - 1);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) end--;
+		else if (c > 127) return (semi < 0 ? raw : raw.slice(0, semi)).trim().toLowerCase();
+		else break;
+	}
+	if (start === end) return '';
+	const sliced = start === 0 && end === raw.length ? raw : raw.slice(start, end);
+	return sliced.toLowerCase();
 }
 function kindOf(type: string): Kind {
 	if (type === 'text/html') return 'html';

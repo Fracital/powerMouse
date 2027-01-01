@@ -527,7 +527,14 @@ export function metaHints(markup: string): {
 	const metas = collectMetaTags(scope, true);
 	for (const tag of metas) {
 		if (!HINT_META_RE.test(tag)) continue;
-		const equiv = metaAttr(tag, 'http-equiv')?.trim().toLowerCase();
+		const rawEquiv = metaAttr(tag, 'http-equiv');
+		if (rawEquiv === null || rawEquiv.length < 9) continue;
+		const equiv =
+			rawEquiv === 'accept-ch' || rawEquiv === 'Accept-CH'
+				? 'accept-ch'
+				: rawEquiv === 'delegate-ch' || rawEquiv === 'Delegate-CH'
+					? 'delegate-ch'
+					: rawEquiv.trim().toLowerCase();
 		if (equiv !== 'accept-ch' && equiv !== 'delegate-ch') continue;
 		const content = metaAttr(tag, 'content');
 		if (content === null) continue;
@@ -1144,7 +1151,8 @@ export function warmClientHints(): Promise<unknown> {
 /** the hints `origin` accepted, as the browser keeps them */
 export async function acceptedHints(origin: string): Promise<Set<string>> {
 	await loadAccepted();
-	return new Set(accepted.get(origin) ?? []);
+	const list = accepted.get(origin);
+	return list ? new Set(list) : new Set();
 }
 
 /** keep a top-level response's Accept-CH for its origin; the set now accepted */
@@ -1167,7 +1175,8 @@ export async function persistAcceptCH(
 			}
 		}
 	}
-	return new Set(accepted.get(origin) ?? []);
+	const list = accepted.get(origin);
+	return list ? new Set(list) : new Set();
 }
 
 /**
