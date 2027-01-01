@@ -10898,6 +10898,8 @@ export function parseHTMLFragment(
 	return fragment;
 }
 
+const PARSE_HEAD_TAGS = new Set(['title', 'meta', 'link', 'style', 'base']);
+
 export function parseHTMLDocument(
 	html: string,
 	url = 'about:blank',
@@ -10916,8 +10918,6 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 			break;
 		}
 	}
-
-	const headTags = new Set(['title', 'meta', 'link', 'style', 'base']);
 
 	if (htmlEl) {
 		const fragChildren = frag.childNodes.slice();
@@ -10956,7 +10956,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 			if (
 				!seenBodyContent &&
 				extra instanceof VirtualElement &&
-				headTags.has(extra.localName)
+				PARSE_HEAD_TAGS.has(extra.localName)
 			) {
 				head.appendChild(extra);
 			} else if (
@@ -11023,7 +11023,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 		} else if (
 			!seenBodyContent &&
 			child instanceof VirtualElement &&
-			headTags.has(child.localName)
+			PARSE_HEAD_TAGS.has(child.localName)
 		) {
 			head.appendChild(child);
 		} else {
