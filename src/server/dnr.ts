@@ -207,7 +207,46 @@ export function resourceTypeOf(info: DnrRequestInfo): ResourceType {
 	}
 }
 
-const originOf = (url: string): string | null => {
+export const originOf = (url: string): string | null => {
+	const len = url.length;
+	let start = 0;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	if (start !== 0) {
+		let i = start;
+		let labelStart = start;
+		let prev = 0;
+		let end = len;
+		let valid = true;
+		while (i < len) {
+			const c = url.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) {
+				end = i;
+				break;
+			}
+			if (c === 46) {
+				if (i === labelStart || prev === 45) {
+					valid = false;
+					break;
+				}
+				labelStart = i + 1;
+			} else if (c === 45) {
+				if (i === labelStart) {
+					valid = false;
+					break;
+				}
+			} else if ((c < 97 || c > 122) && (c < 48 || c > 57)) {
+				valid = false;
+				break;
+			}
+			prev = c;
+			i++;
+		}
+		if (valid && end > start && end > labelStart && prev !== 45) {
+			const lastFirst = url.charCodeAt(labelStart);
+			if (lastFirst >= 97 && lastFirst <= 122) return url.slice(0, end);
+		}
+	}
 	try {
 		const origin = new URL(url).origin;
 		return origin === 'null' ? null : origin;
