@@ -3620,8 +3620,17 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	}
 
 	set innerHTML(html: string) {
+		const str = String(html);
+		if (str === '') {
+			this._removeAllChildren();
+			return;
+		}
+		if (!str.includes('<') && !str.includes('&') && !str.includes('\r')) {
+			this._setTextContent(str);
+			return;
+		}
 		this._removeAllChildren();
-		const fragment = parseHTMLFragment(html, this._ownerDocument!);
+		const fragment = parseHTMLFragment(str, this._ownerDocument!);
 		this.appendChild(fragment);
 	}
 
@@ -6657,19 +6666,34 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this.textContent = html;
 			return;
 		}
+		const str = String(html);
 		if (this.localName === 'template' && this.content) {
 			this.content._removeAllChildren();
+			if (str === '') return;
 			const tplDoc =
 				this.content._ownerDocument ??
 				this._ownerDocument!._getTemplateContentsOwnerDocument();
-			const fragment = parseHTMLFragment(html, tplDoc);
+			const fragment = parseHTMLFragment(str, tplDoc);
 			this.content.appendChild(fragment);
+			return;
+		}
+		if (str === '') {
+			this._removeAllChildren();
+			return;
+		}
+		if (
+			this.namespaceURI === HTML_NS &&
+			!str.includes('<') &&
+			!str.includes('&') &&
+			!str.includes('\r')
+		) {
+			this.textContent = str;
 			return;
 		}
 		this._removeAllChildren();
 		const ctxNs =
 			this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
-		const fragment = parseHTMLFragment(html, this._ownerDocument!, ctxNs);
+		const fragment = parseHTMLFragment(str, this._ownerDocument!, ctxNs);
 		this.appendChild(fragment);
 	}
 
@@ -6715,6 +6739,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	insertAdjacentHTML(position: string, html: string): void {
 		const rawPos = String(position);
 		const pos = rawPos.toLowerCase();
+		if (html === '') {
+			if (
+				pos === 'beforebegin' ||
+				pos === 'afterbegin' ||
+				pos === 'beforeend' ||
+				pos === 'afterend'
+			) {
+				return;
+			}
+		}
 		const doc = this._ownerDocument!;
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return;
