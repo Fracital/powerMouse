@@ -8689,7 +8689,12 @@ export class VdomWorkerRuntime {
 
 	private notifyMediaQueryLists(): void {
 		if (this.activeMediaQueryLists.size === 0) return;
-		for (const entry of Array.from(this.activeMediaQueryLists)) {
+		let changed: Array<{
+			mql: { dispatchEvent: (ev: VirtualEvent) => unknown };
+			media: string;
+			matches: boolean;
+		}> | null = null;
+		for (const entry of this.activeMediaQueryLists) {
 			const mql = entry.mqlRef.deref();
 			if (!mql) {
 				this.activeMediaQueryLists.delete(entry);
@@ -8698,14 +8703,20 @@ export class VdomWorkerRuntime {
 			const nextMatches = this.evaluateMediaQuery(entry.media);
 			if (nextMatches === entry.lastMatches) continue;
 			entry.lastMatches = nextMatches;
+			if (!changed) changed = [];
+			changed.push({ mql, media: entry.media, matches: nextMatches });
+		}
+		if (!changed) return;
+		for (let i = 0; i < changed.length; i++) {
+			const item = changed[i];
 			const changeEv = new VirtualEvent('change', {
 				bubbles: false,
 				cancelable: false,
 			}) as VirtualEvent & { media: string; matches: boolean };
-			changeEv.media = entry.media;
-			changeEv.matches = nextMatches;
+			changeEv.media = item.media;
+			changeEv.matches = item.matches;
 			try {
-				mql.dispatchEvent(changeEv);
+				item.mql.dispatchEvent(changeEv);
 			} catch {
 				// Ignore guest MediaQueryList listener errors.
 			}
@@ -8865,7 +8876,7 @@ export class VdomWorkerRuntime {
 
 		// Remove bindings for roots that no longer adopt this sheet (or if empty).
 		if (bindings) {
-			for (const [srId, entry] of Array.from(bindings.entries())) {
+			for (const [srId, entry] of bindings) {
 				if (!activeTargets.has(srId) || !hasCss) {
 					if (srId === 0) {
 						this.styleEngine.removeStylesheet(entry.sheetId);
@@ -8943,9 +8954,22 @@ export class VdomWorkerRuntime {
 			return;
 		}
 		if (this.pendingAdoptedSheetSyncs.size === 0) return;
+		if (!this.styleEngine || !this.mutationRing || !this.doc) {
+			this.pendingAdoptedSheetSyncs.clear();
+			return;
+		}
+		if (this.pendingAdoptedSheetSyncs.size === 1) {
+			const sheet = this.pendingAdoptedSheetSyncs.values().next().value;
+			this.pendingAdoptedSheetSyncs.clear();
+			if (!sheet) return;
+			const targets = this.collectAllAdoptedSheetTargets();
+			const activeTargets = targets.get(sheet);
+			if (!activeTargets || activeTargets.size === 0) return;
+			this.syncAdoptedSheetForTargets(sheet, activeTargets);
+			return;
+		}
 		const sheets = Array.from(this.pendingAdoptedSheetSyncs);
 		this.pendingAdoptedSheetSyncs.clear();
-		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
 		const targets = this.collectAllAdoptedSheetTargets();
 		for (const sheet of sheets) {
 			const activeTargets = targets.get(sheet);
@@ -8966,9 +8990,7 @@ export class VdomWorkerRuntime {
 	private syncAdoptedStyleSheets(flushNow = false): void {
 		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
 		const targets = this.collectAllAdoptedSheetTargets();
-		for (const [sheet, bindings] of Array.from(
-			this.adoptedSheetBindings.entries(),
-		)) {
+		for (const [sheet, bindings] of this.adoptedSheetBindings) {
 			const activeTargets = targets.get(sheet);
 			if (!activeTargets || activeTargets.size === 0) {
 				for (const [srId, entry] of bindings.entries()) {
