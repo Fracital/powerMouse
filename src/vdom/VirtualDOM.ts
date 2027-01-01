@@ -7877,13 +7877,27 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			value?: unknown;
 			ownerElement?: unknown;
 		} | null,
-	): null {
+	): VirtualAttrNode | null {
 		if (!attr || typeof attr !== 'object' || typeof attr.name !== 'string') {
 			throw new TypeError(
 				"Failed to execute 'setAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.",
 			);
 		}
+		if (attr.ownerElement && attr.ownerElement !== this) {
+			throw createDOMException(
+				"Failed to execute 'setAttributeNode' on 'Element': The node provided is owned by another element.",
+				'InUseAttributeError',
+			);
+		}
 		const key = this._attrKey(attr.name);
+		if (this._attrNodes?.get(key) === (attr as unknown as VirtualAttrNode)) {
+			return attr as unknown as VirtualAttrNode;
+		}
+		const oldAttr = this.getAttributeNode(key);
+		if (oldAttr) {
+			void oldAttr.value;
+			oldAttr.ownerElement = null;
+		}
 		let detachedValue =
 			attr.value === undefined || attr.value === null ? '' : String(attr.value);
 		this.setAttribute(key, detachedValue);
@@ -7908,10 +7922,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		});
 		if (!this._attrNodes) this._attrNodes = new Map();
 		this._attrNodes.set(key, attr as unknown as VirtualAttrNode);
-		return null;
+		return oldAttr;
 	}
 
-	setAttributeNodeNS(attr: { name?: unknown; value?: unknown } | null): null {
+	setAttributeNodeNS(
+		attr: { name?: unknown; value?: unknown; ownerElement?: unknown } | null,
+	): VirtualAttrNode | null {
 		return this.setAttributeNode(attr);
 	}
 
