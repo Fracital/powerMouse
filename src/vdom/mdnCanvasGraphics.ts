@@ -2639,7 +2639,9 @@ function clampByte(v: number): number {
 }
 
 function clampUnit(v: number): number {
-	return Number.isNaN(v) ? 0 : Math.max(0, Math.min(1, v));
+	if (!(v > 0)) return 0;
+	if (v >= 1) return 1;
+	return v;
 }
 
 const VALID_COMPOSITE_OPS = new Set<string>([
