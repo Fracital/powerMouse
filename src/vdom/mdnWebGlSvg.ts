@@ -4793,13 +4793,18 @@ export class VirtualWebGLRenderingContext {
 				const copyElems = copyW * channels;
 				const dstXOff = (sxStart - x) * channels;
 				if (format === GL_CONSTANTS.RGBA) {
+					const inv255 = 1 / 255;
 					for (let sy = syStart; sy < syEnd; sy++) {
 						let d = (sy - y) * rowElems + dstXOff;
 						if (d + copyElems > outFloats.length) break;
 						let s = (sy * sw + sxStart) * 4;
-						const end = s + copyElems;
-						while (s < end) {
-							outFloats[d++] = BYTE_TO_FLOAT_LUT[src[s++]];
+						for (let i = 0; i < copyW; i++) {
+							outFloats[d] = src[s] * inv255;
+							outFloats[d + 1] = src[s + 1] * inv255;
+							outFloats[d + 2] = src[s + 2] * inv255;
+							outFloats[d + 3] = src[s + 3] * inv255;
+							s += 4;
+							d += 4;
 						}
 					}
 				} else if (format === GL_CONSTANTS.RGB) {
