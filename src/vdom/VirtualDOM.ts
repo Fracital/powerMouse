@@ -6002,9 +6002,21 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this.setAttribute('title', String(val));
 	}
 
+	private _optionsCache: VirtualElement[] | null = null;
+	private _optionsCacheVer = -1;
+
 	get options(): VirtualElement[] {
 		if (this.localName !== 'select') return [];
-		return getElementsByTagNameIn(this, 'option');
+		const ver = this._ownerDocument
+			? this._ownerDocument._layoutMutationVersion
+			: this._childListVer;
+		if (this._optionsCache !== null && this._optionsCacheVer === ver) {
+			return this._optionsCache;
+		}
+		const opts = getElementsByTagNameIn(this, 'option');
+		this._optionsCache = opts;
+		this._optionsCacheVer = ver;
+		return opts;
 	}
 
 	get selectedIndex(): number {
