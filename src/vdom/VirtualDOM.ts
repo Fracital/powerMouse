@@ -3423,14 +3423,34 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			parent.removeChild(this);
 			return;
 		}
+		const doc = this._getOwningDocument();
 		if (len === 1) {
 			const single = nodes[0];
 			if (single === this) return;
-			const doc = this._getOwningDocument();
 			const payload =
 				typeof single === 'string' ? doc.createTextNode(single) : single;
 			parent.replaceChild(payload, this);
 			return;
+		}
+		if (doc._activeObserverCount === 0) {
+			let selfInNodes = false;
+			for (let i = 0; i < len; i++) {
+				if (nodes[i] === this) {
+					selfInNodes = true;
+					break;
+				}
+			}
+			if (!selfInNodes) {
+				for (let i = 0; i < len; i++) {
+					const item = nodes[i];
+					parent.insertBefore(
+						typeof item === 'string' ? doc.createTextNode(item) : item,
+						this,
+					);
+				}
+				parent.removeChild(this);
+				return;
+			}
 		}
 		let excluded: Set<VirtualNode> | null = null;
 		for (let i = 0; i < len; i++) {
@@ -3446,7 +3466,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				viableNext = viableNext._nextSibling;
 			}
 		}
-		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		const payload = nodesToFragment(nodes, doc);
 		if (this._parentNode === parent) {
 			if (payload) {
 				parent.replaceChild(payload, this);
