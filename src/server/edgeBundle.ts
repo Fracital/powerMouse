@@ -565,6 +565,37 @@ export function swCanHydrateSsrState(
 	return true;
 }
 
+function fastRootRelativeScriptUrl(raw: string, base: string): string | null {
+	const len = raw.length;
+	if (len === 0 || raw.charCodeAt(0) !== 47) return null;
+	if (len > 1 && raw.charCodeAt(1) === 47) return null;
+	let prevSlash = true;
+	for (let i = 1; i < len; i++) {
+		const c = raw.charCodeAt(i);
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 35 ||
+			c === 37 ||
+			c === 39 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 94 ||
+			c === 96 ||
+			c === 123 ||
+			c === 124 ||
+			c === 125
+		)
+			return null;
+		if (c === 46 && prevSlash) return null;
+		prevSlash = c === 47;
+	}
+	const origin = fastCanonicalOrigin(base);
+	return origin === null ? null : origin + raw;
+}
+
 function neutralizeExecutedScripts(
 	html: string,
 	executedScripts: ReadonlyArray<string>,
@@ -592,11 +623,16 @@ function neutralizeExecutedScripts(
 				if (executedSet.has(`url:${srcAttr}`)) {
 					matched = true;
 				} else if (baseUrl) {
-					try {
-						const abs = new URL(srcAttr, baseUrl).href;
-						if (executedSet.has(`url:${abs}`)) matched = true;
-					} catch {
-						// ignore invalid URL
+					const fastAbs = fastRootRelativeScriptUrl(srcAttr, baseUrl);
+					if (fastAbs !== null) {
+						if (executedSet.has(`url:${fastAbs}`)) matched = true;
+					} else {
+						try {
+							const abs = new URL(srcAttr, baseUrl).href;
+							if (executedSet.has(`url:${abs}`)) matched = true;
+						} catch {
+							// ignore invalid URL
+						}
 					}
 				}
 			} else {
