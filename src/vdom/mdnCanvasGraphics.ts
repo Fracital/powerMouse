@@ -3828,6 +3828,17 @@ export class VirtualCanvasPattern {
 		return this._isIdentity;
 	}
 
+	_inverseFields(): [number, number, number, number, number, number] {
+		return [
+			this._invA,
+			this._invB,
+			this._invC,
+			this._invD,
+			this._invE,
+			this._invF,
+		];
+	}
+
 	constructor(source: VirtualCanvasPixelSource, repetition: string) {
 		this.source = source;
 		this.repetition = repetition || 'repeat';
@@ -6703,6 +6714,30 @@ export class VirtualCanvasRenderingContext2D {
 						}
 					}
 				}
+				return;
+			}
+		}
+		if (
+			this._state.globalCompositeOperation === 'source-over' &&
+			this._state.globalAlpha > 0 &&
+			this._state.globalAlpha <= 1 &&
+			isIdentity2D(m) &&
+			IS_LITTLE_ENDIAN &&
+			this._state.fillStyle instanceof VirtualCanvasPattern &&
+			!this._state.fillStyle._isIdentityTransform() &&
+			this._state.fillStyle.source !== this.canvas
+		) {
+			if (
+				this._fillRectPatternTransformedSourceOver(
+					this._state.fillStyle,
+					x,
+					y,
+					w,
+					h,
+					this._state.globalAlpha,
+					this._state.clipMask,
+				)
+			) {
 				return;
 			}
 		}
@@ -12640,6 +12675,155 @@ export class VirtualCanvasRenderingContext2D {
 				}
 			}
 		}
+	}
+
+	private _fillRectPatternTransformedSourceOver(
+		pat: VirtualCanvasPattern,
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		ga: number,
+		clipMask: Uint8Array | null,
+	): boolean {
+		const [invA, invB, invC, invD, invE, invF] = pat._inverseFields();
+		if (
+			!Number.isFinite(invA) ||
+			!Number.isFinite(invB) ||
+			!Number.isFinite(invC) ||
+			!Number.isFinite(invD) ||
+			!Number.isFinite(invE) ||
+			!Number.isFinite(invF)
+		) {
+			return false;
+		}
+		const src = pat.source;
+		const sw = src.width;
+		const sh = src.height;
+		const cw = this.canvas.width;
+		const ch = this.canvas.height;
+		const dstBuf = this.canvas.getPixelBuffer();
+		const srcBuf = src.getPixelBuffer();
+		if (
+			sw <= 0 ||
+			sh <= 0 ||
+			cw <= 0 ||
+			ch <= 0 ||
+			srcBuf === dstBuf ||
+			(srcBuf.byteOffset & 3) !== 0 ||
+			(srcBuf.byteLength & 3) !== 0 ||
+			(dstBuf.byteOffset & 3) !== 0 ||
+			(dstBuf.byteLength & 3) !== 0
+		) {
+			return false;
+		}
+		const left = w < 0 ? x + w : x;
+		const right = w < 0 ? x : x + w;
+		const top = h < 0 ? y + h : y;
+		const bottom = h < 0 ? y : y + h;
+		const xStart = Math.max(0, Math.ceil(left - 0.5));
+		const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+		const yStart = Math.max(0, Math.ceil(top - 0.5));
+		const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+		if (xStart > xEnd || yStart > yEnd) return true;
+		const srcU32 = new Uint32Array(
+			srcBuf.buffer,
+			srcBuf.byteOffset,
+			srcBuf.byteLength >>> 2,
+		);
+		const dstU32 = new Uint32Array(
+			dstBuf.buffer,
+			dstBuf.byteOffset,
+			dstBuf.byteLength >>> 2,
+		);
+		const rep = pat.repetition;
+		const repeatX = rep === 'repeat' || rep === 'repeat-x';
+		const repeatY = rep === 'repeat' || rep === 'repeat-y';
+		const fullAlpha = ga === 1;
+		const inv255 = 1 / 255;
+		const gaScale = ga * inv255;
+		for (let py = yStart; py <= yEnd; py++) {
+			const cy = py + 0.5;
+			const dstRow = py * cw;
+			const rowUx = invC * cy + invE;
+			const rowUy = invD * cy + invF;
+			for (let px = xStart; px <= xEnd; px++) {
+				const di = dstRow + px;
+				if (!clipMask || clipMask[di] !== 0) {
+					const cx = px + 0.5;
+					let sx = Math.floor(invA * cx + rowUx);
+					let sy = Math.floor(invB * cx + rowUy);
+					let inBounds = true;
+					if (repeatX) {
+						sx = ((sx % sw) + sw) % sw;
+					} else if (sx < 0 || sx >= sw) {
+						inBounds = false;
+					}
+					if (inBounds) {
+						if (repeatY) {
+							sy = ((sy % sh) + sh) % sh;
+						} else if (sy < 0 || sy >= sh) {
+							inBounds = false;
+						}
+					}
+					if (inBounds) {
+						const sp = srcU32[sy * sw + sx];
+						const saByte = sp >>> 24;
+						if (saByte !== 0) {
+							if (fullAlpha && saByte === 255) {
+								dstU32[di] = sp;
+							} else {
+								const sr = sp & 255;
+								const sg = (sp >>> 8) & 255;
+								const sb = (sp >>> 16) & 255;
+								const srcA = fullAlpha ? saByte * inv255 : saByte * gaScale;
+								const dp = dstU32[di];
+								const da = dp >>> 24;
+								if (da === 0) {
+									dstU32[di] = fullAlpha
+										? sp
+										: ((clampByte(srcA * 255) << 24) |
+												(sb << 16) |
+												(sg << 8) |
+												sr) >>>
+											0;
+								} else if (da === 255) {
+									const invA = 1 - srcA;
+									const outR = clampByte(sr * srcA + (dp & 255) * invA);
+									const outG = clampByte(sg * srcA + ((dp >>> 8) & 255) * invA);
+									const outB = clampByte(
+										sb * srcA + ((dp >>> 16) & 255) * invA,
+									);
+									dstU32[di] =
+										(0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
+								} else {
+									const dstA = da * inv255;
+									const dstW = dstA * (1 - srcA);
+									const outA = srcA + dstW;
+									const invOutA = 1 / outA;
+									const outR = clampByte(
+										(sr * srcA + (dp & 255) * dstW) * invOutA,
+									);
+									const outG = clampByte(
+										(sg * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+									);
+									const outB = clampByte(
+										(sb * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
+									);
+									dstU32[di] =
+										((clampByte(outA * 255) << 24) |
+											(outB << 16) |
+											(outG << 8) |
+											outR) >>>
+										0;
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return true;
 	}
 
 	private _fillRectPatRepeatOpaque(
