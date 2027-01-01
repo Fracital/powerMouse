@@ -429,10 +429,14 @@ export class VirtualMediaList {
 	deleteMedium(medium: string): void {
 		const clean = String(medium).trim();
 		const idx = this._items.indexOf(clean);
-		if (idx !== -1) {
-			this._items.splice(idx, 1);
-			this._onMutate?.();
+		if (idx === -1) {
+			throw new DOMException(
+				`Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '${clean}'.`,
+				'NotFoundError',
+			);
 		}
+		this._items.splice(idx, 1);
+		this._onMutate?.();
 	}
 
 	toString(): string {
