@@ -10745,6 +10745,82 @@ function findOpenHtmlElement(
 	return null;
 }
 
+const P_IMPLICIT_CLOSERS = new Set([
+	'address',
+	'article',
+	'aside',
+	'blockquote',
+	'dd',
+	'details',
+	'dialog',
+	'div',
+	'dl',
+	'dt',
+	'fieldset',
+	'figcaption',
+	'figure',
+	'footer',
+	'form',
+	'h1',
+	'h2',
+	'h3',
+	'h4',
+	'h5',
+	'h6',
+	'header',
+	'hgroup',
+	'hr',
+	'li',
+	'main',
+	'nav',
+	'ol',
+	'p',
+	'pre',
+	'search',
+	'section',
+	'table',
+	'ul',
+]);
+
+function applyImplicitOpenRules(
+	tagName: string,
+	stack: VirtualNode[],
+	elDoc: VirtualDocument,
+	inSvg: boolean,
+	createdElements: VirtualElement[] | null,
+	templateDepth: number,
+): boolean {
+	if (inSvg || stack.length <= 1) return false;
+	const top = stack[stack.length - 1];
+	if (!(top instanceof VirtualElement)) return false;
+	const topTag = top.localName;
+	if (topTag === 'p' && P_IMPLICIT_CLOSERS.has(tagName)) {
+		stack.pop();
+		return true;
+	}
+	if (topTag === 'li' && tagName === 'li') {
+		stack.pop();
+		return true;
+	}
+	if (
+		(topTag === 'dt' || topTag === 'dd') &&
+		(tagName === 'dt' || tagName === 'dd')
+	) {
+		stack.pop();
+		return true;
+	}
+	if (topTag === 'table' && tagName === 'tr') {
+		const tbody = elDoc._createElementTrusted('tbody', HTML_NS);
+		top.appendChild(tbody);
+		if (createdElements && templateDepth === 0) {
+			createdElements.push(tbody);
+		}
+		stack.push(tbody);
+		return true;
+	}
+	return false;
+}
+
 function parseHTMLTokensInto(
 	tokenBuf: Uint8Array,
 	container: VirtualNode,
@@ -10875,7 +10951,7 @@ function parseHTMLTokensInto(
 				);
 				while (tok.nextAttr()) {
 					const attrName = tok.attrKey;
-					if (attrName) {
+					if (attrName && !el._hasAttributeInternal(attrName)) {
 						el._setAttributeInternal(
 							attrName,
 							decodeEntities(tok.attrVal, true),
@@ -10917,11 +10993,31 @@ function parseHTMLTokensInto(
 				if (createdElements && templateDepth === 0) {
 					createdElements.push(el);
 				}
-				target.appendChild(el);
+				if (
+					applyImplicitOpenRules(
+						tagName,
+						stack,
+						elDoc,
+						inSvg,
+						createdElements,
+						templateDepth,
+					)
+				) {
+					const nextCurrent = stack[stack.length - 1];
+					const nextTarget =
+						nextCurrent instanceof VirtualElement &&
+						nextCurrent.localName === 'template' &&
+						nextCurrent.content
+							? nextCurrent.content
+							: nextCurrent;
+					nextTarget.appendChild(el);
+				} else {
+					target.appendChild(el);
+				}
 				if (shadowDepth > 0 && tagName === 'slot') {
 					scheduleSlotChangeEvent(el);
 				}
-				if (!tok.selfClosing && !VOID_ELEMENTS.has(tagName)) {
+				if (!(tok.selfClosing && inSvg) && !VOID_ELEMENTS.has(tagName)) {
 					stack.push(el);
 					if (tagName === 'template') {
 						templateDepth++;
@@ -11225,7 +11321,7 @@ function parseHTMLInto(
 						attrValue = decodeEntities(html.slice(valStart, p), true);
 					}
 				}
-				if (!existingHtml || !existingHtml.hasAttribute(attrName)) {
+				if (!el._hasAttributeInternal(attrName)) {
 					el._setAttributeInternal(attrName, attrValue);
 				}
 			}
@@ -11269,11 +11365,31 @@ function parseHTMLInto(
 			if (createdElements && templateDepth === 0) {
 				createdElements.push(el);
 			}
-			target.appendChild(el);
+			if (
+				applyImplicitOpenRules(
+					tagName,
+					stack,
+					elDoc,
+					inSvg,
+					createdElements,
+					templateDepth,
+				)
+			) {
+				const nextCurrent = stack[stack.length - 1];
+				const nextTarget =
+					nextCurrent instanceof VirtualElement &&
+					nextCurrent.localName === 'template' &&
+					nextCurrent.content
+						? nextCurrent.content
+						: nextCurrent;
+				nextTarget.appendChild(el);
+			} else {
+				target.appendChild(el);
+			}
 			if (shadowDepth > 0 && tagName === 'slot') {
 				scheduleSlotChangeEvent(el);
 			}
-			if (!selfClosing && !VOID_ELEMENTS.has(tagName)) {
+			if (!(selfClosing && inSvg) && !VOID_ELEMENTS.has(tagName)) {
 				stack.push(el);
 				if (tagName === 'template') {
 					templateDepth++;
