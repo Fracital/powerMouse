@@ -34,12 +34,77 @@ function removeBlob(protocol: string): string {
 	return protocol.startsWith('blob:') ? protocol.slice(5) : protocol;
 }
 
+function canonicalOriginEnd(url: string): number {
+	const len = url.length;
+	let i: number;
+	if (
+		len > 8 &&
+		url.charCodeAt(0) === 104 &&
+		url.charCodeAt(1) === 116 &&
+		url.charCodeAt(2) === 116 &&
+		url.charCodeAt(3) === 112
+	) {
+		if (
+			url.charCodeAt(4) === 115 &&
+			url.charCodeAt(5) === 58 &&
+			url.charCodeAt(6) === 47 &&
+			url.charCodeAt(7) === 47
+		) {
+			i = 8;
+		} else if (
+			url.charCodeAt(4) === 58 &&
+			url.charCodeAt(5) === 47 &&
+			url.charCodeAt(6) === 47
+		) {
+			i = 7;
+		} else {
+			return -1;
+		}
+	} else {
+		return -1;
+	}
+	const hostStart = i;
+	let lastLabelStart = i;
+	let prevDot = false;
+	for (; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) break;
+		if (c === 46) {
+			if (i === hostStart || prevDot) return -1;
+			prevDot = true;
+			lastLabelStart = i + 1;
+			continue;
+		}
+		prevDot = false;
+		const isLowerAlpha = c >= 97 && c <= 122;
+		const isDigit = c >= 48 && c <= 57;
+		if (!isLowerAlpha && !isDigit && c !== 45) return -1;
+	}
+	if (i === hostStart || prevDot) return -1;
+	// Require the last label to start with [a-z] so IPv4/numeric/hex hosts use URL.
+	const lastStart = url.charCodeAt(lastLabelStart);
+	if (lastStart < 97 || lastStart > 122) return -1;
+	return i;
+}
+
 /**
  * Whether two URLs are of one origin: scheme, host and port (a blob: URL
  * by the origin it names). Not one site: a name under a site is another
  * origin to it, as to Chrome
  */
 export function sameOrigin(first: string, second: string): boolean {
+	const endA = canonicalOriginEnd(first);
+	if (endA !== -1) {
+		if (first === second) return true;
+		const endB = canonicalOriginEnd(second);
+		if (endB !== -1) {
+			if (endA !== endB) return false;
+			for (let i = 0; i < endA; i++) {
+				if (first.charCodeAt(i) !== second.charCodeAt(i)) return false;
+			}
+			return true;
+		}
+	}
 	const firstURL = new URL(first);
 	const secondURL = new URL(second);
 	return (
