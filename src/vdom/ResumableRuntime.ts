@@ -356,8 +356,24 @@ export function selectSrcsetCandidate(
 	srcset: string,
 	viewport: SsrViewportConfig,
 ): string | null {
-	const widthCandidates: Array<[number, string]> = [];
-	const densityCandidates: Array<[number, string]> = [];
+	const targetW = viewport.width * Math.max(1, viewport.dpr);
+	const targetX = Math.max(1, viewport.dpr);
+
+	let hasWidth = false;
+	let bestW = Infinity;
+	let bestWStart = -1;
+	let bestWEnd = -1;
+	let maxW = -Infinity;
+	let maxWStart = -1;
+	let maxWEnd = -1;
+
+	let hasDensity = false;
+	let bestX = Infinity;
+	let bestXStart = -1;
+	let bestXEnd = -1;
+	let maxX = -Infinity;
+	let maxXStart = -1;
+	let maxXEnd = -1;
 
 	let pos = 0;
 	const len = srcset.length;
@@ -371,45 +387,69 @@ export function selectSrcsetCandidate(
 		if (a < b) {
 			let sp = a;
 			while (sp < b && srcset.charCodeAt(sp) > 32) sp++;
-			const url = srcset.slice(a, sp);
+			const urlStart = a;
+			const urlEnd = sp;
 			while (sp < b && srcset.charCodeAt(sp) <= 32) sp++;
 			let dEnd = sp;
 			while (dEnd < b && srcset.charCodeAt(dEnd) > 32) dEnd++;
+			let isWidth = false;
+			let val = 1;
 			if (dEnd > sp + 1) {
 				const last = srcset.charCodeAt(dEnd - 1);
 				if (last === 119 || last === 87) {
 					const w = Number(srcset.slice(sp, dEnd - 1));
 					if (Number.isFinite(w) && w > 0) {
-						widthCandidates.push([w, url]);
-						pos = comma === -1 ? len : comma + 1;
-						continue;
+						isWidth = true;
+						val = w;
 					}
 				} else if (last === 120 || last === 88) {
 					const x = Number(srcset.slice(sp, dEnd - 1));
 					if (Number.isFinite(x) && x > 0) {
-						densityCandidates.push([x, url]);
-						pos = comma === -1 ? len : comma + 1;
-						continue;
+						val = x;
 					}
 				}
 			}
-			densityCandidates.push([1, url]);
+			if (isWidth) {
+				hasWidth = true;
+				if (val >= targetW) {
+					if (val < bestW) {
+						bestW = val;
+						bestWStart = urlStart;
+						bestWEnd = urlEnd;
+					}
+				} else if (bestW === Infinity && val >= maxW) {
+					maxW = val;
+					maxWStart = urlStart;
+					maxWEnd = urlEnd;
+				}
+			} else if (!hasWidth) {
+				hasDensity = true;
+				if (val >= targetX) {
+					if (val < bestX) {
+						bestX = val;
+						bestXStart = urlStart;
+						bestXEnd = urlEnd;
+					}
+				} else if (bestX === Infinity && val >= maxX) {
+					maxX = val;
+					maxXStart = urlStart;
+					maxXEnd = urlEnd;
+				}
+			}
 		}
 		if (comma === -1) break;
 		pos = comma + 1;
 	}
 
-	if (widthCandidates.length > 0) {
-		widthCandidates.sort((a, b) => a[0] - b[0]);
-		const targetW = viewport.width * Math.max(1, viewport.dpr);
-		const match = widthCandidates.find(([w]) => w >= targetW);
-		return (match ?? widthCandidates[widthCandidates.length - 1])[1];
+	if (hasWidth) {
+		return bestW !== Infinity
+			? srcset.slice(bestWStart, bestWEnd)
+			: srcset.slice(maxWStart, maxWEnd);
 	}
-	if (densityCandidates.length > 0) {
-		densityCandidates.sort((a, b) => a[0] - b[0]);
-		const targetX = Math.max(1, viewport.dpr);
-		const match = densityCandidates.find(([x]) => x >= targetX);
-		return (match ?? densityCandidates[densityCandidates.length - 1])[1];
+	if (hasDensity) {
+		return bestX !== Infinity
+			? srcset.slice(bestXStart, bestXEnd)
+			: srcset.slice(maxXStart, maxXEnd);
 	}
 	return null;
 }
