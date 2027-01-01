@@ -5663,7 +5663,8 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 	}
 
 	assignedNodes(options?: VirtualAssignedNodesOptions): VirtualNode[] {
-		return this.assignedNodesInternal(Boolean(options?.flatten), new Set());
+		if (!options?.flatten) return this.findMatchingSlottables();
+		return this.assignedNodesInternal(true, new Set());
 	}
 
 	private assignedNodesInternal(
