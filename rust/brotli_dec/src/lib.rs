@@ -1357,6 +1357,57 @@ mod tests {
     }
 
     #[test]
+    fn deterministic_200_wave307_distance_window_symbol_dict_trunc_fuzz() {
+        assert_eq!(decompress_slice(BROTLI_EMPTY, 0), Ok(Vec::new()));
+        assert_eq!(decompress_slice(BROTLI_32_A, 32), Ok(vec![b'A'; 32]));
+        assert_eq!(decompress_slice(BROTLI_32_A, 7), Err(-2));
+
+        let mut state: u32 = 0x3070_0307;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let prefixes: &[&[u8]] = &[
+            &[0x00, 0x20],
+            &[0x03],
+            &[0x06],
+            &[0x0b, 0x16, 0x17],
+            &[0x1d, 0x77, 0x88],
+            &[0x2b, 0x01, 0xfe],
+            &[0x41, 0x99, 0x66],
+            &[0x61, 0xde, 0xad],
+            &[0x81, 0x02, 0xfd],
+            &[0xc1, 0xf1, 0x0e],
+            &[0xe1, 0xfe, 0xed],
+        ];
+        let caps = [0usize, 1, 32, 128, 512];
+        let mut buf = Vec::with_capacity(96);
+        for i in 0..200 {
+            buf.clear();
+            if i % 4 == 0 {
+                buf.extend_from_slice(BROTLI_32_A);
+                let idx = (next() as usize) % buf.len();
+                buf[idx] ^= 1u8 << (next() % 8);
+                if i % 8 == 0 && buf.len() > 1 {
+                    buf.truncate(1 + ((next() as usize) % buf.len()));
+                }
+            } else {
+                buf.extend_from_slice(prefixes[i % prefixes.len()]);
+                let tail = (next() >> 4) as usize % 64;
+                for _ in 0..tail {
+                    buf.push(next() as u8);
+                }
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
+    #[test]
     fn deterministic_200_wave313_distance_window_symbol_dict_trunc_fuzz() {
         assert_eq!(decompress_slice(BROTLI_EMPTY, 0), Ok(Vec::new()));
         assert_eq!(decompress_slice(BROTLI_32_A, 32), Ok(vec![b'A'; 32]));
@@ -10329,6 +10380,92 @@ mod tests {
             &[0x21, 0x20, 0x1e, 0x64],
         ];
         let caps = [0usize, 1, 15, 16, 65, 73, 488, 1976, 8192];
+        for i in 0..200 {
+            let mut buf = Vec::new();
+            if i % 5 == 0 {
+                buf.extend_from_slice(BROTLI_32_A);
+                let flips = 1 + (i % 4);
+                for _ in 0..flips {
+                    let idx = (next() as usize) % buf.len();
+                    buf[idx] ^= 1u8 << (next() % 8);
+                }
+                if i % 10 == 0 && buf.len() > 1 {
+                    buf.truncate(1 + ((next() as usize) % (buf.len() - 1)));
+                }
+            } else {
+                buf.extend_from_slice(prefixes[i % prefixes.len()]);
+                let tail = (next() >> 3) as usize % 64;
+                for _ in 0..tail {
+                    buf.push(next() as u8);
+                }
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn wave1564_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u32 = 0x1564_1564;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let prefixes: [&[u8]; 5] = [
+            &[0x68, 0x1e],
+            &[0x77, 0x1e],
+            &[0x1b, 0x4a, 0x00],
+            &[0x8b, 0x39, 0xb7],
+            &[0x21, 0x21, 0x1f, 0x65],
+        ];
+        let caps = [0usize, 1, 15, 16, 66, 74, 492, 1984, 8192];
+        for i in 0..200 {
+            let mut buf = Vec::new();
+            if i % 5 == 0 {
+                buf.extend_from_slice(BROTLI_32_A);
+                let flips = 1 + (i % 4);
+                for _ in 0..flips {
+                    let idx = (next() as usize) % buf.len();
+                    buf[idx] ^= 1u8 << (next() % 8);
+                }
+                if i % 10 == 0 && buf.len() > 1 {
+                    buf.truncate(1 + ((next() as usize) % (buf.len() - 1)));
+                }
+            } else {
+                buf.extend_from_slice(prefixes[i % prefixes.len()]);
+                let tail = (next() >> 3) as usize % 64;
+                for _ in 0..tail {
+                    buf.push(next() as u8);
+                }
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn wave1570_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u32 = 0x1570_1570;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let prefixes: [&[u8]; 5] = [
+            &[0x69, 0x1f],
+            &[0x78, 0x1f],
+            &[0x1b, 0x4b, 0x00],
+            &[0x8b, 0x3a, 0xb8],
+            &[0x21, 0x22, 0x20, 0x66],
+        ];
+        let caps = [0usize, 1, 15, 16, 67, 75, 496, 1992, 8192];
         for i in 0..200 {
             let mut buf = Vec::new();
             if i % 5 == 0 {
