@@ -11640,6 +11640,7 @@ function decodeEntities(text: string, isAttr = false): string {
 }
 
 function escapeText(text: string): string {
+	if (!text.includes('&') && !text.includes('<') && !text.includes('>')) return text;
 	let out = '';
 	let last = 0;
 	for (let i = 0; i < text.length; i++) {
@@ -11657,6 +11658,13 @@ function escapeText(text: string): string {
 }
 
 function escapeAttr(value: string): string {
+	if (
+		!value.includes('&') &&
+		!value.includes('"') &&
+		!value.includes('<') &&
+		!value.includes('>')
+	)
+		return value;
 	let out = '';
 	let last = 0;
 	for (let i = 0; i < value.length; i++) {
