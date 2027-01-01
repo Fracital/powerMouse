@@ -791,23 +791,28 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 		return this.getTokens().includes(String(token));
 	}
 
+	private validateToken(raw: string): string {
+		const token = String(raw);
+		if (!token) {
+			throw new DOMException(
+				`The token provided must not be empty for ${this.attributeName}.`,
+				'SyntaxError',
+			);
+		}
+		if (hasTokenWhitespace(token)) {
+			throw new DOMException(
+				`Invalid token '${token}' for ${this.attributeName}`,
+				'InvalidCharacterError',
+			);
+		}
+		return token;
+	}
+
 	add(...tokens: string[]): void {
 		const current = this.getTokens();
 		let changed = false;
 		for (const raw of tokens) {
-			const token = String(raw);
-			if (!token) {
-				throw new DOMException(
-					`The token provided must not be empty for ${this.attributeName}.`,
-					'SyntaxError',
-				);
-			}
-			if (hasTokenWhitespace(token)) {
-				throw new DOMException(
-					`Invalid token '${token}' for ${this.attributeName}`,
-					'InvalidCharacterError',
-				);
-			}
+			const token = this.validateToken(raw);
 			if (!current.includes(token)) {
 				current.push(token);
 				changed = true;
@@ -817,56 +822,51 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	}
 
 	remove(...tokens: string[]): void {
+		if (tokens.length === 1) {
+			const token = this.validateToken(tokens[0]);
+			const current = this.getTokens();
+			const idx = current.indexOf(token);
+			if (idx >= 0) {
+				current.splice(idx, 1);
+				this.setTokens(current);
+			}
+			return;
+		}
 		const current = this.getTokens();
 		const removeSet = new Set<string>();
 		for (const raw of tokens) {
-			const token = String(raw);
-			if (!token) {
-				throw new DOMException(
-					`The token provided must not be empty for ${this.attributeName}.`,
-					'SyntaxError',
-				);
-			}
-			if (hasTokenWhitespace(token)) {
-				throw new DOMException(
-					`Invalid token '${token}' for ${this.attributeName}`,
-					'InvalidCharacterError',
-				);
-			}
-			removeSet.add(token);
+			removeSet.add(this.validateToken(raw));
 		}
 		const next = current.filter((t) => !removeSet.has(t));
 		if (next.length !== current.length) this.setTokens(next);
 	}
 
 	toggle(token: string, force?: boolean): boolean {
-		const tok = String(token);
-		if (!tok) {
-			throw new DOMException(
-				`The token provided must not be empty for ${this.attributeName}.`,
-				'SyntaxError',
-			);
-		}
-		if (hasTokenWhitespace(tok)) {
-			throw new DOMException(
-				`Invalid token '${tok}' for ${this.attributeName}`,
-				'InvalidCharacterError',
-			);
-		}
-		const has = this.contains(tok);
+		const tok = this.validateToken(token);
+		const current = this.getTokens();
+		const idx = current.indexOf(tok);
+		const has = idx >= 0;
 		if (force !== undefined) {
 			if (force) {
-				if (!has) this.add(tok);
+				if (!has) {
+					current.push(tok);
+					this.setTokens(current);
+				}
 				return true;
 			}
-			if (has) this.remove(tok);
+			if (has) {
+				current.splice(idx, 1);
+				this.setTokens(current);
+			}
 			return false;
 		}
 		if (has) {
-			this.remove(tok);
+			current.splice(idx, 1);
+			this.setTokens(current);
 			return false;
 		}
-		this.add(tok);
+		current.push(tok);
+		this.setTokens(current);
 		return true;
 	}
 
