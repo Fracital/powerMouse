@@ -3796,13 +3796,20 @@ function skipBalancedBrackets(tokens: Token[], openIdx: number): number {
 	return -1;
 }
 
+const TYPEOF_DOC_ALL_PRE_RE =
+	/(?:\.(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*all\b|['"]all['"])/;
+
 /**
  * Rewrites `typeof <expr>.all` / `typeof <expr>['all']` so fallback backends
  * (`node:vm`, hidden `iframe`, and `with(__scope__)`) still report `'undefined'`
  * when the guest `document` exposes `Number.NaN` for `document.all`.
  */
 export function rewriteTypeofDocumentAll(code: string): string {
-	if (!code.includes('typeof') || !code.includes('all')) {
+	if (
+		!code.includes('typeof') ||
+		!code.includes('all') ||
+		!TYPEOF_DOC_ALL_PRE_RE.test(code)
+	) {
 		return code;
 	}
 	const { tokens, parenMatches, error } = tokenize(code);
