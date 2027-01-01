@@ -1607,11 +1607,13 @@ export default class DocumentClient extends Client {
 				'enforce',
 			]);
 		}
-		const value =
-			texts
-				.map(([browser]) => browser)
-				.filter(Boolean)
-				.join(', ') || null;
+		let valueStr = '';
+		for (let i = 0; i < texts.length; i++) {
+			const browser = texts[i][0];
+			if (!browser) continue;
+			valueStr = valueStr ? `${valueStr}, ${browser}` : browser;
+		}
+		const value = valueStr || null;
 		this.#metaPolicies.set(content, { value, texts });
 		return value;
 	}
@@ -1686,12 +1688,22 @@ export default class DocumentClient extends Client {
 	/** the browser policies of this document, its own and those it inherited */
 	browserPolicies(): string[] {
 		if (this.#noPolicies()) return [];
-		return [
-			...[...this.policyTexts, ...this.#metaTexts()]
-				.map(([browser]) => browser)
-				.filter(Boolean),
-			...(this.#policyCreator()?.browserPolicies() ?? []),
-		];
+		const out: string[] = [];
+		const own = this.policyTexts;
+		for (let i = 0; i < own.length; i++) {
+			const browser = own[i][0];
+			if (browser) out.push(browser);
+		}
+		const meta = this.#metaTexts();
+		for (let i = 0; i < meta.length; i++) {
+			const browser = meta[i][0];
+			if (browser) out.push(browser);
+		}
+		const creator = this.#policyCreator()?.browserPolicies();
+		if (creator) {
+			for (let i = 0; i < creator.length; i++) out.push(creator[i]);
+		}
+		return out;
 	}
 	/**
 	 * The page's policies of this document, its own and those it inherited,
@@ -1913,12 +1925,18 @@ export default class DocumentClient extends Client {
 		name: string,
 		made: ReadonlySet<string>,
 	): { policy: Policy; message: string }[] {
-		const policies = this.pagePolicies()
-			.map(({ policy }) => policy)
-			.filter((policy) => policy.directives.has('trusted-types'));
+		const page = this.pagePolicies();
+		let policies: Policy[] | null = null;
+		for (let i = 0; i < page.length; i++) {
+			const policy = page[i].policy;
+			if (policy.directives.has('trusted-types')) {
+				if (!policies) policies = [];
+				policies.push(policy);
+			}
+		}
 		// no trusted-types directive: the part is not made (most pages that
 		// create a policy have none)
-		return policies.length
+		return policies
 			? deferred('refusedTrustedPolicy')(policies, name, made)
 			: [];
 	}

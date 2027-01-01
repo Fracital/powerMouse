@@ -17,9 +17,9 @@ import { encodeBase64 } from '../../base64';
 import { sealedFromHost } from '../../config';
 import { partitionSite } from '../../partition';
 import {
-	BrowserCookieArray,
 	compareCookies,
 	cookieMatches,
+	formatCookies,
 	parseCookie,
 	type CookieRequestContext,
 	type JarCookie,
@@ -89,17 +89,26 @@ export function syncRelay(
 	const cookies = client.getModule(CookiesModule);
 
 	const headers: [string, string][] = [];
-	if (init.headers)
-		for (const [name, value] of Object.entries(init.headers))
+	const seenHeaders = new Set<string>();
+	const rawHeaders = init.headers;
+	if (rawHeaders) {
+		for (const name in rawHeaders) {
+			if (!Object.prototype.hasOwnProperty.call(rawHeaders, name)) continue;
+			const lower = name.toLowerCase();
 			// (the proxy's own markers stay here)
-			if (!name.toLowerCase().startsWith('x-stomp-')) {
-				if (typeof value === 'string') headers.push([name, value]);
-				else
-					for (let i = 0; i < value.length; i++) headers.push([name, value[i]]);
-			}
+			if (lower.startsWith('x-stomp-')) continue;
+			seenHeaders.add(lower);
+			const value = rawHeaders[name];
+			if (typeof value === 'string') headers.push([name, value]);
+			else
+				for (let i = 0; i < value.length; i++) headers.push([name, value[i]]);
+		}
+	}
 	const add = (name: string, value: string) => {
-		if (!headers.some(([other]) => other.toLowerCase() === name))
+		if (!seenHeaders.has(name)) {
+			seenHeaders.add(name);
 			headers.push([name, value]);
+		}
 	};
 	const site: CookieRequestContext['site'] = !cross
 		? 'same-origin'
@@ -132,15 +141,30 @@ export function syncRelay(
 			site: partitionKey === undefined ? site : ('cross-site' as const),
 		};
 		const now = Date.now();
-		const line = new BrowserCookieArray(
-			...[...held, ...(cookies?.known ?? EMPTY)]
-				.filter(
-					(cookie) =>
-						!(cookie.expires !== undefined && cookie.expires <= now) &&
-						cookieMatches(cookie, target, context),
-				)
-				.sort(compareCookies),
-		).toString();
+		const matched: JarCookie[] = [];
+		for (let i = 0; i < held.length; i++) {
+			const cookie = held[i];
+			if (
+				!(cookie.expires !== undefined && cookie.expires <= now) &&
+				cookieMatches(cookie, target, context)
+			) {
+				matched.push(cookie);
+			}
+		}
+		const known = cookies?.known;
+		if (known) {
+			for (let i = 0; i < known.length; i++) {
+				const cookie = known[i];
+				if (
+					!(cookie.expires !== undefined && cookie.expires <= now) &&
+					cookieMatches(cookie, target, context)
+				) {
+					matched.push(cookie);
+				}
+			}
+		}
+		if (matched.length > 1) matched.sort(compareCookies);
+		const line = formatCookies(matched);
 		if (line) add('cookie', line);
 	}
 	let body = data.bodyBase64;
