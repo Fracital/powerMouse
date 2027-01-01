@@ -1399,8 +1399,27 @@ interface MemoryEntry {
 	usedAt: number;
 	/** seconds it stays fresh */
 	lifetime: number;
-	/** the request headers its Vary names, as HttpCache.varyKey has them */
-	vary: string | null;
+	/** the request header pairs its Vary names, 'never' for Vary: *, or null without Vary */
+	varyPairs: [string, string | null][] | 'never' | null;
+}
+
+function buildVaryPairs(
+	vary: string | null,
+	requestHeaders: Headers,
+): [string, string | null][] | 'never' {
+	if (!vary) return [];
+	if (!vary.includes(',')) {
+		const single = vary.trim().toLowerCase();
+		if (!single) return [];
+		if (single === '*') return 'never';
+		return [[single, requestHeaders.get(single)]];
+	}
+	const names = vary
+		.split(',')
+		.map((name) => name.trim().toLowerCase())
+		.filter(Boolean);
+	if (names.includes('*')) return 'never';
+	return names.map((name) => [name, requestHeaders.get(name)]);
 }
 
 /**
@@ -1473,16 +1492,17 @@ export class MemoryCache {
 			this.#drop(key, entry);
 			return null;
 		}
-		// (the Vary its entry was made under is its own fields' vary)
-		if (
-			entry.vary !== null &&
-			entry.vary !==
-				HttpCache.varyKey(
-					entry.headers.find(([name]) => name === 'vary')?.[1] ?? null,
-					requestHeaders,
-				)
-		)
-			return null;
+		if (entry.varyPairs !== null) {
+			if (entry.varyPairs === 'never') return null;
+			for (let i = 0; i < entry.varyPairs.length; i++) {
+				const pair = entry.varyPairs[i];
+				if (requestHeaders.get(pair[0]) !== pair[1]) return null;
+			}
+		}
+		// the most recently used last
+		entry.usedAt = now;
+		this.#entries.delete(key);
+		this.#entries.set(key, entry);
 		// made from the entry's fields at once, and given its age there: a
 		// Headers of them first was one more for every hit
 		const response = new Response(entry.body, {
@@ -1566,8 +1586,8 @@ export class MemoryCache {
 			// what is left of it: an HTTP cache hit has aged already
 			lifetime:
 				(freshnessLifetime(headers) ?? 0) - parseAge(headers.get('age')),
-			vary: headers.has('vary')
-				? HttpCache.varyKey(headers.get('vary'), requestHeaders)
+			varyPairs: headers.has('vary')
+				? buildVaryPairs(headers.get('vary'), requestHeaders)
 				: null,
 		});
 		this.#bytes += size;
