@@ -1195,7 +1195,7 @@ class ShardedTransport implements ProxyTransport {
 
 	/** epoxy's connect_udp, connect_tcp or connect_tls, on the shard of its host and port */
 	async #raw(kind: RawKind, url: string): Promise<RawStream> {
-		const ticket = await this.#take(groupOf(`${kind}:`, new URL(url).host));
+		const ticket = await this.#take(groupOf(`${kind}:`, fastUrlHost(url)));
 		if (!ticket.remote) {
 			try {
 				const client = (this.#local as { client?: RawClient }).client;
@@ -1226,4 +1226,97 @@ class ShardedTransport implements ProxyTransport {
 		}
 		return rawOverPort(port1, facts, ticket.done);
 	}
+}
+
+function fastUrlHost(url: string): string {
+	const len = url.length;
+	let schemeEnd = 0;
+	let defaultPort = 0;
+	const c0 = len > 6 ? url.charCodeAt(0) : 0;
+	if (
+		c0 === 119 &&
+		url.charCodeAt(1) === 115 &&
+		url.charCodeAt(2) === 115 &&
+		url.charCodeAt(3) === 58 &&
+		url.charCodeAt(4) === 47 &&
+		url.charCodeAt(5) === 47
+	) {
+		schemeEnd = 6;
+		defaultPort = 443;
+	} else if (
+		c0 === 119 &&
+		url.charCodeAt(1) === 115 &&
+		url.charCodeAt(2) === 58 &&
+		url.charCodeAt(3) === 47 &&
+		url.charCodeAt(4) === 47
+	) {
+		schemeEnd = 5;
+		defaultPort = 80;
+	} else if (
+		c0 === 104 &&
+		len > 8 &&
+		url.charCodeAt(1) === 116 &&
+		url.charCodeAt(2) === 116 &&
+		url.charCodeAt(3) === 112
+	) {
+		if (
+			url.charCodeAt(4) === 115 &&
+			url.charCodeAt(5) === 58 &&
+			url.charCodeAt(6) === 47 &&
+			url.charCodeAt(7) === 47
+		) {
+			schemeEnd = 8;
+			defaultPort = 443;
+		} else if (
+			url.charCodeAt(4) === 58 &&
+			url.charCodeAt(5) === 47 &&
+			url.charCodeAt(6) === 47
+		) {
+			schemeEnd = 7;
+			defaultPort = 80;
+		}
+	}
+	if (schemeEnd) {
+		let i = schemeEnd;
+		let lastDot = schemeEnd - 1;
+		let colon = -1;
+		let ok = true;
+		while (i < len) {
+			const c = url.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) break;
+			if (c === 58) {
+				if (colon !== -1) {
+					ok = false;
+					break;
+				}
+				colon = i;
+			} else if (colon !== -1) {
+				if (c < 48 || c > 57) {
+					ok = false;
+					break;
+				}
+			} else if (c === 46) {
+				lastDot = i;
+			} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45)) {
+				ok = false;
+				break;
+			}
+			i++;
+		}
+		const hostEnd = colon === -1 ? i : colon;
+		if (ok && hostEnd > schemeEnd && lastDot + 1 < hostEnd) {
+			const tld0 = url.charCodeAt(lastDot + 1);
+			if (tld0 >= 97 && tld0 <= 122) {
+				if (colon === -1) return url.slice(schemeEnd, i);
+				if (colon + 1 < i && url.charCodeAt(colon + 1) !== 48) {
+					let port = 0;
+					for (let j = colon + 1; j < i; j++)
+						port = port * 10 + (url.charCodeAt(j) - 48);
+					if (port > 0 && port <= 65535 && port !== defaultPort)
+						return url.slice(schemeEnd, i);
+				}
+			}
+		}
+	}
+	return new URL(url).host;
 }
