@@ -33,36 +33,61 @@ export interface ParsedSdp {
 	bare?: boolean;
 }
 
-function attribute(line: string): [string, string | null] {
-	const at = line.indexOf(':');
-	return at === -1 ? [line, null] : [line.slice(0, at), line.slice(at + 1)];
-}
-
 export function parseSdp(text: string): ParsedSdp {
 	const parsed: ParsedSdp = { origin: null, session: [], medias: [] };
 	let media: Media | null = null;
-	for (const raw of text.split(/\r?\n/)) {
-		const line = raw.trimEnd();
-		if (line.length < 2 || line[1] !== '=') continue;
-		const type = line[0];
-		const value = line.slice(2);
-		if (type === 'm') {
-			const [kind, port, protocol, ...formats] = value.split(' ');
-			media = {
-				kind,
-				port,
-				protocol,
-				formats,
-				connection: null,
-				attributes: [],
-			};
-			parsed.medias.push(media);
-		} else if (type === 'o' && !media) parsed.origin = value;
-		else if (type === 'c') {
-			if (media) media.connection = value;
-		} else if (type === 'a') {
-			(media ? media.attributes : parsed.session).push(attribute(value));
+	const len = text.length;
+	let pos = 0;
+	while (pos < len) {
+		let nl = text.indexOf('\n', pos);
+		if (nl === -1) nl = len;
+		let end = nl;
+		if (end > pos && text.charCodeAt(end - 1) === 13) end--;
+		while (end > pos) {
+			const code = text.charCodeAt(end - 1);
+			if (
+				code === 32 ||
+				code === 9 ||
+				code === 11 ||
+				code === 12 ||
+				code === 13
+			) {
+				end--;
+			} else if (code > 127) {
+				end = pos + text.slice(pos, end).trimEnd().length;
+				break;
+			} else {
+				break;
+			}
 		}
+		if (end - pos >= 2 && text.charCodeAt(pos + 1) === 61) {
+			const type = text.charCodeAt(pos);
+			if (type === 97) {
+				const colon = text.indexOf(':', pos + 2);
+				const target = media ? media.attributes : parsed.session;
+				if (colon === -1 || colon >= end) {
+					target.push([text.slice(pos + 2, end), null]);
+				} else {
+					target.push([text.slice(pos + 2, colon), text.slice(colon + 1, end)]);
+				}
+			} else if (type === 109) {
+				const parts = text.slice(pos + 2, end).split(' ');
+				media = {
+					kind: parts[0],
+					port: parts[1],
+					protocol: parts[2],
+					formats: parts.slice(3),
+					connection: null,
+					attributes: [],
+				};
+				parsed.medias.push(media);
+			} else if (type === 111 && !media) {
+				parsed.origin = text.slice(pos + 2, end);
+			} else if (type === 99 && media) {
+				media.connection = text.slice(pos + 2, end);
+			}
+		}
+		pos = nl + 1;
 	}
 	return parsed;
 }
