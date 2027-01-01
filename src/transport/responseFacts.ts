@@ -233,44 +233,69 @@ export function connectionMark(times: ConnectionTimes): string {
 		: `${figure(times.dnsStart)}_${figure(times.dnsEnd)}_${figure(times.connectStart)}_${figure(times.secureStart)}_${figure(times.connectEnd)}_${figure(times.requestStart)}`;
 }
 
-const isMarkTime = (part: string): boolean => {
-	const len = part.length;
-	let i = 0;
+function parseMarkTimeRange(
+	text: string,
+	start: number,
+	end: number,
+): number | undefined {
+	const len = end - start;
+	if (len === 0) return undefined;
+	if (len === 1 && text.charCodeAt(start) === 120) return undefined;
+	let i = start;
 	let dot = -1;
-	while (i < len) {
-		const c = part.charCodeAt(i);
+	let intPart = 0;
+	let fracDiv = 1;
+	while (i < end) {
+		const c = text.charCodeAt(i);
 		if (c >= 48 && c <= 57) {
+			intPart = intPart * 10 + (c - 48);
+			if (dot !== -1) fracDiv *= 10;
 			i++;
 			continue;
 		}
-		if (c === 46 && dot === -1 && i > 0 && i + 1 < len) {
+		if (c === 46 && dot === -1 && i > start && i + 1 < end) {
 			dot = i;
 			i++;
 			continue;
 		}
-		return false;
+		return undefined;
 	}
-	return len > 0;
-};
-
-const parseMarkTime = (part: string | undefined) =>
-	part && part !== 'x' && isMarkTime(part) ? Number(part) : undefined;
+	if (len > 15) return Number(text.slice(start, end));
+	return dot === -1 ? intPart : intPart / fracDiv;
+}
 
 /** CONNECTION_MARKER's description read back; null when it is not one */
 export function readConnectionMark(text: string): ConnectionTimes | null {
-	if (text.startsWith('r_')) {
+	const len = text.length;
+	if (len >= 2 && text.charCodeAt(0) === 114 && text.charCodeAt(1) === 95) {
 		if (text.indexOf('_', 2) !== -1) return null;
-		const requestStart = parseMarkTime(text.slice(2));
+		const requestStart = parseMarkTimeRange(text, 2, len);
 		return requestStart === undefined
 			? { reused: true }
 			: { reused: true, requestStart };
 	}
-	const parts = text.split('_');
-	if (parts.length !== CONNECTION_STEPS.length) return null;
+	const s0 = text.indexOf('_');
+	if (s0 === -1) return null;
+	const s1 = text.indexOf('_', s0 + 1);
+	if (s1 === -1) return null;
+	const s2 = text.indexOf('_', s1 + 1);
+	if (s2 === -1) return null;
+	const s3 = text.indexOf('_', s2 + 1);
+	if (s3 === -1) return null;
+	const s4 = text.indexOf('_', s3 + 1);
+	if (s4 === -1 || text.indexOf('_', s4 + 1) !== -1) return null;
 	const times: ConnectionTimes = { reused: false };
-	for (let index = 0; index < CONNECTION_STEPS.length; index++) {
-		const value = parseMarkTime(parts[index]);
-		if (value !== undefined) times[CONNECTION_STEPS[index]] = value;
-	}
+	const dnsStart = parseMarkTimeRange(text, 0, s0);
+	if (dnsStart !== undefined) times.dnsStart = dnsStart;
+	const dnsEnd = parseMarkTimeRange(text, s0 + 1, s1);
+	if (dnsEnd !== undefined) times.dnsEnd = dnsEnd;
+	const connectStart = parseMarkTimeRange(text, s1 + 1, s2);
+	if (connectStart !== undefined) times.connectStart = connectStart;
+	const secureStart = parseMarkTimeRange(text, s2 + 1, s3);
+	if (secureStart !== undefined) times.secureStart = secureStart;
+	const connectEnd = parseMarkTimeRange(text, s3 + 1, s4);
+	if (connectEnd !== undefined) times.connectEnd = connectEnd;
+	const requestStart = parseMarkTimeRange(text, s4 + 1, len);
+	if (requestStart !== undefined) times.requestStart = requestStart;
 	return times;
 }
