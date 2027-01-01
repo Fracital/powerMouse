@@ -8043,51 +8043,199 @@ export class VirtualCanvasRenderingContext2D {
 			}
 		}
 
+		if (
+			typeof style === 'string' &&
+			this._state.globalCompositeOperation !== 'source-over' &&
+			m[1] === 0 &&
+			m[2] === 0 &&
+			IS_LITTLE_ENDIAN &&
+			w > 0 &&
+			h > 0
+		) {
+			const effAlpha = clampUnit(fallbackColor.a * this._state.globalAlpha);
+			const textOp = this._state.globalCompositeOperation;
+			const buf = this.canvas.getPixelBuffer();
+			if ((buf.byteOffset & 3) === 0 && (buf.byteLength & 3) === 0) {
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const sr = fallbackColor.r;
+				const sg = fallbackColor.g;
+				const sb = fallbackColor.b;
+				const sxM = m[0];
+				const syM = m[3];
+				const tx = m[4];
+				const ty = m[5];
+				const gy0 = y + offsetY;
+				for (let ci = 0; ci < text.length; ci++) {
+					const ch = text[ci].toUpperCase();
+					const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+					const gx0 = x + offsetX + ci * fontSize * 0.6 * scaleX;
+					for (let row = 0; row < 7; row++) {
+						const bits = glyph[row];
+						if (bits === 0) continue;
+						const ly = gy0 + row * cellH;
+						const p0y = ly * syM + ty;
+						const p1y = (ly + cellH) * syM + ty;
+						let minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+						let maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+						if (clipRect) {
+							if (clipRect[1] > minPy) minPy = clipRect[1];
+							if (clipRect[3] < maxPy) maxPy = clipRect[3];
+						}
+						if (minPy > maxPy) continue;
+						for (let col = 0; col < 5; col++) {
+							if ((bits & (1 << (4 - col))) === 0) continue;
+							if (strokeOnly) {
+								const up = row > 0 && (glyph[row - 1] & (1 << (4 - col))) !== 0;
+								const dn = row < 6 && (glyph[row + 1] & (1 << (4 - col))) !== 0;
+								const lf = col > 0 && (bits & (1 << (5 - col))) !== 0;
+								const rt = col < 4 && (bits & (1 << (3 - col))) !== 0;
+								if (up && dn && lf && rt) continue;
+							}
+							const lx = gx0 + col * cellW;
+							const p0x = lx * sxM + tx;
+							const p1x = (lx + cellW) * sxM + tx;
+							let minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
+							let maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
+							if (clipRect) {
+								if (clipRect[0] > minPx) minPx = clipRect[0];
+								if (clipRect[2] < maxPx) maxPx = clipRect[2];
+							}
+							if (minPx > maxPx) continue;
+							for (let py = minPy; py <= maxPy; py++) {
+								const rowBase = py * w;
+								for (let px = minPx; px <= maxPx; px++) {
+									const pIdx = rowBase + px;
+									if (clipMask && clipMask[pIdx] === 0) continue;
+									u32[pIdx] = blendPackedOpU32(
+										textOp,
+										u32[pIdx],
+										sr,
+										sg,
+										sb,
+										effAlpha,
+									);
+								}
+							}
+						}
+					}
+				}
+				return;
+			}
+		}
+
 		if (!clipMask && clipRect) clipMask = this._ensureClipMask();
 
 		if (
 			style instanceof VirtualCanvasGradient &&
 			style.kind === 'linear' &&
-			this._state.globalCompositeOperation === 'source-over' &&
 			this._state.globalAlpha === 1 &&
 			m[1] === 0 &&
 			m[2] === 0 &&
 			IS_LITTLE_ENDIAN
 		) {
-			if (
-				this._renderTextGradSourceOver(
-					style,
-					text,
-					x,
-					offsetX,
-					fontSize,
-					scaleX,
-					y + offsetY,
-					cellW,
-					cellH,
-					w,
-					h,
-					m,
-					clipMask,
-					strokeOnly,
-				)
-			) {
-				return;
+			const textOp = this._state.globalCompositeOperation;
+			if (textOp === 'source-over') {
+				if (
+					this._renderTextGradSourceOver(
+						style,
+						text,
+						x,
+						offsetX,
+						fontSize,
+						scaleX,
+						y + offsetY,
+						cellW,
+						cellH,
+						w,
+						h,
+						m,
+						clipMask,
+						strokeOnly,
+					)
+				) {
+					return;
+				}
+			} else {
+				const opCode =
+					textOp === 'multiply'
+						? 0
+						: textOp === 'screen'
+							? 1
+							: textOp === 'overlay'
+								? 2
+								: textOp === 'darken'
+									? 3
+									: textOp === 'lighten'
+										? 4
+										: textOp === 'difference'
+											? 5
+											: textOp === 'exclusion'
+												? 6
+												: -1;
+				if (
+					opCode >= 0 &&
+					this._renderTextGradOp(
+						style,
+						textOp,
+						opCode,
+						text,
+						x,
+						offsetX,
+						fontSize,
+						scaleX,
+						y + offsetY,
+						cellW,
+						cellH,
+						w,
+						h,
+						m,
+						clipMask,
+						strokeOnly,
+					)
+				) {
+					return;
+				}
 			}
 		}
 
 		if (
 			style instanceof VirtualCanvasPattern &&
 			style.source !== this.canvas &&
-			this._state.globalCompositeOperation === 'source-over' &&
 			this._state.globalAlpha === 1 &&
 			m[1] === 0 &&
 			m[2] === 0 &&
 			IS_LITTLE_ENDIAN
 		) {
-			if (
-				this._renderTextPatternSourceOver(
+			const patOp = this._state.globalCompositeOperation;
+			if (patOp === 'source-over') {
+				if (
+					this._renderTextPatternSourceOver(
+						style,
+						text,
+						x,
+						offsetX,
+						fontSize,
+						scaleX,
+						y + offsetY,
+						cellW,
+						cellH,
+						w,
+						h,
+						m,
+						clipMask,
+						strokeOnly,
+					)
+				) {
+					return;
+				}
+			} else if (
+				this._renderTextPatternOp(
 					style,
+					patOp,
 					text,
 					x,
 					offsetX,
@@ -8149,6 +8297,173 @@ export class VirtualCanvasRenderingContext2D {
 				}
 			}
 		}
+	}
+
+	private _renderTextGradOp(
+		grad: VirtualCanvasGradient,
+		op: string,
+		opCode: number,
+		text: string,
+		x: number,
+		offsetX: number,
+		fontSize: number,
+		scaleX: number,
+		baseY: number,
+		cellW: number,
+		cellH: number,
+		w: number,
+		h: number,
+		m: Float64Array,
+		clipMask: Uint8Array | null,
+		strokeOnly: boolean,
+	): boolean {
+		const stops = grad._getStops();
+		const stopCount = stops.length;
+		if (stopCount < 2) return false;
+		for (let s = 0; s < stopCount; s++) {
+			if (stops[s].color.a !== 1) return false;
+		}
+		const buf = this.canvas.getPixelBuffer();
+		if ((buf.byteOffset & 3) !== 0 || (buf.byteLength & 3) !== 0) return false;
+		const first = stops[0];
+		const last = stops[stopCount - 1];
+		const firstPacked =
+			(0xff000000 |
+				((first.color.b & 255) << 16) |
+				((first.color.g & 255) << 8) |
+				(first.color.r & 255)) >>>
+			0;
+		const lastPacked =
+			(0xff000000 |
+				((last.color.b & 255) << 16) |
+				((last.color.g & 255) << 8) |
+				(last.color.r & 255)) >>>
+			0;
+		const lut = grad._getMultiLutOpaque(firstPacked, lastPacked);
+		const [gx0, gy0, gx1, gy1] = grad.params;
+		const gdx = gx1 - gx0;
+		const gdy = gy1 - gy0;
+		const lenSq = gdx * gdx + gdy * gdy;
+		const linScale = lenSq > 0 ? 255 / lenSq : 0;
+		const dtX = gdx * linScale;
+		const u32 = new Uint32Array(
+			buf.buffer,
+			buf.byteOffset,
+			buf.byteLength >>> 2,
+		);
+		const sxM = m[0];
+		const syM = m[3];
+		const tx = m[4];
+		const ty = m[5];
+		const inv255 = 1 / 255;
+		for (let ci = 0; ci < text.length; ci++) {
+			const ch = text[ci].toUpperCase();
+			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const charX = x + offsetX + ci * fontSize * 0.6 * scaleX;
+			for (let row = 0; row < 7; row++) {
+				const bits = glyph[row];
+				if (bits === 0) continue;
+				const ly = baseY + row * cellH;
+				const p0y = ly * syM + ty;
+				const p1y = (ly + cellH) * syM + ty;
+				const minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+				const maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+				if (minPy > maxPy) continue;
+				for (let col = 0; col < 5; col++) {
+					if ((bits & (1 << (4 - col))) === 0) continue;
+					if (strokeOnly) {
+						const up = row > 0 && (glyph[row - 1] & (1 << (4 - col))) !== 0;
+						const dn = row < 6 && (glyph[row + 1] & (1 << (4 - col))) !== 0;
+						const lf = col > 0 && (bits & (1 << (5 - col))) !== 0;
+						const rt = col < 4 && (bits & (1 << (3 - col))) !== 0;
+						if (up && dn && lf && rt) continue;
+					}
+					const lx = charX + col * cellW;
+					const p0x = lx * sxM + tx;
+					const p1x = (lx + cellW) * sxM + tx;
+					const minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
+					const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
+					if (minPx > maxPx) continue;
+					const baseTiX = (minPx + 0.5 - gx0) * gdx;
+					for (let py = minPy; py <= maxPy; py++) {
+						const rowBase = py * w;
+						let ti = (baseTiX + (py + 0.5 - gy0) * gdy) * linScale;
+						for (let px = minPx; px <= maxPx; px++, ti += dtX) {
+							const pIdx = rowBase + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const sp = lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
+							const dp = u32[pIdx];
+							if (dp >>> 24 === 255) {
+								const sr = sp & 255;
+								const sg = (sp >>> 8) & 255;
+								const sb = (sp >>> 16) & 255;
+								const dr = dp & 255;
+								const dg = (dp >>> 8) & 255;
+								const db = (dp >>> 16) & 255;
+								let r: number;
+								let g: number;
+								let b: number;
+								if (opCode === 0) {
+									r = (sr * dr * inv255 + 0.5) | 0;
+									g = (sg * dg * inv255 + 0.5) | 0;
+									b = (sb * db * inv255 + 0.5) | 0;
+								} else if (opCode === 1) {
+									r = (255 - (255 - sr) * (255 - dr) * inv255 + 0.5) | 0;
+									g = (255 - (255 - sg) * (255 - dg) * inv255 + 0.5) | 0;
+									b = (255 - (255 - sb) * (255 - db) * inv255 + 0.5) | 0;
+								} else if (opCode === 2) {
+									r =
+										((dr <= 127
+											? 2 * sr * dr * inv255
+											: 255 - 2 * (255 - sr) * (255 - dr) * inv255) +
+											0.5) |
+										0;
+									g =
+										((dg <= 127
+											? 2 * sg * dg * inv255
+											: 255 - 2 * (255 - sg) * (255 - dg) * inv255) +
+											0.5) |
+										0;
+									b =
+										((db <= 127
+											? 2 * sb * db * inv255
+											: 255 - 2 * (255 - sb) * (255 - db) * inv255) +
+											0.5) |
+										0;
+								} else if (opCode === 3) {
+									r = sr < dr ? sr : dr;
+									g = sg < dg ? sg : dg;
+									b = sb < db ? sb : db;
+								} else if (opCode === 4) {
+									r = sr > dr ? sr : dr;
+									g = sg > dg ? sg : dg;
+									b = sb > db ? sb : db;
+								} else if (opCode === 5) {
+									r = sr > dr ? sr - dr : dr - sr;
+									g = sg > dg ? sg - dg : dg - sg;
+									b = sb > db ? sb - db : db - sb;
+								} else {
+									r = (sr + dr - 2 * sr * dr * inv255 + 0.5) | 0;
+									g = (sg + dg - 2 * sg * dg * inv255 + 0.5) | 0;
+									b = (sb + db - 2 * sb * db * inv255 + 0.5) | 0;
+								}
+								u32[pIdx] = (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+							} else {
+								u32[pIdx] = blendPackedOpU32(
+									op,
+									dp,
+									sp & 255,
+									(sp >>> 8) & 255,
+									(sp >>> 16) & 255,
+									1,
+								);
+							}
+						}
+					}
+				}
+			}
+		}
+		return true;
 	}
 
 	private _renderTextGradSourceOver(
@@ -8261,6 +8576,141 @@ export class VirtualCanvasRenderingContext2D {
 										lut[ti <= 0 ? 0 : ti >= 255 ? 255 : (ti + 0.5) | 0];
 								}
 							}
+						}
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+	private _renderTextPatternOp(
+		pat: VirtualCanvasPattern,
+		op: string,
+		text: string,
+		x: number,
+		offsetX: number,
+		fontSize: number,
+		scaleX: number,
+		baseY: number,
+		cellW: number,
+		cellH: number,
+		w: number,
+		h: number,
+		m: Float64Array,
+		clipMask: Uint8Array | null,
+		strokeOnly: boolean,
+	): boolean {
+		const src = pat.source;
+		const sw = src.width;
+		const sh = src.height;
+		if (sw <= 0 || sh <= 0) return false;
+		const dstBuf = this.canvas.getPixelBuffer();
+		const srcBuf = src.getPixelBuffer();
+		if (
+			srcBuf === dstBuf ||
+			(srcBuf.byteOffset & 3) !== 0 ||
+			(srcBuf.byteLength & 3) !== 0 ||
+			(dstBuf.byteOffset & 3) !== 0 ||
+			(dstBuf.byteLength & 3) !== 0
+		) {
+			return false;
+		}
+		const isId = pat._isIdentityTransform();
+		const patInv = isId ? null : pat._inverseFields();
+		if (!isId && !patInv) return false;
+		const rep = pat.repetition;
+		const repeatX = rep === 'repeat' || rep === 'repeat-x';
+		const repeatY = rep === 'repeat' || rep === 'repeat-y';
+		const pow2X = (sw & (sw - 1)) === 0;
+		const maskX = sw - 1;
+		const pow2Y = (sh & (sh - 1)) === 0;
+		const maskY = sh - 1;
+		const srcU32 = new Uint32Array(
+			srcBuf.buffer,
+			srcBuf.byteOffset,
+			srcBuf.byteLength >>> 2,
+		);
+		const dstU32 = new Uint32Array(
+			dstBuf.buffer,
+			dstBuf.byteOffset,
+			dstBuf.byteLength >>> 2,
+		);
+		const sxM = m[0];
+		const syM = m[3];
+		const tx = m[4];
+		const ty = m[5];
+		const inv255 = 1 / 255;
+		for (let ci = 0; ci < text.length; ci++) {
+			const ch = text[ci].toUpperCase();
+			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const charX = x + offsetX + ci * fontSize * 0.6 * scaleX;
+			for (let row = 0; row < 7; row++) {
+				const bits = glyph[row];
+				if (bits === 0) continue;
+				const ly = baseY + row * cellH;
+				const p0y = ly * syM + ty;
+				const p1y = (ly + cellH) * syM + ty;
+				const minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+				const maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+				if (minPy > maxPy) continue;
+				for (let col = 0; col < 5; col++) {
+					if ((bits & (1 << (4 - col))) === 0) continue;
+					if (strokeOnly) {
+						const up = row > 0 && (glyph[row - 1] & (1 << (4 - col))) !== 0;
+						const dn = row < 6 && (glyph[row + 1] & (1 << (4 - col))) !== 0;
+						const lf = col > 0 && (bits & (1 << (5 - col))) !== 0;
+						const rt = col < 4 && (bits & (1 << (3 - col))) !== 0;
+						if (up && dn && lf && rt) continue;
+					}
+					const lx = charX + col * cellW;
+					const p0x = lx * sxM + tx;
+					const p1x = (lx + cellW) * sxM + tx;
+					const minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
+					const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
+					if (minPx > maxPx) continue;
+					for (let py = minPy; py <= maxPy; py++) {
+						const rowBase = py * w;
+						const rowUx = patInv ? patInv[2] * (py + 0.5) + patInv[4] : 0;
+						const rowUy = patInv ? patInv[3] * (py + 0.5) + patInv[5] : 0;
+						for (let px = minPx; px <= maxPx; px++) {
+							const pIdx = rowBase + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							let sx = patInv
+								? Math.floor(patInv[0] * (px + 0.5) + rowUx)
+								: px;
+							let sy = patInv
+								? Math.floor(patInv[1] * (px + 0.5) + rowUy)
+								: py;
+							if (repeatX) {
+								if (pow2X) sx &= maskX;
+								else {
+									sx %= sw;
+									if (sx < 0) sx += sw;
+								}
+							} else if (sx < 0 || sx >= sw) {
+								dstU32[pIdx] = blendPackedOpU32(op, dstU32[pIdx], 0, 0, 0, 0);
+								continue;
+							}
+							if (repeatY) {
+								if (pow2Y) sy &= maskY;
+								else {
+									sy %= sh;
+									if (sy < 0) sy += sh;
+								}
+							} else if (sy < 0 || sy >= sh) {
+								dstU32[pIdx] = blendPackedOpU32(op, dstU32[pIdx], 0, 0, 0, 0);
+								continue;
+							}
+							const sp = srcU32[sy * sw + sx];
+							dstU32[pIdx] = blendPackedOpU32(
+								op,
+								dstU32[pIdx],
+								sp & 255,
+								(sp >>> 8) & 255,
+								(sp >>> 16) & 255,
+								(sp >>> 24) * inv255,
+							);
 						}
 					}
 				}
