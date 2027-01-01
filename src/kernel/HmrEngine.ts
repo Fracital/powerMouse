@@ -329,22 +329,22 @@ export class HmrEngine implements KernelSubsystem {
 
 	/** Computes transitive affected modules (BFS starting at `id`). */
 	getAffectedModules(id: string): string[] {
-		const visited = new Set<string>();
+		const visited = new Set<string>([id]);
 		const queue: string[] = [id];
-		while (queue.length > 0) {
-			const current = queue.shift()!;
-			if (visited.has(current)) continue;
-			visited.add(current);
+		let head = 0;
+		while (head < queue.length) {
+			const current = queue[head++];
 			const deps = this.#dependents.get(current);
 			if (deps) {
 				for (const d of deps) {
 					if (!visited.has(d)) {
+						visited.add(d);
 						queue.push(d);
 					}
 				}
 			}
 		}
-		return Array.from(visited);
+		return queue;
 	}
 
 	/** Returns a read-only snapshot of a loaded module. */
