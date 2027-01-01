@@ -222,6 +222,48 @@ function multiply4x4(a: Float64Array, b: Float64Array): Float64Array {
 	return out;
 }
 
+function multiply4x4Into(
+	out: Float64Array,
+	a: Float64Array,
+	b: Float64Array,
+): void {
+	for (let col = 0; col < 4; col++) {
+		const c4 = col * 4;
+		for (let row = 0; row < 4; row++) {
+			out[c4 + row] =
+				a[row] * b[c4] +
+				a[4 + row] * b[c4 + 1] +
+				a[8 + row] * b[c4 + 2] +
+				a[12 + row] * b[c4 + 3];
+		}
+	}
+}
+
+function multiply2DInto(
+	out: Float64Array,
+	a: Float64Array,
+	b: Float64Array,
+): void {
+	const a0 = a[0],
+		a1 = a[1],
+		a4 = a[4],
+		a5 = a[5],
+		a12 = a[12],
+		a13 = a[13];
+	const b0 = b[0],
+		b1 = b[1],
+		b4 = b[4],
+		b5 = b[5],
+		b12 = b[12],
+		b13 = b[13];
+	out[0] = a0 * b0 + a4 * b1;
+	out[1] = a1 * b0 + a5 * b1;
+	out[4] = a0 * b4 + a4 * b5;
+	out[5] = a1 * b4 + a5 * b5;
+	out[12] = a0 * b12 + a4 * b13 + a12;
+	out[13] = a1 * b12 + a5 * b13 + a13;
+}
+
 function invert4x4(m: Float64Array): Float64Array {
 	const inv = new Float64Array(16);
 	const m00 = m[0],
@@ -718,7 +760,18 @@ export class VirtualDOMMatrixReadOnly {
 	}
 
 	multiply(other?: VirtualDOMMatrixInit | null): VirtualDOMMatrix {
-		return this._cloneMutable().multiplySelf(other ?? undefined);
+		const rhs =
+			other instanceof VirtualDOMMatrixReadOnly
+				? other
+				: new VirtualDOMMatrixReadOnly(other ?? undefined);
+		const out = new VirtualDOMMatrix();
+		if (this._is2D && rhs._is2D) {
+			multiply2DInto(out._m, this._m, rhs._m);
+		} else {
+			multiply4x4Into(out._m, this._m, rhs._m);
+			out._is2D = false;
+		}
+		return out;
 	}
 
 	flipX(): VirtualDOMMatrix {
@@ -1011,8 +1064,10 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 			other instanceof VirtualDOMMatrixReadOnly
 				? other
 				: new VirtualDOMMatrixReadOnly(other ?? undefined);
-		this._m = multiply4x4(this._m, rhs.toFloat64Array());
-		if (!rhs.is2D) {
+		if (this._is2D && rhs._is2D) {
+			multiply2DInto(this._m, this._m, rhs._m);
+		} else {
+			this._m = multiply4x4(this._m, rhs._m);
 			this._is2D = false;
 		}
 		return this;
@@ -1023,8 +1078,10 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 			other instanceof VirtualDOMMatrixReadOnly
 				? other
 				: new VirtualDOMMatrixReadOnly(other ?? undefined);
-		this._m = multiply4x4(lhs.toFloat64Array(), this._m);
-		if (!lhs.is2D) {
+		if (this._is2D && lhs._is2D) {
+			multiply2DInto(this._m, lhs._m, this._m);
+		} else {
+			this._m = multiply4x4(lhs._m, this._m);
 			this._is2D = false;
 		}
 		return this;
