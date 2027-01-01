@@ -11,7 +11,6 @@ pub mod compiler;
 pub mod json;
 pub mod scope_lift;
 mod stdlib;
-pub mod v8_bytecode;
 
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 use std::cell::RefCell;
@@ -1973,6 +1972,42 @@ bitOps(7);
 		}
 		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn generated_120_wave290_closure_class_async_typed_bigint_try_switch_wasm() {
+		let mut state: u32 = 0x2900_0290;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		for i in 0..30 {
+			let a = (next() % 19) + 1;
+			let b = (next() % 13) + 1;
+			let programs = [
+				format!("function w90c{i}(x = {a}, ...rest) {{ return ((y) => x + y + rest.length)({b}); }} w90c{i}({b}, {a});"),
+				format!("class W90B{i} {{ #v = {a}; get v() {{ return this.#v; }} }} class W90D{i} extends W90B{i} {{ static {{ void 0; }} run() {{ return super.v + {b}; }} }} new W90D{i}().run();"),
+				format!("async function w90a{i}() {{ let ta = new Uint32Array([{a}, {b}]); let bi = {a}n * {b}n; return (await Promise.resolve(ta[1])) + `${{bi}}`.length; }} function* w90g{i}() {{ yield {a}; yield* [{b}]; }} w90a{i}();"),
+				format!("function w90s{i}(k) {{ let r = 0; try {{ switch (k % 3) {{ case 0: r += {a}; case 1: r += {b}; break; default: r = {a} + {b}; }} }} catch (e) {{ r = 0; }} finally {{ r += 1; }} return r; }} w90s{i}({i});"),
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w290_{i}_{idx}.js");
+				if let Ok(out) = compile_js_to_wasm(src, &name) {
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header for {name}"
+					);
+					assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+					compiled += 1;
+				}
+			}
+		}
+		assert!(compiled >= 90, "expected >= 90/120 compiled, got {compiled}");
+	}
+
 	#[test]
 	fn generated_120_wave296_closure_class_async_typed_bigint_try_switch_wasm() {
 		let mut state: u32 = 0x2960_0296;
@@ -8368,6 +8403,7 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
 	#[test]
 	fn compile_200_wave1139_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
 		let mut state: u32 = 0x1139_1139;
@@ -10970,6 +11006,98 @@ bitOps(7);
 			];
 			for (idx, src) in programs.iter().enumerate() {
 				let name = format!("w1475_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
+
+	#[test]
+	fn compile_200_wave1481_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x1481_1481;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 255) + 1;
+			let b = (next() % 83) + 1;
+			let programs = [
+				format!("function cf1481_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 31 === 0) s += k; else continue; }} return s + {a}; }} cf1481_{i}({b});"),
+				format!("function cl1481_{i}(x = {a}) {{ let g = (y) => x * 31 + y + {b}; return g(32); }} cl1481_{i}();"),
+				format!("function tb1481_{i}() {{ let u = new Int16Array([{a}, {b}]); try {{ if ({a} > 25) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb1481_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad1481_{i}() {{ let {{ p = {a} = {{ p: {b} /* trunc")
+				} else {
+					format!("function ds1481_{i}() {{ let {{ p, q }} = {{ p: {a}, q: {b} }}; let [r, t] = [p + 30, q + 31]; return r * t; }} ds1481_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w1481_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
+
+	#[test]
+	fn compile_200_wave1487_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x1487_1487;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 255) + 1;
+			let b = (next() % 83) + 1;
+			let programs = [
+				format!("function cf1487_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 32 === 0) s += k; else continue; }} return s + {a}; }} cf1487_{i}({b});"),
+				format!("function cl1487_{i}(x = {a}) {{ let g = (y) => x * 32 + y + {b}; return g(33); }} cl1487_{i}();"),
+				format!("function tb1487_{i}() {{ let u = new Int16Array([{a}, {b}]); try {{ if ({a} > 26) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb1487_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad1487_{i}() {{ let {{ p = {a} = {{ p: {b} /* trunc")
+				} else {
+					format!("function ds1487_{i}() {{ let {{ p, q }} = {{ p: {a}, q: {b} }}; let [r, t] = [p + 31, q + 32]; return r * t; }} ds1487_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w1487_{i}_{idx}.js");
 				match compile_js_to_wasm(src, &name) {
 					Ok(out) => {
 						assert_eq!(
