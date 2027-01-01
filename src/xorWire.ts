@@ -98,8 +98,7 @@ const sealScratch = new Uint8Array(SCRATCH_SIZE);
 const openScratch = new Uint8Array(SCRATCH_SIZE);
 
 /** ASCII bytes as a string */
-export function asciiText(bytes: Uint8Array): string {
-	const len = bytes.length;
+export function asciiText(bytes: Uint8Array, len = bytes.length): string {
 	if (len === 0) return '';
 	if (len <= SCRATCH_SIZE) {
 		let out = '';
@@ -134,22 +133,21 @@ export function asciiText(bytes: Uint8Array): string {
 				bytes.buffer instanceof SharedArrayBuffer
 			)
 		) {
-			return asciiDecoder.decode(bytes);
+			return asciiDecoder.decode(
+				len === bytes.length ? bytes : bytes.subarray(0, len),
+			);
 		}
 	}
+	const src = len === bytes.length ? bytes : bytes.subarray(0, len);
 	if (len <= 8192)
-		return Reflect.apply(
-			String.fromCharCode,
-			null,
-			bytes as unknown as number[],
-		);
+		return Reflect.apply(String.fromCharCode, null, src as unknown as number[]);
 	let text = '';
 	// (an argument list has a limit; a URL is rarely past the first piece)
 	for (let at = 0; at < len; at += 8192)
 		text += Reflect.apply(
 			String.fromCharCode,
 			null,
-			bytes.subarray(at, at + 8192) as unknown as number[],
+			src.subarray(at, at + 8192) as unknown as number[],
 		);
 	return text;
 }
@@ -159,16 +157,17 @@ export function asciiText(bytes: Uint8Array): string {
  * byte past ASCII without the lead, half a code unit, or the lead before
  * what is all ASCII (which is written without it: a text has one form)
  */
-export function textOf(bytes: Uint8Array): string | null {
+export function textOf(bytes: Uint8Array, len = bytes.length): string | null {
+	if (len === 0) return '';
 	if (bytes[0] !== WIDE) {
-		for (let at = 0; at < bytes.length; at++) if (bytes[at] > 0x7f) return null;
-		return asciiText(bytes);
+		for (let at = 0; at < len; at++) if (bytes[at] > 0x7f) return null;
+		return asciiText(bytes, len);
 	}
-	if (bytes.length % 2 === 0) return null;
+	if (len % 2 === 0) return null;
 	let text = '';
 	let wide = false;
 	const units: number[] = [];
-	for (let at = 1; at < bytes.length; at += 2) {
+	for (let at = 1; at < len; at += 2) {
 		const unit = (bytes[at] << 8) | bytes[at + 1];
 		if (unit > 0x7f) wide = true;
 		units.push(unit);
@@ -181,13 +180,22 @@ export function textOf(bytes: Uint8Array): string | null {
 	return text + String.fromCharCode.apply(null, units);
 }
 
-/** `bytes` XORed in place with the stream of the key `a`, `b` from its first byte */
-function mask(bytes: Uint8Array, a: number, b: number): Uint8Array {
-	const len = bytes.length;
+/** `bytes[0..len)` XORed in place with the stream of the key `a`, `b` from its first byte */
+function mask(
+	bytes: Uint8Array,
+	a: number,
+	b: number,
+	len = bytes.length,
+): Uint8Array {
 	const full = len & ~3;
 	let at = 0;
-	for (let j = 0; at < full; at += 4, j++) {
-		const word = streamWord(a, b, j);
+	for (let acc = a; at < full; at += 4, acc = (acc + 0x9e3779b9) | 0) {
+		let x = mix(acc) ^ b;
+		x ^= x >>> 16;
+		x = Math.imul(x, 0x85ebca6b);
+		x ^= x >>> 13;
+		x = Math.imul(x, 0xc2b2ae35);
+		const word = x ^ (x >>> 16);
 		bytes[at] ^= word;
 		bytes[at + 1] ^= word >>> 8;
 		bytes[at + 2] ^= word >>> 16;
@@ -221,6 +229,8 @@ export function base64(bytes: Uint8Array, length = bytes.length): string {
 	return out;
 }
 
+let lastUnbase64Len = 0;
+
 /**
  * The bytes `text` is the base64 of, or null when it is none as `base64`
  * writes it: a character outside the alphabet, a length it never has, bits
@@ -233,9 +243,8 @@ function unbase64Into(text: string, out: Uint8Array | null): Uint8Array | null {
 	const whole = length - rest;
 	const byteLen = (whole / 4) * 3 + (rest ? rest - 1 : 0);
 	const bytes =
-		out !== null && byteLen <= out.length
-			? out.subarray(0, byteLen)
-			: new Uint8Array(byteLen);
+		out !== null && byteLen <= out.length ? out : new Uint8Array(byteLen);
+	lastUnbase64Len = byteLen;
 	// every character's six bits are OR-ed here: one outside the alphabet
 	// leaves a bit above them set
 	let seen = 0;
@@ -289,13 +298,13 @@ export function seal(bytes: Uint8Array, a: number, b: number): string {
 
 /**
  * Seal `text` directly under the key `a`, `b` using a module scratch buffer
- * for ASCII strings up to 512 bytes (avoids per-call Uint8Array allocation).
+ * for ASCII strings up to 512 bytes (avoids per-call Uint8Array and subarray allocations).
  */
 export function sealString(text: string, a: number, b: number): string {
 	const len = asciiInto(text, sealScratch);
 	if (len !== -1) {
-		const view = sealScratch.subarray(0, len);
-		return base64(mask(view, a, b), len);
+		mask(sealScratch, a, b, len);
+		return base64(sealScratch, len);
 	}
 	return seal(bytesOf(text), a, b);
 }
@@ -311,11 +320,14 @@ export function open(text: string, a: number, b: number): Uint8Array | null {
 
 /**
  * Open the seal `text` directly to a string using a module scratch buffer
- * for payloads up to 512 bytes (avoids per-call Uint8Array allocation).
+ * for payloads up to 512 bytes (avoids per-call Uint8Array and subarray allocations).
  */
 export function openString(text: string, a: number, b: number): string | null {
 	const bytes = unbase64Into(text, openScratch);
-	return bytes && textOf(mask(bytes, a, b));
+	if (!bytes) return null;
+	const len = lastUnbase64Len;
+	mask(bytes, a, b, len);
+	return textOf(bytes, len);
 }
 
 /** the key's two halves, `a` then `b`, of its 16 hex digits (0 for what is none) */
