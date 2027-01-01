@@ -117,20 +117,30 @@ const matchesCloseTag = (
 	);
 };
 
+const HAS_META_RE = /<meta(?:\s|\/|>|$)/i;
+
 export function collectMetaTags(markup: string): string[] {
 	const tags: string[] = [];
 	const len = markup.length;
+	if (len === 0 || !HAS_META_RE.test(markup)) return tags;
 	let i = 0;
 	while (i < len) {
 		const lt = markup.indexOf('<', i);
 		if (lt === -1) break;
-		if (markup.startsWith('<!--', lt)) {
-			const end = markup.indexOf('-->', lt + 4);
-			if (end === -1) break;
-			i = end + 3;
+		const c1 = markup.charCodeAt(lt + 1);
+		if (c1 === 33) {
+			if (
+				markup.charCodeAt(lt + 2) === 45 &&
+				markup.charCodeAt(lt + 3) === 45
+			) {
+				const end = markup.indexOf('-->', lt + 4);
+				if (end === -1) break;
+				i = end + 3;
+				continue;
+			}
+			i = lt + 1;
 			continue;
 		}
-		const c1 = markup.charCodeAt(lt + 1);
 		if (!((c1 >= 65 && c1 <= 90) || (c1 >= 97 && c1 <= 122))) {
 			i = lt + 1;
 			continue;
