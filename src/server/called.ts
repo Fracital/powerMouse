@@ -713,7 +713,19 @@ function fastPathname(url: string): string | null {
 	for (; end < len; end++) {
 		const c = url.charCodeAt(end);
 		if (c === 63 || c === 35) break;
-		if (c === 92 || c <= 32 || c >= 127) return null;
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 37 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		)
+			return null;
 	}
 	const path = url.slice(i, end);
 	// Dot segments need URL normalization; fall back to new URL().

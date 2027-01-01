@@ -11189,6 +11189,15 @@ export function fastLowerHost(raw: string): string | null {
 					valid = false;
 					break;
 				}
+				if (
+					i === labelStart + 2 &&
+					raw.charCodeAt(i - 2) === 120 &&
+					raw.charCodeAt(i - 1) === 110 &&
+					raw.charCodeAt(i + 1) === 45
+				) {
+					valid = false;
+					break;
+				}
 			} else if ((c < 97 || c > 122) && (c < 48 || c > 57)) {
 				valid = false;
 				break;
