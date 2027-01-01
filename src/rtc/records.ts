@@ -69,20 +69,31 @@ const decoder = new TextDecoder();
 export function encodeText(
 	fields: Record<string, string | number>,
 ): Uint8Array {
-	const parts: string[] = [];
+	let text = '';
 	for (const key in fields) {
 		if (Object.prototype.hasOwnProperty.call(fields, key)) {
-			parts.push(`${key}=${fields[key]}`);
+			text =
+				text === ''
+					? `${key}=${fields[key]}`
+					: `${text}${SEP}${key}=${fields[key]}`;
 		}
 	}
-	return encoder.encode(parts.join(SEP));
+	return encoder.encode(text);
 }
 
 export function decodeText(bytes: Uint8Array): Record<string, string> {
 	const out: Record<string, string> = Object.create(null);
-	for (const part of decoder.decode(bytes).split(SEP)) {
-		const at = part.indexOf('=');
-		if (at !== -1) out[part.slice(0, at)] = part.slice(at + 1);
+	const text = decoder.decode(bytes);
+	const len = text.length;
+	let pos = 0;
+	while (pos < len) {
+		let end = text.indexOf(SEP, pos);
+		if (end === -1) end = len;
+		const eq = text.indexOf('=', pos);
+		if (eq !== -1 && eq < end) {
+			out[text.slice(pos, eq)] = text.slice(eq + 1, end);
+		}
+		pos = end + 1;
 	}
 	return out;
 }
