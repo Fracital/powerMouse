@@ -5214,29 +5214,51 @@ export class VirtualHTMLTableElement extends VirtualHTMLElement {
 	}
 
 	get rows(): VirtualHTMLElement[] {
-		const headRows: VirtualHTMLElement[] = [];
+		let headRows: VirtualHTMLElement[] | null = null;
 		const bodyRows: VirtualHTMLElement[] = [];
-		const footRows: VirtualHTMLElement[] = [];
+		let footRows: VirtualHTMLElement[] | null = null;
 
-		for (const child of this.children) {
-			if (child.localName === 'thead') {
-				for (const tr of child.children) {
-					if (tr.localName === 'tr') headRows.push(tr as VirtualHTMLElement);
-				}
-			} else if (child.localName === 'tbody') {
-				for (const tr of child.children) {
+		const kids = this.children;
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i];
+			const tag = child.localName;
+			if (tag === 'tbody') {
+				const sub = child.children;
+				for (let j = 0; j < sub.length; j++) {
+					const tr = sub[j];
 					if (tr.localName === 'tr') bodyRows.push(tr as VirtualHTMLElement);
 				}
-			} else if (child.localName === 'tr') {
+			} else if (tag === 'tr') {
 				bodyRows.push(child as VirtualHTMLElement);
-			} else if (child.localName === 'tfoot') {
-				for (const tr of child.children) {
-					if (tr.localName === 'tr') footRows.push(tr as VirtualHTMLElement);
+			} else if (tag === 'thead') {
+				const sub = child.children;
+				for (let j = 0; j < sub.length; j++) {
+					const tr = sub[j];
+					if (tr.localName === 'tr') {
+						(headRows ??= []).push(tr as VirtualHTMLElement);
+					}
+				}
+			} else if (tag === 'tfoot') {
+				const sub = child.children;
+				for (let j = 0; j < sub.length; j++) {
+					const tr = sub[j];
+					if (tr.localName === 'tr') {
+						(footRows ??= []).push(tr as VirtualHTMLElement);
+					}
 				}
 			}
 		}
 
-		return [...headRows, ...bodyRows, ...footRows];
+		if (headRows === null && footRows === null) return bodyRows;
+		const out: VirtualHTMLElement[] = [];
+		if (headRows !== null) {
+			for (let i = 0; i < headRows.length; i++) out.push(headRows[i]);
+		}
+		for (let i = 0; i < bodyRows.length; i++) out.push(bodyRows[i]);
+		if (footRows !== null) {
+			for (let i = 0; i < footRows.length; i++) out.push(footRows[i]);
+		}
+		return out;
 	}
 
 	createCaption(): VirtualHTMLElement {
