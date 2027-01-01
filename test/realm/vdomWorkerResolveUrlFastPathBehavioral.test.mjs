@@ -12,7 +12,7 @@ const root = path.resolve(__dirname, '../..');
 
 function loadFastHelper() {
 	const src = readFileSync(path.join(root, 'src/vdom/vdomWorker.ts'), 'utf8');
-	assert.match(src, /import \{ fastCanonicalOrigin \} from '\.\.\/urlShape';/);
+	assert.match(src, /import \{[^}]*\bfastCanonicalOrigin\b[^}]*\} from '\.\.\/urlShape';/);
 	const match = src.match(/function fastRootRelativeWorkerUrl\([\s\S]*?\n\}/);
 	assert.ok(match, 'fastRootRelativeWorkerUrl helper should exist');
 	assert.match(
