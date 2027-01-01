@@ -5874,6 +5874,143 @@ export class VirtualCanvasRenderingContext2D {
 				}
 				return;
 			}
+			if (
+				!allOpaque &&
+				stopCount > 0 &&
+				cw > 0 &&
+				ch > 0 &&
+				(buf.byteOffset & 3) === 0 &&
+				(buf.byteLength & 3) === 0
+			) {
+				const left = w < 0 ? x + w : x;
+				const right = w < 0 ? x : x + w;
+				const top = h < 0 ? y + h : y;
+				const bottom = h < 0 ? y : y + h;
+				const xStart = Math.max(0, Math.ceil(left - 0.5));
+				const xEnd = Math.min(cw - 1, Math.floor(right - 0.5));
+				const yStart = Math.max(0, Math.ceil(top - 0.5));
+				const yEnd = Math.min(ch - 1, Math.ceil(bottom - 0.5) - 1);
+				if (xStart > xEnd || yStart > yEnd) return;
+				const u32 = new Uint32Array(
+					buf.buffer,
+					buf.byteOffset,
+					buf.byteLength >>> 2,
+				);
+				const ga = this._state.globalAlpha;
+				const firstStop = stops[0];
+				const lastStop = stops[stopCount - 1];
+				const kind = grad.kind;
+				const gp = grad.params;
+				const gdx = kind === 'linear' ? gp[2] - gp[0] : 0;
+				const gdy = kind === 'linear' ? gp[3] - gp[1] : 0;
+				const lenSq = gdx * gdx + gdy * gdy;
+				const r0 = kind === 'radial' ? gp[2] : 0;
+				const rx1 = kind === 'radial' ? gp[3] : 0;
+				const ry1 = kind === 'radial' ? gp[4] : 0;
+				const r1 = kind === 'radial' ? gp[5] : 0;
+				const dr = r1 - r0;
+				const invDr = dr !== 0 ? 1 / dr : 0;
+				const startAngle = kind === 'conic' ? gp[0] : 0;
+				const cx = kind === 'conic' ? gp[1] : 0;
+				const cy = kind === 'conic' ? gp[2] : 0;
+				const twoPi = Math.PI * 2;
+				const invTwoPi = 1 / twoPi;
+				for (let py = yStart; py <= yEnd; py++) {
+					const rowOff = py * cw;
+					const baseT = kind === 'linear' ? (py + 0.5 - gp[1]) * gdy : 0;
+					const dyR = kind === 'radial' ? py + 0.5 - ry1 : 0;
+					const dySq = dyR * dyR;
+					const dyC = kind === 'conic' ? py + 0.5 - cy : 0;
+					for (let px = xStart; px <= xEnd; px++) {
+						const di = rowOff + px;
+						if (clipMask && clipMask[di] === 0) continue;
+						let rawT: number;
+						if (kind === 'linear') {
+							rawT =
+								lenSq > 0 ? ((px + 0.5 - gp[0]) * gdx + baseT) / lenSq : 0;
+						} else if (kind === 'radial') {
+							const dxR = px + 0.5 - rx1;
+							const dist = Math.sqrt(dxR * dxR + dySq);
+							rawT = dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
+						} else {
+							const rawAngle =
+								(Math.atan2(dyC, px + 0.5 - cx) - startAngle) % twoPi;
+							rawT = (rawAngle < 0 ? rawAngle + twoPi : rawAngle) * invTwoPi;
+						}
+						const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+						let r: number;
+						let g: number;
+						let bl: number;
+						let stopA: number;
+						if (t <= firstStop.offset) {
+							r = firstStop.color.r;
+							g = firstStop.color.g;
+							bl = firstStop.color.b;
+							stopA = firstStop.color.a;
+						} else if (t >= lastStop.offset) {
+							r = lastStop.color.r;
+							g = lastStop.color.g;
+							bl = lastStop.color.b;
+							stopA = lastStop.color.a;
+						} else {
+							r = lastStop.color.r;
+							g = lastStop.color.g;
+							bl = lastStop.color.b;
+							stopA = lastStop.color.a;
+							for (let s = 0; s < stopCount - 1; s++) {
+								const a = stops[s];
+								const b = stops[s + 1];
+								if (t >= a.offset && t <= b.offset) {
+									const span = b.offset - a.offset;
+									const f = span > 0 ? (t - a.offset) / span : 0;
+									r = Math.round(a.color.r + (b.color.r - a.color.r) * f);
+									g = Math.round(a.color.g + (b.color.g - a.color.g) * f);
+									bl = Math.round(a.color.b + (b.color.b - a.color.b) * f);
+									stopA = a.color.a + (b.color.a - a.color.a) * f;
+									break;
+								}
+							}
+						}
+						const srcA = clampUnit(stopA * ga);
+						if (srcA <= 0) continue;
+						const dp = u32[di];
+						const da = dp >>> 24;
+						if (srcA >= 1 || da === 0) {
+							u32[di] =
+								((clampByte(srcA * 255) << 24) |
+									((bl & 255) << 16) |
+									((g & 255) << 8) |
+									(r & 255)) >>>
+								0;
+						} else if (da === 255) {
+							const invA = 1 - srcA;
+							const outR = clampByte(r * srcA + (dp & 255) * invA);
+							const outG = clampByte(g * srcA + ((dp >>> 8) & 255) * invA);
+							const outB = clampByte(bl * srcA + ((dp >>> 16) & 255) * invA);
+							u32[di] = (0xff000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
+						} else {
+							const dstA = da / 255;
+							const dstW = dstA * (1 - srcA);
+							const outA = srcA + dstW;
+							const invOutA = 1 / outA;
+							const outR = clampByte((r * srcA + (dp & 255) * dstW) * invOutA);
+							const outG = clampByte(
+								(g * srcA + ((dp >>> 8) & 255) * dstW) * invOutA,
+							);
+							const outB = clampByte(
+								(bl * srcA + ((dp >>> 16) & 255) * dstW) * invOutA,
+							);
+							u32[di] =
+								((clampByte(outA * 255) << 24) |
+									(outB << 16) |
+									(outG << 8) |
+									outR) >>>
+								0;
+						}
+					}
+				}
+				return;
+			}
 		}
 		if (
 			this._state.globalCompositeOperation === 'source-over' &&
