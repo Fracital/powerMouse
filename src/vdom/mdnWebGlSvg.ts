@@ -7586,6 +7586,44 @@ export class VirtualSVGAngle {
 		return `${this.valueInSpecifiedUnits}${suffix}`;
 	}
 
+	set valueAsString(raw: string) {
+		const trimmed = String(raw).trim();
+		const m =
+			/^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(deg|rad|grad|turn)?$/i.exec(
+				trimmed,
+			);
+		if (!m) {
+			throw new VirtualDOMException(
+				`Invalid SVGAngle string: ${trimmed}`,
+				'SyntaxError',
+			);
+		}
+		const n = Number(m[1]);
+		if (!Number.isFinite(n)) {
+			throw new VirtualDOMException(
+				`Invalid SVGAngle string: ${trimmed}`,
+				'SyntaxError',
+			);
+		}
+		const suffix = (m[2] ?? '').toLowerCase();
+		if (suffix === 'deg') {
+			this.unitType = VirtualSVGAngle.SVG_ANGLETYPE_DEG;
+			this.valueInSpecifiedUnits = n;
+		} else if (suffix === 'rad') {
+			this.unitType = VirtualSVGAngle.SVG_ANGLETYPE_RAD;
+			this.valueInSpecifiedUnits = n;
+		} else if (suffix === 'grad') {
+			this.unitType = VirtualSVGAngle.SVG_ANGLETYPE_GRAD;
+			this.valueInSpecifiedUnits = n;
+		} else if (suffix === 'turn') {
+			this.unitType = VirtualSVGAngle.SVG_ANGLETYPE_DEG;
+			this.valueInSpecifiedUnits = n * 360;
+		} else {
+			this.unitType = VirtualSVGAngle.SVG_ANGLETYPE_UNSPECIFIED;
+			this.valueInSpecifiedUnits = n;
+		}
+	}
+
 	newValueSpecifiedUnits(
 		unitType: number,
 		valueInSpecifiedUnits: number,
