@@ -30,6 +30,12 @@ export function validCodecURI(uri: string) {
 }
 
 const HEX_CHARS = '0123456789abcdef';
+const ASCII_ENC: (string | undefined)[] = new Array(128);
+for (let c = 0; c < 128; c++) {
+	if (!isValidCode(c)) {
+		ASCII_ENC[c] = encodeChar + HEX_CHARS[c >> 4] + HEX_CHARS[c & 15];
+	}
+}
 
 export function encodeCodecURI(input: string) {
 	let result = '';
@@ -37,7 +43,14 @@ export function encodeCodecURI(input: string) {
 	const len = input.length;
 	for (let i = 0; i < len; i++) {
 		const code = input.charCodeAt(i);
-		if (!isValidCode(code)) {
+		if (code < 128) {
+			const esc = ASCII_ENC[code];
+			if (esc !== undefined) {
+				if (i > runStart) result += input.slice(runStart, i);
+				result += esc;
+				runStart = i + 1;
+			}
+		} else {
 			if (i > runStart) result += input.slice(runStart, i);
 			result +=
 				encodeChar +
