@@ -12056,6 +12056,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2210_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2210_2210;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s710\"></slot></template></dialog></section>",
+			"<div data-m349=\"&#xD83D;&#xDE8C;&#xDFE4;&#x110062;&amp;&lt;&gt;&quot;&apos;\" data-n349=\"\u{0129}\u{266d}\u{1f68c}\"></div>",
+			"<track kind=\"captions\"/><cite>v710</cite><link rel=\"canonical\" href=\"/c\"/><input type=\"tel\"/><meta name=\"robots\"/>",
+			"<svg><g><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"10\" stroke=\"coral\" fill=\"none\"/></g></svg>",
+			"<script>const r610=\"</script><noembed></noembed>\";</script><style>tbody{content:\"</style>\"}</style>",
+			"<textarea><code>raw610</code></textarea><title>t710</title><iframe srcdoc=\"<dfn>s610</dfn>\"></iframe>",
+			"<canvas width=\"open&#x710",
+			"</main",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
