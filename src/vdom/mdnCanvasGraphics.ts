@@ -5123,10 +5123,8 @@ export class VirtualCanvasRenderingContext2D {
 			typeof style === 'string' &&
 			this._state.globalCompositeOperation === 'source-over' &&
 			fallbackColor.a * this._state.globalAlpha >= 1 &&
-			m[0] === 1 &&
 			m[1] === 0 &&
 			m[2] === 0 &&
-			m[3] === 1 &&
 			IS_LITTLE_ENDIAN &&
 			w > 0 &&
 			h > 0
@@ -5144,6 +5142,8 @@ export class VirtualCanvasRenderingContext2D {
 						((clampByte(fallbackColor.g) & 255) << 8) |
 						(clampByte(fallbackColor.r) & 255)) >>>
 					0;
+				const sxM = m[0];
+				const syM = m[3];
 				const tx = m[4];
 				const ty = m[5];
 				const gy0 = y + offsetY;
@@ -5155,8 +5155,8 @@ export class VirtualCanvasRenderingContext2D {
 						const bits = glyph[row];
 						if (bits === 0) continue;
 						const ly = gy0 + row * cellH;
-						const p0y = ly + ty;
-						const p1y = ly + cellH + ty;
+						const p0y = ly * syM + ty;
+						const p1y = (ly + cellH) * syM + ty;
 						const minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
 						const maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
 						if (minPy > maxPy) continue;
@@ -5170,8 +5170,8 @@ export class VirtualCanvasRenderingContext2D {
 								if (up && dn && lf && rt) continue;
 							}
 							const lx = gx0 + col * cellW;
-							const p0x = lx + tx;
-							const p1x = lx + cellW + tx;
+							const p0x = lx * sxM + tx;
+							const p1x = (lx + cellW) * sxM + tx;
 							const minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
 							const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
 							if (minPx > maxPx) continue;

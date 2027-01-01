@@ -133,3 +133,67 @@ test('clipped fillText and strokeText solid u32 fast path matches rotated fallba
 	strokeRefCtx.strokeText('CLIPPED', 10, 46);
 	assert.deepEqual(strokeFast, strokeRefCanvas.getPixelBuffer());
 });
+
+test('axis-aligned scaled fillText and strokeText solid u32 fast path matches fallback', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const w = 320;
+	const h = 100;
+
+	const cases = [
+		{ name: 'scale2x', sx: 2, sy: 2, tx: 4, ty: 6, stroke: false, clip: false },
+		{
+			name: 'nonuniform',
+			sx: 1.5,
+			sy: 2.5,
+			tx: 3.2,
+			ty: 1.7,
+			stroke: false,
+			clip: false,
+		},
+		{
+			name: 'negativeFlip',
+			sx: -1.5,
+			sy: 2,
+			tx: 260,
+			ty: 8,
+			stroke: false,
+			clip: false,
+		},
+		{
+			name: 'scale2xClippedStroke',
+			sx: 2,
+			sy: 2,
+			tx: 0,
+			ty: 0,
+			stroke: true,
+			clip: true,
+		},
+	];
+
+	for (const tc of cases) {
+		const run = (useFallback) => {
+			const c = new VirtualOffscreenCanvas(w, h);
+			const ctx = c.getContext('2d');
+			ctx.fillStyle = '#0d1b2a';
+			ctx.fillRect(0, 0, w, h);
+			if (tc.clip) {
+				ctx.beginPath();
+				ctx.rect(24, 16, 180, 56);
+				ctx.clip();
+			}
+			ctx.translate(tc.tx, tc.ty);
+			ctx.scale(tc.sx, tc.sy);
+			ctx.font = '12px sans-serif';
+			ctx.fillStyle = '#f4a261';
+			ctx.strokeStyle = '#2a9d8f';
+			if (useFallback) ctx.globalCompositeOperation = 'source-atop';
+			if (tc.stroke) {
+				ctx.strokeText('HIDPI DPR2', 8, 28);
+			} else {
+				ctx.fillText('HIDPI DPR2', 8, 28);
+			}
+			return c.getPixelBuffer();
+		};
+		assert.deepEqual(run(false), run(true), tc.name);
+	}
+});
