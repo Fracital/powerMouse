@@ -402,6 +402,18 @@ const ATTRIBUTE = /[\s/]([^\s"'>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
 /** past this many handler texts the rest are left to the page */
 const HANDLER_LIMIT = 1024;
 
+function isHandlerAttrName(name: string): boolean {
+	const len = name.length;
+	if (len < 3) return false;
+	if ((name.charCodeAt(0) | 32) !== 111 || (name.charCodeAt(1) | 32) !== 110)
+		return false;
+	for (let i = 2; i < len; i++) {
+		const c = name.charCodeAt(i) | 32;
+		if (c < 97 || c > 122) return false;
+	}
+	return true;
+}
+
 /**
  * The handler attributes of `markup` (an `on` and letters, the first of its
  * name in its tag), each text once with where it first stands, and every
@@ -415,16 +427,19 @@ const HANDLER_LIMIT = 1024;
 export function handlerSources(
 	markup: string,
 ): [source: string, start: number, end: number, places: [string, number][]][] {
-	const found = new Map<string, [string, number, number, [string, number][]]>();
+	HANDLER_LIKE.lastIndex = 0;
+	let candidate = HANDLER_LIKE.exec(markup);
+	if (!candidate) return [];
+	UNTAGGED.lastIndex = 0;
+	let next = UNTAGGED.exec(markup);
+	let found:
+		Map<string, [string, number, number, [string, number][]]> | undefined;
 	let total = 0;
-	const untagged = new RegExp(UNTAGGED);
-	let next = untagged.exec(markup);
 	/** the comment or raw text read last (from, to), and where the last tag read ends */
 	let from = -1;
 	let to = -1;
 	let read = 0;
-	const candidates = new RegExp(HANDLER_LIKE);
-	for (let candidate; (candidate = candidates.exec(markup));) {
+	for (; candidate; candidate = HANDLER_LIKE.exec(markup)) {
 		const at = candidate.index;
 		if (at < read) continue;
 		// the last comment or raw text that starts before it, which it may be
@@ -438,8 +453,8 @@ export function handlerSources(
 				close.lastIndex = to;
 				to = close.test(markup) ? close.lastIndex : markup.length;
 			}
-			untagged.lastIndex = Math.max(to, next.index + 1);
-			next = untagged.exec(markup);
+			UNTAGGED.lastIndex = Math.max(to, next.index + 1);
+			next = UNTAGGED.exec(markup);
 		}
 		if (at >= from && at < to) continue;
 		const open = markup.lastIndexOf('<', at);
@@ -448,25 +463,38 @@ export function handlerSources(
 		const tag = TAG.exec(markup);
 		if (!tag || TAG.lastIndex <= at) continue;
 		const end = (read = TAG.lastIndex);
-		const seen = new Set<string>();
+		const attrs = tag[2]!;
 		const rest = open + 1 + tag[1]!.length;
-		for (const attribute of tag[2]!.matchAll(ATTRIBUTE)) {
-			const name = attribute[1]!.toLowerCase();
-			if (seen.has(name)) continue;
-			seen.add(name);
-			if (!/^on[a-z]+$/.test(name)) continue;
+		let firstName: string | null = null;
+		let seen: Set<string> | undefined;
+		ATTRIBUTE.lastIndex = 0;
+		for (let attribute; (attribute = ATTRIBUTE.exec(attrs));) {
+			const rawName = attribute[1]!;
+			if (!isHandlerAttrName(rawName)) continue;
+			const name = rawName.toLowerCase();
+			if (firstName === null) {
+				firstName = name;
+			} else if (seen === undefined) {
+				if (name === firstName) continue;
+				seen = new Set<string>([firstName, name]);
+			} else {
+				if (seen.has(name)) continue;
+				seen.add(name);
+			}
 			const value = attribute[2] ?? attribute[3] ?? attribute[4]!;
 			if (value.includes('&') || value.includes('\r')) continue;
-			const known = found.get(value);
+			const known = found?.get(value);
 			if (known) {
 				known[3].push([name, end]);
 				continue;
 			}
-			if (found.size >= HANDLER_LIMIT) continue;
-			if ((total += value.length) > LIMIT) return [...found.values()];
+			if (found && found.size >= HANDLER_LIMIT) continue;
+			if ((total += value.length) > LIMIT)
+				return found ? [...found.values()] : [];
+			if (!found) found = new Map();
 			const valueEnd =
 				rest +
-				attribute.index! +
+				attribute.index +
 				attribute[0].length -
 				(attribute[4] === undefined ? 1 : 0);
 			found.set(value, [
@@ -477,7 +505,7 @@ export function handlerSources(
 			]);
 		}
 	}
-	return [...found.values()];
+	return found ? [...found.values()] : [];
 }
 
 /**
