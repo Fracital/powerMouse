@@ -217,6 +217,13 @@ function resolveFormOwner(el: VirtualElement): VirtualHTMLFormElement | null {
 
 export function isFormControlDisabled(el: VirtualElement): boolean {
 	if (el.hasAttribute('disabled')) return true;
+	if (
+		el.localName === 'option' &&
+		el.parentElement?.localName === 'optgroup' &&
+		el.parentElement.hasAttribute('disabled')
+	) {
+		return true;
+	}
 	let cur: VirtualElement | null = el.parentElement;
 	let childInFieldset: VirtualElement = el;
 	while (cur) {
@@ -3622,8 +3629,18 @@ export class VirtualHTMLOptionElement extends VirtualHTMLElement {
 		setBooleanAttribute(this, 'selected', Boolean(value));
 	}
 
-	get selected(): boolean {
+	/** @internal */
+	_hasExplicitSelected(): boolean {
 		return this._dirtySelected ? this._selected : this.defaultSelected;
+	}
+
+	get selected(): boolean {
+		if (this._hasExplicitSelected()) return true;
+		const select = this.getParentSelect();
+		if (select && !select.multiple) {
+			return select._isImplicitlySelected(this);
+		}
+		return false;
 	}
 
 	set selected(value: boolean) {
@@ -3875,14 +3892,33 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	private _selectedIndexOf(opts: VirtualHTMLOptionElement[]): number {
 		if (opts.length === 0) return -1;
 		for (let i = 0; i < opts.length; i++) {
-			if (opts[i].selected) return i;
+			if (opts[i]._hasExplicitSelected()) return i;
 		}
 		if (!this.multiple && !this._explicitNoneSelected) {
 			for (let i = 0; i < opts.length; i++) {
-				if (!opts[i].disabled) return i;
+				if (!isFormControlDisabled(opts[i])) return i;
 			}
 		}
 		return -1;
+	}
+
+	/** @internal */
+	_isImplicitlySelected(option: VirtualHTMLOptionElement): boolean {
+		if (
+			this.multiple ||
+			this._explicitNoneSelected ||
+			isFormControlDisabled(option)
+		) {
+			return false;
+		}
+		const opts = this._getOptionsInternal();
+		for (let i = 0; i < opts.length; i++) {
+			if (opts[i]._hasExplicitSelected()) return false;
+		}
+		for (let i = 0; i < opts.length; i++) {
+			if (!isFormControlDisabled(opts[i])) return opts[i] === option;
+		}
+		return false;
 	}
 
 	get selectedOptions(): VirtualHTMLOptionElement[] {
