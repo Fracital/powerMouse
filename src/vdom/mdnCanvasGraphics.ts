@@ -7675,7 +7675,8 @@ export class VirtualCanvasRenderingContext2D {
 
 		const w = this.canvas.width;
 		const h = this.canvas.height;
-		const clipMask = this._ensureClipMask();
+		let clipMask = this._state.clipMask;
+		const clipRect = this._state.clipRect;
 		const m = this._state.matrix;
 
 		if (
@@ -7725,8 +7726,12 @@ export class VirtualCanvasRenderingContext2D {
 						const ly = gy0 + row * cellH;
 						const p0y = ly * syM + ty;
 						const p1y = (ly + cellH) * syM + ty;
-						const minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
-						const maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+						let minPy = Math.max(0, Math.floor(p0y < p1y ? p0y : p1y));
+						let maxPy = Math.min(h - 1, Math.floor(p0y > p1y ? p0y : p1y));
+						if (clipRect) {
+							if (clipRect[1] > minPy) minPy = clipRect[1];
+							if (clipRect[3] < maxPy) maxPy = clipRect[3];
+						}
 						if (minPy > maxPy) continue;
 						for (let col = 0; col < 5; col++) {
 							if ((bits & (1 << (4 - col))) === 0) continue;
@@ -7740,8 +7745,12 @@ export class VirtualCanvasRenderingContext2D {
 							const lx = gx0 + col * cellW;
 							const p0x = lx * sxM + tx;
 							const p1x = (lx + cellW) * sxM + tx;
-							const minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
-							const maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
+							let minPx = Math.max(0, Math.floor(p0x < p1x ? p0x : p1x));
+							let maxPx = Math.min(w - 1, Math.floor(p0x > p1x ? p0x : p1x));
+							if (clipRect) {
+								if (clipRect[0] > minPx) minPx = clipRect[0];
+								if (clipRect[2] < maxPx) maxPx = clipRect[2];
+							}
 							if (minPx > maxPx) continue;
 							const endPx = maxPx + 1;
 							if (opaque) {
@@ -7802,6 +7811,8 @@ export class VirtualCanvasRenderingContext2D {
 				return;
 			}
 		}
+
+		if (!clipMask && clipRect) clipMask = this._ensureClipMask();
 
 		if (
 			style instanceof VirtualCanvasGradient &&
@@ -12700,9 +12711,15 @@ export class VirtualCanvasRenderingContext2D {
 
 		const edgeCount = edgeX0.length;
 		if (edgeCount === 0) return;
-		const yStart = Math.max(0, Math.floor(minY));
-		const yEnd = Math.min(h - 1, Math.ceil(maxY));
-		const clipMask = this._ensureClipMask();
+		let yStart = Math.max(0, Math.floor(minY));
+		let yEnd = Math.min(h - 1, Math.ceil(maxY));
+		const clipMask = this._state.clipMask;
+		const clipRect = this._state.clipRect;
+		if (clipRect) {
+			if (clipRect[1] > yStart) yStart = clipRect[1];
+			if (clipRect[3] < yEnd) yEnd = clipRect[3];
+		}
+		if (yStart > yEnd) return;
 		const isEvenOdd = rule === 'evenodd';
 		const buf = this.canvas.getPixelBuffer();
 		const rByte = clampByte(r);
@@ -12816,8 +12833,13 @@ export class VirtualCanvasRenderingContext2D {
 						parity ^= 1;
 						const inside = isEvenOdd ? parity === 1 : winding !== 0;
 						if (!inside) continue;
-						const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
-						const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+						let xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+						let xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+						if (clipRect) {
+							if (clipRect[0] > xStart) xStart = clipRect[0];
+							if (clipRect[2] < xEnd) xEnd = clipRect[2];
+						}
+						if (xStart > xEnd) continue;
 						for (let x = xStart; x <= xEnd; x++) {
 							const pIdx = rowBase + x;
 							if (clipMask && clipMask[pIdx] === 0) continue;
@@ -13030,8 +13052,13 @@ export class VirtualCanvasRenderingContext2D {
 						parity ^= 1;
 						const inside = isEvenOdd ? parity === 1 : winding !== 0;
 						if (!inside) continue;
-						const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
-						const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+						let xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+						let xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+						if (clipRect) {
+							if (clipRect[0] > xStart) xStart = clipRect[0];
+							if (clipRect[2] < xEnd) xEnd = clipRect[2];
+						}
+						if (xStart > xEnd) continue;
 						for (let x = xStart; x <= xEnd; x++) {
 							const pIdx = rowBase + x;
 							if (clipMask && clipMask[pIdx] === 0) continue;
@@ -13123,8 +13150,13 @@ export class VirtualCanvasRenderingContext2D {
 						parity ^= 1;
 						const inside = isEvenOdd ? parity === 1 : winding !== 0;
 						if (!inside) continue;
-						const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
-						const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+						let xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+						let xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+						if (clipRect) {
+							if (clipRect[0] > xStart) xStart = clipRect[0];
+							if (clipRect[2] < xEnd) xEnd = clipRect[2];
+						}
+						if (xStart > xEnd) continue;
 						if (isDestAtop) {
 							if (srcAlpha <= 0) {
 								if (!clipMask) {
@@ -13247,8 +13279,13 @@ export class VirtualCanvasRenderingContext2D {
 				parity ^= 1;
 				const inside = isEvenOdd ? parity === 1 : winding !== 0;
 				if (!inside) continue;
-				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
-				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				let xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+				let xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				if (clipRect) {
+					if (clipRect[0] > xStart) xStart = clipRect[0];
+					if (clipRect[2] < xEnd) xEnd = clipRect[2];
+				}
+				if (xStart > xEnd) continue;
 				if (compOp === 'copy' && u32) {
 					if (!clipMask) {
 						if (xStart <= xEnd) {
@@ -15378,7 +15415,8 @@ export class VirtualCanvasRenderingContext2D {
 			op !== 'destination-atop';
 		const patGaScale = this._state.globalAlpha / 255;
 		const ga = this._state.globalAlpha;
-		const clipMask = this._ensureClipMask();
+		const clipMask = this._state.clipMask;
+		const clipRect = this._state.clipRect;
 		const isEvenOdd = rule === 'evenodd';
 		const edgeX0: number[] = [];
 		const edgeY0: number[] = [];
@@ -15422,8 +15460,13 @@ export class VirtualCanvasRenderingContext2D {
 		}
 		const edgeCount = edgeX0.length;
 		if (edgeCount === 0) return true;
-		const yStart = Math.max(0, Math.floor(minY));
-		const yEnd = Math.min(h - 1, Math.ceil(maxY));
+		let yStart = Math.max(0, Math.floor(minY));
+		let yEnd = Math.min(h - 1, Math.ceil(maxY));
+		if (clipRect) {
+			if (clipRect[1] > yStart) yStart = clipRect[1];
+			if (clipRect[3] < yEnd) yEnd = clipRect[3];
+		}
+		if (yStart > yEnd) return true;
 		const crossX: number[] = [];
 		const crossDir: number[] = [];
 		const first = stops ? stops[0] : null;
@@ -15526,8 +15569,12 @@ export class VirtualCanvasRenderingContext2D {
 				winding += crossDir[i];
 				const inside = isEvenOdd ? (winding & 1) !== 0 : winding !== 0;
 				if (!inside) continue;
-				const xs = Math.max(0, Math.ceil(crossX[i] - 0.5));
-				const xe = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				let xs = Math.max(0, Math.ceil(crossX[i] - 0.5));
+				let xe = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				if (clipRect) {
+					if (clipRect[0] > xs) xs = clipRect[0];
+					if (clipRect[2] < xe) xe = clipRect[2];
+				}
 				if (xs > xe) continue;
 				if (pat && patSrcU32) {
 					if (patInv) {
@@ -16239,9 +16286,15 @@ export class VirtualCanvasRenderingContext2D {
 
 		const edgeCount = edgeX0.length;
 		if (edgeCount === 0) return;
-		const yStart = Math.max(0, Math.floor(minY));
-		const yEnd = Math.min(h - 1, Math.ceil(maxY));
-		const clipMask = ignoreClip ? null : this._ensureClipMask();
+		let yStart = Math.max(0, Math.floor(minY));
+		let yEnd = Math.min(h - 1, Math.ceil(maxY));
+		const clipMask = ignoreClip ? null : this._state.clipMask;
+		const clipRect = ignoreClip ? null : this._state.clipRect;
+		if (clipRect) {
+			if (clipRect[1] > yStart) yStart = clipRect[1];
+			if (clipRect[3] < yEnd) yEnd = clipRect[3];
+		}
+		if (yStart > yEnd) return;
 		const isEvenOdd = rule === 'evenodd';
 		const crossX: number[] = [];
 		const crossDir: number[] = [];
@@ -16462,8 +16515,13 @@ export class VirtualCanvasRenderingContext2D {
 				parity ^= 1;
 				const inside = isEvenOdd ? parity === 1 : winding !== 0;
 				if (!inside) continue;
-				const xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
-				const xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				let xStart = Math.max(0, Math.ceil(crossX[i] - 0.5));
+				let xEnd = Math.min(w - 1, Math.floor(crossX[i + 1] - 0.5));
+				if (clipRect) {
+					if (clipRect[0] > xStart) xStart = clipRect[0];
+					if (clipRect[2] < xEnd) xEnd = clipRect[2];
+				}
+				if (xStart > xEnd) continue;
 				if (dstU32 && gStops && gTwoStopAlpha) {
 					const py = y + 0.5;
 					const baseT = (py - gy0) * gdy;
@@ -17471,15 +17529,23 @@ export class VirtualCanvasRenderingContext2D {
 		const dy = p1.y - p0.y;
 		const len = Math.sqrt(dx * dx + dy * dy);
 		const pad = halfW + 1;
-		const minX = Math.max(0, Math.floor(Math.min(p0.x, p1.x) - pad));
-		const maxX = Math.min(w - 1, Math.ceil(Math.max(p0.x, p1.x) + pad));
-		const minY = Math.max(0, Math.floor(Math.min(p0.y, p1.y) - pad));
-		const maxY = Math.min(h - 1, Math.ceil(Math.max(p0.y, p1.y) + pad));
+		let minX = Math.max(0, Math.floor(Math.min(p0.x, p1.x) - pad));
+		let maxX = Math.min(w - 1, Math.ceil(Math.max(p0.x, p1.x) + pad));
+		let minY = Math.max(0, Math.floor(Math.min(p0.y, p1.y) - pad));
+		let maxY = Math.min(h - 1, Math.ceil(Math.max(p0.y, p1.y) + pad));
+		const clipRect = this._state.clipRect;
+		if (clipRect) {
+			if (clipRect[0] > minX) minX = clipRect[0];
+			if (clipRect[1] > minY) minY = clipRect[1];
+			if (clipRect[2] < maxX) maxX = clipRect[2];
+			if (clipRect[3] < maxY) maxY = clipRect[3];
+		}
+		if (minX > maxX || minY > maxY) return;
 
 		const ux = len > 0 ? dx / len : 1;
 		const uy = len > 0 ? dy / len : 0;
 		const cap = this._state.lineCap;
-		const clipMask = this._ensureClipMask();
+		const clipMask = this._state.clipMask;
 		const alpha = this._state.globalAlpha;
 
 		const strokeOp = this._state.globalCompositeOperation;
