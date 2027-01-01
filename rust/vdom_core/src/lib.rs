@@ -11064,6 +11064,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2024_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2024_2024;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><template shadowrootmode=\"open\" shadowrootserializable shadowrootslotassignment=\"manual\"><slot name=\"s524\"></slot></template></header></article>",
+			"<div data-e318=\"&#xD83D;&#xDE6D;&#xDFDF;&#x110043;&amp;&lt;&gt;&quot;&apos;\" data-f318=\"\u{0105}\u{264b}\u{1f66d}\"></div>",
+			"<br/><progress value=\"0.72\" max=\"1\">72%</progress><link rel=\"stylesheet\" href=\"https://u.test/a.css\"/><input type=\"url\"/><col/>",
+			"<svg><defs><path d=\"M0 0 L8 4 L0 8 Z\" stroke=\"navy\" fill=\"none\"/></defs></svg>",
+			"<script>const n424=\"</script><style></style>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><pre>raw424</pre></textarea><title>t524</title><iframe srcdoc=\"<mark>m424</mark>\"></iframe>",
+			"<canvas width=\"10\" height=\"10\">open&#x524",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
