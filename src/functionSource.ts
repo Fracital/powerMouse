@@ -22,7 +22,6 @@ import { LazyMap, LazyWeakMap } from './inject/ownCollections';
 
 /** the characters a kept text cannot carry in a block comment on one line, in the order `subs` replaces them */
 const CARRIED = ['*', '<', '\n', '\r', '\u2028', '\u2029'];
-const CARRIED_RE = /[*<\n\r\u2028\u2029]/g;
 const EMPTY: unknown[] = [];
 /** what stands for them: characters scripts do not contain (one picked per text) */
 const STAND_INS = [
@@ -106,14 +105,15 @@ export function holderStatement(
 		if (!text.includes(candidate)) subs.push(candidate);
 	}
 	if (subs.length < CARRIED.length) return null;
-	const encoded = text.replace(CARRIED_RE, (c) => {
-		if (c === '*') return subs[0]!;
-		if (c === '<') return subs[1]!;
-		if (c === '\n') return subs[2]!;
-		if (c === '\r') return subs[3]!;
-		if (c === '\u2028') return subs[4]!;
-		return subs[5]!;
-	});
+	let encoded = text;
+	if (encoded.includes('*')) encoded = encoded.replaceAll('*', subs[0]!);
+	if (encoded.includes('<')) encoded = encoded.replaceAll('<', subs[1]!);
+	if (encoded.includes('\n')) encoded = encoded.replaceAll('\n', subs[2]!);
+	if (encoded.includes('\r')) encoded = encoded.replaceAll('\r', subs[3]!);
+	if (encoded.includes('\u2028'))
+		encoded = encoded.replaceAll('\u2028', subs[4]!);
+	if (encoded.includes('\u2029'))
+		encoded = encoded.replaceAll('\u2029', subs[5]!);
 	// (an optional call of the API where a rewritten script reaches it,
 	// src/helperNames.ts accessExpression; a realm without the inject has none)
 	return `${api}?.src(${JSON.stringify(key)},${JSON.stringify(subs.join(''))},${HOLDER_HEAD}${encoded}${HOLDER_TAIL});`;
