@@ -1383,7 +1383,7 @@ export class VirtualHTMLElement extends VirtualElement {
 	}
 
 	set innerText(value: string) {
-		this.textContent = String(value);
+		super.innerText = value;
 	}
 
 	get offsetWidth(): number {

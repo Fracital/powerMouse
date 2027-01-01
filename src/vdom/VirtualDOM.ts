@@ -7604,7 +7604,22 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	set innerText(value: string) {
-		replaceWithText(this, String(value));
+		const text = value === null || value === undefined ? '' : String(value);
+		const doc = this._ownerDocument;
+		if (!doc || (!text.includes('\n') && !text.includes('\r'))) {
+			replaceWithText(this, text);
+			return;
+		}
+		this._removeAllChildren();
+		const lines = text.split(/\r\n|\r|\n/);
+		for (let i = 0; i < lines.length; i++) {
+			if (lines[i].length > 0) {
+				this.appendChild(doc.createTextNode(lines[i]));
+			}
+			if (i < lines.length - 1) {
+				this.appendChild(doc.createElement('br'));
+			}
+		}
 	}
 
 	get innerHTML(): string {
