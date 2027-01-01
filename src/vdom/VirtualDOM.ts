@@ -3981,9 +3981,10 @@ export class VirtualTokenList implements Iterable<string> {
 	}
 
 	contains(token: string): boolean {
-		const raw = this.element.getAttribute('class');
+		const raw = this.element._getClassAttr();
 		if (!raw) return false;
-		const str = String(token);
+		const str = typeof token === 'string' ? token : String(token);
+		if (raw === str) return !hasClassWhitespace(str);
 		if (!str || !raw.includes(str) || hasClassWhitespace(str)) return false;
 		return this.hasRawToken(raw, str);
 	}
@@ -6477,6 +6478,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	private _attrKey(name: string): string {
 		return this._namespaceURI === HTML_NS ? name.toLowerCase() : name;
+	}
+
+	/** @internal */
+	_getClassAttr(): string | undefined {
+		return this.attrs?.get('class');
 	}
 
 	/** @internal */
