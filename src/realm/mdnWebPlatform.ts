@@ -977,6 +977,20 @@ export function virtualStructuredClone<T>(
 // 4. VirtualURLSearchParams and VirtualURL
 // ---------------------------------------------------------------------------
 
+let formUtf8Decoder: VirtualTextDecoder | null = null;
+
+function isFormUnreservedCode(c: number): boolean {
+	return (
+		c === 0x2a ||
+		c === 0x2d ||
+		c === 0x2e ||
+		(c >= 0x30 && c <= 0x39) ||
+		(c >= 0x41 && c <= 0x5a) ||
+		c === 0x5f ||
+		(c >= 0x61 && c <= 0x7a)
+	);
+}
+
 function hexDigitVal(c: number): number {
 	if (c >= 48 && c <= 57) return c - 48;
 	if (c >= 65 && c <= 70) return c - 55;
@@ -986,6 +1000,20 @@ function hexDigitVal(c: number): number {
 
 function decodeFormUrlEncodedComponent(raw: string): string {
 	const len = raw.length;
+	let hasPlus = false;
+	let needsSlow = false;
+	for (let i = 0; i < len; i++) {
+		const c = raw.charCodeAt(i);
+		if (c === 43) {
+			hasPlus = true;
+		} else if (c === 37 || c >= 0x80) {
+			needsSlow = true;
+			break;
+		}
+	}
+	if (!needsSlow) {
+		return hasPlus ? raw.replace(/\+/g, ' ') : raw;
+	}
 	const bytes: number[] = [];
 	for (let i = 0; i < len; i++) {
 		const c = raw.charCodeAt(i);
@@ -1017,27 +1045,29 @@ function decodeFormUrlEncodedComponent(raw: string): string {
 			}
 		}
 	}
-	return new VirtualTextDecoder('utf-8').decode(new Uint8Array(bytes));
+	return (formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(
+		new Uint8Array(bytes),
+	);
 }
 
 const HEX_UPPER = '0123456789ABCDEF';
 
 function encodeFormUrlEncodedComponent(str: string): string {
+	let allUnreserved = true;
+	for (let i = 0; i < str.length; i++) {
+		if (!isFormUnreservedCode(str.charCodeAt(i))) {
+			allUnreserved = false;
+			break;
+		}
+	}
+	if (allUnreserved) return str;
 	const bytes = encodeUtf8(str);
 	let out = '';
 	for (let i = 0; i < bytes.byteLength; i++) {
 		const b = bytes[i];
 		if (b === 0x20) {
 			out += '+';
-		} else if (
-			b === 0x2a ||
-			b === 0x2d ||
-			b === 0x2e ||
-			(b >= 0x30 && b <= 0x39) ||
-			(b >= 0x41 && b <= 0x5a) ||
-			b === 0x5f ||
-			(b >= 0x61 && b <= 0x7a)
-		) {
+		} else if (isFormUnreservedCode(b)) {
 			out += String.fromCharCode(b);
 		} else {
 			out += '%' + HEX_UPPER[(b >>> 4) & 0xf] + HEX_UPPER[b & 0xf];
