@@ -258,6 +258,14 @@ export function pathMatches(requestPath: string, cookiePath: string): boolean {
 	return cookiePath.endsWith('/') || requestPath[cookiePath.length] === '/';
 }
 
+// Matches characters that JSON.stringify escapes (including surrogates).
+// eslint-disable-next-line no-control-regex -- matches exact JSON.stringify escaping range
+const JSON_QUOTE_ESCAPE_RE = /["\\\u0000-\u001f\ud800-\udfff]/;
+
+function quoteCookiePart(part: string): string {
+	return JSON_QUOTE_ESCAPE_RE.test(part) ? JSON.stringify(part) : `"${part}"`;
+}
+
 function cookieID(
 	domain: string,
 	path: string,
@@ -265,12 +273,12 @@ function cookieID(
 	partitioned = false,
 	partitionKey?: string,
 ): string {
-	const id = `${JSON.stringify(domain)}@@${JSON.stringify(path)}@@${JSON.stringify(name)}`;
+	const id = `${quoteCookiePart(domain)}@@${quoteCookiePart(path)}@@${quoteCookiePart(name)}`;
 	if (!partitioned) return id;
 	// a first-party partition keeps the id every earlier jar gave it
 	return partitionKey === undefined
 		? `${id}@@partitioned`
-		: `${id}@@partitioned@@${JSON.stringify(partitionKey)}`;
+		: `${id}@@partitioned@@${quoteCookiePart(partitionKey)}`;
 }
 
 /**
