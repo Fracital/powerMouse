@@ -4428,8 +4428,37 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		return opts;
 	}
 
-	get options(): VirtualHTMLOptionElement[] {
-		return this._getOptionsInternal().slice();
+	get options(): VirtualHTMLOptionElement[] & {
+		item(index: number): VirtualHTMLOptionElement | null;
+		namedItem(name: string): VirtualHTMLOptionElement | null;
+	} {
+		const list = this._getOptionsInternal().slice() as VirtualHTMLOptionElement[] & {
+			item(index: number): VirtualHTMLOptionElement | null;
+			namedItem(name: string): VirtualHTMLOptionElement | null;
+		};
+		Object.defineProperty(list, 'item', {
+			value(index: number): VirtualHTMLOptionElement | null {
+				const raw = Number(index);
+				const i = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+				return i >= 0 && i < list.length ? list[i] : null;
+			},
+			configurable: true,
+		});
+		Object.defineProperty(list, 'namedItem', {
+			value(name: string): VirtualHTMLOptionElement | null {
+				const target = String(name);
+				if (!target) return null;
+				for (let i = 0; i < list.length; i++) {
+					const opt = list[i];
+					if (opt.id === target || opt.getAttribute('name') === target) {
+						return opt;
+					}
+				}
+				return null;
+			},
+			configurable: true,
+		});
+		return list;
 	}
 
 	get length(): number {
