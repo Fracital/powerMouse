@@ -3437,7 +3437,12 @@ export class VirtualDocumentFragment extends VirtualNode {
 
 	cloneNode(deep = false): VirtualDocumentFragment {
 		const ownerDoc = this._getOwningDocument()!;
-		return ownerDoc._withDeferredUpgrades(() => this._cloneNodeInternal(deep));
+		if (!deep) {
+			return ownerDoc._withDeferredUpgrades(() =>
+				this._cloneNodeInternal(false),
+			);
+		}
+		return ownerDoc._withDeferredUpgrades(() => this._cloneNodeInternal(true));
 	}
 
 	override _cloneNodeInternal(deep = false): VirtualDocumentFragment {
@@ -3445,8 +3450,14 @@ export class VirtualDocumentFragment extends VirtualNode {
 		const frag = ownerDoc.createDocumentFragment();
 		if (deep) {
 			const kids = this._childNodes;
-			for (let i = 0; i < kids.length; i++) {
-				frag._insertBeforeInternal(kids[i]._cloneNodeInternal(true), null);
+			const prevSkip = ownerDoc._skipDetachedRegister;
+			ownerDoc._skipDetachedRegister = true;
+			try {
+				for (let i = 0; i < kids.length; i++) {
+					frag._insertBeforeInternal(kids[i]._cloneNodeInternal(true), null);
+				}
+			} finally {
+				ownerDoc._skipDetachedRegister = prevSkip;
 			}
 		}
 		return frag;
@@ -7937,8 +7948,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				}
 			} else {
 				const kids = this._childNodes;
-				for (let i = 0; i < kids.length; i++) {
-					clone._insertBeforeInternal(kids[i]._cloneNodeInternal(true), null);
+				if (kids.length > 0) {
+					const prevSkip = ownerDoc._skipDetachedRegister;
+					ownerDoc._skipDetachedRegister = true;
+					try {
+						for (let i = 0; i < kids.length; i++) {
+							clone._insertBeforeInternal(kids[i]._cloneNodeInternal(true), null);
+						}
+					} finally {
+						ownerDoc._skipDetachedRegister = prevSkip;
+					}
 				}
 			}
 		}
@@ -8501,6 +8520,8 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_deferredCloneElements: VirtualElement[] | null = null;
 	/** @internal */
+	_skipDetachedRegister = false;
+	/** @internal */
 	_vdomActiveElement: VirtualElement | null = null;
 	_onFocusChange: ((nodeId: number, focused: boolean) => void) | null = null;
 	_onValueChange: ((nodeId: number, value: string) => void) | null = null;
@@ -8788,6 +8809,10 @@ export class VirtualDocument extends VirtualNode {
 	private static readonly DETACHED_STRONG_CACHE_LIMIT = 128;
 
 	private registerDetachedNode(node: VirtualNode): void {
+		if (this._skipDetachedRegister) {
+			this._hasUnregisteredDetachedChildren = true;
+			return;
+		}
 		// Buffer transient detached nodes in detachedStrongFallback to avoid
 		// WeakRef + FinalizationRegistry register/unregister churn on
 		// create/append/remove cycles. Flush the oldest entry once bounded.
