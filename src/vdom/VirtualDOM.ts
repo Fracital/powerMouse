@@ -4423,15 +4423,41 @@ export class VirtualTokenList implements Iterable<string> {
 			this.removeSingleValidated(target, raw);
 			return;
 		}
-		const coerced = tokens.map((token) => {
-			const str = String(token);
+		const tokenCount = tokens.length;
+		for (let i = 0; i < tokenCount; i++) {
+			const rawTok = tokens[i];
+			const str = typeof rawTok === 'string' ? rawTok : String(rawTok);
 			this.validateToken(str, 'remove');
-			return str;
-		});
+			if (rawTok !== str) tokens[i] = str;
+		}
 		const current = this.getTokens();
-		if (current.length === 0) return;
-		const next = current.filter((t) => !coerced.includes(t));
-		if (next.length !== current.length) this.setTokens(next);
+		const len = current.length;
+		if (len === 0) return;
+		let w = 0;
+		if (tokenCount === 2) {
+			const t0 = tokens[0];
+			const t1 = tokens[1];
+			for (let i = 0; i < len; i++) {
+				const cur = current[i];
+				if (cur !== t0 && cur !== t1) current[w++] = cur;
+			}
+		} else {
+			for (let i = 0; i < len; i++) {
+				const cur = current[i];
+				let drop = false;
+				for (let j = 0; j < tokenCount; j++) {
+					if (cur === tokens[j]) {
+						drop = true;
+						break;
+					}
+				}
+				if (!drop) current[w++] = cur;
+			}
+		}
+		if (w !== len) {
+			current.length = w;
+			this.setTokens(current);
+		}
 	}
 
 	toggle(token: string, force?: boolean): boolean {
