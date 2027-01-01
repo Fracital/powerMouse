@@ -15585,7 +15585,11 @@ export function parseHTMLDocument(
 	url = 'about:blank',
 ): VirtualDocument {
 	const doc = new VirtualDocument({ url });
-	parseHTMLDocumentInto(html, doc);
+	const normalized =
+		typeof html === 'string' && html.indexOf('\r') !== -1
+			? html.replace(/\r\n?/g, '\n')
+			: html;
+	parseHTMLDocumentInto(normalized, doc);
 	return doc;
 }
 
@@ -16576,6 +16580,16 @@ function parseHTMLInto(
 				if (tagName === 'template') {
 					templateDepth++;
 					doc._inertTemplateDepth++;
+				} else if (
+					!inSvg &&
+					(tagName === 'pre' ||
+						tagName === 'listing' ||
+						tagName === 'textarea') &&
+					pos < len &&
+					html.charCodeAt(pos) === 10
+				) {
+					// HTML Living Standard 13.2.6.4.7: ignore a single leading LF.
+					pos++;
 				}
 			}
 		}
