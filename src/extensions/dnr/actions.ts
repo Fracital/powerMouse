@@ -21,21 +21,23 @@ export function modifiedQuery(
 	const remove = transform.removeParams;
 	const add = transform.addOrReplaceParams;
 	if (!remove?.length && !add?.length) return null;
-	const pending = add?.length ? add.slice() : null;
-	const parts: string[] = [];
+	let pending = add?.length ? add : null;
+	let pendingCopied = false;
+	let out = '';
+	let hasOut = false;
 	let changed = false;
+	const qLen = query.length;
 	// net::QueryIterator over url::ExtractQueryKeyValue: `&` separates, the
 	// first `=` ends the key, an empty piece is an empty key
-	for (let at = 0; at < query.length;) {
+	for (let at = 0; at < qLen;) {
 		let end = query.indexOf('&', at);
-		if (end < 0) end = query.length;
-		const piece = query.slice(at, end);
-		at = end + 1;
-		const equals = piece.indexOf('=');
-		const key = equals < 0 ? piece : piece.slice(0, equals);
-		const value = equals < 0 ? '' : piece.slice(equals + 1);
+		if (end < 0) end = qLen;
+		let equals = query.indexOf('=', at);
+		if (equals < 0 || equals > end) equals = -1;
+		const key = equals < 0 ? query.slice(at, end) : query.slice(at, equals);
 		if (remove && binaryHas(remove, key)) {
 			changed = true;
+			at = end + 1;
 			continue;
 		}
 		let replace = -1;
@@ -48,21 +50,35 @@ export function modifiedQuery(
 			}
 		}
 		if (replace < 0) {
-			parts.push(`${key}=${value}`);
-			continue;
+			const val = equals < 0 ? '' : query.slice(equals + 1, end);
+			const piece = `${key}=${val}`;
+			out = hasOut ? `${out}&${piece}` : piece;
+			hasOut = true;
+		} else {
+			if (!pendingCopied) {
+				pending = pending!.slice();
+				pendingCopied = true;
+			}
+			const piece = `${key}=${pending![replace].value}`;
+			out = hasOut ? `${out}&${piece}` : piece;
+			hasOut = true;
+			changed = true;
+			pending!.splice(replace, 1);
 		}
-		changed = true;
-		parts.push(`${key}=${pending![replace].value}`);
-		pending!.splice(replace, 1);
+		at = end + 1;
 	}
 	if (pending) {
-		for (const pair of pending)
+		for (let i = 0; i < pending.length; i++) {
+			const pair = pending[i];
 			if (!pair.replaceOnly) {
-				parts.push(`${pair.key}=${pair.value}`);
+				const piece = `${pair.key}=${pair.value}`;
+				out = hasOut ? `${out}&${piece}` : piece;
+				hasOut = true;
 				changed = true;
 			}
+		}
 	}
-	return changed ? parts.join('&') : null;
+	return changed ? out : null;
 }
 
 function binaryHas(sorted: string[], key: string): boolean {
