@@ -4197,9 +4197,8 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 
 	item(index: number): VirtualHTMLOptionElement | null {
 		const opts = this.options;
-		const raw = Number(index);
-		const idx = Number.isFinite(raw) ? Math.trunc(raw) : 0;
-		return idx >= 0 && idx < opts.length ? opts[idx] : null;
+		const idx = index >>> 0;
+		return idx < opts.length ? opts[idx] : null;
 	}
 
 	namedItem(name: string): VirtualHTMLOptionElement | null {
