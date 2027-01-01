@@ -1108,10 +1108,34 @@ export class BridgeDataTransfer {
 	}
 
 	getData(format: string): string {
-		const mime = normalizeDataTransferFormat(format);
+		const rawFormat = String(format).toLowerCase();
+		const mime = normalizeDataTransferFormat(rawFormat);
 		for (const item of this.items._all()) {
 			if (item.kind === 'string' && item.type === mime) {
-				return item._getStringSync();
+				const value = item._getStringSync() ?? '';
+				// Per HTML 6.7.6, getData('url') returns the first non-comment,
+				// non-empty line from text/uri-list while getData('text/uri-list')
+				// returns the raw value.
+				if (rawFormat === 'url') {
+					const len = value.length;
+					let pos = 0;
+					while (pos < len) {
+						let nl = value.indexOf('\n', pos);
+						if (nl === -1) nl = len;
+						const end =
+							nl > pos && value.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+						let s = pos;
+						let e = end;
+						while (s < e && value.charCodeAt(s) <= 32) s++;
+						while (e > s && value.charCodeAt(e - 1) <= 32) e--;
+						if (s < e && value.charCodeAt(s) !== 35) {
+							return value.slice(s, e);
+						}
+						pos = nl + 1;
+					}
+					return '';
+				}
+				return value;
 			}
 		}
 		return '';
