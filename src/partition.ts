@@ -11,6 +11,7 @@
 // before is lost.
 
 import type GenericCodec from './Codecs';
+import { fastCanonicalOrigin } from './urlShape';
 
 /**
  * tldts getPublicSuffix with the private list (github.io counts): the public
@@ -76,19 +77,6 @@ export function partitionOf(
 ): string {
 	if (crossAncestor) return `^${siteOf(topOrigin, publicSuffix)}`;
 	if (origin === topOrigin) return '';
-	const tm = SIMPLE_ORIGIN.exec(topOrigin);
-	const om = SIMPLE_ORIGIN.exec(origin);
-	if (tm && om) {
-		const tp = tm[1];
-		const th = tm[2];
-		const op = om[1];
-		const oh = om[2];
-		// one host and scheme is one site without asking the suffix list
-		if (tp === op && th === oh) return '';
-		const topSite = `${tp}//${registrableDomain(th, publicSuffix)}`;
-		const ownSite = `${op}//${registrableDomain(oh, publicSuffix)}`;
-		return topSite === ownSite ? '' : `^${topSite}`;
-	}
 	const top = new URL(topOrigin);
 	const own = new URL(origin);
 	// one host and scheme is one site without asking the suffix list
@@ -256,18 +244,6 @@ export function nestedMark(
 		: topOrigin;
 }
 
-const SIMPLE_ORIGIN_RE = /^https?:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]+)?$/;
-
-const originOfMark = (text: string): string | null => {
-	if (!text) return null;
-	try {
-		const { origin } = new URL(decodeURIComponent(text));
-		return origin === 'null' ? null : origin;
-	} catch (error) {
-		return null;
-	}
-};
-
 /** a nested route's marker as nestedMark made it, or null */
 export function parseNestedMark(mark: string): {
 	top: string;
@@ -279,89 +255,131 @@ export function parseNestedMark(mark: string): {
 	/** the credentialless partition's nonce, null for a frame that is none */
 	nonce: string | null;
 } | null {
-	if (SIMPLE_ORIGIN_RE.test(mark)) {
-		const colon = mark.indexOf(':', 8);
-		if (colon === -1) {
-			return {
-				top: mark,
-				crossAncestor: false,
-				topOpenerSameOrigin: false,
-				nonce: null,
-				sandbox: null,
-				embedder: {
-					origin: mark,
-					coep: false,
-					group: false,
-					delegates: 'none',
-					origins: [],
-					credentialless: false,
-					later: false,
-					apart: false,
-				},
-			};
+	let top: string;
+	let pathname: string;
+	let search: string;
+	const fastTop = fastCanonicalOrigin(mark);
+	if (fastTop !== null) {
+		top = fastTop;
+		const restStart = fastTop.length;
+		const len = mark.length;
+		if (restStart >= len) {
+			pathname = '/';
+			search = '';
+		} else {
+			const h = mark.indexOf('#', restStart);
+			const end = h === -1 ? len : h;
+			const q = mark.indexOf('?', restStart);
+			if (q === -1 || q >= end) {
+				pathname = restStart < end ? mark.slice(restStart, end) : '/';
+				search = '';
+			} else {
+				pathname = restStart < q ? mark.slice(restStart, q) : '/';
+				search = mark.slice(q, end);
+			}
+		}
+	} else {
+		try {
+			const url = new URL(mark);
+			top = url.origin;
+			pathname = url.pathname;
+			search = url.search;
+		} catch (error) {
+			return null;
 		}
 	}
-	try {
-		const url = new URL(mark);
-		const pathname = url.pathname;
-		let flags = '';
-		let sandbox: string[] | null = null;
-		let nonce: string | null = null;
-		if (pathname.length > 1) {
-			const segments = pathname.slice(1).split('/');
-			flags = segments[0] ?? '';
-			for (let i = 1; i < segments.length; i++) {
-				const seg = segments[i];
-				if (sandbox === null && seg.charCodeAt(0) === 126) {
-					sandbox = seg
-						.slice(1)
-						.split('.')
-						.filter((token) => token)
-						.map((token) => `allow-${token}`);
-				} else if (nonce === null && seg.charCodeAt(0) === 33) {
-					nonce = seg.slice(1);
-				}
+	let flags = '';
+	let sandboxed: string | undefined;
+	let nonce: string | undefined;
+	if (pathname.length > 1) {
+		const pathLen = pathname.length;
+		let segPos = 1;
+		let first = true;
+		while (segPos <= pathLen) {
+			const slash = pathname.indexOf('/', segPos);
+			const segEnd = slash === -1 ? pathLen : slash;
+			if (first) {
+				flags = pathname.slice(segPos, segEnd);
+				first = false;
+			} else if (segPos < segEnd) {
+				const lead = pathname.charCodeAt(segPos);
+				if (sandboxed === undefined && lead === 126)
+					sandboxed = pathname.slice(segPos, segEnd);
+				else if (nonce === undefined && lead === 33)
+					nonce = pathname.slice(segPos, segEnd);
 			}
+			if (slash === -1) break;
+			segPos = slash + 1;
 		}
-		const search = url.search;
-		let embedderOrigin = url.origin;
-		const origins: string[] = [];
-		if (search.length > 1) {
-			const parts = search.slice(1).split('&');
-			if (parts[0]) {
-				const parsed = originOfMark(parts[0]);
-				if (parsed !== null) embedderOrigin = parsed;
-			}
-			for (let i = 1; i < parts.length; i++) {
-				if (!parts[i]) continue;
-				const parsed = originOfMark(parts[i]);
-				if (parsed !== null) origins.push(parsed);
-			}
-		}
-		return {
-			top: url.origin,
-			crossAncestor: flags.includes('x'),
-			topOpenerSameOrigin: flags.includes('o'),
-			nonce,
-			sandbox,
-			embedder: {
-				origin: embedderOrigin,
-				coep: flags.includes('c'),
-				group: flags.includes('g'),
-				delegates: flags.includes('a')
-					? 'any'
-					: flags.includes('s')
-						? 'self'
-						: 'none',
-				origins,
-				credentialless: flags.includes('l'),
-				later: flags.includes('b'),
-				apart: flags.includes('d'),
-			},
-		};
-	} catch (error) {
-		return null;
 	}
+	const originOf = (text: string): string | null => {
+		if (!text) return null;
+		try {
+			const decoded =
+				text.indexOf('%') === -1 ? text : decodeURIComponent(text);
+			const fast = fastCanonicalOrigin(decoded);
+			if (fast !== null) return fast;
+			const { origin } = new URL(decoded);
+			return origin === 'null' ? null : origin;
+		} catch (error) {
+			return null;
+		}
+	};
+	let parent = '';
+	const origins: string[] = [];
+	if (search.length > 1) {
+		const sLen = search.length;
+		let pos = 1;
+		let first = true;
+		while (pos <= sLen) {
+			const amp = search.indexOf('&', pos);
+			const end = amp === -1 ? sLen : amp;
+			const item = search.slice(pos, end);
+			if (first) {
+				parent = item;
+				first = false;
+			} else if (item) {
+				const orig = originOf(item);
+				if (orig !== null) origins.push(orig);
+			}
+			if (amp === -1) break;
+			pos = amp + 1;
+		}
+	}
+	let sandbox: string[] | null = null;
+	if (sandboxed !== undefined) {
+		sandbox = [];
+		const sbLen = sandboxed.length;
+		let pos = 1;
+		while (pos <= sbLen) {
+			const dot = sandboxed.indexOf('.', pos);
+			const end = dot === -1 ? sbLen : dot;
+			if (end > pos) sandbox.push(`allow-${sandboxed.slice(pos, end)}`);
+			if (dot === -1) break;
+			pos = dot + 1;
+		}
+	}
+	return {
+		top,
+		crossAncestor: flags.includes('x'),
+		topOpenerSameOrigin: flags.includes('o'),
+		nonce: nonce ? nonce.slice(1) : null,
+		sandbox,
+		embedder: {
+			origin: originOf(parent) ?? top,
+			coep: flags.includes('c'),
+			group: flags.includes('g'),
+			delegates: flags.includes('a')
+				? 'any'
+				: flags.includes('s')
+					? 'self'
+					: 'none',
+			origins,
+			credentialless: flags.includes('l'),
+			later: flags.includes('b'),
+			apart: flags.includes('d'),
+		},
+	};
 }
 
 /**
