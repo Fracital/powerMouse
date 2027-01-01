@@ -1290,11 +1290,20 @@ export class VirtualURLSearchParams {
 		const targetName = String(name);
 		const hasValue = value !== undefined;
 		const targetValue = hasValue ? String(value) : '';
-		this.#entries = this.#entries.filter(([k, v]) => {
-			if (k !== targetName) return true;
-			return hasValue ? v !== targetValue : false;
-		});
-		this.#notify();
+		const entries = this.#entries;
+		const n = entries.length;
+		let write = 0;
+		for (let i = 0; i < n; i++) {
+			const entry = entries[i];
+			if (entry[0] === targetName && (!hasValue || entry[1] === targetValue))
+				continue;
+			if (write !== i) entries[write] = entry;
+			write++;
+		}
+		if (write !== n) {
+			entries.length = write;
+			this.#notify();
+		}
 	}
 
 	get(name: string): string | null {
@@ -2087,7 +2096,16 @@ export class VirtualFormData {
 
 	delete(name: string): void {
 		const target = String(name);
-		this.#entries = this.#entries.filter(([k]) => k !== target);
+		const entries = this.#entries;
+		const n = entries.length;
+		let write = 0;
+		for (let i = 0; i < n; i++) {
+			const entry = entries[i];
+			if (entry[0] === target) continue;
+			if (write !== i) entries[write] = entry;
+			write++;
+		}
+		if (write !== n) entries.length = write;
 	}
 
 	get(name: string): VirtualFormDataEntryValue | null {
@@ -4184,15 +4202,27 @@ export class VirtualPerformance {
 
 	getEntriesByName(name: string, type?: string): VirtualPerformanceEntry[] {
 		const targetName = String(name);
-		return this.getEntries().filter(
-			(e) =>
-				e.name === targetName && (type === undefined || e.entryType === type),
-		);
+		const entries = this.#entries;
+		const out: VirtualPerformanceEntry[] = [];
+		for (let i = 0; i < entries.length; i++) {
+			const e = entries[i];
+			if (e.name === targetName && (type === undefined || e.entryType === type))
+				out.push(e);
+		}
+		if (out.length > 1) out.sort((a, b) => a.startTime - b.startTime);
+		return out;
 	}
 
 	getEntriesByType(type: string): VirtualPerformanceEntry[] {
 		const targetType = String(type);
-		return this.getEntries().filter((e) => e.entryType === targetType);
+		const entries = this.#entries;
+		const out: VirtualPerformanceEntry[] = [];
+		for (let i = 0; i < entries.length; i++) {
+			const e = entries[i];
+			if (e.entryType === targetType) out.push(e);
+		}
+		if (out.length > 1) out.sort((a, b) => a.startTime - b.startTime);
+		return out;
 	}
 
 	clearMarks(markName?: string): void {
