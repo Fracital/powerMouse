@@ -13528,6 +13528,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave2486_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x2486_2486;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dialog open><template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s986\"></slot></template></dialog></section>",
+			"<div data-m395=\"&#xD83D;&#xDEBA;&#xDFF0;&#x110090;&amp;&lt;&gt;&quot;&apos;\" data-n395=\"\u{0187}\u{269c}\u{1f6ba}\"></div>",
+			"<area shape=\"rect\"/><data value=\"2486\">v986</data><link rel=\"modulepreload\" href=\"/i.js\"/><input type=\"url\"/><meta name=\"author\"/>",
+			"<svg><g><rect x=\"5\" y=\"6\" width=\"4\" height=\"3\" stroke=\"aqua\" fill=\"none\"/></g></svg>",
+			"<script>const r886=\"</script><noscript></noscript>\";</script><style>thead{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw886</kbd></textarea><title>t986</title><iframe srcdoc=\"<cite>s886</cite>\"></iframe>",
+			"<embed src=\"open&#x986",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
