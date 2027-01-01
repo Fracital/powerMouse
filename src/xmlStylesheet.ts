@@ -57,7 +57,7 @@ function decodeEntity(whole: string, name: string): string {
 }
 
 function decode(value: string): string {
-	if (!value.includes('&')) return value;
+	if (!value.includes('&') || !value.includes(';')) return value;
 	return value.replace(ENTITY_RE, decodeEntity);
 }
 

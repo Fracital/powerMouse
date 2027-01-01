@@ -611,7 +611,7 @@ function escapeInlineScriptJson(value: unknown): string {
 }
 
 function decodeBasicHtmlAttr(raw: string): string {
-	if (!raw.includes('&')) return raw;
+	if (!raw.includes('&') || !raw.includes(';')) return raw;
 	return raw.replace(
 		HTML_ATTR_ENTITY_RE,
 		(m) => HTML_ATTR_ENTITIES[m.toLowerCase()]!,

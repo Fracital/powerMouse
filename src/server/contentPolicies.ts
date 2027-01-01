@@ -483,7 +483,7 @@ export function metaPolicies(markup: string): Policy[] {
 
 /** the character references an attribute value of a policy may hold */
 function decodeEntities(value: string): string {
-	if (!value.includes('&')) return value;
+	if (!value.includes('&') || !value.includes(';')) return value;
 	return value.replace(ENTITY_RE, (_, ref: string) => {
 		const lower = ref.toLowerCase();
 		if (lower.startsWith('#x')) {
