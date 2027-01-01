@@ -87,6 +87,29 @@ export function getActiveVirtualElement(
 	return docActiveElements.get(doc) ?? null;
 }
 
+function hasUrlScheme(value: string): boolean {
+	const c0 = value.charCodeAt(0);
+	if (!((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122))) return false;
+	const colon = value.indexOf(':');
+	if (colon <= 0) return false;
+	for (let i = 1; i < colon; i++) {
+		const c = value.charCodeAt(i);
+		if (
+			!(
+				(c >= 65 && c <= 90) ||
+				(c >= 97 && c <= 122) ||
+				(c >= 48 && c <= 57) ||
+				c === 43 ||
+				c === 45 ||
+				c === 46
+			)
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
 function resolveDocumentUrl(
 	doc: VirtualDocument | null,
 	raw: string | null,
@@ -94,18 +117,18 @@ function resolveDocumentUrl(
 	if (raw === null) return '';
 	const trimmed = raw.trim();
 	const base = doc ? doc.baseURI || doc.url : '';
+	const hasBase = base !== '' && base !== 'about:blank';
 	if (!trimmed) {
-		if (base && base !== 'about:blank') {
-			return base;
+		return hasBase ? base : '';
+	}
+	if (hasUrlScheme(trimmed)) {
+		try {
+			return new URL(trimmed).href;
+		} catch {
+			// Fall through to base resolution if the scheme-prefixed string is invalid alone.
 		}
-		return '';
 	}
-	try {
-		return new URL(trimmed).href;
-	} catch {
-		// Try resolving against the document base URL when it is hierarchical.
-	}
-	if (base && base !== 'about:blank') {
+	if (hasBase) {
 		try {
 			return new URL(trimmed, base).href;
 		} catch {
@@ -120,13 +143,32 @@ function parseUrlOrNull(
 	raw: string | null,
 ): URL | null {
 	if (raw === null) return null;
-	const resolved = resolveDocumentUrl(doc, raw);
-	if (!resolved) return null;
-	try {
-		return new URL(resolved);
-	} catch {
-		return null;
+	const trimmed = raw.trim();
+	const base = doc ? doc.baseURI || doc.url : '';
+	const hasBase = base !== '' && base !== 'about:blank';
+	if (!trimmed) {
+		if (!hasBase) return null;
+		try {
+			return new URL(base);
+		} catch {
+			return null;
+		}
 	}
+	if (hasUrlScheme(trimmed)) {
+		try {
+			return new URL(trimmed);
+		} catch {
+			// Fall through to base resolution if the scheme-prefixed string is invalid alone.
+		}
+	}
+	if (hasBase) {
+		try {
+			return new URL(trimmed, base);
+		} catch {
+			return null;
+		}
+	}
+	return null;
 }
 
 function parseNonNegativeInt(raw: string | null, fallback: number): number {
