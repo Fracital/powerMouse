@@ -122,6 +122,8 @@ export class DirectCookieJar {
 		// Protect existing HttpOnly cookies from being overwritten or deleted by script.
 		const existing = bucket?.get(key);
 		if (fromScript && existing?.httpOnly) return;
+		// RFC 6265bis (leave secure cookies alone): plain http cannot overwrite or delete a Secure cookie.
+		if (existing?.secure && url.protocol !== 'https:') return;
 
 		if (expires <= Date.now()) {
 			bucket?.delete(key);
