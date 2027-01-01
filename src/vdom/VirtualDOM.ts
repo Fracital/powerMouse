@@ -5345,6 +5345,12 @@ export class VirtualAnimation extends VirtualEventTarget {
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
+const SVG_HTML_INTEGRATION_POINTS = new Set([
+	'foreignObject',
+	'foreignobject',
+	'desc',
+	'title',
+]);
 const MATHML_TEXT_INTEGRATION_POINTS = new Set([
 	'mi',
 	'mo',
@@ -11713,7 +11719,10 @@ function parseHTMLTokensInto(
 				for (let i = stack.length - 1; i >= 1; i--) {
 					const node = stack[i];
 					if (
-						(node instanceof VirtualElement && node.localName === tagName) ||
+						(node instanceof VirtualElement &&
+							(node.localName === tagName ||
+								(node.namespaceURI === SVG_NS &&
+									node.localName.toLowerCase() === tagName))) ||
 						(tagName === 'template' && node instanceof VirtualShadowRoot)
 					) {
 						for (let j = stack.length - 1; j >= i; j--) {
@@ -11773,8 +11782,7 @@ function parseHTMLTokensInto(
 					tagName === 'svg' ||
 					(current instanceof VirtualElement
 						? current.namespaceURI === SVG_NS &&
-							current.localName !== 'foreignobject' &&
-							current.localName !== 'foreignObject'
+							!SVG_HTML_INTEGRATION_POINTS.has(current.localName)
 						: current === container && contextNamespace === SVG_NS);
 				const inMathMl =
 					!inSvg &&
@@ -12072,7 +12080,10 @@ function parseHTMLInto(
 				for (let i = stack.length - 1; i >= 1; i--) {
 					const node = stack[i];
 					if (
-						(node instanceof VirtualElement && node.localName === tagName) ||
+						(node instanceof VirtualElement &&
+							(node.localName === tagName ||
+								(node.namespaceURI === SVG_NS &&
+									node.localName.toLowerCase() === tagName))) ||
 						(tagName === 'template' && node instanceof VirtualShadowRoot)
 					) {
 						for (let j = stack.length - 1; j >= i; j--) {
@@ -12152,8 +12163,7 @@ function parseHTMLInto(
 				tagName === 'svg' ||
 				(current instanceof VirtualElement
 					? current.namespaceURI === SVG_NS &&
-						current.localName !== 'foreignobject' &&
-						current.localName !== 'foreignObject'
+						!SVG_HTML_INTEGRATION_POINTS.has(current.localName)
 					: current === container && contextNamespace === SVG_NS);
 			const inMathMl =
 				!inSvg &&
