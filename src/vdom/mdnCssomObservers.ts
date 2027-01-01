@@ -30,6 +30,12 @@ const MAX_CSS_NAME_CACHE_SIZE = 512;
 const camelToKebabCache = new Map<string, string>();
 const kebabToCamelCache = new Map<string, string>();
 
+function normalizeCssPropertyName(property: string): string {
+	const name = String(property);
+	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
+	return name.toLowerCase();
+}
+
 export function camelToKebabCSS(name: string): string {
 	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
 	if (name === 'cssFloat') return 'float';
@@ -320,6 +326,10 @@ export class VirtualCSSStyleDeclaration {
 			const key = decl.property.startsWith('--')
 				? decl.property
 				: decl.property.toLowerCase();
+			const existing = this._props.get(key);
+			if (existing?.priority === 'important' && !decl.important) {
+				continue;
+			}
 			this._props.set(key, {
 				value: decl.value,
 				priority: decl.important ? 'important' : '',
@@ -340,17 +350,17 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	getPropertyValue(property: string): string {
-		const key = camelToKebabCSS(String(property));
+		const key = normalizeCssPropertyName(property);
 		return this._props.get(key)?.value ?? '';
 	}
 
 	getPropertyPriority(property: string): string {
-		const key = camelToKebabCSS(String(property));
+		const key = normalizeCssPropertyName(property);
 		return this._props.get(key)?.priority ?? '';
 	}
 
 	setProperty(property: string, value: string | null, priority = ''): void {
-		const key = camelToKebabCSS(String(property));
+		const key = normalizeCssPropertyName(property);
 		if (!key) return;
 		const trimmed =
 			value === null || value === undefined ? '' : String(value).trim();
@@ -394,6 +404,10 @@ export class VirtualCSSStyleDeclaration {
 				prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45
 					? prop
 					: prop.toLowerCase();
+			const existing = props.get(key);
+			if (existing?.priority === 'important' && !decl.important) {
+				continue;
+			}
 			props.set(key, {
 				value: val,
 				priority: decl.important ? 'important' : '',
@@ -402,7 +416,7 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	removeProperty(property: string): string {
-		const key = camelToKebabCSS(String(property));
+		const key = normalizeCssPropertyName(property);
 		const existing = this._props.get(key);
 		if (!existing) return '';
 		this._props.delete(key);
