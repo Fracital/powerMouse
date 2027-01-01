@@ -590,7 +590,11 @@ export default class UnrouteModule extends Module<Client> {
 			type?: unknown,
 			name?: string,
 		) => {
-			if (that !== global.performance) return entries;
+			if (
+				that !== global.performance ||
+				(type !== undefined && type !== 'resource')
+			)
+				return entries;
 			let waiting = (buffer?.read() ?? []) as PerformanceEntry[];
 			if (!client.controlled) {
 				// (the ancestor's count brought up to now: it gives this
@@ -604,8 +608,7 @@ export default class UnrouteModule extends Module<Client> {
 						...(client.adoptedLoads as PerformanceEntry[]),
 					];
 			}
-			if (!waiting.length || (type !== undefined && type !== 'resource'))
-				return entries;
+			if (!waiting.length) return entries;
 			if (name !== undefined)
 				waiting = waiting.filter((entry) => pageName(entry) === name);
 			for (const entry of waiting) {
