@@ -6594,10 +6594,10 @@ export class VirtualCanvasRenderingContext2D {
 		const clipMask = this._state.clipMask;
 		const globalAlpha = this._state.globalAlpha;
 		const m = this._state.matrix;
+		const drawOp = this._state.globalCompositeOperation;
 		if (
-			this._state.globalCompositeOperation === 'source-over' &&
-			globalAlpha > 0 &&
-			globalAlpha <= 1 &&
+			((drawOp === 'source-over' && globalAlpha > 0 && globalAlpha <= 1) ||
+				(drawOp === 'copy' && globalAlpha === 1 && !clipMask)) &&
 			m[0] === 1 &&
 			m[1] === 0 &&
 			m[2] === 0 &&
@@ -6625,6 +6625,19 @@ export class VirtualCanvasRenderingContext2D {
 				const dstBuf = this.canvas.getPixelBuffer();
 				if (srcBuf !== dstBuf) {
 					const copyW = clipX1 - clipX0;
+					if (drawOp === 'copy') {
+						const srcStride = imgW * 4;
+						const dstStride = cw * 4;
+						const rowBytes = copyW * 4;
+						let srcOff = (sy + clipY0) * srcStride + (sx + clipX0) * 4;
+						let dstOff = (tdy + clipY0) * dstStride + (tdx + clipX0) * 4;
+						for (let row = clipY0; row < clipY1; row++) {
+							dstBuf.set(srcBuf.subarray(srcOff, srcOff + rowBytes), dstOff);
+							srcOff += srcStride;
+							dstOff += dstStride;
+						}
+						return;
+					}
 					if (
 						IS_LITTLE_ENDIAN &&
 						(srcBuf.byteOffset & 3) === 0 &&

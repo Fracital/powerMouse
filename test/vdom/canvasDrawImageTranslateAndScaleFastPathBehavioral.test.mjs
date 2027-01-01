@@ -196,3 +196,71 @@ test('drawImage scaled u32 fast path honors axis-aligned scale+translate (DPR=2,
 		assert.deepEqual(fast.getPixelBuffer(), ref.getPixelBuffer(), tc.name);
 	}
 });
+
+test('drawImage 1:1 copy composite row-memcpy fast path matches pixel copy and leaves clipped copy untouched outside clip', async () => {
+	const { VirtualOffscreenCanvas } = await loadModule();
+	const cw = 96;
+	const ch = 80;
+	const sw = 32;
+	const sh = 24;
+
+	const src = new VirtualOffscreenCanvas(sw, sh);
+	const sCtx = src.getContext('2d');
+	sCtx.fillStyle = '#e05030';
+	sCtx.fillRect(0, 0, 16, 12);
+	sCtx.fillStyle = 'rgba(40, 180, 230, 0.5)';
+	sCtx.fillRect(16, 0, 16, 12);
+	// Bottom-left remains transparent (0,0,0,0), which copy must overwrite.
+
+	for (const { tx, ty, clip } of [
+		{ tx: 0, ty: 0, clip: false },
+		{ tx: 10, ty: 8, clip: false },
+		{ tx: -8, ty: -6, clip: false },
+		{ tx: 12, ty: 10, clip: true },
+	]) {
+		const make = () => {
+			const c = new VirtualOffscreenCanvas(cw, ch);
+			const ctx = c.getContext('2d');
+			ctx.fillStyle = '#182838';
+			ctx.fillRect(0, 0, cw, ch);
+			if (clip) {
+				ctx.beginPath();
+				ctx.rect(18, 16, 20, 18);
+				ctx.clip();
+			}
+			ctx.translate(tx, ty);
+			ctx.globalCompositeOperation = 'copy';
+			return { c, ctx };
+		};
+
+		const fast = make();
+		fast.ctx.drawImage(src, 4, 6);
+
+		const ref = make();
+		const sBuf = src.getPixelBuffer();
+		const rBuf = ref.c.getPixelBuffer();
+		const clipMask = ref.ctx._state.clipMask;
+		for (let sy = 0; sy < sh; sy++) {
+			const dy = 6 + ty + sy;
+			if (dy < 0 || dy >= ch) continue;
+			for (let sx = 0; sx < sw; sx++) {
+				const dx = 4 + tx + sx;
+				if (dx < 0 || dx >= cw) continue;
+				const pIdx = dy * cw + dx;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const sOff = (sy * sw + sx) * 4;
+				const dOff = pIdx * 4;
+				rBuf[dOff] = sBuf[sOff];
+				rBuf[dOff + 1] = sBuf[sOff + 1];
+				rBuf[dOff + 2] = sBuf[sOff + 2];
+				rBuf[dOff + 3] = sBuf[sOff + 3];
+			}
+		}
+
+		assert.deepEqual(
+			fast.c.getPixelBuffer(),
+			ref.c.getPixelBuffer(),
+			`tx=${tx} ty=${ty} clip=${clip}`,
+		);
+	}
+});
