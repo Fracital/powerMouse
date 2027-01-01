@@ -143,6 +143,17 @@ export interface Held {
 	release(): void;
 }
 
+function parseNonNegInt(text: string, start: number, end: number): number {
+	if (start >= end) return 0;
+	let n = 0;
+	for (let i = start; i < end; i++) {
+		const c = text.charCodeAt(i);
+		if (c < 48 || c > 57) return Number(text.slice(start, end));
+		n = n * 10 + (c - 48);
+	}
+	return end - start > 15 ? Number(text.slice(start, end)) : n;
+}
+
 /** the pool's fields of a request to `url` with `headers` (see SocketPool.take) */
 export function fieldsOf(url: URL, headers: RawHeaders): PoolFields {
 	const fields: PoolFields = {
@@ -161,15 +172,44 @@ export function fieldsOf(url: URL, headers: RawHeaders): PoolFields {
 			if (name.charCodeAt(0) !== 36) continue;
 			const value = header[1];
 			if (name === REQUEST_QUEUE || name.toLowerCase() === REQUEST_QUEUE) {
-				const [u, c, named, at, kind] = value.split(' ');
-				const rawUrgency = Number(u);
+				const len = value.length;
+				const s0 = value.indexOf(' ');
+				const rawUrgency = parseNonNegInt(value, 0, s0 === -1 ? len : s0);
 				fields.urgency = Number.isFinite(rawUrgency) ? rawUrgency : 0;
-				fields.credentials = c ?? fields.credentials;
-				fields.id = named ?? '';
-				const rawAsked = Number(at);
-				fields.asked =
-					Number.isFinite(rawAsked) && rawAsked > 0 ? rawAsked : fields.asked;
-				fields.image = kind === 'image';
+				if (s0 === -1) {
+					fields.id = '';
+					fields.image = false;
+					continue;
+				}
+				const s1 = value.indexOf(' ', s0 + 1);
+				fields.credentials = value.slice(s0 + 1, s1 === -1 ? len : s1);
+				if (s1 === -1) {
+					fields.id = '';
+					fields.image = false;
+					continue;
+				}
+				const s2 = value.indexOf(' ', s1 + 1);
+				fields.id = value.slice(s1 + 1, s2 === -1 ? len : s2);
+				if (s2 === -1) {
+					fields.image = false;
+					continue;
+				}
+				const s3 = value.indexOf(' ', s2 + 1);
+				const rawAsked = parseNonNegInt(value, s2 + 1, s3 === -1 ? len : s3);
+				if (Number.isFinite(rawAsked) && rawAsked > 0) fields.asked = rawAsked;
+				if (s3 === -1) {
+					fields.image = false;
+					continue;
+				}
+				const s4 = value.indexOf(' ', s3 + 1);
+				const kindEnd = s4 === -1 ? len : s4;
+				fields.image =
+					kindEnd - (s3 + 1) === 5 &&
+					value.charCodeAt(s3 + 1) === 105 &&
+					value.charCodeAt(s3 + 2) === 109 &&
+					value.charCodeAt(s3 + 3) === 97 &&
+					value.charCodeAt(s3 + 4) === 103 &&
+					value.charCodeAt(s3 + 5) === 101;
 			} else if (
 				name === NETWORK_PARTITION ||
 				name.toLowerCase() === NETWORK_PARTITION
