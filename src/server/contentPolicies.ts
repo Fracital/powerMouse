@@ -345,14 +345,19 @@ export function workerPolicies(
 	headers: Headers,
 	url: URL,
 ): WorkerPolicies | null {
-	const policies = responsePolicies(headers)
-		.filter(governsWorkerRequests)
-		.map((policy): WorkerPolicies['policies'][number] => [
-			policy.text,
-			policy.disposition,
-			url.href,
-		]);
-	return policies.length ? { policies } : null;
+	const list = responsePolicies(headers);
+	let policies: WorkerPolicies['policies'] | null = null;
+	let href = '';
+	for (let i = 0; i < list.length; i++) {
+		const policy = list[i];
+		if (!governsWorkerRequests(policy)) continue;
+		if (!policies) {
+			policies = [];
+			href = url.href;
+		}
+		policies.push([policy.text, policy.disposition, href]);
+	}
+	return policies ? { policies } : null;
 }
 
 /** the directive a request of `destination` is judged by (CSP3 §6.8.1) */

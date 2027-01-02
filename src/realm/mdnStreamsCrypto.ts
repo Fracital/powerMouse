@@ -1870,19 +1870,39 @@ export class VirtualCrypto {
 		this.getRandomValues(bytes);
 		bytes[6] = (bytes[6] & 0x0f) | 0x40;
 		bytes[8] = (bytes[8] & 0x3f) | 0x80;
-		const HEX_CHARS = '0123456789abcdef';
-		let hex = '';
-		for (let i = 0; i < bytes.length; i++) {
-			const b = bytes[i];
-			hex += HEX_CHARS[(b >>> 4) & 0xf] + HEX_CHARS[b & 0xf];
-		}
-		return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+		return (
+			UUID_HEX_BYTE[bytes[0]] +
+			UUID_HEX_BYTE[bytes[1]] +
+			UUID_HEX_BYTE[bytes[2]] +
+			UUID_HEX_BYTE[bytes[3]] +
+			'-' +
+			UUID_HEX_BYTE[bytes[4]] +
+			UUID_HEX_BYTE[bytes[5]] +
+			'-' +
+			UUID_HEX_BYTE[bytes[6]] +
+			UUID_HEX_BYTE[bytes[7]] +
+			'-' +
+			UUID_HEX_BYTE[bytes[8]] +
+			UUID_HEX_BYTE[bytes[9]] +
+			'-' +
+			UUID_HEX_BYTE[bytes[10]] +
+			UUID_HEX_BYTE[bytes[11]] +
+			UUID_HEX_BYTE[bytes[12]] +
+			UUID_HEX_BYTE[bytes[13]] +
+			UUID_HEX_BYTE[bytes[14]] +
+			UUID_HEX_BYTE[bytes[15]]
+		);
 	}
 }
 
 // ---------------------------------------------------------------------------
 // VirtualMessageEvent, VirtualMessagePort, VirtualMessageChannel
 // ---------------------------------------------------------------------------
+
+const UUID_HEX_BYTE: string[] = new Array(256);
+for (let i = 0; i < 256; i++) {
+	UUID_HEX_BYTE[i] = i.toString(16).padStart(2, '0');
+}
 
 export class VirtualMessageEvent<T = unknown> {
 	get [Symbol.toStringTag](): string {

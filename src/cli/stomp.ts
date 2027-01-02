@@ -273,12 +273,15 @@ function defaultCliIO(): CliIO {
 }
 
 const HEX_CHARS = '0123456789abcdef';
+const HEX_BYTE: string[] = new Array(256);
+for (let i = 0; i < 256; i++) {
+	HEX_BYTE[i] = HEX_CHARS[i >> 4] + HEX_CHARS[i & 15];
+}
 
 function toHex(bytes: Uint8Array): string {
 	let out = '';
 	for (let i = 0; i < bytes.length; i++) {
-		const b = bytes[i];
-		out += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
+		out += HEX_BYTE[bytes[i]];
 	}
 	return out;
 }

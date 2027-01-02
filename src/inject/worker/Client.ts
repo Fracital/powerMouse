@@ -299,12 +299,14 @@ export default class WorkerClient extends Client {
 	connectInheritance(): WorkerPolicies | null {
 		const policies = this.#policies?.policies ?? [];
 		if (!policies.length) return null;
+		const len = policies.length;
+		const mapped: WorkerPolicies['policies'] = new Array(len);
+		for (let i = 0; i < len; i++) {
+			const entry = policies[i];
+			mapped[i] = [entry.policy.text, entry.policy.disposition, entry.self.href];
+		}
 		const out: WorkerPolicies = {
-			policies: policies.map(({ policy, self }) => [
-				policy.text,
-				policy.disposition,
-				self.href,
-			]),
+			policies: mapped,
 			named: 'blob',
 		};
 		if (this.#browser.length) out.browser = this.#browser;
