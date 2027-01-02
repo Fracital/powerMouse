@@ -949,15 +949,16 @@ export class DnrHost {
 		type?: 'webtransport',
 		clientId?: string,
 	): DnrOutcome | null {
-		const step = this.beforeRequest({
+		const req: DnrRequestInfo = {
 			url,
 			method: type ? 'CONNECT' : 'GET',
 			destination: type ?? 'websocket',
 			navigation: false,
 			topLevel: false,
 			source,
-			...(clientId ? { clientId } : {}),
-		});
+		};
+		if (clientId) req.clientId = clientId;
+		const step = this.beforeRequest(req);
 		if (!step) return null;
 		const { type: kind } = step.outcome;
 		return kind === 'block' || kind === 'collapse' ? step.outcome : null;

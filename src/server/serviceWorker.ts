@@ -931,12 +931,11 @@ function registerController(
 	// which run of the worker has this controller: its revive, on its way or
 	// still to come, is not for it (a controller of an earlier build has no
 	// such method and checks over the port instead)
-	rpc
-		.call('hello', {
-			instance: INSTANCE,
-			...(modulesOnPort ? { portModules: true } : {}),
-		})
-		.catch(() => {});
+	const helloPayload: { instance: string; portModules?: true } = {
+		instance: INSTANCE,
+	};
+	if (modulesOnPort) helloPayload.portModules = true;
+	rpc.call('hello', helloPayload).catch(() => {});
 
 	const ref: ControllerRef = {
 		directory,
@@ -948,15 +947,15 @@ function registerController(
 		pool,
 		client,
 		owner: client,
-		...(token !== undefined ? { token } : {}),
 		serial: ++serials,
-		...(dropModules ? { dropModules } : {}),
-		...(transportClients === true ? { transportClients: true } : {}),
-		// a slot's worker, or the hub's (whose documents of a site with a
-		// slot leave for it too)
-		...(slot || pooled ? { slots: new Map<string, string>() } : {}),
-		...(slot ? { slot: true } : {}),
 	};
+	if (token !== undefined) ref.token = token;
+	if (dropModules) ref.dropModules = dropModules;
+	if (transportClients === true) ref.transportClients = true;
+	// a slot's worker, or the hub's (whose documents of a site with a
+	// slot leave for it too)
+	if (slot || pooled) ref.slots = new Map<string, string>();
+	if (slot) ref.slot = true;
 	server.then((ready) => {
 		ref.ready = ready;
 		if (config.serviceWorkers !== false) ref.host = workerHost(ref, ready);
@@ -1621,19 +1620,21 @@ function handleMessage(event: ExtendableMessageEvent) {
 		} catch (error) {
 			// not a URL: first-party
 		}
-		putInline(message.token, {
+		const inlineEntry: Parameters<typeof putInline>[1] = {
 			directory: message.directory,
 			markup: message.markup,
 			url: message.url,
-			...(message.blob
-				? { blob: message.blob, client: (event.source as Client).id }
-				: {}),
-			...(message.blob && message.isolated === true ? { isolated: true } : {}),
-			// (its creator is in the cluster the proxy's Document-Isolation-Policy
-			// isolates: so is it)
-			...(apartClient((event.source as Client).id) ? { apart: true } : {}),
-			...(partition ? { partition } : {}),
-		});
+		};
+		if (message.blob) {
+			inlineEntry.blob = message.blob;
+			inlineEntry.client = (event.source as Client).id;
+			if (message.isolated === true) inlineEntry.isolated = true;
+		}
+		// (its creator is in the cluster the proxy's Document-Isolation-Policy
+		// isolates: so is it)
+		if (apartClient((event.source as Client).id)) inlineEntry.apart = true;
+		if (partition) inlineEntry.partition = partition;
+		putInline(message.token, inlineEntry);
 	} else if (LOAD_CHANNEL in data) {
 		// a window's load channel (loadGrants.ts): from a routed document
 		// of that controller. The first one a client opens when this worker
@@ -1838,23 +1839,22 @@ function handleMessage(event: ExtendableMessageEvent) {
 				);
 			// carried by another site's document: the window's facts only
 			if (message.coopOnly === true) return;
-			recordNavigationHint(target.href, {
+			const hint: Parameters<typeof recordNavigationHint>[1] = {
 				origin: originOf(real),
 				activated: message.activated === true,
-				...(typeof message.allow === 'string' && message.allow.length <= 4096
-					? { allow: message.allow }
-					: {}),
 				directory: message.directory,
 				nested: typeof message.nested === 'string' ? message.nested : false,
 				own: message.own !== false,
 				client: (event.source as Client).id,
-				...(message.opens === true ? { opens: true } : {}),
-				// a frame's src the document set carries the frame's ancestors,
-				// and not as the frame's own navigation (`parent`) does
-				...(csp && Array.isArray(csp.ancestors) && csp.parent !== true
-					? { framing: true }
-					: {}),
-			});
+			};
+			if (typeof message.allow === 'string' && message.allow.length <= 4096)
+				hint.allow = message.allow;
+			if (message.opens === true) hint.opens = true;
+			// a frame's src the document set carries the frame's ancestors,
+			// and not as the frame's own navigation (`parent`) does
+			if (csp && Array.isArray(csp.ancestors) && csp.parent !== true)
+				hint.framing = true;
+			recordNavigationHint(target.href, hint);
 		} catch (error) {
 			// not a URL: nothing to record
 		}
@@ -2968,14 +2968,15 @@ async function leaveSlot(
 	);
 	let origin: string | null = null;
 	try {
+		const arrival: Parameters<typeof ref.rpc.call<'crossSite'>>[1]['arrival'] = {
+			path,
+			...departure,
+		};
+		if (context) arrival.context = context;
+		if (visited) arrival.visited = { hop: visited };
 		origin = await ref.rpc.call('crossSite', {
 			site: target,
-			arrival: {
-				path,
-				...departure,
-				...(context ? { context } : {}),
-				...(visited && { visited: { hop: visited } }),
-			},
+			arrival,
 		});
 	} catch (error) {
 		// the controller is gone

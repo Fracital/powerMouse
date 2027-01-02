@@ -338,16 +338,20 @@ export class BrokeredPool {
 		this.#size = size;
 	}
 	ports(): MessagePort[] {
-		const channels = Array.from({ length: this.#size }, () => {
-			return new MessageChannel();
-		});
-		const theirs = channels.map((channel) => channel.port1);
+		const size = this.#size;
+		const theirs = new Array<MessagePort>(size);
+		const ours = new Array<MessagePort>(size);
+		for (let i = 0; i < size; i++) {
+			const ch = new MessageChannel();
+			theirs[i] = ch.port1;
+			ours[i] = ch.port2;
+		}
 		this.#hub
 			.call('rewritePorts', theirs, theirs)
 			.catch((error) =>
 				console.error('Stomp: the hub could not pass on rewrite ports', error),
 			);
-		return channels.map((channel) => channel.port2);
+		return ours;
 	}
 	/** the hub's workers hold the hub's modules */
 	adopt() {}

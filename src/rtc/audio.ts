@@ -2000,12 +2000,16 @@ export class AudioReceiver {
 		const length = made[0].length;
 		const input = planes[0];
 		const reference = made[0];
-		const down = (signal: Float32Array, count: number) =>
-			Array.from({ length: count }, (_, at) => {
+		const down = (signal: Float32Array, count: number) => {
+			const out = new Array<number>(count);
+			for (let at = 0; at < count; at++) {
 				let sum = 0;
-				for (let k = 0; k < DOWN; k++) sum += signal[at * DOWN + k] ?? 0;
-				return sum / DOWN;
-			});
+				const base = at * DOWN;
+				for (let k = 0; k < DOWN; k++) sum += signal[base + k] ?? 0;
+				out[at] = sum / DOWN;
+			}
+			return out;
+		};
 		const inputDown = down(input, OUT / DOWN);
 		const madeDown = down(reference, Math.floor(MERGE_LENGTH / DOWN));
 		const start = Math.max(0, Math.max(old, OUT + OVERLAP) - frames);

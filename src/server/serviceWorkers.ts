@@ -1074,11 +1074,13 @@ export class ServiceWorkers {
 		// (what of its response's policies the worker judges its own
 		// connections by: the browser applies none of it)
 		const policies = workerPolicies(response.headers, new URL(scriptURL));
-		await db.put(
-			'scripts',
-			{ script: text, imports: {}, ...(policies ? { policies } : {}) },
-			version.id,
-		);
+		const scriptRow: {
+			script: string;
+			imports: Record<string, string>;
+			policies?: ReturnType<typeof workerPolicies>;
+		} = { script: text, imports: {} };
+		if (policies) scriptRow.policies = policies;
+		await db.put('scripts', scriptRow, version.id);
 		// the version's script runs now: one that throws at its top level is
 		// an evaluation failure
 		let instance: Instance;
@@ -1504,7 +1506,7 @@ export class ServiceWorkers {
 							'URL must be within ServiceWorker scope',
 						),
 					);
-				return { ...(item.name !== undefined ? { name: item.name } : {}), url };
+				return item.name !== undefined ? { name: item.name, url } : { url };
 			});
 			const same = (
 				a: { name?: string; url: string },
@@ -1695,15 +1697,16 @@ export class ServiceWorkers {
 					browserMajor() >= 157 &&
 					(fastCanonicalOrigin(item.request.url) ??
 						new URL(item.request.url).origin) !== record.origin;
-				item.response = {
+				const saved: NonNullable<typeof item.response> = {
 					status: response.status,
 					statusText: response.statusText,
 					headers: filtered
 						? safelistedHeaders(response.headers)
 						: [...response.headers],
 					body,
-					...(filtered ? { type: 'cors' as const } : {}),
 				};
+				if (filtered) saved.type = 'cors';
+				item.response = saved;
 				entry.snapshot.downloaded += body.size;
 				if (!response.ok && !failure) failure = 'bad-status';
 			} catch (error) {
