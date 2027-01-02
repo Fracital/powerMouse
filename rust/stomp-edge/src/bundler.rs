@@ -935,14 +935,31 @@ where
         msg
     })?;
     let resp_key = response_key(&req.key);
-    let client_cache: HashSet<u64> = req.cache_hashes.iter().copied().collect();
+    enum CacheLookup<'a> {
+        Slice(&'a [u64]),
+        Set(HashSet<u64>),
+    }
+    impl<'a> CacheLookup<'a> {
+        #[inline]
+        fn contains(&self, h: &u64) -> bool {
+            match self {
+                CacheLookup::Slice(s) => s.contains(h),
+                CacheLookup::Set(set) => set.contains(h),
+            }
+        }
+    }
+    let client_cache = if req.cache_hashes.len() <= 16 {
+        CacheLookup::Slice(&req.cache_hashes)
+    } else {
+        CacheLookup::Set(req.cache_hashes.iter().copied().collect())
+    };
 
     // 0. Kick off server-side WebSocket pre-dialing in parallel with the primary HTML fetch.
-    let req_ua: Option<String> = req
+    let req_ua: Option<&str> = req
         .headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
-        .map(|(_, v)| v.clone());
+        .map(|(_, v)| v.as_str());
     let viewport = parse_viewport_hints(&req.headers);
     let color_scheme = parse_color_scheme_hint(&req.headers).unwrap_or("");
     let want_ssr = (req.flags & FLAG_SSR) != 0;
@@ -955,7 +972,7 @@ where
         ws_pending = spawn_ws_pre_dial(
             &req.url,
             pool,
-            req_ua.as_deref(),
+            req_ua,
             ws_egress_check.as_ref(),
             dial_timeout,
             &ws_tx,
@@ -1094,7 +1111,7 @@ where
             ws_pending = spawn_ws_pre_dial(
                 &doc_final_url,
                 pool,
-                req_ua.as_deref(),
+                req_ua,
                 ws_egress_check.as_ref(),
                 dial_timeout,
                 &ws_tx,
@@ -1299,7 +1316,7 @@ where
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as u64;
-                let ua_str = req_ua.as_deref().unwrap_or("");
+                let ua_str = req_ua.unwrap_or("");
                 #[cfg(feature = "ready-js")]
                 let outcome = ready_js::capture_tier1_bundled(
                     rule,

@@ -429,14 +429,14 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
     if set_cookies.is_empty() {
         return existing.map(|s| s.to_owned());
     }
-    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
     if let Some(raw) = existing {
         for part in raw.split(';') {
             let trimmed = part.trim();
             if let Some((k, v)) = trimmed.split_once('=') {
                 let name = k.trim();
                 if !name.is_empty() {
-                    pairs.push((name.to_owned(), v.trim().to_owned()));
+                    pairs.push((name, v.trim()));
                 }
             }
         }
@@ -517,11 +517,11 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
             continue;
         }
         if expired {
-            pairs.retain(|(k, _)| k != name);
-        } else if let Some(slot) = pairs.iter_mut().find(|(k, _)| k == name) {
-            slot.1 = val.to_owned();
+            pairs.retain(|(k, _)| *k != name);
+        } else if let Some(slot) = pairs.iter_mut().find(|(k, _)| *k == name) {
+            slot.1 = val;
         } else {
-            pairs.push((name.to_owned(), val.to_owned()));
+            pairs.push((name, val));
         }
     }
 

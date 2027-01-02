@@ -539,7 +539,7 @@ fn collect_matching_nodes(
         if (!all && !out.is_empty()) || Rc::ptr_eq(n, scope) {
             return;
         }
-        if tag_of(n).is_none() {
+        if !matches!(&n.data, NodeData::Element { .. }) {
             return;
         }
         if node_matches_selector_list(n, trimmed) {
@@ -617,8 +617,16 @@ fn matches_simple_compound(node: &Handle, pat: &str) -> bool {
                     i += 1;
                 }
                 let want = &pat[st..i];
-                let cls = attr_of(node, "class").unwrap_or_default();
-                if !cls.split_ascii_whitespace().any(|c| c == want) {
+                let ok = if let NodeData::Element { attrs, .. } = &node.data {
+                    attrs
+                        .borrow()
+                        .iter()
+                        .find(|a| &*a.name.local == "class")
+                        .is_some_and(|a| a.value.split_ascii_whitespace().any(|c| c == want))
+                } else {
+                    false
+                };
+                if !ok {
                     return false;
                 }
                 parsed_any = true;
@@ -949,7 +957,7 @@ fn install_bridge<'js>(
             let kids = node.children.borrow().clone();
             let mut ids = Vec::with_capacity(kids.len());
             for k in kids {
-                if el_only && tag_of(&k).is_none() {
+                if el_only && !matches!(&k.data, NodeData::Element { .. }) {
                     continue;
                 }
                 ids.push(s.intern(&k));

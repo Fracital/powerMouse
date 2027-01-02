@@ -1,5 +1,6 @@
 //! Fast HTML and CSS subresource discovery with URL resolution and deduplication.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use url::Url;
 
@@ -541,13 +542,13 @@ fn parse_crossorigin_attr(attrs: &[(String, String)]) -> CrossOriginMode {
     }
 }
 
-fn unescape_html_attr(raw: &str) -> String {
+fn unescape_html_attr(raw: &str) -> Cow<'_, str> {
     let bytes = raw.as_bytes();
     if !bytes.contains(&b'&') {
-        return raw.to_owned();
+        return Cow::Borrowed(raw);
     }
     if raw.contains("&amp;") {
-        return raw
+        return Cow::Owned(raw
             .replace("&amp;", "&")
             .replace("&#38;", "&")
             .replace("&#x26;", "&")
@@ -555,7 +556,7 @@ fn unescape_html_attr(raw: &str) -> String {
             .replace("&quot;", "\"")
             .replace("&#34;", "\"")
             .replace("&#39;", "'")
-            .replace("&apos;", "'");
+            .replace("&apos;", "'"));
     }
     let mut out = String::with_capacity(raw.len());
     let mut start = 0usize;
@@ -592,7 +593,7 @@ fn unescape_html_attr(raw: &str) -> String {
     if start < bytes.len() {
         out.push_str(&raw[start..]);
     }
-    out
+    Cow::Owned(out)
 }
 
 fn resolve_http_url(base: &Url, raw: &str) -> Option<String> {
@@ -682,14 +683,14 @@ fn parse_attributes(slice: &[u8]) -> Vec<(String, String)> {
                 if i < len {
                     i += 1;
                 }
-                unescape_html_attr(&val)
+                unescape_html_attr(&val).into_owned()
             } else {
                 let val_start = i;
                 while i < len && !slice[i].is_ascii_whitespace() {
                     i += 1;
                 }
                 let val = String::from_utf8_lossy(&slice[val_start..i]).into_owned();
-                unescape_html_attr(&val)
+                unescape_html_attr(&val).into_owned()
             }
         } else {
             String::new()
@@ -741,10 +742,10 @@ pub fn discover_html_subresources(
 const DISCOVER_MAX_CANDIDATES: usize = 2048;
 const DISCOVER_MAX_EMBEDDED_MEDIA: usize = 16;
 
-fn unescape_json_url(raw: &str) -> String {
+fn unescape_json_url(raw: &str) -> Cow<'_, str> {
     let bytes = raw.as_bytes();
     if !bytes.contains(&b'\\') {
-        return raw.to_owned();
+        return Cow::Borrowed(raw);
     }
     let mut out = String::with_capacity(raw.len());
     let mut start = 0usize;
@@ -775,7 +776,7 @@ fn unescape_json_url(raw: &str) -> String {
     if start < bytes.len() {
         out.push_str(&raw[start..]);
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Extract above-the-fold thumbnail/avatar URLs embedded in SSR JSON (e.g.
@@ -1566,12 +1567,28 @@ pub fn discover_html_subresources_with_options(
         }
     }
 
-    candidates.sort_by_key(|c| (c.priority, c.order));
+    if candidates.len() > 1 {
+        let mut sorted = true;
+        for i in 1..candidates.len() {
+            if (candidates[i].priority, candidates[i].order)
+                < (candidates[i - 1].priority, candidates[i - 1].order)
+            {
+                sorted = false;
+                break;
+            }
+        }
+        if !sorted {
+            candidates.sort_by_key(|c| (c.priority, c.order));
+        }
+    }
     candidates.truncate(max_items);
     candidates.into_iter().map(|c| c.res).collect()
 }
 
-fn strip_css_comments(css: &str) -> String {
+fn strip_css_comments(css: &str) -> Cow<'_, str> {
+    if !css.contains("/*") {
+        return Cow::Borrowed(css);
+    }
     let bytes = css.as_bytes();
     let mut out = Vec::<u8>::with_capacity(bytes.len());
     let mut i = 0;
@@ -1609,7 +1626,7 @@ fn strip_css_comments(css: &str) -> String {
         out.push(b);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    Cow::Owned(String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// Extract the URL argument from `url(...)` starting at `start` (pointing just after `url(`).

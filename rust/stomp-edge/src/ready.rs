@@ -528,6 +528,36 @@ pub(crate) fn tag_of(node: &Handle) -> Option<String> {
     None
 }
 
+#[inline]
+pub(crate) fn is_tag(node: &Handle, expected: &str) -> bool {
+    matches!(&node.data, NodeData::Element { name, .. } if &*name.local == expected)
+}
+
+#[inline]
+pub(crate) fn is_element(node: &Handle) -> bool {
+    matches!(&node.data, NodeData::Element { .. })
+}
+
+#[inline]
+pub(crate) fn has_attr(node: &Handle, name: &str) -> bool {
+    if let NodeData::Element { attrs, .. } = &node.data {
+        return attrs.borrow().iter().any(|a| &*a.name.local == name);
+    }
+    false
+}
+
+#[inline]
+pub(crate) fn attr_eq(node: &Handle, name: &str, expected: &str) -> bool {
+    if let NodeData::Element { attrs, .. } = &node.data {
+        return attrs
+            .borrow()
+            .iter()
+            .find(|a| &*a.name.local == name)
+            .is_some_and(|a| &*a.value == expected);
+    }
+    false
+}
+
 pub(crate) fn walk(node: &Handle, f: &mut dyn FnMut(&Handle)) {
     f(node);
     for c in node.children.borrow().iter() {
@@ -653,30 +683,53 @@ fn parse_compound(s: &str) -> Option<Compound> {
 }
 
 fn compound_matches(c: &Compound, n: &Handle) -> bool {
-    let Some(tag) = tag_of(n) else { return false };
+    let NodeData::Element { name, attrs, .. } = &n.data else {
+        return false;
+    };
     if let Some(t) = &c.tag {
-        if &tag != t {
+        if &*name.local != t.as_str() {
             return false;
         }
     }
+    if c.id.is_none() && c.classes.is_empty() && c.attrs.is_empty() {
+        return true;
+    }
+    let borrowed = attrs.borrow();
     if let Some(id) = &c.id {
-        if attr_of(n, "id").as_deref() != Some(id.as_str()) {
+        if !borrowed
+            .iter()
+            .find(|a| &*a.name.local == "id")
+            .is_some_and(|a| &*a.value == id.as_str())
+        {
             return false;
         }
     }
     if !c.classes.is_empty() {
-        let cls = attr_of(n, "class").unwrap_or_default();
-        let have: HashSet<&str> = cls.split_ascii_whitespace().collect();
-        if !c.classes.iter().all(|k| have.contains(k.as_str())) {
+        let Some(cls) = borrowed
+            .iter()
+            .find(|a| &*a.name.local == "class")
+            .map(|a| &*a.value)
+        else {
+            return false;
+        };
+        if !c
+            .classes
+            .iter()
+            .all(|k| cls.split_ascii_whitespace().any(|tok| tok == k.as_str()))
+        {
             return false;
         }
     }
-    for (name, op, val) in &c.attrs {
-        let Some(v) = attr_of(n, name) else {
+    for (attr_name, op, val) in &c.attrs {
+        let Some(v) = borrowed
+            .iter()
+            .find(|a| &*a.name.local == attr_name.as_str())
+            .map(|a| &*a.value)
+        else {
             return false;
         };
         match op {
-            Some('=') if &v != val => return false,
+            Some('=') if v != val.as_str() => return false,
             Some('*') if !v.contains(val.as_str()) => return false,
             _ => {}
         }
@@ -1452,9 +1505,19 @@ pub(crate) fn prepare_bundled_dom(
         if images_inlined >= MAX_INLINE_IMAGES {
             break;
         }
-        let candidate = attr_of(&img, "data-src")
-            .or_else(|| attr_of(&img, "data-lazy-src"))
-            .or_else(|| attr_of(&img, "src"));
+        let candidate = if let NodeData::Element { attrs, .. } = &img.data {
+            let borrowed = attrs.borrow();
+            let mut found: Option<&str> = None;
+            for name in ["data-src", "data-lazy-src", "src"] {
+                if let Some(a) = borrowed.iter().find(|a| &*a.name.local == name) {
+                    found = Some(&*a.value);
+                    break;
+                }
+            }
+            found.map(str::to_owned)
+        } else {
+            None
+        };
         let Some(raw) = candidate else { continue };
         let Some(resolved) = resolve_attr_url(&page, &raw) else { continue };
         let Some(data_uri) = img_map.get(resolved.as_str()) else { continue };
