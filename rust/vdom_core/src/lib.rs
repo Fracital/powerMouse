@@ -21880,6 +21880,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4052_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4052_4052;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><header><nav aria-label=\"n4052\"><a href=\"//a4052.example\" rel=\"noopener\">x</a></nav></header></main>",
+			"<ruby data-m4052=\"&#xD83D;&#xDE18;&#xEA00;&amp;&lt;&gt;&quot;&apos;\" data-n4052=\"\u{0480}\u{2a10}\u{1f431}\">漢<rt>kan</rt></ruby>",
+			"<template shadowrootmode=\"open\" shadowrootdelegatesfocus><slot name=\"s4052\"></slot></template>",
+			"<svg><g transform=\"scale(2)\"><path d=\"M1 1 H10 V10 H1 Z\" fill=\"teal\"/></g></svg>",
+			"<script>const r4052=\"</script><style></style>\";</script><style>ruby{content:\"</style>\"}</style>",
+			"<bdi dir=\"auto\">u4052</bdi><wbr/><title>t4052</title>",
+			"<nav aria-label=\"open&#x4052",
+			"</ruby",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
