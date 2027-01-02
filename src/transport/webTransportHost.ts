@@ -288,14 +288,22 @@ async function openWebTransport(
 			'quic',
 			`handshake: ${hashes.length ? `${hashes.length} pinned certificate hashes` : `the Web PKI's roots${pem ? " and the host transport's" : ''}`}, ${protocols.length} protocols offered, ${(headers ?? []).length} page headers`,
 		);
-		session = await connect(url, opened.read, opened.write, {
+		const opts: {
+			origin: string;
+			protocols: string[];
+			headers: [string, string][];
+			hashes: Uint8Array[];
+			pem?: string;
+			timeoutMs: number;
+		} = {
 			origin,
 			protocols,
 			headers: headers ?? [],
 			hashes: hashes.map((hash) => new Uint8Array(hash)),
-			...(pem ? { pem } : {}),
 			timeoutMs: HANDSHAKE_MS,
-		});
+		};
+		if (pem) opts.pem = pem;
+		session = await connect(url, opened.read, opened.write, opts);
 		if (abandoned) {
 			session.close(0, '');
 			trace?.fail('page', 'the page closed the session while it connected');

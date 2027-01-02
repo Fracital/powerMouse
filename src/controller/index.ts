@@ -2443,52 +2443,14 @@ export class StompController extends EventTarget {
 					}
 				: undefined);
 
-		this.config = {
+		const cfg: Config = {
 			codec: init.codec ?? 'xor',
-			...(init.userAgent !== undefined ? { userAgent: init.userAgent } : {}),
 			// the address: the scope plus the id, so controllers of one scope
 			// are told apart in the worker; the assets stay at the scope
 			directory: this.id ? `${this.directory.pathname}${this.id}/` : '',
 			scope: this.directory.pathname,
-			...(this.profile ? { profile: this.profile } : {}),
-			...(init.frameAncestors ? { frameAncestors: init.frameAncestors } : {}),
-			...(init.dialing === true ? { dialing: true } : {}),
-			...(init.onOpen || init.openTab ? { openTab: true } : {}),
-			// the host's page sent COOP same-origin and an embedder policy (in
-			// origin-isolation mode this is the controller's frame, which the
-			// host's page lets be isolated): proxied frames can be isolated here
-			...(globalThis.crossOriginIsolated === true || init.agent?.isolated
-				? { isolated: true }
-				: {}),
-			...(init.cache === false ? { cache: false } : {}),
-			...(init.onRequest || init.requestLog ? { requestLog: true } : {}),
-			...(init.allowInvalidJs === false ? { allowInvalidJs: false } : {}),
-			...(init.membrane === false ? { membrane: false } : {}),
-			...(passkeys ? { passkeys } : {}),
-			...(init.fedcmTesting === true ? { fedcmTesting: true } : {}),
-			...(init.serviceWorkers === false ? { serviceWorkers: false } : {}),
 			// the rewriter is wasm-only (the core module); every thread uses it
 			rewriter: 'wasm',
-			...(init.serviceWorkerTimeout
-				? { serviceWorkerTimeout: init.serviceWorkerTimeout }
-				: {}),
-			...(init.serviceWorkerEventDelay
-				? { serviceWorkerEventDelay: init.serviceWorkerEventDelay }
-				: {}),
-			...(init.fetchTimeout ? { fetchTimeout: init.fetchTimeout } : {}),
-			...(init.navigationHintWait
-				? { navigationHintWait: init.navigationHintWait }
-				: {}),
-			...(init.assets ? { assets: init.assets } : {}),
-			...(init.adblock !== false ? { adblock: true } : {}),
-			...(init.obfuscateDom === true
-				? { obfuscateDom: mintObfuscateKey() }
-				: {}),
-			...(init.frameBridge === true
-				? { frameBridge: '__stompBridge' }
-				: typeof init.frameBridge === 'string' && init.frameBridge
-					? { frameBridge: init.frameBridge }
-					: {}),
 			// the client's name is this controller's own unless the host chose
 			// one: a page that could name it would reach the real windows it
 			// holds (see mintClientName). The others are the host origin's own
@@ -2500,18 +2462,50 @@ export class StompController extends EventTarget {
 					init.names?.client ??
 					mintClientName(Object.getOwnPropertyNames(globalThis)),
 			},
-			...(errorPage ? { errorPage } : {}),
-			// a slot's agent: its pages know the hub and its message token
-			...(init.agent ? { sites: init.agent.sites } : {}),
-			// the hub of a site pool (as below): its slots are the proxy's own
-			// origins (a slot's agent knows them from `sites`)
-			...(init.sitePool &&
+		};
+		if (init.userAgent !== undefined) cfg.userAgent = init.userAgent;
+		if (this.profile) cfg.profile = this.profile;
+		if (init.frameAncestors) cfg.frameAncestors = init.frameAncestors;
+		if (init.dialing === true) cfg.dialing = true;
+		if (init.onOpen || init.openTab) cfg.openTab = true;
+		// the host's page sent COOP same-origin and an embedder policy (in
+		// origin-isolation mode this is the controller's frame, which the
+		// host's page lets be isolated): proxied frames can be isolated here
+		if (globalThis.crossOriginIsolated === true || init.agent?.isolated)
+			cfg.isolated = true;
+		if (init.cache === false) cfg.cache = false;
+		if (init.onRequest || init.requestLog) cfg.requestLog = true;
+		if (init.allowInvalidJs === false) cfg.allowInvalidJs = false;
+		if (init.membrane === false) cfg.membrane = false;
+		if (passkeys) cfg.passkeys = passkeys;
+		if (init.fedcmTesting === true) cfg.fedcmTesting = true;
+		if (init.serviceWorkers === false) cfg.serviceWorkers = false;
+		if (init.serviceWorkerTimeout)
+			cfg.serviceWorkerTimeout = init.serviceWorkerTimeout;
+		if (init.serviceWorkerEventDelay)
+			cfg.serviceWorkerEventDelay = init.serviceWorkerEventDelay;
+		if (init.fetchTimeout) cfg.fetchTimeout = init.fetchTimeout;
+		if (init.navigationHintWait)
+			cfg.navigationHintWait = init.navigationHintWait;
+		if (init.assets) cfg.assets = init.assets;
+		if (init.adblock !== false) cfg.adblock = true;
+		if (init.obfuscateDom === true) cfg.obfuscateDom = mintObfuscateKey();
+		if (init.frameBridge === true) cfg.frameBridge = '__stompBridge';
+		else if (typeof init.frameBridge === 'string' && init.frameBridge)
+			cfg.frameBridge = init.frameBridge;
+		if (errorPage) cfg.errorPage = errorPage;
+		// a slot's agent: its pages know the hub and its message token
+		if (init.agent) cfg.sites = init.agent.sites;
+		// the hub of a site pool (as below): its slots are the proxy's own
+		// origins (a slot's agent knows them from `sites`)
+		if (
+			init.sitePool &&
 			init.sitePool.origins?.length &&
 			!init.agent &&
 			globalThis.isSecureContext === true
-				? { slotOrigins: poolOrigins(init.sitePool, location.origin) }
-				: {}),
-		};
+		)
+			cfg.slotOrigins = poolOrigins(init.sitePool, location.origin);
+		this.config = cfg;
 
 		if (directOnly) {
 			// Zero-SW direct-transport fast path: start ONLY the off-main-thread

@@ -903,7 +903,6 @@ export class ServiceWorkers {
 					id: uid(),
 					scope,
 					origin: sender.origin,
-					...(sender.partition ? { partition: sender.partition } : {}),
 					updateViaCache,
 					installing: null,
 					waiting: null,
@@ -911,6 +910,7 @@ export class ServiceWorkers {
 					navigationPreload: { enabled: false, headerValue: 'true' },
 					serial: ++this.#serial,
 				};
+				if (sender.partition) record.partition = sender.partition;
 				this.#registrations.set(key, record);
 			}
 			const result = await this.#update(
@@ -2196,15 +2196,21 @@ export class ServiceWorkers {
 						await this.#open()
 					).get('scripts', versionId)) as ScriptRecord | undefined;
 					if (!stored) return null;
+					const info: {
+						version: WorkerSnapshot;
+						registration: RegistrationSnapshot;
+						type: typeof version.type;
+						partition?: string;
+					} = {
+						version: this.#worker(version)!,
+						registration: this.snapshot(record),
+						type: version.type,
+					};
+					if (record.partition) info.partition = record.partition;
 					return {
 						script: stored.script,
 						policies: stored.policies ?? null,
-						info: {
-							version: this.#worker(version)!,
-							registration: this.snapshot(record),
-							type: version.type,
-							...(record.partition ? { partition: record.partition } : {}),
-						},
+						info,
 					};
 				}
 		// a version still being evaluated is not in a slot yet

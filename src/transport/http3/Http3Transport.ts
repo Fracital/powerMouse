@@ -1302,10 +1302,11 @@ export default class Http3Transport implements ProxyTransport {
 		});
 		const secureStart = performance.now();
 		try {
-			conn = await module.connect(alt.host, watch.readable, write, {
-				...(this.#options.pem ? { pem: this.#options.pem } : {}),
+			const connOpts: { pem?: string; timeoutMs: number } = {
 				timeoutMs: this.#options.timeout ?? DEFAULT_TIMEOUT_MS,
-			});
+			};
+			if (this.#options.pem) connOpts.pem = this.#options.pem;
+			conn = await module.connect(alt.host, watch.readable, write, connOpts);
 			if (ended) {
 				conn.close();
 				return null;

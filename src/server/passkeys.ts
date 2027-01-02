@@ -464,13 +464,16 @@ export async function passkeyCeremony(
 	// in a frame of another origin: the page cannot say it is not
 	const crossOrigin =
 		op.sameOriginWithAncestors !== true || top !== origin.origin;
-	const context = {
+	const out: Record<string, unknown> = {
 		origin: origin.origin,
-		...(crossOrigin ? { topOrigin: top } : {}),
 		rpId: party.rpId,
 		client,
+		type: op.op === 'create' ? 'create' : 'get',
+		options:
+			op.op === 'create'
+				? (options as PasskeyCreateOptions)
+				: (options as PasskeyGetOptions),
 	};
-	return op.op === 'create'
-		? { ...context, type: 'create', options: options as PasskeyCreateOptions }
-		: { ...context, type: 'get', options: options as PasskeyGetOptions };
+	if (crossOrigin) out.topOrigin = top;
+	return out as unknown as PasskeyCeremony;
 }

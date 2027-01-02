@@ -703,7 +703,18 @@ function userScriptOf(entry: ScriptEntry) {
 
 /** a registration as scripting.getRegisteredContentScripts answers it */
 function registrationOf(entry: ScriptEntry) {
-	return {
+	const out: {
+		id: string | undefined;
+		matches: string[];
+		excludeMatches: string[];
+		js: string[];
+		css: string[];
+		runAt: ScriptEntry['runAt'];
+		allFrames: boolean;
+		matchOriginAsFallback?: true;
+		world: ScriptEntry['world'];
+		persistAcrossSessions: boolean;
+	} = {
 		id: entry.id,
 		matches: entry.matches,
 		excludeMatches: entry.excludeMatches,
@@ -711,10 +722,11 @@ function registrationOf(entry: ScriptEntry) {
 		css: entry.css,
 		runAt: entry.runAt,
 		allFrames: entry.allFrames,
-		...(entry.local === 'origin' ? { matchOriginAsFallback: true } : {}),
 		world: entry.world,
 		persistAcrossSessions: entry.persistAcrossSessions !== false,
 	};
+	if (entry.local === 'origin') out.matchOriginAsFallback = true;
+	return out;
 }
 
 export class ExtensionRegistry {
@@ -1698,15 +1710,13 @@ export class ExtensionRegistry {
 			filename: options.filename,
 			files: Object.keys(read.index),
 			index: read.index,
-			...(previous?.lastRunVersion !== undefined
-				? { lastRunVersion: previous.lastRunVersion }
-				: {}),
 			generation: (previous?.generation ?? 0) + 1,
-			...(options.path ? { path: options.path } : {}),
-			...(previous?.collectErrors !== undefined
-				? { collectErrors: previous.collectErrors }
-				: {}),
 		};
+		if (previous?.lastRunVersion !== undefined)
+			record.lastRunVersion = previous.lastRunVersion;
+		if (options.path) record.path = options.path;
+		if (previous?.collectErrors !== undefined)
+			record.collectErrors = previous.collectErrors;
 		record.shortcuts = this.#assignShortcuts(record, previous?.shortcuts);
 		const shown = this.currentTheme()?.record.id;
 		const before = this.#loaded.get(read.id);

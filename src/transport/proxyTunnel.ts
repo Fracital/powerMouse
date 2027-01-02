@@ -197,17 +197,18 @@ export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
 	const keepalive = peer.persistentkeepalive
 		? Number(peer.persistentkeepalive)
 		: undefined;
-	return validateWireGuard({
+	const wg: WireGuardProxyConfig = {
 		type: 'wireguard',
 		privateKey: iface.privatekey ?? '',
 		peerPublicKey: peer.publickey ?? '',
 		endpoint: peer.endpoint ?? '',
 		address,
-		...(peer.presharedkey ? { presharedKey: peer.presharedkey } : {}),
-		...(dns ? { dns } : {}),
-		...(Number.isFinite(mtu) && mtu! > 0 ? { mtu } : {}),
-		...(Number.isFinite(keepalive) && keepalive! > 0 ? { keepalive } : {}),
-	});
+	};
+	if (peer.presharedkey) wg.presharedKey = peer.presharedkey;
+	if (dns) wg.dns = dns;
+	if (Number.isFinite(mtu) && mtu! > 0) wg.mtu = mtu;
+	if (Number.isFinite(keepalive) && keepalive! > 0) wg.keepalive = keepalive;
+	return validateWireGuard(wg);
 }
 
 function safeDecodeComponent(value: string): string {
@@ -316,13 +317,20 @@ export function parseProxyConfig(
 	const password = parsed.password
 		? safeDecodeComponent(parsed.password)
 		: undefined;
-	return {
+	const out: {
+		type: typeof type;
+		host: string;
+		port: number;
+		username?: string;
+		password?: string;
+	} = {
 		type,
 		host,
 		port,
-		...(username !== undefined ? { username } : {}),
-		...(password !== undefined ? { password } : {}),
 	};
+	if (username !== undefined) out.username = username;
+	if (password !== undefined) out.password = password;
+	return out;
 }
 
 // ---------------------------------------------------------------------------
