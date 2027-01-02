@@ -1214,7 +1214,11 @@ impl Js2wasmSession {
 				}
 				let len = read_u32(s_addr + 4)? as usize;
 				let bytes = mem.get(s_addr + 8..s_addr.checked_add(8)?.checked_add(len)?)?;
-				Some(String::from_utf8_lossy(bytes).into_owned())
+				Some(
+					std::str::from_utf8(bytes)
+						.map(str::to_owned)
+						.unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned()),
+				)
 			};
 			if read_u32(addr) == Some(runtime::HEAP_TAG_OBJ)
 				&& let (Some(cnt), Some(entries)) = (read_u32(addr + 4), read_u32(addr + 12))
@@ -3258,7 +3262,12 @@ mod tests {
 		unsafe extern "C" fn on_log(ud: *mut c_void, lvl: i32, ptr: *const u8, len: usize) {
 			let ctx = unsafe { &mut *(ud as *mut Ctx) };
 			let s = unsafe { std::slice::from_raw_parts(ptr, len) };
-			ctx.logs.push((lvl, String::from_utf8_lossy(s).into_owned()));
+			ctx.logs.push((
+				lvl,
+				std::str::from_utf8(s)
+					.map(str::to_owned)
+					.unwrap_or_else(|_| String::from_utf8_lossy(s).into_owned()),
+			));
 		}
 		unsafe extern "C" fn on_send(ud: *mut c_void, ptr: *const u8, len: usize) {
 			let ctx = unsafe { &mut *(ud as *mut Ctx) };
@@ -3298,8 +3307,14 @@ mod tests {
 			out_len: *mut usize,
 		) -> i32 {
 			let ctx = unsafe { &mut *(ud as *mut Ctx) };
-			let s0 = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(a0, l0) }).into_owned();
-			let s1 = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(a1, l1) }).into_owned();
+			let b0 = unsafe { std::slice::from_raw_parts(a0, l0) };
+			let b1 = unsafe { std::slice::from_raw_parts(a1, l1) };
+			let s0 = std::str::from_utf8(b0)
+				.map(str::to_owned)
+				.unwrap_or_else(|_| String::from_utf8_lossy(b0).into_owned());
+			let s1 = std::str::from_utf8(b1)
+				.map(str::to_owned)
+				.unwrap_or_else(|_| String::from_utf8_lossy(b1).into_owned());
 			ctx.cookie_calls.push((s0, s1));
 			let bytes = b"\"ok\"".to_vec().into_boxed_slice();
 			unsafe {
@@ -3310,7 +3325,10 @@ mod tests {
 		}
 		unsafe extern "C" fn on_vdom_get_by_id(ud: *mut c_void, ptr: *const u8, len: usize) -> i32 {
 			let ctx = unsafe { &mut *(ud as *mut Ctx) };
-			let s = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr, len) }).into_owned();
+			let b = unsafe { std::slice::from_raw_parts(ptr, len) };
+			let s = std::str::from_utf8(b)
+				.map(str::to_owned)
+				.unwrap_or_else(|_| String::from_utf8_lossy(b).into_owned());
 			ctx.vdom_ids.push(s);
 			7
 		}
@@ -3554,12 +3572,14 @@ mod tests {
 			out_len: *mut usize,
 		) -> i32 {
 			let ctx = unsafe { &mut *(ud as *mut Ctx) };
-			let name =
-				String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(name_ptr, name_len) })
-					.into_owned();
-			let args_json =
-				String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(args_ptr, args_len) })
-					.into_owned();
+			let nb = unsafe { std::slice::from_raw_parts(name_ptr, name_len) };
+			let ab = unsafe { std::slice::from_raw_parts(args_ptr, args_len) };
+			let name = std::str::from_utf8(nb)
+				.map(str::to_owned)
+				.unwrap_or_else(|_| String::from_utf8_lossy(nb).into_owned());
+			let args_json = std::str::from_utf8(ab)
+				.map(str::to_owned)
+				.unwrap_or_else(|_| String::from_utf8_lossy(ab).into_owned());
 			let parsed = parse_json_array_elements(&args_json).unwrap_or_default();
 			let count = parsed.len();
 			ctx.calls.push((name, parsed));
@@ -3646,8 +3666,10 @@ mod tests {
 		}
 		unsafe extern "C" fn on_log(ud: *mut c_void, _lvl: i32, ptr: *const u8, len: usize) {
 			let ctx = unsafe { &*(ud as *const Ctx) };
-			let s = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr, len) })
-				.into_owned();
+			let b = unsafe { std::slice::from_raw_parts(ptr, len) };
+			let s = std::str::from_utf8(b)
+				.map(str::to_owned)
+				.unwrap_or_else(|_| String::from_utf8_lossy(b).into_owned());
 			ctx.logs.lock().unwrap().push(s);
 		}
 		unsafe extern "C" fn on_now_ms(
@@ -4817,7 +4839,9 @@ mod tests {
 				s.set_attr_calls += 1;
 				if node_id == 77 {
 					let v = unsafe { std::slice::from_raw_parts(v_ptr, v_len) };
-					s.last_attr = String::from_utf8_lossy(v).into_owned();
+					s.last_attr = std::str::from_utf8(v)
+						.map(str::to_owned)
+						.unwrap_or_else(|_| String::from_utf8_lossy(v).into_owned());
 				}
 			}
 		}

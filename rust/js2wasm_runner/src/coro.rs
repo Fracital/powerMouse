@@ -1274,7 +1274,11 @@ impl CompletionQueue {
 
 	fn drain_all(&self) -> Vec<(CallId, String)> {
 		if let Ok(mut q) = self.inner.lock() {
-			q.drain(..).collect()
+			if q.is_empty() {
+				Vec::new()
+			} else {
+				Vec::from(std::mem::take(&mut *q))
+			}
 		} else {
 			Vec::new()
 		}
@@ -1518,7 +1522,11 @@ impl CoroScheduler {
 
 	/// Drain all outbound host round-trip requests emitted so far.
 	pub fn drain_outbound_calls(&mut self) -> Vec<PendingHostCall> {
-		self.outbound_calls.drain(..).collect()
+		if self.outbound_calls.is_empty() {
+			Vec::new()
+		} else {
+			Vec::from(std::mem::take(&mut self.outbound_calls))
+		}
 	}
 
 	/// Re-queue outbound calls at the front (used when a C caller's buffer is too small).

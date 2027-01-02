@@ -99,7 +99,9 @@ impl JsVal {
 			Self::Bool(false) => "false".to_owned(),
 			Self::Number(n) => format_js_number(*n),
 			Self::Str(s) => s.clone(),
-			Self::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+			Self::Bytes(b) => std::str::from_utf8(b)
+				.map(str::to_owned)
+				.unwrap_or_else(|_| String::from_utf8_lossy(b).into_owned()),
 			Self::Array(items) => {
 				let mut out = String::with_capacity(items.len().saturating_mul(8));
 				for (i, v) in items.iter().enumerate() {
@@ -554,7 +556,9 @@ pub unsafe fn read_mem_str(vmctx: *const VmContext, ptr: i32, len: i32) -> Strin
 		return String::new();
 	}
 	let slice = unsafe { std::slice::from_raw_parts(ctx.mem_ptr.add(start), len as usize) };
-	String::from_utf8_lossy(slice).into_owned()
+	std::str::from_utf8(slice)
+		.map(str::to_owned)
+		.unwrap_or_else(|_| String::from_utf8_lossy(slice).into_owned())
 }
 
 /// Decode a NaN-boxed i64 value from WASM linear memory into a `JsVal`.

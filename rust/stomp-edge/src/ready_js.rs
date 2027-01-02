@@ -1001,7 +1001,7 @@ fn install_bridge<'js>(
             let is_frag = s.fragment_ids.contains(&child_id);
             let to_insert: Vec<Handle> = if is_frag {
                 let mut fkids = child.children.borrow_mut();
-                let drained: Vec<Handle> = fkids.drain(..).collect();
+                let drained: Vec<Handle> = std::mem::take(&mut *fkids);
                 for ch in &drained {
                     ch.parent.set(Some(Rc::downgrade(&parent)));
                 }

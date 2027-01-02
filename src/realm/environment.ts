@@ -246,6 +246,8 @@ export class VirtualCookieJar {
 	}
 
 	#domainMatches(cookieDomain: string, hostname: string): boolean {
+		if (cookieDomain === hostname && cookieDomain.charCodeAt(0) !== 46)
+			return true;
 		const lower = cookieDomain.toLowerCase();
 		const normCookie = lower.charCodeAt(0) === 46 ? lower.slice(1) : lower;
 		const normHost = hostname.toLowerCase();

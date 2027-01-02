@@ -376,8 +376,20 @@ function isUsernameCandidate(input: HTMLInputElement): boolean {
 	}
 	const rawAc = input.getAttribute('autocomplete');
 	if (rawAc && rawAc.length >= 5 && rawAc !== 'off') {
-		const ac = rawAc.toLowerCase();
-		if (ac.includes('username') || ac.includes('email')) return true;
+		switch (rawAc) {
+			case 'username':
+			case 'email':
+				return true;
+			case 'current-password':
+			case 'new-password':
+			case 'one-time-code':
+				break;
+			default: {
+				const ac = rawAc.toLowerCase();
+				if (ac.includes('username') || ac.includes('email')) return true;
+				break;
+			}
+		}
 	}
 	const meta = `${input.name} ${input.id} ${input.placeholder} ${input.getAttribute('aria-label') ?? ''}`;
 	return USERNAME_HINTS.test(meta);

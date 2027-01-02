@@ -590,12 +590,26 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 	/** what Trusted Types call an attribute of an element */
 	function attributeSink(element: object, name: unknown): 0 | 1 | 2 | -1 {
 		const raw = String(name);
+		const rawLen = raw.length;
 		if (
-			raw.length >= 2 &&
+			rawLen >= 2 &&
 			(raw.charCodeAt(0) | 32) === 111 &&
 			(raw.charCodeAt(1) | 32) === 110
 		) {
 			return 1;
+		}
+		if (
+			rawLen !== 3 &&
+			rawLen !== 4 &&
+			rawLen !== 6 &&
+			rawLen !== 8 &&
+			rawLen !== 10
+		) {
+			return -1;
+		}
+		const c0 = raw.charCodeAt(0) | 32;
+		if (c0 !== 115 && c0 !== 104 && c0 !== 100 && c0 !== 99 && c0 !== 120) {
+			return -1;
 		}
 		const attribute = raw.toLowerCase();
 		let local: string;
