@@ -45801,6 +45801,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6334_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6334_6334;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><h1>w6334</h1><rp>(</rp><ruby>a<rt>b</rt></ruby><rp>)</rp></section>",
+			"<div data-e=\"&#xDBD4;&#xDCD4;&#xDFFF;&#x1100D4;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00f2}\u{262f}\u{1f310}\"></div>",
+			"<template shadowrootmode=\"closed\"><slot name=\"s6334\"></slot></template><video muted playsinline></video>",
+			"<svg><marker id=\"m6334\"/><foreignObject><math><mn>6334</mn></math></foreignObject></svg>",
+			"<script>const z=\"</script><style></style>\";</script><style>ruby{content:\"</style>\"}</style>",
+			"<textarea><strong>raw6334</strong></textarea><title>t6334</title><noembed><img alt=\"ne6334\"></noembed>",
+			"<input value=\"open&#x27",
+			"</video",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
