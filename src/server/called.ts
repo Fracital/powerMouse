@@ -551,8 +551,12 @@ const callPageHTML = (
 					while (dStart <= pEnd) {
 						const semi = cspHeader.indexOf(';', dStart);
 						const dEnd = semi === -1 || semi > pEnd ? pEnd : semi;
-						const d = cspHeader.slice(dStart, dEnd).trim();
-						if (d) {
+						let ds = dStart;
+						let de = dEnd;
+						while (ds < de && cspHeader.charCodeAt(ds) <= 32) ds++;
+						while (de > ds && cspHeader.charCodeAt(de - 1) <= 32) de--;
+						if (ds < de) {
+							const d = cspHeader.slice(ds, de);
 							const c0 = d.charCodeAt(0) | 32;
 							if ((c0 !== 115 && c0 !== 102 && c0 !== 114) || !dropRe.test(d)) {
 								kept = kept ? kept + '; ' + d : d;

@@ -53,14 +53,20 @@ export class DirectCookieJar {
 		const rawLen = rawHeader.length;
 		let segEnd = rawHeader.indexOf(';');
 		if (segEnd === -1) segEnd = rawLen;
-		const first = rawHeader.slice(0, segEnd).trim();
-		if (!first) return;
-		const eq = first.indexOf('=');
-		if (eq <= 0) return;
-
-		const name = first.slice(0, eq).trim();
-		const value = first.slice(eq + 1).trim();
-		if (!name) return;
+		let fs = 0;
+		let fe = segEnd;
+		while (fs < fe && rawHeader.charCodeAt(fs) <= 32) fs++;
+		while (fe > fs && rawHeader.charCodeAt(fe - 1) <= 32) fe--;
+		if (fs >= fe) return;
+		const eq = rawHeader.indexOf('=', fs);
+		if (eq <= fs || eq >= fe) return;
+		let ne = eq;
+		while (ne > fs && rawHeader.charCodeAt(ne - 1) <= 32) ne--;
+		if (ne <= fs) return;
+		let vs = eq + 1;
+		while (vs < fe && rawHeader.charCodeAt(vs) <= 32) vs++;
+		const name = rawHeader.slice(fs, ne);
+		const value = vs < fe ? rawHeader.slice(vs, fe) : '';
 
 		// WHATWG URL.hostname is already lowercase.
 		const host = url.hostname;
@@ -77,9 +83,13 @@ export class DirectCookieJar {
 		while (pos < rawLen) {
 			let nextEnd = rawHeader.indexOf(';', pos);
 			if (nextEnd === -1) nextEnd = rawLen;
-			const seg = rawHeader.slice(pos, nextEnd).trim();
+			let gs = pos;
+			let ge = nextEnd;
 			pos = nextEnd + 1;
-			if (!seg) continue;
+			while (gs < ge && rawHeader.charCodeAt(gs) <= 32) gs++;
+			while (ge > gs && rawHeader.charCodeAt(ge - 1) <= 32) ge--;
+			if (gs >= ge) continue;
+			const seg = rawHeader.slice(gs, ge);
 			const sep = seg.indexOf('=');
 			let s = 0;
 			let e = sep < 0 ? seg.length : sep;
@@ -190,7 +200,9 @@ export class DirectCookieJar {
 				} else if (
 					!isIpHost(host) &&
 					d.includes('.') &&
-					host.endsWith('.' + d)
+					host.length > d.length &&
+					host.charCodeAt(host.length - d.length - 1) === 46 &&
+					host.endsWith(d)
 				) {
 					domain = d;
 					hostOnly = false;

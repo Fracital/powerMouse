@@ -290,9 +290,13 @@ function parseDeclarations(cssText: string): Record<string, string> {
 		if (a < b) {
 			const colon = cssText.indexOf(':', a);
 			if (colon > a && colon < b) {
-				const name = cssText.slice(a, colon).trim().toLowerCase();
-				if (name) {
-					out[name] = cssText.slice(colon + 1, b).trim();
+				let ne = colon;
+				while (ne > a && cssText.charCodeAt(ne - 1) <= 32) ne--;
+				if (ne > a) {
+					let vs = colon + 1;
+					while (vs < b && cssText.charCodeAt(vs) <= 32) vs++;
+					const name = cssText.slice(a, ne).toLowerCase();
+					out[name] = vs < b ? cssText.slice(vs, b) : '';
 				}
 			}
 		}

@@ -885,9 +885,17 @@ function extractCspScriptNonce(
 			while (dStart <= pLen) {
 				let dEnd = policy.indexOf(';', dStart);
 				if (dEnd === -1) dEnd = pLen;
-				const dir = policy.slice(dStart, dEnd).trim();
+				let ds = dStart;
+				let de = dEnd;
 				dStart = dEnd + 1;
-				if (!dir || !dir.includes("'")) continue;
+				while (ds < de && policy.charCodeAt(ds) <= 32) ds++;
+				while (de > ds && policy.charCodeAt(de - 1) <= 32) de--;
+				if (ds >= de) continue;
+				const c0 = policy.charCodeAt(ds) | 32;
+				if (c0 !== 115 && c0 !== 100) continue;
+				const q = policy.indexOf("'", ds);
+				if (q === -1 || q >= de) continue;
+				const dir = policy.slice(ds, de);
 				const dLen = dir.length;
 				if (dLen > 16 && dir.charCodeAt(15) === 32) {
 					if (
