@@ -22616,6 +22616,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4190_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4190_4190;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"a\" data-x='1' hidden>",
+			"</div>",
+			"<script>var x='</scr'+'ipt>';if(a<b&&c>d){}</script>",
+			"<style>.a>div::before{content:\"</style>\";color:#fff}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&unknown;</textarea>",
+			"<!-- comment --!> -- >",
+			"<svg><foreignObject><p>hi</p></foreignObject></svg>",
+			"<template shadowrootmode=open><span>t</span></template>",
+			"<table border=0><tr><td>x</td></tr></table>",
+			"<p unquoted=foo/bar==baz boolean>",
+			"&#0;&#x0;&#xDC00;&#x110000;&copy;&notarealentity;",
+			"<![CDATA[raw<tag>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"text\" value=\"&quot;a&apos;b&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
