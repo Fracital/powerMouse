@@ -55,13 +55,13 @@ import {
 	ATTR_SVG_IMAGE,
 	httpOriginOf,
 	isJsMimeType,
+	isListIdrefAttr,
 	isObfuscatedNameTag,
 	isSafeFramePayload,
-	isListIdrefAttr,
-	resolveMaybe,
-	shortSafeFrameToken,
 	isSingleIdrefAttr,
 	isSvgUrlAttr,
+	resolveMaybe,
+	shortSafeFrameToken,
 	transformSvgUrlAttr,
 } from './attrs';
 import {
@@ -334,28 +334,74 @@ function lowerHeaderKey(k: string): string {
 		case 'Accept':
 		case 'accept':
 			return 'accept';
+		case 'Accept-Encoding':
+		case 'accept-encoding':
+			return 'accept-encoding';
 		case 'Accept-Language':
+		case 'accept-language':
 			return 'accept-language';
+		case 'Access-Control-Allow-Origin':
+		case 'access-control-allow-origin':
+			return 'access-control-allow-origin';
 		case 'Authorization':
+		case 'authorization':
 			return 'authorization';
 		case 'Cache-Control':
+		case 'cache-control':
 			return 'cache-control';
+		case 'Content-Encoding':
+		case 'content-encoding':
+			return 'content-encoding';
+		case 'Content-Length':
+		case 'content-length':
+			return 'content-length';
+		case 'Content-Security-Policy':
+		case 'content-security-policy':
+			return 'content-security-policy';
 		case 'Content-Type':
 		case 'content-type':
 			return 'content-type';
 		case 'Cookie':
 		case 'cookie':
 			return 'cookie';
+		case 'Date':
+		case 'date':
+			return 'date';
+		case 'ETag':
+		case 'etag':
+			return 'etag';
+		case 'Expires':
+		case 'expires':
+			return 'expires';
+		case 'Host':
+		case 'host':
+			return 'host';
+		case 'Last-Modified':
+		case 'last-modified':
+			return 'last-modified';
+		case 'Location':
+		case 'location':
+			return 'location';
 		case 'Origin':
 		case 'origin':
 			return 'origin';
 		case 'Referer':
 		case 'referer':
 			return 'referer';
+		case 'Server':
+		case 'server':
+			return 'server';
+		case 'Set-Cookie':
+		case 'set-cookie':
+			return 'set-cookie';
 		case 'User-Agent':
 		case 'user-agent':
 			return 'user-agent';
+		case 'Vary':
+		case 'vary':
+			return 'vary';
 		case 'X-Requested-With':
+		case 'x-requested-with':
 			return 'x-requested-with';
 		default:
 			return k.toLowerCase();
@@ -363,7 +409,8 @@ function lowerHeaderKey(k: string): string {
 }
 
 function isBlockedHttpEquiv(raw: string): boolean {
-	if (raw.length < 7) return false;
+	const len = raw.length;
+	if (len < 7) return false;
 	if (
 		raw === 'refresh' ||
 		raw === 'content-security-policy' ||
@@ -371,7 +418,37 @@ function isBlockedHttpEquiv(raw: string): boolean {
 	) {
 		return true;
 	}
-	const eq = raw.trim().toLowerCase();
+	let start = 0;
+	while (start < len) {
+		const c = raw.charCodeAt(start);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) start++;
+		else if (c > 127) {
+			const eq = raw.trim().toLowerCase();
+			return (
+				eq === 'refresh' ||
+				eq === 'content-security-policy' ||
+				eq === 'content-security-policy-report-only'
+			);
+		} else break;
+	}
+	let end = len;
+	while (end > start) {
+		const c = raw.charCodeAt(end - 1);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) end--;
+		else if (c > 127) {
+			const eq = raw.trim().toLowerCase();
+			return (
+				eq === 'refresh' ||
+				eq === 'content-security-policy' ||
+				eq === 'content-security-policy-report-only'
+			);
+		} else break;
+	}
+	const tLen = end - start;
+	if (tLen !== 7 && tLen !== 23 && tLen !== 35) return false;
+	const eq = (
+		start === 0 && end === len ? raw : raw.slice(start, end)
+	).toLowerCase();
 	return (
 		eq === 'refresh' ||
 		eq === 'content-security-policy' ||
@@ -509,9 +586,17 @@ function unescapeAttrVal(v: string): string {
 			else if (c1 === 103 && c2 === 116) rep = '>';
 		} else if (span === 4) {
 			const c1 = v.charCodeAt(amp + 1);
-			if (c1 === 97 && v.charCodeAt(amp + 2) === 109 && v.charCodeAt(amp + 3) === 112) {
+			if (
+				c1 === 97 &&
+				v.charCodeAt(amp + 2) === 109 &&
+				v.charCodeAt(amp + 3) === 112
+			) {
 				rep = '&';
-			} else if (c1 === 35 && v.charCodeAt(amp + 2) === 51 && v.charCodeAt(amp + 3) === 57) {
+			} else if (
+				c1 === 35 &&
+				v.charCodeAt(amp + 2) === 51 &&
+				v.charCodeAt(amp + 3) === 57
+			) {
 				rep = "'";
 			}
 		} else if (
@@ -606,7 +691,7 @@ function normalizeHeaders(
 	if (Array.isArray(raw)) {
 		for (let i = 0; i < raw.length; i++) {
 			const pair = raw[i]!;
-			const lower = pair[0].toLowerCase();
+			const lower = lowerHeaderKey(pair[0]);
 			const val = pair[1];
 			if (lower === 'set-cookie') {
 				setCookies.push(val);
@@ -623,12 +708,8 @@ function normalizeHeaders(
 		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
 		const val = rec[k];
 		if (val === undefined) continue;
-		if (
-			k.length === 10 &&
-			(k === 'set-cookie' ||
-				k === 'Set-Cookie' ||
-				k.toLowerCase() === 'set-cookie')
-		) {
+		const lower = lowerHeaderKey(k);
+		if (lower === 'set-cookie') {
 			if (Array.isArray(val)) {
 				for (let i = 0; i < val.length; i++) setCookies.push(val[i]!);
 			} else {
@@ -636,7 +717,6 @@ function normalizeHeaders(
 			}
 			continue;
 		}
-		const lower = k.toLowerCase();
 		let joined: string;
 		if (Array.isArray(val)) {
 			const vLen = val.length;
@@ -826,15 +906,16 @@ class DirectLoaderImpl implements DirectLoader {
 			for (const k in defaults) {
 				if (!Object.prototype.hasOwnProperty.call(defaults, k)) continue;
 				mergedDefaultHeaders[k] = defaults[k];
-				seenDefaultKeys.add(k.toLowerCase());
+				seenDefaultKeys.add(lowerHeaderKey(k));
 			}
 		}
 		for (const [k, v] of buildBrowserIdentityHeaders({
 			includeInternalViewport: false,
 		})) {
-			if (!seenDefaultKeys.has(k.toLowerCase())) {
+			const lk = lowerHeaderKey(k);
+			if (!seenDefaultKeys.has(lk)) {
 				mergedDefaultHeaders[k] = v;
-				seenDefaultKeys.add(k.toLowerCase());
+				seenDefaultKeys.add(lk);
 			}
 		}
 		this.defaultHeaders = mergedDefaultHeaders;
@@ -1465,39 +1546,53 @@ class DirectLoaderImpl implements DirectLoader {
 				sq: string | undefined,
 				uq: string | undefined,
 			) => {
-				const lower = name.toLowerCase();
-				const rawVal = dq ?? sq ?? uq ?? '';
+				const nameLen = name.length;
 				if (
-					lower.length > 2 &&
-					lower.charCodeAt(0) === 111 &&
-					lower.charCodeAt(1) === 110
+					nameLen > 2 &&
+					(name.charCodeAt(0) | 32) === 111 &&
+					(name.charCodeAt(1) | 32) === 110
 				) {
-					const val = unescapeAttrVal(rawVal);
+					const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 					return ` ${name}=${q}${escapeAttrVal(this.rewriteScript(val, baseUrl, false))}${q}`;
 				}
 				if (!key) return attrFull;
-				const val = unescapeAttrVal(rawVal);
-				const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+				if (nameLen === 2 && name === 'id') {
+					const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+					return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
+				}
+				if (nameLen === 5 && name === 'class') {
+					const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+					return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
+				}
+				const lower = name.toLowerCase();
 				if (lower === 'id' || isSingleIdrefAttr(lower)) {
+					const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 					return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
 				}
 				if (lower === 'class' || isListIdrefAttr(lower)) {
+					const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 					return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
 				}
 				if (
+					nameLen >= 5 &&
 					lower.charCodeAt(0) === 100 &&
-					lower.length >= 5 &&
 					lower.charCodeAt(1) === 97 &&
 					lower.charCodeAt(2) === 116 &&
 					lower.charCodeAt(3) === 97 &&
 					lower.charCodeAt(4) === 45 &&
 					!(
-						lower.length >= 7 &&
+						nameLen >= 7 &&
 						lower.charCodeAt(5) === 100 &&
 						lower.charCodeAt(6) === 45
 					)
 				) {
+					const rawVal = dq ?? sq ?? uq ?? '';
+					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 					return ` ${obfuscateAttrName(lower, key, '')}=${q}${rawVal}${q}`;
 				}
 				return attrFull;
@@ -1743,12 +1838,39 @@ class DirectLoaderImpl implements DirectLoader {
 						sq: string | undefined,
 						uq: string | undefined,
 					) => {
-						const lower = name.toLowerCase();
-						const rawVal = dq ?? sq ?? uq ?? '';
-						const val = unescapeAttrVal(rawVal);
-						const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+						const nameLen = name.length;
+						const lower =
+							nameLen === 2
+								? name === 'id'
+									? 'id'
+									: name.toLowerCase()
+								: nameLen === 3
+									? name === 'src' || name === 'for'
+										? name
+										: name.toLowerCase()
+									: nameLen === 4
+										? name === 'href' ||
+											name === 'name' ||
+											name === 'slot' ||
+											name === 'part'
+											? name
+											: name.toLowerCase()
+										: nameLen === 5
+											? name === 'class' || name === 'style'
+												? name
+												: name.toLowerCase()
+											: nameLen === 6
+												? name === 'srcset' ||
+													name === 'poster' ||
+													name === 'srcdoc'
+													? name
+													: name.toLowerCase()
+												: name === 'xlink:href'
+													? name
+													: name.toLowerCase();
 
-						if (lower === 'src' && lowerTag === 'img') {
+						if (nameLen === 3 && lower === 'src' && lowerTag === 'img') {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 							const resolved = resolveMaybe(val, baseUrl);
 							if (resolved) {
 								const blob = this.cache.get(resolved)?.blobUrl;
@@ -1757,14 +1879,17 @@ class DirectLoaderImpl implements DirectLoader {
 							}
 						}
 						if (
+							nameLen === 6 &&
 							lower === 'srcset' &&
 							(lowerTag === 'img' || lowerTag === 'source')
 						) {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 							if (val.trim()) {
 								return ` ${ATTR_SRCSET}="${escapeAttrVal(val)}"`;
 							}
 						}
-						if (lower === 'poster' && lowerTag === 'video') {
+						if (nameLen === 6 && lower === 'poster' && lowerTag === 'video') {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 							const resolved = resolveMaybe(val, baseUrl);
 							if (resolved) {
 								const blob = this.cache.get(resolved)?.blobUrl;
@@ -1772,7 +1897,8 @@ class DirectLoaderImpl implements DirectLoader {
 								return ` ${ATTR_POSTER}="${escapeAttrVal(resolved)}"`;
 							}
 						}
-						if (lower === 'src' && isMedia) {
+						if (nameLen === 3 && lower === 'src' && isMedia) {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 							const resolved = resolveMaybe(val, baseUrl);
 							if (resolved) {
 								const blob = this.cache.get(resolved)?.blobUrl;
@@ -1781,9 +1907,11 @@ class DirectLoaderImpl implements DirectLoader {
 							}
 						}
 						if (
-							(lower === 'href' || lower === 'xlink:href') &&
+							((nameLen === 4 && lower === 'href') ||
+								(nameLen === 10 && lower === 'xlink:href')) &&
 							(lowerTag === 'image' || lowerTag === 'feimage')
 						) {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 							const resolved = resolveMaybe(val, baseUrl);
 							if (resolved) {
 								const blob = this.cache.get(resolved)?.blobUrl;
@@ -1791,7 +1919,8 @@ class DirectLoaderImpl implements DirectLoader {
 								return ` ${ATTR_SVG_IMAGE}="${escapeAttrVal(resolved)}"`;
 							}
 						}
-						if (lower === 'src' && lowerTag === 'iframe') {
+						if (nameLen === 3 && lower === 'src' && lowerTag === 'iframe') {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 							const trimmed = val.trim();
 							if (!trimmed) {
 								// Strip blank src so Firefox does not queue an async about:blank
@@ -1809,24 +1938,38 @@ class DirectLoaderImpl implements DirectLoader {
 								return ` ${ATTR_FRAME_SRC}="${escapeAttrVal(resolved)}"`;
 							}
 						}
-						if (lower === 'srcdoc' && lowerTag === 'iframe') {
+						if (nameLen === 6 && lower === 'srcdoc' && lowerTag === 'iframe') {
+							const rawVal = dq ?? sq ?? uq ?? '';
+							const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 							return ` ${ATTR_FRAME_SRCDOC}=${q}${rawVal}${q}`;
 						}
-						if (lower === 'style') {
+						if (nameLen === 5 && lower === 'style') {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 							const { value } = this.rewriteInlineStyle(val, baseUrl, cssBlobs);
-							if (value !== val)
+							if (value !== val) {
+								const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 								return ` ${name}=${q}${escapeAttrVal(value)}${q}`;
+							}
 							return attrFull;
 						}
 						if (
-							lower.length > 2 &&
+							nameLen > 2 &&
 							lower.charCodeAt(0) === 111 &&
 							lower.charCodeAt(1) === 110
 						) {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+							const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 							const rewritten = this.rewriteScript(val, baseUrl, false);
 							return ` ${name}=${q}${escapeAttrVal(rewritten)}${q}`;
 						}
-						if (lower === 'name' && isObfuscatedNameTag(lowerTag) && key) {
+						if (
+							nameLen === 4 &&
+							lower === 'name' &&
+							isObfuscatedNameTag(lowerTag) &&
+							key
+						) {
+							const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+							const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 							extraAttrs += ` ${ATTR_RAW_NAME}="${escapeAttrVal(val)}"`;
 							const encoded = isSafeFramePayload(val)
 								? shortSafeFrameToken(val, key)
@@ -1834,48 +1977,65 @@ class DirectLoaderImpl implements DirectLoader {
 							return ` ${name}=${q}${encoded}${q}`;
 						}
 						if (key) {
-							if (lower === 'for' && lowerTag === 'output') {
+							if (nameLen === 3 && lower === 'for' && lowerTag === 'output') {
+								const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+								const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 								return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
 							}
 							if (
-								lower === 'id' ||
-								lower === 'slot' ||
+								(nameLen === 2 && lower === 'id') ||
+								(nameLen === 4 && lower === 'slot') ||
 								isSingleIdrefAttr(lower)
 							) {
+								const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+								const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 								return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
 							}
 							if (
-								lower === 'class' ||
-								lower === 'part' ||
+								(nameLen === 5 && lower === 'class') ||
+								(nameLen === 4 && lower === 'part') ||
 								isListIdrefAttr(lower)
 							) {
+								const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+								const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 								return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
 							}
 							if (
-								(lower === 'href' || lower === 'xlink:href') &&
+								((nameLen === 4 && lower === 'href') ||
+									(nameLen === 10 && lower === 'xlink:href')) &&
 								lowerTag !== 'a' &&
-								lowerTag !== 'area' &&
-								val.length > 1 &&
-								val[0] === '#'
+								lowerTag !== 'area'
 							) {
-								return ` ${name}=${q}#${obfuscateId(val.slice(1), key)}${q}`;
+								const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+								if (val.length > 1 && val[0] === '#') {
+									const q =
+										dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+									return ` ${name}=${q}#${obfuscateId(val.slice(1), key)}${q}`;
+								}
 							}
-							if (isSvgUrlAttr(lower) && val.includes('#')) {
-								return ` ${name}=${q}${transformSvgUrlAttr(val, key, true)}${q}`;
+							if (isSvgUrlAttr(lower)) {
+								const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+								if (val.includes('#')) {
+									const q =
+										dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+									return ` ${name}=${q}${transformSvgUrlAttr(val, key, true)}${q}`;
+								}
 							}
 							if (
+								nameLen >= 5 &&
 								lower.charCodeAt(0) === 100 &&
-								lower.length >= 5 &&
 								lower.charCodeAt(1) === 97 &&
 								lower.charCodeAt(2) === 116 &&
 								lower.charCodeAt(3) === 97 &&
 								lower.charCodeAt(4) === 45 &&
 								!(
-									lower.length >= 7 &&
+									nameLen >= 7 &&
 									lower.charCodeAt(5) === 100 &&
 									lower.charCodeAt(6) === 45
 								)
 							) {
+								const rawVal = dq ?? sq ?? uq ?? '';
+								const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 								return ` ${obfuscateAttrName(lower, key, '')}=${q}${rawVal}${q}`;
 							}
 						}
@@ -2240,7 +2400,11 @@ class DirectLoaderImpl implements DirectLoader {
 			out.maxTouchPoints = nav.maxTouchPoints;
 		if (typeof g.devicePixelRatio === 'number' && g.devicePixelRatio > 0)
 			out.devicePixelRatio = g.devicePixelRatio;
-		if (scr && typeof scr.width === 'number' && typeof scr.height === 'number') {
+		if (
+			scr &&
+			typeof scr.width === 'number' &&
+			typeof scr.height === 'number'
+		) {
 			out.screen = {
 				width: scr.width,
 				height: scr.height,
@@ -2518,7 +2682,7 @@ class DirectLoaderImpl implements DirectLoader {
 								) {
 									const hObj: Record<string, string> = {};
 									for (const [hk, hv] of entry.headers) {
-										hObj[hk.toLowerCase()] = hv;
+										hObj[lowerHeaderKey(hk)] = hv;
 									}
 									this.cache.set(entry.finalUrl, {
 										url: entry.finalUrl,
@@ -2566,19 +2730,21 @@ class DirectLoaderImpl implements DirectLoader {
 			if (!trimmed) return trimmed;
 			const tc0 = trimmed.charCodeAt(0);
 			if (tc0 === 35) return trimmed;
-			const lower = trimmed.toLowerCase();
-			const lc0 = lower.charCodeAt(0);
-			if (
-				(lc0 === 106 && lower.startsWith('javascript:')) ||
-				(lc0 === 118 && lower.startsWith('vbscript:'))
-			) {
-				return '';
-			}
-			if (
-				(lc0 === 100 && lower.startsWith('data:')) ||
-				(lc0 === 98 && lower.startsWith('blob:'))
-			) {
-				return trimmed;
+			const lc0 = tc0 | 32;
+			if (lc0 === 106 || lc0 === 118 || lc0 === 100 || lc0 === 98) {
+				const lower = trimmed.toLowerCase();
+				if (
+					(lc0 === 106 && lower.startsWith('javascript:')) ||
+					(lc0 === 118 && lower.startsWith('vbscript:'))
+				) {
+					return '';
+				}
+				if (
+					(lc0 === 100 && lower.startsWith('data:')) ||
+					(lc0 === 98 && lower.startsWith('blob:'))
+				) {
+					return trimmed;
+				}
 			}
 			return resolveMaybe(trimmed, effectiveBase) ?? trimmed;
 		};
