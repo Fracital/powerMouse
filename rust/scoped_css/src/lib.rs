@@ -43856,4 +43856,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave6279_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x6279_6279;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".w6279-a:is(.x, .y):where(:not([disabled])) { margin: calc(100vi - var(--g6279, 2rem)); }",
+            "@media (prefers-color-scheme: dark) { .w6279-b { background: url(\"https://example.test/6279.svg\"); } }",
+            "@keyframes k6279 { from { transform: scale(1); } to { transform: scale(1.25); } }",
+            "@supports (container-type: inline-size) { .w6279-c::before { content: \"\\00F6 \\2705\"; } }",
+            ".bad\\:9[title=\"</style>\" i][data-m= { padding: var(--q, calc(17vh + 1rem)); }",
+            "/* unclosed </style> .skip { visibility: hidden; }",
+            ".eof[data-u=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w6279-{i} {{ padding: calc(var(--q, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w6279-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
