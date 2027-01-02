@@ -4467,7 +4467,6 @@ export function deserializeEstg(
 		0;
 	if (payloadLen !== totalLen - ESTG_HEADER_BYTES) return null;
 
-	const expectedBytes = textEncoder.encode(expectedSource);
 	const storedLenLo =
 		(bytes[16] | (bytes[17] << 8) | (bytes[18] << 16) | (bytes[19] << 24)) >>>
 		0;
@@ -4475,6 +4474,11 @@ export function deserializeEstg(
 		(bytes[20] | (bytes[21] << 8) | (bytes[22] << 16) | (bytes[23] << 24)) >>>
 		0;
 	const storedSourceLen = storedLenHi * 0x100000000 + storedLenLo;
+	const expectedLen = expectedSource.length;
+	if (storedSourceLen < expectedLen || storedSourceLen > expectedLen * 3) {
+		return null;
+	}
+	const expectedBytes = textEncoder.encode(expectedSource);
 	if (storedSourceLen !== expectedBytes.length) return null;
 
 	const expectedHash = sha256Bytes(expectedBytes);

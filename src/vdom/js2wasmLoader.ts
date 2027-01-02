@@ -348,7 +348,7 @@ export function compileJsWithRust(
 	scriptUrl: string,
 ): RustCompileResult {
 	const ex = getExports();
-	const srcBytes = textEncoder.encode(source);
+	const srcBytes = encodeAsciiOrUtf8(source);
 	const urlBytes = encodeAsciiOrUtf8(scriptUrl);
 
 	let srcPtr = 0;
@@ -405,7 +405,7 @@ export function liftScopesWithRust(
 	}
 
 	const ex = getExports();
-	const srcBytes = textEncoder.encode(source);
+	const srcBytes = encodeAsciiOrUtf8(source);
 	const idBytes = encodeAsciiOrUtf8(scriptId);
 
 	let srcPtr = 0;
