@@ -203,18 +203,17 @@ export class HolyWispTransport implements ProxyTransport {
 			typeof import.meta !== 'undefined' && import.meta.url
 				? import.meta.url
 				: undefined;
-		this.#inner = new BaseHolyWispTransport({
-			streamCreditWindow: 2 * 1024 * 1024,
-			...(base &&
-				!options.wasmUrl && {
-					wasmUrl: new URL('./holywisp_tls.wasm', base).href,
-				}),
-			...(base &&
-				!options.wasmSimdUrl && {
-					wasmSimdUrl: new URL('./holywisp_tls.simd.wasm', base).href,
-				}),
-			...(options as ConstructorParameters<typeof BaseHolyWispTransport>[0]),
-		});
+		const init: Record<string, unknown> = { streamCreditWindow: 2 * 1024 * 1024 };
+		if (base) {
+			if (!options.wasmUrl)
+				init.wasmUrl = new URL('./holywisp_tls.wasm', base).href;
+			if (!options.wasmSimdUrl)
+				init.wasmSimdUrl = new URL('./holywisp_tls.simd.wasm', base).href;
+		}
+		Object.assign(init, options);
+		this.#inner = new BaseHolyWispTransport(
+			init as unknown as ConstructorParameters<typeof BaseHolyWispTransport>[0],
+		);
 		this.fieldSupport = this.#inner.fieldSupport;
 		this.client = (this.#inner as unknown as { client?: unknown }).client;
 	}

@@ -71,15 +71,15 @@ export default class ObjectURLModule extends Module<Client> {
 				dir.startsWith('/')
 					? `${proxy}${dir}blob~bytes/${uuid}`
 					: new URL(`${dir}blob~bytes/${uuid}`, `${proxy}/`).href,
-				{
-					method: 'POST',
-					body: blob ?? '',
-					// (an answer to the worker's ask: the bytes, or that this
-					// bundle holds no such Blob)
-					...(asked
-						? { headers: { 'stomp-blob-answer': blob ? 'bytes' : 'none' } }
-						: {}),
-				},
+				asked
+					? {
+							method: 'POST',
+							body: blob ?? '',
+							// (an answer to the worker's ask: the bytes, or that this
+							// bundle holds no such Blob)
+							headers: { 'stomp-blob-answer': blob ? 'bytes' : 'none' },
+						}
+					: { method: 'POST', body: blob ?? '' },
 			)
 			.then(
 				(response) => {
@@ -167,11 +167,9 @@ export default class ObjectURLModule extends Module<Client> {
 		const cross = (this.client as { crossCarried?: boolean }).crossCarried;
 		if (cross) crossMinted.add(url);
 		routed.postToWorker({
-			[BLOB_MINTED]: {
-				directory: routed.directory,
-				url,
-				...(cross && { cross }),
-			},
+			[BLOB_MINTED]: cross
+				? { directory: routed.directory, url, cross }
+				: { directory: routed.directory, url },
 		});
 	}
 	apply() {

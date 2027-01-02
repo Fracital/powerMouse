@@ -481,7 +481,7 @@ export default class WorkerClient extends Client {
 				blockedURI = proto.slice(0, -1);
 		}
 		for (const { policy, self } of refusing) {
-			this.#deliverReport(policy, self, {
+			const body: Record<string, unknown> = {
 				'document-uri': own,
 				referrer: '',
 				'violated-directive': directive,
@@ -489,16 +489,15 @@ export default class WorkerClient extends Client {
 				'original-policy': policy.text,
 				disposition: policy.disposition,
 				'blocked-uri': blockedURI,
-				...(sourceFile
-					? {
-							'line-number': lineNumber,
-							'column-number': columnNumber,
-							'source-file': sourceFile,
-						}
-					: {}),
 				'status-code': 0,
 				'script-sample': '',
-			});
+			};
+			if (sourceFile) {
+				body['line-number'] = lineNumber;
+				body['column-number'] = columnNumber;
+				body['source-file'] = sourceFile;
+			}
+			this.#deliverReport(policy, self, body);
 			for (let i = refused ? 1 : reportTimes; i > 0; i--)
 				Reflect.apply(nativeSetTimeout, globalThis, [
 					() => {

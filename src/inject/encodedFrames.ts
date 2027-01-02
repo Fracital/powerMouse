@@ -802,11 +802,14 @@ export function frameRealm(
 		for (const key of sorted) {
 			const value = dictionary[key];
 			if (value === undefined) continue;
-			read[key] = isArray(value)
-				? [...(value as unknown[])].map(Number)
-				: key === 'mimeType'
-					? String(value)
-					: Number(value);
+			if (isArray(value)) {
+				const arr = value as unknown[];
+				const nums = new Array<number>(arr.length);
+				for (let i = 0; i < arr.length; i++) nums[i] = Number(arr[i]);
+				read[key] = nums;
+			} else {
+				read[key] = key === 'mimeType' ? String(value) : Number(value);
+			}
 		}
 		const at = origin();
 		const base = state.meta;

@@ -467,22 +467,20 @@ function open(
 	const requestHeaders: RawHeaders = [
 		['Origin', origin],
 		['User-Agent', identity?.userAgent ?? navigator.userAgent],
-		...(identity
-			? ([
-					[
-						'Sec-CH-UA',
-						identity.brands
-							.map(
-								({ brand, version }) =>
-									`${sfString(brand)};v=${sfString(version)}`,
-							)
-							.join(', '),
-					],
-					['Sec-CH-UA-Mobile', identity.mobile ? '?1' : '?0'],
-					['Sec-CH-UA-Platform', sfString(identity.uaPlatform)],
-				] as RawHeaders)
-			: []),
 	];
+	if (identity) {
+		const brands = identity.brands;
+		let chUa = '';
+		for (let i = 0; i < brands.length; i++) {
+			if (i > 0) chUa += ', ';
+			chUa += `${sfString(brands[i].brand)};v=${sfString(brands[i].version)}`;
+		}
+		requestHeaders.push(
+			['Sec-CH-UA', chUa],
+			['Sec-CH-UA-Mobile', identity.mobile ? '?1' : '?0'],
+			['Sec-CH-UA-Platform', sfString(identity.uaPlatform)],
+		);
+	}
 	// a context in a partition: the controller reads it for the jar
 	// (its Partitioned cookies, and SameSite as another site's)
 	const partitionKey = partitionSite(client.partition);

@@ -877,12 +877,10 @@ export function codecList(value: unknown): CodecWanted[] {
 		);
 		const mimeType = required('mimeType', read('mimeType', text));
 		const sdpFmtpLine = read('sdpFmtpLine', text);
-		return {
-			...(channels !== undefined && { channels }),
-			clockRate,
-			mimeType,
-			...(sdpFmtpLine !== undefined && { sdpFmtpLine }),
-		};
+		const out: CodecCapability = { clockRate, mimeType };
+		if (channels !== undefined) out.channels = channels;
+		if (sdpFmtpLine !== undefined) out.sdpFmtpLine = sdpFmtpLine;
+		return out;
 	});
 }
 

@@ -572,24 +572,24 @@ function riderCarrier(
 		abort: close,
 	});
 	const relay = given.relay;
-	return {
+	const ride: OpenCarrier = {
 		carrier: given.carrier ?? 'websocket',
 		url: given.url ?? '',
 		pipe: { read, write },
 		close,
 		ended: done,
 		hosted: true,
-		...(batches &&
-			relay !== undefined && {
-				more: async (): Promise<Ride | null> => {
-					if (ended) return null;
-					const more = await link.rpc
-						.call('ride', { relay, batches: true, credit: true })
-						.catch(() => null);
-					return more?.port
-						? { port: more.port, credit: more.credit === true }
-						: null;
-				},
-			}),
 	};
+	if (batches && relay !== undefined) {
+		ride.more = async (): Promise<Ride | null> => {
+			if (ended) return null;
+			const more = await link.rpc
+				.call('ride', { relay, batches: true, credit: true })
+				.catch(() => null);
+			return more?.port
+				? { port: more.port, credit: more.credit === true }
+				: null;
+		};
+	}
+	return ride;
 }

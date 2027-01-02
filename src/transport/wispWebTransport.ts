@@ -2443,11 +2443,10 @@ export class CarrierTransport implements ProxyTransport {
 			const { read, write } = mine.hosted
 				? mine.pipe
 				: watchCredit(mine.pipe.read, mine.pipe.write);
-			const pipe: WispPipe = {
-				read,
-				write: promptSink(write),
-				...(mine.more && !this.#proxy && { more: mine.more }),
-			};
+			const pipe: WispPipe =
+				mine.more && !this.#proxy
+					? { read, write: promptSink(write), more: mine.more }
+					: { read, write: promptSink(write) };
 			return this.#proxy ? wrapWispPipeWithProxy(pipe, this.#proxy) : pipe;
 		};
 	}

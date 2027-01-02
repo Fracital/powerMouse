@@ -2033,8 +2033,8 @@ export class ExtensionHub {
 				return tabs.back(Number(args[0]));
 			case 'tabs.forward':
 				return tabs.forward(Number(args[0]));
-			case 'windows.get':
-				return {
+			case 'windows.get': {
+				const win: Record<string, unknown> = {
 					id: 1,
 					focused: true,
 					top: 0,
@@ -2045,8 +2045,10 @@ export class ExtensionHub {
 					type: 'normal',
 					state: 'normal',
 					alwaysOnTop: false,
-					...(args[0] ? { tabs: await this.#tabs() } : {}),
 				};
+				if (args[0]) win.tabs = await this.#tabs();
+				return win;
+			}
 			case 'popup.size':
 				this.#host.notify({
 					type: 'action',
@@ -3023,6 +3025,7 @@ export class ExtensionHub {
 function siteListed(sites: string[], url: string): boolean {
 	let origin = fastCanonicalOrigin(url);
 	if (origin === null) {
+		if (!url || url.indexOf(':') === -1) return false;
 		try {
 			origin = new URL(url).origin;
 		} catch (error) {
@@ -3376,6 +3379,7 @@ function pageUrlMatches(
 	filter: Record<string, unknown>,
 	href: string,
 ): boolean {
+	if (!href || href.indexOf(':') === -1) return false;
 	let url: URL;
 	try {
 		url = new URL(href);
@@ -4123,12 +4127,9 @@ export class Extensions {
 		await this.#backend.toolbar('runMenuCommand', [
 			id,
 			command,
-			{
-				tabId,
-				...(typeof entry === 'object' && entry.menuItemId !== undefined
-					? { menuItemId: entry.menuItemId }
-					: {}),
-			},
+			typeof entry === 'object' && entry.menuItemId !== undefined
+				? { tabId, menuItemId: entry.menuItemId }
+				: { tabId },
 		]);
 	}
 
@@ -4303,7 +4304,9 @@ export class Extensions {
 					: 'notifications.onButtonClicked',
 			event === 'buttonClicked'
 				? [notificationId, buttonIndex ?? 0]
-				: [notificationId, ...(event === 'closed' ? [true] : [])],
+				: event === 'closed'
+					? [notificationId, true]
+					: [notificationId],
 		);
 	}
 }

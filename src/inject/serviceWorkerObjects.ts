@@ -756,13 +756,17 @@ export default class ServiceWorkerObjects {
 			}),
 		);
 
-		const subscriptions = (list: unknown) =>
-			[...((list as Iterable<{ name?: unknown; url?: unknown }>) ?? [])].map(
-				(item) => ({
-					...(item?.name !== undefined ? { name: String(item.name) } : {}),
-					...(item?.url !== undefined ? { url: String(item.url) } : {}),
-				}),
-			);
+		const subscriptions = (list: unknown) => {
+			if (!list) return [];
+			const out: { name?: string; url?: string }[] = [];
+			for (const item of list as Iterable<{ name?: unknown; url?: unknown }>) {
+				const entry: { name?: string; url?: string } = {};
+				if (item?.name !== undefined) entry.name = String(item.name);
+				if (item?.url !== undefined) entry.url = String(item.url);
+				out.push(entry);
+			}
+			return out;
+		};
 		method('cookies', 'subscribe', 1, (that, [list]) =>
 			run(that, 'subscribe', { subscriptions: subscriptions(list) }),
 		);
