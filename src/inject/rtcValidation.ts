@@ -933,7 +933,12 @@ function fmtpParameters(line: string): Map<string, string> | null {
 
 const INVALID_CODEC = 'Invalid codec';
 /** what WebRTC will not take alone */
-const NOT_ALONE = ['rtx', 'red', 'ulpfec', 'flexfec-03', 'cn'];
+const isNotAloneCodec = (name: string): boolean =>
+	name === 'rtx' ||
+	name === 'red' ||
+	name === 'ulpfec' ||
+	name === 'flexfec-03' ||
+	name === 'cn';
 
 /**
  * The checks of setCodecPreferences, in the browser's order: Blink's of
@@ -970,7 +975,7 @@ export function codecPreferences(
 		};
 	});
 	if (!parsed.length) return [];
-	if (parsed.every((entry) => NOT_ALONE.includes(entry.name)))
+	if (parsed.every((entry) => isNotAloneCodec(entry.name)))
 		refuse(
 			'Invalid codec preferences: codec list must have a non RTX, RED, FEC or Comfort Noise entry.',
 			'InvalidModificationError',

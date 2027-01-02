@@ -774,10 +774,16 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			owner =
 				parent?.localName === 'picture' ? parent.querySelector('img') : parent;
 		}
-		return load?.endsWith(' cors') &&
-			owner?.getAttribute('crossorigin')?.toLowerCase() !== 'use-credentials'
-			? 'same-origin'
-			: 'include';
+		if (!load?.endsWith(' cors')) return 'include';
+		const co = owner?.getAttribute('crossorigin');
+		return co !== null &&
+			co !== undefined &&
+			co.length === 15 &&
+			(co === 'use-credentials' ||
+				((co.charCodeAt(0) | 32) === 117 &&
+					co.toLowerCase() === 'use-credentials'))
+			? 'include'
+			: 'same-origin';
 	};
 	/** a routed URL's copy, as a blob: URL (the proxy's form) */
 	const copyOf = async (

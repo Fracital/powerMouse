@@ -23,8 +23,11 @@ const NON_ASCII_RE = /[^\0-\x7f]/;
 const CHARSET_SPLIT_RE = /[\t\n\f\r ,]+/;
 function isUnicodeEncoding(name: string): boolean {
 	const len = name.length;
-	if (len === 5) return name.toLowerCase() === 'utf-8';
+	if (len === 5) {
+		return name === 'utf-8' || name === 'UTF-8' || name.toLowerCase() === 'utf-8';
+	}
 	if (len === 8) {
+		if (name === 'utf-16le' || name === 'utf-16be') return true;
 		const lower = name.toLowerCase();
 		return lower === 'utf-16le' || lower === 'utf-16be';
 	}
