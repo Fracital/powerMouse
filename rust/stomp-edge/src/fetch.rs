@@ -293,32 +293,17 @@ fn remaining_timeout(base: Duration, deadline: Option<Instant>) -> Result<Durati
 #[inline]
 fn contains_ci(haystack: &str, needle: &[u8]) -> bool {
     let h = haystack.as_bytes();
-    let nlen = needle.len();
-    if nlen == 0 {
+    let Some((&n0, tail)) = needle.split_first() else {
         return true;
-    }
-    if nlen > h.len() {
+    };
+    if needle.len() > h.len() {
         return false;
     }
-    let end = h.len() - nlen;
-    let n0 = needle[0];
-    let mut i = 0usize;
-    while i <= end {
-        if h[i].to_ascii_lowercase() == n0 {
-            let mut matched = true;
-            for j in 1..nlen {
-                if h[i + j].to_ascii_lowercase() != needle[j] {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
+    let f0 = n0.to_ascii_lowercase();
+    let f1 = n0.to_ascii_uppercase();
+    h.windows(needle.len()).any(|w| {
+        (w[0] == f0 || w[0] == f1) && w[1..].eq_ignore_ascii_case(tail)
+    })
 }
 
 fn is_stale_conn_error(err: &FetchError) -> bool {
@@ -599,10 +584,10 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
                     }
                     4 if ak.eq_ignore_ascii_case("path") => {
                         if av.starts_with('/') {
-                            let path_match = req_path == av
-                                || (av.ends_with('/') && req_path.starts_with(av))
-                                || (req_path.starts_with(av)
-                                    && req_path.as_bytes().get(av.len()) == Some(&b'/'));
+                            let path_match = req_path.starts_with(av)
+                                && (req_path.len() == av.len()
+                                    || av.ends_with('/')
+                                    || req_path.as_bytes().get(av.len()) == Some(&b'/'));
                             if !path_match {
                                 path_ok = false;
                             }
@@ -1360,13 +1345,10 @@ fn read_http1_response_inner<R: Read>(
                     }
                     17 if k.eq_ignore_ascii_case("transfer-encoding") => {
                         let vb = v.as_bytes();
-                        if (vb.len() == 7 && vb.eq_ignore_ascii_case(b"chunked"))
-                            || (vb.len() > 7
-                                && (0..=vb.len() - 7).any(|i| {
-                                    (vb[i] | 32) == b'c'
-                                        && vb[i..i + 7].eq_ignore_ascii_case(b"chunked")
-                                }))
-                        {
+                        if vb.windows(7).any(|w| {
+                            (w[0] == b'c' || w[0] == b'C')
+                                && w[1..].eq_ignore_ascii_case(b"hunked")
+                        }) {
                             is_chunked = true;
                         }
                     }
