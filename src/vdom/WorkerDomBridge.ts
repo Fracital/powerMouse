@@ -4,7 +4,6 @@
 // touching host globals. Zero side effects on module import.
 
 import { decodeBase64, encodeBase64 } from '../base64';
-import { fastCanonicalOrigin } from '../urlShape';
 import { lowerCompartmentScript } from '../realm/compartmentLowerer';
 import { VirtualCookieJar } from '../realm/environment';
 import { VirtualFileReader, VirtualSelection } from '../realm/mdnWave3Platform';
@@ -13,6 +12,7 @@ import {
 	registerCompartmentStackSanitizer,
 	type StompRealm,
 } from '../realm/StompRealm';
+import { fastCanonicalOrigin } from '../urlShape';
 import type { VirtualHTMLCanvasElement } from './mdnCanvasGraphics';
 import {
 	VirtualCSS,
@@ -109,9 +109,9 @@ import {
 } from './nativeSpoof';
 import {
 	evaluateMediaQuery,
-	type MediaQueryEnv,
 	ScopedStyleEngine,
 	type ComputedStyleResult,
+	type MediaQueryEnv,
 } from './ScopedCSS';
 import {
 	EVENT_PHASE,
@@ -574,10 +574,7 @@ export function detectAdSlotElement(el: VirtualElement): string | null {
 				if (cls.indexOf('ad-slot') !== -1 && el.hasClass('ad-slot')) {
 					return '.ad-slot';
 				}
-				if (
-					cls.indexOf('ad-container') !== -1 &&
-					el.hasClass('ad-container')
-				) {
+				if (cls.indexOf('ad-container') !== -1 && el.hasClass('ad-container')) {
 					return '.ad-container';
 				}
 			}
@@ -2044,9 +2041,12 @@ function isValidCustomElementName(s: string): boolean {
 		const c = s.charCodeAt(i);
 		if (c === 45) {
 			hasDash = true;
-		} else if (
-			!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 46 || c === 95)
-		) {
+		} else if (!(
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 46 ||
+			c === 95
+		)) {
 			return false;
 		}
 	}
@@ -2067,19 +2067,12 @@ function hasWindowFeatureToken(lower: string, tokenName: string): boolean {
 	const len = lower.length;
 	let i = 0;
 	while (i < len) {
-		while (
-			i < len &&
-			(lower.charCodeAt(i) === 44 || isBridgeWsAt(lower, i))
-		) {
+		while (i < len && (lower.charCodeAt(i) === 44 || isBridgeWsAt(lower, i))) {
 			i++;
 		}
 		if (i >= len) break;
 		const start = i;
-		while (
-			i < len &&
-			lower.charCodeAt(i) !== 44 &&
-			!isBridgeWsAt(lower, i)
-		) {
+		while (i < len && lower.charCodeAt(i) !== 44 && !isBridgeWsAt(lower, i)) {
 			i++;
 		}
 		const tokLen = i - start;
@@ -5048,7 +5041,7 @@ class BridgeResponse {
 	private copyBuffer(): ArrayBuffer {
 		const b = this._rawBytes;
 		if (b.buffer instanceof ArrayBuffer) {
-			return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+			return b.slice().buffer;
 		}
 		const copy = new Uint8Array(b.byteLength);
 		copy.set(b);
@@ -5546,15 +5539,11 @@ export function installWorkerDomGlobals(
 			const rawWVal = computed.getPropertyValue('width');
 			const rawHVal = computed.getPropertyValue('height');
 			wVal =
-				rawWVal === '' ||
-				isFullViewportWidth(rawWVal) ||
-				rawWVal === 'auto'
+				rawWVal === '' || isFullViewportWidth(rawWVal) || rawWVal === 'auto'
 					? rawWVal
 					: rawWVal.trim().toLowerCase();
 			hVal =
-				rawHVal === '' ||
-				isFullViewportHeight(rawHVal) ||
-				rawHVal === 'auto'
+				rawHVal === '' || isFullViewportHeight(rawHVal) || rawHVal === 'auto'
 					? rawHVal
 					: rawHVal.trim().toLowerCase();
 		} finally {
@@ -7378,8 +7367,7 @@ export function installWorkerDomGlobals(
 				);
 			}
 			const rawObserved = ctor.observedAttributes as
-				| Iterable<unknown>
-				| undefined;
+				Iterable<unknown> | undefined;
 			const observed = new Set<string>();
 			if (rawObserved && typeof rawObserved[Symbol.iterator] === 'function') {
 				if (Array.isArray(rawObserved)) {
@@ -9810,7 +9798,8 @@ export function installWorkerDomGlobals(
 						const text = await resp.text();
 						loadedBytes = utf8ByteLength(text);
 						this.responseText = text;
-						const rawCt = this.responseHeaders.get('content-type') || 'text/html';
+						const rawCt =
+							this.responseHeaders.get('content-type') || 'text/html';
 						const semiIdx = rawCt.indexOf(';');
 						const ct = (semiIdx === -1 ? rawCt : rawCt.slice(0, semiIdx))
 							.trim()
@@ -11540,7 +11529,8 @@ export function installWorkerDomGlobals(
 		if (rawRel) {
 			const lowerRel = rawRel.toLowerCase();
 			noreferrer = hasBridgeRelToken(lowerRel, 'noreferrer');
-			if (noreferrer || hasBridgeRelToken(lowerRel, 'noopener')) noopener = true;
+			if (noreferrer || hasBridgeRelToken(lowerRel, 'noopener'))
+				noopener = true;
 		}
 		if (targetAttr === '_blank') {
 			options.onOpen?.({
@@ -14827,9 +14817,9 @@ export function installWorkerDomGlobals(
 						? frameTs
 						: perfNow();
 				nextFrameTargetMs = perfNow() + FRAME_MS;
-				const batch = new Array<(typeof pendingRafCallbacks extends Map<number, infer V> ? V : never)>(
-					pendingRafCallbacks.size,
-				);
+				const batch = new Array<
+					typeof pendingRafCallbacks extends Map<number, infer V> ? V : never
+				>(pendingRafCallbacks.size);
 				let bi = 0;
 				for (const fn of pendingRafCallbacks.values()) batch[bi++] = fn;
 				pendingRafCallbacks.clear();

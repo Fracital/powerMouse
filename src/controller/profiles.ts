@@ -57,11 +57,13 @@ export function profileWorker(profile: string): string {
 	return `?profile=${encodeURIComponent(profile)}&worker=${encodeURIComponent(name)}`;
 }
 
+const BASE36_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
+
 function randomName(): string {
 	crypto.getRandomValues(RANDOM_BYTES);
 	let out = '';
 	for (let i = 0; i < RANDOM_BYTES.length; i++)
-		out += (RANDOM_BYTES[i] % 36).toString(36);
+		out += BASE36_ALPHABET[RANDOM_BYTES[i] % 36];
 	return out;
 }
 

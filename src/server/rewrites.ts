@@ -7895,6 +7895,8 @@ interface HeadRead {
 }
 
 /** the bytes the encoding is decided by: a byte order mark and the prescan's (src/server/charset.ts) */
+const PRESCAN_UTF8_DECODER = new TextDecoder('utf-8');
+
 const PRESCAN_BYTES = 1024;
 /** where the body starts: what the head's metas are read up to (metaPolicies) */
 const BODY_START = /<body[\s>]/i;
@@ -7934,7 +7936,10 @@ async function readHead(
 		at += chunk.byteLength;
 	}
 	const encoding = documentEncoding(first, contentType);
-	const decoder = new TextDecoder(encoding);
+	const decoder =
+		done && encoding === 'utf-8'
+			? PRESCAN_UTF8_DECODER
+			: new TextDecoder(encoding);
 	let text = decoder.decode(first, { stream: !done });
 	// each new piece is searched with the end of the text before it (`<body`
 	// may be split between pieces), never the whole text: a slice of a text

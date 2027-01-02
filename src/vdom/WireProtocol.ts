@@ -862,7 +862,7 @@ export function encodeWireFrame(
 		scratchView.setUint16(6, seq, true);
 		scratchView.setUint32(8, rawLen, true);
 
-		return scratchBuf.buffer.slice(0, totalLen);
+		return scratchBuf.slice(0, totalLen).buffer;
 	} finally {
 		sharedStrings.clear();
 		shrinkScratch();
