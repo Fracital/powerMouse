@@ -23444,6 +23444,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4298_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4298_4298;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4298\" data-y='z' translate=yes>",
+			"</div>",
+			"<script>var b='</scr'+'ipt>';const c=new Set([1,2]).size;</script>",
+			"<style>.w4298>span::after{content:\"</style>\";contain:layout}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&apos;&bad98;</textarea>",
+			"<!-- c4298 --!> -- >",
+			"<svg><foreignObject><audio controls></audio></foreignObject></svg>",
+			"<template shadowrootmode=open><bdo dir=rtl>r</bdo></template>",
+			"<table cellspacing=1><tr><td valign=bottom>b</td></tr></table>",
+			"<p unquoted=y/z==a autoplay>",
+			"&#0;&#x0;&#xDC00;&#x110000;&raquo;&err98;",
+			"<![CDATA[raw<4298>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"reset\" value=\"&quot;b&apos;c&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
