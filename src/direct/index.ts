@@ -310,6 +310,56 @@ function hasAsciiTokenCI(haystack: string, needleLower: string): boolean {
 	return false;
 }
 
+function lowerHeaderKey(k: string): string {
+	switch (k) {
+		case 'Accept':
+		case 'accept':
+			return 'accept';
+		case 'Accept-Language':
+			return 'accept-language';
+		case 'Authorization':
+			return 'authorization';
+		case 'Cache-Control':
+			return 'cache-control';
+		case 'Content-Type':
+		case 'content-type':
+			return 'content-type';
+		case 'Cookie':
+		case 'cookie':
+			return 'cookie';
+		case 'Origin':
+		case 'origin':
+			return 'origin';
+		case 'Referer':
+		case 'referer':
+			return 'referer';
+		case 'User-Agent':
+		case 'user-agent':
+			return 'user-agent';
+		case 'X-Requested-With':
+			return 'x-requested-with';
+		default:
+			return k.toLowerCase();
+	}
+}
+
+function isBlockedHttpEquiv(raw: string): boolean {
+	if (raw.length < 7) return false;
+	if (
+		raw === 'refresh' ||
+		raw === 'content-security-policy' ||
+		raw === 'content-security-policy-report-only'
+	) {
+		return true;
+	}
+	const eq = raw.trim().toLowerCase();
+	return (
+		eq === 'refresh' ||
+		eq === 'content-security-policy' ||
+		eq === 'content-security-policy-report-only'
+	);
+}
+
 function extractTagAttr(attrs: string, targetLower: string): string | null {
 	if (
 		attrs.length < targetLower.length + 2 ||
@@ -321,7 +371,11 @@ function extractTagAttr(attrs: string, targetLower: string): string | null {
 	RE_ATTR.lastIndex = 0;
 	let m: RegExpExecArray | null;
 	while ((m = RE_ATTR.exec(attrs)) !== null) {
-		if (m[1]!.toLowerCase() === targetLower) {
+		const name = m[1]!;
+		if (
+			name.length === targetLower.length &&
+			(name === targetLower || name.toLowerCase() === targetLower)
+		) {
 			return unescapeAttrVal(m[2] ?? m[3] ?? m[4] ?? '');
 		}
 	}
@@ -338,7 +392,10 @@ function stripTagAttr(attrs: string, targetLower: string): string {
 	}
 	RE_ATTR.lastIndex = 0;
 	return attrs.replace(RE_ATTR, (full, name: string) =>
-		name.toLowerCase() === targetLower ? '' : full,
+		name.length === targetLower.length &&
+		(name === targetLower || name.toLowerCase() === targetLower)
+			? ''
+			: full,
 	);
 }
 
@@ -456,7 +513,9 @@ function normalizeHeaders(
 		if (val === undefined) continue;
 		if (
 			k.length === 10 &&
-			(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+			(k === 'set-cookie' ||
+				k === 'Set-Cookie' ||
+				k.toLowerCase() === 'set-cookie')
 		) {
 			if (Array.isArray(val)) {
 				for (let i = 0; i < val.length; i++) setCookies.push(val[i]!);
@@ -762,13 +821,13 @@ class DirectLoaderImpl implements DirectLoader {
 				for (const k in this.defaultHeaders) {
 					if (!Object.prototype.hasOwnProperty.call(this.defaultHeaders, k))
 						continue;
-					headerMap.set(k.toLowerCase(), [k, this.defaultHeaders[k]!]);
+					headerMap.set(lowerHeaderKey(k), [k, this.defaultHeaders[k]!]);
 				}
 				if (init?.headers) {
 					const ih = init.headers;
 					for (const k in ih) {
 						if (!Object.prototype.hasOwnProperty.call(ih, k)) continue;
-						headerMap.set(k.toLowerCase(), [k, ih[k]!]);
+						headerMap.set(lowerHeaderKey(k), [k, ih[k]!]);
 					}
 				}
 				if (init?.referrer && !headerMap.has('referer')) {
@@ -1252,12 +1311,14 @@ class DirectLoaderImpl implements DirectLoader {
 			) => {
 				const lower = name.toLowerCase();
 				const rawVal = dq ?? sq ?? uq ?? '';
-				const val = unescapeAttrVal(rawVal);
-				const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 				if (lower.startsWith('on') && lower.length > 2) {
+					const val = unescapeAttrVal(rawVal);
+					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 					return ` ${name}=${q}${escapeAttrVal(this.rewriteScript(val, baseUrl, false))}${q}`;
 				}
 				if (!key) return attrFull;
+				const val = unescapeAttrVal(rawVal);
+				const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 				if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
 					return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
 				}
@@ -1435,7 +1496,19 @@ class DirectLoaderImpl implements DirectLoader {
 
 				// Branch 4: general opening tag <tag attrs>
 				if (tag === undefined || tagAttrs === undefined) return full;
-				const lowerTag = tag.toLowerCase();
+				let lowerTag: string;
+				switch (tag) {
+					case 'script':
+					case 'style':
+					case 'link':
+					case 'base':
+					case 'meta':
+					case 'iframe':
+						lowerTag = tag;
+						break;
+					default:
+						lowerTag = tag.toLowerCase();
+				}
 				if (lowerTag === 'script') {
 					// Unclosed or self-closing <script src="..."> that missed Branch 1:
 					// never emit a raw external src attribute to the browser.
@@ -1459,14 +1532,8 @@ class DirectLoaderImpl implements DirectLoader {
 				if (lowerTag === 'style' || lowerTag === 'link') return full;
 				if (lowerTag === 'base') return '';
 				if (lowerTag === 'meta') {
-					const equiv = (extractTagAttr(tagAttrs, 'http-equiv') ?? '')
-						.trim()
-						.toLowerCase();
-					if (
-						equiv === 'refresh' ||
-						equiv === 'content-security-policy' ||
-						equiv === 'content-security-policy-report-only'
-					) {
+					const rawEquiv = extractTagAttr(tagAttrs, 'http-equiv') ?? '';
+					if (isBlockedHttpEquiv(rawEquiv)) {
 						return '';
 					}
 				}
@@ -1531,13 +1598,25 @@ class DirectLoaderImpl implements DirectLoader {
 						}
 						if (lower === 'src' && lowerTag === 'iframe') {
 							const trimmed = val.trim();
-							const lowerVal = trimmed.toLowerCase();
-							if (!trimmed || lowerVal === 'about:blank') {
+							if (!trimmed) {
 								// Strip blank src so Firefox does not queue an async about:blank
 								// navigation that wipes the child frame's shimmed realm.
 								return '';
 							}
-							if (lowerVal.startsWith('javascript:')) {
+							const tLen = trimmed.length;
+							const t0 = trimmed.charCodeAt(0) | 32;
+							if (
+								tLen === 11 &&
+								t0 === 97 &&
+								trimmed.toLowerCase() === 'about:blank'
+							) {
+								return '';
+							}
+							if (
+								tLen >= 11 &&
+								t0 === 106 &&
+								trimmed.slice(0, 11).toLowerCase() === 'javascript:'
+							) {
 								return ` ${ATTR_FRAME_SRC}="${escapeAttrVal(trimmed)}"`;
 							}
 							const resolved = resolveMaybe(val, baseUrl);
@@ -1961,13 +2040,16 @@ class DirectLoaderImpl implements DirectLoader {
 			isMod = false,
 		): void => {
 			if (!raw || count >= 24) return;
-			const lower = raw.toLowerCase();
-			if (
-				lower.startsWith('data:') ||
-				lower.startsWith('blob:') ||
-				lower.startsWith('javascript:')
-			) {
-				return;
+			const r0 = raw.charCodeAt(0) | 32;
+			if (r0 === 100 || r0 === 98 || r0 === 106) {
+				const head = raw.length > 11 ? raw.slice(0, 11).toLowerCase() : raw.toLowerCase();
+				if (
+					head.startsWith('data:') ||
+					head.startsWith('blob:') ||
+					head.startsWith('javascript:')
+				) {
+					return;
+				}
 			}
 			const resolved = resolveMaybe(raw, baseUrl);
 			if (!resolved || seen.has(resolved)) return;
@@ -1984,7 +2066,17 @@ class DirectLoaderImpl implements DirectLoader {
 		const tagRe = /<(script|link|img)\b([^>]*)>/gi;
 		let m: RegExpExecArray | null;
 		while ((m = tagRe.exec(html)) !== null && count < 24) {
-			const tag = m[1]!.toLowerCase();
+			const rawTag = m[1]!;
+			const tag =
+				rawTag === 'script' || rawTag === 'link' || rawTag === 'img'
+					? rawTag
+					: rawTag.length === 3
+						? 'img'
+						: rawTag.length === 4
+							? 'link'
+							: rawTag.length === 6
+								? 'script'
+								: rawTag.toLowerCase();
 			const attrs = m[2] || '';
 			if (tag === 'script') {
 				const isMod =
@@ -2113,7 +2205,9 @@ class DirectLoaderImpl implements DirectLoader {
 								if (
 									hv &&
 									hk.length === 10 &&
-									(hk === 'set-cookie' || hk.toLowerCase() === 'set-cookie')
+									(hk === 'set-cookie' ||
+										hk === 'Set-Cookie' ||
+										hk.toLowerCase() === 'set-cookie')
 								) {
 									if (entryParsedUrl === undefined) {
 										if (!entryUrl || entryUrl.indexOf(':') === -1) {

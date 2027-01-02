@@ -269,6 +269,31 @@ interface MutableWinState {
 	hydrateInitial: () => void;
 }
 
+function isAboutBlank(trimmed: string): boolean {
+	return (
+		trimmed.length === 11 &&
+		(trimmed.charCodeAt(0) | 32) === 97 &&
+		trimmed.toLowerCase() === 'about:blank'
+	);
+}
+
+function isBlockedHttpEquiv(raw: string): boolean {
+	if (raw.length < 7) return false;
+	if (
+		raw === 'refresh' ||
+		raw === 'content-security-policy' ||
+		raw === 'content-security-policy-report-only'
+	) {
+		return true;
+	}
+	const eq = raw.trim().toLowerCase();
+	return (
+		eq === 'refresh' ||
+		eq === 'content-security-policy' ||
+		eq === 'content-security-policy-report-only'
+	);
+}
+
 export function installDirectShim(
 	win: Window & typeof globalThis & Record<string | symbol, unknown>,
 	virtualUrl: URL,
@@ -713,9 +738,16 @@ export function installDirectShim(
 		}
 		if (!isExternalUrl(rawHref)) return;
 		const resolved = resolveUrl(rawHref);
-		const target = (
-			(Reflect.apply(nativeGetAttr, cur, ['target']) as string | null) || ''
-		).toLowerCase();
+		const rawTarget =
+			(Reflect.apply(nativeGetAttr, cur, ['target']) as string | null) || '';
+		const target =
+			!rawTarget ||
+			rawTarget === '_self' ||
+			rawTarget === '_blank' ||
+			rawTarget === '_top' ||
+			rawTarget === '_parent'
+				? rawTarget
+				: rawTarget.toLowerCase();
 		ev.preventDefault();
 		if (
 			target === '_blank' ||
@@ -2054,14 +2086,7 @@ export function installDirectShim(
 		Reflect.defineProperty(win.HTMLMetaElement.prototype, 'httpEquiv', {
 			...metaHttpEquivDesc,
 			set(v: string) {
-				const eq = String(v ?? '')
-					.trim()
-					.toLowerCase();
-				if (
-					eq === 'content-security-policy' ||
-					eq === 'content-security-policy-report-only' ||
-					eq === 'refresh'
-				) {
+				if (isBlockedHttpEquiv(String(v ?? ''))) {
 					return;
 				}
 				Reflect.apply(metaHttpEquivDesc.set!, this, [v]);
@@ -2257,9 +2282,12 @@ export function installDirectShim(
 			set(v: string) {
 				const raw = String(v);
 				const trimmed = raw.trim();
-				const lowerVal = trimmed.toLowerCase();
 				const el = this as HTMLIFrameElement;
-				if (lowerVal.startsWith('javascript:')) {
+				if (
+					trimmed.length >= 11 &&
+					(trimmed.charCodeAt(0) | 32) === 106 &&
+					trimmed.slice(0, 11).toLowerCase() === 'javascript:'
+				) {
 					pendingFrameSrc.set(el, raw);
 					if (el.isConnected) mountJsIframeSrc(el, trimmed);
 					return;
@@ -2278,7 +2306,7 @@ export function installDirectShim(
 						);
 					}
 				} else if (
-					(!trimmed || lowerVal === 'about:blank') &&
+					(!trimmed || isAboutBlank(trimmed)) &&
 					!pendingFrameSrc.has(el) &&
 					!mountedFrameSrc.has(el)
 				) {
@@ -2289,7 +2317,7 @@ export function installDirectShim(
 					pendingFrameSrc.delete(el);
 					mountedFrameSrc.delete(el);
 					Reflect.apply(iframeSrcDesc.set!, el, [v]);
-					if (el.isConnected && (!trimmed || lowerVal === 'about:blank')) {
+					if (el.isConnected && (!trimmed || isAboutBlank(trimmed))) {
 						ensureBlankShim(el);
 					}
 				}
@@ -2876,7 +2904,13 @@ export function installDirectShim(
 			where: InsertPosition,
 			data: string,
 		) {
-			const w = String(where).toLowerCase();
+			const w =
+				where === 'beforebegin' ||
+				where === 'afterend' ||
+				where === 'afterbegin' ||
+				where === 'beforeend'
+					? where
+					: String(where).toLowerCase();
 			const container =
 				w === 'beforebegin' || w === 'afterend' ? this.parentNode : this;
 			const rw = rewriteChildForContainer(container, String(data ?? ''));
@@ -3141,8 +3175,11 @@ export function installDirectShim(
 				if (tag === 'IFRAME') {
 					const f = el as HTMLIFrameElement;
 					const trimmed = valStr.trim();
-					const lowerVal = trimmed.toLowerCase();
-					if (lowerVal.startsWith('javascript:')) {
+					if (
+						trimmed.length >= 11 &&
+						(trimmed.charCodeAt(0) | 32) === 106 &&
+						trimmed.slice(0, 11).toLowerCase() === 'javascript:'
+					) {
 						pendingFrameSrc.set(f, valStr);
 						if (f.isConnected) mountJsIframeSrc(f, trimmed);
 						return { handled: true, nextName: name, nextVal: valStr };
@@ -3163,7 +3200,7 @@ export function installDirectShim(
 						return { handled: true, nextName: name, nextVal: valStr };
 					}
 					if (
-						(!trimmed || lowerVal === 'about:blank') &&
+						(!trimmed || isAboutBlank(trimmed)) &&
 						!pendingFrameSrc.has(f) &&
 						!mountedFrameSrc.has(f)
 					) {
@@ -3239,12 +3276,7 @@ export function installDirectShim(
 					nextVal: host.rewriteScript(valStr, state.virtualUrl.href, false),
 				};
 			} else if (lower === 'http-equiv' && tag === 'META') {
-				const eq = valStr.trim().toLowerCase();
-				if (
-					eq === 'content-security-policy' ||
-					eq === 'content-security-policy-report-only' ||
-					eq === 'refresh'
-				) {
+				if (isBlockedHttpEquiv(valStr)) {
 					return { handled: true, nextName: name, nextVal: valStr };
 				}
 			} else if (lower === 'name' && isObfuscatedNameTag(tag)) {
