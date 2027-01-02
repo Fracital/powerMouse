@@ -1201,13 +1201,23 @@ impl<'a> Parser<'a> {
 			LEFT_CURLY => {
 				// the at-rules css-tree has a block parser for, by lower
 				// case name (no other character lowers to one of theirs)
-				let lower = self.text(name).to_ascii_lowercase();
-				let style = match lower.as_slice() {
-					b"font-face" | b"nest" | b"page" => true,
-					b"layer" => false,
-					b"container" | b"media" | b"scope" | b"starting-style" | b"supports" => {
+				let at_name = self.text(name);
+				let style = match at_name.len() {
+					4 if at_name.eq_ignore_ascii_case(b"nest")
+						|| at_name.eq_ignore_ascii_case(b"page") =>
+					{
+						true
+					}
+					5 if at_name.eq_ignore_ascii_case(b"layer") => false,
+					5 if at_name.eq_ignore_ascii_case(b"media")
+						|| at_name.eq_ignore_ascii_case(b"scope") =>
+					{
 						is_declaration
 					}
+					8 if at_name.eq_ignore_ascii_case(b"supports") => is_declaration,
+					9 if at_name.eq_ignore_ascii_case(b"font-face") => true,
+					9 if at_name.eq_ignore_ascii_case(b"container") => is_declaration,
+					14 if at_name.eq_ignore_ascii_case(b"starting-style") => is_declaration,
 					_ => self.is_declaration_block_atrule(),
 				};
 				self.block(style)?;

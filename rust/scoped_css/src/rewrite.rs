@@ -2170,11 +2170,15 @@ pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower: Cow<'_, str> = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(trimmed.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(trimmed)
+    };
     if let Some(kw) = root_font_size_keyword(&lower) {
         return Some(kw.to_string());
     }
-    if matches!(lower.as_str(), "inherit" | "smaller" | "larger") || lower.contains("var(") {
+    if matches!(lower.as_ref(), "inherit" | "smaller" | "larger") || lower.contains("var(") {
         return None;
     }
     if let Some((num, unit)) = parse_signed_number_prefix(trimmed) {
