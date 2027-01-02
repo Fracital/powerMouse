@@ -397,7 +397,13 @@ pub fn cache_key(
 ) -> String {
     let mut u = match Url::parse(url) {
         Ok(u) => u,
-        Err(_) => return format!("rs2|{}|invalid", rule.name),
+        Err(_) => {
+            let mut key = String::with_capacity(12 + rule.name.len());
+            key.push_str("rs2|");
+            key.push_str(rule.name);
+            key.push_str("|invalid");
+            return key;
+        }
     };
     u.set_fragment(None);
     let _ = u.set_username("");

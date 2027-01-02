@@ -1044,9 +1044,8 @@ export class ExtensionMatcher {
 			)
 		)
 			return false;
-		if (entry.pattern) {
-			if (entry.ruleset.disabled?.has(rule.id)) return false;
-		} else if (!entry.re.test(p.info.spec)) return false;
+		if (entry.ruleset.disabled?.has(rule.id)) return false;
+		if (!entry.pattern && !entry.re.test(p.info.spec)) return false;
 		return true;
 	}
 

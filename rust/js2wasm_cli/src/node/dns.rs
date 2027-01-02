@@ -60,9 +60,12 @@ pub fn get_servers() -> JsVal {
 }
 
 pub fn reverse(ip_str: &str) -> Result<JsVal, String> {
-	let ip: std::net::IpAddr = ip_str
-		.parse()
-		.map_err(|_| format!("TypeError: Invalid IP address: {ip_str}"))?;
+	let ip: std::net::IpAddr = ip_str.parse().map_err(|_| {
+		let mut msg = String::with_capacity(31 + ip_str.len());
+		msg.push_str("TypeError: Invalid IP address: ");
+		msg.push_str(ip_str);
+		msg
+	})?;
 	#[cfg(unix)]
 	{
 		let mut host = [0u8; 1025];
@@ -109,7 +112,10 @@ pub fn reverse(ip_str: &str) -> Result<JsVal, String> {
 			}
 		};
 		if rc != 0 {
-			return Err(format!("Error: getHostByAddr ENOTFOUND {ip_str}"));
+			let mut msg = String::with_capacity(31 + ip_str.len());
+			msg.push_str("Error: getHostByAddr ENOTFOUND ");
+			msg.push_str(ip_str);
+			return Err(msg);
 		}
 		let end = host.iter().position(|&b| b == 0).unwrap_or(host.len());
 		let name = String::from_utf8_lossy(&host[..end]).into_owned();
@@ -118,7 +124,10 @@ pub fn reverse(ip_str: &str) -> Result<JsVal, String> {
 	#[cfg(not(unix))]
 	{
 		let _ = ip;
-		Err(format!("Error: getHostByAddr ENOTFOUND {ip_str}"))
+		let mut msg = String::with_capacity(31 + ip_str.len());
+		msg.push_str("Error: getHostByAddr ENOTFOUND ");
+		msg.push_str(ip_str);
+		Err(msg)
 	}
 }
 

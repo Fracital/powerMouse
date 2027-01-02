@@ -16679,11 +16679,18 @@ function parseHTMLInto(
 
 			// Opening tag: <tag attr="val" ...>
 			let p = pos + 1;
+			let tagHasUpper = false;
 			const firstTagChar = p < len ? html.charCodeAt(p) : 0;
-			if (
-				(firstTagChar >= 97 && firstTagChar <= 122) ||
-				(firstTagChar >= 65 && firstTagChar <= 90)
-			) {
+			if (firstTagChar >= 97 && firstTagChar <= 122) {
+				p++;
+				while (p < len) {
+					const tc = html.charCodeAt(p);
+					if (!isTagNameChar(tc)) break;
+					if (tc >= 65 && tc <= 90) tagHasUpper = true;
+					p++;
+				}
+			} else if (firstTagChar >= 65 && firstTagChar <= 90) {
+				tagHasUpper = true;
 				p++;
 				while (p < len && isTagNameChar(html.charCodeAt(p))) {
 					p++;
@@ -16698,7 +16705,8 @@ function parseHTMLInto(
 				continue;
 			}
 
-			const tagName = html.slice(pos + 1, p).toLowerCase();
+			const rawTagName = html.slice(pos + 1, p);
+			const tagName = tagHasUpper ? rawTagName.toLowerCase() : rawTagName;
 			if (
 				SVG_BREAKOUT_TAGS.has(tagName) &&
 				current instanceof VirtualElement &&

@@ -12525,8 +12525,10 @@ export class VdomWorkerRuntime {
 		if (this.loadedLinkUrls.get(linkEl.nodeId) === resolvedUrl) return null;
 		this.loadedLinkUrls.set(linkEl.nodeId, resolvedUrl);
 		const isLightDom = linkEl.getRootNode() === this.doc;
-		const mediaKey = (linkEl.getAttribute('media') ?? '').trim().toLowerCase();
-		const dedupKey = `${resolvedUrl}\0${mediaKey}`;
+		const rawMedia = linkEl.getAttribute('media');
+		const dedupKey = rawMedia
+			? `${resolvedUrl}\0${rawMedia.trim().toLowerCase()}`
+			: resolvedUrl;
 		if (isLightDom && this.loadedLinkKeys.has(dedupKey)) {
 			// Webpack mini-css-extract-plugin awaits link onload even for deduped links.
 			queueMicrotask(() => {

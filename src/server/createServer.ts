@@ -849,6 +849,7 @@ export default async function createServer(
 			}
 		},
 		clearCache: async () => {
+			memoryCache.clear();
 			await cache?.clear();
 			await rewrites?.clear();
 			await forgetHsts();

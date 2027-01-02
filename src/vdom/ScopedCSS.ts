@@ -7424,16 +7424,23 @@ function parseComputedLengthPx(
 	if (len === 1 && raw.charCodeAt(start) === 48) return 0;
 	if (len >= 5 && raw.charCodeAt(end - 1) === 41) {
 		const f0 = raw.charCodeAt(start) | 32;
-		if (f0 === 99 || f0 === 109) {
-			const s = raw.slice(start, end).toLowerCase();
-			if (
-				s.startsWith('calc(') ||
-				s.startsWith('clamp(') ||
-				s.startsWith('min(') ||
-				s.startsWith('max(')
-			) {
-				return parseComputedCalcPx(s, ctx);
-			}
+		const f1 = raw.charCodeAt(start + 1) | 32;
+		const f2 = raw.charCodeAt(start + 2) | 32;
+		const f3 = raw.charCodeAt(start + 3);
+		if (
+			(f0 === 99 &&
+				((f1 === 97 && f2 === 108 && (f3 | 32) === 99 && raw.charCodeAt(start + 4) === 40) ||
+					(len >= 7 &&
+						f1 === 108 &&
+						f2 === 97 &&
+						(f3 | 32) === 109 &&
+						(raw.charCodeAt(start + 4) | 32) === 112 &&
+						raw.charCodeAt(start + 5) === 40))) ||
+			(f0 === 109 &&
+				f3 === 40 &&
+				((f1 === 105 && f2 === 110) || (f1 === 97 && f2 === 120)))
+		) {
+			return parseComputedCalcPx(raw.slice(start, end).toLowerCase(), ctx);
 		}
 	}
 	let i = start;
@@ -9511,7 +9518,70 @@ export class ScopedStyleEngine {
 				if (open < 0) return 'none';
 				let nameEnd = open;
 				while (nameEnd > pos && isCssWsAt(trimmed, nameEnd - 1)) nameEnd--;
-				const name = trimmed.slice(pos, nameEnd).toLowerCase();
+				const nameLen = nameEnd - pos;
+				let name = '';
+				if (nameLen >= 5) {
+					const n0 = trimmed.charCodeAt(pos) | 32;
+					if (
+						n0 === 116 &&
+						nameLen >= 9 &&
+						(trimmed.charCodeAt(pos + 1) | 32) === 114 &&
+						(trimmed.charCodeAt(pos + 2) | 32) === 97 &&
+						(trimmed.charCodeAt(pos + 3) | 32) === 110 &&
+						(trimmed.charCodeAt(pos + 4) | 32) === 115 &&
+						(trimmed.charCodeAt(pos + 5) | 32) === 108 &&
+						(trimmed.charCodeAt(pos + 6) | 32) === 97 &&
+						(trimmed.charCodeAt(pos + 7) | 32) === 116 &&
+						(trimmed.charCodeAt(pos + 8) | 32) === 101
+					) {
+						if (nameLen === 9) name = 'translate';
+						else if (nameLen === 10) {
+							const last = trimmed.charCodeAt(pos + 9) | 32;
+							if (last === 120) name = 'translatex';
+							else if (last === 121) name = 'translatey';
+							else if (last === 122) name = 'translatez';
+						} else if (
+							nameLen === 11 &&
+							trimmed.charCodeAt(pos + 9) === 51 &&
+							(trimmed.charCodeAt(pos + 10) | 32) === 100
+						) {
+							name = 'translate3d';
+						}
+					} else if (
+						n0 === 115 &&
+						(trimmed.charCodeAt(pos + 1) | 32) === 99 &&
+						(trimmed.charCodeAt(pos + 2) | 32) === 97 &&
+						(trimmed.charCodeAt(pos + 3) | 32) === 108 &&
+						(trimmed.charCodeAt(pos + 4) | 32) === 101
+					) {
+						if (nameLen === 5) name = 'scale';
+						else if (nameLen === 6) {
+							const last = trimmed.charCodeAt(pos + 5) | 32;
+							if (last === 120) name = 'scalex';
+							else if (last === 121) name = 'scaley';
+							else if (last === 122) name = 'scalez';
+						} else if (
+							nameLen === 7 &&
+							trimmed.charCodeAt(pos + 5) === 51 &&
+							(trimmed.charCodeAt(pos + 6) | 32) === 100
+						) {
+							name = 'scale3d';
+						}
+					} else if (
+						n0 === 114 &&
+						(nameLen === 6 || nameLen === 7) &&
+						(trimmed.charCodeAt(pos + 1) | 32) === 111 &&
+						(trimmed.charCodeAt(pos + 2) | 32) === 116 &&
+						(trimmed.charCodeAt(pos + 3) | 32) === 97 &&
+						(trimmed.charCodeAt(pos + 4) | 32) === 116 &&
+						(trimmed.charCodeAt(pos + 5) | 32) === 101
+					) {
+						if (nameLen === 6) name = 'rotate';
+						else if ((trimmed.charCodeAt(pos + 6) | 32) === 122)
+							name = 'rotatez';
+					}
+				}
+				if (!name) name = trimmed.slice(pos, nameEnd).toLowerCase();
 				let depth = 1;
 				let close = open + 1;
 				while (close < trimmed.length && depth > 0) {
