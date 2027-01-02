@@ -50,10 +50,13 @@ export interface ShellParts {
 /** the shell part of `parts` */
 export const shellOf = (parts: ShellParts): ExtensionShell => ({
 	parts,
-	head: (loading, attribute) =>
-		`<script${loading} src="${parts.runtime}"></script><script${attribute}>self.${RUNTIME_GLOBAL}?.prepare(${parts.json});</script>${parts.routes
-			.map((route) => `<script${loading} src="${route}"></script>`)
-			.join('')}`,
+	head: (loading, attribute) => {
+		let out = `<script${loading} src="${parts.runtime}"></script><script${attribute}>self.${RUNTIME_GLOBAL}?.prepare(${parts.json});</script>`;
+		for (let i = 0; i < parts.routes.length; i++) {
+			out += `<script${loading} src="${parts.routes[i]}"></script>`;
+		}
+		return out;
+	},
 });
 
 /** what the worker knows of a document it is about to serve */

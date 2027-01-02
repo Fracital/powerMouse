@@ -84,12 +84,11 @@ function escapeAttribute(text: string): string {
 
 /** the page Chrome generates for `background.scripts` */
 export function backgroundPage(scripts: string[]): string {
-	return `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>${scripts
-		.map(
-			(script) =>
-				`<script src="/${escapeAttribute(cleanPath(script))}"></script>`,
-		)
-		.join('')}</body></html>`;
+	let out = '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>';
+	for (let i = 0; i < scripts.length; i++) {
+		out += `<script src="/${escapeAttribute(cleanPath(scripts[i]))}"></script>`;
+	}
+	return `${out}</body></html>`;
 }
 
 /** one importScripts argument a page can load ahead: a literal, or `chrome.runtime.getURL(<literal>)` (from the root) */
