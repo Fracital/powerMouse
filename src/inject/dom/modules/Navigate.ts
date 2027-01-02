@@ -368,26 +368,33 @@ export default class NavigateModule extends Module<DocumentClient> {
 			let touch: string | null = null;
 			for (const link of links) {
 				const attrRel = link.getAttribute('rel') ?? '';
-				if (
-					attrRel === '' ||
-					attrRel === 'stylesheet' ||
-					attrRel === 'preload' ||
-					attrRel === 'preconnect' ||
-					attrRel === 'dns-prefetch' ||
-					attrRel === 'modulepreload' ||
-					attrRel === 'canonical' ||
-					attrRel === 'manifest' ||
-					attrRel === 'alternate'
-				)
-					continue;
 				let isIcon = false;
-				if (attrRel === 'icon' || attrRel === 'shortcut icon') {
-					isIcon = true;
-				} else if (attrRel !== 'apple-touch-icon') {
-					const rawRel = attrRel.toLowerCase();
-					if (!rawRel.includes('icon')) continue;
-					isIcon = hasRelToken(rawRel, 'icon');
-					if (!isIcon && !hasRelToken(rawRel, 'apple-touch-icon')) continue;
+				switch (attrRel) {
+					case '':
+					case 'stylesheet':
+					case 'preload':
+					case 'preconnect':
+					case 'dns-prefetch':
+					case 'modulepreload':
+					case 'canonical':
+					case 'manifest':
+					case 'alternate':
+					case 'prefetch':
+					case 'mask-icon':
+						continue;
+					case 'icon':
+					case 'shortcut icon':
+						isIcon = true;
+						break;
+					case 'apple-touch-icon':
+						break;
+					default: {
+						const rawRel = attrRel.toLowerCase();
+						if (!rawRel.includes('icon')) continue;
+						isIcon = hasRelToken(rawRel, 'icon');
+						if (!isIcon && !hasRelToken(rawRel, 'apple-touch-icon')) continue;
+						break;
+					}
 				}
 				const href = link.getAttribute('href');
 				if (!href) continue;
