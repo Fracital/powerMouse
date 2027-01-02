@@ -27560,4 +27560,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4081_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4081_4081;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4081:state(loading) { view-transition-name: card-4081; contain: layout; }",
+            "@media (prefers-contrast: more) { .b4081 { background: url(\"https://cdn.example/4081.png\"); } }",
+            "@keyframes kf4081 { 0% { opacity: 0.1; } 100% { opacity: 1; } }",
+            "@layer reset { .c4081::before { content: \"\\04c0\\2a50\"; } }",
+            "/* unclosed comment 4081",
+            ".eof4081 { background: url('eof4081",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4081-{i} {{ place-content: space-between;")
+            } else {
+                format!("{r1} {r2} .w4081-{i} {{ pointer-events: auto; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
