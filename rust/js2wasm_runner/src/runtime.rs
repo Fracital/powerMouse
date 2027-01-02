@@ -758,14 +758,30 @@ pub unsafe fn encode_val_json(vmctx: *const VmContext, raw: i64) -> String {
 }
 
 fn parse_json_str_literal(s: &str) -> Option<(String, &str)> {
-	let mut chars = s.char_indices();
-	let (_, first) = chars.next()?;
-	if first != '"' {
+	let bytes = s.as_bytes();
+	if bytes.first() != Some(&b'"') {
 		return None;
 	}
-	let mut out = String::new();
+	let body = &bytes[1..];
+	let mut i = 0usize;
+	while i < body.len() {
+		let b = body[i];
+		if b == b'"' {
+			return Some((s[1..1 + i].to_owned(), &s[2 + i..]));
+		}
+		if b == b'\\' {
+			break;
+		}
+		i += 1;
+	}
+	if i >= body.len() {
+		return None;
+	}
+	let mut out = String::with_capacity(i + 16);
+	out.push_str(&s[1..1 + i]);
+	let mut chars = s[1 + i..].char_indices();
 	let mut esc = false;
-	for (i, ch) in chars {
+	for (off, ch) in &mut chars {
 		if esc {
 			match ch {
 				'"' => out.push('"'),
@@ -777,7 +793,7 @@ fn parse_json_str_literal(s: &str) -> Option<(String, &str)> {
 				'b' => out.push('\x08'),
 				'f' => out.push('\x0c'),
 				'u' => {
-					let rest = &s[i + 1..];
+					let rest = &s[1 + i + off + 1..];
 					if rest.len() >= 4
 						&& let Ok(code) = u32::from_str_radix(&rest[..4], 16)
 						&& let Some(c) = char::from_u32(code)
@@ -793,7 +809,7 @@ fn parse_json_str_literal(s: &str) -> Option<(String, &str)> {
 		} else if ch == '\\' {
 			esc = true;
 		} else if ch == '"' {
-			return Some((out, &s[i + 1..]));
+			return Some((out, &s[1 + i + off + 1..]));
 		} else {
 			out.push(ch);
 		}

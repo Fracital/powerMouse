@@ -995,11 +995,25 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
     let mut last_copied = 0usize;
 
     let push_escaped_url = |dst: &mut String, resolved: &str| {
-        for ch in resolved.chars() {
-            if ch == '"' || ch == '\\' {
+        let rb = resolved.as_bytes();
+        let mut start = 0usize;
+        let mut idx = 0usize;
+        while idx < rb.len() {
+            let b = rb[idx];
+            if b == b'"' || b == b'\\' {
+                if idx > start {
+                    dst.push_str(&resolved[start..idx]);
+                }
                 dst.push('\\');
+                dst.push(b as char);
+                idx += 1;
+                start = idx;
+            } else {
+                idx += 1;
             }
-            dst.push(ch);
+        }
+        if start < rb.len() {
+            dst.push_str(&resolved[start..]);
         }
     };
 
@@ -1239,24 +1253,44 @@ fn replace_child(parent: &Handle, old: &Handle, new: Handle) {
 }
 
 pub(crate) fn json_str(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    out.reserve(bytes.len() + 2);
     out.push(b'"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.extend_from_slice(b"\\\""),
-            '\\' => out.extend_from_slice(b"\\\\"),
-            '\n' => out.extend_from_slice(b"\\n"),
-            '\r' => out.extend_from_slice(b"\\r"),
-            '\t' => out.extend_from_slice(b"\\t"),
-            c if (c as u32) < 0x20 => {
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let esc: &[u8] = match b {
+            b'"' => b"\\\"",
+            b'\\' => b"\\\\",
+            b'\n' => b"\\n",
+            b'\r' => b"\\r",
+            b'\t' => b"\\t",
+            0..=0x1f => {
+                if i > start {
+                    out.extend_from_slice(&bytes[start..i]);
+                }
                 const HEX: &[u8; 16] = b"0123456789abcdef";
-                let v = c as usize;
+                let v = b as usize;
                 out.extend_from_slice(&[b'\\', b'u', b'0', b'0', HEX[v >> 4], HEX[v & 0x0f]]);
+                i += 1;
+                start = i;
+                continue;
             }
-            c => {
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            _ => {
+                i += 1;
+                continue;
             }
+        };
+        if i > start {
+            out.extend_from_slice(&bytes[start..i]);
         }
+        out.extend_from_slice(esc);
+        i += 1;
+        start = i;
+    }
+    if start < bytes.len() {
+        out.extend_from_slice(&bytes[start..]);
     }
     out.push(b'"');
 }

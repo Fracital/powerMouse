@@ -1236,7 +1236,9 @@ fn json_encode_logs(logs: &[String]) -> String {
 	if logs.is_empty() {
 		return "null".to_owned();
 	}
-	let mut out = String::from("{\"logs\":[");
+	let cap: usize = 11 + logs.iter().map(|line| line.len() + 3).sum::<usize>();
+	let mut out = String::with_capacity(cap);
+	out.push_str("{\"logs\":[");
 	for (i, line) in logs.iter().enumerate() {
 		if i > 0 {
 			out.push(',');
@@ -1844,18 +1846,23 @@ pub type CoroSession = Js2wasmSession;
 /// Serialize pending outbound host calls as a JSON array:
 /// `[{"call_id":1,"coro_id":1,"kind":"...","arg_json":...}, ...]`
 pub fn format_outbound_calls_json(calls: &[PendingHostCall]) -> String {
-	let mut out = String::from("[");
+	let cap: usize = 2 + calls
+		.iter()
+		.map(|c| 48 + c.kind.len() + c.arg_json.len())
+		.sum::<usize>();
+	let mut out = String::with_capacity(cap);
+	out.push('[');
 	for (i, call) in calls.iter().enumerate() {
 		if i > 0 {
 			out.push(',');
 		}
-		let arg = if call.arg_json.trim().is_empty() {
-			"null"
-		} else {
-			call.arg_json.trim()
-		};
-		use std::fmt::Write as _;
-		let _ = write!(out, "{{\"call_id\":{},\"coro_id\":{},\"kind\":\"", call.call_id, call.coro_id);
+		let trimmed = call.arg_json.trim();
+		let arg = if trimmed.is_empty() { "null" } else { trimmed };
+		out.push_str("{\"call_id\":");
+		crate::push_u64_dec(&mut out, call.call_id);
+		out.push_str(",\"coro_id\":");
+		crate::push_u64_dec(&mut out, call.coro_id);
+		out.push_str(",\"kind\":\"");
 		push_json_escaped(&mut out, &call.kind);
 		out.push_str("\",\"arg_json\":");
 		out.push_str(arg);

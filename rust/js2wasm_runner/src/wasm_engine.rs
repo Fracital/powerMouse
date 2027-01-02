@@ -1400,17 +1400,23 @@ impl WasmRuntime {
 						let mut args_json = String::with_capacity(
 							param_types_str.len() + ret_type_str.len() + params.len() * 12 + 24,
 						);
-						let _ = write!(
-							args_json,
-							"[{cb_id},\"{param_types_str}\",\"{ret_type_str}\",\"["
-						);
+						args_json.push('[');
+						crate::push_u64_dec(&mut args_json, cb_id as u64);
+						args_json.push_str(",\"");
+						args_json.push_str(&param_types_str);
+						args_json.push_str("\",\"");
+						args_json.push_str(&ret_type_str);
+						args_json.push_str("\",\"[");
 						for (i, p) in params.iter().enumerate() {
 							if i > 0 {
 								args_json.push(',');
 							}
 							match p {
 								Val::ExternRef(opt) => {
-									let _ = write!(args_json, "{}", extern_handle_from_ref(&caller, opt));
+									crate::push_u64_dec(
+										&mut args_json,
+										extern_handle_from_ref(&caller, opt) as u64,
+									);
 								}
 								_ => push_wasm_val_json(&mut args_json, p),
 							}
@@ -1741,9 +1747,12 @@ impl WasmRuntime {
 						}
 						match v {
 							Val::ExternRef(opt) => {
-								let _ = write!(out, "{}", extern_handle_from_ref(&scope, opt));
+								crate::push_u64_dec(
+									&mut out,
+									extern_handle_from_ref(&scope, opt) as u64,
+								);
 							}
-							other => out.push_str(&wasm_val_to_json(other)),
+							other => push_wasm_val_json(&mut out, other),
 						}
 					}
 					out.push(']');
@@ -2405,17 +2414,32 @@ unsafe fn alloc_ext_js_arraybuf(
 }
 
 fn quote_json_string(s: &str) -> String {
-	let mut out = String::with_capacity(s.len() + 2);
+	let bytes = s.as_bytes();
+	let mut out = String::with_capacity(bytes.len() + 2);
 	out.push('"');
-	for ch in s.chars() {
-		match ch {
-			'"' => out.push_str("\\\""),
-			'\\' => out.push_str("\\\\"),
-			'\n' => out.push_str("\\n"),
-			'\r' => out.push_str("\\r"),
-			'\t' => out.push_str("\\t"),
-			c => out.push(c),
+	let mut start = 0usize;
+	let mut i = 0usize;
+	while i < bytes.len() {
+		let repl = match bytes[i] {
+			b'"' => "\\\"",
+			b'\\' => "\\\\",
+			b'\n' => "\\n",
+			b'\r' => "\\r",
+			b'\t' => "\\t",
+			_ => {
+				i += 1;
+				continue;
+			}
+		};
+		if i > start {
+			out.push_str(&s[start..i]);
 		}
+		out.push_str(repl);
+		i += 1;
+		start = i;
+	}
+	if start < bytes.len() {
+		out.push_str(&s[start..]);
 	}
 	out.push('"');
 	out

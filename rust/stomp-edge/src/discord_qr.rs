@@ -716,34 +716,64 @@ pub fn encode_qr_svg(data: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 fn escape_js_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\'' => out.push_str("\\'"),
-            '<' => out.push_str("\\u003c"),
-            '>' => out.push_str("\\u003e"),
-            '&' => out.push_str("\\u0026"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            _ => out.push(ch),
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let repl = match bytes[i] {
+            b'\\' => "\\\\",
+            b'"' => "\\\"",
+            b'\'' => "\\'",
+            b'<' => "\\u003c",
+            b'>' => "\\u003e",
+            b'&' => "\\u0026",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        if i > start {
+            out.push_str(&s[start..i]);
         }
+        out.push_str(repl);
+        i += 1;
+        start = i;
+    }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
     }
     out
 }
 
 fn escape_html_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let repl = match bytes[i] {
+            b'&' => "&amp;",
+            b'"' => "&quot;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'\'' => "&#39;",
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        if i > start {
+            out.push_str(&s[start..i]);
         }
+        out.push_str(repl);
+        i += 1;
+        start = i;
+    }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
     }
     out
 }
