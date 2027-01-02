@@ -322,12 +322,13 @@ export function unrouteCSS(
 			// service worker controls (the token stays after the marker)
 			if (!target.startsWith(prefix) && !blobLoads.has(target)) return match;
 			const markup = quote === '&quot;';
-			let token = markup
-				? inner.replace(
-						/&(?:amp|quot|nbsp|lt|gt);/g,
-						(entity) => ATTRIBUTE_ENTITIES[entity],
-					)
-				: inner;
+			let token =
+				markup && inner.includes('&')
+					? inner.replace(
+							/&(?:amp|quot|nbsp|lt|gt);/g,
+							(entity) => ATTRIBUTE_ENTITIES[entity],
+						)
+					: inner;
 			if (token.includes('\\')) token = token.replace(CSS_ESCAPE_RE, '$1');
 			if (token.includes('%'))
 				try {

@@ -18,7 +18,14 @@ const HTML_ENTITIES: Record<string, string> = Object.assign(
 	},
 );
 const escapeChar = (c: string) => HTML_ENTITIES[c]!;
-const escapeHTML = (text: string) => text.replace(HTML_RE, escapeChar);
+const escapeHTML = (text: string) =>
+	!text.includes('&') &&
+	!text.includes('<') &&
+	!text.includes('>') &&
+	!text.includes('"') &&
+	!text.includes("'")
+		? text
+		: text.replace(HTML_RE, escapeChar);
 
 const FORM_RESPONSE_INIT: ResponseInit = {
 	status: 200,
