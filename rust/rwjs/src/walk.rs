@@ -1068,7 +1068,13 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			return false;
 		}
 		self.early.super_property();
-		let rest = format!(", this, {}, {operate}, ", self.super_arrows());
+		let arrows = self.super_arrows();
+		let mut rest = String::with_capacity(arrows.len() + operate.len() + 12);
+		rest.push_str(", this, ");
+		rest.push_str(&arrows);
+		rest.push_str(", ");
+		rest.push_str(&operate);
+		rest.push_str(", ");
 		if value.is_some() {
 			// (the value is the assignment's last operand)
 			self.wrap(span, String::new(), ")".into());
@@ -1135,7 +1141,11 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		}
 		self.early.super_property();
 		let span = m.span();
-		let rest = format!(", this, {}).value", self.super_arrows());
+		let arrows = self.super_arrows();
+		let mut rest = String::with_capacity(arrows.len() + 15);
+		rest.push_str(", this, ");
+		rest.push_str(&arrows);
+		rest.push_str(").value");
 		let head = self.head(span.start, "sref");
 		match key {
 			SuperKey::Leave => return false,
@@ -1796,7 +1806,13 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// arrow written where the member stood), so it fails as the member's
 	/// would there: silently in sloppy code, with a TypeError in strict code
 	fn member_ref(&mut self, m: Mem<'_, 'a>) {
-		let write = self.setter(|slot, value| format!("{slot} = {value}"));
+		let write = self.setter(|slot, value| {
+			let mut s = String::with_capacity(slot.len() + value.len() + 3);
+			s.push_str(slot);
+			s.push_str(" = ");
+			s.push_str(value);
+			s
+		});
 		let mut seq = self.seq(m.span(), "ref2");
 		self.seq_operand(&mut seq, m.object());
 		self.seq_key(&mut seq, m);
@@ -1899,7 +1915,13 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// that route the temporaries' values
 	fn location_assignments(&mut self, sites: &[(Span, bool)]) -> Vec<String> {
 		let access = self.access();
-		let write = self.setter(|slot, value| format!("{slot} = {value}"));
+		let write = self.setter(|slot, value| {
+			let mut s = String::with_capacity(slot.len() + value.len() + 3);
+			s.push_str(slot);
+			s.push_str(" = ");
+			s.push_str(value);
+			s
+		});
 		let mut assignments = Vec::new();
 		for (index, (span, shorthand)) in sites.iter().enumerate() {
 			let mut temp = String::with_capacity(access.len() + 8);
@@ -2258,7 +2280,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// declaration (or the assignment) it was, from that temporary. The
 	/// statement to put there, the head rewritten.
 	fn head_pattern(&mut self, left: &ForStatementLeft<'a>) -> Option<String> {
-		let temp = format!("{}f", self.access());
+		let access = self.access();
+		let mut temp = String::with_capacity(access.len() + 1);
+		temp.push_str(access);
+		temp.push('f');
 		let mut rests = Vec::new();
 		if let ForStatementLeft::VariableDeclaration(decl) = left {
 			let [declarator] = decl.declarations.as_slice() else {
@@ -2344,8 +2369,15 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			}
 			match body.directives.last() {
 				Some(directive) => {
-					let end = if self.slice(directive.span).ends_with(';') { "" } else { ";" };
-					self.wrap(directive.span, String::new(), format!("{end}{hoisted}"));
+					let after = if self.slice(directive.span).ends_with(';') {
+						hoisted
+					} else {
+						let mut s = String::with_capacity(1 + hoisted.len());
+						s.push(';');
+						s.push_str(&hoisted);
+						s
+					};
+					self.wrap(directive.span, String::new(), after);
 				}
 				None => {
 					let mut open = String::with_capacity(1 + hoisted.len());
@@ -2602,7 +2634,10 @@ impl<'a> Walker<'a, '_, '_> {
 		if let Some(param) = it.param.as_ref().filter(|_| self.rewriting) {
 			let mut rests = Vec::new();
 			if let Some(spec) = self.binding_spec(&param.pattern, &mut rests) {
-				let temp = format!("{}c", self.access());
+				let access = self.access();
+				let mut temp = String::with_capacity(access.len() + 1);
+				temp.push_str(access);
+				temp.push('c');
 				let span = param.pattern.span();
 				let page = self.slice(span);
 				let moved = self.moved_pattern(&param.pattern, &rests);
@@ -3278,14 +3313,32 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		let text = || quote(self.slice(it.span));
 		let source = || quote(self.slice(inner_span(init)));
 		let wrapped = match (&it.id, &spec) {
-			(_, Some(spec)) if iterates(spec) => Some((
-				format!("{}{api}.iter(", self.head(start, "pattern")),
-				format!(", \"array\", {}), {})", source(), spec_text(spec, &|key| quote(key))),
-			)),
-			(_, Some(spec)) => Some((
-				self.head(start, "pattern"),
-				format!(", {}, {})", spec_text(spec, &|key| quote(key)), text()),
-			)),
+			(_, Some(spec)) if iterates(spec) => {
+				let mut head = self.head(start, "pattern");
+				head.reserve(api.len() + 6);
+				head.push_str(api);
+				head.push_str(".iter(");
+				let src = source();
+				let sp = spec_text(spec, &|key| quote(key));
+				let mut tail = String::with_capacity(15 + src.len() + sp.len());
+				tail.push_str(", \"array\", ");
+				tail.push_str(&src);
+				tail.push_str("), ");
+				tail.push_str(&sp);
+				tail.push(')');
+				Some((head, tail))
+			}
+			(_, Some(spec)) => {
+				let sp = spec_text(spec, &|key| quote(key));
+				let t = text();
+				let mut tail = String::with_capacity(5 + sp.len() + t.len());
+				tail.push_str(", ");
+				tail.push_str(&sp);
+				tail.push_str(", ");
+				tail.push_str(&t);
+				tail.push(')');
+				Some((self.head(start, "pattern"), tail))
+			}
 			(BindingPattern::ArrayPattern(_), None) if self.shapes.prints_helper(init) => {
 				let slice = self.slice(inner_span(init));
 				let mut tail = String::with_capacity(slice.len() + 13);

@@ -207,7 +207,11 @@ fn chain(e: &Expression, operator: &str, out: &mut Vec<String>) {
 			out.push(shown(&l.right));
 		}
 		Expression::PrivateInExpression(p) if operator == "in" => {
-			out.push(format!("#{}", p.left.name.as_str()));
+			let name = p.left.name.as_str();
+			let mut s = String::with_capacity(1 + name.len());
+			s.push('#');
+			s.push_str(name);
+			out.push(s);
 			out.push(shown(&p.right));
 		}
 		inner => out.push(shown(inner)),
