@@ -4364,10 +4364,11 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		BigUint64Array: typeof BigUint64Array === 'function' ? BigUint64Array : null,
 		DataView: typeof DataView === 'function' ? DataView : null,
 	};
+	Object.setPrototypeOf(TYPED_CTORS, null);
 	function getViewTag(v) {
 		const tag = Object.prototype.toString.call(v);
 		const name = tag.slice(8, -1);
-		return Object.prototype.hasOwnProperty.call(TYPED_CTORS, name) ? name : 'Uint8Array';
+		return TYPED_CTORS[name] !== undefined ? name : 'Uint8Array';
 	}
 	function isPortLikeValue(v, tag) {
 		if (tag === '[object MessagePort]') return true;
@@ -4587,9 +4588,7 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 			if (kind === 'ab') return base64ToBytes(ref[1]).buffer;
 			if (kind === 'ta') {
 				const bytes = base64ToBytes(ref[2]);
-				const Ctor = Object.prototype.hasOwnProperty.call(TYPED_CTORS, ref[1])
-					? TYPED_CTORS[ref[1]]
-					: undefined;
+				const Ctor = TYPED_CTORS[ref[1]];
 				if (!Ctor) return bytes;
 				if (ref[1] === 'DataView')
 					return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
