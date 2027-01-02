@@ -229,11 +229,17 @@ pub fn general_ready_rule(raw_url: &str) -> Option<&'static ReadyRule> {
 }
 
 pub fn host_matches(pattern: &str, host: &str) -> bool {
-    let p = pattern.to_ascii_lowercase();
-    let h = host.to_ascii_lowercase();
-    match p.strip_prefix("*.") {
-        Some(base) => h == base || h.ends_with(&format!(".{base}")),
-        None => h == p,
+    if let Some(base) = pattern.strip_prefix("*.") {
+        if host.eq_ignore_ascii_case(base) {
+            return true;
+        }
+        let h_len = host.len();
+        let b_len = base.len();
+        h_len > b_len
+            && host.as_bytes()[h_len - b_len - 1] == b'.'
+            && host[h_len - b_len..].eq_ignore_ascii_case(base)
+    } else {
+        host.eq_ignore_ascii_case(pattern)
     }
 }
 
@@ -357,13 +363,11 @@ pub fn ua_class(ua: &str) -> &'static str {
 }
 
 pub fn color_scheme_class(color_scheme: &str) -> &'static str {
-    let l = color_scheme.trim().to_ascii_lowercase();
-    if l == "dark" {
-        "dark"
-    } else if l == "light" {
-        "light"
-    } else {
-        "auto"
+    let s = color_scheme.trim();
+    match s.len() {
+        4 if s.eq_ignore_ascii_case("dark") => "dark",
+        5 if s.eq_ignore_ascii_case("light") => "light",
+        _ => "auto",
     }
 }
 
@@ -395,13 +399,27 @@ pub fn cache_key(
     )
 }
 
-const AUTH_KEY_WORDS: &[&str] = &[
-    "token", "auth", "session", "secret", "password", "nonce", "jwt", "login",
-];
-
 pub fn looks_like_auth_key(key: &str) -> bool {
-    let l = key.to_ascii_lowercase();
-    AUTH_KEY_WORDS.iter().any(|w| l.contains(w))
+    let b = key.as_bytes();
+    let len = b.len();
+    for i in 0..len {
+        let rem = &b[i..];
+        match b[i] | 32 {
+            b't' if rem.len() >= 5 && rem[..5].eq_ignore_ascii_case(b"token") => return true,
+            b'a' if rem.len() >= 4 && rem[..4].eq_ignore_ascii_case(b"auth") => return true,
+            b's' if (rem.len() >= 7 && rem[..7].eq_ignore_ascii_case(b"session"))
+                || (rem.len() >= 6 && rem[..6].eq_ignore_ascii_case(b"secret")) =>
+            {
+                return true;
+            }
+            b'p' if rem.len() >= 8 && rem[..8].eq_ignore_ascii_case(b"password") => return true,
+            b'n' if rem.len() >= 5 && rem[..5].eq_ignore_ascii_case(b"nonce") => return true,
+            b'j' if rem.len() >= 3 && rem[..3].eq_ignore_ascii_case(b"jwt") => return true,
+            b'l' if rem.len() >= 5 && rem[..5].eq_ignore_ascii_case(b"login") => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -780,14 +798,18 @@ fn is_skipped_stylesheet_link(node: &Handle) -> bool {
         return true;
     }
     if let Some(rel) = attr_of(node, "rel") {
-        let lower = rel.to_ascii_lowercase();
-        if lower.split_ascii_whitespace().any(|t| t == "alternate") {
+        if rel
+            .split_ascii_whitespace()
+            .any(|t| t.len() == 9 && t.eq_ignore_ascii_case("alternate"))
+        {
             return true;
         }
     }
     if let Some(media) = attr_of(node, "media") {
-        let m = media.trim().to_ascii_lowercase();
-        if m == "print" || m == "only print" {
+        let m = media.trim();
+        if (m.len() == 5 && m.eq_ignore_ascii_case("print"))
+            || (m.len() == 10 && m.eq_ignore_ascii_case("only print"))
+        {
             return true;
         }
     }
@@ -868,29 +890,30 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
             }
         }
         // Quoted URL items inside `image-set("a.webp" 1x, ...)` / `-webkit-image-set(...)`
-        if (i + 18 <= bytes.len()
+        let fn_len = if i + 18 <= bytes.len()
+            && bytes[i] == b'-'
             && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
-            && is_css_fn_boundary(bytes, i))
-            || (i + 10 <= bytes.len()
-                && (bytes[i] | 32) == b'i'
-                && (bytes[i + 1] | 32) == b'm'
-                && (bytes[i + 2] | 32) == b'a'
-                && (bytes[i + 3] | 32) == b'g'
-                && (bytes[i + 4] | 32) == b'e'
-                && bytes[i + 5] == b'-'
-                && (bytes[i + 6] | 32) == b's'
-                && (bytes[i + 7] | 32) == b'e'
-                && (bytes[i + 8] | 32) == b't'
-                && bytes[i + 9] == b'('
-                && is_css_fn_boundary(bytes, i))
+            && is_css_fn_boundary(bytes, i)
         {
-            let fn_len = if bytes[i..].len() >= 18
-                && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
-            {
-                18
-            } else {
-                10
-            };
+            18
+        } else if i + 10 <= bytes.len()
+            && (bytes[i] | 32) == b'i'
+            && (bytes[i + 1] | 32) == b'm'
+            && (bytes[i + 2] | 32) == b'a'
+            && (bytes[i + 3] | 32) == b'g'
+            && (bytes[i + 4] | 32) == b'e'
+            && bytes[i + 5] == b'-'
+            && (bytes[i + 6] | 32) == b's'
+            && (bytes[i + 7] | 32) == b'e'
+            && (bytes[i + 8] | 32) == b't'
+            && bytes[i + 9] == b'('
+            && is_css_fn_boundary(bytes, i)
+        {
+            10
+        } else {
+            0
+        };
+        if fn_len != 0 {
             let mut j = i + fn_len;
             let mut depth = 1usize;
             while j < bytes.len() && depth > 0 {
@@ -1121,7 +1144,10 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
     walk(&root, &mut |n| {
         if tag_of(n).as_deref() == Some("link")
             && attr_of(n, "rel")
-                .map(|r| r.to_ascii_lowercase().split_ascii_whitespace().any(|t| t == "stylesheet"))
+                .map(|r| {
+                    r.split_ascii_whitespace()
+                        .any(|t| t.len() == 10 && t.eq_ignore_ascii_case("stylesheet"))
+                })
                 .unwrap_or(false)
             && !is_skipped_stylesheet_link(n)
             && attr_of(n, "href").is_some()
@@ -1264,15 +1290,24 @@ pub(crate) fn prepare_bundled_dom(
     walk(&root, &mut |n| match tag_of(n).as_deref() {
         Some("link") if attr_of(n, "href").is_some() => {
             if let Some(rel) = attr_of(n, "rel") {
-                let lower = rel.to_ascii_lowercase();
-                if lower.split_ascii_whitespace().any(|t| t == "stylesheet") {
+                let mut is_style = false;
+                let mut is_icon = false;
+                for t in rel.split_ascii_whitespace() {
+                    match t.len() {
+                        10 if t.eq_ignore_ascii_case("stylesheet") => {
+                            is_style = true;
+                            break;
+                        }
+                        4 if t.eq_ignore_ascii_case("icon") => is_icon = true,
+                        8 if t.eq_ignore_ascii_case("shortcut") => is_icon = true,
+                        _ => {}
+                    }
+                }
+                if is_style {
                     if !is_skipped_stylesheet_link(n) {
                         style_links.push(n.clone());
                     }
-                } else if lower
-                    .split_ascii_whitespace()
-                    .any(|t| t == "icon" || t == "shortcut")
-                {
+                } else if is_icon {
                     icon_links.push(n.clone());
                 }
             }
@@ -1580,15 +1615,21 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         }
         Some("meta") => {
             if let Some(meta_name) = attr_of(n, "name") {
-                let lower = meta_name.trim().to_ascii_lowercase();
-                if lower == "theme-color" && theme_color.is_none() {
+                let name = meta_name.trim();
+                if name.len() == 11
+                    && name.eq_ignore_ascii_case("theme-color")
+                    && theme_color.is_none()
+                {
                     if let Some(c) = attr_of(n, "content") {
                         let trimmed = c.trim();
                         if !trimmed.is_empty() {
                             theme_color = Some(trimmed.to_owned());
                         }
                     }
-                } else if lower == "color-scheme" && color_scheme_meta.is_none() {
+                } else if name.len() == 12
+                    && name.eq_ignore_ascii_case("color-scheme")
+                    && color_scheme_meta.is_none()
+                {
                     if let Some(c) = attr_of(n, "content") {
                         let trimmed = c.trim();
                         if !trimmed.is_empty() {

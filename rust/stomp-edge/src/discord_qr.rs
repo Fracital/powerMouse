@@ -708,12 +708,28 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
             break;
         };
         let pos = i + rel_lt;
-        let is_script = pos + 7 <= bytes.len()
-            && bytes[pos..pos + 7].eq_ignore_ascii_case(b"<script")
-            && bytes.get(pos + 7).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>');
-        let is_style = pos + 6 <= bytes.len()
-            && bytes[pos..pos + 6].eq_ignore_ascii_case(b"<style")
-            && bytes.get(pos + 6).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>');
+        let rem = &bytes[pos..];
+        let mut is_script = false;
+        let mut is_style = false;
+        if rem.len() >= 7 && (rem[1] | 32) == b's' {
+            if rem.len() >= 8
+                && (rem[2] | 32) == b'c'
+                && (rem[3] | 32) == b'r'
+                && (rem[4] | 32) == b'i'
+                && (rem[5] | 32) == b'p'
+                && (rem[6] | 32) == b't'
+                && (rem[7].is_ascii_whitespace() || rem[7] == b'>')
+            {
+                is_script = true;
+            } else if (rem[2] | 32) == b't'
+                && (rem[3] | 32) == b'y'
+                && (rem[4] | 32) == b'l'
+                && (rem[5] | 32) == b'e'
+                && (rem[6].is_ascii_whitespace() || rem[6] == b'>')
+            {
+                is_style = true;
+            }
+        }
         if !is_script && !is_style {
             i = pos + 1;
             continue;

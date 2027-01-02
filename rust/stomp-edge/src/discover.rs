@@ -422,27 +422,70 @@ fn matches_picture_media(media: &str, viewport: ViewportHints) -> bool {
     matches_picture_media_with_scheme(media, viewport, "")
 }
 
+fn image_set_fn_len(bytes: &[u8], i: usize) -> usize {
+    if i + 18 <= bytes.len()
+        && bytes[i] == b'-'
+        && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
+        && is_css_fn_boundary(bytes, i)
+    {
+        18
+    } else if i + 10 <= bytes.len()
+        && (bytes[i] | 32) == b'i'
+        && (bytes[i + 1] | 32) == b'm'
+        && (bytes[i + 2] | 32) == b'a'
+        && (bytes[i + 3] | 32) == b'g'
+        && (bytes[i + 4] | 32) == b'e'
+        && bytes[i + 5] == b'-'
+        && (bytes[i + 6] | 32) == b's'
+        && (bytes[i + 7] | 32) == b'e'
+        && (bytes[i + 8] | 32) == b't'
+        && bytes[i + 9] == b'('
+        && is_css_fn_boundary(bytes, i)
+    {
+        10
+    } else {
+        0
+    }
+}
+
+fn contains_ci_10(hay: &[u8], needle_lower: &[u8; 10]) -> bool {
+    if hay.len() < 10 {
+        return false;
+    }
+    let last = hay.len() - 10;
+    let first = needle_lower[0];
+    for i in 0..=last {
+        if (hay[i] | 32) == first && hay[i..i + 10].eq_ignore_ascii_case(needle_lower) {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_supported_picture_type(mime: &str) -> bool {
-    let t = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    t.is_empty()
-        || matches!(
-            t.as_str(),
-            "image/avif"
-                | "image/webp"
-                | "image/apng"
-                | "image/png"
-                | "image/jpeg"
-                | "image/jpg"
-                | "image/gif"
-                | "image/svg+xml"
-                | "image/bmp"
-                | "image/x-icon"
-        )
+    let t = mime.split_once(';').map_or(mime, |(head, _)| head).trim();
+    match t.len() {
+        0 => true,
+        9 => t.eq_ignore_ascii_case("image/png") || t.eq_ignore_ascii_case("image/jpg") || t.eq_ignore_ascii_case("image/gif") || t.eq_ignore_ascii_case("image/bmp"),
+        10 => {
+            t.eq_ignore_ascii_case("image/avif")
+                || t.eq_ignore_ascii_case("image/webp")
+                || t.eq_ignore_ascii_case("image/apng")
+                || t.eq_ignore_ascii_case("image/jpeg")
+        }
+        12 => t.eq_ignore_ascii_case("image/x-icon"),
+        13 => t.eq_ignore_ascii_case("image/svg+xml"),
+        _ => false,
+    }
 }
 
 fn is_print_media_attr(media: &str) -> bool {
-    let l = media.trim().to_ascii_lowercase();
-    l == "print" || l == "only print"
+    let l = media.trim();
+    match l.len() {
+        5 => l.eq_ignore_ascii_case("print"),
+        10 => l.eq_ignore_ascii_case("only print"),
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1022,50 +1065,87 @@ pub fn discover_html_subresources_with_options(
                 }
             }
             "link" => {
+                const REL_ALTERNATE: u8 = 1 << 0;
+                const REL_STYLESHEET: u8 = 1 << 1;
+                const REL_MODULEPRELOAD: u8 = 1 << 2;
+                const REL_ICON: u8 = 1 << 3;
+                const REL_PRELOAD: u8 = 1 << 4;
                 let attrs = get_attrs(&mut parsed_attrs, attr_slice);
-                let rel = find_attr(attrs, "rel").unwrap_or("").to_ascii_lowercase();
+                let rel = find_attr(attrs, "rel").unwrap_or("");
                 let media = find_attr(attrs, "media").unwrap_or("");
-                let rel_tokens: Vec<&str> = rel.split_whitespace().collect();
-                if rel_tokens.contains(&"alternate") && rel_tokens.contains(&"stylesheet") {
+                let mut rel_bits = 0u8;
+                for tok in rel.split_whitespace() {
+                    match tok.len() {
+                        4 if tok.eq_ignore_ascii_case("icon") => rel_bits |= REL_ICON,
+                        7 if tok.eq_ignore_ascii_case("preload") => rel_bits |= REL_PRELOAD,
+                        8 if tok.eq_ignore_ascii_case("manifest") => rel_bits |= REL_ICON,
+                        9 => {
+                            if tok.eq_ignore_ascii_case("alternate") {
+                                rel_bits |= REL_ALTERNATE;
+                            } else if tok.eq_ignore_ascii_case("mask-icon") {
+                                rel_bits |= REL_ICON;
+                            }
+                        }
+                        10 if tok.eq_ignore_ascii_case("stylesheet") => {
+                            rel_bits |= REL_STYLESHEET;
+                        }
+                        13 if tok.eq_ignore_ascii_case("modulepreload") => {
+                            rel_bits |= REL_MODULEPRELOAD;
+                        }
+                        16 if tok.eq_ignore_ascii_case("apple-touch-icon") => {
+                            rel_bits |= REL_ICON;
+                        }
+                        28 if tok.eq_ignore_ascii_case("apple-touch-icon-precomposed") => {
+                            rel_bits |= REL_ICON;
+                        }
+                        _ => {}
+                    }
+                }
+                if (rel_bits & (REL_ALTERNATE | REL_STYLESHEET))
+                    == (REL_ALTERNATE | REL_STYLESHEET)
+                {
                     continue;
                 }
                 let crossorigin = parse_crossorigin_attr(attrs);
-                let is_module = rel_tokens.contains(&"modulepreload");
+                let is_module = (rel_bits & REL_MODULEPRELOAD) != 0;
                 let href = find_attr(attrs, "href").unwrap_or("");
                 let mut entry_type = None;
                 let mut prio = 2u8;
                 let mut resolved_url: Option<String> = None;
 
-                if rel_tokens.contains(&"stylesheet") {
+                if (rel_bits & REL_STYLESHEET) != 0 {
                     if (flags & FLAG_CSS) != 0 && !is_print_media_attr(media) && !href.is_empty() {
                         entry_type = Some(ENTRY_CSS);
                         prio = 0;
                     }
-                } else if rel_tokens.contains(&"icon")
-                    || rel_tokens.contains(&"mask-icon")
-                    || rel_tokens.contains(&"apple-touch-icon")
-                    || rel_tokens.contains(&"apple-touch-icon-precomposed")
-                    || rel_tokens.contains(&"manifest")
-                {
+                } else if (rel_bits & REL_ICON) != 0 {
                     if (flags & FLAG_ICONS) != 0 && !href.is_empty() {
                         entry_type = Some(ENTRY_ICON);
                         prio = 2;
                     }
-                } else if rel_tokens.contains(&"preload") || is_module {
+                } else if (rel_bits & REL_PRELOAD) != 0 || is_module {
                     // Notice: rel="prefetch" is intentionally excluded from 1-RTT critical bundling.
-                    let as_attr = find_attr(attrs, "as").unwrap_or("").to_ascii_lowercase();
-                    if is_module || as_attr == "script" {
+                    let as_attr = find_attr(attrs, "as").unwrap_or("");
+                    let as_is_script =
+                        as_attr.len() == 6 && as_attr.eq_ignore_ascii_case("script");
+                    let as_is_style =
+                        as_attr.len() == 5 && as_attr.eq_ignore_ascii_case("style");
+                    let as_is_font =
+                        as_attr.len() == 4 && as_attr.eq_ignore_ascii_case("font");
+                    let as_is_image =
+                        as_attr.len() == 5 && as_attr.eq_ignore_ascii_case("image");
+                    if is_module || as_is_script {
                         if (flags & FLAG_JS) != 0 && !href.is_empty() {
                             entry_type = Some(ENTRY_JS);
                             prio = if is_module { 1 } else { 3 };
                         }
-                    } else if as_attr == "style" && (flags & FLAG_CSS) != 0 && !is_print_media_attr(media) && !href.is_empty() {
+                    } else if as_is_style && (flags & FLAG_CSS) != 0 && !is_print_media_attr(media) && !href.is_empty() {
                         entry_type = Some(ENTRY_CSS);
                         prio = 0;
-                    } else if as_attr == "font" && (flags & FLAG_FONTS) != 0 && !href.is_empty() {
+                    } else if as_is_font && (flags & FLAG_FONTS) != 0 && !href.is_empty() {
                         entry_type = Some(ENTRY_FONT);
                         prio = 0;
-                    } else if as_attr == "image" && (flags & FLAG_ICONS) != 0 {
+                    } else if as_is_image && (flags & FLAG_ICONS) != 0 {
                         entry_type = Some(ENTRY_ICON);
                         prio = 2;
                         if let Some(imagesrcset) = find_attr(attrs, "imagesrcset") {
@@ -1107,12 +1187,14 @@ pub fn discover_html_subresources_with_options(
                 if (flags & FLAG_JS) != 0 {
                     let attrs = get_attrs(&mut parsed_attrs, attr_slice);
                     if let Some(src) = find_attr(attrs, "src") {
-                        let script_type = find_attr(attrs, "type").unwrap_or("").to_ascii_lowercase();
-                        let is_module = script_type == "module";
+                        let script_type = find_attr(attrs, "type").unwrap_or("");
+                        let is_module = script_type.len() == 6
+                            && script_type.eq_ignore_ascii_case("module");
+                        let st_bytes = script_type.as_bytes();
                         let executable = script_type.is_empty()
                             || is_module
-                            || script_type.contains("javascript")
-                            || script_type.contains("ecmascript");
+                            || contains_ci_10(st_bytes, b"javascript")
+                            || contains_ci_10(st_bytes, b"ecmascript");
                         if executable {
                             let crossorigin = parse_crossorigin_attr(attrs);
                             if let Some(resolved) = resolve_http_url(&base, src) {
@@ -1210,9 +1292,11 @@ pub fn discover_html_subresources_with_options(
                 if (flags & FLAG_ICONS) != 0 {
                     let attrs = get_attrs(&mut parsed_attrs, attr_slice);
                     let crossorigin = parse_crossorigin_attr(attrs);
-                    let loading = find_attr(attrs, "loading").unwrap_or("").to_ascii_lowercase();
+                    let loading = find_attr(attrs, "loading").unwrap_or("");
+                    let is_lazy =
+                        loading.len() == 4 && loading.eq_ignore_ascii_case("lazy");
                     // Skip img src when an earlier <picture><source> already matched.
-                    if loading != "lazy" && !(in_picture && picture_source_matched) {
+                    if !is_lazy && !(in_picture && picture_source_matched) {
                         let sizes = find_attr(attrs, "sizes");
                         let chosen = find_attr(attrs, "srcset")
                             .and_then(|ss| {
@@ -1853,29 +1937,9 @@ pub fn discover_css_subresources(
                 }
             }
         } else if (flags & (FLAG_ICONS | FLAG_FONTS)) != 0
-            && ((i + 18 <= bytes.len()
-                && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
-                && is_css_fn_boundary(bytes, i))
-                || (i + 10 <= bytes.len()
-                && (bytes[i] | 32) == b'i'
-                && (bytes[i + 1] | 32) == b'm'
-                && (bytes[i + 2] | 32) == b'a'
-                && (bytes[i + 3] | 32) == b'g'
-                && (bytes[i + 4] | 32) == b'e'
-                && bytes[i + 5] == b'-'
-                && (bytes[i + 6] | 32) == b's'
-                && (bytes[i + 7] | 32) == b'e'
-                && (bytes[i + 8] | 32) == b't'
-                && bytes[i + 9] == b'('
-                && is_css_fn_boundary(bytes, i)))
+            && image_set_fn_len(bytes, i) != 0
         {
-            let fn_len = if bytes[i..].len() >= 18
-                && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
-            {
-                18
-            } else {
-                10
-            };
+            let fn_len = image_set_fn_len(bytes, i);
             i = parse_image_set_items(
                 &clean,
                 i + fn_len,
