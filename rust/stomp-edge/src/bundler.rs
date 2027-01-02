@@ -130,14 +130,18 @@ fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
         start = idx + step;
     };
     let rest = &json[pos + need..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
-    let end = after
-        .as_bytes()
-        .iter()
-        .position(|b| !b.is_ascii_digit())
-        .unwrap_or(after.len());
-    after[..end].parse::<u64>().ok()
+    let colon = rest.as_bytes().iter().position(|&b| b == b':')?;
+    let after = rest[colon + 1..].trim_ascii_start().as_bytes();
+    let mut val = 0u64;
+    let mut digits = 0usize;
+    for &b in after {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        val = val.checked_mul(10)?.checked_add((b - b'0') as u64)?;
+        digits += 1;
+    }
+    (digits > 0).then_some(val)
 }
 
 pub trait EdgeCache: Send + Sync {

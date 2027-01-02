@@ -2926,9 +2926,9 @@ fn find_json_field_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> 
                 && bytes[i + 1 + kb.len()] == b'"'
             {
                 let rest = &json[i + need..];
-                let trimmed = rest.trim_start();
+                let trimmed = rest.trim_ascii_start();
                 if let Some(after_colon) = trimmed.strip_prefix(':') {
-                    return Some(after_colon.trim_start());
+                    return Some(after_colon.trim_ascii_start());
                 }
             }
             in_str = true;

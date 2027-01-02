@@ -4325,11 +4325,13 @@ function genericForward(
 			value: string,
 		): RawHeaders => {
 			const targetLen = targetName.length;
+			const c0 = targetName.charCodeAt(0);
 			let firstHit = -1;
 			for (let i = 0; i < headers.length; i++) {
 				const name = headers[i][0];
 				if (
 					name.length === targetLen &&
+					(name.charCodeAt(0) | 32) === c0 &&
 					(name === targetName || name.toLowerCase() === targetName)
 				) {
 					firstHit = i;

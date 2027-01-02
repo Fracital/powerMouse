@@ -562,9 +562,10 @@ fn classify_parse_error(msg: &str, body: &str, err_offset: Option<usize>) -> &'s
 		return "esm-syntax";
 	}
 	// Check if body starts with import/export keyword (when OXC reports a generic syntax error)
-	let trimmed = body.trim_start();
-	if (trimmed.starts_with("export ") || trimmed.starts_with("export{") || trimmed.starts_with("export\t"))
-		|| (trimmed.starts_with("import ") && !trimmed.starts_with("import(") && !trimmed.starts_with("import."))
+	let trimmed = body.trim_ascii_start();
+	let tb = trimmed.as_bytes();
+	if (tb.len() >= 7 && &tb[..6] == b"export" && matches!(tb[6], b' ' | b'{' | b'\t'))
+		|| tb.starts_with(b"import ")
 	{
 		return "esm-syntax";
 	}

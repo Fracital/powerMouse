@@ -536,11 +536,14 @@ function getEntryHeader(
 	lowerName: string,
 ): string | null {
 	let found: string | null = null;
+	const targetLen = lowerName.length;
+	const c0 = lowerName.charCodeAt(0);
 	for (let i = 0; i < headers.length; i++) {
 		const pair = headers[i];
 		const k = pair[0];
 		if (
-			k.length === lowerName.length &&
+			k.length === targetLen &&
+			(k.charCodeAt(0) | 32) === c0 &&
 			(k === lowerName || k.toLowerCase() === lowerName)
 		) {
 			const v = pair[1];

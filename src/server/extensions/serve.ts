@@ -40,11 +40,14 @@ const THEME_ALLOWED_MIME_RE = /^(?:image\/(?!svg)|application\/json)/;
 const noop = () => {};
 
 function header(headers: RawHeaders, name: string): string | null {
+	const nameLen = name.length;
+	const c0 = name.charCodeAt(0);
 	for (let i = 0; i < headers.length; i++) {
 		const entry = headers[i];
 		const key = entry[0];
 		if (
-			key.length === name.length &&
+			key.length === nameLen &&
+			(key.charCodeAt(0) | 32) === c0 &&
 			(key === name || key.toLowerCase() === name)
 		)
 			return entry[1];

@@ -138,7 +138,7 @@ fn find_json_key_value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     };
     let rest = &json[pos + pat_len..];
     let colon = rest.find(':')?;
-    Some(rest[colon + 1..].trim_start())
+    Some(rest[colon + 1..].trim_ascii_start())
 }
 
 fn json_extract_str(json: &str, key: &str) -> Option<String> {

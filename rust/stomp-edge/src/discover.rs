@@ -1923,15 +1923,18 @@ fn current_css_prop(clean: &str, decl_start: usize, pos: usize) -> Option<std::b
 }
 
 fn is_image_css_property(prop: &str) -> bool {
-    prop.starts_with("background")
-        || prop.starts_with("mask")
-        || prop.starts_with("-webkit-mask")
-        || prop == "content"
-        || prop == "list-style-image"
-        || prop == "list-style"
-        || prop == "cursor"
-        || prop.starts_with("--")
-        || prop.starts_with("border-image")
+    let b = prop.as_bytes();
+    let Some(&first) = b.first() else {
+        return false;
+    };
+    match first {
+        b'b' => b.starts_with(b"background") || b.starts_with(b"border-image"),
+        b'm' => b.starts_with(b"mask"),
+        b'-' => b.starts_with(b"--") || b.starts_with(b"-webkit-mask"),
+        b'c' => b == b"content" || b == b"cursor",
+        b'l' => b == b"list-style-image" || b == b"list-style",
+        _ => false,
+    }
 }
 
 fn is_latin_font_face_block(block: &str, url: &str) -> bool {
