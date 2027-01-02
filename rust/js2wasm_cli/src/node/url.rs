@@ -124,45 +124,47 @@ pub fn params_to_string(id: u64) -> String {
 const QUERY_SET: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'#').add(b'<').add(b'>').add(b'&').add(b'=').add(b'+');
 
 pub fn parse_url(raw: &str, base: Option<&str>) -> Result<JsVal, String> {
-	let full = if raw.contains("://") || raw.starts_with("file:") || raw.starts_with("data:") {
-		raw.to_owned()
-	} else if let Some(b) = base {
-		if let Some(scheme_end) = b.find("://") {
-			let after = &b[scheme_end + 3..];
-			let origin_len = scheme_end + 3 + after.find('/').unwrap_or(after.len());
-			if raw.starts_with('/') {
-				let origin = &b[..origin_len];
-				let mut out = String::with_capacity(origin.len() + raw.len());
-				out.push_str(origin);
-				out.push_str(raw);
-				out
+	let full: std::borrow::Cow<'_, str> =
+		if raw.contains("://") || raw.starts_with("file:") || raw.starts_with("data:") {
+			std::borrow::Cow::Borrowed(raw)
+		} else if let Some(b) = base {
+			if let Some(scheme_end) = b.find("://") {
+				let after = &b[scheme_end + 3..];
+				let origin_len = scheme_end + 3 + after.find('/').unwrap_or(after.len());
+				if raw.starts_with('/') {
+					let origin = &b[..origin_len];
+					let mut out = String::with_capacity(origin.len() + raw.len());
+					out.push_str(origin);
+					out.push_str(raw);
+					std::borrow::Cow::Owned(out)
+				} else {
+					let origin = &b[..origin_len];
+					let dir = crate::node::path::dirname(&b[origin_len..]);
+					let dir_t = dir.trim_end_matches('/');
+					let mut out = String::with_capacity(origin.len() + dir_t.len() + 1 + raw.len());
+					out.push_str(origin);
+					out.push_str(dir_t);
+					out.push('/');
+					out.push_str(raw);
+					std::borrow::Cow::Owned(out)
+				}
 			} else {
-				let origin = &b[..origin_len];
-				let dir = crate::node::path::dirname(&b[origin_len..]);
-				let dir_t = dir.trim_end_matches('/');
-				let mut out = String::with_capacity(origin.len() + dir_t.len() + 1 + raw.len());
-				out.push_str(origin);
-				out.push_str(dir_t);
-				out.push('/');
-				out.push_str(raw);
-				out
+				let mut msg = String::with_capacity(29 + b.len());
+				msg.push_str("TypeError: Invalid base URL: ");
+				msg.push_str(b);
+				return Err(msg);
 			}
 		} else {
-			let mut msg = String::with_capacity(29 + b.len());
-			msg.push_str("TypeError: Invalid base URL: ");
-			msg.push_str(b);
+			let mut msg = String::with_capacity(24 + raw.len());
+			msg.push_str("TypeError: Invalid URL: ");
+			msg.push_str(raw);
 			return Err(msg);
-		}
-	} else {
-		let mut msg = String::with_capacity(24 + raw.len());
-		msg.push_str("TypeError: Invalid URL: ");
-		msg.push_str(raw);
-		return Err(msg);
-	};
+		};
 
-	let (without_hash, hash) = match full.find('#') {
-		Some(i) => (&full[..i], full[i..].to_owned()),
-		None => (full.as_str(), String::new()),
+	let full_str = full.as_ref();
+	let (without_hash, hash) = match full_str.find('#') {
+		Some(i) => (&full_str[..i], full_str[i..].to_owned()),
+		None => (full_str, String::new()),
 	};
 	let (without_search, search) = match without_hash.find('?') {
 		Some(i) => (&without_hash[..i], without_hash[i..].to_owned()),
@@ -272,11 +274,31 @@ pub fn file_url_to_path(url: &str) -> Result<String, String> {
 			msg
 		})?;
 	let path = rest.strip_prefix("localhost").unwrap_or(rest);
+	if !path.as_bytes().contains(&b'%') {
+		return Ok(path.to_owned());
+	}
 	Ok(percent_decode_str(path).decode_utf8_lossy().into_owned())
 }
 
 pub fn path_to_file_url(path: &str) -> String {
-	let abs = crate::node::path::resolve(&[path.to_owned()]);
+	let mut abs = if path.starts_with('/') {
+		crate::node::path::normalize(path)
+	} else {
+		let cwd = std::env::current_dir()
+			.map(|d| d.to_string_lossy().into_owned())
+			.unwrap_or_else(|_| "/".to_owned());
+		let mut s = String::with_capacity(cwd.len() + 1 + path.len());
+		s.push_str(&cwd);
+		if !path.is_empty() {
+			s.push('/');
+			s.push_str(path);
+		}
+		crate::node::path::normalize(&s)
+	};
+	if abs.len() > 1 && abs.ends_with('/') {
+		let trimmed = abs.trim_end_matches('/').len();
+		abs.truncate(trimmed.max(1));
+	}
 	let mut out = String::with_capacity(7 + abs.len() + 8);
 	out.push_str("file://");
 	for chunk in utf8_percent_encode(&abs, QUERY_SET) {
