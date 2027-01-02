@@ -2145,7 +2145,27 @@ function isTransparentCssBg(color: string, image: string): boolean {
 	if (!color || color === 'transparent' || color === 'rgba(0, 0, 0, 0)') {
 		return true;
 	}
-	if (color.startsWith('rgb(') && color.indexOf('/') === -1) return false;
+	if (color.charCodeAt(0) === 35) {
+		const len = color.length;
+		if (len === 4 || len === 7) return false;
+		if (len === 5 || len === 9) {
+			const c = color.trim().toLowerCase();
+			if (
+				(len === 5 && c.charCodeAt(4) === 48) ||
+				(len === 9 && c.charCodeAt(7) === 48 && c.charCodeAt(8) === 48)
+			) {
+				return true;
+			}
+			return false;
+		}
+	}
+	if (
+		color.charCodeAt(0) === 114 &&
+		color.startsWith('rgb(') &&
+		color.indexOf('/') === -1
+	) {
+		return false;
+	}
 	const c = color.trim().toLowerCase();
 	if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return true;
 	const slashIdx = c.indexOf('/');
@@ -5305,20 +5325,22 @@ export class ViewportHost {
 			return false;
 		};
 		const styleHeight = readStyleProp('height');
-		const attrHeight = (el.getAttribute?.('height') ?? '').trim().toLowerCase();
-		if (
-			(styleHeight && isZeroDim(styleHeight)) ||
-			(!styleHeight && attrHeight && isZeroDim(attrHeight))
-		) {
-			return 'hidden';
+		if (styleHeight) {
+			if (isZeroDim(styleHeight)) return 'hidden';
+		} else {
+			const rawAttrHeight = el.getAttribute?.('height');
+			if (rawAttrHeight && isZeroDim(rawAttrHeight.trim().toLowerCase())) {
+				return 'hidden';
+			}
 		}
 		const styleWidth = readStyleProp('width');
-		const attrWidth = (el.getAttribute?.('width') ?? '').trim().toLowerCase();
-		if (
-			(styleWidth && isZeroDim(styleWidth)) ||
-			(!styleWidth && attrWidth && isZeroDim(attrWidth))
-		) {
-			return 'hidden';
+		if (styleWidth) {
+			if (isZeroDim(styleWidth)) return 'hidden';
+		} else {
+			const rawAttrWidth = el.getAttribute?.('width');
+			if (rawAttrWidth && isZeroDim(rawAttrWidth.trim().toLowerCase())) {
+				return 'hidden';
+			}
 		}
 
 		if (scrolling === 'yes') return 'scroll';
@@ -9834,16 +9856,27 @@ export class ViewportHost {
 					return false;
 				}
 				if (typeof cur.getAttribute === 'function') {
-					const role = (cur.getAttribute('role') ?? '').trim().toLowerCase();
-					if (
-						role === 'option' ||
-						role === 'listbox' ||
-						role === 'menuitem' ||
-						role === 'menuitemcheckbox' ||
-						role === 'menuitemradio' ||
-						role === 'treeitem'
-					) {
-						return true;
+					const rawRole = cur.getAttribute('role');
+					if (rawRole) {
+						const role =
+							rawRole === 'option' ||
+							rawRole === 'listbox' ||
+							rawRole === 'menuitem' ||
+							rawRole === 'menuitemcheckbox' ||
+							rawRole === 'menuitemradio' ||
+							rawRole === 'treeitem'
+								? rawRole
+								: rawRole.trim().toLowerCase();
+						if (
+							role === 'option' ||
+							role === 'listbox' ||
+							role === 'menuitem' ||
+							role === 'menuitemcheckbox' ||
+							role === 'menuitemradio' ||
+							role === 'treeitem'
+						) {
+							return true;
+						}
 					}
 					if (cur.getAttribute('aria-selected') !== null) {
 						return true;
@@ -9888,15 +9921,29 @@ export class ViewportHost {
 					return;
 				}
 				if (!skipRootFocus && hasGetAttr) {
-					const role = (cur.getAttribute('role') ?? '').trim().toLowerCase();
+					const rawRole = cur.getAttribute('role');
+					if (rawRole) {
+						const role =
+							rawRole === 'button' ||
+							rawRole === 'tab' ||
+							rawRole === 'switch' ||
+							rawRole === 'combobox'
+								? rawRole
+								: rawRole.trim().toLowerCase();
+						if (
+							role === 'button' ||
+							role === 'tab' ||
+							role === 'switch' ||
+							role === 'combobox'
+						) {
+							skipRootFocus = true;
+						}
+					}
 					if (
-						role === 'button' ||
-						role === 'tab' ||
-						role === 'switch' ||
-						role === 'combobox' ||
-						cur.getAttribute('aria-haspopup') !== null ||
-						cur.getAttribute('aria-expanded') !== null ||
-						cur.getAttribute('jsaction') !== null
+						!skipRootFocus &&
+						(cur.getAttribute('aria-haspopup') !== null ||
+							cur.getAttribute('aria-expanded') !== null ||
+							cur.getAttribute('jsaction') !== null)
 					) {
 						skipRootFocus = true;
 					}
@@ -10295,6 +10342,8 @@ export class ViewportHost {
 			if (typeof cur.getAttribute === 'function') {
 				const attr = cur.getAttribute('draggable');
 				if (typeof attr === 'string') {
+					if (attr === 'true') return true;
+					if (attr === 'false') return false;
 					const normalized = attr.trim().toLowerCase();
 					if (normalized === 'true') return true;
 					if (normalized === 'false') return false;

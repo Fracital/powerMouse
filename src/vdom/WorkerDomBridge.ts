@@ -5296,13 +5296,15 @@ export function installWorkerDomGlobals(
 		) {
 			return geom;
 		}
-		const inlineW = node.style.getPropertyValue('width').trim().toLowerCase();
-		const inlineH = node.style.getPropertyValue('height').trim().toLowerCase();
-		if (
-			(inlineW !== '' && !isFullViewportWidth(inlineW)) ||
-			(inlineH !== '' && !isFullViewportHeight(inlineH))
-		) {
-			return geom;
+		const rawInlineW = node.style.getPropertyValue('width');
+		if (rawInlineW !== '' && !isFullViewportWidth(rawInlineW)) {
+			const inlineW = rawInlineW.trim().toLowerCase();
+			if (inlineW !== '' && !isFullViewportWidth(inlineW)) return geom;
+		}
+		const rawInlineH = node.style.getPropertyValue('height');
+		if (rawInlineH !== '' && !isFullViewportHeight(rawInlineH)) {
+			const inlineH = rawInlineH.trim().toLowerCase();
+			if (inlineH !== '' && !isFullViewportHeight(inlineH)) return geom;
 		}
 		if (
 			inlinePos !== 'fixed' &&
@@ -5338,8 +5340,20 @@ export function installWorkerDomGlobals(
 				}
 			}
 			if (!isFixed && !isRootAbs) return geom;
-			wVal = computed.getPropertyValue('width').trim().toLowerCase();
-			hVal = computed.getPropertyValue('height').trim().toLowerCase();
+			const rawWVal = computed.getPropertyValue('width');
+			const rawHVal = computed.getPropertyValue('height');
+			wVal =
+				rawWVal === '' ||
+				isFullViewportWidth(rawWVal) ||
+				rawWVal === 'auto'
+					? rawWVal
+					: rawWVal.trim().toLowerCase();
+			hVal =
+				rawHVal === '' ||
+				isFullViewportHeight(rawHVal) ||
+				rawHVal === 'auto'
+					? rawHVal
+					: rawHVal.trim().toLowerCase();
 		} finally {
 			inFullViewportFallback = false;
 		}

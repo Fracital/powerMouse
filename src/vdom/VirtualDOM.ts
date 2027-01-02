@@ -5820,27 +5820,39 @@ function parseCssLengthPx(
 	nonNegative = false,
 ): number | undefined {
 	if (!raw) return undefined;
-	const trimmed = raw.trim().toLowerCase();
-	if (!trimmed) return undefined;
-	if (trimmed === '0') return 0;
-	let end = trimmed.length;
+	let start = 0;
+	let end = raw.length;
+	while (start < end) {
+		const c = raw.charCodeAt(start);
+		if (c === 32 || (c >= 9 && c <= 13)) start++;
+		else if (c >= 128) return parseCssLengthPx(raw.trim().toLowerCase(), nonNegative);
+		else break;
+	}
+	while (end > start) {
+		const c = raw.charCodeAt(end - 1);
+		if (c === 32 || (c >= 9 && c <= 13)) end--;
+		else if (c >= 128) return parseCssLengthPx(raw.trim().toLowerCase(), nonNegative);
+		else break;
+	}
+	if (start >= end) return undefined;
+	if (end - start === 1 && raw.charCodeAt(start) === 48) return 0;
 	if (
-		end >= 2 &&
-		trimmed.charCodeAt(end - 2) === 112 &&
-		trimmed.charCodeAt(end - 1) === 120
+		end - start >= 2 &&
+		(raw.charCodeAt(end - 2) | 32) === 112 &&
+		(raw.charCodeAt(end - 1) | 32) === 120
 	) {
 		end -= 2;
-		if (end === 0) return undefined;
+		if (end === start) return undefined;
 	}
-	let i = 0;
-	if (trimmed.charCodeAt(0) === 45) {
-		i = 1;
-		if (end === 1) return undefined;
+	let i = start;
+	if (raw.charCodeAt(start) === 45) {
+		i = start + 1;
+		if (i === end) return undefined;
 	}
 	let digits = 0;
 	let seenDot = false;
 	for (; i < end; i++) {
-		const c = trimmed.charCodeAt(i);
+		const c = raw.charCodeAt(i);
 		if (c >= 48 && c <= 57) {
 			digits++;
 		} else if (c === 46 && !seenDot && digits > 0) {
@@ -5851,7 +5863,9 @@ function parseCssLengthPx(
 		}
 	}
 	if (digits === 0) return undefined;
-	const num = Number(end === trimmed.length ? trimmed : trimmed.slice(0, end));
+	const num = Number(
+		start === 0 && end === raw.length ? raw : raw.slice(start, end),
+	);
 	if (!Number.isFinite(num)) return undefined;
 	return nonNegative ? Math.max(0, num) : num;
 }
