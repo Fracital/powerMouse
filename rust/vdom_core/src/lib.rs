@@ -22008,6 +22008,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4076_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4076_4076;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><aside><details name=\"acc4076\"><summary>s4076</summary><p>body</p></details></aside></article>",
+			"<span data-m4076=\"&#xD83D;&#xDE04;&#xEE00;&amp;&lt;&gt;&quot;&apos;\" data-n4076=\"\u{04c0}\u{2a50}\u{1f451}\"></span>",
+			"<template shadowrootmode=\"open\" shadowrootclonable shadowrootserializable><slot name=\"s4076\"></slot></template>",
+			"<svg><g clip-path=\"url(#cp4076)\"><ellipse cx=\"10\" cy=\"10\" rx=\"8\" ry=\"4\"/></g></svg>",
+			"<script>const r4076=\"</script><textarea></textarea>\";</script><style>details{content:\"</style>\"}</style>",
+			"<form novalidate><input type=\"url\" autocomplete=\"url\" spellcheck=\"false\"/></form><title>t4076</title>",
+			"<details name=\"open&#x4076",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
