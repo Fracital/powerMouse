@@ -62,7 +62,15 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		)),
 		"chdir" => {
 			let dir = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			std::env::set_current_dir(&dir).map_err(|e| format!("Error: chdir '{dir}': {e}"))?;
+			std::env::set_current_dir(&dir).map_err(|e| {
+				let es = e.to_string();
+				let mut msg = String::with_capacity(17 + dir.len() + es.len());
+				msg.push_str("Error: chdir '");
+				msg.push_str(&dir);
+				msg.push_str("': ");
+				msg.push_str(&es);
+				msg
+			})?;
 			Ok(JsVal::Undefined)
 		}
 		"env" => Ok(env_object()),
@@ -97,7 +105,26 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"title" => Ok(JsVal::Str("js2wasm".to_owned())),
 		"exit" => {
 			let code = args.first().map(JsVal::as_i64).unwrap_or(0) as i32;
-			Err(format!("__PROCESS_EXIT__:{code}"))
+			let mut msg = String::with_capacity(28);
+			msg.push_str("__PROCESS_EXIT__:");
+			if code < 0 {
+				msg.push('-');
+			}
+			let mut v = code.unsigned_abs();
+			if v == 0 {
+				msg.push('0');
+			} else {
+				let mut buf = [0u8; 10];
+				let mut i = 10usize;
+				while v > 0 {
+					i -= 1;
+					buf[i] = b'0' + (v % 10) as u8;
+					v /= 10;
+				}
+				// SAFETY: buf[i..10] contains only ASCII digits.
+				msg.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..10]) });
+			}
+			Err(msg)
 		}
 		other => Err(super::method_not_a_function("process", other)),
 	}

@@ -79,7 +79,26 @@ pub fn write_heap_snapshot(path: Option<&str>) -> Result<String, String> {
 	});
 	let out_path = path
 		.map(str::to_owned)
-		.unwrap_or_else(|| format!("Heap.{}.heapsnapshot", std::process::id()));
+		.unwrap_or_else(|| {
+			let mut name = String::with_capacity(28);
+			name.push_str("Heap.");
+			let mut v = std::process::id();
+			if v == 0 {
+				name.push('0');
+			} else {
+				let mut buf = [0u8; 10];
+				let mut i = 10usize;
+				while v > 0 {
+					i -= 1;
+					buf[i] = b'0' + (v % 10) as u8;
+					v /= 10;
+				}
+				// SAFETY: buf[i..10] contains only ASCII digits.
+				name.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..10]) });
+			}
+			name.push_str(".heapsnapshot");
+			name
+		});
 	std::fs::write(&out_path, serde_json::to_vec_pretty(&snapshot).unwrap_or_default())
 		.map_err(|e| format!("Error: writeHeapSnapshot '{out_path}': {e}"))?;
 	Ok(out_path)

@@ -185,8 +185,11 @@ export async function extensionCommand(
 
 /** what a context's call is allowed: an extension page all its extension may, a content document its storage */
 type Standing = 'page' | 'content' | null;
+type CachedStanding =
+	| { standing: 'page' }
+	| { standing: 'content'; token: string };
 
-const standings = new Map<string, Standing>();
+const standings = new Map<string, CachedStanding>();
 
 async function standingOf(
 	registry: ExtensionRegistry,
@@ -198,9 +201,17 @@ async function standingOf(
 	const key = `${id}|${client}`;
 	const kept = standings.get(key);
 	if (kept) {
-		standings.delete(key);
-		standings.set(key, kept);
-		return kept;
+		if (kept.standing === 'page') {
+			standings.delete(key);
+			standings.set(key, kept);
+			return 'page';
+		}
+		if (typeof token === 'string' && token === kept.token) {
+			standings.delete(key);
+			standings.set(key, kept);
+			return 'content';
+		}
+		return null;
 	}
 	let standing: Standing = null;
 	const found = client ? await self.clients.get(client) : undefined;
@@ -211,14 +222,16 @@ async function standingOf(
 		token === (await documentToken(id, client))
 	)
 		standing = 'content';
-	if (standing) {
-		standings.set(key, standing);
-		if (standings.size > 2048) {
-			let removed = 0;
-			for (const oldest of standings.keys()) {
-				standings.delete(oldest);
-				if (++removed >= 256) break;
-			}
+	if (standing === 'page') {
+		standings.set(key, { standing: 'page' });
+	} else if (standing === 'content' && typeof token === 'string') {
+		standings.set(key, { standing: 'content', token });
+	}
+	if (standing && standings.size > 2048) {
+		let removed = 0;
+		for (const oldest of standings.keys()) {
+			standings.delete(oldest);
+			if (++removed >= 256) break;
 		}
 	}
 	return standing;

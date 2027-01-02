@@ -74,6 +74,40 @@ pub fn decode_chunked(mut input: &[u8]) -> Vec<u8> {
 	out
 }
 
+fn push_u16_dec(out: &mut String, mut v: u16) {
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 5];
+	let mut i = 5usize;
+	while v > 0 {
+		i -= 1;
+		buf[i] = b'0' + (v % 10) as u8;
+		v /= 10;
+	}
+	// SAFETY: buf[i..5] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..5]) });
+}
+
+fn err_prefixed(prefix: &str, e: impl std::fmt::Display) -> String {
+	let es = e.to_string();
+	let mut msg = String::with_capacity(prefix.len() + es.len());
+	msg.push_str(prefix);
+	msg.push_str(&es);
+	msg
+}
+
+fn err_listen(bind_addr: &str, e: &std::io::Error) -> String {
+	let es = e.to_string();
+	let mut msg = String::with_capacity(16 + bind_addr.len() + es.len());
+	msg.push_str("Error: listen ");
+	msg.push_str(bind_addr);
+	msg.push_str(": ");
+	msg.push_str(&es);
+	msg
+}
+
 pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 	let parsed = crate::node::url::parse_url(url_str, None)?;
 	let host = parsed.get("hostname").as_str_lossy();
@@ -81,8 +115,17 @@ pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 	let port_num: u16 = if port.is_empty() { 80 } else { port.parse().unwrap_or(80) };
 	let pathname = parsed.get("pathname").as_str_lossy();
 	let search = parsed.get("search").as_str_lossy();
-	let mut stream = TcpStream::connect((host.as_str(), port_num))
-		.map_err(|e| format!("Error: connect {host}:{port_num}: {e}"))?;
+	let mut stream = TcpStream::connect((host.as_str(), port_num)).map_err(|e| {
+		let es = e.to_string();
+		let mut msg = String::with_capacity(23 + host.len() + es.len());
+		msg.push_str("Error: connect ");
+		msg.push_str(&host);
+		msg.push(':');
+		push_u16_dec(&mut msg, port_num);
+		msg.push_str(": ");
+		msg.push_str(&es);
+		msg
+	})?;
 	let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
 	let mut req = String::with_capacity(64 + method.len() + pathname.len() + search.len() + host.len());
 	req.push_str(method);
@@ -94,11 +137,11 @@ pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 	req.push_str("\r\nConnection: close\r\nUser-Agent: js2wasm\r\n\r\n");
 	stream
 		.write_all(req.as_bytes())
-		.map_err(|e| format!("Error: write request: {e}"))?;
+		.map_err(|e| err_prefixed("Error: write request: ", e))?;
 	let mut raw = Vec::new();
 	stream
 		.read_to_end(&mut raw)
-		.map_err(|e| format!("Error: read response: {e}"))?;
+		.map_err(|e| err_prefixed("Error: read response: ", e))?;
 	let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
 	let head = String::from_utf8_lossy(&raw[..split]).into_owned();
 	let raw_body = if split + 4 <= raw.len() { &raw[split + 4..] } else { &[] };
@@ -155,15 +198,14 @@ pub fn serve_once<F>(bind_addr: &str, handler: F) -> Result<String, String>
 where
 	F: FnOnce(&str, &str) -> (u16, String),
 {
-	let listener = TcpListener::bind(bind_addr)
-		.map_err(|e| format!("Error: listen {bind_addr}: {e}"))?;
+	let listener = TcpListener::bind(bind_addr).map_err(|e| err_listen(bind_addr, &e))?;
 	let local = listener
 		.local_addr()
-		.map_err(|e| format!("Error: local_addr: {e}"))?;
+		.map_err(|e| err_prefixed("Error: local_addr: ", e))?;
 	let addr = local.to_string();
 	let (mut stream, _) = listener
 		.accept()
-		.map_err(|e| format!("Error: accept: {e}"))?;
+		.map_err(|e| err_prefixed("Error: accept: ", e))?;
 	let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
 	let mut buf = [0u8; 4096];
 	let n = stream.read(&mut buf).unwrap_or(0);
@@ -202,14 +244,13 @@ pub fn start_server_background(
 	use std::sync::Arc;
 	use std::sync::atomic::{AtomicBool, Ordering};
 
-	let listener = TcpListener::bind(bind_addr)
-		.map_err(|e| format!("Error: listen {bind_addr}: {e}"))?;
+	let listener = TcpListener::bind(bind_addr).map_err(|e| err_listen(bind_addr, &e))?;
 	listener
 		.set_nonblocking(true)
-		.map_err(|e| format!("Error: set_nonblocking: {e}"))?;
+		.map_err(|e| err_prefixed("Error: set_nonblocking: ", e))?;
 	let addr = listener
 		.local_addr()
-		.map_err(|e| format!("Error: local_addr: {e}"))?
+		.map_err(|e| err_prefixed("Error: local_addr: ", e))?
 		.to_string();
 	let stop = Arc::new(AtomicBool::new(false));
 	let stop_flag = Arc::clone(&stop);

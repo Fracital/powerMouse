@@ -2284,6 +2284,7 @@ export default class DocumentClient extends Client {
 				!(parent === root
 					? inHead
 					: parentName === 'head' ||
+						parentName === 'HEAD' ||
 						(parentName &&
 							parentName.length === 4 &&
 							parentName.toLowerCase() === 'head'))
@@ -2339,6 +2340,7 @@ export default class DocumentClient extends Client {
 				(parent === root
 					? inHead
 					: parentName === 'head' ||
+						parentName === 'HEAD' ||
 						(parentName &&
 							parentName.length === 4 &&
 							parentName.toLowerCase() === 'head'))
@@ -2396,6 +2398,7 @@ export default class DocumentClient extends Client {
 					const nodeName = node.localName;
 					if (
 						nodeName === 'meta' ||
+						nodeName === 'META' ||
 						(nodeName &&
 							nodeName.length === 4 &&
 							nodeName.toLowerCase() === 'meta')
