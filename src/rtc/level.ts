@@ -52,13 +52,23 @@ export class AudioLevel {
 	}
 }
 
-/** an AudioData's channels, each as its own samples */
+const scratchPlanes: Float32Array[] = [];
+
+/** an AudioData's channels, each as its own samples (reuses scratch buffers) */
 export function channelsOf(data: AudioData): Float32Array[] {
-	const out: Float32Array[] = [];
-	for (let plane = 0; plane < data.numberOfChannels; plane++) {
-		const samples = new Float32Array(data.numberOfFrames);
-		data.copyTo(samples, { planeIndex: plane, format: 'f32-planar' });
-		out.push(samples);
+	const channels = data.numberOfChannels;
+	const frames = data.numberOfFrames;
+	const out: Float32Array[] = new Array(channels);
+	for (let plane = 0; plane < channels; plane++) {
+		let scratch = scratchPlanes[plane];
+		if (!scratch || scratch.length < frames) {
+			scratch = new Float32Array(frames);
+			scratchPlanes[plane] = scratch;
+		}
+		const view =
+			scratch.length === frames ? scratch : scratch.subarray(0, frames);
+		data.copyTo(view, { planeIndex: plane, format: 'f32-planar' });
+		out[plane] = view;
 	}
 	return out;
 }
