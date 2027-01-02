@@ -741,7 +741,7 @@ function readDocument(
 	const session = explicitUrl
 		? new URL(body.url as string, url).href
 		: `${origin.origin}/`;
-	if (new URL(session).protocol !== 'https:')
+	if (!session.startsWith('https://'))
 		throw new Error(
 			`the discovery document names ${session}, not an https: URL`,
 		);

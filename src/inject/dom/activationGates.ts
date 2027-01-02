@@ -247,7 +247,18 @@ function rules(client: DocumentClient, gate: Gate) {
 			// a window or frame named (an existing one natively needs no
 			// activation), and the targets of the document's own: the
 			// browser's
-			if (name !== '' && name.toLowerCase() !== '_blank') return false;
+			if (
+				name !== '' &&
+				name !== '_blank' &&
+				(name.length !== 6 ||
+					(name.charCodeAt(0) !== 95 ||
+						(name.charCodeAt(1) | 32) !== 98 ||
+						(name.charCodeAt(2) | 32) !== 108 ||
+						(name.charCodeAt(3) | 32) !== 97 ||
+						(name.charCodeAt(4) | 32) !== 110 ||
+						(name.charCodeAt(5) | 32) !== 107))
+			)
+				return false;
 			let routable = false;
 			try {
 				if (args[0] !== undefined && String(args[0]) !== '') {

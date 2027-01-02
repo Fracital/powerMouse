@@ -4009,7 +4009,12 @@ export default class WebRTCStack {
 					if (
 						fields.length < 8 ||
 						fields[1] !== '1' ||
-						fields[2].toLowerCase() !== 'udp'
+						(fields[2] !== 'udp' &&
+							fields[2] !== 'UDP' &&
+							(fields[2].length !== 3 ||
+								(fields[2].charCodeAt(0) | 32) !== 117 ||
+								(fields[2].charCodeAt(1) | 32) !== 100 ||
+								(fields[2].charCodeAt(2) | 32) !== 112))
 					)
 						continue;
 					const type = fields[7];

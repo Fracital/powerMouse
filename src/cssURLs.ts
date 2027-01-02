@@ -94,7 +94,7 @@ export const URL_NAME = `${letter('u', '[57]5')}${letter('r', '[57]2')}${letter(
 // failing that, the target runs unquoted to the first `)`.
 const LINE = String.raw`\n\r\u2028\u2029`;
 const RAW_URL = new RegExp(
-	`${URL_NAME}\\s*(?:(['"])((?:\\\\[^${LINE}]|[^\\\\${LINE}])*?)\\1|(.*?))\\s*\\)`,
+	`${URL_NAME}\\s*(?:(['"])((?:\\\\[^${LINE}]|[^\\\\${LINE}])*?)\\1|((?:\\\\[^${LINE}]|[^)\\\\${LINE}])*?))\\s*\\)`,
 	'g',
 );
 const UNESCAPE_TARGET_RE = /\\([^\n\r\u2028\u2029])/g;
@@ -148,10 +148,11 @@ export function rewriteCSSValueURLs(value: string, url: StompURL): string {
 		(match, quote?: string, quoted?: string, bare?: string) => {
 			try {
 				const target = quoted ?? bare!;
-				const routed = originalOf(
-					quote && target.includes('\\') ? unescapeTarget(target) : target,
-				);
-				const original = routed?.url ?? target;
+				const unescaped = target.includes('\\')
+					? unescapeTarget(target)
+					: target;
+				const routed = originalOf(unescaped);
+				const original = routed?.url ?? (quote ? target : unescaped);
 				if (isLocalURL(original)) return match;
 				if (LEADING_DATA_RE.test(original))
 					return routed ? routed.token : match;

@@ -683,7 +683,14 @@ export function calledNavigation(
 				]) as Element | null) ?? document.getElementsByName(name)[0])
 			: null;
 		if (target) target.scrollIntoView();
-		else if (name === '' || name.toLowerCase() === 'top')
+		else if (
+			name === '' ||
+			name === 'top' ||
+			(name.length === 3 &&
+				(name.charCodeAt(0) | 32) === 116 &&
+				(name.charCodeAt(1) | 32) === 111 &&
+				(name.charCodeAt(2) | 32) === 112)
+		)
 			Reflect.apply(natives.scrollTo, global, [0, 0]);
 	};
 	/** scroll to the fragment of the document's URL, or to its top without one */

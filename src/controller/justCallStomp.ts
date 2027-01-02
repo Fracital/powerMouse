@@ -1564,7 +1564,12 @@ export class CalledFrame {
 		let shown = url;
 		if (got?.url) {
 			const after = new URL(got.url);
-			if (!after.hash) after.hash = new URL(url).hash;
+			if (!after.hash) {
+				const hashAt = url.indexOf('#');
+				if (hashAt !== -1 && hashAt + 1 < url.length) {
+					after.hash = url.slice(hashAt);
+				}
+			}
 			shown = after.href;
 			// the referrer of its navigations is the route it ended at, on the
 			// origin it is shown from

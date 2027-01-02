@@ -297,8 +297,16 @@ export function refusedTrustedPolicy(
 		let allowed = false;
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i];
-			if (token.startsWith("'")) {
-				if (token.toLowerCase() === "'none'") {
+			if (token.charCodeAt(0) === 39) {
+				if (
+					token.length === 6 &&
+					(token === "'none'" ||
+						((token.charCodeAt(1) | 32) === 110 &&
+							(token.charCodeAt(2) | 32) === 111 &&
+							(token.charCodeAt(3) | 32) === 110 &&
+							(token.charCodeAt(4) | 32) === 101 &&
+							token.charCodeAt(5) === 39))
+				) {
 					none = true;
 					break;
 				}
@@ -318,8 +326,26 @@ export function refusedTrustedPolicy(
 			for (let i = 0; i < tokens.length; i++) {
 				const token = tokens[i];
 				if (
-					token.startsWith("'") &&
-					token.toLowerCase() === "'allow-duplicates'"
+					token.charCodeAt(0) === 39 &&
+					token.length === 18 &&
+					(token === "'allow-duplicates'" ||
+						((token.charCodeAt(1) | 32) === 97 &&
+							(token.charCodeAt(2) | 32) === 108 &&
+							(token.charCodeAt(3) | 32) === 108 &&
+							(token.charCodeAt(4) | 32) === 111 &&
+							(token.charCodeAt(5) | 32) === 119 &&
+							token.charCodeAt(6) === 45 &&
+							(token.charCodeAt(7) | 32) === 100 &&
+							(token.charCodeAt(8) | 32) === 117 &&
+							(token.charCodeAt(9) | 32) === 112 &&
+							(token.charCodeAt(10) | 32) === 108 &&
+							(token.charCodeAt(11) | 32) === 105 &&
+							(token.charCodeAt(12) | 32) === 99 &&
+							(token.charCodeAt(13) | 32) === 97 &&
+							(token.charCodeAt(14) | 32) === 116 &&
+							(token.charCodeAt(15) | 32) === 101 &&
+							(token.charCodeAt(16) | 32) === 115 &&
+							token.charCodeAt(17) === 39))
 				) {
 					allowDuplicates = true;
 					break;
