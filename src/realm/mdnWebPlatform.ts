@@ -1754,6 +1754,8 @@ export interface VirtualBlobPropertyBag {
 	endings?: 'transparent' | 'native';
 }
 
+const BLOB_CRLF_RE = /\r\n|\r/g;
+
 export class VirtualBlob {
 	readonly #bytes: Uint8Array;
 	readonly #type: string;
@@ -1781,7 +1783,7 @@ export class VirtualBlob {
 			} else {
 				let str = String(part);
 				if (endings === 'native' && str.includes('\r')) {
-					str = str.replace(/\r\n|\r/g, '\n');
+					str = str.replace(BLOB_CRLF_RE, '\n');
 				}
 				chunks.push(encodeUtf8(str));
 			}

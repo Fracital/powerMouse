@@ -12,7 +12,6 @@ const CRX_MAGIC_BYTES = encoder.encode('Cr24');
 const SIGNATURE_CONTEXT_BYTES = encoder.encode('CRX3 SignedData\x00');
 const PEM_HEADER_RE = /-----(BEGIN|END) [A-Z0-9 ]+-----/g;
 const WS_RE = /\s+/g;
-const B64_CHUNK_RE = /.{1,64}/g;
 
 // ---- the zip ---------------------------------------------------------------
 
@@ -146,9 +145,9 @@ function u32(value: number): Uint8Array {
 const base64 = (bytes: Uint8Array): string => encodeBase64(bytes);
 
 function pem(der: Uint8Array): string {
-	const lines = base64(der).match(B64_CHUNK_RE) ?? [];
-	let body = lines.length ? lines[0] : '';
-	for (let i = 1; i < lines.length; i++) body += '\n' + lines[i];
+	const b64 = base64(der);
+	let body = b64.slice(0, 64);
+	for (let i = 64; i < b64.length; i += 64) body += '\n' + b64.slice(i, i + 64);
 	return `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`;
 }
 

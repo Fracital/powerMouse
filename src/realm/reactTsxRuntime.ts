@@ -2699,7 +2699,7 @@ class TsxTransformer {
 	}
 
 	private stripCommentsOnly(code: string): string {
-		if (code.indexOf('/') === -1) return code;
+		if (code.indexOf('/*') === -1 && code.indexOf('//') === -1) return code;
 		return code.replace(STRIP_COMMENTS_RE, '');
 	}
 
