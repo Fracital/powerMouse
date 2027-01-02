@@ -22168,6 +22168,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4106_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4106_4106;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><aside><nav><template shadowrootmode=\"closed\" shadowrootdelegatesfocus><slot name=\"s4106\"></slot></template></nav></aside></article>",
+			"<code data-m4106=\"&#xD83D;&#xDE00;&#xF300;&amp;&lt;&gt;&quot;&apos;\" data-n4106=\"\u{0510}\u{2aa0}\u{1f500}\">4106</code>",
+			"<table cellspacing=\"0\" cellpadding=\"0\"><tbody><tr><td headers=\"h1\">cell</td></tr></tbody></table>",
+			"<svg><g opacity=\"0.8\"><rect x=\"2\" y=\"2\" width=\"12\" height=\"12\" rx=\"2\"/></g></svg>",
+			"<script>const r4106=\"</script><style></style>\";</script><style>table{content:\"</style>\"}</style>",
+			"<details><summary>s4106</summary><p>p</p></details><title>t4106</title>",
+			"<td headers=\"open&#x4106",
+			"</tbody",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
