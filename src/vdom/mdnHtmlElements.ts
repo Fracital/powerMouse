@@ -1437,9 +1437,10 @@ export class VirtualHTMLElement extends VirtualElement {
 	get draggable(): boolean {
 		const raw = this.getAttribute('draggable');
 		if (raw !== null) {
-			const lower = raw.toLowerCase();
-			if (lower === 'true') return true;
-			if (lower === 'false') return false;
+			if (raw === 'true') return true;
+			if (raw === 'false') return false;
+			if (raw.length === 4 && raw.toLowerCase() === 'true') return true;
+			if (raw.length === 5 && raw.toLowerCase() === 'false') return false;
 		}
 		if (this.localName === 'img') return true;
 		if (this.localName === 'a' && this.hasAttribute('href')) return true;
@@ -1453,10 +1454,14 @@ export class VirtualHTMLElement extends VirtualElement {
 	get contentEditable(): string {
 		const raw = this.getAttribute('contenteditable');
 		if (raw === null) return 'inherit';
-		const lower = raw.toLowerCase();
-		if (lower === '' || lower === 'true') return 'true';
-		if (lower === 'false') return 'false';
-		if (lower === 'plaintext-only') return 'plaintext-only';
+		if (raw === '' || raw === 'true') return 'true';
+		if (raw === 'false') return 'false';
+		if (raw === 'plaintext-only') return 'plaintext-only';
+		const len = raw.length;
+		if (len === 4 && raw.toLowerCase() === 'true') return 'true';
+		if (len === 5 && raw.toLowerCase() === 'false') return 'false';
+		if (len === 14 && raw.toLowerCase() === 'plaintext-only')
+			return 'plaintext-only';
 		return 'inherit';
 	}
 
