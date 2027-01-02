@@ -190,13 +190,23 @@ interface BridgeMessage {
 
 export class Stack {
 	#exports: StackExports;
+	#memBuf: ArrayBufferLike | null = null;
+	#memU8: Uint8Array | null = null;
 	constructor(instance: WebAssembly.Instance) {
 		this.#exports = instance.exports as unknown as StackExports;
 		this.#exports._initialize?.();
 	}
+	#mem(): Uint8Array {
+		const buf = this.#exports.memory.buffer;
+		if (buf !== this.#memBuf || !this.#memU8) {
+			this.#memBuf = buf;
+			this.#memU8 = new Uint8Array(buf);
+		}
+		return this.#memU8;
+	}
 	#give(bytes: Uint8Array): [number, number] {
 		const ptr = this.#exports.a(bytes.length);
-		new Uint8Array(this.#exports.memory.buffer, ptr, bytes.length).set(bytes);
+		this.#mem().set(bytes, ptr);
 		return [ptr, bytes.length];
 	}
 	create(config: Record<string, string | number>): number {

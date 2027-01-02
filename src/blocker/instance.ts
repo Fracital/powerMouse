@@ -82,15 +82,32 @@ export class BlockerInstance {
 	}
 	/** the operation `flags` names on `input`; its status and, when 0, its output */
 	call(input: Uint8Array | string, flags: number): number {
-		const bytes =
-			typeof input === 'string'
-				? input
-					? encoder.encode(input)
-					: EMPTY_BYTES
-				: input;
-		const ptr = this.#exports.a(bytes.length);
-		if (bytes.length) this.#mem().set(bytes, ptr);
-		return this.#exports.r(ptr, bytes.length, flags);
+		if (typeof input === 'string') {
+			const len = input.length;
+			if (len === 0) {
+				const ptr = this.#exports.a(0);
+				return this.#exports.r(ptr, 0, flags);
+			}
+			const ptr = this.#exports.a(len);
+			const mem = this.#mem();
+			let ascii = true;
+			for (let i = 0; i < len; i++) {
+				const c = input.charCodeAt(i);
+				if (c > 127) {
+					ascii = false;
+					break;
+				}
+				mem[ptr + i] = c;
+			}
+			if (ascii) return this.#exports.r(ptr, len, flags);
+			const bytes = encoder.encode(input);
+			const utf8Ptr = this.#exports.a(bytes.length);
+			this.#mem().set(bytes, utf8Ptr);
+			return this.#exports.r(utf8Ptr, bytes.length, flags);
+		}
+		const ptr = this.#exports.a(input.length);
+		if (input.length) this.#mem().set(input, ptr);
+		return this.#exports.r(ptr, input.length, flags);
 	}
 	/** the last call's output, as text */
 	text(): string {

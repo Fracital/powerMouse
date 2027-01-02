@@ -94,6 +94,16 @@ export function createDirectSyncRewriter(
 	let modInst: DirectWasmExports | null = null;
 	let scanInst: DirectWasmExports | null = null;
 	let activeImportRouter: ((specifier: string) => string | null) | null = null;
+	let cachedBuf: ArrayBufferLike | null = null;
+	let cachedU8: Uint8Array | null = null;
+	const memView = (memory: WebAssembly.Memory): Uint8Array => {
+		const buf = memory.buffer;
+		if (buf !== cachedBuf || !cachedU8) {
+			cachedBuf = buf;
+			cachedU8 = new Uint8Array(buf);
+		}
+		return cachedU8;
+	};
 
 	const instantiate = (cfg: Uint8Array): DirectWasmExports => {
 		let ref: DirectWasmExports | null = null;
@@ -107,7 +117,7 @@ export function createDirectSyncRewriter(
 					if (mapped === null) return -1;
 					const out = enc.encode(mapped);
 					if (out.byteLength > IMPORT_SCRATCH_MAX) return -1;
-					new Uint8Array(ref.memory.buffer, ref.jb(), out.byteLength).set(out);
+					memView(ref.memory).set(out, ref.jb());
 					return out.byteLength;
 				},
 				s: () => -1,
@@ -116,7 +126,7 @@ export function createDirectSyncRewriter(
 		ref = raw;
 		if (raw.jc) {
 			const p = raw.a(cfg.byteLength);
-			new Uint8Array(raw.memory.buffer, p, cfg.byteLength).set(cfg);
+			memView(raw.memory).set(cfg, p);
 			raw.jc(p, cfg.byteLength);
 		}
 		return raw;
@@ -129,7 +139,7 @@ export function createDirectSyncRewriter(
 	): string => {
 		const input = enc.encode(code);
 		const p = wasm.a(input.byteLength);
-		new Uint8Array(wasm.memory.buffer, p, input.byteLength).set(input);
+		memView(wasm.memory).set(input, p);
 		const status = wasm.jr(p, input.byteLength, isModule ? FLAG_MODULE : 0);
 		if (status === 0) {
 			return dec.decode(

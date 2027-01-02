@@ -424,6 +424,17 @@ function unboxWasmValToJs(
 	}
 }
 
+let cachedMemBuf: ArrayBufferLike | null = null;
+let cachedMemU8: Uint8Array | null = null;
+function cachedMemoryU8(memory: WebAssembly.Memory): Uint8Array {
+	const buf = memory.buffer;
+	if (buf !== cachedMemBuf || !cachedMemU8) {
+		cachedMemBuf = buf;
+		cachedMemU8 = new Uint8Array(buf);
+	}
+	return cachedMemU8;
+}
+
 function boxJsValToWasm(val: unknown, exports: WasmRuntimeExports): bigint {
 	if (val === undefined) return VAL_UNDEF;
 	if (val === null) return VAL_NULL;
@@ -435,7 +446,7 @@ function boxJsValToWasm(val: unknown, exports: WasmRuntimeExports): bigint {
 	if (typeof val === 'string') {
 		const utf8 = textEncoder.encode(val);
 		const ptr = exports.__vdom_alloc_str(utf8.byteLength);
-		new Uint8Array(exports.memory.buffer, ptr + 8, utf8.byteLength).set(utf8);
+		cachedMemoryU8(exports.memory).set(utf8, ptr + 8);
 		return (BigInt(TAG_HI_STR) << 32n) | BigInt(ptr >>> 0);
 	}
 	if (val instanceof VirtualNode) {
@@ -565,8 +576,9 @@ export function createVirtualDomWasmHost(
 							return utf8.byteLength;
 						}
 						const n = Math.min(utf8.byteLength, maxLen);
-						new Uint8Array(boundExports.memory.buffer, outBufPtr, n).set(
+						cachedMemoryU8(boundExports.memory).set(
 							utf8.subarray(0, n),
+							outBufPtr,
 						);
 						return n;
 					},
@@ -600,8 +612,9 @@ export function createVirtualDomWasmHost(
 							return utf8.byteLength;
 						}
 						const n = Math.min(utf8.byteLength, maxLen);
-						new Uint8Array(boundExports.memory.buffer, outBufPtr, n).set(
+						cachedMemoryU8(boundExports.memory).set(
 							utf8.subarray(0, n),
+							outBufPtr,
 						);
 						return n;
 					},

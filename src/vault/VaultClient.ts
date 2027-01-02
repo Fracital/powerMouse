@@ -79,7 +79,9 @@ const DEFAULT_SETTINGS: VaultSettings = {
 	serverUrl: '/vault',
 };
 
-const HEX_CHARS = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 function randomUuid(): string {
 	if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -89,13 +91,28 @@ function randomUuid(): string {
 	globalThis.crypto.getRandomValues(bytes);
 	bytes[6] = (bytes[6] & 0x0f) | 0x40;
 	bytes[8] = (bytes[8] & 0x3f) | 0x80;
-	let hex = '';
-	for (let i = 0; i < 16; i++) {
-		if (i === 4 || i === 6 || i === 8 || i === 10) hex += '-';
-		const b = bytes[i]!;
-		hex += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
-	}
-	return hex;
+	return (
+		HEX_LUT[bytes[0]!] +
+		HEX_LUT[bytes[1]!] +
+		HEX_LUT[bytes[2]!] +
+		HEX_LUT[bytes[3]!] +
+		'-' +
+		HEX_LUT[bytes[4]!] +
+		HEX_LUT[bytes[5]!] +
+		'-' +
+		HEX_LUT[bytes[6]!] +
+		HEX_LUT[bytes[7]!] +
+		'-' +
+		HEX_LUT[bytes[8]!] +
+		HEX_LUT[bytes[9]!] +
+		'-' +
+		HEX_LUT[bytes[10]!] +
+		HEX_LUT[bytes[11]!] +
+		HEX_LUT[bytes[12]!] +
+		HEX_LUT[bytes[13]!] +
+		HEX_LUT[bytes[14]!] +
+		HEX_LUT[bytes[15]!]
+	);
 }
 
 function normalizeServerUrl(url: string): string {

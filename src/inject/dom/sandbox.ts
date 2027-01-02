@@ -22,15 +22,14 @@ const EMPTY: unknown[] = [];
 const NOSCRIPT_ARG: unknown[] = ['noscript'];
 const JAVASCRIPT_RE = /javascript:/i;
 
-const HEX_CHARS = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 /** 16 random bytes formatted as lowercase hex for CSP script nonces */
 function nonceHex(bytes: Uint8Array): string {
 	let out = '';
-	for (let i = 0; i < bytes.length; i++) {
-		const value = bytes[i];
-		out += HEX_CHARS[value >> 4] + HEX_CHARS[value & 15];
-	}
+	for (let i = 0; i < bytes.length; i++) out += HEX_LUT[bytes[i]];
 	return out;
 }
 
