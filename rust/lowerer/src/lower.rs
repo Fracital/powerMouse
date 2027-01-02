@@ -30409,4 +30409,49 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave4193_async_gen_optchain_nullish_destr_static_err_fuzz() {
+		let mut state: u64 = 0x4193_4193;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let cases = [
+			"const x = a?.b?.c ?? 42; x + 1;",
+			"function f({a = 1, b: [c = 2, ...rest]}) { return a + c + rest.length; }",
+			"class C { static v = 3; #p = 4; m() { return this.#p + C.v; } }",
+			"async function g(p) { const r = await p; return r?.ok ?? false; }",
+			"function* gen(n) { for (let i = 0; i < n; i++) yield i * 2; }",
+			"try { throw new Error('e'); } catch { 0 } finally { 1 }",
+			"const m = { k: 1, get v() { return this.k; } }; m.v;",
+			"const r = (a || b) && (c ?? d);",
+			"let a = 1; a ??= 2; a ||= 3; a &&= 4;",
+			"for (const [k, v] of items) { total += v ?? 0; }",
+		];
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..200 {
+			let base = cases[next_u64() as usize % cases.len()];
+			let src = if i % 10 == 9 {
+				format!("{base} const = ;")
+			} else {
+				format!("/* w4193:{i} */ {base}")
+			};
+			match lower_compartment_script(&src, (i & 1) != 0) {
+				LowerResult::Lowered(out) => {
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
+					lowered += 1;
+				}
+				LowerResult::Bailout(reason) => {
+					assert!(!reason.is_empty(), "empty bailout reason on iter {i}");
+				}
+			}
+			total += 1;
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
