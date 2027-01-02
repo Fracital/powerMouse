@@ -179,6 +179,9 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
 
 function normalizeCrossOrigin(raw: string | null): string | null {
 	if (raw === null) return null;
+	if (raw === '' || raw === 'anonymous') return 'anonymous';
+	if (raw === 'use-credentials') return 'use-credentials';
+	if (raw.length < 15) return 'anonymous';
 	const lower = raw.trim().toLowerCase();
 	if (lower === 'use-credentials') return 'use-credentials';
 	return 'anonymous';
@@ -199,6 +202,9 @@ function isReferrerPolicy(value: string): boolean {
 
 function getReferrerPolicy(raw: string | null): string {
 	if (!raw) return '';
+	const len = raw.length;
+	if (len < 6 || len > 31) return '';
+	if (isReferrerPolicy(raw)) return raw;
 	const lower = asciiLower(raw);
 	return isReferrerPolicy(lower) ? lower : '';
 }
