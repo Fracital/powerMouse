@@ -35,6 +35,8 @@ import { fieldList } from './fieldList';
 const STORE = 'stomp-rewrite-cache';
 const ENCODER = new TextEncoder();
 const EMPTY_BYTES = new Uint8Array();
+// eslint-disable-next-line no-control-regex
+const NON_ASCII_RE = /[^\x00-\x7f]/;
 const LIMIT = 3000;
 const ENTRY_LIMIT = 48 * 1024 * 1024;
 const TOTAL_LIMIT = 512 * 1024 * 1024;
@@ -98,15 +100,7 @@ export class RewriteCache {
 		let joined = parts.length ? parts[0] : '';
 		for (let i = 1; i < parts.length; i++) joined += `\u0000${parts[i]}`;
 		const jLen = joined.length;
-		let ascii = jLen <= 512;
-		if (ascii) {
-			for (let i = 0; i < jLen; i++) {
-				if (joined.charCodeAt(i) >= 0x80) {
-					ascii = false;
-					break;
-				}
-			}
-		}
+		const ascii = jLen <= 4096 && !NON_ASCII_RE.test(joined);
 		let bytes: Uint8Array<ArrayBuffer>;
 		if (body.byteLength <= INLINE_KEY_BODY_LIMIT) {
 			if (ascii) {

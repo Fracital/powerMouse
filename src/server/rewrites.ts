@@ -8957,20 +8957,54 @@ export function registerRewrites(
 	// every visit). A page script's output names the client only where the
 	// body mentions it (the rewriter routes it) and the token never; a
 	// worker's preamble carries the whole config
+	const cacheConfigMemo = new WeakMap<
+		Config,
+		{
+			adblock: boolean | undefined;
+			syncFrozen: boolean | undefined;
+			worker?: string;
+			mentions?: string;
+			plain?: string;
+		}
+	>();
 	const cacheConfig = (
 		config: Config,
 		type: ScriptType,
 		mentions: (name: string) => boolean,
 	) => {
-		if (type === 'worker' || type === 'workerModule')
-			return JSON.stringify(config);
+		let entry = cacheConfigMemo.get(config);
+		if (
+			!entry ||
+			entry.adblock !== config.adblock ||
+			entry.syncFrozen !== config.syncFrozen
+		) {
+			entry = { adblock: config.adblock, syncFrozen: config.syncFrozen };
+			cacheConfigMemo.set(config, entry);
+		}
+		if (type === 'worker' || type === 'workerModule') {
+			if (entry.worker === undefined) entry.worker = JSON.stringify(config);
+			return entry.worker;
+		}
 		const client = config.names?.client;
-		const out: Record<string, unknown> = { ...config };
-		if (!config.syncFrozen) out.lazySources = true;
-		if (client !== undefined && !mentions(client))
-			out.names = { ...config.names, client: undefined };
-		if (config.sites) out.sites = { ...config.sites, token: undefined };
-		return JSON.stringify(out);
+		const hasClient = client !== undefined && mentions(client);
+		if (hasClient) {
+			if (entry.mentions === undefined) {
+				const out: Record<string, unknown> = { ...config };
+				if (!config.syncFrozen) out.lazySources = true;
+				if (config.sites) out.sites = { ...config.sites, token: undefined };
+				entry.mentions = JSON.stringify(out);
+			}
+			return entry.mentions;
+		}
+		if (entry.plain === undefined) {
+			const out: Record<string, unknown> = { ...config };
+			if (!config.syncFrozen) out.lazySources = true;
+			if (client !== undefined)
+				out.names = { ...config.names, client: undefined };
+			if (config.sites) out.sites = { ...config.sites, token: undefined };
+			entry.plain = JSON.stringify(out);
+		}
+		return entry.plain;
 	};
 	// a document's inline scripts and styles, rewritten here (src/prewrite.ts):
 	// the scripts by the rewrite workers, side by side, and kept in the
@@ -9002,6 +9036,7 @@ export function registerRewrites(
 		const handlers = handlerSources(markup);
 		if (!scripts.length && !styles.length && !handlers.length) return null;
 		const rewrites = partition !== null ? rewriter.rewrites : undefined;
+		const urlStr = rewrites ? url.toString() : '';
 		const dispatches: Promise<void>[] = [];
 		const access = helperNames(config).access;
 		// where each script's text starts in the document, as V8 counts a
@@ -9091,7 +9126,7 @@ export function registerRewrites(
 						? await rewrites.key(
 								[
 									CACHE_GENERATION,
-									url.toString(),
+									urlStr,
 									'generic',
 									'handler',
 									cacheConfig(config, 'generic', (name) =>
@@ -9160,7 +9195,7 @@ export function registerRewrites(
 						? await rewrites.key(
 								[
 									CACHE_GENERATION,
-									url.toString(),
+									urlStr,
 									type,
 									'inline',
 									cacheConfig(config, type, (name) => source.includes(name)),
@@ -11280,6 +11315,7 @@ export function registerRewrites(
 			rewriter.blockerAsked = asked;
 			if (next) rewriter.config.adblock = true;
 			else delete rewriter.config.adblock;
+			cacheConfigMemo.delete(rewriter.config);
 			forgetRecentOutputs();
 		},
 		hostReloaded(mode: HostReload) {
