@@ -378,11 +378,25 @@ export interface FrecentSite {
 	visits: number;
 }
 
-const WEB_URL_RE = /^https?:\/\//i;
-const isWebUrl = (url: string) =>
-	url.startsWith('https://') ||
-	url.startsWith('http://') ||
-	(url.length >= 7 && (url.charCodeAt(0) | 32) === 104 && WEB_URL_RE.test(url));
+export function isWebUrl(url: string): boolean {
+	const len = url.length;
+	if (len < 7) return false;
+	if (
+		(url.charCodeAt(0) | 32) !== 104 ||
+		(url.charCodeAt(1) | 32) !== 116 ||
+		(url.charCodeAt(2) | 32) !== 116 ||
+		(url.charCodeAt(3) | 32) !== 112
+	)
+		return false;
+	let i = 4;
+	if ((url.charCodeAt(i) | 32) === 115) i++;
+	return (
+		len >= i + 3 &&
+		url.charCodeAt(i) === 58 &&
+		url.charCodeAt(i + 1) === 47 &&
+		url.charCodeAt(i + 2) === 47
+	);
+}
 
 /** History grouped by page, most frecent first. */
 export function frecentSites(

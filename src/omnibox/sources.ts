@@ -8,6 +8,7 @@ import {
 	canonicalUrl,
 	frecentSites,
 	hostOf,
+	isWebUrl as isWeb,
 	scoreUrl,
 	urlMatch,
 	type FrecentSite,
@@ -31,12 +32,6 @@ export interface OpenTab {
 	/** switch to the tab */
 	activate(): void;
 }
-
-const WEB_URL_RE = /^https?:\/\//i;
-const isWeb = (url: string) =>
-	url.startsWith('https://') ||
-	url.startsWith('http://') ||
-	(url.length >= 7 && (url.charCodeAt(0) | 32) === 104 && WEB_URL_RE.test(url));
 
 /**
  * Only icons this origin serves or holds: a site's own icon address would be

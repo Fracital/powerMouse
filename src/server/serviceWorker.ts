@@ -605,8 +605,32 @@ function registerController(
 	// rpc is created below; requests only arrive once it exists
 	function report(info: RequestInfo) {
 		// a worker's request names the document that made the worker
-		const send = (owner?: string) =>
-			rpc.call('request', owner ? { ...info, owner } : info).catch(() => {});
+		const send = (owner?: string) => {
+			let payload = info;
+			if (owner) {
+				payload = {
+					url: info.url,
+					method: info.method,
+					destination: info.destination,
+					status: info.status,
+					ms: info.ms,
+					cached: info.cached,
+					bytes: info.bytes,
+					owner,
+				};
+				if (info.revalidated !== undefined)
+					payload.revalidated = info.revalidated;
+				if (info.rewriteCache !== undefined)
+					payload.rewriteCache = info.rewriteCache;
+				if (info.rewriteIn !== undefined) payload.rewriteIn = info.rewriteIn;
+				if (info.rewriteBy !== undefined) payload.rewriteBy = info.rewriteBy;
+				if (info.error !== undefined) payload.error = info.error;
+				if (info.kind !== undefined) payload.kind = info.kind;
+				if (info.client !== undefined) payload.client = info.client;
+				if (info.rule !== undefined) payload.rule = info.rule;
+			}
+			rpc.call('request', payload).catch(() => {});
+		};
 		const owner = info.client ? requestOwner(info.client) : undefined;
 		if (owner instanceof Promise) owner.then(send, () => send());
 		else send(owner);

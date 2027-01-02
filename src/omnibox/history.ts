@@ -8,14 +8,8 @@
  * show), and its title comes after its address, so a report of the address
  * the tab's last visit already has updates that visit instead of adding one.
  */
-import { canonicalUrl, type HistoryEntry } from './rank';
+import { canonicalUrl, isWebUrl, type HistoryEntry } from './rank';
 import { safeIcon } from './sources';
-
-const WEB_URL_RE = /^https?:\/\//i;
-const isWebUrl = (url: string) =>
-	url.startsWith('https://') ||
-	url.startsWith('http://') ||
-	(url.length >= 7 && (url.charCodeAt(0) | 32) === 104 && WEB_URL_RE.test(url));
 
 export interface Visit extends HistoryEntry {
 	id: string;
