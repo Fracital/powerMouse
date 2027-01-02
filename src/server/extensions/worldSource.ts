@@ -441,7 +441,16 @@ export function tokenize(source: string): Token[] {
 						tLen >= 2 &&
 						tokens[tLen - 2].kind === 'n'
 					) {
-						const beforeLabel = tLen > 2 ? tokens[tLen - 3] : undefined;
+						let idx = tLen - 3;
+						while (
+							idx >= 1 &&
+							tokens[idx].kind === 'p' &&
+							tokens[idx].text === ':' &&
+							tokens[idx - 1].kind === 'n'
+						) {
+							idx -= 2;
+						}
+						const beforeLabel = idx >= 0 ? tokens[idx] : undefined;
 						isBlock =
 							!beforeLabel ||
 							(beforeLabel.kind === 'p' &&
