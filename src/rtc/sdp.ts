@@ -1072,7 +1072,13 @@ export function offerForStack(
  */
 export function withGroup(sdp: string): string {
 	if (/^a=group:/m.test(sdp) || /^m=\S+ (?!0 )/m.test(sdp)) return sdp;
-	const at = sdp.search(/^m=/m);
+	let at: number;
+	if (sdp.charCodeAt(0) === 109 && sdp.charCodeAt(1) === 61) {
+		at = 0;
+	} else {
+		const nl = sdp.indexOf('\nm=');
+		at = nl === -1 ? -1 : nl + 1;
+	}
 	return at === -1
 		? sdp
 		: `${sdp.slice(0, at)}a=group:BUNDLE${CRLF}${sdp.slice(at)}`;

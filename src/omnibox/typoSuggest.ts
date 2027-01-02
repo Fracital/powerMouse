@@ -198,6 +198,8 @@ export function damerauLevenshtein(a: string, b: string): number {
 	return prev[lb];
 }
 
+const HOST_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+
 function extractHostFromCandidate(entry: string): string | null {
 	const trimmed = entry.trim().toLowerCase();
 	if (!trimmed) return null;
@@ -209,10 +211,27 @@ function extractHostFromCandidate(entry: string): string | null {
 			return null;
 		}
 	}
-	const splitAt = trimmed.search(/[/?#]/);
-	const rawHost = splitAt === -1 ? trimmed : trimmed.slice(0, splitAt);
-	const host = rawHost.startsWith('www.') ? rawHost.slice(4) : rawHost;
-	return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) ? host : null;
+	let splitAt = trimmed.length;
+	for (let i = 0; i < splitAt; i++) {
+		const c = trimmed.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) {
+			splitAt = i;
+			break;
+		}
+	}
+	const start =
+		splitAt >= 4 &&
+		trimmed.charCodeAt(0) === 119 &&
+		trimmed.charCodeAt(1) === 119 &&
+		trimmed.charCodeAt(2) === 119 &&
+		trimmed.charCodeAt(3) === 46
+			? 4
+			: 0;
+	const host =
+		start === 0 && splitAt === trimmed.length
+			? trimmed
+			: trimmed.slice(start, splitAt);
+	return HOST_RE.test(host) ? host : null;
 }
 
 function splitInput(raw: string): {
