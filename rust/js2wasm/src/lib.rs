@@ -35000,4 +35000,58 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4614_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u64 = 0x4614_4614;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let valid_snips = [
+			"function f(n) { let s = 6; for (let i = 0; i < n; i++) s += i + 5; return s; }",
+			"function f(x) { const mul = y => x * (y + 1); return mul(3); }",
+			"function f(a, b) { try { if (b === 0) throw 8; return a / b; } catch (e) { return e; } }",
+			"function f(a) { const [x, y] = a; return (x || 5) + (y || 6); }",
+			"function f(n) { return (n & 7) === 4 ? n + 4614 : n + 8; }",
+			"function f(x) { switch (x % 4) { case 0: return 14; case 1: return 28; case 2: return 42; default: return 56; } }",
+			"function f(n) { let b = 8n; return Number(b + BigInt(n)); }",
+			"function f(n) { let arr = new Int32Array(8); arr[4] = n; return arr[4]; }",
+		];
+		let trunc_snips = [
+			"function f(x) { return x >>",
+			"function f( { if (8) return;",
+			"const a = [1, 4,",
+			"function f() { try { return 8; }",
+		];
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..200usize {
+			let r = next_u64();
+			let src = if i % 8 == 0 {
+				trunc_snips[(i / 8 + (r as usize)) % trunc_snips.len()].to_string()
+			} else {
+				valid_snips[(i + (r as usize)) % valid_snips.len()].to_string()
+			};
+			let name = format!("w4614_{i}");
+			match compile_js_to_wasm(&src, &name) {
+				Ok(out) => {
+					assert!(
+						out.wasm_binary.len() >= 8
+							&& out.wasm_binary[0..8]
+								== [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header on iter {i}"
+					);
+					compiled += 1;
+				}
+				Err(_) => {
+					errors += 1;
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
