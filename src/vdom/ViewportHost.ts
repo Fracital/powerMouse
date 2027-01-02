@@ -2117,7 +2117,7 @@ export class ViewportHost {
 		object,
 		Set<string>
 	>();
-	private readonly pendingShadowSheetRescopes = new Map<number, Set<number>>();
+	private pendingShadowSheetRescopes = new Map<number, Set<number>>();
 	private lastAdoptedSheets: CSSStyleSheet[] | null = null;
 	private lastHostFontCss = '';
 	private lastHostPropertyCss = '';
@@ -2341,22 +2341,19 @@ export class ViewportHost {
 				? performance.now() + 8
 				: 0;
 		if (this.pendingSheetRescopes.size > 0) {
-			const sheetIds = Array.from(this.pendingSheetRescopes);
-			this.pendingSheetRescopes.clear();
-			for (let i = 0; i < sheetIds.length; i++) {
-				const sid = sheetIds[i];
+			const sheetBatch = this.pendingSheetRescopes;
+			this.pendingSheetRescopes = new Set();
+			let hitBudget = false;
+			for (const sid of sheetBatch) {
+				if (hitBudget) {
+					this.pendingSheetRescopes.add(sid);
+					continue;
+				}
 				if (this.rawSheets.has(sid)) {
 					this.rescopeSheet(sid, 0, true);
 				}
-				if (
-					deadline > 0 &&
-					i + 1 < sheetIds.length &&
-					performance.now() >= deadline
-				) {
-					for (let j = i + 1; j < sheetIds.length; j++) {
-						this.pendingSheetRescopes.add(sheetIds[j]);
-					}
-					break;
+				if (deadline > 0 && performance.now() >= deadline) {
+					hitBudget = true;
 				}
 			}
 		}
@@ -2364,14 +2361,22 @@ export class ViewportHost {
 			this.pendingShadowSheetRescopes.size > 0 &&
 			(deadline === 0 || performance.now() < deadline)
 		) {
-			const srEntries = Array.from(this.pendingShadowSheetRescopes.entries());
-			this.pendingShadowSheetRescopes.clear();
-			for (let i = 0; i < srEntries.length; i++) {
-				const [srNodeId, srSheets] = srEntries[i];
+			const srBatch = this.pendingShadowSheetRescopes;
+			this.pendingShadowSheetRescopes = new Map();
+			let hitBudget = false;
+			for (const [srNodeId, srSheets] of srBatch) {
+				if (hitBudget) {
+					let target = this.pendingShadowSheetRescopes.get(srNodeId);
+					if (!target) {
+						target = new Set();
+						this.pendingShadowSheetRescopes.set(srNodeId, target);
+					}
+					for (const sid of srSheets) target.add(sid);
+					continue;
+				}
 				if (!this.nativeShadowRoots.has(srNodeId)) continue;
 				const srMap = this.shadowRootSheets.get(srNodeId);
 				if (!srMap) continue;
-				let hitBudget = false;
 				for (const sid of srSheets) {
 					if (hitBudget) {
 						let rem = this.pendingShadowSheetRescopes.get(srNodeId);
@@ -2389,18 +2394,6 @@ export class ViewportHost {
 					if (deadline > 0 && performance.now() >= deadline) {
 						hitBudget = true;
 					}
-				}
-				if (hitBudget) {
-					for (let j = i + 1; j < srEntries.length; j++) {
-						const [remSrId, remSet] = srEntries[j];
-						let target = this.pendingShadowSheetRescopes.get(remSrId);
-						if (!target) {
-							target = new Set();
-							this.pendingShadowSheetRescopes.set(remSrId, target);
-						}
-						for (const sid of remSet) target.add(sid);
-					}
-					break;
 				}
 			}
 		}
@@ -2430,7 +2423,7 @@ export class ViewportHost {
 	private pendingFrameId: number | null = null;
 	private pendingMoveFrameId: number | null = null;
 	private pendingRescopeFrameId: number | null = null;
-	private readonly pendingSheetRescopes = new Set<number>();
+	private pendingSheetRescopes = new Set<number>();
 	private layoutSyncRanThisFrame = false;
 	private layoutSyncDeferred = false;
 	private layoutSyncThrottleFrameId: number | null = null;
