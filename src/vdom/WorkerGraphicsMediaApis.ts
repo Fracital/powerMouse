@@ -3919,6 +3919,76 @@ const MSE_VIDEO_CODECS_OGG_RE = /^(theora|vp8)$/i;
 const MSE_AUDIO_CODECS_OGG_RE = /^(vorbis|opus|flac)$/i;
 const MSE_AUDIO_CODECS_STANDALONE_RE =
 	/^(mp4a(?:\.[0-9a-f]+)*|aac|mp3|mpeg|flac|opus|pcm)$/i;
+function isMseMp4AudioCodec(codec: string): boolean {
+	return (
+		codec === 'mp4a.40.2' ||
+		codec === 'mp4a.40.5' ||
+		codec === 'mp4a' ||
+		codec === 'aac' ||
+		codec === 'opus' ||
+		codec === 'flac' ||
+		codec === 'mp3' ||
+		MSE_AUDIO_CODECS_MP4_RE.test(codec)
+	);
+}
+function isMseMp4VideoCodec(codec: string): boolean {
+	return (
+		codec === 'avc1.42E01E' ||
+		codec === 'avc1.4d401f' ||
+		codec === 'avc1.64001f' ||
+		codec === 'avc1.640028' ||
+		codec === 'h264' ||
+		codec === 'vp9' ||
+		codec === 'vp09' ||
+		codec === 'av1' ||
+		codec === 'av01' ||
+		MSE_VIDEO_CODECS_MP4_RE.test(codec)
+	);
+}
+function isMseWebmAudioCodec(codec: string): boolean {
+	return (
+		codec === 'opus' ||
+		codec === 'vorbis' ||
+		MSE_AUDIO_CODECS_WEBM_RE.test(codec)
+	);
+}
+function isMseWebmVideoCodec(codec: string): boolean {
+	return (
+		codec === 'vp8' ||
+		codec === 'vp9' ||
+		codec === 'vp09' ||
+		codec === 'av1' ||
+		codec === 'av01' ||
+		MSE_VIDEO_CODECS_WEBM_RE.test(codec)
+	);
+}
+function isMseOggAudioCodec(codec: string): boolean {
+	return (
+		codec === 'vorbis' ||
+		codec === 'opus' ||
+		codec === 'flac' ||
+		MSE_AUDIO_CODECS_OGG_RE.test(codec)
+	);
+}
+function isMseOggVideoCodec(codec: string): boolean {
+	return (
+		codec === 'theora' || codec === 'vp8' || MSE_VIDEO_CODECS_OGG_RE.test(codec)
+	);
+}
+function isMseStandaloneAudioCodec(codec: string): boolean {
+	return (
+		codec === 'mp4a.40.2' ||
+		codec === 'mp4a.40.5' ||
+		codec === 'mp4a' ||
+		codec === 'aac' ||
+		codec === 'mp3' ||
+		codec === 'mpeg' ||
+		codec === 'flac' ||
+		codec === 'opus' ||
+		codec === 'pcm' ||
+		MSE_AUDIO_CODECS_STANDALONE_RE.test(codec)
+	);
+}
 function isMseCodecRequiredContainer(subtype: string): boolean {
 	return subtype === 'mp4' || subtype === 'webm' || subtype === 'ogg';
 }
@@ -4092,29 +4162,23 @@ function isSupportedMseMime(mimeType: string): boolean {
 					if (subtype === 'mp4' || subtype === 'mp2t') {
 						const ok =
 							kind === 'video'
-								? MSE_VIDEO_CODECS_MP4_RE.test(codec) ||
-									MSE_AUDIO_CODECS_MP4_RE.test(codec)
-								: MSE_AUDIO_CODECS_MP4_RE.test(codec);
+								? isMseMp4VideoCodec(codec) || isMseMp4AudioCodec(codec)
+								: isMseMp4AudioCodec(codec);
 						if (!ok) return false;
 					} else if (subtype === 'webm') {
 						const ok =
 							kind === 'video'
-								? MSE_VIDEO_CODECS_WEBM_RE.test(codec) ||
-									MSE_AUDIO_CODECS_WEBM_RE.test(codec)
-								: MSE_AUDIO_CODECS_WEBM_RE.test(codec);
+								? isMseWebmVideoCodec(codec) || isMseWebmAudioCodec(codec)
+								: isMseWebmAudioCodec(codec);
 						if (!ok) return false;
 					} else if (subtype === 'ogg') {
 						const ok =
 							kind === 'video'
-								? MSE_VIDEO_CODECS_OGG_RE.test(codec) ||
-									MSE_AUDIO_CODECS_OGG_RE.test(codec)
-								: MSE_AUDIO_CODECS_OGG_RE.test(codec);
+								? isMseOggVideoCodec(codec) || isMseOggAudioCodec(codec)
+								: isMseOggAudioCodec(codec);
 						if (!ok) return false;
 					} else {
-						if (
-							kind !== 'audio' ||
-							!MSE_AUDIO_CODECS_STANDALONE_RE.test(codec)
-						) {
+						if (kind !== 'audio' || !isMseStandaloneAudioCodec(codec)) {
 							return false;
 						}
 					}
