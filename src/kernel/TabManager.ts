@@ -92,12 +92,13 @@ interface InternalTab {
 }
 
 function escapeHtml(text: string): string {
-	return text
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll('"', '&quot;')
-		.replaceAll("'", '&#39;');
+	let out = text;
+	if (out.includes('&')) out = out.replace(/&/g, '&amp;');
+	if (out.includes('<')) out = out.replace(/</g, '&lt;');
+	if (out.includes('>')) out = out.replace(/>/g, '&gt;');
+	if (out.includes('"')) out = out.replace(/"/g, '&quot;');
+	if (out.includes("'")) out = out.replace(/'/g, '&#39;');
+	return out;
 }
 
 /** Generates the built-in HTML document for stomp://home. */

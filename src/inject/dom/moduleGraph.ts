@@ -265,7 +265,11 @@ function graph(client: DocumentClient) {
 		for (let at = 0; at < members.length; at++) {
 			copies.set(
 				members[at],
-				mint(parts[at + 1].replaceAll('\x01', merged), 'text/javascript'),
+				mint(
+					// eslint-disable-next-line no-control-regex
+					parts[at + 1].replace(/\x01/g, merged),
+					'text/javascript',
+				),
 			);
 		}
 		return true;

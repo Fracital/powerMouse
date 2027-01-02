@@ -3363,7 +3363,7 @@ function badgeColors(
 
 /** a menu item's title as Chrome shows it: `%s` empty, cut at a word to 75 characters, `&&` as `&` */
 function menuTitle(title: string): string {
-	let text = title.includes('%s') ? title.replaceAll('%s', '') : title;
+	let text = title.includes('%s') ? title.replace(/%s/g, '') : title;
 	if (text.length > MENU_TITLE_MAX) {
 		const cut = text.slice(0, MENU_TITLE_MAX - 1);
 		const space = cut.lastIndexOf(' ');

@@ -22,6 +22,8 @@ declare function __stompSwParts(): void;
 const NAME = '\u0002';
 const TEXT = '\u0003';
 const CLOSE = '*\u0001/';
+// eslint-disable-next-line no-control-regex
+const CLOSE_RE = /\*\u0001\//g;
 
 /**
  * The text of the part `name`, as build.js wrote it; read anew at each
@@ -36,5 +38,6 @@ export function swPart(name: string): string {
 	const from = at + mark.length;
 	let to = holder.indexOf(NAME, from);
 	if (to < 0) to = holder.lastIndexOf('*/');
-	return holder.slice(from, to).replaceAll(CLOSE, '*/');
+	const sliced = holder.slice(from, to);
+	return sliced.includes(CLOSE) ? sliced.replace(CLOSE_RE, '*/') : sliced;
 }
