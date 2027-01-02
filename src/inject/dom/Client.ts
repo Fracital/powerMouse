@@ -1733,7 +1733,8 @@ export default class DocumentClient extends Client {
 	#metaTexts(): PolicyText[] {
 		try {
 			const head = this.global.document.head;
-			if (head)
+			if (head) {
+				const contentAttr = `${markerPrefix()}content`;
 				for (const meta of Reflect.apply(nativeQuerySelectorAll, head, [
 					'meta[http-equiv]',
 				]) as Iterable<Element>) {
@@ -1746,12 +1747,13 @@ export default class DocumentClient extends Client {
 					)
 						continue;
 					const content = Reflect.apply(nativeGetAttribute, meta, [
-						`${markerPrefix()}content`,
+						contentAttr,
 					]) as string | null;
 					if (content === null || this.#appliedMetas.has(content)) continue;
 					const made = this.#metaPolicies.get(content);
 					if (made) this.#appliedMetas.set(content, made.texts);
 				}
+			}
 		} catch (error) {
 			// a document being torn down
 		}

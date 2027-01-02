@@ -316,6 +316,36 @@ export function hasValidator(status: number, headers: Headers): boolean {
  * (and 300, 410) no end. `at` is when the response was received, for one
  * without a Date.
  */
+const HTTP_DATE_CACHE_MAX = 256;
+const HTTP_DATE_CACHE = new Map<string, number>();
+
+function isExplicitUtcDate(raw: string): boolean {
+	const len = raw.length;
+	if (len === 0 || len > 64) return false;
+	const c1 = raw.charCodeAt(len - 1) | 32;
+	if (c1 === 122) return true;
+	if (len < 3) return false;
+	const c2 = raw.charCodeAt(len - 2) | 32;
+	const c3 = raw.charCodeAt(len - 3) | 32;
+	return (
+		(c3 === 103 && c2 === 109 && c1 === 116) ||
+		(c3 === 117 && c2 === 116 && c1 === 99)
+	);
+}
+
+function parseHttpDateCached(raw: string): number {
+	if (!isExplicitUtcDate(raw)) return Date.parse(raw);
+	const hit = HTTP_DATE_CACHE.get(raw);
+	if (hit !== undefined) return hit;
+	const parsed = Date.parse(raw);
+	if (HTTP_DATE_CACHE.size >= HTTP_DATE_CACHE_MAX) {
+		const oldest = HTTP_DATE_CACHE.keys().next().value;
+		if (oldest !== undefined) HTTP_DATE_CACHE.delete(oldest);
+	}
+	HTTP_DATE_CACHE.set(raw, parsed);
+	return parsed;
+}
+
 export function freshnessLifetime(
 	headers: Headers,
 	status = 200,
@@ -328,15 +358,17 @@ export function freshnessLifetime(
 	if (expires !== null && (expires === '' || expires === '0' || expires === '-1'))
 		return 0;
 	const rawDate = headers.get('date');
-	const parsedDate = rawDate ? Date.parse(rawDate) : Number.NaN;
+	const parsedDate = rawDate ? parseHttpDateCached(rawDate) : Number.NaN;
 	const date = Number.isNaN(parsedDate) ? at : parsedDate;
 	if (expires !== null) {
-		const until = Date.parse(expires);
+		const until = parseHttpDateCached(expires);
 		return Number.isNaN(until) ? 0 : Math.max(0, (until - date) / 1000);
 	}
 	if (isHeuristic(status)) {
 		const rawModified = headers.get('last-modified');
-		const modified = rawModified ? Date.parse(rawModified) : Number.NaN;
+		const modified = rawModified
+			? parseHttpDateCached(rawModified)
+			: Number.NaN;
 		if (!Number.isNaN(modified) && modified <= date)
 			return (date - modified) / 1000 / 10;
 	}

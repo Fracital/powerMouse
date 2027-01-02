@@ -1016,9 +1016,18 @@ function pageKind(given: RuntimePayload): {
 } {
 	const name = frameName;
 	if (name.startsWith(CONTEXT_NAME_PREFIX)) {
-		const [kind, tab] = name.slice(CONTEXT_NAME_PREFIX.length).split(':');
-		if (kind === 'popup' || kind === 'offscreen' || kind === 'background')
+		const pLen = CONTEXT_NAME_PREFIX.length;
+		const colon = name.indexOf(':', pLen);
+		const kind = colon === -1 ? name.slice(pLen) : name.slice(pLen, colon);
+		if (kind === 'popup' || kind === 'offscreen' || kind === 'background') {
+			if (colon === -1) return { kind, tabId: -1 };
+			const colon2 = name.indexOf(':', colon + 1);
+			const tab =
+				colon2 === -1
+					? name.slice(colon + 1)
+					: name.slice(colon + 1, colon2);
 			return { kind, tabId: tab ? Number(tab) : -1 };
+		}
 	}
 	return { kind: given.page!.kind, tabId: -1 };
 }

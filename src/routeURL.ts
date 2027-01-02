@@ -806,16 +806,7 @@ function isBase64DataUri(attributes: string[]): boolean {
 
 export function parseDataURI(pathname: string): DataURI {
 	const comma = pathname.indexOf(',');
-	if (comma === -1) {
-		const [mime, ...attributes] = pathname.split(';');
-		return {
-			mime: mime ?? '',
-			attributes,
-			data: '',
-		};
-	}
-	const type = pathname.slice(0, comma);
-	let data = pathname.slice(comma + 1);
+	const type = comma === -1 ? pathname : pathname.slice(0, comma);
 	const semi = type.indexOf(';');
 	const mime = semi === -1 ? type : type.slice(0, semi);
 	const attributes: string[] = [];
@@ -825,12 +816,19 @@ export function parseDataURI(pathname: string): DataURI {
 		while (pos <= len) {
 			const next = type.indexOf(';', pos);
 			const end = next === -1 ? len : next;
-			const attr = type.slice(pos, end);
-			attributes.push(attr);
+			attributes.push(type.slice(pos, end));
 			if (next === -1) break;
 			pos = next + 1;
 		}
 	}
+	if (comma === -1) {
+		return {
+			mime,
+			attributes,
+			data: '',
+		};
+	}
+	let data = pathname.slice(comma + 1);
 
 	if (isBase64DataUri(attributes)) {
 		// the bytes are text (a script, a document, a stylesheet) in UTF-8;

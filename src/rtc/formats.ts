@@ -217,41 +217,49 @@ function parseUintSlice(s: string, start: number, end: number): number {
 export function parsePayloads(list: string): Payload[] {
 	if (!list) return [];
 	const out: Payload[] = [];
-	for (const entry of list.split('|')) {
-		if (!entry) continue;
-		const c1 = entry.indexOf(',');
-		if (c1 === -1) {
-			out.push({
-				pt: Number(entry),
-				name: '',
-				clock: 0,
-				channels: 1,
-				parameters: parseParameters(''),
-			});
-			continue;
+	const len = list.length;
+	let pos = 0;
+	while (pos <= len) {
+		const bar = list.indexOf('|', pos);
+		const end = bar === -1 ? len : bar;
+		if (pos < end) {
+			const entry = list.slice(pos, end);
+			const c1 = entry.indexOf(',');
+			if (c1 === -1) {
+				out.push({
+					pt: Number(entry),
+					name: '',
+					clock: 0,
+					channels: 1,
+					parameters: parseParameters(''),
+				});
+			} else {
+				const c2 = entry.indexOf(',', c1 + 1);
+				const c3 = c2 === -1 ? -1 : entry.indexOf(',', c2 + 1);
+				const c4 = c3 === -1 ? -1 : entry.indexOf(',', c3 + 1);
+				const pt = parseUintSlice(entry, 0, c1);
+				const name = entry.slice(c1 + 1, c2 === -1 ? entry.length : c2);
+				const rawClock =
+					c2 === -1
+						? Number.NaN
+						: parseUintSlice(entry, c2 + 1, c3 === -1 ? entry.length : c3);
+				const rawChannels =
+					c3 === -1
+						? Number.NaN
+						: parseUintSlice(entry, c3 + 1, c4 === -1 ? entry.length : c4);
+				const fmtp = c4 === -1 ? '' : entry.slice(c4 + 1);
+				out.push({
+					pt,
+					name,
+					clock: Number.isFinite(rawClock) && rawClock >= 0 ? rawClock : 0,
+					channels:
+						Number.isFinite(rawChannels) && rawChannels > 0 ? rawChannels : 1,
+					parameters: parseParameters(fmtp),
+				});
+			}
 		}
-		const c2 = entry.indexOf(',', c1 + 1);
-		const c3 = c2 === -1 ? -1 : entry.indexOf(',', c2 + 1);
-		const c4 = c3 === -1 ? -1 : entry.indexOf(',', c3 + 1);
-		const pt = parseUintSlice(entry, 0, c1);
-		const name = entry.slice(c1 + 1, c2 === -1 ? entry.length : c2);
-		const rawClock =
-			c2 === -1
-				? Number.NaN
-				: parseUintSlice(entry, c2 + 1, c3 === -1 ? entry.length : c3);
-		const rawChannels =
-			c3 === -1
-				? Number.NaN
-				: parseUintSlice(entry, c3 + 1, c4 === -1 ? entry.length : c4);
-		const fmtp = c4 === -1 ? '' : entry.slice(c4 + 1);
-		out.push({
-			pt,
-			name,
-			clock: Number.isFinite(rawClock) && rawClock >= 0 ? rawClock : 0,
-			channels:
-				Number.isFinite(rawChannels) && rawChannels > 0 ? rawChannels : 1,
-			parameters: parseParameters(fmtp),
-		});
+		if (bar === -1) break;
+		pos = bar + 1;
 	}
 	return out;
 }

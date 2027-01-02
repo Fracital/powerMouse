@@ -27,6 +27,37 @@ function isSignedInt(value: string): boolean {
 	}
 	return true;
 }
+
+const COOKIE_DATE_CACHE_MAX = 256;
+const COOKIE_DATE_CACHE = new Map<string, number>();
+
+function isExplicitUtcDate(raw: string): boolean {
+	const len = raw.length;
+	if (len === 0 || len > 64) return false;
+	const c1 = raw.charCodeAt(len - 1) | 32;
+	if (c1 === 122) return true;
+	if (len < 3) return false;
+	const c2 = raw.charCodeAt(len - 2) | 32;
+	const c3 = raw.charCodeAt(len - 3) | 32;
+	return (
+		(c3 === 103 && c2 === 109 && c1 === 116) ||
+		(c3 === 117 && c2 === 116 && c1 === 99)
+	);
+}
+
+function parseCookieDateCached(raw: string): number {
+	if (!isExplicitUtcDate(raw)) return Date.parse(raw);
+	const hit = COOKIE_DATE_CACHE.get(raw);
+	if (hit !== undefined) return hit;
+	const parsed = Date.parse(raw);
+	if (COOKIE_DATE_CACHE.size >= COOKIE_DATE_CACHE_MAX) {
+		const oldest = COOKIE_DATE_CACHE.keys().next().value;
+		if (oldest !== undefined) COOKIE_DATE_CACHE.delete(oldest);
+	}
+	COOKIE_DATE_CACHE.set(raw, parsed);
+	return parsed;
+}
+
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 function isIpHost(host: string): boolean {
@@ -226,7 +257,7 @@ export class DirectCookieJar {
 					}
 				}
 			} else if (attrKind === 6 && expires === Number.POSITIVE_INFINITY) {
-				const parsed = Date.parse(attrVal);
+				const parsed = parseCookieDateCached(attrVal);
 				if (!Number.isNaN(parsed)) expires = parsed;
 			}
 		}
