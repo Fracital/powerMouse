@@ -4036,7 +4036,22 @@ export default class WebRTCStack {
 					address = '0.0.0.0';
 					port = '9';
 				}
-				out[head] = out[head].replace(/^(m=\S+) \d+/, `$1 ${port}`);
+				const mLine = out[head];
+				if (mLine.startsWith('m=')) {
+					const sp1 = mLine.indexOf(' ', 2);
+					if (sp1 > 2) {
+						let portEnd = sp1 + 1;
+						while (portEnd < mLine.length) {
+							const c = mLine.charCodeAt(portEnd);
+							if (c < 48 || c > 57) break;
+							portEnd++;
+						}
+						if (portEnd > sp1 + 1) {
+							out[head] =
+								mLine.slice(0, sp1 + 1) + port + mLine.slice(portEnd);
+						}
+					}
+				}
 				if (connection !== -1)
 					out[connection] = `c=IN IP${family === 6 ? 6 : 4} ${address}`;
 			}

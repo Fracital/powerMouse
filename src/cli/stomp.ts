@@ -251,14 +251,18 @@ function defaultCliIO(): CliIO {
 			if (proc?.stdout) {
 				proc.stdout.write(text);
 			} else {
-				console.log(text.replace(/\n$/, ''));
+				console.log(
+					text.charCodeAt(text.length - 1) === 10 ? text.slice(0, -1) : text,
+				);
 			}
 		},
 		stderr(text: string) {
 			if (proc?.stderr) {
 				proc.stderr.write(text);
 			} else {
-				console.error(text.replace(/\n$/, ''));
+				console.error(
+					text.charCodeAt(text.length - 1) === 10 ? text.slice(0, -1) : text,
+				);
 			}
 		},
 		cwd() {
@@ -1155,12 +1159,18 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, delay));
 }
 
+function stripTrailingSlashes(url: string): string {
+	let end = url.length;
+	while (end > 0 && url.charCodeAt(end - 1) === 47) end--;
+	return end === url.length ? url : url.slice(0, end);
+}
+
 async function probePowerMouseServer(
 	httpUrl: string,
 	timeoutMs = 800,
 ): Promise<boolean> {
 	if (typeof globalThis.fetch !== 'function') return false;
-	const base = httpUrl.replace(/\/+$/, '');
+	const base = stripTrailingSlashes(httpUrl);
 	const controller =
 		typeof AbortController === 'function' ? new AbortController() : null;
 	const delayMs =
@@ -1326,7 +1336,7 @@ function resolveTargetSpec(
 	buildUrl(serverOrigin: string | null): string;
 } {
 	const normalizedServer = options.serverUrl
-		? options.serverUrl.replace(/\/+$/, '')
+		? stripTrailingSlashes(options.serverUrl)
 		: null;
 	const suffix = options.worker ? '?engine=shadow' : '';
 
@@ -1822,7 +1832,7 @@ async function handleBench(
 		});
 	}
 
-	const baseOrigin = (serverFlag ?? server?.url ?? '').replace(/\/+$/, '');
+	const baseOrigin = stripTrailingSlashes(serverFlag ?? server?.url ?? '');
 	const headless = flags.get('headful') !== true;
 	const samples: WebviewBenchRound[] = [];
 
@@ -1990,7 +2000,7 @@ async function runWebviewSmokeCheck(
 		});
 	}
 
-	const targetUrl = `${(serverFlag ?? server?.url ?? '').replace(/\/+$/, '')}/`;
+	const targetUrl = `${stripTrailingSlashes(serverFlag ?? server?.url ?? '')}/`;
 	const smokeJs = `(async () => {
 		const waitUntil = async (fn, maxMs) => {
 			const deadline = performance.now() + maxMs;

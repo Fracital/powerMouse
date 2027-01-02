@@ -431,13 +431,46 @@ function escapeAttrVal(v: string): string {
 }
 
 function unescapeAttrVal(v: string): string {
-	if (!v.includes('&') || !v.includes(';')) return v;
-	return v
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;/g, "'")
-		.replace(/&lt;/g, '<')
-		.replace(/&gt;/g, '>')
-		.replace(/&amp;/g, '&');
+	let amp = v.indexOf('&');
+	if (amp === -1) return v;
+	const len = v.length;
+	let out = '';
+	let last = 0;
+	while (amp !== -1) {
+		const semi = v.indexOf(';', amp + 1);
+		if (semi === -1) break;
+		const span = semi - amp;
+		let rep = '';
+		if (span === 3) {
+			const c1 = v.charCodeAt(amp + 1);
+			const c2 = v.charCodeAt(amp + 2);
+			if (c1 === 108 && c2 === 116) rep = '<';
+			else if (c1 === 103 && c2 === 116) rep = '>';
+		} else if (span === 4) {
+			const c1 = v.charCodeAt(amp + 1);
+			if (c1 === 97 && v.charCodeAt(amp + 2) === 109 && v.charCodeAt(amp + 3) === 112) {
+				rep = '&';
+			} else if (c1 === 35 && v.charCodeAt(amp + 2) === 51 && v.charCodeAt(amp + 3) === 57) {
+				rep = "'";
+			}
+		} else if (
+			span === 5 &&
+			v.charCodeAt(amp + 1) === 113 &&
+			v.charCodeAt(amp + 2) === 117 &&
+			v.charCodeAt(amp + 3) === 111 &&
+			v.charCodeAt(amp + 4) === 116
+		) {
+			rep = '"';
+		}
+		if (rep) {
+			out += v.slice(last, amp) + rep;
+			last = semi + 1;
+			amp = last < len ? v.indexOf('&', last) : -1;
+		} else {
+			amp = v.indexOf('&', amp + 1);
+		}
+	}
+	return last === 0 ? v : out + v.slice(last);
 }
 
 async function readStreamToBytes(

@@ -39,7 +39,10 @@ const HINT_NAMES = [
  * this table, for a meta's Accept-CH)
  */
 export const HINT_FEATURES: Record<string, string> = Object.fromEntries(
-	HINT_NAMES.map((name) => [name, `ch-${name.replace(/^sec-ch-/, '')}`]),
+	HINT_NAMES.map((name) => [
+		name,
+		`ch-${name.startsWith('sec-ch-') ? name.slice(7) : name}`,
+	]),
 );
 
 /** the hints every request carries unless a policy forbids them */
