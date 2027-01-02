@@ -2872,6 +2872,18 @@ export class Connection {
 				case 'stats': {
 					const rtp = this.#stats.rtp();
 					const transport = this.#stats.report();
+					const media: StatsReply['media'] = new Array(this.#medias.size);
+					let mediaIdx = 0;
+					for (const state of this.#medias.values()) {
+						media[mediaIdx++] = {
+							handle: state.handle,
+							mid: state.mid,
+							direction: state.direction,
+							sent: state.sender?.stats ?? null,
+							received: state.receiver?.stats ?? null,
+							...this.#mediaStats(state, rtp),
+						};
+					}
 					reply({
 						// the transport's: failed once it has no pair left
 						ice:
@@ -2880,14 +2892,7 @@ export class Connection {
 								: 'failed',
 						connection: this.#connectionState,
 						local: this.#shown,
-						media: [...this.#medias.values()].map((state) => ({
-							handle: state.handle,
-							mid: state.mid,
-							direction: state.direction,
-							sent: state.sender?.stats ?? null,
-							received: state.receiver?.stats ?? null,
-							...this.#mediaStats(state, rtp),
-						})),
+						media,
 						transport,
 						ufrag: this.#ufrag,
 						certificate: base64(this.#certificate.certificate),

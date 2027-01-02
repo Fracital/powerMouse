@@ -688,17 +688,20 @@ export class DnrHost {
 		const sorted = Float64Array.from(this.samples.subarray(0, count)).sort();
 		const at = (q: number) =>
 			count ? sorted[Math.min(count - 1, Math.floor(q * count))] : 0;
+		const extensions: DnrStats['extensions'] = new Array(this.extensions.size);
+		let extIdx = 0;
+		for (const id of this.extensions.keys()) {
+			const counts = this.engine.matcherOf(id)?.counts();
+			extensions[extIdx++] = counts
+				? {
+						id,
+						beforeRequest: counts.beforeRequest,
+						headersReceived: counts.headersReceived,
+					}
+				: { id, beforeRequest: 0, headersReceived: 0 };
+		}
 		const out: DnrStats = {
-			extensions: [...this.extensions.keys()].map((id) => {
-				const counts = this.engine.matcherOf(id)?.counts();
-				return counts
-					? {
-							id,
-							beforeRequest: counts.beforeRequest,
-							headersReceived: counts.headersReceived,
-						}
-					: { id, beforeRequest: 0, headersReceived: 0 };
-			}),
+			extensions,
 			lastInstall: this.lastInstall,
 			requests: this.sampled,
 			p50: Math.round(at(0.5) * 100) / 100,
