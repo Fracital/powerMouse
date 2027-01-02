@@ -3266,6 +3266,10 @@ export function createRealmBackend(
 				: transformed,
 			filename,
 		);
+		// Parse-validate during compileRaw so SyntaxErrors surface as host SyntaxErrors
+		// instead of being deferred into runCompiled and wrapped as cross-realm TypeErrors.
+		// eslint-disable-next-line no-new-func
+		new Function(payload);
 		return function runWithScope(
 			this: unknown,
 			scope: Record<string, unknown>,
@@ -4065,7 +4069,19 @@ export function createRealmBackend(
 				normalized,
 				!strict,
 			);
-			const runner = buildCompartmentRunner(transformed, strict, filename);
+			let runner: (scope: Record<string, unknown>) => unknown;
+			try {
+				runner = buildCompartmentRunner(transformed, strict, filename);
+			} catch (err) {
+				if (strict && isStrictOnlySyntaxError(err)) {
+					return buildCompartmentRunner(
+						transformClassicCompartmentScript(normalized, true),
+						false,
+						filename,
+					);
+				}
+				throw err;
+			}
 			if (strict) {
 				COMPARTMENT_FALLBACK_META.set(runner, {
 					rawCode: normalized,

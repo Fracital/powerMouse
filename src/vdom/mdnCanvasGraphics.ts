@@ -377,26 +377,68 @@ function invert4x4(m: Float64Array): Float64Array {
 }
 
 function parseCssLengthPx(raw: string): number {
-	const s = raw.trim().toLowerCase();
-	const val = parseFloat(s);
+	const val = parseFloat(raw);
 	if (!Number.isFinite(val)) return Number.NaN;
-	if (s.endsWith('px')) return val;
-	if (s.endsWith('rem') || s.endsWith('em')) return val * 16;
-	if (s.endsWith('cm')) return (val * 96) / 2.54;
-	if (s.endsWith('mm')) return (val * 96) / 25.4;
-	if (s.endsWith('in')) return val * 96;
-	if (s.endsWith('pt')) return (val * 96) / 72;
-	if (s.endsWith('pc')) return val * 16;
+	let end = raw.length;
+	while (end > 0) {
+		const c = raw.charCodeAt(end - 1);
+		if (c <= 32) end--;
+		else if (c > 127) {
+			end = raw.trimEnd().length;
+			break;
+		} else break;
+	}
+	if (end < 2) return val;
+	const c1 = raw.charCodeAt(end - 1) | 32;
+	const c2 = raw.charCodeAt(end - 2) | 32;
+	if (c2 === 112) {
+		if (c1 === 120) return val; // px
+		if (c1 === 116) return (val * 96) / 72; // pt
+		if (c1 === 99) return val * 16; // pc
+	} else if (c2 === 101 && c1 === 109) {
+		return val * 16; // em / rem
+	} else if (c2 === 99 && c1 === 109) {
+		return (val * 96) / 2.54; // cm
+	} else if (c2 === 109 && c1 === 109) {
+		return (val * 96) / 25.4; // mm
+	} else if (c2 === 105 && c1 === 110) {
+		return val * 96; // in
+	}
 	return val;
 }
 
 function parseCssAngleDeg(raw: string): number {
-	const s = raw.trim().toLowerCase();
-	const val = parseFloat(s);
+	const val = parseFloat(raw);
 	if (!Number.isFinite(val)) return Number.NaN;
-	if (s.endsWith('turn')) return val * 360;
-	if (s.endsWith('grad')) return val * 0.9;
-	if (s.endsWith('rad')) return (val * 180) / Math.PI;
+	let end = raw.length;
+	while (end > 0) {
+		const c = raw.charCodeAt(end - 1);
+		if (c <= 32) end--;
+		else if (c > 127) {
+			end = raw.trimEnd().length;
+			break;
+		} else break;
+	}
+	if (end >= 3) {
+		const c1 = raw.charCodeAt(end - 1) | 32;
+		const c2 = raw.charCodeAt(end - 2) | 32;
+		const c3 = raw.charCodeAt(end - 3) | 32;
+		if (c3 === 114 && c2 === 97 && c1 === 100) {
+			if (end >= 4 && (raw.charCodeAt(end - 4) | 32) === 103) {
+				return val * 0.9; // grad
+			}
+			return (val * 180) / Math.PI; // rad
+		}
+		if (
+			end >= 4 &&
+			(raw.charCodeAt(end - 4) | 32) === 116 &&
+			c3 === 117 &&
+			c2 === 114 &&
+			c1 === 110
+		) {
+			return val * 360; // turn
+		}
+	}
 	return val;
 }
 
@@ -3615,15 +3657,7 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 	];
 }
 
-function parseHueDegrees(raw: string): number {
-	const s = raw.trim().toLowerCase();
-	const val = parseFloat(s);
-	if (!Number.isFinite(val)) return Number.NaN;
-	if (s.endsWith('turn')) return val * 360;
-	if (s.endsWith('grad')) return val * 0.9;
-	if (s.endsWith('rad')) return (val * 180) / Math.PI;
-	return val;
-}
+const parseHueDegrees = parseCssAngleDeg;
 
 function parseColorChannel(raw: string): number {
 	const s = raw.trim();
@@ -4393,10 +4427,24 @@ function parseFontSize(font: string): number {
 	let size = 10;
 	if (m) {
 		const n = parseFloat(m[1]);
-		const unit = m[2].toLowerCase();
-		if (unit === 'pt') size = n * (96 / 72);
-		else if (unit === 'em' || unit === 'rem') size = n * 16;
-		else size = Math.max(1, n);
+		const unit = m[2];
+		const uLen = unit.length;
+		if (uLen === 2) {
+			const c0 = unit.charCodeAt(0) | 32;
+			const c1 = unit.charCodeAt(1) | 32;
+			if (c0 === 112 && c1 === 116) size = n * (96 / 72); // pt
+			else if (c0 === 101 && c1 === 109) size = n * 16; // em
+			else size = Math.max(1, n);
+		} else if (
+			uLen === 3 &&
+			(unit.charCodeAt(0) | 32) === 114 &&
+			(unit.charCodeAt(1) | 32) === 101 &&
+			(unit.charCodeAt(2) | 32) === 109
+		) {
+			size = n * 16; // rem
+		} else {
+			size = Math.max(1, n);
+		}
 	}
 	if (fontSizeCache.size >= 128) fontSizeCache.clear();
 	fontSizeCache.set(font, size);
