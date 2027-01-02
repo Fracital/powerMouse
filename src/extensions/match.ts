@@ -60,10 +60,18 @@ export function patternToRegExp(pattern: string): RegExp | null {
 			else hostRe = `${escape(host)}(?::\\d+)?`;
 			if (hostRe !== null) {
 				const rawPath = parts[3];
-				const path =
-					rawPath.indexOf('*') === -1
-						? escape(rawPath)
-						: rawPath.split('*').map(escape).join('.*');
+				let path: string;
+				let star = rawPath.indexOf('*');
+				if (star === -1) path = escape(rawPath);
+				else {
+					path = escape(rawPath.slice(0, star));
+					let start = star + 1;
+					while ((star = rawPath.indexOf('*', start)) !== -1) {
+						path += '.*' + escape(rawPath.slice(start, star));
+						start = star + 1;
+					}
+					path += '.*' + escape(rawPath.slice(start));
+				}
 				result = new RegExp(`^(?:${scheme}):\\/\\/${hostRe}${path}$`);
 			}
 		}

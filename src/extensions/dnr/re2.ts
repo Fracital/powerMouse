@@ -2109,8 +2109,12 @@ function prefilter(re: Re): Info {
 	switch (re.op) {
 		case Lit:
 			return { exact: new Set([lower(re.rune)]), and: [] };
-		case LitStr:
-			return { exact: new Set([re.runes.map(lower).join('')]), and: [] };
+		case LitStr: {
+			const runes = re.runes;
+			let s = '';
+			for (let i = 0; i < runes.length; i++) s += lower(runes[i]);
+			return { exact: new Set([s]), and: [] };
+		}
 		case EmptyMatch:
 		case BeginLine:
 		case EndLine:

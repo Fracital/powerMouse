@@ -261,13 +261,29 @@ export function nestedMark(
 		(embedder?.credentialless ? 'l' : '') +
 		(embedder?.later ? 'b' : '') +
 		(embedder?.apart ? 'd' : '');
-	const origins = [
-		embedder?.origin && embedder.origin !== topOrigin ? embedder.origin : '',
-		...(embedder?.origins ?? []),
-	];
-	const query = origins.some((origin) => origin)
-		? `?${origins.map(encodeURIComponent).join('&')}`
-		: '';
+	const ownOrigin =
+		embedder?.origin && embedder.origin !== topOrigin ? embedder.origin : '';
+	const extra = embedder?.origins;
+	let query = '';
+	if (!extra || extra.length === 0) {
+		if (ownOrigin) query = `?${encodeURIComponent(ownOrigin)}`;
+	} else {
+		let hasAny = ownOrigin !== '';
+		if (!hasAny) {
+			for (let i = 0; i < extra.length; i++) {
+				if (extra[i]) {
+					hasAny = true;
+					break;
+				}
+			}
+		}
+		if (hasAny) {
+			query = `?${encodeURIComponent(ownOrigin)}`;
+			for (let i = 0; i < extra.length; i++) {
+				query += `&${encodeURIComponent(extra[i])}`;
+			}
+		}
+	}
 	return flags || query || sandboxed || nonced
 		? `${topOrigin}/${flags}${sandboxed}${nonced}${query}`
 		: topOrigin;
