@@ -454,13 +454,15 @@ export interface ViewportHostOptions {
 	cancelFrame?: (id: number) => void;
 }
 
-const PASSIVE_EVENTS = new Set([
-	'wheel',
-	'touchstart',
-	'touchmove',
-	'scroll',
-	'pointerrawupdate',
-]);
+function isPassiveEvent(type: string): boolean {
+	return (
+		type === 'wheel' ||
+		type === 'touchstart' ||
+		type === 'touchmove' ||
+		type === 'scroll' ||
+		type === 'pointerrawupdate'
+	);
+}
 
 const STOP_PROPAGATION_EVENTS = new Set([
 	'click',
@@ -572,15 +574,17 @@ const DEFAULT_FORWARDED_EVENTS = [
 
 const NODE_ID_ATTR = 'data-stomp-nid';
 const COSMETIC_SHEET_ID = -100;
-const MEDIA_LAYOUT_ATTRS = new Set([
-	'class',
-	'style',
-	'hidden',
-	'theater',
-	'fullscreen',
-	'width',
-	'height',
-]);
+function isMediaLayoutAttr(attrLower: string): boolean {
+	return (
+		attrLower === 'class' ||
+		attrLower === 'style' ||
+		attrLower === 'hidden' ||
+		attrLower === 'theater' ||
+		attrLower === 'fullscreen' ||
+		attrLower === 'width' ||
+		attrLower === 'height'
+	);
+}
 
 const SAFE_TAGS = new Set([
 	'div',
@@ -721,15 +725,17 @@ const ATTACH_SHADOW_STANDARD_TAGS = new Set([
 	'span',
 ]);
 
-const FRAGMENT_SKIP_TAGS = new Set([
-	'script',
-	'style',
-	'video',
-	'audio',
-	'iframe',
-	'select',
-	'svg',
-]);
+function isFragmentSkipTag(tag: string): boolean {
+	return (
+		tag === 'script' ||
+		tag === 'style' ||
+		tag === 'video' ||
+		tag === 'audio' ||
+		tag === 'iframe' ||
+		tag === 'select' ||
+		tag === 'svg'
+	);
+}
 
 function isMediaSrcTag(tag: string): boolean {
 	return (
@@ -2742,7 +2748,7 @@ export class ViewportHost {
 		for (const type of eventTypes) {
 			const capture = !STOP_PROPAGATION_EVENTS.has(type);
 			const fn = (ev: any): void => this.handleShadowEvent(type, ev);
-			const listenerOpts = PASSIVE_EVENTS.has(type)
+			const listenerOpts = isPassiveEvent(type)
 				? { capture, passive: true }
 				: capture;
 			this.shadowRoot.addEventListener(type, fn, listenerOpts);
@@ -2763,7 +2769,7 @@ export class ViewportHost {
 					this.notifyAudioUserGesture();
 				}
 			};
-			const listenerOpts = PASSIVE_EVENTS.has(type)
+			const listenerOpts = isPassiveEvent(type)
 				? { capture: false, passive: true }
 				: false;
 			this.shadowRoot.addEventListener(type, fn, listenerOpts);
@@ -4766,8 +4772,8 @@ export class ViewportHost {
 						this.rootRoles.has(cmd.childId) ||
 						this.mediaNodeIds.has(cmd.childId) ||
 						this.detachedMediaNodes.has(cmd.childId) ||
-						(parentTag !== undefined && FRAGMENT_SKIP_TAGS.has(parentTag)) ||
-						(childTag !== undefined && FRAGMENT_SKIP_TAGS.has(childTag)) ||
+						(parentTag !== undefined && isFragmentSkipTag(parentTag)) ||
+						(childTag !== undefined && isFragmentSkipTag(childTag)) ||
 						(parentNode !== undefined &&
 							parentNode.nodeType !== 1 &&
 							parentNode.nodeType !== 11);
@@ -7021,7 +7027,7 @@ export class ViewportHost {
 		attrLower: string,
 	): void {
 		if (this.mediaNodeIds.size === 0) return;
-		if (MEDIA_LAYOUT_ATTRS.has(attrLower) || attrLower.startsWith('data-')) {
+		if (isMediaLayoutAttr(attrLower) || attrLower.startsWith('data-')) {
 			this.queueMediaAncestorsPriority(node);
 		}
 	}
