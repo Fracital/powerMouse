@@ -738,9 +738,19 @@ export function refusesAncestors(
 	const raw = headers.get('x-frame-options');
 	if (raw === null) return false;
 	if (!raw.includes(',')) {
-		if (raw === 'DENY' || raw === 'deny') return true;
-		if (raw === 'SAMEORIGIN' || raw === 'sameorigin') {
-			return ancestors.some((o) => o !== url.origin);
+		switch (raw) {
+			case 'DENY':
+			case 'deny':
+			case 'Deny':
+				return true;
+			case 'SAMEORIGIN':
+			case 'sameorigin':
+			case 'SameOrigin':
+				return ancestors.some((o) => o !== url.origin);
+			case 'ALLOWALL':
+			case 'allowall':
+			case 'AllowAll':
+				return false;
 		}
 		if (raw.length < 4) return false;
 		const single = raw.trim().toLowerCase();

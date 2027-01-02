@@ -60,7 +60,32 @@ function safelisted(name: string, value: string): boolean {
 			) {
 				return true;
 			}
-			const essence = raw.trim().toLowerCase();
+			let s = 0;
+			let e = raw.length;
+			let nonAscii = false;
+			while (s < e) {
+				const c = raw.charCodeAt(s);
+				if (c === 32 || (c >= 9 && c <= 13)) s++;
+				else {
+					if (c >= 128) nonAscii = true;
+					break;
+				}
+			}
+			while (e > s) {
+				const c = raw.charCodeAt(e - 1);
+				if (c === 32 || (c >= 9 && c <= 13)) e--;
+				else {
+					if (c >= 128) nonAscii = true;
+					break;
+				}
+			}
+			const span = e - s;
+			if (!nonAscii && span !== 10 && span !== 19 && span !== 33) {
+				return false;
+			}
+			const essence = (s === 0 && e === raw.length ? raw : raw.slice(s, e))
+				.trim()
+				.toLowerCase();
 			return (
 				essence === 'application/x-www-form-urlencoded' ||
 				essence === 'multipart/form-data' ||
@@ -386,7 +411,41 @@ export function preflightAllows(
 	}
 	const headerSet = new Set<string>();
 	for (let i = 0; i < names.length; i++) {
-		const lower = names[i].toLowerCase();
+		const rawName = names[i];
+		let lower: string;
+		switch (rawName) {
+			case 'Content-Type':
+			case 'content-type':
+				lower = 'content-type';
+				break;
+			case 'Authorization':
+			case 'authorization':
+				lower = 'authorization';
+				break;
+			case 'Accept':
+			case 'accept':
+				lower = 'accept';
+				break;
+			case 'Accept-Language':
+			case 'accept-language':
+				lower = 'accept-language';
+				break;
+			case 'Cache-Control':
+			case 'cache-control':
+				lower = 'cache-control';
+				break;
+			case 'X-Requested-With':
+			case 'x-requested-with':
+				lower = 'x-requested-with';
+				break;
+			case 'Range':
+			case 'range':
+				lower = 'range';
+				break;
+			default:
+				lower = rawName.toLowerCase();
+				break;
+		}
 		if (!TOKEN.test(lower)) return false;
 		headerSet.add(lower);
 	}

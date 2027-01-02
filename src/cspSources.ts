@@ -96,11 +96,30 @@ function defaultPort(scheme: string): number | null {
 
 function decodePath(text: string): string {
 	if (text.indexOf('%') === -1) return text;
-	try {
-		return decodeURIComponent(text);
-	} catch (error) {
-		return text;
+	const parts = text.split('/');
+	for (let i = 0; i < parts.length; i++) {
+		const seg = parts[i];
+		if (seg.indexOf('%') === -1) continue;
+		// Per CSP3 section 6.7.2.7, %2F/%2f must stay distinct from a path separator.
+		const hasSlash = seg.includes('%2F') || seg.includes('%2f');
+		if (!hasSlash) {
+			try {
+				parts[i] = decodeURIComponent(seg);
+			} catch (error) {
+				// leave invalid escape as-is
+			}
+			continue;
+		}
+		parts[i] = seg.replace(/%(?:2[fF]|(?:[0-9a-fA-F]{2}))/g, (m) => {
+			if (m === '%2F' || m === '%2f') return m;
+			try {
+				return decodeURIComponent(m);
+			} catch (error) {
+				return m;
+			}
+		});
 	}
+	return parts.join('/');
 }
 
 /**

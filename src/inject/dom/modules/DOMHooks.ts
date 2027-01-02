@@ -1726,12 +1726,26 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 				(target, that, args) => {
 					if (args.length < 3 || args[2] === undefined || args[2] === null)
 						return Reflect.apply(target, that, args);
-					const command = String(args[0]).toLowerCase();
-					if (
-						command === 'inserthtml' ||
-						command === 'insertimage' ||
-						command === 'createlink'
-					)
+					const rawCmd = String(args[0]);
+					let command = '';
+					if (rawCmd.length === 10 || rawCmd.length === 11) {
+						if (rawCmd === 'insertHTML' || rawCmd === 'inserthtml')
+							command = 'inserthtml';
+						else if (rawCmd === 'insertImage' || rawCmd === 'insertimage')
+							command = 'insertimage';
+						else if (rawCmd === 'createLink' || rawCmd === 'createlink')
+							command = 'createlink';
+						else {
+							const lower = rawCmd.toLowerCase();
+							if (
+								lower === 'inserthtml' ||
+								lower === 'insertimage' ||
+								lower === 'createlink'
+							)
+								command = lower;
+						}
+					}
+					if (command)
 						return sinks().execCommand(target, that, args, command);
 					// (coerced before the browser coerces it again, as the part does)
 					String(args[2]);
@@ -2641,7 +2655,37 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 			const rewritten = text.replace(
 				SELECTOR_ATTRIBUTE,
 				(match, name, op = '', value = '', flag = '') => {
-					const lower = name.toLowerCase();
+					let lower: string;
+					switch (name) {
+						case 'class':
+						case 'id':
+						case 'role':
+						case 'disabled':
+						case 'name':
+						case 'value':
+						case 'placeholder':
+						case 'title':
+						case 'alt':
+						case 'tabindex':
+						case 'aria-label':
+						case 'aria-hidden':
+						case 'aria-expanded':
+						case 'aria-selected':
+						case 'checked':
+						case 'selected':
+						case 'readonly':
+						case 'required':
+						case 'hidden':
+							return match;
+						case 'type':
+						case 'allow':
+						case 'style':
+							lower = name;
+							break;
+						default:
+							lower = name.toLowerCase();
+							break;
+					}
 					if (
 						lower !== 'type' &&
 						lower !== 'allow' &&
