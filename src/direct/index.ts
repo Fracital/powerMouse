@@ -2375,6 +2375,7 @@ class DirectLoaderImpl implements DirectLoader {
 			cookie: string,
 			rawCookie?: string,
 		): void => {
+			if (!targetUrl || targetUrl.indexOf(':') === -1) return;
 			try {
 				const parsed = new URL(targetUrl);
 				if (typeof rawCookie === 'string' && rawCookie.trim()) {
