@@ -706,49 +706,29 @@ export async function renderPageServerSide(
 	);
 	const maxHtmlBytes = options.maxHtmlBytes ?? DEFAULT_SSR_MAX_HTML_BYTES;
 	const enableHeapSuspend = options.enableHeapSuspend !== false;
+	const optVp = options.viewport;
 	const viewport: SsrViewportConfig = {
-		width: options.viewport?.width ?? DEFAULT_SSR_VIEWPORT.width,
-		height: options.viewport?.height ?? DEFAULT_SSR_VIEWPORT.height,
-		dpr: options.viewport?.dpr ?? DEFAULT_SSR_VIEWPORT.dpr,
-		...(options.viewport?.screenWidth !== undefined
-			? { screenWidth: options.viewport.screenWidth }
-			: {}),
-		...(options.viewport?.screenHeight !== undefined
-			? { screenHeight: options.viewport.screenHeight }
-			: {}),
-		...(options.viewport?.colorScheme
-			? { colorScheme: options.viewport.colorScheme }
-			: {}),
-		...(options.viewport?.reducedMotion
-			? { reducedMotion: options.viewport.reducedMotion }
-			: {}),
-		...(options.viewport?.forcedColors
-			? { forcedColors: options.viewport.forcedColors }
-			: {}),
-		...(options.viewport?.prefersContrast
-			? { prefersContrast: options.viewport.prefersContrast }
-			: {}),
-		...(options.viewport?.prefersReducedTransparency
-			? {
-					prefersReducedTransparency:
-						options.viewport.prefersReducedTransparency,
-				}
-			: {}),
-		...(options.viewport?.invertedColors
-			? { invertedColors: options.viewport.invertedColors }
-			: {}),
-		...(options.viewport?.colorGamut
-			? { colorGamut: options.viewport.colorGamut }
-			: {}),
-		...(options.viewport?.hover ? { hover: options.viewport.hover } : {}),
-		...(options.viewport?.anyHover
-			? { anyHover: options.viewport.anyHover }
-			: {}),
-		...(options.viewport?.pointer ? { pointer: options.viewport.pointer } : {}),
-		...(options.viewport?.anyPointer
-			? { anyPointer: options.viewport.anyPointer }
-			: {}),
+		width: optVp?.width ?? DEFAULT_SSR_VIEWPORT.width,
+		height: optVp?.height ?? DEFAULT_SSR_VIEWPORT.height,
+		dpr: optVp?.dpr ?? DEFAULT_SSR_VIEWPORT.dpr,
 	};
+	if (optVp) {
+		if (optVp.screenWidth !== undefined) viewport.screenWidth = optVp.screenWidth;
+		if (optVp.screenHeight !== undefined)
+			viewport.screenHeight = optVp.screenHeight;
+		if (optVp.colorScheme) viewport.colorScheme = optVp.colorScheme;
+		if (optVp.reducedMotion) viewport.reducedMotion = optVp.reducedMotion;
+		if (optVp.forcedColors) viewport.forcedColors = optVp.forcedColors;
+		if (optVp.prefersContrast) viewport.prefersContrast = optVp.prefersContrast;
+		if (optVp.prefersReducedTransparency)
+			viewport.prefersReducedTransparency = optVp.prefersReducedTransparency;
+		if (optVp.invertedColors) viewport.invertedColors = optVp.invertedColors;
+		if (optVp.colorGamut) viewport.colorGamut = optVp.colorGamut;
+		if (optVp.hover) viewport.hover = optVp.hover;
+		if (optVp.anyHover) viewport.anyHover = optVp.anyHover;
+		if (optVp.pointer) viewport.pointer = optVp.pointer;
+		if (optVp.anyPointer) viewport.anyPointer = optVp.anyPointer;
+	}
 
 	const subresourceMap = normalizeSubresources(options.subresources);
 	const cookieWrites: string[] = [];
@@ -788,9 +768,9 @@ export async function renderPageServerSide(
 				ssrMs: elapsed,
 				scriptsExecuted: 0,
 				domMutations: 0,
-				...(abortedByBudget ? { abortedByBudget: true } : {}),
 			},
 		};
+		if (abortedByBudget) state.stats.abortedByBudget = true;
 		const urlHash = fnv1a64UrlHash(options.url);
 		return {
 			snapshot,

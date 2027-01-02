@@ -981,26 +981,30 @@ export default class Client {
 		const facts = Reflect.getOwnPropertyDescriptor(global, CSP_FACTS)?.value as
 			ScriptFacts | undefined;
 		Reflect.deleteProperty(global, CSP_FACTS);
-		this.scriptFacts =
-			typeof facts === 'object' && facts !== null
-				? {
-						nonce: facts.nonce,
-						evaluates: facts.evaluates !== false,
-						code: facts.code,
-						tt: facts.tt,
-						ttActive: facts.ttActive,
-						rtt: facts.rtt,
-						policy: facts.policy,
-						...(Array.isArray(facts.coop) &&
-						facts.coop.length === 2 &&
-						facts.coop.every((part) => typeof part === 'string')
-							? { coop: [facts.coop[0], facts.coop[1]] as [string, string] }
-							: {}),
-						...(facts.dip === true ? { dip: true } : {}),
-						// (as the worker gave them: checked when first read, framed)
-						...(facts.framed ? { framed: facts.framed } : {}),
-					}
-				: { evaluates: true };
+		let docFacts: ScriptFacts;
+		if (typeof facts === 'object' && facts !== null) {
+			docFacts = {
+				nonce: facts.nonce,
+				evaluates: facts.evaluates !== false,
+				code: facts.code,
+				tt: facts.tt,
+				ttActive: facts.ttActive,
+				rtt: facts.rtt,
+				policy: facts.policy,
+			};
+			if (
+				Array.isArray(facts.coop) &&
+				facts.coop.length === 2 &&
+				facts.coop.every((part) => typeof part === 'string')
+			)
+				docFacts.coop = [facts.coop[0], facts.coop[1]];
+			if (facts.dip === true) docFacts.dip = true;
+			// (as the worker gave them: checked when first read, framed)
+			if (facts.framed) docFacts.framed = facts.framed;
+		} else {
+			docFacts = { evaluates: true };
+		}
+		this.scriptFacts = docFacts;
 		// built now, before any page script runs, from the window's own
 		// Function, over the bundle's snapshot of Reflect.apply: a page that
 		// later replaces Reflect.apply or Function never sees the method, the
@@ -1208,41 +1212,37 @@ export default class Client {
 		return this.fingerprintOn.includes(surface);
 	}
 	get config(): Config {
-		return {
+		const cfg: Config = {
 			directory: this.directory,
 			scope: this.scope,
-			...(this.profile ? { profile: this.profile } : {}),
 			codec: codecType(this.codec),
-			...(this.configuredUserAgent
-				? { userAgent: this.configuredUserAgent }
-				: {}),
-			...(this.openTab ? { openTab: true } : {}),
-			...(this.workerTransport ? { workerTransport: true } : {}),
-			...(this.build ? { build: this.build } : {}),
-			...(this.allowInvalidJs ? {} : { allowInvalidJs: false }),
-			...(this.membrane ? {} : { membrane: false }),
-			...(this.passkeys ? { passkeys: this.passkeys } : {}),
-			...(this.serviceWorkers ? {} : { serviceWorkers: false }),
-			...(this.wasmRewriter ? { rewriter: 'wasm' } : {}),
-			...(this.codecModule ? {} : { codecModule: false }),
-			...(this.assets ? { assets: this.assets } : {}),
-			...(this.blocking ? { adblock: true } : {}),
-			...(this.obfuscateDom ? { obfuscateDom: this.obfuscateDom } : {}),
-			...(this.frameBridge ? { frameBridge: this.frameBridge } : {}),
-			...(this.hostIsolated ? { isolated: true } : {}),
-			...(sameSurfaceSet(this.fingerprintOn, FP_DEFAULT_ON_SURFACES)
-				? {}
-				: { fingerprintOn: this.fingerprintOn }),
-			...(this.fingerprintSeed
-				? { fingerprintSeed: this.fingerprintSeed }
-				: {}),
-			...(this.#customNames ? { names: this.names } : {}),
-			...(this.hooks ? { hooks: this.hooks } : {}),
-			...(this.sites ? { sites: this.sites } : {}),
-			...(this.syncFrozen ? { syncFrozen: true } : {}),
-			...(this.fileRoutes ? { fileRoutes: true } : {}),
-			...(this.srcdocCalls ? { srcdocCalls: true } : {}),
 		};
+		if (this.profile) cfg.profile = this.profile;
+		if (this.configuredUserAgent) cfg.userAgent = this.configuredUserAgent;
+		if (this.openTab) cfg.openTab = true;
+		if (this.workerTransport) cfg.workerTransport = true;
+		if (this.build) cfg.build = this.build;
+		if (!this.allowInvalidJs) cfg.allowInvalidJs = false;
+		if (!this.membrane) cfg.membrane = false;
+		if (this.passkeys) cfg.passkeys = this.passkeys;
+		if (!this.serviceWorkers) cfg.serviceWorkers = false;
+		if (this.wasmRewriter) cfg.rewriter = 'wasm';
+		if (!this.codecModule) cfg.codecModule = false;
+		if (this.assets) cfg.assets = this.assets;
+		if (this.blocking) cfg.adblock = true;
+		if (this.obfuscateDom) cfg.obfuscateDom = this.obfuscateDom;
+		if (this.frameBridge) cfg.frameBridge = this.frameBridge;
+		if (this.hostIsolated) cfg.isolated = true;
+		if (!sameSurfaceSet(this.fingerprintOn, FP_DEFAULT_ON_SURFACES))
+			cfg.fingerprintOn = this.fingerprintOn;
+		if (this.fingerprintSeed) cfg.fingerprintSeed = this.fingerprintSeed;
+		if (this.#customNames) cfg.names = this.names;
+		if (this.hooks) cfg.hooks = this.hooks;
+		if (this.sites) cfg.sites = this.sites;
+		if (this.syncFrozen) cfg.syncFrozen = true;
+		if (this.fileRoutes) cfg.fileRoutes = true;
+		if (this.srcdocCalls) cfg.srcdocCalls = true;
+		return cfg;
 	}
 	/**
 	 * Bare-compatible client for this context, backed by the controller's

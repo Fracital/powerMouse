@@ -1064,7 +1064,6 @@ export function passkeys(ctx: PasskeysContext): PasskeysInstalled {
 			for (const entry of (publicKey.excludeCredentials ?? []) as Converted[])
 				if (entry.type === 'public-key') exclude[exclude.length] = entry.id;
 			const options: PasskeyCreateOptions = {
-				...(publicKey.rp.id !== undefined ? { rpId: publicKey.rp.id } : {}),
 				rpName: publicKey.rp.name,
 				user: {
 					id: publicKey.user.id,
@@ -1074,9 +1073,6 @@ export function passkeys(ctx: PasskeysContext): PasskeysInstalled {
 				challenge: publicKey.challenge,
 				algs,
 				exclude,
-				...(selection.authenticatorAttachment !== undefined
-					? { attachment: selection.authenticatorAttachment }
-					: {}),
 				// residentKey decides; without it the older requireResidentKey does
 				residentKey:
 					selection.residentKey === 'required' ||
@@ -1087,30 +1083,25 @@ export function passkeys(ctx: PasskeysContext): PasskeysInstalled {
 							? 'required'
 							: 'discouraged',
 				userVerification: requirement(selection.userVerification),
-				...(extensions.prf
-					? {
-							prf: extensions.prf.eval ? { eval: extensions.prf.eval } : {},
-						}
-					: {}),
-				...(extensions.appidExclude !== undefined
-					? { appid: extensions.appidExclude }
-					: {}),
-				...(extensions.largeBlob
-					? {
-							largeBlob:
-								extensions.largeBlob.support === 'required'
-									? 'required'
-									: 'preferred',
-						}
-					: {}),
-				...(extensions.credBlob !== undefined
-					? { credBlob: extensions.credBlob }
-					: {}),
-				// a site offering a passkey in the background (5.1.3): the host
-				// offers it without a dialog, and the site waits until the user
-				// takes it or its own timeout ends the request
-				...(top.mediation === 'conditional' ? { conditional: true } : {}),
 			};
+			if (publicKey.rp.id !== undefined) options.rpId = publicKey.rp.id;
+			if (selection.authenticatorAttachment !== undefined)
+				options.attachment = selection.authenticatorAttachment;
+			if (extensions.prf)
+				options.prf = extensions.prf.eval ? { eval: extensions.prf.eval } : {};
+			if (extensions.appidExclude !== undefined)
+				options.appid = extensions.appidExclude;
+			if (extensions.largeBlob)
+				options.largeBlob =
+					extensions.largeBlob.support === 'required'
+						? 'required'
+						: 'preferred';
+			if (extensions.credBlob !== undefined)
+				options.credBlob = extensions.credBlob;
+			// a site offering a passkey in the background (5.1.3): the host
+			// offers it without a dialog, and the site waits until the user
+			// takes it or its own timeout ends the request
+			if (top.mediation === 'conditional') options.conditional = true;
 			const reply = await exchange(
 				{ op: 'create', options, sameOriginWithAncestors: sameOrigin },
 				top.signal,
@@ -1118,18 +1109,15 @@ export function passkeys(ctx: PasskeysContext): PasskeysInstalled {
 			);
 			if (!('attestation' in reply)) return failure(reply);
 			const made = reply.attestation;
-			return attested(made, {
-				...(extensions.credBlob !== undefined
-					? { credBlob: made.credBlob === true }
-					: {}),
-				...(extensions.credProps
-					? { credProps: { rk: made.discoverable } }
-					: {}),
-				...(extensions.largeBlob
-					? { largeBlob: { supported: made.largeBlob === true } }
-					: {}),
-				...(made.prf ? { prf: made.prf } : {}),
-			});
+			const results: Record<string, unknown> = {};
+			if (extensions.credBlob !== undefined)
+				results.credBlob = made.credBlob === true;
+			if (extensions.credProps)
+				results.credProps = { rk: made.discoverable };
+			if (extensions.largeBlob)
+				results.largeBlob = { supported: made.largeBlob === true };
+			if (made.prf) results.prf = made.prf;
+			return attested(made, results);
 		} finally {
 			if (!busy) pending = false;
 		}
@@ -1205,29 +1193,25 @@ export function passkeys(ctx: PasskeysContext): PasskeysInstalled {
 					'NotSupportedError',
 				);
 			const options: PasskeyGetOptions = {
-				...(publicKey.rpId !== undefined ? { rpId: publicKey.rpId } : {}),
 				challenge: publicKey.challenge,
 				allow,
 				userVerification: requirement(publicKey.userVerification),
-				...(top.mediation !== undefined ? { mediation: top.mediation } : {}),
-				...(extensions.prf
-					? {
-							prf: {
-								...(extensions.prf.eval ? { eval: extensions.prf.eval } : {}),
-								...(byCredential ? { byCredential: { ...byCredential } } : {}),
-							},
-						}
-					: {}),
-				...(extensions.appid !== undefined ? { appid: extensions.appid } : {}),
-				// (`read: false` and an empty largeBlob ask for nothing, and are
-				// told nothing)
-				...(blobWrite !== undefined
-					? { largeBlob: { write: blobWrite } }
-					: extensions.largeBlob?.read === true
-						? { largeBlob: { read: true as const } }
-						: {}),
-				...(extensions.getCredBlob === true ? { getCredBlob: true } : {}),
 			};
+			if (publicKey.rpId !== undefined) options.rpId = publicKey.rpId;
+			if (top.mediation !== undefined) options.mediation = top.mediation;
+			if (extensions.prf) {
+				const prf: NonNullable<PasskeyGetOptions['prf']> = {};
+				if (extensions.prf.eval) prf.eval = extensions.prf.eval;
+				if (byCredential) prf.byCredential = { ...byCredential };
+				options.prf = prf;
+			}
+			if (extensions.appid !== undefined) options.appid = extensions.appid;
+			// (`read: false` and an empty largeBlob ask for nothing, and are
+			// told nothing)
+			if (blobWrite !== undefined) options.largeBlob = { write: blobWrite };
+			else if (extensions.largeBlob?.read === true)
+				options.largeBlob = { read: true as const };
+			if (extensions.getCredBlob === true) options.getCredBlob = true;
 			const reply = await exchange(
 				{
 					op: 'get',
@@ -1242,19 +1226,15 @@ export function passkeys(ctx: PasskeysContext): PasskeysInstalled {
 			);
 			if (!('assertion' in reply)) return failure(reply);
 			const made = reply.assertion;
-			return asserted(made, {
-				...(options.getCredBlob
-					? { getCredBlob: made.credBlob ?? new PageArrayBuffer(0) }
-					: {}),
-				...(options.largeBlob
-					? {
-							largeBlob:
-								made.largeBlob ??
-								('write' in options.largeBlob ? { written: false } : {}),
-						}
-					: {}),
-				...(made.prf ? { prf: made.prf } : {}),
-			});
+			const results: Record<string, unknown> = {};
+			if (options.getCredBlob)
+				results.getCredBlob = made.credBlob ?? new PageArrayBuffer(0);
+			if (options.largeBlob)
+				results.largeBlob =
+					made.largeBlob ??
+					('write' in options.largeBlob ? { written: false } : {});
+			if (made.prf) results.prf = made.prf;
+			return asserted(made, results);
 		} finally {
 			if (!busy && !conditional) pending = false;
 		}
