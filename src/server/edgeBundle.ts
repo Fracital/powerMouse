@@ -1609,11 +1609,21 @@ export class SwEdgeBundleManager {
 			let cleanHeaders: Array<[string, string]>;
 			let resolvedContentType: string;
 			if (forceHtmlContentType) {
-				cleanHeaders = appliedHeaders.filter(
-					([k]) =>
-						k.length !== 12 ||
-						(k !== 'content-type' && k.toLowerCase() !== 'content-type'),
-				);
+				cleanHeaders = [];
+				for (let i = 0; i < appliedHeaders.length; i++) {
+					const pair = appliedHeaders[i];
+					const k = pair[0];
+					if (
+						k.length === 12 &&
+						(k === 'content-type' ||
+							k === 'Content-Type' ||
+							((k.charCodeAt(0) | 32) === 99 &&
+								k.toLowerCase() === 'content-type'))
+					) {
+						continue;
+					}
+					cleanHeaders.push(pair);
+				}
 				resolvedContentType = 'text/html; charset=utf-8';
 				cleanHeaders.push(['content-type', resolvedContentType]);
 			} else {

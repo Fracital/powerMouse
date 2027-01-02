@@ -772,12 +772,19 @@ function contentEncodingOf(headers: RawHeaders): 'gzip' | 'deflate' | null {
 		const name = header[0];
 		if (
 			name.length === 16 &&
-			(name === 'content-encoding' || name.toLowerCase() === 'content-encoding')
+			(name === 'content-encoding' ||
+				name === 'Content-Encoding' ||
+				((name.charCodeAt(0) | 32) === 99 &&
+					name.toLowerCase() === 'content-encoding'))
 		) {
 			if (encoding) return null; // multiple encodings: leave untouched
 			const raw = header[1];
 			encoding =
-				raw === 'gzip' || raw === 'deflate' || raw === 'br'
+				raw === 'gzip' ||
+				raw === 'deflate' ||
+				raw === 'br' ||
+				raw === 'identity' ||
+				raw === 'zstd'
 					? raw
 					: raw.trim().toLowerCase();
 		}

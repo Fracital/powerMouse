@@ -5231,9 +5231,20 @@ function genericForward(
 					requestHeaders,
 				);
 				// (the cookies a 304 sets are set, as any answer's)
-				response.rawHeaders = upstream.rawHeaders?.filter(([header]) =>
-					isSetCookieHeader(header),
-				);
+				const upHeaders = upstream.rawHeaders;
+				if (upHeaders) {
+					let setCookies: [string, string][] | undefined;
+					for (let i = 0; i < upHeaders.length; i++) {
+						const pair = upHeaders[i];
+						if (isSetCookieHeader(pair[0])) {
+							if (!setCookies) setCookies = [];
+							setCookies.push(pair);
+						}
+					}
+					response.rawHeaders = setCookies ?? [];
+				} else {
+					response.rawHeaders = undefined;
+				}
 				revalidated = true;
 				memory = memoryKey !== null && rendererHas.has(memoryKey);
 			} else if (restarted) {
