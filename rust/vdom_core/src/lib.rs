@@ -22424,6 +22424,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4154_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4154_4154;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><h2>w4154</h2></header><section><p>text</p><template shadowrootmode=\"open\"><slot name=\"s4154\"></slot></template></section></article>",
+			"<kbd data-m4154=\"&#xD83D;&#xDE04;&#xFB00;&amp;&lt;&gt;&quot;&apos;\" data-n4154=\"\u{0590}\u{2b20}\u{1f60e}\">4154</kbd>",
+			"<audio controls loop><source src=\"//cdn4154.example/a.mp3\" type=\"audio/mpeg\"/></audio>",
+			"<svg><g fill-rule=\"evenodd\"><path d=\"M0 0 H10 V10 H0 Z\" fill=\"navy\"/></g></svg>",
+			"<script>const r4154=\"</script><style></style>\";</script><style>kbd{content:\"</style>\"}</style>",
+			"<details open><summary>s4154</summary><div>d</div></details><title>t4154</title>",
+			"<audio controls loop><source src=\"open&#x4154",
+			"</audio",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
