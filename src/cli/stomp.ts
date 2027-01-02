@@ -419,7 +419,27 @@ export function runScriptFile(
 		const keyBytes = sha256Bytes(
 			new TextEncoder().encode(`${resolvedFile}\0${source}`),
 		);
-		const cacheName = `${path.basename(resolvedFile).replace(/[^a-zA-Z0-9._-]/g, '_')}-${toHex(keyBytes).slice(0, 16)}.estg`;
+		const rawBase = path.basename(resolvedFile);
+		let safeBase = '';
+		let runStart = 0;
+		for (let i = 0; i < rawBase.length; i++) {
+			const c = rawBase.charCodeAt(i);
+			if (
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57) ||
+				c === 46 ||
+				c === 95 ||
+				c === 45
+			) {
+				continue;
+			}
+			safeBase += rawBase.slice(runStart, i) + '_';
+			runStart = i + 1;
+		}
+		const cleanBase =
+			runStart === 0 ? rawBase : safeBase + rawBase.slice(runStart);
+		const cacheName = `${cleanBase}-${toHex(keyBytes).slice(0, 16)}.estg`;
 		cachePath = path.join(cacheDir, cacheName);
 
 		if (fs.existsSync(cachePath)) {

@@ -564,7 +564,28 @@ function normalizeHeaders(
 }
 
 function escapeScriptClose(js: string): string {
-	return js.includes('</') ? js.replace(/<\/(script)/gi, '<\\/$1') : js;
+	let idx = js.indexOf('</');
+	if (idx === -1) return js;
+	const len = js.length;
+	let out = '';
+	let last = 0;
+	while (idx !== -1 && idx + 8 <= len) {
+		if (
+			(js.charCodeAt(idx + 2) | 32) === 115 &&
+			(js.charCodeAt(idx + 3) | 32) === 99 &&
+			(js.charCodeAt(idx + 4) | 32) === 114 &&
+			(js.charCodeAt(idx + 5) | 32) === 105 &&
+			(js.charCodeAt(idx + 6) | 32) === 112 &&
+			(js.charCodeAt(idx + 7) | 32) === 116
+		) {
+			out += js.slice(last, idx) + '<\\/';
+			last = idx + 2;
+			idx = js.indexOf('</', idx + 8);
+		} else {
+			idx = js.indexOf('</', idx + 2);
+		}
+	}
+	return last === 0 ? js : out + js.slice(last);
 }
 
 function collectCssUrls(css: string, baseUrl: string): string[] {
