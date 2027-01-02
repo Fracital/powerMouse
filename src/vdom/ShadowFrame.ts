@@ -2298,45 +2298,33 @@ export class ShadowFrame {
 		const workerMsg: Record<string, unknown> = {
 			kind: 'MEDIA_ENV_UPDATE',
 			type: 'MEDIA_ENV_UPDATE',
-			...(this.hostEnv.colorScheme
-				? { colorScheme: this.hostEnv.colorScheme }
-				: {}),
-			...(this.hostEnv.reducedMotion
-				? { reducedMotion: this.hostEnv.reducedMotion }
-				: {}),
-			...(this.hostEnv.forcedColors
-				? { forcedColors: this.hostEnv.forcedColors }
-				: {}),
-			...(this.hostEnv.prefersContrast
-				? { prefersContrast: this.hostEnv.prefersContrast }
-				: {}),
-			...(this.hostEnv.prefersReducedTransparency
-				? {
-						prefersReducedTransparency: this.hostEnv.prefersReducedTransparency,
-					}
-				: {}),
-			...(this.hostEnv.invertedColors
-				? { invertedColors: this.hostEnv.invertedColors }
-				: {}),
-			...(this.hostEnv.colorGamut
-				? { colorGamut: this.hostEnv.colorGamut }
-				: {}),
-			...(this.hostEnv.hover ? { hover: this.hostEnv.hover } : {}),
-			...(this.hostEnv.anyHover ? { anyHover: this.hostEnv.anyHover } : {}),
-			...(this.hostEnv.pointer ? { pointer: this.hostEnv.pointer } : {}),
-			...(this.hostEnv.anyPointer
-				? { anyPointer: this.hostEnv.anyPointer }
-				: {}),
-			...(hasSize
-				? { width: Math.round(prefs.width!), height: Math.round(prefs.height!) }
-				: {}),
-			...(this.hostEnv.devicePixelRatio !== undefined
-				? {
-						dpr: this.hostEnv.devicePixelRatio,
-						devicePixelRatio: this.hostEnv.devicePixelRatio,
-					}
-				: {}),
 		};
+		if (this.hostEnv.colorScheme)
+			workerMsg.colorScheme = this.hostEnv.colorScheme;
+		if (this.hostEnv.reducedMotion)
+			workerMsg.reducedMotion = this.hostEnv.reducedMotion;
+		if (this.hostEnv.forcedColors)
+			workerMsg.forcedColors = this.hostEnv.forcedColors;
+		if (this.hostEnv.prefersContrast)
+			workerMsg.prefersContrast = this.hostEnv.prefersContrast;
+		if (this.hostEnv.prefersReducedTransparency)
+			workerMsg.prefersReducedTransparency =
+				this.hostEnv.prefersReducedTransparency;
+		if (this.hostEnv.invertedColors)
+			workerMsg.invertedColors = this.hostEnv.invertedColors;
+		if (this.hostEnv.colorGamut) workerMsg.colorGamut = this.hostEnv.colorGamut;
+		if (this.hostEnv.hover) workerMsg.hover = this.hostEnv.hover;
+		if (this.hostEnv.anyHover) workerMsg.anyHover = this.hostEnv.anyHover;
+		if (this.hostEnv.pointer) workerMsg.pointer = this.hostEnv.pointer;
+		if (this.hostEnv.anyPointer) workerMsg.anyPointer = this.hostEnv.anyPointer;
+		if (hasSize) {
+			workerMsg.width = Math.round(prefs.width!);
+			workerMsg.height = Math.round(prefs.height!);
+		}
+		if (this.hostEnv.devicePixelRatio !== undefined) {
+			workerMsg.dpr = this.hostEnv.devicePixelRatio;
+			workerMsg.devicePixelRatio = this.hostEnv.devicePixelRatio;
+		}
 		this.sendToWorker(WIRE_OP.CUSTOM, workerMsg);
 		for (const [nodeId, sendChild] of this.childSenders.entries()) {
 			const child = this.children.get(nodeId);

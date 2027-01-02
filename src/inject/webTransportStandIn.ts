@@ -85,10 +85,26 @@ const dropped = (name: string, value: string) => {
 		while (trimEnd > i && isHttpSpace(value.charCodeAt(trimEnd - 1))) trimEnd--;
 		const tlen = trimEnd - i;
 		if (tlen === 7) {
-			if (value.slice(i, trimEnd).toLowerCase() === 'connect') return true;
+			if (
+				(value.charCodeAt(i) | 32) === 99 &&
+				(value.charCodeAt(i + 1) | 32) === 111 &&
+				(value.charCodeAt(i + 2) | 32) === 110 &&
+				(value.charCodeAt(i + 3) | 32) === 110 &&
+				(value.charCodeAt(i + 4) | 32) === 101 &&
+				(value.charCodeAt(i + 5) | 32) === 99 &&
+				(value.charCodeAt(i + 6) | 32) === 116
+			)
+				return true;
 		} else if (tlen === 5) {
-			const m = value.slice(i, trimEnd).toLowerCase();
-			if (m === 'trace' || m === 'track') return true;
+			if (
+				(value.charCodeAt(i) | 32) === 116 &&
+				(value.charCodeAt(i + 1) | 32) === 114 &&
+				(value.charCodeAt(i + 2) | 32) === 97 &&
+				(((value.charCodeAt(i + 3) | 32) === 99 &&
+					((value.charCodeAt(i + 4) | 32) === 101 ||
+						(value.charCodeAt(i + 4) | 32) === 107)))
+			)
+				return true;
 		}
 		if (end === len) break;
 		start = end + 1;

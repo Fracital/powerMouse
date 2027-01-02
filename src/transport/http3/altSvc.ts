@@ -123,7 +123,10 @@ export function parseAltSvc(
 	if (
 		tb - ta === 5 &&
 		(value.charCodeAt(ta) | 32) === 99 &&
-		value.slice(ta, tb).toLowerCase() === 'clear'
+		(value.charCodeAt(ta + 1) | 32) === 108 &&
+		(value.charCodeAt(ta + 2) | 32) === 101 &&
+		(value.charCodeAt(ta + 3) | 32) === 97 &&
+		(value.charCodeAt(ta + 4) | 32) === 114
 	) {
 		return 'clear';
 	}

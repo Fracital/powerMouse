@@ -50,11 +50,21 @@ export function frameColorScheme(element: Element): 'light' | 'dark' {
 			const start = i;
 			while (i < len && !isSchemeWs(raw, i)) i++;
 			const tokLen = i - start;
-			if (tokLen === 4 && raw.slice(start, i).toLowerCase() === 'dark') {
+			if (
+				tokLen === 4 &&
+				(raw.charCodeAt(start) | 32) === 100 &&
+				(raw.charCodeAt(start + 1) | 32) === 97 &&
+				(raw.charCodeAt(start + 2) | 32) === 114 &&
+				(raw.charCodeAt(start + 3) | 32) === 107
+			) {
 				dark = true;
 			} else if (
 				tokLen === 5 &&
-				raw.slice(start, i).toLowerCase() === 'light'
+				(raw.charCodeAt(start) | 32) === 108 &&
+				(raw.charCodeAt(start + 1) | 32) === 105 &&
+				(raw.charCodeAt(start + 2) | 32) === 103 &&
+				(raw.charCodeAt(start + 3) | 32) === 104 &&
+				(raw.charCodeAt(start + 4) | 32) === 116
 			) {
 				light = true;
 			}

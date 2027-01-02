@@ -310,31 +310,40 @@ export function preserveUrlFragment(
 	return `${base}${fragment}`;
 }
 
-function isDimensionAttrUnit(unit: string): boolean {
-	switch (unit.length) {
-		case 1:
-			return unit === '%';
-		case 2:
-			return (
-				unit === 'px' ||
-				unit === 'em' ||
-				unit === 'vw' ||
-				unit === 'vh' ||
-				unit === 'ch' ||
-				unit === 'ex' ||
-				unit === 'cm' ||
-				unit === 'mm' ||
-				unit === 'in' ||
-				unit === 'pt' ||
-				unit === 'pc'
-			);
-		case 3:
-			return unit === 'rem';
-		case 4:
-			return unit === 'vmin' || unit === 'vmax';
-		default:
-			return false;
+function isDimensionAttrUnitRange(
+	s: string,
+	start: number,
+	end: number,
+): boolean {
+	const ulen = end - start;
+	if (ulen === 1) return s.charCodeAt(start) === 37;
+	if (ulen === 2) {
+		const a = s.charCodeAt(start) | 32;
+		const b = s.charCodeAt(start + 1) | 32;
+		return (
+			(a === 112 && (b === 120 || b === 116 || b === 99)) || // px, pt, pc
+			(a === 101 && (b === 109 || b === 120)) || // em, ex
+			(a === 118 && (b === 119 || b === 104)) || // vw, vh
+			(a === 99 && (b === 104 || b === 109)) || // ch, cm
+			(a === 109 && b === 109) || // mm
+			(a === 105 && b === 110) // in
+		);
 	}
+	if (ulen === 3) {
+		return (
+			(s.charCodeAt(start) | 32) === 114 &&
+			(s.charCodeAt(start + 1) | 32) === 101 &&
+			(s.charCodeAt(start + 2) | 32) === 109
+		);
+	}
+	if (ulen === 4) {
+		const a = s.charCodeAt(start) | 32;
+		const b = s.charCodeAt(start + 1) | 32;
+		const c = s.charCodeAt(start + 2) | 32;
+		const d = s.charCodeAt(start + 3) | 32;
+		return a === 118 && b === 109 && (c === 105 || c === 97) && (c === 105 ? d === 110 : d === 120);
+	}
+	return false;
 }
 
 /**
@@ -364,7 +373,7 @@ export function normalizeDimensionAttr(raw: string): string | null {
 		if (i === fracStart) return null;
 		if (i === len) return `${trimmed}px`;
 	}
-	return isDimensionAttrUnit(trimmed.slice(i).toLowerCase()) ? trimmed : null;
+	return isDimensionAttrUnitRange(trimmed, i, len) ? trimmed : null;
 }
 
 const IFRAME_COPIED_ATTRS = new Set([

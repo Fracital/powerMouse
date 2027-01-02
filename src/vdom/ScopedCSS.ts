@@ -7388,9 +7388,19 @@ function parseCustomPropDeclaration(raw: string, out: CSSDeclaration[]): void {
 	}
 	value = value.trim();
 	let important = false;
-	if (value.length >= 10) {
-		const lowerTail = value.slice(-10).toLowerCase();
-		if (lowerTail === '!important') {
+	const vLen = value.length;
+	if (vLen >= 10 && (value.charCodeAt(vLen - 1) | 32) === 116) {
+		if (
+			value.charCodeAt(vLen - 10) === 33 &&
+			(value.charCodeAt(vLen - 9) | 32) === 105 &&
+			(value.charCodeAt(vLen - 8) | 32) === 109 &&
+			(value.charCodeAt(vLen - 7) | 32) === 112 &&
+			(value.charCodeAt(vLen - 6) | 32) === 111 &&
+			(value.charCodeAt(vLen - 5) | 32) === 114 &&
+			(value.charCodeAt(vLen - 4) | 32) === 116 &&
+			(value.charCodeAt(vLen - 3) | 32) === 97 &&
+			(value.charCodeAt(vLen - 2) | 32) === 110
+		) {
 			important = true;
 			value = value.slice(0, -10).trim();
 		} else {

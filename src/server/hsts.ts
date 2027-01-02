@@ -141,8 +141,12 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 		if (nLen === 7) {
 			if (
 				(value.charCodeAt(a) | 32) === 109 &&
-				(value.startsWith('max-age', a) ||
-					value.slice(a, nEnd).toLowerCase() === 'max-age')
+				(value.charCodeAt(a + 1) | 32) === 97 &&
+				(value.charCodeAt(a + 2) | 32) === 120 &&
+				value.charCodeAt(a + 3) === 45 &&
+				(value.charCodeAt(a + 4) | 32) === 97 &&
+				(value.charCodeAt(a + 5) | 32) === 103 &&
+				(value.charCodeAt(a + 6) | 32) === 101
 			) {
 				if (maxAge !== null || !hasEq) return null;
 				if (!hasEscape) {
@@ -170,9 +174,22 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 		} else if (nLen === 17) {
 			if (
 				(value.charCodeAt(a) | 32) === 105 &&
-				(value.startsWith('includeSubDomains', a) ||
-					value.startsWith('includesubdomains', a) ||
-					value.slice(a, nEnd).toLowerCase() === 'includesubdomains')
+				(value.charCodeAt(a + 1) | 32) === 110 &&
+				(value.charCodeAt(a + 2) | 32) === 99 &&
+				(value.charCodeAt(a + 3) | 32) === 108 &&
+				(value.charCodeAt(a + 4) | 32) === 117 &&
+				(value.charCodeAt(a + 5) | 32) === 100 &&
+				(value.charCodeAt(a + 6) | 32) === 101 &&
+				(value.charCodeAt(a + 7) | 32) === 115 &&
+				(value.charCodeAt(a + 8) | 32) === 117 &&
+				(value.charCodeAt(a + 9) | 32) === 98 &&
+				(value.charCodeAt(a + 10) | 32) === 100 &&
+				(value.charCodeAt(a + 11) | 32) === 111 &&
+				(value.charCodeAt(a + 12) | 32) === 109 &&
+				(value.charCodeAt(a + 13) | 32) === 97 &&
+				(value.charCodeAt(a + 14) | 32) === 105 &&
+				(value.charCodeAt(a + 15) | 32) === 110 &&
+				(value.charCodeAt(a + 16) | 32) === 115
 			) {
 				if (includeSubDomains || hasEq) return null;
 				includeSubDomains = true;
