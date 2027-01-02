@@ -2109,14 +2109,13 @@ const INPUT_PATTERN_CACHE_EVICT_BATCH = Math.max(
 );
 const inputPatternRegexCache = new Map<string, RegExp | null>();
 
-const TEXT_CONSTRAINT_TYPES = new Set([
-	'text',
-	'search',
-	'url',
-	'tel',
-	'email',
-	'password',
-]);
+const isTextConstraintType = (t: string): boolean =>
+	t === 'text' ||
+	t === 'search' ||
+	t === 'url' ||
+	t === 'tel' ||
+	t === 'email' ||
+	t === 'password';
 
 const RE_DATE = /^(\d{4,})-(\d{2})-(\d{2})$/;
 const RE_TIME = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
@@ -2197,16 +2196,15 @@ function getCompiledInputPattern(pattern: string): RegExp | null {
 	return re;
 }
 
-const SELECTION_INPUT_TYPES = new Set([
-	'text',
-	'search',
-	'url',
-	'tel',
-	'password',
-]);
+const isSelectionInputType = (t: string): boolean =>
+	t === 'text' ||
+	t === 'search' ||
+	t === 'url' ||
+	t === 'tel' ||
+	t === 'password';
 
 function assertSelectionInputType(input: VirtualHTMLInputElement): void {
-	if (!SELECTION_INPUT_TYPES.has(input.type)) {
+	if (!isSelectionInputType(input.type)) {
 		throw new DOMException(
 			`Failed to execute selection API on 'HTMLInputElement': The input element's type ('${input.type}') does not support selection.`,
 			'InvalidStateError',
@@ -2929,7 +2927,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 			}
 		}
 
-		if (TEXT_CONSTRAINT_TYPES.has(t)) {
+		if (isTextConstraintType(t)) {
 			if (this.pattern && val.length > 0) {
 				const re = getCompiledInputPattern(this.pattern);
 				if (re !== null && !re.test(val)) flags.patternMismatch = true;
@@ -3031,7 +3029,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get selectionStart(): number | null {
-		if (!SELECTION_INPUT_TYPES.has(this.type)) return null;
+		if (!isSelectionInputType(this.type)) return null;
 		return this._selectionStart ?? 0;
 	}
 
@@ -3046,7 +3044,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get selectionEnd(): number | null {
-		if (!SELECTION_INPUT_TYPES.has(this.type)) return null;
+		if (!isSelectionInputType(this.type)) return null;
 		return this._selectionEnd ?? 0;
 	}
 
@@ -3061,7 +3059,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get selectionDirection(): 'forward' | 'backward' | 'none' | null {
-		if (!SELECTION_INPUT_TYPES.has(this.type)) return null;
+		if (!isSelectionInputType(this.type)) return null;
 		return this._selectionDirection ?? 'none';
 	}
 
@@ -7563,22 +7561,25 @@ Object.defineProperty(VirtualHTMLMeterElement.prototype, 'value', {
 	},
 });
 
-const LABELABLE_TAGS = new Set([
-	'button',
-	'input',
-	'meter',
-	'output',
-	'progress',
-	'select',
-	'textarea',
-]);
+const isLabelableTag = (tag: string): boolean =>
+	tag === 'button' ||
+	tag === 'input' ||
+	tag === 'meter' ||
+	tag === 'output' ||
+	tag === 'progress' ||
+	tag === 'select' ||
+	tag === 'textarea';
 
 function isLabelableElement(node: VirtualNode): node is VirtualHTMLElement {
 	if (node.nodeType !== 1) return false;
 	const el = node as VirtualHTMLElement;
 	const rawTag = el.localName;
-	const tag = LABELABLE_TAGS.has(rawTag) ? rawTag : rawTag.toLowerCase();
-	if (!LABELABLE_TAGS.has(tag)) return false;
+	let tag = rawTag;
+	if (!isLabelableTag(rawTag)) {
+		const low = rawTag.toLowerCase();
+		if (low === rawTag || !isLabelableTag(low)) return false;
+		tag = low;
+	}
 	if (tag === 'input') {
 		const typeAttr = el.getAttribute('type');
 		if (

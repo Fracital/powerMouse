@@ -1586,22 +1586,27 @@ const KNOWN_CSS_PROPERTIES = new Set([
 	'zoom',
 ]);
 
-const DISPLAY_VALUES = new Set([
-	'block',
-	'inline',
-	'inline-block',
-	'flex',
-	'inline-flex',
-	'grid',
-	'inline-grid',
-	'flow-root',
-	'none',
-	'contents',
-	'table',
-	'table-row',
-	'table-cell',
-	'list-item',
-]);
+function isDisplayValue(val: string): boolean {
+	switch (val) {
+		case 'block':
+		case 'inline':
+		case 'inline-block':
+		case 'flex':
+		case 'inline-flex':
+		case 'grid':
+		case 'inline-grid':
+		case 'flow-root':
+		case 'none':
+		case 'contents':
+		case 'table':
+		case 'table-row':
+		case 'table-cell':
+		case 'list-item':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function hasBalancedDelimiters(input: string): boolean {
 	let parens = 0;
@@ -1729,7 +1734,7 @@ function supportsPropertyValue(property: string, value: string): boolean {
 	}
 
 	if (lowerProp === 'display') {
-		return DISPLAY_VALUES.has(lowerVal);
+		return isDisplayValue(lowerVal);
 	}
 	return true;
 }

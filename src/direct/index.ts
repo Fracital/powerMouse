@@ -762,9 +762,11 @@ class DirectLoaderImpl implements DirectLoader {
 		this.onError = options.onError;
 		const mergedDefaultHeaders: Record<string, string> = {};
 		const seenDefaultKeys = new Set<string>();
-		if (options.defaultHeaders) {
-			for (const [k, v] of Object.entries(options.defaultHeaders)) {
-				mergedDefaultHeaders[k] = v;
+		const defaults = options.defaultHeaders;
+		if (defaults) {
+			for (const k in defaults) {
+				if (!Object.prototype.hasOwnProperty.call(defaults, k)) continue;
+				mergedDefaultHeaders[k] = defaults[k];
 				seenDefaultKeys.add(k.toLowerCase());
 			}
 		}

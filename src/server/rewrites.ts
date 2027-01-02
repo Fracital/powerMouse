@@ -1449,36 +1449,44 @@ const BODY_GETTER = 'body' in Request.prototype;
  * proxy's markers and what the browser adds or forbids a page to set
  * (https://fetch.spec.whatwg.org/#forbidden-request-header)
  */
-const FORBIDDEN_REQUEST_HEADERS = new Set([
-	'accept-charset',
-	'accept-encoding',
-	'access-control-request-headers',
-	'access-control-request-method',
-	'connection',
-	'content-length',
-	'cookie',
-	'cookie2',
-	'date',
-	'dnt',
-	'expect',
-	'host',
-	'keep-alive',
-	'origin',
-	'referer',
-	'set-cookie',
-	'te',
-	'trailer',
-	'transfer-encoding',
-	'upgrade',
-	'upgrade-insecure-requests',
-	'user-agent',
-	'via',
-]);
-const notPagesHeader = (name: string) =>
-	FORBIDDEN_REQUEST_HEADERS.has(name) ||
-	name.startsWith('sec-') ||
-	name.startsWith('proxy-') ||
-	name.startsWith('x-stomp-');
+function isForbiddenHeader(name: string): boolean {
+	switch (name) {
+		case 'accept-charset':
+		case 'accept-encoding':
+		case 'access-control-request-headers':
+		case 'access-control-request-method':
+		case 'connection':
+		case 'content-length':
+		case 'cookie':
+		case 'cookie2':
+		case 'date':
+		case 'dnt':
+		case 'expect':
+		case 'host':
+		case 'keep-alive':
+		case 'origin':
+		case 'referer':
+		case 'set-cookie':
+		case 'te':
+		case 'trailer':
+		case 'transfer-encoding':
+		case 'upgrade':
+		case 'upgrade-insecure-requests':
+		case 'user-agent':
+		case 'via':
+			return true;
+		default:
+			return false;
+	}
+}
+const notPagesHeader = (name: string): boolean => {
+	if (isForbiddenHeader(name)) return true;
+	const c0 = name.charCodeAt(0);
+	if (c0 === 115) return name.startsWith('sec-');
+	if (c0 === 112) return name.startsWith('proxy-');
+	if (c0 === 120) return name.startsWith('x-stomp-');
+	return false;
+};
 
 /** whether a redirect's Location leaves the origin of the URL it answered */
 function crossOriginLocation(location: string | null, from: StompURL): boolean {

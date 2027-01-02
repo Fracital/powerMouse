@@ -210,25 +210,30 @@ function isValidJsIdentifier(name: string): boolean {
 	return true;
 }
 
-const EXPR_PREFIX_KEYWORDS = new Set([
-	'return',
-	'throw',
-	'case',
-	'yield',
-	'await',
-	'async',
-	'typeof',
-	'void',
-	'delete',
-	'in',
-	'instanceof',
-	'of',
-	'new',
-	'else',
-	'do',
-	'export',
-	'default',
-]);
+function isExprPrefixKeyword(word: string): boolean {
+	switch (word) {
+		case 'return':
+		case 'throw':
+		case 'case':
+		case 'yield':
+		case 'await':
+		case 'async':
+		case 'typeof':
+		case 'void':
+		case 'delete':
+		case 'in':
+		case 'instanceof':
+		case 'of':
+		case 'new':
+		case 'else':
+		case 'do':
+		case 'export':
+		case 'default':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isBuiltinHook(hookName: string): boolean {
 	switch (hookName.length) {
@@ -1632,7 +1637,7 @@ class TsxTransformer {
 
 				out += word;
 				this.pos = id.end;
-				this.exprAllowed = EXPR_PREFIX_KEYWORDS.has(word);
+				this.exprAllowed = isExprPrefixKeyword(word);
 				this.lastKeyword = word;
 				continue;
 			}

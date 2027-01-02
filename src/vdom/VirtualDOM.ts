@@ -12,29 +12,34 @@ import {
 const TITLE_TRIM_RE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
 const TITLE_WS_RUN_RE = /[\t\n\f\r ]+/g;
 
-const BLOCK_GEOM_FALLBACK_TAGS = new Set([
-	'div',
-	'section',
-	'main',
-	'article',
-	'header',
-	'footer',
-	'nav',
-	'aside',
-	'ul',
-	'ol',
-	'li',
-	'form',
-	'figure',
-	'figcaption',
-	'p',
-	'h1',
-	'h2',
-	'h3',
-	'h4',
-	'h5',
-	'h6',
-]);
+function isBlockGeomFallbackTag(tag: string): boolean {
+	switch (tag) {
+		case 'div':
+		case 'section':
+		case 'main':
+		case 'article':
+		case 'header':
+		case 'footer':
+		case 'nav':
+		case 'aside':
+		case 'ul':
+		case 'ol':
+		case 'li':
+		case 'form':
+		case 'figure':
+		case 'figcaption':
+		case 'p':
+		case 'h1':
+		case 'h2':
+		case 'h3':
+		case 'h4':
+		case 'h5':
+		case 'h6':
+			return true;
+		default:
+			return false;
+	}
+}
 
 export const NODE_TYPE = {
 	ELEMENT_NODE: 1,
@@ -6367,8 +6372,10 @@ function expandKeyframes(
 	}
 	if (typeof keyframes !== 'object') return [];
 	let maxLen = 0;
+	const keys: string[] = [];
 	for (const k in keyframes) {
 		if (!Object.prototype.hasOwnProperty.call(keyframes, k)) continue;
+		keys.push(k);
 		const v = keyframes[k];
 		if (!isKeyframeMetaKey(k) && Array.isArray(v) && v.length > maxLen) {
 			maxLen = v.length;
@@ -6377,7 +6384,6 @@ function expandKeyframes(
 	if (maxLen === 0) {
 		return [{ ...keyframes }];
 	}
-	const keys = Object.keys(keyframes);
 	const out: Record<string, unknown>[] = new Array(maxLen);
 	for (let i = 0; i < maxLen; i++) {
 		const frame: Record<string, unknown> = Object.create(null);
@@ -6834,26 +6840,31 @@ function isValidAttrName(name: string): boolean {
 	return true;
 }
 
-const SHADOW_HOST_ALLOWLIST = new Set([
-	'article',
-	'aside',
-	'blockquote',
-	'body',
-	'div',
-	'footer',
-	'h1',
-	'h2',
-	'h3',
-	'h4',
-	'h5',
-	'h6',
-	'header',
-	'main',
-	'nav',
-	'p',
-	'section',
-	'span',
-]);
+function isShadowHostAllowed(tag: string): boolean {
+	switch (tag) {
+		case 'article':
+		case 'aside':
+		case 'blockquote':
+		case 'body':
+		case 'div':
+		case 'footer':
+		case 'h1':
+		case 'h2':
+		case 'h3':
+		case 'h4':
+		case 'h5':
+		case 'h6':
+		case 'header':
+		case 'main':
+		case 'nav':
+		case 'p':
+		case 'section':
+		case 'span':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const FORBIDDEN_CUSTOM_ELEMENT_NAMES = new Set([
 	'annotation-xml',
@@ -6871,7 +6882,7 @@ function isValidShadowHost(
 	localName: string,
 ): boolean {
 	if (namespaceURI !== HTML_NS) return false;
-	if (SHADOW_HOST_ALLOWLIST.has(localName)) return true;
+	if (isShadowHostAllowed(localName)) return true;
 	return (
 		localName.includes('-') && !FORBIDDEN_CUSTOM_ELEMENT_NAMES.has(localName)
 	);
@@ -9485,7 +9496,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			const selfDisp =
 				this.isConnected &&
 				this._ownerDocument?._hasGeometryReader &&
-				BLOCK_GEOM_FALLBACK_TAGS.has(this.localName)
+				isBlockGeomFallbackTag(this.localName)
 					? this.style.getPropertyValue('display')
 					: null;
 			if (selfDisp !== null && selfDisp !== 'none' && selfDisp !== 'inline') {
@@ -11155,11 +11166,12 @@ export class VirtualDocument extends VirtualNode {
 		if (cache.size === 0) return;
 		if (cache.size <= 4) {
 			for (const key of cache.keys()) {
-				if (key.includes(' ')) {
-					const parts = key.split(' ');
+				let sp = key.indexOf(' ');
+				if (sp !== -1) {
+					let start = 0;
 					let hit = false;
-					for (let i = 0; i < parts.length; i++) {
-						const token = parts[i];
+					while (true) {
+						const token = sp === -1 ? key.slice(start) : key.slice(start, sp);
 						if (
 							hasClassTokenInString(p, token) !==
 							hasClassTokenInString(n, token)
@@ -11167,6 +11179,9 @@ export class VirtualDocument extends VirtualNode {
 							hit = true;
 							break;
 						}
+						if (sp === -1) break;
+						start = sp + 1;
+						sp = key.indexOf(' ', start);
 					}
 					if (hit) cache.delete(key);
 				} else if (
@@ -11224,13 +11239,18 @@ export class VirtualDocument extends VirtualNode {
 					cache.delete(key);
 					continue;
 				}
-				if (key.includes(' ')) {
-					const parts = key.split(' ');
-					for (let i = 0; i < parts.length; i++) {
-						if (CLASS_CACHE_CHANGED_SET.has(parts[i])) {
+				let sp = key.indexOf(' ');
+				if (sp !== -1) {
+					let start = 0;
+					while (true) {
+						const token = sp === -1 ? key.slice(start) : key.slice(start, sp);
+						if (CLASS_CACHE_CHANGED_SET.has(token)) {
 							cache.delete(key);
 							break;
 						}
+						if (sp === -1) break;
+						start = sp + 1;
+						sp = key.indexOf(' ', start);
 					}
 				}
 			}
