@@ -3667,19 +3667,22 @@ function genericForward(
 				error?: string,
 				kind?: RequestErrorKind,
 			) => {
-				rewriter.log?.({
-					url: reportURL(url),
-					method: serverRequest.method,
-					destination: serverRequest.destination || 'fetch',
-					status,
-					ms: Date.now() - started,
-					cached: false,
-					bytes: 0,
-					...(error ? { error } : {}),
-					...(kind ? { kind } : {}),
-					client: context?.clientId,
-					rule: rule.index,
-				});
+				if (rewriter.log) {
+					const entry: Parameters<NonNullable<typeof rewriter.log>>[0] = {
+						url: reportURL(url),
+						method: serverRequest.method,
+						destination: serverRequest.destination || 'fetch',
+						status,
+						ms: Date.now() - started,
+						cached: false,
+						bytes: 0,
+					};
+					if (error) entry.error = error;
+					if (kind) entry.kind = kind;
+					entry.client = context?.clientId;
+					entry.rule = rule.index;
+					rewriter.log(entry);
+				}
 				return new Response(null, { status, headers });
 			};
 			if (rule.action === 'block') {
@@ -8725,14 +8728,12 @@ export function registerRewrites(
 		if (type === 'worker' || type === 'workerModule')
 			return JSON.stringify(config);
 		const client = config.names?.client;
-		return JSON.stringify({
-			...config,
-			...(!config.syncFrozen ? { lazySources: true } : {}),
-			...(client !== undefined && !mentions(client)
-				? { names: { ...config.names, client: undefined } }
-				: {}),
-			...(config.sites ? { sites: { ...config.sites, token: undefined } } : {}),
-		});
+		const out: Record<string, unknown> = { ...config };
+		if (!config.syncFrozen) out.lazySources = true;
+		if (client !== undefined && !mentions(client))
+			out.names = { ...config.names, client: undefined };
+		if (config.sites) out.sites = { ...config.sites, token: undefined };
+		return JSON.stringify(out);
 	};
 	// a document's inline scripts and styles, rewritten here (src/prewrite.ts):
 	// the scripts by the rewrite workers, side by side, and kept in the
@@ -8996,14 +8997,15 @@ export function registerRewrites(
 					(entry): entry is NonNullable<Prewritten['handlers']>[number] =>
 						entry !== null,
 				);
-				return {
+				const out: Prewritten = {
 					url: url.toString(),
 					scripts: done.filter(
 						(entry): entry is Prewritten['scripts'][number] => entry !== null,
 					),
 					styles: styleOutputs,
-					...(handled.length ? { handlers: handled } : {}),
 				};
+				if (handled.length) out.handlers = handled;
+				return out;
 			},
 		};
 	};
@@ -9960,8 +9962,8 @@ export function registerRewrites(
 								: undefined,
 						top,
 						directory: rewriter.directory,
-						...(documentType ? { contentType: documentType } : {}),
 					};
+					if (documentType) doc.contentType = documentType;
 					const runtime = extensionsRuntimeJS(url, rewriter.config);
 					const access = helperNames(rewriter.config).access;
 					if (remote) return remote.shell(doc, runtime, access);
@@ -10312,10 +10314,11 @@ export function registerRewrites(
 									rememberUpgradeInsecure(request.routed, request.clientId);
 							}
 							const now = factsOf(headMetas);
-							return {
+							const told: HeadTold = {
 								facts: { code: now.code, ttActive: now.ttActive, rtt: now.rtt },
-								...(upgrade ? { upgrade: true } : {}),
 							};
+							if (upgrade) told.upgrade = true;
+							return told;
 						}
 					: null;
 				// the blocker's side of the document (docs/adblock.md): the
@@ -10385,23 +10388,24 @@ export function registerRewrites(
 				// (a document the proxy isolates under a host that is not is
 				// told it as under one that is: its inject says whom its frames
 				// are embedded by, and answers as what it is natively)
-				const shellConfig: Config =
+				let shellConfig: Config = rewriter.config;
+				if (
 					listCsp ||
 					fingerprintOn ||
 					fingerprintSeed !== undefined ||
 					note.apart ||
 					note.hardLoad ||
 					seed
-						? {
-								...rewriter.config,
-								...(listCsp ? { codecModule: false } : {}),
-								...(fingerprintOn ? { fingerprintOn } : {}),
-								...(fingerprintSeed !== undefined ? { fingerprintSeed } : {}),
-								...(note.apart ? { isolated: true } : {}),
-								...(seed ? { syncSeed: seed } : {}),
-								...(note.hardLoad ? { hardLoad: true } : {}),
-							}
-						: rewriter.config;
+				) {
+					shellConfig = { ...rewriter.config };
+					if (listCsp) shellConfig.codecModule = false;
+					if (fingerprintOn) shellConfig.fingerprintOn = fingerprintOn;
+					if (fingerprintSeed !== undefined)
+						shellConfig.fingerprintSeed = fingerprintSeed;
+					if (note.apart) shellConfig.isolated = true;
+					if (seed) shellConfig.syncSeed = seed;
+					if (note.hardLoad) shellConfig.hardLoad = true;
+				}
 				const extensionShell: ExtensionShell | null =
 					textShell ??
 					(remote?.any ||
