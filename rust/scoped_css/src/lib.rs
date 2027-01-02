@@ -27440,4 +27440,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4063_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4063_4063;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4063:fullscreen { isolation: isolate; mix-blend-mode: multiply; }",
+            "@media (resolution >= 2dppx) { .b4063 { background: url(\"https://cdn.example/4063@2x.png\"); } }",
+            "@keyframes kf4063 { from { letter-spacing: 0; } to { letter-spacing: 0.2em; } }",
+            "@layer tokens { .c4063::before { content: \"\\0490\\2a20\"; } }",
+            "/* unclosed comment 4063",
+            ".eof4063 { background: url('eof4063",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4063-{i} {{ border-block: 2px dashed #4063;")
+            } else {
+                format!("{r1} {r2} .w4063-{i} {{ direction: ltr; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
