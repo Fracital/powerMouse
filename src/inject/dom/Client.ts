@@ -435,7 +435,6 @@ const documentViewGetter = Reflect.getOwnPropertyDescriptor(
 /** a script that names itself (`//# sourceURL=`) */
 const NAMED = /^\/\/[#@]\s*sourceURL=/m;
 const CLOSE_SCRIPT_RE = /<\/script/gi;
-const CRLF_RE = /\r\n?/g;
 const JS_SCHEME = 'javascript:';
 
 function isJavascriptURL(url: string): boolean {
@@ -4455,10 +4454,21 @@ export default class DocumentClient extends Client {
 				? named.replace(CLOSE_SCRIPT_RE, '<\\/script')
 				: named;
 			write(text);
-			sources?.set(
-				text.includes('\r') ? text.replace(CRLF_RE, '\n') : text,
-				source,
-			);
+			let norm = text;
+			let cr = text.indexOf('\r');
+			if (cr !== -1) {
+				const tLen = text.length;
+				let buf = '';
+				let last = 0;
+				while (cr !== -1) {
+					buf += text.slice(last, cr) + '\n';
+					last =
+						cr + 1 < tLen && text.charCodeAt(cr + 1) === 10 ? cr + 2 : cr + 1;
+					cr = text.indexOf('\r', last);
+				}
+				norm = buf + text.slice(last);
+			}
+			sources?.set(norm, source);
 		}
 	}
 	/**

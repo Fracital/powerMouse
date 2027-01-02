@@ -163,19 +163,34 @@ const TAIL_BYTES = {
 
 const CHARSET_RE = /;\s*charset\s*=\s*"?([^";\s]+)/i;
 const STREAM_OPT = { stream: true } as const;
-const ESC_TEXT_RE = /[&<>\0]/g;
-
-const escapeChar = (ch: string) =>
-	ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '\uFFFD';
-
 /** text as a text node's markup: a NUL reads as U+FFFD, as Chrome's text parser makes it */
-const escapeText = (text: string) =>
-	!text.includes('&') &&
-	!text.includes('<') &&
-	!text.includes('>') &&
-	!text.includes('\0')
-		? text
-		: text.replace(ESC_TEXT_RE, escapeChar);
+const escapeText = (text: string): string => {
+	const len = text.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (text.charCodeAt(i)) {
+			case 38:
+				rep = '&amp;';
+				break;
+			case 60:
+				rep = '&lt;';
+				break;
+			case 62:
+				rep = '&gt;';
+				break;
+			case 0:
+				rep = '\uFFFD';
+				break;
+			default:
+				continue;
+		}
+		out += text.slice(last, i) + rep;
+		last = i + 1;
+	}
+	return last === 0 ? text : out + text.slice(last);
+};
 
 /** the TextDecoder a Content-Type's charset names, or UTF-8 */
 function decoderOf(contentType: string | null): TextDecoder {

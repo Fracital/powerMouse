@@ -6,29 +6,36 @@
  * route, which goes out as is), or "Go back".
  */
 
-const HTML_RE = /[&<>"']/g;
-const escapeChar = (c: string): string => {
-	switch (c) {
-		case '&':
-			return '&amp;';
-		case '<':
-			return '&lt;';
-		case '>':
-			return '&gt;';
-		case '"':
-			return '&quot;';
-		default:
-			return '&#39;';
+const escapeHTML = (text: string): string => {
+	const len = text.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (text.charCodeAt(i)) {
+			case 38:
+				rep = '&amp;';
+				break;
+			case 60:
+				rep = '&lt;';
+				break;
+			case 62:
+				rep = '&gt;';
+				break;
+			case 34:
+				rep = '&quot;';
+				break;
+			case 39:
+				rep = '&#39;';
+				break;
+			default:
+				continue;
+		}
+		out += text.slice(last, i) + rep;
+		last = i + 1;
 	}
+	return last === 0 ? text : out + text.slice(last);
 };
-const escapeHTML = (text: string) =>
-	!text.includes('&') &&
-	!text.includes('<') &&
-	!text.includes('>') &&
-	!text.includes('"') &&
-	!text.includes("'")
-		? text
-		: text.replace(HTML_RE, escapeChar);
 
 const FORM_RESPONSE_INIT: ResponseInit = {
 	status: 200,

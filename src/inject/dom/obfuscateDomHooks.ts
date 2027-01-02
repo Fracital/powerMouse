@@ -70,7 +70,6 @@ const SVG_URL_ATTRS = [
 ] as const;
 
 const SVG_URL_RE = /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi;
-const KEBAB_RE = /-([a-z])/g;
 
 function isAsciiDigits(s: string): boolean {
 	const len = s.length;
@@ -80,11 +79,6 @@ function isAsciiDigits(s: string): boolean {
 		if (c < 48 || c > 57) return false;
 	}
 	return true;
-}
-
-function kebabReplacer(_: string, ch: string): string {
-	const c = ch.charCodeAt(0);
-	return c >= 97 && c <= 122 ? String.fromCharCode(c - 32) : ch;
 }
 
 function transformSvgUrlAttr(
@@ -113,8 +107,22 @@ function camelToKebab(prop: string): string {
 }
 
 function kebabToCamel(attr: string): string {
-	if (!attr.includes('-')) return attr;
-	return attr.replace(KEBAB_RE, kebabReplacer);
+	let idx = attr.indexOf('-');
+	if (idx === -1) return attr;
+	const len = attr.length;
+	let out = '';
+	let last = 0;
+	while (idx !== -1 && idx + 1 < len) {
+		const c = attr.charCodeAt(idx + 1);
+		if (c >= 97 && c <= 122) {
+			out += attr.slice(last, idx) + String.fromCharCode(c - 32);
+			last = idx + 2;
+			idx = attr.indexOf('-', last);
+		} else {
+			idx = attr.indexOf('-', idx + 1);
+		}
+	}
+	return last === 0 ? attr : out + attr.slice(last);
 }
 
 let namedAccessTags: Set<string> | null = null;

@@ -55,7 +55,6 @@ import type { Site } from './violations';
 const NONCE_OR_HASH_RE = /^'(nonce-|sha(256|384|512)-)/i;
 const ANONYMOUS_HEAD_RE = /^\([^(]*anonymous/;
 const JS_TRIM_RE = /^[\0- ]+|[\0- ]+$|[\t\n\r]/g;
-const COLON_RE = /:/g;
 
 function stripFragment(href: string): string {
 	const hash = href.indexOf('#');
@@ -660,8 +659,20 @@ export const policyChecks = {
 		const mark = parsedMark();
 		const root = document.documentElement;
 		if (!root) return;
+		let escapedMark = mark;
+		let colon = mark.indexOf(':');
+		if (colon !== -1) {
+			let buf = '';
+			let last = 0;
+			while (colon !== -1) {
+				buf += mark.slice(last, colon) + '\\:';
+				last = colon + 1;
+				colon = mark.indexOf(':', last);
+			}
+			escapedMark = buf + mark.slice(last);
+		}
 		for (const element of Reflect.apply(nativeQuerySelectorAll, root, [
-			`[${mark.indexOf(':') === -1 ? mark : mark.replace(COLON_RE, '\\:')}=w]`,
+			`[${escapedMark}=w]`,
 		]) as Iterable<Element>) {
 			Reflect.apply(nativeRemoveAttribute, element, [mark]);
 			policyChecks.parsedHandlers(client, element, true);

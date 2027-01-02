@@ -586,49 +586,6 @@ function isEntryCompatibleWithPolicy(
 
 const swTextEncoder = new TextEncoder();
 
-const SCRIPT_JSON_ESCAPES: Record<string, string> = Object.assign(
-	Object.create(null),
-	{
-		'<': '\\u003c',
-		'>': '\\u003e',
-		'&': '\\u0026',
-		'\u2028': '\\u2028',
-		'\u2029': '\\u2029',
-	},
-);
-const SCRIPT_JSON_UNSAFE_RE = /[<>&\u2028\u2029]/g;
-
-function decodeHtmlAttrEntity(entity: string): string {
-	switch (entity) {
-		case '&amp;':
-			return '&';
-		case '&quot;':
-			return '"';
-		case '&#39;':
-		case '&apos;':
-			return "'";
-		case '&lt;':
-			return '<';
-		case '&gt;':
-			return '>';
-		default:
-			switch (entity.toLowerCase()) {
-				case '&amp;':
-					return '&';
-				case '&quot;':
-					return '"';
-				case '&#39;':
-				case '&apos;':
-					return "'";
-				case '&lt;':
-					return '<';
-				default:
-					return '>';
-			}
-	}
-}
-const HTML_ATTR_ENTITY_RE = /&(?:amp|quot|#39|apos|lt|gt);/gi;
-
 const HTML_SCRIPT_SCAN_RE =
 	/<!--(?:>|->|[\s\S]*?(?:--!?>|$))|<textarea\b[^>]*>[\s\S]*?<\/textarea>|<title\b[^>]*>[\s\S]*?<\/title>|<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
 const GLOBAL_ENV_ASSIGN_RE = /\bGLOBAL_ENV\s*=/;
@@ -737,28 +694,84 @@ const CSP_NONCE_RE = /'nonce-([^']+)'/i;
 const HEAD_OPEN_TAG_RE = /<head\b[^>]*>/i;
 const HTML_OPEN_TAG_RE = /<html\b[^>]*>/i;
 
-function escapeScriptJsonChar(ch: string): string {
-	return SCRIPT_JSON_ESCAPES[ch];
-}
-
 function escapeInlineScriptJson(value: unknown): string {
 	const s = JSON.stringify(value);
 	if (s === undefined) return 'undefined';
-	if (
-		!s.includes('<') &&
-		!s.includes('>') &&
-		!s.includes('&') &&
-		!s.includes('\u2028') &&
-		!s.includes('\u2029')
-	) {
-		return s;
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (s.charCodeAt(i)) {
+			case 60:
+				rep = '\\u003c';
+				break;
+			case 62:
+				rep = '\\u003e';
+				break;
+			case 38:
+				rep = '\\u0026';
+				break;
+			case 0x2028:
+				rep = '\\u2028';
+				break;
+			case 0x2029:
+				rep = '\\u2029';
+				break;
+			default:
+				continue;
+		}
+		out += s.slice(last, i) + rep;
+		last = i + 1;
 	}
-	return s.replace(SCRIPT_JSON_UNSAFE_RE, escapeScriptJsonChar);
+	return last === 0 ? s : out + s.slice(last);
 }
 
 function decodeBasicHtmlAttr(raw: string): string {
-	if (!raw.includes('&') || !raw.includes(';')) return raw;
-	return raw.replace(HTML_ATTR_ENTITY_RE, decodeHtmlAttrEntity);
+	let amp = raw.indexOf('&');
+	if (amp === -1) return raw;
+	let out = '';
+	let last = 0;
+	while (amp !== -1) {
+		const semi = raw.indexOf(';', amp + 1);
+		if (semi === -1) break;
+		const rStart = amp + 1;
+		const rLen = semi - rStart;
+		let rep: string | null = null;
+		if (rLen === 2) {
+			const l0 = raw.charCodeAt(rStart) | 32;
+			const l1 = raw.charCodeAt(rStart + 1) | 32;
+			if (l0 === 108 && l1 === 116) rep = '<';
+			else if (l0 === 103 && l1 === 116) rep = '>';
+		} else if (rLen === 3) {
+			const c0 = raw.charCodeAt(rStart);
+			if (c0 === 35) {
+				if (raw.charCodeAt(rStart + 1) === 51 && raw.charCodeAt(rStart + 2) === 57)
+					rep = "'";
+			} else if (
+				(c0 | 32) === 97 &&
+				(raw.charCodeAt(rStart + 1) | 32) === 109 &&
+				(raw.charCodeAt(rStart + 2) | 32) === 112
+			) {
+				rep = '&';
+			}
+		} else if (rLen === 4) {
+			const l0 = raw.charCodeAt(rStart) | 32;
+			const l1 = raw.charCodeAt(rStart + 1) | 32;
+			const l2 = raw.charCodeAt(rStart + 2) | 32;
+			const l3 = raw.charCodeAt(rStart + 3) | 32;
+			if (l0 === 113 && l1 === 117 && l2 === 111 && l3 === 116) rep = '"';
+			else if (l0 === 97 && l1 === 112 && l2 === 111 && l3 === 115) rep = "'";
+		}
+		if (rep !== null) {
+			out += raw.slice(last, amp) + rep;
+			last = semi + 1;
+			amp = raw.indexOf('&', last);
+		} else {
+			amp = raw.indexOf('&', amp + 1);
+		}
+	}
+	return last === 0 ? raw : out + raw.slice(last);
 }
 
 const SCRIPT_ATTR_RE = new Map<string, RegExp>();

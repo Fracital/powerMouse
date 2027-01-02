@@ -11,7 +11,6 @@ import type FragmentModule from './modules/Fragment';
 
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
 const NONCE_STRIP_TEST_RE = /[^\w+/=-]/;
-const LT_RE = /</g;
 
 /**
  * The document a javascript: URL's string value (`markup`) becomes, in the
@@ -48,9 +47,18 @@ export function javascriptDocument(
 	// (with the nonce of the policy the document inherits from this one)
 	const nonce = client.scriptNonce;
 	const routeJson = JSON.stringify(route);
-	const safeRoute = routeJson.includes('<')
-		? routeJson.replace(LT_RE, '\\u003c')
-		: routeJson;
+	let safeRoute = routeJson;
+	let lt = routeJson.indexOf('<');
+	if (lt !== -1) {
+		let buf = '';
+		let last = 0;
+		while (lt !== -1) {
+			buf += routeJson.slice(last, lt) + '\\u003c';
+			last = lt + 1;
+			lt = routeJson.indexOf('<', last);
+		}
+		safeRoute = buf + routeJson.slice(last);
+	}
 	return `<!doctype html><script${nonce ? ` nonce="${NONCE_STRIP_TEST_RE.test(nonce) ? nonce.replace(NONCE_STRIP_RE, '') : nonce}"` : ''}>location.replace(${safeRoute})</script>`;
 }
 

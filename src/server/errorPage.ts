@@ -28,27 +28,39 @@ export interface ErrorInfo {
 	kind: RequestErrorKind;
 }
 
-/** every character that could end the script element or break the literal */
-const UNSAFE = /[<>&\u2028\u2029]/g;
-const escapeChar = (c: string): string => {
-	switch (c) {
-		case '<':
-			return '\\u003c';
-		case '>':
-			return '\\u003e';
-		case '&':
-			return '\\u0026';
-		case '\u2028':
-			return '\\u2028';
-		default:
-			return '\\u2029';
-	}
-};
 const ignore = () => {};
 
-const scriptLiteral = (value: unknown) => {
+const scriptLiteral = (value: unknown): string => {
 	const raw = JSON.stringify(value);
-	return raw === undefined ? 'undefined' : raw.replace(UNSAFE, escapeChar);
+	if (raw === undefined) return 'undefined';
+	const len = raw.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (raw.charCodeAt(i)) {
+			case 60:
+				rep = '\\u003c';
+				break;
+			case 62:
+				rep = '\\u003e';
+				break;
+			case 38:
+				rep = '\\u0026';
+				break;
+			case 0x2028:
+				rep = '\\u2028';
+				break;
+			case 0x2029:
+				rep = '\\u2029';
+				break;
+			default:
+				continue;
+		}
+		out += raw.slice(last, i) + rep;
+		last = i + 1;
+	}
+	return last === 0 ? raw : out + raw.slice(last);
 };
 
 const HEAD_TAG_RE = /<head[^>]*>/i;

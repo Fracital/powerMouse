@@ -5,35 +5,37 @@ import { RouteContext } from '../transport/messages';
 const JSON_HEADERS = { 'content-type': 'application/json' };
 const HTML_HEADERS = { 'content-type': 'text/html' };
 
-const SAFE_JSON_RE = /[<>&\u2028\u2029]/g;
-
-function escapeJsonChar(ch: string): string {
-	switch (ch) {
-		case '<':
-			return '\\u003c';
-		case '>':
-			return '\\u003e';
-		case '&':
-			return '\\u0026';
-		case '\u2028':
-			return '\\u2028';
-		default:
-			return '\\u2029';
-	}
-}
-
 function safeJson(value: unknown): string {
 	const s = JSON.stringify(value);
 	if (s === undefined) return 'undefined';
-	if (
-		s.indexOf('<') === -1 &&
-		s.indexOf('>') === -1 &&
-		s.indexOf('&') === -1 &&
-		s.indexOf('\u2028') === -1 &&
-		s.indexOf('\u2029') === -1
-	)
-		return s;
-	return s.replace(SAFE_JSON_RE, escapeJsonChar);
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (s.charCodeAt(i)) {
+			case 60:
+				rep = '\\u003c';
+				break;
+			case 62:
+				rep = '\\u003e';
+				break;
+			case 38:
+				rep = '\\u0026';
+				break;
+			case 0x2028:
+				rep = '\\u2028';
+				break;
+			case 0x2029:
+				rep = '\\u2029';
+				break;
+			default:
+				continue;
+		}
+		out += s.slice(last, i) + rep;
+		last = i + 1;
+	}
+	return last === 0 ? s : out + s.slice(last);
 }
 
 export function json(status: number, data: unknown): Response {
