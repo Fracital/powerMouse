@@ -1130,7 +1130,6 @@ export class BridgeDataTransferItemList {
 	}
 }
 
-const VALID_DROP_EFFECTS = new Set(['none', 'copy', 'link', 'move']);
 const VALID_EFFECT_ALLOWED = new Set([
 	'none',
 	'copy',
@@ -1154,7 +1153,7 @@ export class BridgeDataTransfer {
 
 	set dropEffect(value: string) {
 		const v = String(value);
-		if (VALID_DROP_EFFECTS.has(v)) {
+		if (v === 'none' || v === 'copy' || v === 'link' || v === 'move') {
 			this._dropEffect = v as 'none' | 'copy' | 'link' | 'move';
 		}
 	}

@@ -4561,17 +4561,19 @@ export class VirtualDocumentFragment extends VirtualNode {
 	}
 }
 
-const OBSERVABLE_ARRAY_MUTATORS = new Set([
-	'push',
-	'pop',
-	'splice',
-	'unshift',
-	'shift',
-	'reverse',
-	'sort',
-	'fill',
-	'copyWithin',
-]);
+function isObservableArrayMutator(prop: string): boolean {
+	return (
+		prop === 'push' ||
+		prop === 'pop' ||
+		prop === 'splice' ||
+		prop === 'unshift' ||
+		prop === 'shift' ||
+		prop === 'reverse' ||
+		prop === 'sort' ||
+		prop === 'fill' ||
+		prop === 'copyWithin'
+	);
+}
 
 function isArrayIndexKey(prop: string | symbol): boolean {
 	if (typeof prop !== 'string') return false;
@@ -4613,7 +4615,7 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 		};
 		this._adoptedStyleSheets = new Proxy(this._adoptedStyleSheetsRaw, {
 			get(target, prop, receiver) {
-				if (typeof prop === 'string' && OBSERVABLE_ARRAY_MUTATORS.has(prop)) {
+				if (typeof prop === 'string' && isObservableArrayMutator(prop)) {
 					const fn = (
 						target as unknown as Record<string, (...args: unknown[]) => unknown>
 					)[prop];
@@ -15715,7 +15717,15 @@ const ADJUST_SVG_ATTRS: Readonly<Record<string, string>> = Object.assign(
 	},
 );
 
-const PARSE_HEAD_TAGS = new Set(['title', 'meta', 'link', 'style', 'base']);
+function isParseHeadTag(tag: string): boolean {
+	return (
+		tag === 'title' ||
+		tag === 'meta' ||
+		tag === 'link' ||
+		tag === 'style' ||
+		tag === 'base'
+	);
+}
 
 export function parseHTMLDocument(
 	html: string,
@@ -15777,7 +15787,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 			if (
 				!seenBodyContent &&
 				extra instanceof VirtualElement &&
-				PARSE_HEAD_TAGS.has(extra.localName)
+				isParseHeadTag(extra.localName)
 			) {
 				head.appendChild(extra);
 			} else if (
@@ -15844,7 +15854,7 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 		} else if (
 			!seenBodyContent &&
 			child instanceof VirtualElement &&
-			PARSE_HEAD_TAGS.has(child.localName)
+			isParseHeadTag(child.localName)
 		) {
 			head.appendChild(child);
 		} else {

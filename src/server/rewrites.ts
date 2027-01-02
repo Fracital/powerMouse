@@ -11353,24 +11353,26 @@ const SCRIPT_HEADERS = {
 	'content-type': 'text/javascript; charset=utf-8',
 	'cache-control': 'no-store',
 };
-const JS_MIMES = new Set([
-	'text/javascript',
-	'text/x-javascript',
-	'text/ecmascript',
-	'text/x-ecmascript',
-	'application/javascript',
-	'application/x-javascript',
-	'application/ecmascript',
-	'application/x-ecmascript',
-	'text/jscript',
-	'text/livescript',
-	'text/javascript1.0',
-	'text/javascript1.1',
-	'text/javascript1.2',
-	'text/javascript1.3',
-	'text/javascript1.4',
-	'text/javascript1.5',
-]);
+function isJsMime(mime: string): boolean {
+	return (
+		mime === 'text/javascript' ||
+		mime === 'text/x-javascript' ||
+		mime === 'text/ecmascript' ||
+		mime === 'text/x-ecmascript' ||
+		mime === 'application/javascript' ||
+		mime === 'application/x-javascript' ||
+		mime === 'application/ecmascript' ||
+		mime === 'application/x-ecmascript' ||
+		mime === 'text/jscript' ||
+		mime === 'text/livescript' ||
+		mime === 'text/javascript1.0' ||
+		mime === 'text/javascript1.1' ||
+		mime === 'text/javascript1.2' ||
+		mime === 'text/javascript1.3' ||
+		mime === 'text/javascript1.4' ||
+		mime === 'text/javascript1.5'
+	);
+}
 
 /**
  * The scripts of the pages' emulated service workers
@@ -11477,7 +11479,7 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 				return Response.error();
 			}
 			const mime = getMime(response.headers.get('content-type') ?? '');
-			if (!response.ok || !JS_MIMES.has(mime)) return response;
+			if (!response.ok || !isJsMime(mime)) return response;
 			const text = await response.text();
 			await serviceWorkers.storeImport(version, real, text);
 			return { text };
