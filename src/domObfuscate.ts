@@ -842,12 +842,33 @@ function isFrameworkAttr(lower: string): boolean {
 
 export function isDataAttr(name: string, markerPrefix = ''): boolean {
 	if (name.length <= 5) return false;
-	const c0 = name.charCodeAt(0);
-	if (c0 !== 100 && c0 !== 68) return false;
-	const lower = name.toLowerCase();
-	if (!lower.startsWith('data-')) return false;
-	if (markerPrefix && lower.startsWith(markerPrefix.toLowerCase()))
+	if (
+		(name.charCodeAt(0) | 32) !== 100 ||
+		(name.charCodeAt(1) | 32) !== 97 ||
+		(name.charCodeAt(2) | 32) !== 116 ||
+		(name.charCodeAt(3) | 32) !== 97 ||
+		name.charCodeAt(4) !== 45
+	)
 		return false;
+	if (markerPrefix) {
+		const mLen = markerPrefix.length;
+		if (name.length >= mLen) {
+			let match = true;
+			for (let i = 0; i < mLen; i++) {
+				const a = name.charCodeAt(i);
+				const b = markerPrefix.charCodeAt(i);
+				if (
+					a !== b &&
+					!(a >= 65 && a <= 90 && a + 32 === (b >= 65 && b <= 90 ? b + 32 : b)) &&
+					!(b >= 65 && b <= 90 && b + 32 === (a >= 65 && a <= 90 ? a + 32 : a))
+				) {
+					match = false;
+					break;
+				}
+			}
+			if (match) return false;
+		}
+	}
 	return true;
 }
 
@@ -882,9 +903,21 @@ export function obfuscateAttrName(
 	if (hit !== undefined) return hit;
 	const lower = name.toLowerCase();
 	let out = name;
-	if (isDataAttr(lower, markerPrefix)) {
+	const lc0 = lower.charCodeAt(0);
+	if (lc0 === 100 && isDataAttr(lower, markerPrefix)) {
 		out = `data-${obfuscateToken(lower.slice(5), key)}`;
-	} else if (isFrameworkAttr(lower)) {
+	} else if (
+		(lc0 === 106 ||
+			lc0 === 121 ||
+			lc0 === 116 ||
+			lc0 === 110 ||
+			lc0 === 127 ||
+			lc0 === 95 ||
+			lc0 === 115 ||
+			lc0 === 97 ||
+			lc0 === 113) &&
+		isFrameworkAttr(lower)
+	) {
 		if (
 			lower.length >= 8 &&
 			lower.charCodeAt(0) === ks.p0 &&

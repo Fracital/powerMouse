@@ -2278,7 +2278,12 @@ function rewriteSingleAnimationItem(
 			if (i > start) {
 				const tok = trimmed.slice(start, i);
 				let nextTok = tok;
-				if (!CSS_ANIMATION_KEYWORDS.has(tok.toLowerCase())) {
+				const tc0 = tok.charCodeAt(0);
+				if (
+					!(tc0 >= 48 && tc0 <= 57) &&
+					!CSS_ANIMATION_KEYWORDS.has(tok) &&
+					!CSS_ANIMATION_KEYWORDS.has(tok.toLowerCase())
+				) {
 					const unquoted = unquoteFontFamily(tok);
 					const mapped = keyframeMap.get(unquoted);
 					if (mapped) {
@@ -7417,6 +7422,19 @@ function resolveFontSizePxAtNode(
 	vwPx: number,
 	vhPx: number,
 ): number | null {
+	const rawLen = raw.length;
+	if (rawLen > 0) {
+		const c0 = raw.charCodeAt(0);
+		if (c0 >= 48 && c0 <= 57) {
+			return parseComputedLengthPx(raw, {
+				rootPx,
+				emPx: parentPx,
+				pctBasePx: parentPx,
+				vwPx,
+				vhPx,
+			});
+		}
+	}
 	const lower = raw.trim().toLowerCase();
 	if (!lower) return null;
 	if (lower === 'inherit' || lower === 'unset' || lower === 'revert') {
@@ -9493,15 +9511,76 @@ export class ScopedStyleEngine {
 				resolvedDisplay !== 'block' &&
 				resolvedDisplay !== 'flex' &&
 				resolvedDisplay !== 'grid' &&
-				resolvedDisplay !== 'inline-block'
+				resolvedDisplay !== 'inline-block' &&
+				resolvedDisplay !== 'inline-flex' &&
+				resolvedDisplay !== 'inline-grid' &&
+				resolvedDisplay !== 'table' &&
+				resolvedDisplay !== 'table-cell' &&
+				resolvedDisplay !== 'list-item' &&
+				resolvedDisplay !== 'flow-root'
 			) {
-				const displayLower = resolvedDisplay.trim().toLowerCase();
-				if (
-					displayLower === 'none' ||
-					displayLower === 'inline' ||
-					displayLower === 'contents'
-				) {
-					return null;
+				let s = 0;
+				let e = resolvedDisplay.length;
+				let nonAscii = false;
+				while (s < e) {
+					const c = resolvedDisplay.charCodeAt(s);
+					if (c === 32 || (c >= 9 && c <= 13)) s++;
+					else {
+						if (c >= 128) nonAscii = true;
+						break;
+					}
+				}
+				while (e > s) {
+					const c = resolvedDisplay.charCodeAt(e - 1);
+					if (c === 32 || (c >= 9 && c <= 13)) e--;
+					else {
+						if (c >= 128) nonAscii = true;
+						break;
+					}
+				}
+				const span = e - s;
+				if (nonAscii) {
+					const displayLower = resolvedDisplay.trim().toLowerCase();
+					if (
+						displayLower === 'none' ||
+						displayLower === 'inline' ||
+						displayLower === 'contents'
+					) {
+						return null;
+					}
+				} else if (span === 4) {
+					if (
+						(resolvedDisplay.charCodeAt(s) | 32) === 110 &&
+						(resolvedDisplay.charCodeAt(s + 1) | 32) === 111 &&
+						(resolvedDisplay.charCodeAt(s + 2) | 32) === 110 &&
+						(resolvedDisplay.charCodeAt(s + 3) | 32) === 101
+					) {
+						return null;
+					}
+				} else if (span === 6) {
+					if (
+						(resolvedDisplay.charCodeAt(s) | 32) === 105 &&
+						(resolvedDisplay.charCodeAt(s + 1) | 32) === 110 &&
+						(resolvedDisplay.charCodeAt(s + 2) | 32) === 108 &&
+						(resolvedDisplay.charCodeAt(s + 3) | 32) === 105 &&
+						(resolvedDisplay.charCodeAt(s + 4) | 32) === 110 &&
+						(resolvedDisplay.charCodeAt(s + 5) | 32) === 101
+					) {
+						return null;
+					}
+				} else if (span === 8) {
+					if (
+						(resolvedDisplay.charCodeAt(s) | 32) === 99 &&
+						(resolvedDisplay.charCodeAt(s + 1) | 32) === 111 &&
+						(resolvedDisplay.charCodeAt(s + 2) | 32) === 110 &&
+						(resolvedDisplay.charCodeAt(s + 3) | 32) === 116 &&
+						(resolvedDisplay.charCodeAt(s + 4) | 32) === 101 &&
+						(resolvedDisplay.charCodeAt(s + 5) | 32) === 110 &&
+						(resolvedDisplay.charCodeAt(s + 6) | 32) === 116 &&
+						(resolvedDisplay.charCodeAt(s + 7) | 32) === 115
+					) {
+						return null;
+					}
 				}
 			}
 			const geom = element.ownerDocument?._readGeometry(element.nodeId);
@@ -9685,10 +9764,43 @@ export class ScopedStyleEngine {
 						return false;
 					};
 					for (const tok of splitBoxShorthandTokens(resolved)) {
+						const tLen = tok.length;
+						if (tLen === 4) {
+							if (
+								tok === 'thin' ||
+								((tok.charCodeAt(0) | 32) === 116 &&
+									(tok.charCodeAt(1) | 32) === 104 &&
+									(tok.charCodeAt(2) | 32) === 105 &&
+									(tok.charCodeAt(3) | 32) === 110)
+							)
+								return 1;
+						} else if (tLen === 6) {
+							if (
+								tok === 'medium' ||
+								((tok.charCodeAt(0) | 32) === 109 &&
+									(tok.charCodeAt(1) | 32) === 101 &&
+									(tok.charCodeAt(2) | 32) === 100 &&
+									(tok.charCodeAt(3) | 32) === 105 &&
+									(tok.charCodeAt(4) | 32) === 117 &&
+									(tok.charCodeAt(5) | 32) === 109)
+							)
+								return 3;
+						} else if (tLen === 5) {
+							if (
+								tok === 'thick' ||
+								((tok.charCodeAt(0) | 32) === 116 &&
+									(tok.charCodeAt(1) | 32) === 104 &&
+									(tok.charCodeAt(2) | 32) === 105 &&
+									(tok.charCodeAt(3) | 32) === 99 &&
+									(tok.charCodeAt(4) | 32) === 107)
+							)
+								return 5;
+						}
+						const tc0 = tok.charCodeAt(0);
+						if ((tc0 >= 48 && tc0 <= 57) || tc0 === 46) {
+							if (isAbsLengthToken(tok)) return resolveLenTokenPx(prop, tok);
+						}
 						const t = tok.toLowerCase();
-						if (t === 'thin') return 1;
-						if (t === 'medium') return 3;
-						if (t === 'thick') return 5;
 						if (t.startsWith('calc(') || isAbsLengthToken(t)) {
 							return resolveLenTokenPx(prop, tok);
 						}

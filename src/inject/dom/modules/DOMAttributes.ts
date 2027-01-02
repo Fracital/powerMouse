@@ -215,16 +215,22 @@ export function scriptKind(element: Element): 'classic' | 'module' | null {
 		if (!language) return 'classic';
 		type = `text/${language}`;
 	}
-	if (type === '') return 'classic';
-	if (type === 'module') return 'module';
-	if (type === 'text/javascript' || type === 'application/javascript')
-		return 'classic';
-	if (
-		type === 'application/ld+json' ||
-		type === 'application/json' ||
-		type === 'importmap'
-	)
-		return null;
+	switch (type) {
+		case '':
+		case 'text/javascript':
+		case 'application/javascript':
+		case 'application/ecmascript':
+			return 'classic';
+		case 'module':
+			return 'module';
+		case 'application/ld+json':
+		case 'application/json':
+		case 'importmap':
+		case 'text/plain':
+		case 'text/html':
+		case 'speculationrules':
+			return null;
+	}
 	const lower = type.toLowerCase();
 	if (lower === 'module') return 'module';
 	const trimmed = lower.trim();
