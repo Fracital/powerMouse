@@ -206,6 +206,7 @@ const CSS_INITIAL_VALUES: Readonly<Record<string, string>> = {
 	'text-align': 'start',
 	'pointer-events': 'auto',
 };
+Object.setPrototypeOf(CSS_INITIAL_VALUES, null);
 
 function isBlockTag(tag: string): boolean {
 	switch (tag) {
@@ -271,14 +272,76 @@ function isInlineBlockTag(tag: string): boolean {
 }
 
 function getDefaultDisplay(localName: string): string {
-	const tag =
-		localName === 'div' ||
-		localName === 'span' ||
-		localName === 'section' ||
-		localName === 'p' ||
-		localName === 'a'
-			? localName
-			: localName.toLowerCase();
+	switch (localName) {
+		case 'div':
+		case 'p':
+		case 'section':
+		case 'article':
+		case 'header':
+		case 'footer':
+		case 'main':
+		case 'nav':
+		case 'aside':
+		case 'ul':
+		case 'ol':
+		case 'li':
+		case 'form':
+		case 'h1':
+		case 'h2':
+		case 'h3':
+		case 'h4':
+		case 'h5':
+		case 'h6':
+		case 'figure':
+		case 'figcaption':
+		case 'blockquote':
+		case 'pre':
+		case 'hr':
+		case 'body':
+		case 'html':
+		case 'dl':
+		case 'dt':
+		case 'dd':
+		case 'address':
+		case 'fieldset':
+			return 'block';
+		case 'span':
+		case 'a':
+		case 'b':
+		case 'i':
+		case 'em':
+		case 'strong':
+		case 'label':
+		case 'code':
+		case 'small':
+		case 'img':
+		case 'svg':
+		case 'br':
+			return 'inline';
+		case 'button':
+		case 'input':
+		case 'select':
+		case 'textarea':
+			return 'inline-block';
+		case 'table':
+			return 'table';
+		case 'tr':
+			return 'table-row';
+		case 'td':
+		case 'th':
+			return 'table-cell';
+		case 'base':
+		case 'head':
+		case 'link':
+		case 'meta':
+		case 'noscript':
+		case 'script':
+		case 'style':
+		case 'template':
+		case 'title':
+			return 'none';
+	}
+	const tag = localName.toLowerCase();
 	if (isHiddenTag(tag)) return 'none';
 	if (tag === 'table') return 'table';
 	if (tag === 'tr') return 'table-row';
@@ -9901,9 +9964,7 @@ export class ScopedStyleEngine {
 						const used = resolveUsedBoxDimension(key);
 						if (used !== null) return used;
 					}
-					return Object.prototype.hasOwnProperty.call(CSS_INITIAL_VALUES, key)
-						? CSS_INITIAL_VALUES[key]
-						: '';
+					return CSS_INITIAL_VALUES[key] ?? '';
 				}
 				const resolved = hasVarFunction(raw)
 					? resolveVarFunctions(raw, propLookup)

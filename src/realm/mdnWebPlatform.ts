@@ -2301,6 +2301,9 @@ function serializeFormData(formData: VirtualFormData): {
 	};
 }
 
+const MP_NAME_RE = /;\s*name="([^"]*)"/i;
+const MP_FILE_RE = /;\s*filename="([^"]*)"/i;
+
 function parseMultipartFormData(
 	bytes: Uint8Array,
 	boundary: string,
@@ -2327,12 +2330,25 @@ function parseMultipartFormData(
 		for (const line of headerBlock.split('\r\n')) {
 			const colon = line.indexOf(':');
 			if (colon === -1) continue;
-			const hName = line.slice(0, colon).trim().toLowerCase();
+			let hName: string;
+			if (colon === 19) {
+				const rawName = line.slice(0, 19);
+				hName =
+					rawName === 'content-disposition'
+						? rawName
+						: rawName.toLowerCase();
+			} else if (colon === 12) {
+				const rawName = line.slice(0, 12);
+				hName =
+					rawName === 'content-type' ? rawName : rawName.toLowerCase();
+			} else {
+				hName = line.slice(0, colon).trim().toLowerCase();
+			}
 			const hVal = line.slice(colon + 1).trim();
 			if (hName === 'content-disposition') {
-				const nameMatch = /;\s*name="([^"]*)"/i.exec(hVal);
+				const nameMatch = MP_NAME_RE.exec(hVal);
 				if (nameMatch) name = nameMatch[1];
-				const fileMatch = /;\s*filename="([^"]*)"/i.exec(hVal);
+				const fileMatch = MP_FILE_RE.exec(hVal);
 				if (fileMatch) filename = fileMatch[1];
 			} else if (hName === 'content-type') {
 				partContentType = hVal;
