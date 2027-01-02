@@ -5806,11 +5806,15 @@ function genericForward(
 					apart: false,
 				};
 				let sameSite = false;
-				try {
-					sameSite =
-						siteBetween(new URL(embedder.origin), url.url) !== 'cross-site';
-				} catch (error) {
-					// an embedder without an origin: another site
+				if (embedder.origin === url.url.origin) {
+					sameSite = true;
+				} else if (embedder.origin && embedder.origin !== 'null') {
+					try {
+						sameSite =
+							siteBetween(new URL(embedder.origin), url.url) !== 'cross-site';
+					} catch (error) {
+						// an embedder without an origin: another site
+					}
 				}
 				const decided = await byEngine(rewriter.isolationEngine, (engine) => {
 					const isolation = nestedIsolation(real, origin, embedder, engine);

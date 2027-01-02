@@ -47,7 +47,7 @@ import {
 	CALL_WAIT_MS,
 	type CalledSession,
 } from '../../transport/messages';
-import { fastCanonicalOrigin } from '../../urlShape';
+import { fastCanonicalOrigin, fastPathnameOf } from '../../urlShape';
 import ProxyModule from '../modules/Proxy';
 import { scopePrefix } from '../modules/Unroute';
 import { addDocumentOpenListener } from './Client';
@@ -286,7 +286,7 @@ export function calledFrames(
 	// the site pool: every origin of the pool has the same routes (the
 	// scope's path on each), and a frame's call page is on one of them. A
 	// slot's descendants may be on another slot, never on the hub's origin
-	const scopePath = new URL(scope).pathname;
+	const scopePath = fastPathnameOf(scope) ?? new URL(scope).pathname;
 	const sites = client.config.sites;
 	const extraOrigins = sites
 		? (sites.origins ?? undefined)

@@ -29,6 +29,7 @@ import type {
 	WorkerType,
 } from '../serviceWorkerTypes';
 import { openStoreDB } from '../storeDB';
+import { fastPathnameOf } from '../urlShape';
 import { receiveBody, sendBody } from '../transport/bodyPort';
 import {
 	postToPort,
@@ -1037,7 +1038,8 @@ export class ServiceWorkers {
 				`The provided value ('${allowed}') of the 'Service-Worker-Allowed' header is not a valid URL.`,
 			);
 		}
-		const scopePath = new URL(record.scope).pathname;
+		const scopePath =
+			fastPathnameOf(record.scope) ?? new URL(record.scope).pathname;
 		if (
 			maxScope.origin !== record.origin ||
 			!scopePath.startsWith(maxScope.pathname)

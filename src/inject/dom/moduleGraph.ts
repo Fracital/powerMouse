@@ -127,8 +127,23 @@ function graph(client: DocumentClient) {
 	const fetchOne = (url: string): Promise<Fetched> => {
 		let made = fetched.get(url);
 		if (!made) {
-			const kind = new URL(url).pathname.slice(client.directory.length);
-			const script = kind.startsWith('js:');
+			const schemeEnd = url.indexOf('://');
+			const pathStart = schemeEnd >= 0 ? url.indexOf('/', schemeEnd + 3) : -1;
+			const kindStart = pathStart >= 0 ? pathStart + client.directory.length : -1;
+			let kind: string;
+			let script: boolean;
+			if (
+				kindStart >= 0 &&
+				url.indexOf('?', pathStart) === -1 &&
+				url.indexOf('#', pathStart) === -1 &&
+				url.indexOf('/.', pathStart) === -1
+			) {
+				script = url.startsWith('js:', kindStart);
+				kind = script ? 'js:' : url.slice(kindStart);
+			} else {
+				kind = new URL(url).pathname.slice(client.directory.length);
+				script = kind.startsWith('js:');
+			}
 			made = loadFetch(client, url, script ? 'script cors' : 'copy', {
 				credentials: 'same-origin',
 			}).then(async (response) => {

@@ -81,9 +81,10 @@ export class RafLoopDetector {
 		state.lastRafMs = now;
 		state.timestamps.push(now);
 		const cutoff = now - this.windowMs;
-		while (state.timestamps.length > 0 && state.timestamps[0] < cutoff) {
-			state.timestamps.shift();
-		}
+		const ts = state.timestamps;
+		let drop = 0;
+		while (drop < ts.length && ts[drop] < cutoff) drop++;
+		if (drop > 0) ts.splice(0, drop);
 		const frameCount = state.timestamps.length;
 		const durationMs = Math.max(0, now - state.streakStartMs);
 		if (

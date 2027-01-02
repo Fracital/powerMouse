@@ -7,6 +7,7 @@
 import { isXMLDocumentMime, routeHTML } from '../../rewriteHTML';
 import { proxyBlobURL, routeXHR } from '../../routeURL';
 import type StompURL from '../../StompURL';
+import { fastPathnameOf } from '../../urlShape';
 import MixedContentModule from '../modules/MixedContent';
 import { usePrototype } from '../modules/Proxy';
 import { scopePrefix } from '../modules/Unroute';
@@ -209,8 +210,14 @@ export function objectLoads({
 		const type = !real && isHiddenValue(written) ? null : written;
 		return type
 			? IMAGE_TYPE.test(type)
-			: IMAGE_PATH.test(new URL(loads.get(element)!.written).pathname) &&
-					'untyped';
+			: (() => {
+					const writtenUrl = loads.get(element)!.written;
+					return (
+						IMAGE_PATH.test(
+							fastPathnameOf(writtenUrl) ?? new URL(writtenUrl).pathname,
+						) && 'untyped'
+					);
+				})();
 	};
 	// Chrome lays an object out as an image or as an embedded document
 	// when it is attached, by its type or its URL then: one held with no

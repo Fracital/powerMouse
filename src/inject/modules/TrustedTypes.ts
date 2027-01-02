@@ -80,6 +80,10 @@ export default class TrustedTypesModule extends Module<Client> {
 		owned.createPolicy = proxyModule.wrapFunction(
 			owned.createPolicy,
 			(target, that, args) => {
+				if (args.length < 1)
+					throw new global.TypeError(
+						"Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': 1 argument required, but only 0 present.",
+					);
 				const name = `${args[0]}`;
 				const refusals = client.refusedTrustedPolicy(name, made);
 				// each refusing policy reports (trusted where it enforces); an

@@ -9,7 +9,7 @@ import { scopePrefix } from '../modules/Unroute';
 import type DocumentClient from './Client';
 import { loadFetch } from './loadGrants';
 
-const EXTENDED_RE = /filename\*\s*=\s*([\w-]+)''([^;]+)/i;
+const EXTENDED_RE = /filename\*\s*=\s*([\w-]+)'[^']*'([^;]+)/i;
 const PLAIN_RE = /filename\s*=\s*("([^"]*)"|[^;]+)/i;
 const CREDENTIALS_INCLUDE: RequestInit = { credentials: 'include' };
 
