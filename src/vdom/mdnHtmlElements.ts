@@ -439,8 +439,48 @@ function isInsideDatalist(el: VirtualElement): boolean {
 function isButtonSubmitType(el: VirtualElement): boolean {
 	const raw = el.getAttribute('type');
 	if (raw === null || raw === 'submit' || raw.length < 5) return true;
-	const t = raw.trim().toLowerCase();
-	return t !== 'button' && t !== 'reset';
+	if (raw === 'button' || raw === 'reset') return false;
+	let s = 0;
+	let e = raw.length;
+	while (s < e) {
+		const c = raw.charCodeAt(s);
+		if (c > 127) {
+			const t = raw.trim().toLowerCase();
+			return t !== 'button' && t !== 'reset';
+		}
+		if (c > 32) break;
+		s++;
+	}
+	while (e > s) {
+		const c = raw.charCodeAt(e - 1);
+		if (c > 127) {
+			const t = raw.trim().toLowerCase();
+			return t !== 'button' && t !== 'reset';
+		}
+		if (c > 32) break;
+		e--;
+	}
+	const len = e - s;
+	if (
+		len === 5 &&
+		(raw.charCodeAt(s) | 32) === 114 &&
+		(raw.charCodeAt(s + 1) | 32) === 101 &&
+		(raw.charCodeAt(s + 2) | 32) === 115 &&
+		(raw.charCodeAt(s + 3) | 32) === 101 &&
+		(raw.charCodeAt(s + 4) | 32) === 116
+	)
+		return false;
+	if (
+		len === 6 &&
+		(raw.charCodeAt(s) | 32) === 98 &&
+		(raw.charCodeAt(s + 1) | 32) === 117 &&
+		(raw.charCodeAt(s + 2) | 32) === 116 &&
+		(raw.charCodeAt(s + 3) | 32) === 116 &&
+		(raw.charCodeAt(s + 4) | 32) === 111 &&
+		(raw.charCodeAt(s + 5) | 32) === 110
+	)
+		return false;
+	return true;
 }
 
 export function collectFormEntries(
@@ -2707,14 +2747,23 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 				'InvalidStateError',
 			);
 		}
-		const stepAttr = this.step.trim().toLowerCase();
-		if (stepAttr === 'any') {
+		const stepRaw = this.step;
+		let sLo = 0;
+		let sHi = stepRaw.length;
+		while (sLo < sHi && stepRaw.charCodeAt(sLo) <= 32) sLo++;
+		while (sHi > sLo && stepRaw.charCodeAt(sHi - 1) <= 32) sHi--;
+		if (
+			sHi - sLo === 3 &&
+			(stepRaw.charCodeAt(sLo) | 32) === 97 &&
+			(stepRaw.charCodeAt(sLo + 1) | 32) === 110 &&
+			(stepRaw.charCodeAt(sLo + 2) | 32) === 121
+		) {
 			throw new DOMException(
 				`Failed to execute '${method}' on 'HTMLInputElement': This form element does not have an allowed value step.`,
 				'InvalidStateError',
 			);
 		}
-		const parsedStep = stepAttr ? Number(stepAttr) : Number.NaN;
+		const parsedStep = sLo < sHi ? Number(stepRaw) : Number.NaN;
 		const step = Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1;
 		const count = Math.trunc(Number(n)) || 0;
 		const minRaw = this.min;
@@ -3163,9 +3212,18 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 					if (Number.isFinite(maxVal) && num > maxVal) {
 						flags.rangeOverflow = true;
 					}
-					const stepAttr = this.step.trim().toLowerCase();
-					if (stepAttr !== 'any') {
-						const parsedStep = stepAttr ? Number(stepAttr) : Number.NaN;
+					const stepRaw = this.step;
+					let sLo = 0;
+					let sHi = stepRaw.length;
+					while (sLo < sHi && stepRaw.charCodeAt(sLo) <= 32) sLo++;
+					while (sHi > sLo && stepRaw.charCodeAt(sHi - 1) <= 32) sHi--;
+					const isAnyStep =
+						sHi - sLo === 3 &&
+						(stepRaw.charCodeAt(sLo) | 32) === 97 &&
+						(stepRaw.charCodeAt(sLo + 1) | 32) === 110 &&
+						(stepRaw.charCodeAt(sLo + 2) | 32) === 121;
+					if (!isAnyStep) {
+						const parsedStep = sLo < sHi ? Number(stepRaw) : Number.NaN;
 						const stepNum =
 							Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1;
 						const base = Number.isFinite(minVal) ? minVal : 0;

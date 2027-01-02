@@ -502,8 +502,8 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let pt = aes_cbc_decrypt(&alg, &key, &iv, &ct)?;
 			Ok(JsVal::Bytes(pt))
 		}
-		"generateKeyPairSync" => Err(format!(
-			"Error: crypto.{method} requires an asymmetric crypto crate not present in offline cache"
+		"generateKeyPairSync" => Err(String::from(
+			"Error: crypto.generateKeyPairSync requires an asymmetric crypto crate not present in offline cache",
 		)),
 		other => Err(super::method_not_a_function("crypto", other)),
 	}

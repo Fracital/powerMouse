@@ -105,10 +105,15 @@ pub fn resolve_module(spec: &str, base_dir: &Path) -> Result<String, String> {
 			}
 		}
 	}
-	Err(format!(
-		"Error: Cannot find module '{spec}' from '{}'",
-		base_dir.display()
-	))
+	use std::fmt::Write as _;
+	let base_s = base_dir.to_string_lossy();
+	let mut msg = String::with_capacity(36 + spec.len() + base_s.len());
+	msg.push_str("Error: Cannot find module '");
+	msg.push_str(spec);
+	msg.push_str("' from '");
+	let _ = write!(msg, "{}", base_dir.display());
+	msg.push('\'');
+	Err(msg)
 }
 
 /// Parse static ESM `import` specifiers from a JS/MJS source string using OXC.

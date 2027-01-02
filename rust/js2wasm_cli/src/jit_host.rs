@@ -262,10 +262,14 @@ pub fn jit_execute_with_callbacks(
 			.checked_add(seg.bytes.len())
 			.ok_or_else(|| "data segment offset overflow".to_owned())?;
 		if end > host.mem_backing.len() {
-			return Err(format!(
-				"data segment [{start}..{end}] exceeds initial memory {}",
-				host.mem_backing.len()
-			));
+			let mut msg = String::with_capacity(64);
+			msg.push_str("data segment [");
+			push_usize_dec(&mut msg, start);
+			msg.push_str("..");
+			push_usize_dec(&mut msg, end);
+			msg.push_str("] exceeds initial memory ");
+			push_usize_dec(&mut msg, host.mem_backing.len());
+			return Err(msg);
 		}
 		host.mem_backing[start..end].copy_from_slice(&seg.bytes);
 	}

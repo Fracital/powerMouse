@@ -2791,13 +2791,17 @@ export class VirtualIntersectionObserver {
 
 		const entries: VirtualIntersectionObserverEntry[] = [];
 
-		for (const [target, state] of this._targets) {
-			const targetRect =
-				typeof rects === 'function'
-					? rects(target)
-					: rects instanceof Map && rects.has(target)
-						? rects.get(target)!
-						: target.getBoundingClientRect();
+		const isRectsFn = typeof rects === 'function';
+		const rectsMap = !isRectsFn && rects instanceof Map ? rects : null;
+		this._targets.forEach((state, target) => {
+			let targetRect: VirtualDOMRect;
+			if (isRectsFn) {
+				targetRect = rects(target);
+			} else if (rectsMap) {
+				targetRect = rectsMap.get(target) ?? target.getBoundingClientRect();
+			} else {
+				targetRect = target.getBoundingClientRect();
+			}
 
 			let intersectionRect = zeroRect();
 			let isIntersecting = false;
@@ -2853,7 +2857,7 @@ export class VirtualIntersectionObserver {
 					}),
 				);
 			}
-		}
+		});
 
 		if (entries.length === 0) return;
 		for (let i = 0; i < entries.length; i++) {

@@ -9198,8 +9198,51 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			) {
 				return false;
 			}
-			const d = raw.trim().toLowerCase();
-			return d === 'flex' || d === 'inline-flex';
+			let s = 0;
+			let e = raw.length;
+			while (s < e) {
+				const c = raw.charCodeAt(s);
+				if (c > 127) {
+					const d = raw.trim().toLowerCase();
+					return d === 'flex' || d === 'inline-flex';
+				}
+				if (c > 32) break;
+				s++;
+			}
+			while (e > s) {
+				const c = raw.charCodeAt(e - 1);
+				if (c > 127) {
+					const d = raw.trim().toLowerCase();
+					return d === 'flex' || d === 'inline-flex';
+				}
+				if (c > 32) break;
+				e--;
+			}
+			const len = e - s;
+			if (len === 4) {
+				return (
+					(raw.charCodeAt(s) | 32) === 102 &&
+					(raw.charCodeAt(s + 1) | 32) === 108 &&
+					(raw.charCodeAt(s + 2) | 32) === 101 &&
+					(raw.charCodeAt(s + 3) | 32) === 120
+				);
+			}
+			if (len === 11) {
+				return (
+					(raw.charCodeAt(s) | 32) === 105 &&
+					(raw.charCodeAt(s + 1) | 32) === 110 &&
+					(raw.charCodeAt(s + 2) | 32) === 108 &&
+					(raw.charCodeAt(s + 3) | 32) === 105 &&
+					(raw.charCodeAt(s + 4) | 32) === 110 &&
+					(raw.charCodeAt(s + 5) | 32) === 101 &&
+					raw.charCodeAt(s + 6) === 45 &&
+					(raw.charCodeAt(s + 7) | 32) === 102 &&
+					(raw.charCodeAt(s + 8) | 32) === 108 &&
+					(raw.charCodeAt(s + 9) | 32) === 101 &&
+					(raw.charCodeAt(s + 10) | 32) === 120
+				);
+			}
+			return false;
 		};
 		const isInlineFlexGrow = (el: VirtualElement): boolean => {
 			const fg = el.style.getPropertyValue('flex-grow').trim();

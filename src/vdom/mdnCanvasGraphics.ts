@@ -467,7 +467,29 @@ function parseMatrixString(str: string): { m: Float64Array; is2D: boolean } {
 		fnRe.lastIndex = pos;
 		const match = fnRe.exec(trimmed);
 		if (!match) {
-			if (!trimmed.slice(pos).trim()) break;
+			let ws = pos;
+			const tLen = trimmed.length;
+			let onlyWs = true;
+			while (ws < tLen) {
+				const c = trimmed.charCodeAt(ws);
+				if (c > 127) {
+					onlyWs = trimmed.slice(ws).trim().length === 0;
+					break;
+				}
+				if (
+					c !== 32 &&
+					c !== 9 &&
+					c !== 10 &&
+					c !== 13 &&
+					c !== 12 &&
+					c !== 11
+				) {
+					onlyWs = false;
+					break;
+				}
+				ws++;
+			}
+			if (onlyWs) break;
 			throw new SyntaxError(`Unsupported matrix string: ${str}`);
 		}
 		matchedAny = true;
@@ -7398,24 +7420,28 @@ export class VirtualCanvasRenderingContext2D {
 						}
 						return;
 					}
+					const isRadial = kind === 'radial';
+					const r0Sq = r0 > 0 ? r0 * r0 : 0;
+					const r1Sq = r1 > 0 ? r1 * r1 : 0;
+					const clampRadial = dr > 0 && r0 >= 0;
 					for (let py = yStart; py <= yEnd; py++) {
 						const rowOff = py * cw;
-						const dyR = kind === 'radial' ? py + 0.5 - ry1 : 0;
+						const dyR = isRadial ? py + 0.5 - ry1 : 0;
 						const dySq = dyR * dyR;
-						const dyC = kind === 'conic' ? py + 0.5 - cy : 0;
+						const dyC = !isRadial ? py + 0.5 - cy : 0;
 						for (let px = xStart; px <= xEnd; px++) {
 							const di = rowOff + px;
 							if (clipMask && clipMask[di] === 0) continue;
 							let rawT: number;
-							if (kind === 'radial') {
+							if (isRadial) {
 								const dxR = px + 0.5 - rx1;
 								const distSq = dxR * dxR + dySq;
-								if (dr > 0 && r0 >= 0) {
-									if (distSq <= r0 * r0) rawT = 0;
-									else if (distSq >= r1 * r1) rawT = 1;
+								if (clampRadial) {
+									if (distSq <= r0Sq) rawT = 0;
+									else if (distSq >= r1Sq) rawT = 1;
 									else rawT = (Math.sqrt(distSq) - r0) * invDr;
 								} else if (dr === 0) {
-									rawT = distSq <= r1 * r1 ? 0 : 1;
+									rawT = distSq <= r1Sq ? 0 : 1;
 								} else {
 									rawT = (Math.sqrt(distSq) - r0) * invDr;
 								}

@@ -625,10 +625,29 @@ pub fn check_syntax(source: &str, filename: &str, input_type: Option<InputType>)
 		(1, 1, cleaned.lines().next().unwrap_or("").to_owned())
 	};
 
-	let caret_pad = " ".repeat(col_no.saturating_sub(1));
-	Err(format!(
-		"{filename}:{line_no}\n{line_text}\n{caret_pad}^\n\nSyntaxError: {msg}\n    at {filename}:{line_no}:{col_no}\n\njs2wasm {VERSION}"
-	))
+	use std::fmt::Write as _;
+	let pad = col_no.saturating_sub(1);
+	let mut out = String::with_capacity(
+		filename.len() * 2 + line_text.len() + pad + msg.len() + VERSION.len() + 64,
+	);
+	out.push_str(filename);
+	out.push(':');
+	let _ = write!(out, "{line_no}");
+	out.push('\n');
+	out.push_str(&line_text);
+	out.push('\n');
+	for _ in 0..pad {
+		out.push(' ');
+	}
+	out.push_str("^\n\nSyntaxError: ");
+	out.push_str(&msg);
+	out.push_str("\n    at ");
+	out.push_str(filename);
+	out.push(':');
+	let _ = write!(out, "{line_no}:{col_no}");
+	out.push_str("\n\njs2wasm ");
+	out.push_str(VERSION);
+	Err(out)
 }
 
 fn offset_to_line_col(source: &str, offset: usize) -> (usize, usize, String) {

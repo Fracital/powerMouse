@@ -19,6 +19,7 @@ import { VirtualDOMException, VirtualDOMRect } from './mdnDomCore';
 import { VirtualSVGElement } from './mdnHtmlElements';
 import { VirtualDocument, VirtualElement } from './VirtualDOM';
 
+const DRAW_COLOR_RE = /color/i;
 const IS_LITTLE_ENDIAN =
 	new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
 const SCRATCH_F32_BYTES = new Uint8Array(4);
@@ -4115,20 +4116,23 @@ export class VirtualWebGLRenderingContext {
 	protected _resolveDrawColor(): [number, number, number, number] {
 		const prog = this._currentProgram;
 		if (prog) {
-			for (const [name, val] of prog._uniformValues) {
+			let found: [number, number, number, number] | null = null;
+			prog._uniformValues.forEach((val, name) => {
 				if (
-					/color/i.test(name) &&
+					!found &&
 					val instanceof Float32Array &&
-					val.length >= 3
+					val.length >= 3 &&
+					DRAW_COLOR_RE.test(name)
 				) {
-					return [
+					found = [
 						clampByte(val[0]),
 						clampByte(val[1]),
 						clampByte(val[2]),
 						clampByte(val.length >= 4 ? val[3] : 1),
 					];
 				}
-			}
+			});
+			if (found) return found;
 		}
 		return [255, 255, 255, 255];
 	}
