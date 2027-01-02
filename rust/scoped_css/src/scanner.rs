@@ -322,39 +322,22 @@ pub fn is_unsafe_css_url_decoded(decoded: &str) -> bool {
     let bytes = decoded.as_bytes();
     let mut head = [0u8; 40];
     let mut hlen = 0usize;
-    let tail: &str;
-    // Fast-path ASCII bytes; fall back to char iteration only on non-ASCII.
-    if bytes.is_ascii() {
-        let mut pos = 0usize;
-        while pos < bytes.len() && hlen < head.len() {
-            let b = bytes[pos];
-            pos += 1;
-            if b > 0x20 {
-                head[hlen] = b.to_ascii_lowercase();
-                hlen += 1;
-            }
+    let mut pos = 0usize;
+    while pos < bytes.len() && hlen < head.len() {
+        let b = bytes[pos];
+        if b >= 0x80 {
+            // Stop filling `head` so already-complete safe prefixes like
+            // `data:image/svg+xml;utf8,<svg>café</svg>` still pass
+            // `is_safe_css_data_rest`, while `data:font/abcé;...` fails.
+            break;
         }
-        tail = &decoded[pos..];
-    } else {
-        let mut iter = decoded.chars();
-        while hlen < head.len() {
-            let Some(ch) = iter.next() else {
-                break;
-            };
-            if (ch as u32) > 0x20 {
-                if ch.is_ascii() {
-                    head[hlen] = (ch as u8).to_ascii_lowercase();
-                    hlen += 1;
-                } else {
-                    // Stop filling `head` so already-complete safe prefixes like
-                    // `data:image/svg+xml;utf8,<svg>café</svg>` still pass
-                    // `is_safe_css_data_rest`, while `data:font/abcé;...` fails.
-                    break;
-                }
-            }
+        pos += 1;
+        if b > 0x20 {
+            head[hlen] = b.to_ascii_lowercase();
+            hlen += 1;
         }
-        tail = iter.as_str();
     }
+    let tail = &decoded[pos..];
     if hlen == 0 {
         return false;
     }
