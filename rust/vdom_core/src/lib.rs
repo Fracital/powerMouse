@@ -23628,6 +23628,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4322_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4322_4322;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4322\" data-g='h' autocomplete=off>",
+			"</div>",
+			"<script>var j='</scr'+'ipt>';const k=0|0;</script>",
+			"<style>.w4322>i::before{content:\"</style>\";tab-size:4}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&quot;&bad22;</textarea>",
+			"<!-- c4322 --!> -- >",
+			"<svg><foreignObject><object data=x></object></foreignObject></svg>",
+			"<template shadowrootmode=open><q cite=u>q</q></template>",
+			"<table cellpadding=1><tr><td align=right>r</td></tr></table>",
+			"<p unquoted=g/h==i autofocus>",
+			"&#0;&#x0;&#xDC00;&#x110000;&sup1;&err22;",
+			"<![CDATA[raw<4322>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"hidden\" value=\"&quot;j&apos;k&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
