@@ -28360,4 +28360,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4201_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4201_4201;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4201:visited { color: var(--vis-4201, purple); }",
+            "@media (monochrome) { .b4201 { background: url(\"https://cdn.example/4201.webp\"); } }",
+            "@keyframes kf4201 { from { opacity: 0; } to { opacity: 0.9; } }",
+            "@layer layout { .c4201::marker { content: \"\\05e0\\2b70\"; } }",
+            "/* unclosed comment 4201",
+            ".eof4201 { background: url('eof4201",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4201-{i} {{ margin-top: 1rem;")
+            } else {
+                format!("{r1} {r2} .w4201-{i} {{ position: relative; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
