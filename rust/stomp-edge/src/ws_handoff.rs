@@ -1496,12 +1496,23 @@ fn dial_upstream_ws(
     egress_check: Option<&EgressCheckFn>,
     timeout: Duration,
 ) -> Result<(UpstreamStream, String, Vec<u8>), String> {
-    let parsed = Url::parse(ws_url).map_err(|e| format!("invalid ws url: {e}"))?;
+    let parsed = Url::parse(ws_url).map_err(|e| {
+        let es = e.to_string();
+        let mut msg = String::with_capacity(16 + es.len());
+        msg.push_str("invalid ws url: ");
+        msg.push_str(&es);
+        msg
+    })?;
     let scheme = parsed.scheme();
     let is_tls = match scheme {
         "wss" => true,
         "ws" => false,
-        other => return Err(format!("unsupported ws scheme: {other}")),
+        other => {
+            let mut msg = String::with_capacity(23 + other.len());
+            msg.push_str("unsupported ws scheme: ");
+            msg.push_str(other);
+            return Err(msg);
+        }
     };
     let host = parsed
         .host_str()
@@ -1512,7 +1523,15 @@ fn dial_upstream_ws(
 
     let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
-        .map_err(|e| format!("ws dns {host}: {e}"))?
+        .map_err(|e| {
+            let es = e.to_string();
+            let mut msg = String::with_capacity(9 + host.len() + es.len());
+            msg.push_str("ws dns ");
+            msg.push_str(host);
+            msg.push_str(": ");
+            msg.push_str(&es);
+            msg
+        })?
         .collect();
     let mut allowed: Vec<SocketAddr> = addrs
         .into_iter()
@@ -1650,7 +1669,13 @@ fn read_ws_upgrade_response<R: Read>(
         }
         let n = reader
             .read(&mut tmp)
-            .map_err(|e| format!("ws upgrade read: {e}"))?;
+            .map_err(|e| {
+                let es = e.to_string();
+                let mut msg = String::with_capacity(17 + es.len());
+                msg.push_str("ws upgrade read: ");
+                msg.push_str(&es);
+                msg
+            })?;
         if n == 0 {
             return Err("ws upgrade unexpected eof".into());
         }

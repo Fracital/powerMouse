@@ -75,14 +75,22 @@ pub fn emit(id: u64, event: &str, arg: Option<&JsVal>) -> Result<Vec<u64>, Strin
 		let Some(list) = s.emitters.get_mut(&id).and_then(|m| m.get_mut(event)) else {
 			if event == "error" {
 				let msg = arg.map(JsVal::as_str_lossy).unwrap_or_else(|| "Unspecified error".to_owned());
-				return Err(format!("Error: Unhandled 'error' event ({msg})"));
+				let mut err = String::with_capacity(33 + msg.len());
+				err.push_str("Error: Unhandled 'error' event (");
+				err.push_str(&msg);
+				err.push(')');
+				return Err(err);
 			}
 			return Ok(Vec::new());
 		};
 		if list.is_empty() {
 			if event == "error" {
 				let msg = arg.map(JsVal::as_str_lossy).unwrap_or_else(|| "Unspecified error".to_owned());
-				return Err(format!("Error: Unhandled 'error' event ({msg})"));
+				let mut err = String::with_capacity(33 + msg.len());
+				err.push_str("Error: Unhandled 'error' event (");
+				err.push_str(&msg);
+				err.push(')');
+				return Err(err);
 			}
 			return Ok(Vec::new());
 		}

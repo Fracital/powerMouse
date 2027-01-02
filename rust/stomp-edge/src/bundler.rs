@@ -931,7 +931,12 @@ where
     E: FnMut(&[u8], bool) -> i32 + Send,
 {
     let started = Instant::now();
-    let req = decode_request(req_buf).map_err(|e| format!("decode request failed: {e}"))?;
+    let req = decode_request(req_buf).map_err(|e| {
+        let mut msg = String::with_capacity(23 + e.len());
+        msg.push_str("decode request failed: ");
+        msg.push_str(&e);
+        msg
+    })?;
     let resp_key = response_key(&req.key);
     let client_cache: HashSet<u64> = req.cache_hashes.iter().copied().collect();
 
@@ -1008,7 +1013,12 @@ where
     };
     let doc_resp = fetcher
         .fetch(&doc_fetch)
-        .map_err(|e| format!("primary fetch failed: {e}"))?;
+        .map_err(|e| {
+            let mut msg = String::with_capacity(22 + e.len());
+            msg.push_str("primary fetch failed: ");
+            msg.push_str(&e);
+            msg
+        })?;
 
     let doc_final_url = doc_resp.final_url.clone();
     let doc_set_cookies: Vec<String> = doc_resp

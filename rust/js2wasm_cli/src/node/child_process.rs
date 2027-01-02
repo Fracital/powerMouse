@@ -59,7 +59,7 @@ pub fn spawn_handle(
 		.stderr(Stdio::piped());
 	let child = command
 		.spawn()
-		.map_err(|e| format!("Error: spawn {cmd}: {e}"))?;
+		.map_err(|e| spawn_cmd_err(cmd, &e))?;
 	let pid = child.id();
 	let mut s = store().lock().unwrap();
 	s.next_id += 1;
@@ -68,17 +68,51 @@ pub fn spawn_handle(
 	Ok((id, pid))
 }
 
+fn invalid_child_handle(id: u64) -> String {
+	let mut msg = String::with_capacity(48);
+	msg.push_str("Error: invalid child handle ");
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	let mut v = id;
+	if v == 0 {
+		i -= 1;
+		buf[i] = b'0';
+	} else {
+		while v > 0 {
+			i -= 1;
+			buf[i] = b'0' + (v % 10) as u8;
+			v /= 10;
+		}
+	}
+	msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+	msg
+}
+
+fn spawn_cmd_err(cmd: &str, e: &std::io::Error) -> String {
+	let es = e.to_string();
+	let mut msg = String::with_capacity(15 + cmd.len() + es.len());
+	msg.push_str("Error: spawn ");
+	msg.push_str(cmd);
+	msg.push_str(": ");
+	msg.push_str(&es);
+	msg
+}
+
 pub fn read_child_stdout(id: u64) -> Result<Vec<u8>, String> {
 	let mut s = store().lock().unwrap();
 	let child = s
 		.children
 		.get_mut(&id)
-		.ok_or_else(|| format!("Error: invalid child handle {id}"))?;
+		.ok_or_else(|| invalid_child_handle(id))?;
 	let mut out = Vec::new();
 	if let Some(ref mut stdout) = child.stdout {
-		stdout
-			.read_to_end(&mut out)
-			.map_err(|e| format!("Error: read stdout: {e}"))?;
+		stdout.read_to_end(&mut out).map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(20 + es.len());
+			msg.push_str("Error: read stdout: ");
+			msg.push_str(&es);
+			msg
+		})?;
 	}
 	Ok(out)
 }
@@ -88,9 +122,15 @@ pub fn wait_child(id: u64) -> Result<i32, String> {
 		let mut s = store().lock().unwrap();
 		s.children
 			.remove(&id)
-			.ok_or_else(|| format!("Error: invalid child handle {id}"))?
+			.ok_or_else(|| invalid_child_handle(id))?
 	};
-	let status = child.wait().map_err(|e| format!("Error: wait: {e}"))?;
+	let status = child.wait().map_err(|e| {
+		let es = e.to_string();
+		let mut msg = String::with_capacity(13 + es.len());
+		msg.push_str("Error: wait: ");
+		msg.push_str(&es);
+		msg
+	})?;
 	Ok(status.code().unwrap_or(-1))
 }
 
@@ -136,20 +176,32 @@ pub fn spawn_sync(
 	}
 
 	let output = if let Some(stdin_bytes) = input {
-		let mut child = command
-			.spawn()
-			.map_err(|e| format!("Error: spawn {cmd} ENOENT/failed: {e}"))?;
+		let mut child = command.spawn().map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(29 + cmd.len() + es.len());
+			msg.push_str("Error: spawn ");
+			msg.push_str(cmd);
+			msg.push_str(" ENOENT/failed: ");
+			msg.push_str(&es);
+			msg
+		})?;
 		if let Some(mut stdin) = child.stdin.take() {
 			use std::io::Write;
 			let _ = stdin.write_all(stdin_bytes);
 		}
-		child
-			.wait_with_output()
-			.map_err(|e| format!("Error: wait_with_output {cmd}: {e}"))?
+		child.wait_with_output().map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(26 + cmd.len() + es.len());
+			msg.push_str("Error: wait_with_output ");
+			msg.push_str(cmd);
+			msg.push_str(": ");
+			msg.push_str(&es);
+			msg
+		})?
 	} else {
 		command
 			.output()
-			.map_err(|e| format!("Error: spawn {cmd}: {e}"))?
+			.map_err(|e| spawn_cmd_err(cmd, &e))?
 	};
 
 	let stdout = match encoding {

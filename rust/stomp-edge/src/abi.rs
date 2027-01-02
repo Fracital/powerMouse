@@ -153,11 +153,23 @@ unsafe extern "C" fn stomp_edge_init(
         } else {
             let h = *host;
             if h.abi_version != HW_STOMP_EDGE_ABI_VERSION {
-                write_err(
-                    err,
-                    err_cap,
-                    &format!("unsupported host abi_version {}", h.abi_version),
-                );
+                let mut msg = String::with_capacity(39);
+                msg.push_str("unsupported host abi_version ");
+                let mut buf = [0u8; 10];
+                let mut i = buf.len();
+                let mut v = h.abi_version;
+                if v == 0 {
+                    i -= 1;
+                    buf[i] = b'0';
+                } else {
+                    while v > 0 {
+                        i -= 1;
+                        buf[i] = b'0' + (v % 10) as u8;
+                        v /= 10;
+                    }
+                }
+                msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+                write_err(err, err_cap, &msg);
                 return std::ptr::null_mut();
             }
             Some(h)

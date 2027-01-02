@@ -680,7 +680,13 @@ impl WasmRuntime {
 		config.wasm_function_references(true);
 		config.wasm_gc(true);
 
-		let engine = Engine::new(&config).map_err(|e| format!("wasmtime Engine::new failed: {e}"))?;
+		let engine = Engine::new(&config).map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(29 + es.len());
+			msg.push_str("wasmtime Engine::new failed: ");
+			msg.push_str(&es);
+			msg
+		})?;
 
 		let store_limits = StoreLimitsBuilder::new()
 			.memory_size(limits.max_memory_bytes)
@@ -694,7 +700,13 @@ impl WasmRuntime {
 		store.limiter(|state| &mut state.limits);
 		store
 			.set_fuel(limits.fuel_budget)
-			.map_err(|e| format!("wasmtime set_fuel failed: {e}"))?;
+			.map_err(|e| {
+				let es = e.to_string();
+				let mut msg = String::with_capacity(26 + es.len());
+				msg.push_str("wasmtime set_fuel failed: ");
+				msg.push_str(&es);
+				msg
+			})?;
 		store.set_epoch_deadline(limits.epoch_deadline);
 
 		Ok(Self {
@@ -841,7 +853,13 @@ impl WasmRuntime {
 				s.limiter(|state| &mut state.limits);
 				s.set_epoch_deadline(self.limits.epoch_deadline);
 				s.set_fuel(self.limits.fuel_budget)
-					.map_err(|e| format!("wasmtime set_fuel failed: {e}"))?;
+					.map_err(|e| {
+				let es = e.to_string();
+				let mut msg = String::with_capacity(26 + es.len());
+				msg.push_str("wasmtime set_fuel failed: ");
+				msg.push_str(&es);
+				msg
+			})?;
 				let inst =
 					Instance::new(&mut s, &module, &[]).map_err(|e| format!("instantiate failed: {e:#}"))?;
 				(s, inst)
@@ -850,7 +868,13 @@ impl WasmRuntime {
 
 		store
 			.set_fuel(self.limits.fuel_budget)
-			.map_err(|e| format!("wasmtime set_fuel failed: {e}"))?;
+			.map_err(|e| {
+				let es = e.to_string();
+				let mut msg = String::with_capacity(26 + es.len());
+				msg.push_str("wasmtime set_fuel failed: ");
+				msg.push_str(&es);
+				msg
+			})?;
 
 		let memory = instance
 			.get_memory(&mut store, "memory")
