@@ -122,17 +122,16 @@ function isFileScheme(url: string): boolean {
 	const len = url.length;
 	let ws = 0;
 	while (ws < len && url.charCodeAt(ws) <= 32) ws++;
-	if (len - ws >= 5) {
-		return (
-			(url.charCodeAt(ws) | 32) === 102 &&
-			(url.charCodeAt(ws + 1) | 32) === 105 &&
-			(url.charCodeAt(ws + 2) | 32) === 108 &&
-			(url.charCodeAt(ws + 3) | 32) === 101 &&
-			url.charCodeAt(ws + 4) === 58
-		);
+	if (ws < len && url.charCodeAt(ws) > 127) {
+		return url.trim().toLowerCase().startsWith('file:');
 	}
 	return (
-		ws < len && url.charCodeAt(ws) > 127 && url.trim().toLowerCase().startsWith('file:')
+		len - ws >= 5 &&
+		(url.charCodeAt(ws) | 32) === 102 &&
+		(url.charCodeAt(ws + 1) | 32) === 105 &&
+		(url.charCodeAt(ws + 2) | 32) === 108 &&
+		(url.charCodeAt(ws + 3) | 32) === 101 &&
+		url.charCodeAt(ws + 4) === 58
 	);
 }
 
