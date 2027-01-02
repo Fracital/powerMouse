@@ -1208,31 +1208,29 @@ export async function siteDeparture(
 		? {
 				start,
 				policies: known.policies.map(({ policy, parent }) => [policy, parent]),
-				...(known.ancestors ? { ancestors: known.ancestors } : {}),
-				...(known.required !== undefined ? { required: known.required } : {}),
-				...(known.coop ? { coop: known.coop } : {}),
-				...(hop ? { judged: true } : {}),
 			}
 		: undefined;
-	return {
-		...(referrer.startsWith(own)
-			? { referrer: referrer.slice(own.length - 1) }
-			: {}),
-		...(policy ? { policy } : {}),
-		...(hint ? { hint } : {}),
-		...(hop ? { hop } : {}),
-		...(chain ? { chain } : {}),
-		...(initiated
-			? {
-					initiator: {
-						...initiated,
-						referrer: initiated.referrer.startsWith(own)
-							? initiated.referrer.slice(own.length - 1)
-							: '',
-					},
-				}
-			: {}),
-	};
+	if (chain && known) {
+		if (known.ancestors) chain.ancestors = known.ancestors;
+		if (known.required !== undefined) chain.required = known.required;
+		if (known.coop) chain.coop = known.coop;
+		if (hop) chain.judged = true;
+	}
+	const out: Omit<SiteArrival, 'path'> & { refused?: string } = {};
+	if (referrer.startsWith(own)) out.referrer = referrer.slice(own.length - 1);
+	if (policy) out.policy = policy;
+	if (hint) out.hint = hint;
+	if (hop) out.hop = hop;
+	if (chain) out.chain = chain;
+	if (initiated) {
+		out.initiator = {
+			...initiated,
+			referrer: initiated.referrer.startsWith(own)
+				? initiated.referrer.slice(own.length - 1)
+				: '',
+		};
+	}
+	return out;
 }
 
 /**
@@ -5792,20 +5790,19 @@ function genericForward(
 				status: response.status,
 				ms: Date.now() - started,
 				cached,
-				...(revalidated ? { revalidated: true } : {}),
 				bytes: Number.isFinite(length) && length >= 0 ? length : null,
 				client: context?.clientId,
-				...(rule ? { rule: rule.index } : {}),
 			};
+			if (revalidated) report.revalidated = true;
+			if (rule) report.rule = rule.index;
 		}
 		const sendReport = () => {
-			if (report)
-				rewriter.log!({
-					...report,
-					...(note.rewriteCache ? { rewriteCache: note.rewriteCache } : {}),
-					...(note.rewriteIn ? { rewriteIn: note.rewriteIn } : {}),
-					...(note.rewriteBy ? { rewriteBy: note.rewriteBy } : {}),
-				});
+			if (report) {
+				if (note.rewriteCache) report.rewriteCache = note.rewriteCache;
+				if (note.rewriteIn) report.rewriteIn = note.rewriteIn;
+				if (note.rewriteBy) report.rewriteBy = note.rewriteBy;
+				rewriter.log!(report);
+			}
 			report = null;
 		};
 
@@ -7220,11 +7217,14 @@ const isOwnMark = (metric: string): boolean =>
  * reads from its resource timing, only the worker's own marks: the origin's
  * metrics are one request's, and a later load is not given them as its own.
  */
-function servedHeaders(headers: Headers): Headers {
+const SIZE_MARKER_PREFIX = `${SIZE_MARKER};`;
+function servedHeaders(
+	headers: Headers,
+	serverTiming: string | null = headers.get('server-timing'),
+): Headers {
 	const out = new Headers();
 	for (const [name, value] of headers)
 		if (name !== 'server-timing' && actedOn(name)) out.append(name, value);
-	const serverTiming = headers.get('server-timing');
 	if (serverTiming && serverTiming.includes('stomp-')) {
 		let marks = '';
 		let start = 0;
@@ -7249,19 +7249,18 @@ function servedHeaders(headers: Headers): Headers {
  * from it (KEPT_MARKER; not one of the marks two responses are compared by)
  */
 function keptHeaders(headers: Headers): Headers {
-	const out = servedHeaders(headers);
+	const serverTiming = headers.get('server-timing');
+	const out = servedHeaders(headers, serverTiming);
 	// (the sizes of the origin's body are the bytes', whatever load they
 	// answer; two responses are not compared by them either)
-	const serverTiming = headers.get('server-timing');
 	if (serverTiming && serverTiming.includes(SIZE_MARKER)) {
-		const prefix = `${SIZE_MARKER};`;
 		let start = 0;
 		const len = serverTiming.length;
 		while (start <= len) {
 			const comma = serverTiming.indexOf(',', start);
 			const end = comma === -1 ? len : comma;
 			const metric = serverTiming.slice(start, end).trim();
-			if (metric.startsWith(prefix)) {
+			if (metric.startsWith(SIZE_MARKER_PREFIX)) {
 				out.append('server-timing', metric);
 				break;
 			}
@@ -8224,60 +8223,60 @@ export function registerRewrites(
 	let isolationEngine: Promise<IsolationEngine> | undefined;
 	const rewriter: Rewriter = {
 		get config() {
-			return {
+			const cfg: Record<string, unknown> = {
 				directory: this.directory,
 				scope: init.scope,
-				// whose stores the pages' native ones are (src/profile.ts)
-				...(init.profile ? { profile: init.profile } : {}),
-				codec: codecType(this.codec),
-				...(init.userAgent ? { userAgent: init.userAgent } : {}),
-				frameAncestors: init.frameAncestors,
-				...(init.openTab ? { openTab: true } : {}),
-				// the host's page is cross-origin isolated: a document says whom
-				// it embeds (src/isolation.ts)
-				...(init.isolated ? { isolated: true } : {}),
-				// the pages' synchronous requests complete (a written script in
-				// a document no worker controls is copied at once)
-				...(init.workerTransport ? { workerTransport: true } : {}),
-				// whether a page's synchronous request reaches the worker
-				// (./Sync.ts reached)
-				...(syncAnswers() !== undefined ? { syncAnswers: syncAnswers() } : {}),
-				// a page that waits synchronously stops this worker
-				// (./syncFrozen.ts)
-				...(syncFrozen() ? { syncFrozen: true } : {}),
-				// its origin is a file: page's (offline.html)
-				...(globalThis.location?.protocol === 'file:'
-					? { fileRoutes: true }
-					: {}),
-				// it runs in a dedicated worker of its page (offline.html)
-				...(emulatedWorker() ? { srcdocCalls: true } : {}),
-				...(init.allowInvalidJs === false ? { allowInvalidJs: false } : {}),
-				// every document's inject builds the window membrane from this
-				...(init.membrane === false ? { membrane: false } : {}),
-				// the host holds passkeys: a page's WebAuthn requests go to it
-				...(init.passkeys ? { passkeys: init.passkeys } : {}),
-				// pages get emulated service workers (docs/service-workers.md)
-				...(init.serviceWorkers === false ? { serviceWorkers: false } : {}),
-				// the rewriter is the wasm core module (the only one)
-				rewriter: 'wasm' as const,
-				...(init.assets ? { assets: init.assets } : {}),
-				// the blocker is on: every document's inject takes its natives
-				// for the cosmetic rules before it hooks anything
-				...(init.adblock ? { adblock: true } : {}),
-				...(init.obfuscateDom ? { obfuscateDom: init.obfuscateDom } : {}),
-				...(init.frameBridge ? { frameBridge: init.frameBridge } : {}),
-				// the deployment's helper names: the shell and every rewritten
-				// script use them, and the inject reads them from this config
-				...(init.names ? { names: init.names } : {}),
-				// the host's hooks: every shell and worker preamble runs them
-				...(init.hooks ? { hooks: init.hooks } : {}),
-				// the site pool: the page's history steps into another slot's
-				// documents natively
-				...(init.sites ? { sites: init.sites } : {}),
-				// the hub of a site pool: its slots (src/routeURL.ts proxyOrigins)
-				...(init.slotOrigins ? { slotOrigins: init.slotOrigins } : {}),
-				build: BUILD,
 			};
+			// whose stores the pages' native ones are (src/profile.ts)
+			if (init.profile) cfg.profile = init.profile;
+			cfg.codec = codecType(this.codec);
+			if (init.userAgent) cfg.userAgent = init.userAgent;
+			cfg.frameAncestors = init.frameAncestors;
+			if (init.openTab) cfg.openTab = true;
+			// the host's page is cross-origin isolated: a document says whom
+			// it embeds (src/isolation.ts)
+			if (init.isolated) cfg.isolated = true;
+			// the pages' synchronous requests complete (a written script in
+			// a document no worker controls is copied at once)
+			if (init.workerTransport) cfg.workerTransport = true;
+			// whether a page's synchronous request reaches the worker
+			// (./Sync.ts reached)
+			const answers = syncAnswers();
+			if (answers !== undefined) cfg.syncAnswers = answers;
+			// a page that waits synchronously stops this worker
+			// (./syncFrozen.ts)
+			if (syncFrozen()) cfg.syncFrozen = true;
+			// its origin is a file: page's (offline.html)
+			if (globalThis.location?.protocol === 'file:') cfg.fileRoutes = true;
+			// it runs in a dedicated worker of its page (offline.html)
+			if (emulatedWorker()) cfg.srcdocCalls = true;
+			if (init.allowInvalidJs === false) cfg.allowInvalidJs = false;
+			// every document's inject builds the window membrane from this
+			if (init.membrane === false) cfg.membrane = false;
+			// the host holds passkeys: a page's WebAuthn requests go to it
+			if (init.passkeys) cfg.passkeys = init.passkeys;
+			// pages get emulated service workers (docs/service-workers.md)
+			if (init.serviceWorkers === false) cfg.serviceWorkers = false;
+			// the rewriter is the wasm core module (the only one)
+			cfg.rewriter = 'wasm' as const;
+			if (init.assets) cfg.assets = init.assets;
+			// the blocker is on: every document's inject takes its natives
+			// for the cosmetic rules before it hooks anything
+			if (init.adblock) cfg.adblock = true;
+			if (init.obfuscateDom) cfg.obfuscateDom = init.obfuscateDom;
+			if (init.frameBridge) cfg.frameBridge = init.frameBridge;
+			// the deployment's helper names: the shell and every rewritten
+			// script use them, and the inject reads them from this config
+			if (init.names) cfg.names = init.names;
+			// the host's hooks: every shell and worker preamble runs them
+			if (init.hooks) cfg.hooks = init.hooks;
+			// the site pool: the page's history steps into another slot's
+			// documents natively
+			if (init.sites) cfg.sites = init.sites;
+			// the hub of a site pool: its slots (src/routeURL.ts proxyOrigins)
+			if (init.slotOrigins) cfg.slotOrigins = init.slotOrigins;
+			cfg.build = BUILD;
+			return cfg as unknown as Config;
 		},
 		cookies,
 		cache,
