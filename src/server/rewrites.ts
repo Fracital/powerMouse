@@ -10476,10 +10476,22 @@ export function registerRewrites(
 				// (DocumentClient.servedClient)
 				const served = request.navigation ? request.clientId : undefined;
 				let onionLocation: string | undefined;
+				const endsWithOnion = (host: string): boolean => {
+					const len = host.length;
+					return (
+						len >= 6 &&
+						host.charCodeAt(len - 6) === 46 &&
+						host.charCodeAt(len - 5) === 111 &&
+						host.charCodeAt(len - 4) === 110 &&
+						host.charCodeAt(len - 3) === 105 &&
+						host.charCodeAt(len - 2) === 111 &&
+						host.charCodeAt(len - 1) === 110
+					);
+				};
 				if (
 					top &&
 					url.url.protocol === 'https:' &&
-					!url.url.hostname.endsWith('.onion')
+					!endsWithOnion(url.url.hostname)
 				) {
 					const rawOnion = response.headers.get('onion-location')?.trim();
 					if (rawOnion && rawOnion.indexOf(':') !== -1) {
@@ -10489,8 +10501,8 @@ export function registerRewrites(
 							if (
 								(parsedOnion.protocol === 'http:' ||
 									parsedOnion.protocol === 'https:') &&
-								onionHost.endsWith('.onion') &&
 								onionHost.length > 6 &&
+								endsWithOnion(onionHost) &&
 								!parsedOnion.username &&
 								!parsedOnion.password
 							) {

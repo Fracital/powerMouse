@@ -1076,13 +1076,31 @@ export function navigateReport(data: unknown): NavigateInfo | null {
 			const pageUrl = new URL(url);
 			const parsedOnion = new URL(onionLocation);
 			const onionHost = parsedOnion.hostname;
+			const pageHost = pageUrl.hostname;
+			const pageLen = pageHost.length;
+			const onionLen = onionHost.length;
+			const pageIsOnion =
+				pageLen >= 6 &&
+				pageHost.charCodeAt(pageLen - 6) === 46 &&
+				pageHost.charCodeAt(pageLen - 5) === 111 &&
+				pageHost.charCodeAt(pageLen - 4) === 110 &&
+				pageHost.charCodeAt(pageLen - 3) === 105 &&
+				pageHost.charCodeAt(pageLen - 2) === 111 &&
+				pageHost.charCodeAt(pageLen - 1) === 110;
+			const onionIsOnion =
+				onionLen > 6 &&
+				onionHost.charCodeAt(onionLen - 6) === 46 &&
+				onionHost.charCodeAt(onionLen - 5) === 111 &&
+				onionHost.charCodeAt(onionLen - 4) === 110 &&
+				onionHost.charCodeAt(onionLen - 3) === 105 &&
+				onionHost.charCodeAt(onionLen - 2) === 111 &&
+				onionHost.charCodeAt(onionLen - 1) === 110;
 			if (
 				pageUrl.protocol === 'https:' &&
-				!pageUrl.hostname.endsWith('.onion') &&
+				!pageIsOnion &&
 				(parsedOnion.protocol === 'http:' ||
 					parsedOnion.protocol === 'https:') &&
-				onionHost.endsWith('.onion') &&
-				onionHost.length > 6 &&
+				onionIsOnion &&
 				!parsedOnion.username &&
 				!parsedOnion.password
 			) {

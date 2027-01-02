@@ -326,9 +326,13 @@ const isSitePattern = (site: string) => {
 const siteAsPattern = (site: string) =>
 	isSitePattern(site) ? site : `${site}/*`;
 
+const ALL_HOSTS_RE = /^(\*|https?):\/\/\*\//;
 /** a pattern of every host (PermissionSet::HasEffectiveAccessToAllHosts) */
-const allHosts = (pattern: string) =>
-	pattern === '<all_urls>' || /^(\*|https?):\/\/\*\//.test(pattern);
+const allHosts = (pattern: string) => {
+	if (pattern === '<all_urls>') return true;
+	const c0 = pattern.charCodeAt(0);
+	return (c0 === 42 || c0 === 104) && ALL_HOSTS_RE.test(pattern);
+};
 
 /** a manifest without what it asks of sites (the details' permission warnings, when site access lists the sites) */
 function withoutHosts(manifest: Manifest): Record<string, unknown> {
