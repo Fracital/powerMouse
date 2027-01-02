@@ -135,24 +135,26 @@ export function getRegistrableDomain(hostname: string): string {
 	return lastTwo;
 }
 
+const BARE_HOST_URL_RE = /^[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i;
+
 function parseUrlSafe(raw: string): URL | null {
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
-	try {
-		return new URL(trimmed);
-	} catch {
-		if (
-			!trimmed.includes('://') &&
-			/^[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i.test(trimmed)
-		) {
-			try {
-				return new URL(`https://${trimmed}`);
-			} catch {
-				return null;
-			}
+	if (trimmed.indexOf(':') !== -1) {
+		try {
+			return new URL(trimmed);
+		} catch {
+			// fall through for host:port without scheme
 		}
-		return null;
 	}
+	if (!trimmed.includes('://') && BARE_HOST_URL_RE.test(trimmed)) {
+		try {
+			return new URL(`https://${trimmed}`);
+		} catch {
+			return null;
+		}
+	}
+	return null;
 }
 
 

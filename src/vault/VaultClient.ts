@@ -105,14 +105,28 @@ function normalizeServerUrl(url: string): string {
 	return (end === trimmed.length ? trimmed : trimmed.slice(0, end)) || '/vault';
 }
 
+const SIMPLE_HOST_RE = /^(?:https?:\/\/)?([a-z0-9.-]+)(?:\/|$)/;
+
 function extractHost(urlOrHost: string): string {
 	const raw = urlOrHost.trim().toLowerCase();
 	if (!raw) return '';
+	const match = SIMPLE_HOST_RE.exec(raw);
+	if (match) {
+		const host = match[1];
+		const dot = host.lastIndexOf('.');
+		if (
+			dot > 0 &&
+			host.charCodeAt(dot + 1) >= 97 &&
+			host.charCodeAt(0) !== 46 &&
+			host.indexOf('..') === -1
+		)
+			return host;
+	}
 	try {
 		const parsed = raw.includes('://')
 			? new URL(raw)
 			: new URL(`https://${raw}`);
-		return parsed.hostname.toLowerCase();
+		return parsed.hostname;
 	} catch {
 		return raw.startsWith('www.') ? raw.slice(4) : raw;
 	}
