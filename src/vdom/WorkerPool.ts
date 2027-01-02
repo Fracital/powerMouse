@@ -799,6 +799,9 @@ function defaultWorkerFactory(siteKey: string): PoolWorkerLike {
 	};
 }
 
+const OPTS_NO_PORTS: WireEncodeOptions = { hasPorts: false };
+const OPTS_HAS_PORTS: WireEncodeOptions = { hasPorts: true };
+
 export class WorkerPool {
 	static readonly extractSchemefulSite = extractSchemefulSite;
 
@@ -1130,7 +1133,11 @@ export class WorkerPool {
 		opts?: WireEncodeOptions,
 	): boolean {
 		const hasPorts = Boolean(ports && ports.length > 0);
-		const buf = encodeWireFrame(opcode, payload, { ...opts, hasPorts });
+		const buf = encodeWireFrame(
+			opcode,
+			payload,
+			opts ? { ...opts, hasPorts } : hasPorts ? OPTS_HAS_PORTS : OPTS_NO_PORTS,
+		);
 		const transfer: Transferable[] = [buf];
 		if (ports && ports.length > 0) {
 			for (let i = 0; i < ports.length; i++) {

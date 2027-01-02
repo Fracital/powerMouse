@@ -401,7 +401,7 @@ export function channelChecked(init: ChannelInit): ChannelInit {
 		refuse('RTCDataChannel cannot have both max retransmits and max lifetime');
 	if (init.id !== null && init.id > 65534)
 		refuse('RTCDataChannel cannot have id > 65534');
-	return init.negotiated ? init : { ...init, id: null };
+	return init.negotiated || init.id === null ? init : { ...init, id: null };
 }
 
 // --- session descriptions ---

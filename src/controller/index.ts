@@ -1639,16 +1639,10 @@ function resolvedModule(
 		descriptor.module === 'holywisp'
 			? new URL('holywisp.mjs', baseDir ?? location.href).href
 			: new URL(descriptor.module, location.href).href;
-	return resolveHttp3(
-		{
-			...descriptor,
-			module: rawMod,
-			...(descriptor.fallbackModule && {
-				fallbackModule: new URL(descriptor.fallbackModule, location.href).href,
-			}),
-		},
-		location.href,
-	);
+	const next: TransportDescriptor = { ...descriptor, module: rawMod };
+	if (descriptor.fallbackModule)
+		next.fallbackModule = new URL(descriptor.fallbackModule, location.href).href;
+	return resolveHttp3(next, location.href);
 }
 
 /** import a descriptor's module in this page and construct it */

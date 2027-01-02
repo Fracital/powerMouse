@@ -952,6 +952,9 @@ export function decodeWireFrame<T = unknown>(
  * Encodes and posts a binary wire frame to any Worker or MessagePort target
  * using zero-copy ArrayBuffer transfer.
  */
+const OPTS_NO_PORTS: WireEncodeOptions = { hasPorts: false };
+const OPTS_HAS_PORTS: WireEncodeOptions = { hasPorts: true };
+
 export function sendWireFrame(
 	target: WireMessageTarget,
 	opcode: WireOpcode,
@@ -960,7 +963,11 @@ export function sendWireFrame(
 	opts?: WireEncodeOptions,
 ): number {
 	const hasPorts = Boolean(ports && ports.length > 0);
-	const buf = encodeWireFrame(opcode, payload, { ...opts, hasPorts });
+	const buf = encodeWireFrame(
+		opcode,
+		payload,
+		opts ? { ...opts, hasPorts } : hasPorts ? OPTS_HAS_PORTS : OPTS_NO_PORTS,
+	);
 	const byteLength = buf.byteLength;
 	const transfer: Transferable[] = [buf];
 	if (ports && ports.length > 0) {
