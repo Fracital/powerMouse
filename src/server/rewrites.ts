@@ -4341,8 +4341,7 @@ function genericForward(
 				out.push([targetName, value]);
 				return out;
 			}
-			const out: RawHeaders = [];
-			for (let i = 0; i < firstHit; i++) out.push(headers[i]);
+			const out: RawHeaders = headers.slice(0, firstHit);
 			for (let i = firstHit + 1; i < headers.length; i++) {
 				const entry = headers[i];
 				const name = entry[0];

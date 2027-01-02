@@ -210,10 +210,11 @@ export function blinkHeaderMapOrder(names: string[]): string[] {
 			}
 		}
 	}
-	const result: string[] = [];
+	const result: string[] = new Array(count);
+	let k = 0;
 	for (let i = 0; i < table.length; i++) {
 		const name = table[i];
-		if (name !== undefined) result.push(name);
+		if (name !== undefined) result[k++] = name;
 	}
 	if (orderCache.size >= MAX_ORDER_CACHE) {
 		let removed = 0;
