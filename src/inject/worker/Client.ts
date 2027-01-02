@@ -459,13 +459,24 @@ export default class WorkerClient extends Client {
 					? 7
 					: 0)
 			: 0;
-		const blockedURI =
-			url.protocol === 'https:' ||
-			url.protocol === 'http:' ||
-			url.protocol === 'wss:' ||
-			url.protocol === 'ws:'
-				? stripHash(url.href)
-				: url.protocol.slice(0, -1);
+		const proto = url.protocol;
+		let blockedURI: string;
+		switch (proto) {
+			case 'https:':
+			case 'http:':
+			case 'wss:':
+			case 'ws:':
+				blockedURI = stripHash(url.href);
+				break;
+			case 'data:':
+				blockedURI = 'data';
+				break;
+			case 'blob:':
+				blockedURI = 'blob';
+				break;
+			default:
+				blockedURI = proto.slice(0, -1);
+		}
 		for (const { policy, self } of refusing) {
 			this.#deliverReport(policy, self, {
 				'document-uri': own,

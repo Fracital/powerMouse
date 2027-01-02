@@ -291,12 +291,25 @@ export function hostPermissionMatches(pattern: string, url: URL): boolean {
 	const parsed = getParsedHostPattern(pattern);
 	if (!parsed) return false;
 	// a web scheme's pattern covers its socket scheme (ws for http, wss for https)
-	const effective =
-		proto === 'https:' || proto === 'wss:'
-			? 'https'
-			: proto === 'http:' || proto === 'ws:'
-				? 'http'
-				: proto.slice(0, -1);
+	let effective: string;
+	switch (proto) {
+		case 'https:':
+		case 'wss:':
+			effective = 'https';
+			break;
+		case 'http:':
+		case 'ws:':
+			effective = 'http';
+			break;
+		case 'data:':
+			effective = 'data';
+			break;
+		case 'blob:':
+			effective = 'blob';
+			break;
+		default:
+			effective = proto.slice(0, -1);
+	}
 	if (
 		parsed.scheme === '*'
 			? effective !== 'http' && effective !== 'https'

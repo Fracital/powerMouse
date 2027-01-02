@@ -369,7 +369,31 @@ export function partitionLegacyFileSystem(
 	const { sites } = state;
 	const prefix = `/${siteDirectory(client.storageKey, client.profile)}`;
 	const page = client.url.url;
-	const id = `${page.protocol.slice(0, -1)}_${page.hostname}_${page.port || '0'}`;
+	const proto = page.protocol;
+	let scheme: string;
+	switch (proto) {
+		case 'https:':
+			scheme = 'https';
+			break;
+		case 'http:':
+			scheme = 'http';
+			break;
+		case 'wss:':
+			scheme = 'wss';
+			break;
+		case 'ws:':
+			scheme = 'ws';
+			break;
+		case 'data:':
+			scheme = 'data';
+			break;
+		case 'blob:':
+			scheme = 'blob';
+			break;
+		default:
+			scheme = proto.slice(0, -1);
+	}
+	const id = `${scheme}_${page.hostname}_${page.port || '0'}`;
 
 	/** the native root of a file system the page is about to get, its kinds hooked */
 	const nativeRoot = (system: object, sync: boolean): object => {

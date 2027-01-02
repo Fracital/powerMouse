@@ -3399,11 +3399,33 @@ function pageUrlMatches(
 		const value = text(key);
 		if (value !== null && !check(value)) return false;
 	}
-	if (
-		Array.isArray(filter.schemes) &&
-		!filter.schemes.includes(url.protocol.slice(0, -1))
-	)
-		return false;
+	if (Array.isArray(filter.schemes)) {
+		const proto = url.protocol;
+		let scheme: string;
+		switch (proto) {
+			case 'https:':
+				scheme = 'https';
+				break;
+			case 'http:':
+				scheme = 'http';
+				break;
+			case 'wss:':
+				scheme = 'wss';
+				break;
+			case 'ws:':
+				scheme = 'ws';
+				break;
+			case 'data:':
+				scheme = 'data';
+				break;
+			case 'blob:':
+				scheme = 'blob';
+				break;
+			default:
+				scheme = proto.slice(0, -1);
+		}
+		if (!filter.schemes.includes(scheme)) return false;
+	}
 	if (Array.isArray(filter.ports)) {
 		const port = Number(
 			url.port ||
