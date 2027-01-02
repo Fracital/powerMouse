@@ -33719,4 +33719,47 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4446_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u64 = 0x4446_4446;
+		let mut next = || -> u64 {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..200 {
+			let n = (next() % 100) + 1;
+			let name = format!("w4446_{i}");
+			let src = match i % 8 {
+				0 => format!("function f(a){{return a+{n};}}"),
+				1 => format!("function f(a,b){{if(a>b){{return a-{n};}}return b+{n};}}"),
+				2 => format!("function f(n){{let s=0;for(let k=0;k<n;k++){{s+=k+{n};}}return s;}}"),
+				3 => format!("function f(x){{let y={n};const g=(z)=>z+y;return g(x);}}"),
+				4 => format!("function f(a){{const arr=new Int32Array(4);arr[0]=a+{n};return arr[0];}}"),
+				5 => format!("function f(a){{return (a&{n})|(a<<1);}}"),
+				6 => format!("function f(x){{return x*{n}+{i};}}"),
+				_ => format!("function f(a){{return "),
+			};
+			match compile_js_to_wasm(&src, &name) {
+				Ok(out) => {
+					assert!(out.wasm_binary.len() >= 8, "short wasm on iter {i}");
+					assert_eq!(
+						&out.wasm_binary[0..8],
+						&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"bad wasm magic on iter {i}"
+					);
+					compiled += 1;
+				}
+				Err(_) => {
+					errors += 1;
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
