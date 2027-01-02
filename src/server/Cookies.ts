@@ -1608,6 +1608,7 @@ export default class Cookies {
 					siblings.some(
 						(existing) =>
 							existing.secure &&
+							!expired(existing, now) &&
 							(domainMatches(cookie.domain, existing.domain) ||
 								domainMatches(existing.domain, cookie.domain)) &&
 							pathMatches(cookie.path, existing.path),

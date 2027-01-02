@@ -7537,7 +7537,37 @@ function parseComputedLengthPx(
 		const val = num * ctx.rootPx;
 		return Number.isFinite(val) ? val : null;
 	}
-	const unit = raw.slice(i, end).toLowerCase();
+	let unit: string;
+	if (uLen === 2) {
+		const u0 = raw.charCodeAt(i) | 32;
+		const u1 = raw.charCodeAt(i + 1) | 32;
+		unit =
+			u0 === 101 && u1 === 109
+				? 'em'
+				: u0 === 112 && u1 === 120
+					? 'px'
+					: u0 === 118 && u1 === 119
+						? 'vw'
+						: u0 === 118 && u1 === 104
+							? 'vh'
+							: u0 === 101 && u1 === 120
+								? 'ex'
+								: u0 === 99 && u1 === 104
+									? 'ch'
+									: u0 === 99 && u1 === 109
+										? 'cm'
+										: u0 === 109 && u1 === 109
+											? 'mm'
+											: u0 === 105 && u1 === 110
+												? 'in'
+												: u0 === 112 && u1 === 116
+													? 'pt'
+													: u0 === 112 && u1 === 99
+														? 'pc'
+														: raw.slice(i, end).toLowerCase();
+	} else {
+		unit = raw.slice(i, end).toLowerCase();
+	}
 	if (!isComputedLengthUnit(unit)) return null;
 	const factor = resolveComputedUnitFactor(unit, ctx);
 	if (factor === null) return null;

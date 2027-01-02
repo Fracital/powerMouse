@@ -928,6 +928,22 @@ export function parseNthExpr(raw: string): NthExpr {
 			}
 		}
 	}
+	const slen = e - p;
+	if (
+		slen === 3 &&
+		(raw.charCodeAt(p) | 32) === 111 &&
+		(raw.charCodeAt(p + 1) | 32) === 100 &&
+		(raw.charCodeAt(p + 2) | 32) === 100
+	)
+		return { a: 2, b: 1 };
+	if (
+		slen === 4 &&
+		(raw.charCodeAt(p) | 32) === 101 &&
+		(raw.charCodeAt(p + 1) | 32) === 118 &&
+		(raw.charCodeAt(p + 2) | 32) === 101 &&
+		(raw.charCodeAt(p + 3) | 32) === 110
+	)
+		return { a: 2, b: 0 };
 	const s = raw.slice(p, e).toLowerCase();
 	if (s === 'odd') return { a: 2, b: 1 };
 	if (s === 'even') return { a: 2, b: 0 };

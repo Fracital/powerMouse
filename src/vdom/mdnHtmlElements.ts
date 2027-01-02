@@ -6106,7 +6106,20 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 					if (!part) continue;
 					const eqIdx = part.indexOf('=');
 					if (eqIdx === -1) return '';
-					const key = part.slice(0, eqIdx).trim().toLowerCase();
+					let ks = 0;
+					let ke = eqIdx;
+					while (ks < ke && part.charCodeAt(ks) <= 32) ks++;
+					while (ke > ks && part.charCodeAt(ke - 1) <= 32) ke--;
+					if (
+						ke - ks !== 6 ||
+						(part.charCodeAt(ks) | 32) !== 99 ||
+						(part.charCodeAt(ks + 1) | 32) !== 111 ||
+						(part.charCodeAt(ks + 2) | 32) !== 100 ||
+						(part.charCodeAt(ks + 3) | 32) !== 101 ||
+						(part.charCodeAt(ks + 4) | 32) !== 99 ||
+						(part.charCodeAt(ks + 5) | 32) !== 115
+					)
+						continue;
 					let val = part.slice(eqIdx + 1).trim();
 					if (
 						(val.startsWith('"') && val.endsWith('"')) ||
@@ -6114,7 +6127,6 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 					) {
 						val = val.slice(1, -1).trim();
 					}
-					if (key !== 'codecs') continue;
 					hasCodecs = true;
 					if (!val) return '';
 					let cPos = 0;

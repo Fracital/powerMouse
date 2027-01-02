@@ -23,6 +23,23 @@ const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_HEADERS: usize = 256;
 const MAX_TRAILER_LINES: usize = 64;
 
+fn proto_err(prefix: &str, e: &dyn std::fmt::Display) -> String {
+    use std::fmt::Write as _;
+    let mut msg = String::with_capacity(prefix.len() + 2 + 48);
+    msg.push_str(prefix);
+    msg.push_str(": ");
+    let _ = write!(msg, "{e}");
+    msg
+}
+
+fn host_err(prefix: &str, host: &str, suffix: &str) -> String {
+    let mut msg = String::with_capacity(prefix.len() + host.len() + suffix.len());
+    msg.push_str(prefix);
+    msg.push_str(host);
+    msg.push_str(suffix);
+    msg
+}
+
 #[derive(Debug, Clone)]
 pub struct FetchRequest {
     pub url: String,
@@ -587,10 +604,18 @@ impl HttpFetcher {
 
         let addrs: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
-            .map_err(|e| FetchError::ConnectFailed(format!("dns {host}: {e}")))?
+            .map_err(|e| {
+                use std::fmt::Write as _;
+                let mut msg = String::with_capacity(6 + host.len() + 48);
+                msg.push_str("dns ");
+                msg.push_str(host);
+                msg.push_str(": ");
+                let _ = write!(msg, "{e}");
+                FetchError::ConnectFailed(msg)
+            })?
             .collect();
         if addrs.is_empty() {
-            return Err(FetchError::ConnectFailed(format!("no addresses for {host}")));
+            return Err(FetchError::ConnectFailed(host_err("no addresses for ", host, "")));
         }
 
         let mut allowed_addrs: Vec<SocketAddr> = addrs
@@ -647,12 +672,17 @@ impl HttpFetcher {
                     break;
                 }
                 Err(e) => {
-                    last_err = Some(format!("{target}: {e}"));
+                    use std::fmt::Write as _;
+                    let mut msg = String::with_capacity(64);
+                    let _ = write!(msg, "{target}: {e}");
+                    last_err = Some(msg);
                 }
             }
         }
         let (tcp, peer_addr) = connected.ok_or_else(|| {
-            FetchError::ConnectFailed(last_err.unwrap_or_else(|| format!("connect {host} failed")))
+            FetchError::ConnectFailed(
+                last_err.unwrap_or_else(|| host_err("connect ", host, " failed")),
+            )
         })?;
         let io_timeout = remaining_timeout(self.timeout, deadline)?;
         let _ = tcp.set_read_timeout(Some(io_timeout));
@@ -661,9 +691,9 @@ impl HttpFetcher {
 
         if scheme == "https" {
             let server_name = ServerName::try_from(host.to_owned())
-                .map_err(|_| FetchError::InvalidUrl(format!("invalid TLS SNI {host}")))?;
+                .map_err(|_| FetchError::InvalidUrl(host_err("invalid TLS SNI ", host, "")))?;
             let conn = ClientConnection::new(shared_tls_config(), server_name)
-                .map_err(|e| FetchError::ConnectFailed(format!("tls init: {e}")))?;
+                .map_err(|e| FetchError::ConnectFailed(proto_err("tls init", &e)))?;
             Ok((PooledConn::Tls(Box::new(StreamOwned::new(conn, tcp))), peer_addr))
         } else {
             Ok((PooledConn::Plain(tcp), peer_addr))
@@ -718,7 +748,7 @@ impl HttpFetcher {
 
             let write_res = conn.write_all(&wire_req).and_then(|_| conn.flush());
             if let Err(e) = write_res {
-                let err = FetchError::ConnectFailed(format!("write: {e}"));
+                let err = FetchError::ConnectFailed(proto_err("write", &e));
                 if reused && can_retry_stale && attempt == 0 && is_stale_conn_error(&err) {
                     continue;
                 }
@@ -750,7 +780,7 @@ impl HttpFetcher {
             }
         }
 
-        Err(FetchError::ConnectFailed(format!("connect {host} failed")))
+        Err(FetchError::ConnectFailed(host_err("connect ", host, " failed")))
     }
 
     fn fetch_with_mode(
@@ -990,7 +1020,7 @@ fn read_line_lossy_capped<R: BufRead>(
     loop {
         let available = reader
             .fill_buf()
-            .map_err(|e| FetchError::ProtocolError(format!("read line: {e}")))?;
+            .map_err(|e| FetchError::ProtocolError(proto_err("read line", &e)))?;
         if available.is_empty() {
             if buf.is_empty() {
                 return Ok(None);
@@ -1245,7 +1275,7 @@ fn read_exact_incremental<R: Read>(reader: &mut R, len: usize) -> Result<Vec<u8>
             }
             Ok(n) => out.extend_from_slice(&scratch[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(FetchError::ProtocolError(format!("read body: {e}"))),
+            Err(e) => return Err(FetchError::ProtocolError(proto_err("read body", &e))),
         }
     }
     Ok(out)
@@ -1267,7 +1297,7 @@ fn read_eof_body<R: Read>(reader: &mut R, max_body_bytes: usize) -> Result<Vec<u
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(FetchError::ProtocolError(format!("read eof body: {e}"))),
+            Err(e) => return Err(FetchError::ProtocolError(proto_err("read eof body", &e))),
         }
     }
     Ok(out)
@@ -1348,7 +1378,7 @@ fn decompress_single_layer(
             brotli::Decompressor::new(&raw[..], 32 * 1024).take((max_body_bytes + 1) as u64);
         let mut out = Vec::new();
         dec.read_to_end(&mut out)
-            .map_err(|e| FetchError::ProtocolError(format!("brotli decode: {e}")))?;
+            .map_err(|e| FetchError::ProtocolError(proto_err("brotli decode", &e)))?;
         if out.len() > max_body_bytes {
             return Err(FetchError::BodyTooLarge);
         }
@@ -1357,7 +1387,7 @@ fn decompress_single_layer(
         let mut dec = MultiGzDecoder::new(&raw[..]).take((max_body_bytes + 1) as u64);
         let mut out = Vec::new();
         dec.read_to_end(&mut out)
-            .map_err(|e| FetchError::ProtocolError(format!("gzip decode: {e}")))?;
+            .map_err(|e| FetchError::ProtocolError(proto_err("gzip decode", &e)))?;
         if out.len() > max_body_bytes {
             return Err(FetchError::BodyTooLarge);
         }

@@ -4169,8 +4169,19 @@ function extractMseCodecs(mimeType: string): {
 		const partEnd = pEnd === -1 ? mimeType.length : pEnd;
 		const eqIdx = mimeType.indexOf('=', pStart);
 		if (eqIdx !== -1 && eqIdx < partEnd) {
-			const key = mimeType.slice(pStart, eqIdx).trim().toLowerCase();
-			if (key === 'codecs') {
+			let ks = pStart;
+			let ke = eqIdx;
+			while (ks < ke && mimeType.charCodeAt(ks) <= 32) ks++;
+			while (ke > ks && mimeType.charCodeAt(ke - 1) <= 32) ke--;
+			const isCodecs =
+				ke - ks === 6 &&
+				(mimeType.charCodeAt(ks) | 32) === 99 &&
+				(mimeType.charCodeAt(ks + 1) | 32) === 111 &&
+				(mimeType.charCodeAt(ks + 2) | 32) === 100 &&
+				(mimeType.charCodeAt(ks + 3) | 32) === 101 &&
+				(mimeType.charCodeAt(ks + 4) | 32) === 99 &&
+				(mimeType.charCodeAt(ks + 5) | 32) === 115;
+			if (isCodecs) {
 				let val = mimeType.slice(eqIdx + 1, partEnd).trim();
 				if (
 					(val.startsWith('"') && val.endsWith('"')) ||
@@ -4253,8 +4264,19 @@ function isSupportedMseMime(mimeType: string): boolean {
 		if (part) {
 			const eqIdx = part.indexOf('=');
 			if (eqIdx === -1) return false;
-			const key = part.slice(0, eqIdx).trim().toLowerCase();
-			if (key === 'codecs') {
+			let ks = 0;
+			let ke = eqIdx;
+			while (ks < ke && part.charCodeAt(ks) <= 32) ks++;
+			while (ke > ks && part.charCodeAt(ke - 1) <= 32) ke--;
+			const isCodecs =
+				ke - ks === 6 &&
+				(part.charCodeAt(ks) | 32) === 99 &&
+				(part.charCodeAt(ks + 1) | 32) === 111 &&
+				(part.charCodeAt(ks + 2) | 32) === 100 &&
+				(part.charCodeAt(ks + 3) | 32) === 101 &&
+				(part.charCodeAt(ks + 4) | 32) === 99 &&
+				(part.charCodeAt(ks + 5) | 32) === 115;
+			if (isCodecs) {
 				let val = part.slice(eqIdx + 1).trim();
 				if (
 					(val.startsWith('"') && val.endsWith('"')) ||

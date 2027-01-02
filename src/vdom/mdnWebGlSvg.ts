@@ -8556,32 +8556,70 @@ function parseSvgTransformAttribute(raw: string | null): VirtualSVGTransform[] {
 		if (pos >= len || raw.charCodeAt(pos) !== 40) continue;
 		const close = raw.indexOf(')', pos + 1);
 		if (close < 0) break;
-		const fn = raw.slice(nameStart, nameEnd).toLowerCase();
+		const nlen = nameEnd - nameStart;
 		const nums = readSvgNumbers(raw, pos + 1, close);
 		pos = close + 1;
 		const t = new VirtualSVGTransform();
-		switch (fn) {
-			case 'translate':
+		const c0 = nlen > 0 ? raw.charCodeAt(nameStart) | 32 : 0;
+		if (nlen === 9) {
+			if (
+				c0 === 116 &&
+				(raw.charCodeAt(nameStart + 1) | 32) === 114 &&
+				(raw.charCodeAt(nameStart + 2) | 32) === 97 &&
+				(raw.charCodeAt(nameStart + 3) | 32) === 110 &&
+				(raw.charCodeAt(nameStart + 4) | 32) === 115 &&
+				(raw.charCodeAt(nameStart + 5) | 32) === 108 &&
+				(raw.charCodeAt(nameStart + 6) | 32) === 97 &&
+				(raw.charCodeAt(nameStart + 7) | 32) === 116 &&
+				(raw.charCodeAt(nameStart + 8) | 32) === 101
+			) {
 				t.setTranslate(nums[0] ?? 0, nums[1] ?? 0);
 				result.push(t);
-				break;
-			case 'scale':
+			}
+		} else if (nlen === 5) {
+			if (
+				c0 === 115 &&
+				(raw.charCodeAt(nameStart + 1) | 32) === 99 &&
+				(raw.charCodeAt(nameStart + 2) | 32) === 97 &&
+				(raw.charCodeAt(nameStart + 3) | 32) === 108 &&
+				(raw.charCodeAt(nameStart + 4) | 32) === 101
+			) {
 				t.setScale(nums[0] ?? 1, nums[1] ?? nums[0] ?? 1);
 				result.push(t);
-				break;
-			case 'rotate':
+			} else if (
+				c0 === 115 &&
+				(raw.charCodeAt(nameStart + 1) | 32) === 107 &&
+				(raw.charCodeAt(nameStart + 2) | 32) === 101 &&
+				(raw.charCodeAt(nameStart + 3) | 32) === 119
+			) {
+				const c4 = raw.charCodeAt(nameStart + 4) | 32;
+				if (c4 === 120) {
+					t.setSkewX(nums[0] ?? 0);
+					result.push(t);
+				} else if (c4 === 121) {
+					t.setSkewY(nums[0] ?? 0);
+					result.push(t);
+				}
+			}
+		} else if (nlen === 6) {
+			if (
+				c0 === 114 &&
+				(raw.charCodeAt(nameStart + 1) | 32) === 111 &&
+				(raw.charCodeAt(nameStart + 2) | 32) === 116 &&
+				(raw.charCodeAt(nameStart + 3) | 32) === 97 &&
+				(raw.charCodeAt(nameStart + 4) | 32) === 116 &&
+				(raw.charCodeAt(nameStart + 5) | 32) === 101
+			) {
 				t.setRotate(nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0);
 				result.push(t);
-				break;
-			case 'skewx':
-				t.setSkewX(nums[0] ?? 0);
-				result.push(t);
-				break;
-			case 'skewy':
-				t.setSkewY(nums[0] ?? 0);
-				result.push(t);
-				break;
-			case 'matrix':
+			} else if (
+				c0 === 109 &&
+				(raw.charCodeAt(nameStart + 1) | 32) === 97 &&
+				(raw.charCodeAt(nameStart + 2) | 32) === 116 &&
+				(raw.charCodeAt(nameStart + 3) | 32) === 114 &&
+				(raw.charCodeAt(nameStart + 4) | 32) === 105 &&
+				(raw.charCodeAt(nameStart + 5) | 32) === 120
+			) {
 				if (nums.length >= 6) {
 					t.setMatrix(
 						VirtualDOMMatrix.fromMatrix({
@@ -8595,7 +8633,7 @@ function parseSvgTransformAttribute(raw: string | null): VirtualSVGTransform[] {
 					);
 					result.push(t);
 				}
-				break;
+			}
 		}
 	}
 	return result;

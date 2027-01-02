@@ -27,17 +27,26 @@ struct EphemeralRsaKey {
     pkcs8_b64: String,
 }
 
+fn qr_err(prefix: &str, e: impl std::fmt::Display) -> String {
+    use std::fmt::Write as _;
+    let mut msg = String::with_capacity(prefix.len() + 2 + 48);
+    msg.push_str(prefix);
+    msg.push_str(": ");
+    let _ = write!(msg, "{e}");
+    msg
+}
+
 fn generate_rsa_key() -> Result<EphemeralRsaKey, String> {
     let mut rng = rand::thread_rng();
     let priv_key = RsaPrivateKey::new(&mut rng, KEY_BITS)
-        .map_err(|e| format!("rsa keygen failed: {e}"))?;
+        .map_err(|e| qr_err("rsa keygen failed", e))?;
     let spki = priv_key
         .to_public_key()
         .to_public_key_der()
-        .map_err(|e| format!("spki der failed: {e}"))?;
+        .map_err(|e| qr_err("spki der failed", e))?;
     let pkcs8 = priv_key
         .to_pkcs8_der()
-        .map_err(|e| format!("pkcs8 der failed: {e}"))?;
+        .map_err(|e| qr_err("pkcs8 der failed", e))?;
     Ok(EphemeralRsaKey {
         priv_key: Arc::new(priv_key),
         spki_b64: B64_STD.encode(spki.as_bytes()),
@@ -227,11 +236,11 @@ pub fn pre_dial_discord_qr(
         .ok_or_else(|| "missing encrypted_nonce".to_owned())?;
     let enc_nonce = B64_STD
         .decode(enc_nonce_b64.as_bytes())
-        .map_err(|e| format!("bad encrypted_nonce b64: {e}"))?;
+        .map_err(|e| qr_err("bad encrypted_nonce b64", e))?;
     let decrypted = key
         .priv_key
         .decrypt(Oaep::new::<Sha256>(), &enc_nonce)
-        .map_err(|e| format!("rsa oaep decrypt failed: {e}"))?;
+        .map_err(|e| qr_err("rsa oaep decrypt failed", e))?;
     let digest = Sha256::digest(&decrypted);
     let proof = B64_URL.encode(digest);
     let mut proof_msg = String::with_capacity(32 + proof.len());
