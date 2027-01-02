@@ -148,7 +148,7 @@ pub fn parse_declarations_range<'a>(
     range_start: usize,
     range_end: usize,
 ) -> Vec<CssDeclaration<'a>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(if range_end - range_start >= 24 { 4 } else { 1 });
     let bytes = raw.as_bytes();
     let mut start = range_start;
     let mut first_colon: Option<usize> = None;
@@ -438,9 +438,16 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
 }
 
 fn parse_stylesheet_clean_depth<'a>(clean: &'a str, depth: u32) -> Vec<CssRule<'a>> {
-    let mut rules = Vec::new();
     let bytes = clean.as_bytes();
     let len = bytes.len();
+    let rules_cap = if len >= 1024 {
+        (len / 96).min(256)
+    } else if len >= 128 {
+        4
+    } else {
+        0
+    };
+    let mut rules = Vec::with_capacity(rules_cap);
     let mut pos = 0;
 
     while pos < len {

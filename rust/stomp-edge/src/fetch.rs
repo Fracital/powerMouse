@@ -442,10 +442,13 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
         }
     }
     let req_path = target_url.path();
-    let req_host = target_url
-        .host_str()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let raw_req_host = target_url.host_str().unwrap_or("");
+    let req_host: std::borrow::Cow<'_, str> = if raw_req_host.bytes().any(|b| b.is_ascii_uppercase())
+    {
+        std::borrow::Cow::Owned(raw_req_host.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(raw_req_host)
+    };
     let is_https = target_url.scheme() == "https";
     let now_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -583,7 +586,12 @@ impl HttpFetcher {
             return Ok(vec![addr]);
         }
 
-        let key = (host.to_ascii_lowercase(), port);
+        let host_lower = if host.bytes().any(|b| b.is_ascii_uppercase()) {
+            host.to_ascii_lowercase()
+        } else {
+            host.to_owned()
+        };
+        let key = (host_lower, port);
         let now = Instant::now();
 
         {
@@ -724,7 +732,12 @@ impl HttpFetcher {
             .port_or_known_default()
             .ok_or_else(|| FetchError::InvalidUrl("missing port".into()))?;
 
-        let pool_key = (scheme.to_owned(), host.to_ascii_lowercase(), port);
+        let pool_host = if host.bytes().any(|b| b.is_ascii_uppercase()) {
+            host.to_ascii_lowercase()
+        } else {
+            host.to_owned()
+        };
+        let pool_key = (scheme.to_owned(), pool_host, port);
         let method = if req.method.is_empty() {
             "GET"
         } else {
@@ -954,7 +967,8 @@ fn push_no_crlf(out: &mut Vec<u8>, s: &str) {
 }
 
 pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
-    let mut out = Vec::with_capacity(256 + req.body.len());
+    let hdr_bytes: usize = req.headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum();
+    let mut out = Vec::with_capacity(192 + hdr_bytes + req.body.len());
     let method = if req.method.is_empty() {
         "GET"
     } else {
