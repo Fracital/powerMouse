@@ -22320,12 +22320,14 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 	return out.subarray(0, outPos);
 }
 
+const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
 export function encodeRgbaToPng(
 	width: number,
 	height: number,
 	rgba: Uint8ClampedArray,
 ): Uint8Array {
-	const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+	const signature = PNG_SIGNATURE;
 
 	const ihdrData = new Uint8Array(13);
 	writeU32BE(ihdrData, 0, width);

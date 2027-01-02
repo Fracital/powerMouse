@@ -382,7 +382,11 @@ function makeConnectPacket(
 }
 
 function makeClosePacket(streamId: number, reason: number): Uint8Array {
-	return makeWispPacket(WISP_CLOSE, streamId, new Uint8Array([reason]));
+	const out = new Uint8Array(6);
+	out[0] = WISP_CLOSE;
+	writeU32LE(out, 1, streamId);
+	out[5] = reason;
+	return out;
 }
 
 function makeContinuePacket(streamId: number, remaining: number): Uint8Array {
