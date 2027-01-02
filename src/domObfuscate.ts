@@ -973,55 +973,72 @@ export function deobfuscateExportParts(value: string, key: string): string {
 		.join(',');
 }
 
+const RE_CSS_HEX_ESCAPE = /^[0-9a-fA-F]{1,6}[ \t\r\n\f]?/;
+
 /** Unescape a CSS identifier token into its raw string value. */
 function unescapeCSSIdent(raw: string): string {
-	if (!raw.includes('\\')) return raw;
+	let bs = raw.indexOf('\\');
+	if (bs === -1) return raw;
 	let out = '';
-	for (let i = 0; i < raw.length; i++) {
-		if (raw[i] === '\\' && i + 1 < raw.length) {
-			const hex = /^[0-9a-fA-F]{1,6}[ \t\r\n\f]?/.exec(raw.slice(i + 1));
-			if (hex) {
-				const cp = parseInt(hex[0], 16);
-				out +=
-					cp > 0 && cp <= 0x10ffff
-						? String.fromCodePoint(cp)
-						: String.fromCharCode(0xfffd);
-				i += hex[0].length;
-			} else {
-				out += raw[++i]!;
-			}
-		} else {
-			out += raw[i]!;
+	let start = 0;
+	while (bs !== -1) {
+		if (bs > start) out += raw.slice(start, bs);
+		if (bs + 1 >= raw.length) {
+			out += '\\';
+			start = raw.length;
+			break;
 		}
+		const hex = RE_CSS_HEX_ESCAPE.exec(raw.slice(bs + 1));
+		if (hex) {
+			const cp = parseInt(hex[0], 16);
+			out +=
+				cp > 0 && cp <= 0x10ffff
+					? String.fromCodePoint(cp)
+					: String.fromCharCode(0xfffd);
+			start = bs + 1 + hex[0].length;
+		} else {
+			out += raw[bs + 1]!;
+			start = bs + 2;
+		}
+		bs = raw.indexOf('\\', start);
 	}
+	if (start < raw.length) out += raw.slice(start);
 	return out;
 }
 
 /** Unescape a quoted CSS string (without surrounding quotes). */
 function unescapeCSSString(raw: string): string {
-	if (!raw.includes('\\')) return raw;
+	let bs = raw.indexOf('\\');
+	if (bs === -1) return raw;
 	let out = '';
-	for (let i = 0; i < raw.length; i++) {
-		if (raw[i] === '\\' && i + 1 < raw.length) {
-			if (raw[i + 1] === '\n') {
-				i++;
-				continue;
-			}
-			const hex = /^[0-9a-fA-F]{1,6}[ \t\r\n\f]?/.exec(raw.slice(i + 1));
-			if (hex) {
-				const cp = parseInt(hex[0], 16);
-				out +=
-					cp > 0 && cp <= 0x10ffff
-						? String.fromCodePoint(cp)
-						: String.fromCharCode(0xfffd);
-				i += hex[0].length;
-			} else {
-				out += raw[++i]!;
-			}
-		} else {
-			out += raw[i]!;
+	let start = 0;
+	while (bs !== -1) {
+		if (bs > start) out += raw.slice(start, bs);
+		if (bs + 1 >= raw.length) {
+			out += '\\';
+			start = raw.length;
+			break;
 		}
+		if (raw[bs + 1] === '\n') {
+			start = bs + 2;
+			bs = raw.indexOf('\\', start);
+			continue;
+		}
+		const hex = RE_CSS_HEX_ESCAPE.exec(raw.slice(bs + 1));
+		if (hex) {
+			const cp = parseInt(hex[0], 16);
+			out +=
+				cp > 0 && cp <= 0x10ffff
+					? String.fromCodePoint(cp)
+					: String.fromCharCode(0xfffd);
+			start = bs + 1 + hex[0].length;
+		} else {
+			out += raw[bs + 1]!;
+			start = bs + 2;
+		}
+		bs = raw.indexOf('\\', start);
 	}
+	if (start < raw.length) out += raw.slice(start);
 	return out;
 }
 

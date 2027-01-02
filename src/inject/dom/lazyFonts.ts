@@ -83,11 +83,22 @@ const norm = (value: string): string => {
 	let out = '';
 	let inWs = false;
 	let started = false;
+	let runStart = -1;
 	for (let i = 0; i < len; i++) {
 		const c = value.charCodeAt(i);
 		if (c > 127) return normSlow(value);
-		if (c === 34 || c === 39) continue;
+		if (c === 34 || c === 39) {
+			if (runStart !== -1) {
+				out += value.slice(runStart, i);
+				runStart = -1;
+			}
+			continue;
+		}
 		if (isAsciiWs(c)) {
+			if (runStart !== -1) {
+				out += value.slice(runStart, i);
+				runStart = -1;
+			}
 			if (started) inWs = true;
 			continue;
 		}
@@ -95,9 +106,18 @@ const norm = (value: string): string => {
 			out += ' ';
 			inWs = false;
 		}
-		out += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : value[i];
+		if (c >= 65 && c <= 90) {
+			if (runStart !== -1) {
+				out += value.slice(runStart, i);
+				runStart = -1;
+			}
+			out += String.fromCharCode(c + 32);
+		} else if (runStart === -1) {
+			runStart = i;
+		}
 		started = true;
 	}
+	if (runStart !== -1) out += value.slice(runStart);
 	return out;
 };
 const faceKey = (

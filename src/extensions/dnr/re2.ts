@@ -2558,25 +2558,28 @@ export function replaceFirst(
 ): string | null {
 	const spans = matchSpans(input, re);
 	if (!spans) return null;
+	let bs = rewrite.indexOf('\\');
+	if (bs === -1) return input.slice(0, spans[0]) + rewrite + input.slice(spans[1]);
 	let max = 0;
-	for (let i = 0; i < rewrite.length; i++)
-		if (rewrite[i] === '\\') {
-			const c = rewrite.charCodeAt(++i);
-			if (isDigit(c)) max = Math.max(max, c - 48);
-		}
+	for (let i = bs; i !== -1; ) {
+		const c = rewrite.charCodeAt(i + 1);
+		if (isDigit(c)) max = Math.max(max, c - 48);
+		i = rewrite.indexOf('\\', i + 2);
+	}
 	if (2 * max + 1 >= spans.length) return null;
 	let out = '';
-	for (let i = 0; i < rewrite.length; i++) {
-		if (rewrite[i] !== '\\') {
-			out += rewrite[i];
-			continue;
-		}
-		const c = rewrite.charCodeAt(++i);
+	let start = 0;
+	while (bs !== -1) {
+		if (bs > start) out += rewrite.slice(start, bs);
+		const c = rewrite.charCodeAt(bs + 1);
 		if (isDigit(c)) {
 			const k = 2 * (c - 48);
 			if (spans[k] >= 0) out += input.slice(spans[k], spans[k + 1]);
 		} else if (c === 92) out += '\\';
 		else return null;
+		start = bs + 2;
+		bs = rewrite.indexOf('\\', start);
 	}
+	if (start < rewrite.length) out += rewrite.slice(start);
 	return input.slice(0, spans[0]) + out + input.slice(spans[1]);
 }
