@@ -7355,19 +7355,28 @@ function keptHeaders(headers: Headers): Headers {
 	const out = servedHeaders(headers, serverTiming);
 	// (the sizes of the origin's body are the bytes', whatever load they
 	// answer; two responses are not compared by them either)
-	if (serverTiming && serverTiming.includes(SIZE_MARKER)) {
-		let start = 0;
+	if (serverTiming) {
 		const len = serverTiming.length;
-		while (start <= len) {
-			const comma = serverTiming.indexOf(',', start);
-			const end = comma === -1 ? len : comma;
-			const metric = serverTiming.slice(start, end).trim();
-			if (metric.startsWith(SIZE_MARKER_PREFIX)) {
-				out.append('server-timing', metric);
-				break;
+		let pos = 0;
+		while (pos < len) {
+			const idx = serverTiming.indexOf(SIZE_MARKER_PREFIX, pos);
+			if (idx === -1) break;
+			if (idx > 0) {
+				let b = idx - 1;
+				while (b >= 0) {
+					const c = serverTiming.charCodeAt(b);
+					if (c !== 32 && c !== 9) break;
+					b--;
+				}
+				if (b >= 0 && serverTiming.charCodeAt(b) !== 44) {
+					pos = idx + SIZE_MARKER_PREFIX.length;
+					continue;
+				}
 			}
-			if (comma === -1) break;
-			start = comma + 1;
+			const comma = serverTiming.indexOf(',', idx);
+			const end = comma === -1 ? len : comma;
+			out.append('server-timing', serverTiming.slice(idx, end).trim());
+			break;
 		}
 	}
 	out.append('server-timing', KEPT_MARKER);

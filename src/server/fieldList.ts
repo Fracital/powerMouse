@@ -8,4 +8,8 @@
  * `new Response`). The array holds what that iterator yields, names
  * lowercased and sorted, values combined, so the fields made are the same.
  */
-export const fieldList = (headers: Headers): [string, string][] => [...headers];
+export const fieldList = (headers: Headers): [string, string][] => {
+	const out: [string, string][] = [];
+	headers.forEach((v, k) => out.push([k, v]));
+	return out;
+};
