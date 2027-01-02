@@ -333,7 +333,11 @@ pub fn is_unsafe_css_url_decoded(decoded: &str) -> bool {
         }
         pos += 1;
         if b > 0x20 {
-            head[hlen] = b.to_ascii_lowercase();
+            let lower = b.to_ascii_lowercase();
+            if hlen == 0 && !matches!(lower, b'j' | b'v' | b'l' | b'm' | b'd') {
+                return false;
+            }
+            head[hlen] = lower;
             hlen += 1;
         }
     }

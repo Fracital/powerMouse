@@ -2636,7 +2636,12 @@ pub fn capture_tier1_bundled(
             continue;
         }
         let src_attr = attr_of(&s, "src").unwrap_or_default();
-        let trimmed_src = src_attr.trim().to_owned();
+        let trimmed_len = src_attr.trim().len();
+        let trimmed_src = if trimmed_len == src_attr.len() {
+            src_attr
+        } else {
+            src_attr.trim().to_owned()
+        };
         if !trimmed_src.is_empty() {
             if exec_queue.len() >= MAX_SCRIPT_COUNT {
                 skipped_any_script = true;

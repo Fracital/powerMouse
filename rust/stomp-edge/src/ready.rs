@@ -1793,7 +1793,15 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
             return;
         };
         match &*name.local {
-            "title" if title.is_empty() => title = text_content(n).trim().to_string(),
+            "title" if title.is_empty() => {
+                let t = text_content(n);
+                let trimmed = t.trim();
+                title = if trimmed.len() == t.len() {
+                    t
+                } else {
+                    trimmed.to_string()
+                };
+            }
             "style" => {
                 // Skip edge-inlined `<style data-ready-src>` nodes so their CSS is not
                 // duplicated verbatim in both `html` and `inlineStyles`.
@@ -1801,7 +1809,11 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
                     let t = text_content(n);
                     let trimmed = t.trim();
                     if !trimmed.is_empty() {
-                        styles.push(trimmed.to_string());
+                        styles.push(if trimmed.len() == t.len() {
+                            t
+                        } else {
+                            trimmed.to_string()
+                        });
                     }
                 }
             }

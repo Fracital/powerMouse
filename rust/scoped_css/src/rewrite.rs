@@ -2232,17 +2232,31 @@ pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let lower: Cow<'_, str> = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
-        Cow::Owned(trimmed.to_ascii_lowercase())
+    let b0 = trimmed.as_bytes()[0];
+    let lower: Option<Cow<'_, str>> = if !b0.is_ascii_digit() && b0 != b'.' {
+        let l: Cow<'_, str> = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(trimmed.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(trimmed)
+        };
+        if let Some(kw) = root_font_size_keyword(&l) {
+            return Some(kw.to_string());
+        }
+        if matches!(l.as_ref(), "inherit" | "smaller" | "larger") || l.contains("var(") {
+            return None;
+        }
+        Some(l)
     } else {
-        Cow::Borrowed(trimmed)
+        if trimmed.len() >= 5
+            && trimmed
+                .as_bytes()
+                .windows(4)
+                .any(|w| w.eq_ignore_ascii_case(b"var("))
+        {
+            return None;
+        }
+        None
     };
-    if let Some(kw) = root_font_size_keyword(&lower) {
-        return Some(kw.to_string());
-    }
-    if matches!(lower.as_ref(), "inherit" | "smaller" | "larger") || lower.contains("var(") {
-        return None;
-    }
     if let Some((num, unit)) = parse_signed_number_prefix(trimmed) {
         if unit == "%" {
             return if num >= 0.0 {
@@ -2259,12 +2273,14 @@ pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
             };
         }
     }
-    if lower.starts_with("calc(")
-        || lower.starts_with("min(")
-        || lower.starts_with("max(")
-        || lower.starts_with("clamp(")
-    {
-        return Some(resolve_root_relative_units_in_math_expr(trimmed).into_owned());
+    if let Some(ref lower) = lower {
+        if lower.starts_with("calc(")
+            || lower.starts_with("min(")
+            || lower.starts_with("max(")
+            || lower.starts_with("clamp(")
+        {
+            return Some(resolve_root_relative_units_in_math_expr(trimmed).into_owned());
+        }
     }
     if has_rem_hint(trimmed.as_bytes()) {
         return Some(scope_rem_units_in_value(trimmed, "16px").into_owned());
