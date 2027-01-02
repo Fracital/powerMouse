@@ -1846,6 +1846,7 @@ export class VirtualCustomElementRegistry {
 	private _byCtor = new Map<VirtualCustomElementConstructor, string>();
 	private _pending = new Map<string, PendingWhenDefined>();
 	private _upgraded = new WeakSet<VirtualElement>();
+	private _hasCustomized = false;
 	private _root: VirtualNode | null;
 
 	constructor(root: VirtualNode | null = null) {
@@ -1930,6 +1931,7 @@ export class VirtualCustomElementRegistry {
 					: null,
 		};
 
+		if (extendsTag !== null) this._hasCustomized = true;
 		this._byName.set(strName, def);
 		this._byCtor.set(constructor, strName);
 
@@ -1984,6 +1986,7 @@ export class VirtualCustomElementRegistry {
 				"Failed to execute 'upgrade' on 'CustomElementRegistry': parameter 1 is not of type 'Node'.",
 			);
 		}
+		if (this._byName.size === 0) return;
 		const stack: VirtualNode[] = [root];
 		while (stack.length > 0) {
 			const node = stack.pop()!;
@@ -2002,9 +2005,11 @@ export class VirtualCustomElementRegistry {
 	}
 
 	private _upgradeElement(element: VirtualElement): void {
-		if (this._upgraded.has(element)) return;
-		const tagLower = element.tagName.toLowerCase();
-		const isAttr = element.getAttribute('is');
+		if (this._byName.size === 0 || this._upgraded.has(element)) return;
+		const rawTag = element.tagName;
+		const isAttr = this._hasCustomized ? element.getAttribute('is') : null;
+		if (!isAttr && !rawTag.includes('-')) return;
+		const tagLower = rawTag.toLowerCase();
 		const lookupName = isAttr ? isAttr.toLowerCase() : tagLower;
 		const def = this._byName.get(lookupName);
 		if (!def || def.localName !== tagLower) return;

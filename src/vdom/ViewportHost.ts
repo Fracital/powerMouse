@@ -7320,10 +7320,16 @@ export class ViewportHost {
 	private applyCommand(cmd: MutationCommand): void {
 		if (!this.rootOverflowDirty || !this.rootBackgroundDirty) {
 			if (cmd.op === MUTATION_OP.CREATE_EL) {
-				const t = cmd.tagName.toLowerCase();
-				if (t === 'html' || t === 'body') {
-					this.rootOverflowDirty = true;
-					this.rootBackgroundDirty = true;
+				const raw = cmd.tagName;
+				if (raw.length === 4) {
+					const c0 = raw.charCodeAt(0) | 32;
+					if (c0 === 104 || c0 === 98) {
+						const t = raw.toLowerCase();
+						if (t === 'html' || t === 'body') {
+							this.rootOverflowDirty = true;
+							this.rootBackgroundDirty = true;
+						}
+					}
 				}
 			} else if (
 				cmd.op === MUTATION_OP.APPEND ||
@@ -7337,12 +7343,23 @@ export class ViewportHost {
 				const nid = (cmd as { nodeId?: number }).nodeId;
 				if (nid !== undefined && this.rootRoles.has(nid)) {
 					if (cmd.op === MUTATION_OP.SET_STYLE) {
-						const prop = cmd.name.toLowerCase();
-						if (prop === 'all' || prop.startsWith('overflow')) {
-							this.rootOverflowDirty = true;
-						}
-						if (prop === 'all' || prop.startsWith('background')) {
-							this.rootBackgroundDirty = true;
+						const rawName = cmd.name;
+						const nLen = rawName.length;
+						if (nLen >= 3) {
+							const c0 = rawName.charCodeAt(0) | 32;
+							if (
+								(c0 === 97 && nLen === 3) ||
+								(c0 === 111 && nLen >= 8) ||
+								(c0 === 98 && nLen >= 10)
+							) {
+								const prop = rawName.toLowerCase();
+								if (prop === 'all' || prop.startsWith('overflow')) {
+									this.rootOverflowDirty = true;
+								}
+								if (prop === 'all' || prop.startsWith('background')) {
+									this.rootBackgroundDirty = true;
+								}
+							}
 						}
 					} else if (
 						cmd.op === MUTATION_OP.SET_ATTR ||
@@ -7385,8 +7402,16 @@ export class ViewportHost {
 					this.setNode(cmd.nodeId, placeholder, true);
 					return;
 				}
-				const tag = rawTag.toLowerCase();
-				if (SAFE_TAGS.has(tag)) {
+				let tag: string;
+				let isSafe: boolean;
+				if (SAFE_TAGS.has(rawTag)) {
+					tag = rawTag;
+					isSafe = true;
+				} else {
+					tag = rawTag.toLowerCase();
+					isSafe = tag !== rawTag && SAFE_TAGS.has(tag);
+				}
+				if (isSafe) {
 					if (tag === 'video' || tag === 'audio') {
 						const parked = this.restoreDetachedMediaNode(cmd.nodeId);
 						if (parked) {

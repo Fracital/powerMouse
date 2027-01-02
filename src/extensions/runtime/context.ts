@@ -459,11 +459,14 @@ export class ChromeEvent {
 				}
 				const out: (Record<string, unknown> & { id: string })[] = [];
 				if (ids.length < 8) {
+					const wanted = new Array<string>(ids.length);
+					for (let i = 0; i < ids.length; i++) wanted[i] = String(ids[i]);
 					for (const rule of this.#rules.values()) {
-						if (ids.includes(rule.id)) out.push(rule);
+						if (wanted.includes(rule.id)) out.push(rule);
 					}
 				} else {
-					const want = new Set(ids);
+					const want = new Set<string>();
+					for (let i = 0; i < ids.length; i++) want.add(String(ids[i]));
 					for (const rule of this.#rules.values()) {
 						if (want.has(rule.id)) out.push(rule);
 					}

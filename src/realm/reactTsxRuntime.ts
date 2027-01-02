@@ -137,42 +137,71 @@ const JSX_NAMED_ENTITIES: Record<string, string> = {
 Object.setPrototypeOf(JSX_NAMED_ENTITIES, null);
 
 function decodeJsxEntities(raw: string): string {
-	if (!raw.includes('&')) return raw;
-	return raw.replace(
-		/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g,
-		(match, entity: string) => {
-			if (entity.charCodeAt(0) === 35) {
-				const c1 = entity.charCodeAt(1);
+	let amp = raw.indexOf('&');
+	if (amp === -1) return raw;
+	let out = '';
+	let last = 0;
+	while (amp !== -1) {
+		const semi = raw.indexOf(';', amp + 1);
+		if (semi === -1) break;
+		const eLen = semi - amp - 1;
+		let repl: string | undefined;
+		if (eLen > 0) {
+			if (raw.charCodeAt(amp + 1) === 35) {
+				const c1 = eLen > 1 ? raw.charCodeAt(amp + 2) : 0;
 				let code = 0;
-				let i = 1;
+				let i = amp + 2;
+				let valid = true;
 				if (c1 === 120 || c1 === 88) {
-					i = 2;
-					if (i >= entity.length) return match;
-					for (; i < entity.length; i++) {
-						const c = entity.charCodeAt(i);
+					i++;
+					if (i >= semi) valid = false;
+					for (; i < semi; i++) {
+						const c = raw.charCodeAt(i);
 						let d: number;
 						if (c >= 48 && c <= 57) d = c - 48;
 						else if ((c | 32) >= 97 && (c | 32) <= 102) d = (c | 32) - 87;
-						else return match;
+						else {
+							valid = false;
+							break;
+						}
 						code = code * 16 + d;
-						if (code > 0x10ffff) return match;
+						if (code > 0x10ffff) {
+							valid = false;
+							break;
+						}
 					}
 				} else {
-					if (i >= entity.length) return match;
-					for (; i < entity.length; i++) {
-						const c = entity.charCodeAt(i);
-						if (c < 48 || c > 57) return match;
+					if (i >= semi) valid = false;
+					for (; i < semi; i++) {
+						const c = raw.charCodeAt(i);
+						if (c < 48 || c > 57) {
+							valid = false;
+							break;
+						}
 						code = code * 10 + (c - 48);
-						if (code > 0x10ffff) return match;
+						if (code > 0x10ffff) {
+							valid = false;
+							break;
+						}
 					}
 				}
-				return code >= 0 && code <= 0x10ffff
-					? String.fromCodePoint(code)
-					: match;
+				if (valid && code >= 0 && code <= 0x10ffff) {
+					repl = String.fromCodePoint(code);
+				}
+			} else if (eLen <= 5) {
+				const entity = raw.slice(amp + 1, semi);
+				repl = JSX_NAMED_ENTITIES[entity];
 			}
-			return JSX_NAMED_ENTITIES[entity] ?? match;
-		},
-	);
+		}
+		if (repl !== undefined) {
+			out += raw.slice(last, amp) + repl;
+			last = semi + 1;
+			amp = raw.indexOf('&', last);
+		} else {
+			amp = raw.indexOf('&', amp + 1);
+		}
+	}
+	return last === 0 ? raw : out + raw.slice(last);
 }
 
 // ---- Character & Identifier Helpers ------------------------------------------

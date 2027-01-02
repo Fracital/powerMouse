@@ -2414,29 +2414,40 @@ function parseMultipartFormData(
 				const lineEnd = nextCrLf === -1 ? headerLen : nextCrLf;
 				const colon = headerBlock.indexOf(':', linePos);
 				const validColon = colon !== -1 && colon < lineEnd;
-				const line = validColon ? headerBlock.slice(linePos, lineEnd) : '';
-				const relColon = validColon ? colon - linePos : -1;
+				const curStart = linePos;
 				linePos = nextCrLf === -1 ? headerLen + 1 : nextCrLf + 2;
 				if (!validColon) continue;
-				let hName: string;
-				if (relColon === 19) {
-					const rawName = line.slice(0, 19);
-					hName =
+				let ns = curStart;
+				let ne = colon;
+				while (
+					ns < ne &&
+					(headerBlock.charCodeAt(ns) === 32 ||
+						headerBlock.charCodeAt(ns) === 9)
+				)
+					ns++;
+				while (
+					ne > ns &&
+					(headerBlock.charCodeAt(ne - 1) === 32 ||
+						headerBlock.charCodeAt(ne - 1) === 9)
+				)
+					ne--;
+				const nameLen = ne - ns;
+				if (nameLen !== 19 && nameLen !== 12) continue;
+				const rawName = headerBlock.slice(ns, ne);
+				if (nameLen === 19) {
+					const hName =
 						rawName === 'content-disposition' ? rawName : rawName.toLowerCase();
-				} else if (relColon === 12) {
-					const rawName = line.slice(0, 12);
-					hName = rawName === 'content-type' ? rawName : rawName.toLowerCase();
-				} else {
-					hName = line.slice(0, relColon).trim().toLowerCase();
-				}
-				const hVal = line.slice(relColon + 1).trim();
-				if (hName === 'content-disposition') {
+					if (hName !== 'content-disposition') continue;
+					const hVal = headerBlock.slice(colon + 1, lineEnd).trim();
 					const nameMatch = MP_NAME_RE.exec(hVal);
 					if (nameMatch) name = nameMatch[1];
 					const fileMatch = MP_FILE_RE.exec(hVal);
 					if (fileMatch) filename = fileMatch[1];
-				} else if (hName === 'content-type') {
-					partContentType = hVal;
+				} else {
+					const hName =
+						rawName === 'content-type' ? rawName : rawName.toLowerCase();
+					if (hName !== 'content-type') continue;
+					partContentType = headerBlock.slice(colon + 1, lineEnd).trim();
 				}
 			}
 			if (name !== null) {
