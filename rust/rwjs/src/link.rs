@@ -600,9 +600,16 @@ fn push_quoted(out: &mut String, text: &str) {
 			c if (c as u32) < 0x20 => {
 				const HEX: &[u8; 16] = b"0123456789abcdef";
 				let b = c as u8;
-				out.push_str("\\u00");
-				out.push(HEX[(b >> 4) as usize] as char);
-				out.push(HEX[(b & 0x0f) as usize] as char);
+				let esc = [
+					b'\\',
+					b'u',
+					b'0',
+					b'0',
+					HEX[(b >> 4) as usize],
+					HEX[(b & 0x0f) as usize],
+				];
+				// SAFETY: esc contains only ASCII bytes.
+				out.push_str(unsafe { std::str::from_utf8_unchecked(&esc) });
 			}
 			c => out.push(c),
 		}

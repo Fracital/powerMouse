@@ -204,12 +204,13 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
 pub fn generate_token() -> String {
     let bytes = random_bytes::<16>();
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(32);
-    for b in bytes {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0x0f) as usize] as char);
+    let mut out = [0u8; 32];
+    for (i, b) in bytes.iter().enumerate() {
+        out[i * 2] = HEX[(b >> 4) as usize];
+        out[i * 2 + 1] = HEX[(b & 0x0f) as usize];
     }
-    s
+    // SAFETY: HEX contains only ASCII hex digits.
+    unsafe { String::from_utf8_unchecked(out.to_vec()) }
 }
 
 pub fn is_valid_token(token: &str) -> bool {
@@ -288,31 +289,44 @@ pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
 
 pub fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
+    let mut out = Vec::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut chunks = input.chunks_exact(3);
+    for chunk in &mut chunks {
+        let triple = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize]);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize]);
+        out.push(TABLE[((triple >> 6) & 0x3f) as usize]);
+        out.push(TABLE[(triple & 0x3f) as usize]);
     }
-    out
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let b0 = rem[0] as u32;
+        let b1 = if rem.len() > 1 { rem[1] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8);
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize]);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize]);
+        if rem.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize]);
+        } else {
+            out.push(b'=');
+        }
+        out.push(b'=');
+    }
+    // SAFETY: TABLE and b'=' are valid ASCII bytes.
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 pub fn compute_ws_accept(ws_key: &str) -> String {
-    let mut combined = Vec::with_capacity(ws_key.len() + WS_GUID.len());
-    combined.extend_from_slice(ws_key.trim().as_bytes());
+    let key = ws_key.trim().as_bytes();
+    let total = key.len() + WS_GUID.len();
+    if total <= 64 {
+        let mut buf = [0u8; 64];
+        buf[..key.len()].copy_from_slice(key);
+        buf[key.len()..total].copy_from_slice(WS_GUID);
+        return base64_encode(&sha1_digest(&buf[..total]));
+    }
+    let mut combined = Vec::with_capacity(total);
+    combined.extend_from_slice(key);
     combined.extend_from_slice(WS_GUID);
     base64_encode(&sha1_digest(&combined))
 }

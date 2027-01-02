@@ -9309,15 +9309,35 @@ export function registerRewrites(
 					},
 				);
 				const done = await Promise.all(outputs);
-				const handled = (await Promise.all(handlerOutputs)).filter(
-					(entry): entry is NonNullable<Prewritten['handlers']>[number] =>
-						entry !== null,
-				);
+				const rawHandlers = await Promise.all(handlerOutputs);
+				let allHandlersNonNull = true;
+				for (let i = 0; i < rawHandlers.length; i++) {
+					if (rawHandlers[i] === null) {
+						allHandlersNonNull = false;
+						break;
+					}
+				}
+				const handled = allHandlersNonNull
+					? (rawHandlers as NonNullable<Prewritten['handlers']>[number][])
+					: rawHandlers.filter(
+							(entry): entry is NonNullable<Prewritten['handlers']>[number] =>
+								entry !== null,
+						);
+				let allScriptsNonNull = true;
+				for (let i = 0; i < done.length; i++) {
+					if (done[i] === null) {
+						allScriptsNonNull = false;
+						break;
+					}
+				}
 				const out: Prewritten = {
 					url: url.toString(),
-					scripts: done.filter(
-						(entry): entry is Prewritten['scripts'][number] => entry !== null,
-					),
+					scripts: allScriptsNonNull
+						? (done as Prewritten['scripts'][number][])
+						: done.filter(
+								(entry): entry is Prewritten['scripts'][number] =>
+									entry !== null,
+							),
 					styles: styleOutputs,
 				};
 				if (handled.length) out.handlers = handled;
