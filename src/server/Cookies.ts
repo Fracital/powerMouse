@@ -475,20 +475,28 @@ function parseSetCookie(header: string, bytes: boolean): ParsedCookie | null {
 	while (semi >= 0) {
 		const start = semi + 1;
 		semi = header.indexOf(';', start);
-		const attribute =
-			semi < 0 ? header.slice(start, len) : header.slice(start, semi);
-		const at = attribute.indexOf('=');
-		const value = at < 0 ? '' : attribute.slice(at + 1).trim();
-		if (
-			at >= 0 &&
-			value.length * attrScale > MAX_ATTRIBUTE_BYTES &&
-			(bytes ? value.length : utf8ByteLength(value)) > MAX_ATTRIBUTE_BYTES
-		) {
-			continue;
+		const end = semi < 0 ? len : semi;
+		const eqAt = header.indexOf('=', start);
+		const hasEq = eqAt >= start && eqAt < end;
+		let value = '';
+		if (hasEq) {
+			let vs = eqAt + 1;
+			let ve = end;
+			while (vs < ve && header.charCodeAt(vs) <= 32) vs++;
+			while (ve > vs && header.charCodeAt(ve - 1) <= 32) ve--;
+			if (vs < ve) value = header.slice(vs, ve);
+			if (
+				value.length * attrScale > MAX_ATTRIBUTE_BYTES &&
+				(bytes ? value.length : utf8ByteLength(value)) > MAX_ATTRIBUTE_BYTES
+			) {
+				continue;
+			}
 		}
-		const key = (at < 0 ? attribute : attribute.slice(0, at))
-			.trim()
-			.toLowerCase();
+		let ks = start;
+		let ke = hasEq ? eqAt : end;
+		while (ks < ke && header.charCodeAt(ks) <= 32) ks++;
+		while (ke > ks && header.charCodeAt(ke - 1) <= 32) ke--;
+		const key = ks < ke ? header.slice(ks, ke).toLowerCase() : '';
 		if (key === 'expires') {
 			const expires = new Date(value);
 			if (!Number.isNaN(expires.getTime())) cookie.expires = expires;

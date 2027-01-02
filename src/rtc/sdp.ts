@@ -1161,10 +1161,24 @@ export function midIndex(sdp: string, mid: string): number {
 				: nl > start && sdp.charCodeAt(nl - 1) === 13
 					? nl - 1
 					: nl;
-		const raw = sdp.slice(start, lineEnd);
-		if (raw.startsWith('m=')) index++;
-		else if (raw.startsWith('a=mid:') && raw.slice(6).trim() === mid)
-			return index;
+		const lineLen = lineEnd - start;
+		if (
+			lineLen >= 2 &&
+			sdp.charCodeAt(start) === 109 &&
+			sdp.charCodeAt(start + 1) === 61
+		)
+			index++;
+		else if (
+			lineLen >= 6 &&
+			sdp.charCodeAt(start) === 97 &&
+			sdp.startsWith('a=mid:', start)
+		) {
+			let ms = start + 6;
+			let me = lineEnd;
+			while (ms < me && sdp.charCodeAt(ms) <= 32) ms++;
+			while (me > ms && sdp.charCodeAt(me - 1) <= 32) me--;
+			if (me - ms === mid.length && sdp.startsWith(mid, ms)) return index;
+		}
 		if (nl === -1) break;
 		start = nl + 1;
 	}

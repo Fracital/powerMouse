@@ -111,7 +111,7 @@ interface BridgedPortRecord {
 }
 
 export function normalizeOrigin(input: string): string {
-	if (!input || input === 'null') return 'null';
+	if (!input || input === 'null' || input.indexOf(':') === -1) return 'null';
 	const fast = fastCanonicalOrigin(input);
 	if (fast !== null) return fast;
 	try {
@@ -160,6 +160,11 @@ export function parsePostMessageArgs(
 	}
 
 	if (targetOrigin !== '*' && targetOrigin !== '/') {
+		if (targetOrigin.indexOf(':') === -1) {
+			throw new SyntaxError(
+				`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
+			);
+		}
 		const fast = fastCanonicalOrigin(targetOrigin);
 		if (fast !== null) {
 			targetOrigin = fast;

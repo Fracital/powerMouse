@@ -5337,22 +5337,25 @@ export class ViewportHost {
 		const display = readStyleProp('display');
 		if (display === 'none') return 'hidden';
 
-		const isZeroDim = (val: string): boolean => {
-			const len = val.length;
-			if (len === 0 || val.charCodeAt(0) !== 48) return false;
-			let i = 1;
-			if (i === len) return true;
-			if (val.charCodeAt(i) === 46) {
+		const isZeroDim = (raw: string): boolean => {
+			let s = 0;
+			let e = raw.length;
+			while (s < e && raw.charCodeAt(s) <= 32) s++;
+			while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+			if (s >= e || raw.charCodeAt(s) !== 48) return false;
+			let i = s + 1;
+			if (i === e) return true;
+			if (raw.charCodeAt(i) === 46) {
 				i++;
-				if (i === len || val.charCodeAt(i) !== 48) return false;
-				while (i < len && val.charCodeAt(i) === 48) i++;
-				if (i === len) return true;
+				if (i === e || raw.charCodeAt(i) !== 48) return false;
+				while (i < e && raw.charCodeAt(i) === 48) i++;
+				if (i === e) return true;
 			}
-			const rem = len - i;
-			const c0 = val.charCodeAt(i);
-			if (rem === 1) return c0 === 37;
+			const rem = e - i;
+			const c0 = raw.charCodeAt(i) | 32;
+			if (rem === 1) return raw.charCodeAt(i) === 37;
 			if (rem === 2) {
-				const c1 = val.charCodeAt(i + 1);
+				const c1 = raw.charCodeAt(i + 1) | 32;
 				return (
 					(c0 === 112 && (c1 === 120 || c1 === 116 || c1 === 99)) ||
 					(c0 === 101 && c1 === 109) ||
@@ -5365,8 +5368,8 @@ export class ViewportHost {
 			if (rem === 3) {
 				return (
 					c0 === 114 &&
-					val.charCodeAt(i + 1) === 101 &&
-					val.charCodeAt(i + 2) === 109
+					(raw.charCodeAt(i + 1) | 32) === 101 &&
+					(raw.charCodeAt(i + 2) | 32) === 109
 				);
 			}
 			return false;
@@ -5376,7 +5379,7 @@ export class ViewportHost {
 			if (isZeroDim(styleHeight)) return 'hidden';
 		} else {
 			const rawAttrHeight = el.getAttribute?.('height');
-			if (rawAttrHeight && isZeroDim(rawAttrHeight.trim().toLowerCase())) {
+			if (rawAttrHeight && isZeroDim(rawAttrHeight)) {
 				return 'hidden';
 			}
 		}
@@ -5385,7 +5388,7 @@ export class ViewportHost {
 			if (isZeroDim(styleWidth)) return 'hidden';
 		} else {
 			const rawAttrWidth = el.getAttribute?.('width');
-			if (rawAttrWidth && isZeroDim(rawAttrWidth.trim().toLowerCase())) {
+			if (rawAttrWidth && isZeroDim(rawAttrWidth)) {
 				return 'hidden';
 			}
 		}

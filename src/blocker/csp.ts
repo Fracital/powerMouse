@@ -162,9 +162,13 @@ export function carriedCsp(directives: string): string | null {
 		while (sStart <= pEnd) {
 			let sEnd = directives.indexOf(';', sStart);
 			if (sEnd === -1 || sEnd > pEnd) sEnd = pEnd;
-			const trimmed = directives.slice(sStart, sEnd).trim();
+			let ts = sStart;
+			let te = sEnd;
 			sStart = sEnd + 1;
-			if (!trimmed) continue;
+			while (ts < te && directives.charCodeAt(ts) <= 32) ts++;
+			while (te > ts && directives.charCodeAt(te - 1) <= 32) te--;
+			if (ts >= te) continue;
+			const trimmed = directives.slice(ts, te);
 			const singleSpaced = isSingleSpaced(trimmed);
 			let parts: string[];
 			let name: string;
@@ -253,7 +257,11 @@ export function withWorkerSource(policies: string, source: string): string {
 		while (pStart <= len) {
 			let pEnd = policies.indexOf(',', pStart);
 			if (pEnd === -1) pEnd = len;
-			const part = policies.slice(pStart, pEnd).trim();
+			let ts = pStart;
+			let te = pEnd;
+			while (ts < te && policies.charCodeAt(ts) <= 32) ts++;
+			while (te > ts && policies.charCodeAt(te - 1) <= 32) te--;
+			const part = ts < te ? policies.slice(ts, te) : '';
 			out = pStart === 0 ? part : `${out}, ${part}`;
 			pStart = pEnd + 1;
 		}
@@ -272,9 +280,13 @@ export function withWorkerSource(policies: string, source: string): string {
 		while (sStart <= pEnd) {
 			let sEnd = policies.indexOf(';', sStart);
 			if (sEnd === -1 || sEnd > pEnd) sEnd = pEnd;
-			const trimmed = policies.slice(sStart, sEnd).trim();
+			let ts = sStart;
+			let te = sEnd;
 			sStart = sEnd + 1;
-			if (!trimmed) continue;
+			while (ts < te && policies.charCodeAt(ts) <= 32) ts++;
+			while (te > ts && policies.charCodeAt(te - 1) <= 32) te--;
+			if (ts >= te) continue;
+			const trimmed = policies.slice(ts, te);
 			const singleSpaced = isSingleSpaced(trimmed);
 			if (singleSpaced) {
 				const sp = trimmed.indexOf(' ');
@@ -303,7 +315,11 @@ export function withWorkerSource(policies: string, source: string): string {
 		}
 		let policyOut: string;
 		if (!named) {
-			policyOut = policies.slice(pStart, pEnd).trim();
+			let ts = pStart;
+			let te = pEnd;
+			while (ts < te && policies.charCodeAt(ts) <= 32) ts++;
+			while (te > ts && policies.charCodeAt(te - 1) <= 32) te--;
+			policyOut = ts < te ? policies.slice(ts, te) : '';
 		} else {
 			let worker = 'worker-src';
 			for (let i = 1; i < named.length; i++) {

@@ -12593,15 +12593,23 @@ export class VdomWorkerRuntime {
 				? submitter.getAttribute('formaction')
 				: form.getAttribute('action')) ?? ''
 		).trim();
-		const method =
-			(
-				submitter?.getAttribute('formmethod') ||
-				form.getAttribute('method') ||
-				'GET'
-			)
-				.trim()
-				.toUpperCase() || 'GET';
-		if (method === 'DIALOG') {
+		const rawMethod =
+			submitter?.getAttribute('formmethod') ||
+			form.getAttribute('method') ||
+			'GET';
+		let ms = 0;
+		let me = rawMethod.length;
+		while (ms < me && rawMethod.charCodeAt(ms) <= 32) ms++;
+		while (me > ms && rawMethod.charCodeAt(me - 1) <= 32) me--;
+		if (
+			me - ms === 6 &&
+			(rawMethod.charCodeAt(ms) | 32) === 100 &&
+			(rawMethod.charCodeAt(ms + 1) | 32) === 105 &&
+			(rawMethod.charCodeAt(ms + 2) | 32) === 97 &&
+			(rawMethod.charCodeAt(ms + 3) | 32) === 108 &&
+			(rawMethod.charCodeAt(ms + 4) | 32) === 111 &&
+			(rawMethod.charCodeAt(ms + 5) | 32) === 103
+		) {
 			let cur: VirtualElement | null = form.parentElement;
 			while (cur) {
 				if (cur.localName === 'dialog') {
@@ -12614,6 +12622,8 @@ export class VdomWorkerRuntime {
 			}
 			return;
 		}
+		const method =
+			ms < me ? rawMethod.slice(ms, me).toUpperCase() || 'GET' : 'GET';
 		const targetAttr = (
 			submitter?.getAttribute('formtarget') ??
 			form.getAttribute('target') ??
