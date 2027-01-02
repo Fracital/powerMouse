@@ -25,6 +25,10 @@ export { openFragment, sealedFragmentText };
 
 export const ROUTE_PROTOCOLS = ['http:', 'https:', 'file:'];
 
+function isRouteProtocol(protocol: string): boolean {
+	return protocol === 'https:' || protocol === 'http:' || protocol === 'file:';
+}
+
 /**
  * blob: URLs name the origin of the realm that made them, which is the
  * proxy's. The page is shown them under its real origin (the ObjectURL
@@ -290,7 +294,7 @@ export function unwrapRoute(
 			if (href.startsWith('inline:', directory.length)) break;
 			try {
 				const parsed = parseRoutedURL(href, codec, directory).url.url;
-				if (ROUTE_PROTOCOLS.includes(parsed.protocol)) {
+				if (isRouteProtocol(parsed.protocol)) {
 					next = parsed;
 					break;
 				}
@@ -386,7 +390,7 @@ export function setBlobRoute(route: typeof blobRoute, own: boolean) {
 }
 
 export function routeURL(resourceType: string, url: StompURL) {
-	if (!ROUTE_PROTOCOLS.includes(url.url.protocol)) {
+	if (!isRouteProtocol(url.url.protocol)) {
 		// url is out of the scope of STomp (a page-origin blob: URL becomes
 		// the proxy's, which is the one the browser knows)
 		const given = url.toString();
@@ -501,7 +505,7 @@ export const REFUSED_SOURCE_ROUTE = 'refusedsource';
 export function routeRefused(resource: StompURL, eventSource = false) {
 	return routeURL(
 		eventSource ? REFUSED_SOURCE_ROUTE : REFUSED_ROUTE,
-		ROUTE_PROTOCOLS.includes(resource.url.protocol)
+		isRouteProtocol(resource.url.protocol)
 			? resource
 			: StompURL.from(new URL('http://refused.invalid/'), resource),
 	);

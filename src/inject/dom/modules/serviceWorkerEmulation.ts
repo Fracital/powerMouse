@@ -19,7 +19,6 @@ import { withStack } from '../../nativeErrors';
 import ServiceWorkerObjects from '../../serviceWorkerObjects';
 import type DocumentClient from '../Client';
 
-const UPDATE_VIA_CACHE: UpdateViaCache[] = ['imports', 'all', 'none'];
 
 /** the container, and what an event of its registrations does */
 export interface Emulated {
@@ -488,7 +487,11 @@ export function emulateServiceWorker(
 			);
 		const updateViaCache = (options.updateViaCache ??
 			'imports') as UpdateViaCache;
-		if (!UPDATE_VIA_CACHE.includes(updateViaCache))
+		if (
+			updateViaCache !== 'imports' &&
+			updateViaCache !== 'all' &&
+			updateViaCache !== 'none'
+		)
 			throw new global.TypeError(
 				`Failed to execute 'register' on 'ServiceWorkerContainer': Failed to read the 'updateViaCache' property from 'RegistrationOptions': The provided value '${String(updateViaCache)}' is not a valid enum value of type ServiceWorkerUpdateViaCache.`,
 			);

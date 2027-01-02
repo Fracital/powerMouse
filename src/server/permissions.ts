@@ -465,6 +465,12 @@ export const DEVICE_KINDS: readonly DeviceKind[] = [
 	'serial',
 	'bluetooth',
 ];
+
+function isDeviceKind(kind: unknown): kind is DeviceKind {
+	return (
+		kind === 'usb' || kind === 'hid' || kind === 'serial' || kind === 'bluetooth'
+	);
+}
 let grantStore: Promise<IDBPDatabase | null> | null = null;
 let grantsLoaded: Promise<void> | null = null;
 const grants = new Map<string, string[]>();
@@ -624,7 +630,7 @@ export function deviceOp(
 		(message.op !== 'devices' &&
 			message.op !== 'grant' &&
 			message.op !== 'forget') ||
-		!DEVICE_KINDS.includes(message.kind)
+		!isDeviceKind(message.kind)
 	)
 		return null;
 	if (message.op === 'devices') return deviceGrants(site, message.kind);

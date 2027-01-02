@@ -6,7 +6,7 @@
 // library asks again once the module is in (src/inject/rewriter.ts). The
 // url()s of a raw value are also routed by a regex (cssURLs), which needs no
 // parser and answers a single value faster than a call into the module.
-import { LAZY_CONTEXTS, MAY_ROUTE } from './cssURL';
+import { MAY_ROUTE } from './cssURL';
 import { rewriteCSSValueURLs as rewriteValueURLsInJS } from './cssURLs';
 import { provideRewriters } from './rewriters';
 import StompURL from './StompURL';
@@ -69,7 +69,7 @@ export function modifyCSS(
 	/** told the scanner module made the rewrite; the output is the same with it and without */
 	told?: StyleRewrittenBy,
 ): string {
-	const lazy = LAZY_CONTEXTS.includes(context);
+	const lazy = context === 'stylesheet' || context === 'declarationList';
 	if (lazy && !MAY_ROUTE.test(script)) return script;
 	const output = rewriteStyles(script, url, context);
 	if (told) told.by = 'wasm';

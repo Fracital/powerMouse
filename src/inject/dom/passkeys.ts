@@ -1333,7 +1333,11 @@ export function passkeys(ctx: PasskeysContext): PasskeysInstalled {
 				for (const name of names)
 					if (typeof name === 'string')
 						Reflect.defineProperty(out, name, {
-							value: VERIFYING.includes(name) ? uv : CAPABLE.includes(name),
+							value:
+								name === 'passkeyPlatformAuthenticator' ||
+								name === 'userVerifyingPlatformAuthenticator'
+									? uv
+									: CAPABLE.includes(name),
 							writable: true,
 							enumerable: true,
 							configurable: true,

@@ -6,14 +6,19 @@
 // an XSLT).
 
 /** the `type` values Blink applies as an XSLT; an absent or text/css type is CSS */
-const XSL_TYPES = [
-	'text/xml',
-	'text/xsl',
-	'application/xml',
-	'application/xhtml+xml',
-	'application/rss+xml',
-	'application/atom+xml',
-];
+function isXslType(type: string): boolean {
+	switch (type) {
+		case 'text/xml':
+		case 'text/xsl':
+		case 'application/xml':
+		case 'application/xhtml+xml':
+		case 'application/rss+xml':
+		case 'application/atom+xml':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const ENTITIES = {
 	__proto__: null,
@@ -124,7 +129,7 @@ export function stylesheetKind(data: string): 'css' | 'xsl' | null {
 	const kind =
 		type === '' || type === 'text/css'
 			? 'css'
-			: XSL_TYPES.includes(type)
+			: isXslType(type)
 				? 'xsl'
 				: null;
 	if (!kind) return null;

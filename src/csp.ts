@@ -389,7 +389,13 @@ export const NAVIGATION_DIRECTIVES = ['base-uri', 'form-action'];
  * the page's policy before (a refused one goes to a refusal URL, on no
  * slot's origin), and the hop only carries an allowed one to its slot.
  */
-const SLOT_DIRECTIVES = ['frame-src', 'fenced-frame-src', 'form-action'];
+function isSlotDirective(name: string): boolean {
+	return (
+		name === 'frame-src' ||
+		name === 'fenced-frame-src' ||
+		name === 'form-action'
+	);
+}
 
 /**
  * The policy the browser applies for `policy` (its text), or null when it
@@ -411,7 +417,7 @@ export function browserPolicy(
 	const directives: string[] = [];
 	// the pool's other slots, for a directive that lets URLs through (SLOT_DIRECTIVES)
 	const withSlots = (name: string, sources: string[], browser: string[]) => {
-		if (SLOT_DIRECTIVES.includes(name) && namesURLs(sources))
+		if (isSlotDirective(name) && namesURLs(sources))
 			for (const slot of slots) if (!browser.includes(slot)) browser.push(slot);
 		return browser;
 	};

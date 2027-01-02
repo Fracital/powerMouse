@@ -2,7 +2,7 @@
 // glue for scripts, with the scanner for stylesheets and the suffix lookup
 // for hosts. A proxied top's copy is handed the controller's module (adopt);
 // a call made before it has arrived stops for it (rewriterLight's `needs`).
-import { LAZY_CONTEXTS, MAY_ROUTE } from './cssURL';
+import { MAY_ROUTE } from './cssURL';
 import { library, run, stopped } from './rewriterLight';
 import { linkInWasm } from './wasm/rewriter';
 import { rewriteStyles } from './wasm/scanner';
@@ -15,7 +15,8 @@ export const api = {
 	...library({
 		modifyCSS: (text, url, context = 'stylesheet') => {
 			// a context the scanner does not rewrite is left as written
-			if (!LAZY_CONTEXTS.includes(context)) return undefined;
+			if (context !== 'stylesheet' && context !== 'declarationList')
+				return undefined;
 			// as modifyCSS itself: nothing in it to route
 			if (!MAY_ROUTE.test(text)) return text;
 			const output = rewriteStyles(text, url, context);

@@ -32,7 +32,7 @@
 // here as this realm's Error, and what the library logged is logged here.
 import rewriterLib from 'stomp:rewriter-lib';
 import { codecType, type Config } from '../config';
-import { LAZY_CONTEXTS, MAY_ROUTE } from '../cssURL';
+import { MAY_ROUTE } from '../cssURL';
 import { keepSource } from '../functionSource';
 import { realmCacheMark } from '../memoryMark';
 import type { ScriptSource } from '../rewriteJS';
@@ -704,7 +704,11 @@ export function modifyCSS(
 	// serialised, the trip to the library's realm) cost more than the check
 	const source = text(script);
 	const kind = text(context);
-	if (LAZY_CONTEXTS.includes(kind) && !MAY_ROUTE.test(source)) return source;
+	if (
+		(kind === 'stylesheet' || kind === 'declarationList') &&
+		!MAY_ROUTE.test(source)
+	)
+		return source;
 	const routing = contextOf(url, null);
 	// an inline style with a url() comes back each time its element is made
 	// again (Google's suggestion thumbnails, on every keystroke), and the

@@ -162,7 +162,6 @@ export type MixedContentVerdict =
 
 const EMPTY_NOTICES: MixedContentNotice[] = [];
 const ALLOW: MixedContentVerdict = { action: 'allow', notices: EMPTY_NOTICES };
-const PASSIVE = ['image', 'audio', 'video'];
 
 /** what Chrome does with a subresource request or a nested navigation */
 export function mixedContentVerdict(
@@ -180,7 +179,10 @@ export function mixedContentVerdict(
 		restrictsMixedContent(request.top);
 	if (!secure) return ALLOW;
 	const pageURL = url.href;
-	const passive = PASSIVE.includes(request.destination) && !request.imageSet;
+	const dest = request.destination;
+	const passive =
+		(dest === 'image' || dest === 'audio' || dest === 'video') &&
+		!request.imageSet;
 	if (passive) {
 		// the autoupgrade looks at http images before asking whether they are
 		// mixed at all: a loopback one is warned about too
