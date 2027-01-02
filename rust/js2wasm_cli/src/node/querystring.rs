@@ -82,21 +82,34 @@ pub fn stringify(obj: &JsVal, sep: &str, eq: &str) -> String {
 	let Some(map) = obj.as_object() else {
 		return String::new();
 	};
-	let mut parts = Vec::new();
+	let mut out = String::with_capacity(map.len() * 24);
+	let mut first = true;
 	for (k, v) in map {
 		let ek = escape(k);
 		match v {
 			JsVal::Array(items) => {
 				for item in items {
-					parts.push(format!("{ek}{eq}{}", escape(&item.as_str_lossy())));
+					if !first {
+						out.push_str(sep);
+					}
+					first = false;
+					out.push_str(&ek);
+					out.push_str(eq);
+					out.push_str(&escape(&item.as_str_lossy()));
 				}
 			}
 			_ => {
-				parts.push(format!("{ek}{eq}{}", escape(&v.as_str_lossy())));
+				if !first {
+					out.push_str(sep);
+				}
+				first = false;
+				out.push_str(&ek);
+				out.push_str(eq);
+				out.push_str(&escape(&v.as_str_lossy()));
 			}
 		}
 	}
-	parts.join(sep)
+	out
 }
 
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {

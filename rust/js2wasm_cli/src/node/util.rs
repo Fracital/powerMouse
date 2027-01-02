@@ -13,7 +13,13 @@ pub fn inspect_with_colors(val: &JsVal, depth: usize, colors: bool) -> String {
 	}
 	match val {
 		JsVal::Number(n) => format!("\x1b[33m{}\x1b[39m", crate::value::format_js_number(*n)),
-		JsVal::Bool(b) => format!("\x1b[33m{b}\x1b[39m"),
+		JsVal::Bool(b) => {
+			if *b {
+				"\x1b[33mtrue\x1b[39m".to_owned()
+			} else {
+				"\x1b[33mfalse\x1b[39m".to_owned()
+			}
+		}
 		JsVal::Str(_) => format!("\x1b[32m{}\x1b[39m", val.inspect(depth, 0)),
 		JsVal::Null => "\x1b[1mnull\x1b[22m".to_owned(),
 		JsVal::Undefined => "\x1b[90mundefined\x1b[39m".to_owned(),
@@ -27,7 +33,14 @@ pub fn format(args: &[JsVal]) -> String {
 		return String::new();
 	}
 	let Some(JsVal::Str(fmt)) = args.first() else {
-		return args.iter().map(|v| v.inspect(2, 0)).collect::<Vec<_>>().join(" ");
+		let mut out = String::with_capacity(args.len() * 12);
+		for (i, v) in args.iter().enumerate() {
+			if i > 0 {
+				out.push(' ');
+			}
+			out.push_str(&v.inspect(2, 0));
+		}
+		return out;
 	};
 	let mut out = String::new();
 	let mut idx = 1usize;
@@ -55,7 +68,8 @@ pub fn format(args: &[JsVal]) -> String {
 					}
 					'f' if idx < args.len() => {
 						chars.next();
-						out.push_str(&format!("{}", args[idx].as_f64()));
+						use std::fmt::Write as _;
+						let _ = write!(out, "{}", args[idx].as_f64());
 						idx += 1;
 						continue;
 					}

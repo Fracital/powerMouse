@@ -37,30 +37,41 @@ pub fn normalize(p: &str) -> String {
 			parts.push(seg);
 		}
 	}
-	let mut res = parts.join("/");
-	if res.is_empty() && !is_abs {
+	let cap = parts.iter().map(|s| s.len() + 1).sum::<usize>() + 2;
+	let mut res = String::with_capacity(cap);
+	if is_abs {
+		res.push('/');
+	}
+	for (i, seg) in parts.iter().enumerate() {
+		if i > 0 {
+			res.push('/');
+		}
+		res.push_str(seg);
+	}
+	if parts.is_empty() && !is_abs {
 		res.push('.');
 	}
 	if trailing_slash && !res.ends_with('/') {
 		res.push('/');
 	}
-	if is_abs {
-		format!("/{res}")
-	} else {
-		res
-	}
+	res
 }
 
 pub fn join(parts: &[String]) -> String {
 	if parts.is_empty() {
 		return ".".to_owned();
 	}
-	let joined = parts
-		.iter()
-		.filter(|s| !s.is_empty())
-		.cloned()
-		.collect::<Vec<_>>()
-		.join("/");
+	let cap = parts.iter().map(|s| s.len() + 1).sum::<usize>();
+	let mut joined = String::with_capacity(cap);
+	for s in parts {
+		if s.is_empty() {
+			continue;
+		}
+		if !joined.is_empty() {
+			joined.push('/');
+		}
+		joined.push_str(s);
+	}
 	if joined.is_empty() {
 		".".to_owned()
 	} else {
@@ -197,22 +208,28 @@ pub fn format(obj: &JsVal) -> String {
 	let base = obj.get("base").as_str_lossy();
 	let name = obj.get("name").as_str_lossy();
 	let ext = obj.get("ext").as_str_lossy();
-	let effective_base = if !matches!(obj.get("base"), JsVal::Undefined) && !base.is_empty() {
-		base
-	} else {
-		format!("{name}{ext}")
-	};
-	if !matches!(obj.get("dir"), JsVal::Undefined) && !dir.is_empty() {
-		if dir == root {
-			format!("{dir}{effective_base}")
-		} else {
-			format!("{dir}/{effective_base}")
+	let use_base = !matches!(obj.get("base"), JsVal::Undefined) && !base.is_empty();
+	let base_len = if use_base { base.len() } else { name.len() + ext.len() };
+	let has_dir = !matches!(obj.get("dir"), JsVal::Undefined) && !dir.is_empty();
+	let has_root = !matches!(obj.get("root"), JsVal::Undefined) && !root.is_empty();
+	let mut out = String::with_capacity(
+		base_len + if has_dir { dir.len() + 1 } else if has_root { root.len() } else { 0 },
+	);
+	if has_dir {
+		out.push_str(&dir);
+		if dir != root {
+			out.push('/');
 		}
-	} else if !matches!(obj.get("root"), JsVal::Undefined) && !root.is_empty() {
-		format!("{root}{effective_base}")
-	} else {
-		effective_base
+	} else if has_root {
+		out.push_str(&root);
 	}
+	if use_base {
+		out.push_str(&base);
+	} else {
+		out.push_str(&name);
+		out.push_str(&ext);
+	}
+	out
 }
 
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
