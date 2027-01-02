@@ -3028,9 +3028,24 @@ const SUPPORTED_PERFORMANCE_ENTRY_TYPES: readonly string[] = Object.freeze([
 	'paint',
 	'resource',
 ]);
-const SUPPORTED_PERFORMANCE_ENTRY_TYPES_SET = new Set<string>(
-	SUPPORTED_PERFORMANCE_ENTRY_TYPES,
-);
+function isSupportedPerformanceEntryType(name: string): boolean {
+	switch (name) {
+		case 'element':
+		case 'event':
+		case 'first-input':
+		case 'largest-contentful-paint':
+		case 'layout-shift':
+		case 'longtask':
+		case 'mark':
+		case 'measure':
+		case 'navigation':
+		case 'paint':
+		case 'resource':
+			return true;
+		default:
+			return false;
+	}
+}
 
 export class VirtualPerformanceObserver {
 	get [Symbol.toStringTag](): string {
@@ -3081,7 +3096,7 @@ export class VirtualPerformanceObserver {
 			this._observedTypes.clear();
 			for (const t of entryTypes) {
 				const name = String(t);
-				if (SUPPORTED_PERFORMANCE_ENTRY_TYPES_SET.has(name)) {
+				if (isSupportedPerformanceEntryType(name)) {
 					this._observedTypes.add(name);
 				}
 			}
@@ -3093,7 +3108,7 @@ export class VirtualPerformanceObserver {
 			}
 			this._mode = 'single';
 			const name = String(type);
-			if (SUPPORTED_PERFORMANCE_ENTRY_TYPES_SET.has(name)) {
+			if (isSupportedPerformanceEntryType(name)) {
 				this._observedTypes.add(name);
 			}
 		}

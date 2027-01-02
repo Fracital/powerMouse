@@ -1054,6 +1054,12 @@ export function registerNetworkRuntimeDomains(
 								typeof rawCookie.secure === 'boolean'
 									? rawCookie.secure
 									: undefined,
+							sameSite:
+								rawCookie.sameSite === 'Strict' ||
+								rawCookie.sameSite === 'Lax' ||
+								rawCookie.sameSite === 'None'
+									? rawCookie.sameSite
+									: undefined,
 						});
 					}
 					return {};

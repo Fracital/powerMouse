@@ -6754,10 +6754,17 @@ export class ShadowFrame {
 					this.viewport.enqueueTransferable(bytes);
 					if (this.pendingChildren.size > 0) {
 						this.viewport.flush();
-						for (const [nodeId, spec] of Array.from(
-							this.pendingChildren.entries(),
-						)) {
-							this.pendingChildren.delete(nodeId);
+						const pending = this.pendingChildren;
+						type PendingEntry =
+							typeof pending extends Map<infer K, infer V> ? [K, V] : never;
+						const entries = new Array<PendingEntry>(pending.size);
+						let idx = 0;
+						for (const entry of pending) {
+							entries[idx++] = entry;
+						}
+						pending.clear();
+						for (let i = 0; i < entries.length; i++) {
+							const [nodeId, spec] = entries[i];
 							this.mountVirtualizedChild(
 								nodeId,
 								spec.src,

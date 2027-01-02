@@ -2811,7 +2811,13 @@ export class VirtualCacheStorage {
 	}
 
 	async keys(): Promise<string[]> {
-		return Array.from(this.#registry.getOriginMap(this.origin).keys());
+		const map = this.#registry.getOriginMap(this.origin);
+		const out = new Array<string>(map.size);
+		let idx = 0;
+		for (const key of map.keys()) {
+			out[idx++] = key;
+		}
+		return out;
 	}
 }
 
