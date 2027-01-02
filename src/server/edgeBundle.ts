@@ -854,7 +854,9 @@ function extractCspScriptNonce(
 			k.length !== 23 ||
 			!v ||
 			(k !== 'content-security-policy' &&
-				k.toLowerCase() !== 'content-security-policy')
+				k !== 'Content-Security-Policy' &&
+				((k.charCodeAt(0) | 32) !== 99 ||
+					k.toLowerCase() !== 'content-security-policy'))
 		)
 			continue;
 		if (!v.includes("'") || !CSP_NONCE_RE.test(v)) continue;

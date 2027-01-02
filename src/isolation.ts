@@ -549,9 +549,12 @@ export function allowDelegates(
 		if (s === e) continue;
 		let nEnd = s;
 		while (nEnd < e && allow.charCodeAt(nEnd) > 32) nEnd++;
-		if (nEnd - s !== 21) continue;
-		const name = allow.slice(s, nEnd);
-		if (name.toLowerCase() !== 'cross-origin-isolated') continue;
+		if (nEnd - s !== 21 || (allow.charCodeAt(s) | 32) !== 99) continue;
+		if (
+			!allow.startsWith('cross-origin-isolated', s) &&
+			allow.slice(s, nEnd).toLowerCase() !== 'cross-origin-isolated'
+		)
+			continue;
 		delegates = 'none';
 		const rest = allow.slice(nEnd, e).trim();
 		const items = rest ? rest.split(/\s+/) : ["'src'"];

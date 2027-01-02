@@ -1032,7 +1032,12 @@ export const policyChecks = {
 				const sources = policy.directives.get('base-uri')!;
 				let allNone = true;
 				for (let j = 0; j < sources.length; j++) {
-					if (sources[j].toLowerCase() !== "'none'") {
+					const s = sources[j];
+					if (
+						s.length !== 6 ||
+						s.charCodeAt(0) !== 39 ||
+						(s !== "'none'" && s.toLowerCase() !== "'none'")
+					) {
 						allNone = false;
 						break;
 					}

@@ -175,7 +175,12 @@ function slotContainerPolicySlow(allow: string): string {
 		if (!feature) continue;
 		let none = parts.length > 1;
 		for (let i = 1; i < parts.length; i++) {
-			if (parts[i].toLowerCase() !== "'none'") {
+			const part = parts[i];
+			if (
+				part.length !== 6 ||
+				part.charCodeAt(0) !== 39 ||
+				(part !== "'none'" && part.toLowerCase() !== "'none'")
+			) {
 				none = false;
 				break;
 			}
