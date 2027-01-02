@@ -3353,10 +3353,10 @@ function genericForward(
 			top: hintsTop,
 			directory: rewriter.directory,
 			pageRequest: !navigation && serverRequest.destination === '' && !internal,
-			...(navigation && !topLevel && hint?.allow !== undefined
-				? { allow: hint.allow }
-				: {}),
 		};
+		if (navigation && !topLevel && hint?.allow !== undefined) {
+			hintsContext.allow = hint.allow;
+		}
 		let sentHints = await applyClientHints(
 			requestHeaders,
 			hintsContext,
@@ -5052,16 +5052,14 @@ function genericForward(
 							bypassCacheManifest:
 								cacheMode === 'reload' || cacheMode === 'no-store',
 							waitUntil: context?.waitUntil,
-							viewport: {
-								...viewportDisplay,
-								...(rewriter.identity
-									? {
-											userAgent: rewriter.identity.userAgent,
-											secChUaMobile: rewriter.identity.mobile ? '?1' : '?0',
-											secChUaPlatform: `"${rewriter.identity.uaPlatform}"`,
-										}
-									: {}),
-							},
+							viewport: rewriter.identity
+								? {
+										...viewportDisplay,
+										userAgent: rewriter.identity.userAgent,
+										secChUaMobile: rewriter.identity.mobile ? '?1' : '?0',
+										secChUaPlatform: `"${rewriter.identity.uaPlatform}"`,
+									}
+								: viewportDisplay,
 						});
 						if (bundled) {
 							edgeUpstream = bundled.response;
@@ -5443,17 +5441,22 @@ function genericForward(
 				: topLevel
 					? await persistAcceptCH(top, response.headers.get('accept-ch'))
 					: await acceptedHints(top);
-			navigated = recordHintsDocument(serverRequest.url, context?.clientId, {
+			const hintDocEntry: Parameters<typeof recordHintsDocument>[2] = {
 				origin: url.url.origin,
 				top,
 				topLevel,
 				enabled,
 				permissionsPolicy: response.headers.get('permissions-policy'),
 				parent: hintsDoc,
-				...(hintsContext.allow !== undefined
-					? { allow: hintsContext.allow }
-					: {}),
-			});
+			};
+			if (hintsContext.allow !== undefined) {
+				hintDocEntry.allow = hintsContext.allow;
+			}
+			navigated = recordHintsDocument(
+				serverRequest.url,
+				context?.clientId,
+				hintDocEntry,
+			);
 		}
 
 		// what the browser would not have let the page have: a cross-origin
@@ -6194,15 +6197,16 @@ function genericForward(
 						contextText(hop.context, publicSuffix),
 						next.url.url,
 					);
-					rememberVisitedHop(link, {
+					const nextHop: Parameters<typeof rememberVisitedHop>[1] = {
 						context: hop.context,
 						directory: rewriter.directory,
 						nested: nestedMarkOfKind(next.resource, rewriter.codec) ?? false,
 						hops: hop.hops,
-						...((hop.crossed || next.url.url.origin !== url.url.origin) && {
-							crossed: true,
-						}),
-					});
+					};
+					if (hop.crossed || next.url.url.origin !== url.url.origin) {
+						nextHop.crossed = true;
+					}
+					rememberVisitedHop(link, nextHop);
 					responseHeaders.set('location', link);
 				}
 			} catch (error) {
@@ -7971,12 +7975,12 @@ function streamMarkup(
 					// inline script, 55 ms) held back what the page waits for
 					// meanwhile (its storage, through the synchronous bridge)
 					await nextTask();
-					const record = JSON.stringify([
-						segment,
-						table,
-						end ? sizes(total) : null,
-						...(said ? [said] : []),
-					]);
+					const endSizes = end ? sizes(total) : null;
+					const record = JSON.stringify(
+						said
+							? [segment, table, endSizes, said]
+							: [segment, table, endSizes],
+					);
 					try {
 						const bytes = utf8Encoder.encode(`${record.length}\n${record}`);
 						// (in slices: what the page has not taken is what is queued)
@@ -9144,12 +9148,12 @@ export function registerRewrites(
 					),
 					url.codec.key,
 					partition,
-					// (the policies are the response's, not the body's)
-					...(preamble ? [preamble] : []),
-					// the same bytes decoded otherwise are another script (UTF-8,
-					// the encoding of every script before, keeps its keys)
-					...(encoding === 'utf-8' ? [] : [encoding]),
 				];
+				// (the policies are the response's, not the body's)
+				if (preamble) keyParts.push(preamble);
+				// the same bytes decoded otherwise are another script (UTF-8,
+				// the encoding of every script before, keeps its keys)
+				if (encoding !== 'utf-8') keyParts.push(encoding);
 				// On a cold empty cache, overlap SHA-256 key hashing with the WASM
 				// rewrite instead of serializing a multi-MB digest before rewriting.
 				if (await rewrites.isEmpty()) {

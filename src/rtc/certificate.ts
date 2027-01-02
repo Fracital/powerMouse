@@ -59,12 +59,35 @@ const utf8 = (text: string) => tlv(0x0c, new TextEncoder().encode(text));
 const explicit = (n: number, inner: Uint8Array) => tlv(0xa0 | n, inner);
 const nul = new Uint8Array([0x05, 0x00]);
 function oid(dotted: string): Uint8Array {
-	const parts = dotted.split('.').map(Number);
-	const bytes: number[] = [parts[0] * 40 + parts[1]];
-	for (const part of parts.slice(2)) {
-		const chunk: number[] = [part & 0x7f];
-		for (let n = part >> 7; n > 0; n >>= 7) chunk.unshift(0x80 | (n & 0x7f));
-		bytes.push(...chunk);
+	const len = dotted.length;
+	let i = 0;
+	let p0 = 0;
+	while (i < len) {
+		const c = dotted.charCodeAt(i++);
+		if (c === 46) break;
+		p0 = p0 * 10 + (c - 48);
+	}
+	let p1 = 0;
+	while (i < len) {
+		const c = dotted.charCodeAt(i++);
+		if (c === 46) break;
+		p1 = p1 * 10 + (c - 48);
+	}
+	const bytes: number[] = [p0 * 40 + p1];
+	while (i < len) {
+		let part = 0;
+		while (i < len) {
+			const c = dotted.charCodeAt(i++);
+			if (c === 46) break;
+			part = part * 10 + (c - 48);
+		}
+		if (part < 128) {
+			bytes.push(part);
+		} else {
+			const chunk: number[] = [part & 0x7f];
+			for (let n = part >> 7; n > 0; n >>= 7) chunk.unshift(0x80 | (n & 0x7f));
+			for (let j = 0; j < chunk.length; j++) bytes.push(chunk[j]);
+		}
 	}
 	return tlv(0x06, new Uint8Array(bytes));
 }
