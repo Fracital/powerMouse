@@ -50,12 +50,19 @@ impl LiftResult {
 }
 
 fn hash_source_hex8(source: &str) -> String {
+	const HEX: &[u8; 16] = b"0123456789abcdef";
 	let mut h: u32 = 0x811c_9dc5;
 	for &b in source.as_bytes() {
 		h ^= b as u32;
 		h = h.wrapping_mul(0x0100_0193);
 	}
-	format!("{h:08x}")
+	let mut buf = [0u8; 8];
+	for i in 0..8 {
+		let shift = (7 - i) * 4;
+		buf[i] = HEX[((h >> shift) & 0x0f) as usize];
+	}
+	// SAFETY: buf contains only ASCII lowercase hex digits.
+	unsafe { String::from_utf8_unchecked(buf.to_vec()) }
 }
 
 #[derive(Debug, Clone)]
@@ -530,13 +537,20 @@ impl<'s> LiftCtx<'s> {
 					return None;
 				}
 				let Some(active_idx) = active_scope_param else {
-					return Some(format!("{}.{name}", self.scopes[owner_idx].var_name));
+					let vn = &self.scopes[owner_idx].var_name;
+					let mut out = String::with_capacity(vn.len() + 1 + name.len());
+					out.push_str(vn);
+					out.push('.');
+					out.push_str(name);
+					return Some(out);
 				};
 				let mut cur = Some(active_idx);
-				let mut chain = self.scopes[active_idx].var_name.clone();
+				let mut hops = 0usize;
+				let mut found = false;
 				while let Some(c_idx) = cur {
 					if c_idx == owner_idx {
-						return Some(format!("{chain}.{name}"));
+						found = true;
+						break;
 					}
 					let mut next_parent = self.scopes[c_idx].parent;
 					while let Some(np) = next_parent {
@@ -546,9 +560,22 @@ impl<'s> LiftCtx<'s> {
 						next_parent = self.scopes[np].parent;
 					}
 					cur = next_parent;
-					chain.push_str(".$parent");
+					hops += 1;
 				}
-				return Some(format!("{}.{name}", self.scopes[owner_idx].var_name));
+				let base = if found {
+					&self.scopes[active_idx].var_name
+				} else {
+					hops = 0;
+					&self.scopes[owner_idx].var_name
+				};
+				let mut out = String::with_capacity(base.len() + hops * 8 + 1 + name.len());
+				out.push_str(base);
+				for _ in 0..hops {
+					out.push_str(".$parent");
+				}
+				out.push('.');
+				out.push_str(name);
+				return Some(out);
 			}
 			owner = self.scopes[owner_idx].parent;
 		}
@@ -1176,30 +1203,39 @@ impl<'s> LiftCtx<'s> {
 			});
 			return;
 		}
-		let mut exprs: Vec<String> = Vec::with_capacity(decl.declarations.len());
+		let mut text = String::with_capacity(decl.declarations.len() * 16 + 8);
+		let mut count = 0usize;
 		for d in &decl.declarations {
 			let lhs = self.emit_lifted_pattern(&d.id, lexical_scope, active_lifted);
 			if let Some(init) = &d.init {
+				if count > 0 {
+					text.push_str(", ");
+				}
+				count += 1;
 				let rhs = self.rewrite_expr_slice(init, lexical_scope, active_lifted);
-				exprs.push(format!("({lhs} = {rhs})"));
+				text.push('(');
+				text.push_str(&lhs);
+				text.push_str(" = ");
+				text.push_str(&rhs);
+				text.push(')');
 			} else if matches!(d.id, BindingPattern::BindingIdentifier(_)) {
-				exprs.push(format!("({lhs} = void 0)"));
+				if count > 0 {
+					text.push_str(", ");
+				}
+				count += 1;
+				text.push('(');
+				text.push_str(&lhs);
+				text.push_str(" = void 0)");
 			}
 		}
-		let joined = if exprs.is_empty() {
-			"void 0".to_owned()
-		} else {
-			exprs.join(", ")
-		};
+		if count == 0 {
+			text.push_str("void 0");
+		}
 		let end = decl.span.end as usize;
 		let ends_with_semi = end > 0 && self.source.as_bytes().get(end - 1) == Some(&b';');
-		let text = if is_for_init {
-			joined
-		} else if ends_with_semi {
-			format!("{joined};")
-		} else {
-			joined
-		};
+		if !is_for_init && ends_with_semi {
+			text.push(';');
+		}
 		patches.push(Patch {
 			start: decl.span.start as usize,
 			end,

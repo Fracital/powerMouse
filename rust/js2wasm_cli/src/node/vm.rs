@@ -161,8 +161,29 @@ pub fn compile_function(
 	for (p, a) in params.iter().zip(args.iter()) {
 		session.set_global(p, a.clone());
 	}
-	let wrapped = format!("(function({}){{\n{code}\n}})({})", params.join(", "),
-		args.iter().map(|v| serde_json::to_string(&v.to_json()).unwrap_or_else(|_| "undefined".to_owned())).collect::<Vec<_>>().join(", "));
+	let cap = 20 + code.len() + params.len() * 8 + args.len() * 12;
+	let mut wrapped = String::with_capacity(cap);
+	wrapped.push_str("(function(");
+	for (i, p) in params.iter().enumerate() {
+		if i > 0 {
+			wrapped.push_str(", ");
+		}
+		wrapped.push_str(p);
+	}
+	wrapped.push_str("){\n");
+	wrapped.push_str(code);
+	wrapped.push_str("\n})(");
+	for (i, v) in args.iter().enumerate() {
+		if i > 0 {
+			wrapped.push_str(", ");
+		}
+		if let Ok(s) = serde_json::to_string(&v.to_json()) {
+			wrapped.push_str(&s);
+		} else {
+			wrapped.push_str("undefined");
+		}
+	}
+	wrapped.push(')');
 	let res = session.eval(&wrapped, filename);
 	if let Some(err) = res.error {
 		Err(err)

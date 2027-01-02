@@ -1718,10 +1718,29 @@ fn fetch_or_cache_subresource<F: Fetcher>(
     ready_collecting_now: bool,
 ) -> BundleEntry {
     let url_hash = fnv1a_64_url(&res.url);
-    let cache_key = if let Some(origin) = header_value(headers, "origin") {
-        format!("stomp:pb:v2:{url_hash:016x}:{:016x}", fnv1a_64_url(origin))
-    } else {
-        format!("stomp:pb:v2:{url_hash:016x}")
+    let cache_key = {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        #[inline]
+        fn write_hex16(dst: &mut [u8], v: u64) {
+            for i in 0..16 {
+                dst[i] = HEX[((v >> ((15 - i) * 4)) & 0x0f) as usize];
+            }
+        }
+        if let Some(origin) = header_value(headers, "origin") {
+            let mut buf = [0u8; 45];
+            buf[..12].copy_from_slice(b"stomp:pb:v2:");
+            write_hex16(&mut buf[12..28], url_hash);
+            buf[28] = b':';
+            write_hex16(&mut buf[29..45], fnv1a_64_url(origin));
+            // SAFETY: buf contains only ASCII bytes.
+            unsafe { String::from_utf8_unchecked(buf.to_vec()) }
+        } else {
+            let mut buf = [0u8; 28];
+            buf[..12].copy_from_slice(b"stomp:pb:v2:");
+            write_hex16(&mut buf[12..28], url_hash);
+            // SAFETY: buf contains only ASCII bytes.
+            unsafe { String::from_utf8_unchecked(buf.to_vec()) }
+        }
     };
     let req_had_cookie = has_header(headers, "cookie");
 

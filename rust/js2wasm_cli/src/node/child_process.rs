@@ -32,7 +32,14 @@ pub fn spawn_handle(
 		let full = if args.is_empty() {
 			cmd.to_owned()
 		} else {
-			format!("{cmd} {}", args.join(" "))
+			let cap = cmd.len() + args.iter().map(|a| a.len() + 1).sum::<usize>();
+			let mut out = String::with_capacity(cap);
+			out.push_str(cmd);
+			for a in args {
+				out.push(' ');
+				out.push_str(a);
+			}
+			out
 		};
 		c.arg("-c").arg(full);
 		c
@@ -100,7 +107,14 @@ pub fn spawn_sync(
 		let full = if args.is_empty() {
 			cmd.to_owned()
 		} else {
-			format!("{cmd} {}", args.join(" "))
+			let cap = cmd.len() + args.iter().map(|a| a.len() + 1).sum::<usize>();
+			let mut out = String::with_capacity(cap);
+			out.push_str(cmd);
+			for a in args {
+				out.push(' ');
+				out.push_str(a);
+			}
+			out
 		};
 		c.arg("-c").arg(full);
 		c

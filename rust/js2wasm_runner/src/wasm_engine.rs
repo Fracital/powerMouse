@@ -944,28 +944,38 @@ impl WasmRuntime {
 			.modules
 			.get(mod_id.checked_sub(1).ok_or("invalid module id")?)
 			.ok_or("invalid module id")?;
-		let mut lines = Vec::new();
+		let mut out = String::with_capacity(256);
+		let mut first = true;
 		for exp in module.exports() {
+			if !first {
+				out.push('\n');
+			}
+			first = false;
+			out.push_str(exp.name());
 			match exp.ty() {
 				ExternType::Func(ft) => {
-					let ptypes: String = ft.params().map(|vt| val_type_code(&vt)).collect();
-					let rtype: String = ft.results().map(|vt| val_type_code(&vt)).collect();
-					lines.push(format!("{}\tfunction\t{ptypes}\t{rtype}", exp.name()));
+					out.push_str("\tfunction\t");
+					for vt in ft.params() {
+						out.push(val_type_code(&vt));
+					}
+					out.push('\t');
+					for vt in ft.results() {
+						out.push(val_type_code(&vt));
+					}
 				}
-				ExternType::Memory(_) => lines.push(format!("{}\tmemory\t\t", exp.name())),
+				ExternType::Memory(_) => out.push_str("\tmemory\t\t"),
 				ExternType::Table(tt) => {
-					let elem = if tt.element().heap_type().is_extern() {
-						"e"
+					out.push_str(if tt.element().heap_type().is_extern() {
+						"\ttable\te\t"
 					} else {
-						"u"
-					};
-					lines.push(format!("{}\ttable\t{elem}\t", exp.name()));
+						"\ttable\tu\t"
+					});
 				}
-				ExternType::Global(_) => lines.push(format!("{}\tglobal\t\t", exp.name())),
-				ExternType::Tag(_) => lines.push(format!("{}\ttag\t\t", exp.name())),
+				ExternType::Global(_) => out.push_str("\tglobal\t\t"),
+				ExternType::Tag(_) => out.push_str("\ttag\t\t"),
 			}
 		}
-		Ok(lines.join("\n"))
+		Ok(out)
 	}
 
 	/// Return tab-separated lines `module\tname\tkind` for a compiled module's imports.
@@ -974,18 +984,26 @@ impl WasmRuntime {
 			.modules
 			.get(mod_id.checked_sub(1).ok_or("invalid module id")?)
 			.ok_or("invalid module id")?;
-		let mut lines = Vec::new();
+		let mut out = String::with_capacity(256);
+		let mut first = true;
 		for imp in module.imports() {
-			let kind = match imp.ty() {
+			if !first {
+				out.push('\n');
+			}
+			first = false;
+			out.push_str(imp.module());
+			out.push('\t');
+			out.push_str(imp.name());
+			out.push('\t');
+			out.push_str(match imp.ty() {
 				ExternType::Func(_) => "function",
 				ExternType::Memory(_) => "memory",
 				ExternType::Table(_) => "table",
 				ExternType::Global(_) => "global",
 				ExternType::Tag(_) => "tag",
-			};
-			lines.push(format!("{}\t{}\t{kind}", imp.module(), imp.name()));
+			});
 		}
-		Ok(lines.join("\n"))
+		Ok(out)
 	}
 
 	/// Return the cached `(data_ptr, byte_len)` view for 1-based `mem_id`.
@@ -1090,9 +1108,15 @@ impl WasmRuntime {
 		match tbl.get(&mut scope, index) {
 			Some(Ref::Func(Some(func))) => {
 				let ft = func.ty(&scope);
-				let ptypes: String = ft.params().map(|vt| val_type_code(&vt)).collect();
-				let rtypes: String = ft.results().map(|vt| val_type_code(&vt)).collect();
-				Ok(format!("{ptypes}\t{rtypes}"))
+				let mut out = String::with_capacity(ft.params().len() + ft.results().len() + 1);
+				for vt in ft.params() {
+					out.push(val_type_code(&vt));
+				}
+				out.push('\t');
+				for vt in ft.results() {
+					out.push(val_type_code(&vt));
+				}
+				Ok(out)
 			}
 			Some(_) => Err(format!("table entry {index} is not a function")),
 			None => Err(format!("table index {index} out of bounds")),

@@ -624,8 +624,16 @@ fn qr_penalty(m: &[[bool; QR_SIZE]; QR_SIZE]) -> u32 {
 
 /// Render a crisp SVG for `data` (<= 106 UTF-8 bytes) with 4-module white quiet zone.
 pub fn encode_qr_svg(data: &str) -> Option<String> {
+    #[inline]
+    fn push_lt100(out: &mut String, n: usize) {
+        if n >= 10 {
+            out.push((b'0' + (n / 10) as u8) as char);
+        }
+        out.push((b'0' + (n % 10) as u8) as char);
+    }
     let m = build_qr_v5l_matrix(data)?;
-    let mut d = String::with_capacity(4096);
+    let mut out = String::with_capacity(5120);
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-4 -4 45 45\" width=\"176\" height=\"176\" shape-rendering=\"crispEdges\" data-ready-qr=\"1\" role=\"img\" aria-label=\"Scan with Discord mobile app\"><rect x=\"-4\" y=\"-4\" width=\"45\" height=\"45\" rx=\"2\" fill=\"#ffffff\"/><path d=\"");
     for (y, row) in m.iter().enumerate() {
         let mut x = 0usize;
         while x < QR_SIZE {
@@ -635,15 +643,22 @@ pub fn encode_qr_svg(data: &str) -> Option<String> {
                     x += 1;
                 }
                 let w = x - start;
-                d.push_str(&format!("M{start},{y}h{w}v1h-{w}z"));
+                out.push('M');
+                push_lt100(&mut out, start);
+                out.push(',');
+                push_lt100(&mut out, y);
+                out.push('h');
+                push_lt100(&mut out, w);
+                out.push_str("v1h-");
+                push_lt100(&mut out, w);
+                out.push('z');
             } else {
                 x += 1;
             }
         }
     }
-    Some(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-4 -4 45 45\" width=\"176\" height=\"176\" shape-rendering=\"crispEdges\" data-ready-qr=\"1\" role=\"img\" aria-label=\"Scan with Discord mobile app\"><rect x=\"-4\" y=\"-4\" width=\"45\" height=\"45\" rx=\"2\" fill=\"#ffffff\"/><path d=\"{d}\" fill=\"#111214\"/></svg>"
-    ))
+    out.push_str("\" fill=\"#111214\"/></svg>");
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------
