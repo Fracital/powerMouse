@@ -35,7 +35,6 @@ interface UrlPatch {
 	rawUrl: string;
 }
 
-const CLOSING_STYLE_RE = /<\/style/gi;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -595,8 +594,27 @@ function spliceUrlPatches(
 			}
 			escaped = buf + safe.slice(last);
 		}
-		if (escaped.indexOf('</') >= 0) {
-			escaped = escaped.replace(CLOSING_STYLE_RE, '<\\/style');
+		let styleIdx = escaped.indexOf('</');
+		if (styleIdx !== -1) {
+			const eLen = escaped.length;
+			let buf = '';
+			let last = 0;
+			while (styleIdx !== -1 && styleIdx + 7 <= eLen) {
+				if (
+					(escaped.charCodeAt(styleIdx + 2) | 32) === 115 &&
+					(escaped.charCodeAt(styleIdx + 3) | 32) === 116 &&
+					(escaped.charCodeAt(styleIdx + 4) | 32) === 121 &&
+					(escaped.charCodeAt(styleIdx + 5) | 32) === 108 &&
+					(escaped.charCodeAt(styleIdx + 6) | 32) === 101
+				) {
+					buf += escaped.slice(last, styleIdx) + '<\\/style';
+					last = styleIdx + 7;
+					styleIdx = escaped.indexOf('</', last);
+				} else {
+					styleIdx = escaped.indexOf('</', styleIdx + 2);
+				}
+			}
+			if (last !== 0) escaped = buf + escaped.slice(last);
 		}
 		out += escaped;
 		cursor = p.byteOffset + p.byteLen;

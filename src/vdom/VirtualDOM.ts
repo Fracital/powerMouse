@@ -15575,8 +15575,54 @@ function escapeAttr(value: string): string {
 	return last === 0 ? value : out + value.slice(last);
 }
 
-const CLOSING_SCRIPT_RE = /<\/script/gi;
-const CLOSING_STYLE_RE = /<\/style/gi;
+function escapeClosingScript(s: string): string {
+	let idx = s.indexOf('</');
+	if (idx === -1) return s;
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	while (idx !== -1 && idx + 8 <= len) {
+		if (
+			(s.charCodeAt(idx + 2) | 32) === 115 &&
+			(s.charCodeAt(idx + 3) | 32) === 99 &&
+			(s.charCodeAt(idx + 4) | 32) === 114 &&
+			(s.charCodeAt(idx + 5) | 32) === 105 &&
+			(s.charCodeAt(idx + 6) | 32) === 112 &&
+			(s.charCodeAt(idx + 7) | 32) === 116
+		) {
+			out += s.slice(last, idx) + '<\\/script';
+			last = idx + 8;
+			idx = s.indexOf('</', last);
+		} else {
+			idx = s.indexOf('</', idx + 2);
+		}
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
+
+function escapeClosingStyle(s: string): string {
+	let idx = s.indexOf('</');
+	if (idx === -1) return s;
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	while (idx !== -1 && idx + 7 <= len) {
+		if (
+			(s.charCodeAt(idx + 2) | 32) === 115 &&
+			(s.charCodeAt(idx + 3) | 32) === 116 &&
+			(s.charCodeAt(idx + 4) | 32) === 121 &&
+			(s.charCodeAt(idx + 5) | 32) === 108 &&
+			(s.charCodeAt(idx + 6) | 32) === 101
+		) {
+			out += s.slice(last, idx) + '<\\/style';
+			last = idx + 7;
+			idx = s.indexOf('</', last);
+		} else {
+			idx = s.indexOf('</', idx + 2);
+		}
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
 
 function serializeNodeTo(
 	node: VirtualNode,
@@ -15590,14 +15636,10 @@ function serializeNodeTo(
 		if (parent !== null && parent.nodeType === NODE_TYPE.ELEMENT_NODE) {
 			const pName = (parent as VirtualElement).localName;
 			if (pName === 'script') {
-				return data.includes('</')
-					? data.replace(CLOSING_SCRIPT_RE, '<\\/script')
-					: data;
+				return escapeClosingScript(data);
 			}
 			if (pName === 'style') {
-				return data.includes('</')
-					? data.replace(CLOSING_STYLE_RE, '<\\/style')
-					: data;
+				return escapeClosingStyle(data);
 			}
 			if (
 				pName === 'xmp' ||

@@ -687,7 +687,6 @@ function fnv1a64NormalizedInlineHash(inlineCode: string): bigint {
 	const hi = ((h3 << 16) | h2) >>> 0;
 	return (BigInt(hi) << 32n) | BigInt(lo);
 }
-const SCRIPT_HAS_TYPE_ATTR_RE = /(?:^|\s)type\s*=/i;
 const SCRIPT_TYPE_ATTR_RE = /(^|\s)type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i;
 const NONCE_BAD_RE = /[&"<>]/g;
 const CSP_NONCE_RE = /'nonce-([^']+)'/i;
@@ -954,9 +953,12 @@ function neutralizeExecutedScripts(
 			}
 			if (!matched) return full;
 
-			const hasType = SCRIPT_HAS_TYPE_ATTR_RE.test(attrs);
-			const nextAttrs = hasType
-				? attrs.replace(SCRIPT_TYPE_ATTR_RE, '$1type="x-stomp-executed"')
+			const typeMatch = SCRIPT_TYPE_ATTR_RE.exec(attrs);
+			const nextAttrs = typeMatch
+				? attrs.slice(0, typeMatch.index) +
+					typeMatch[1] +
+					'type="x-stomp-executed"' +
+					attrs.slice(typeMatch.index + typeMatch[0].length)
 				: ` type="x-stomp-executed"${attrs}`;
 			return `<script${nextAttrs}>${body}</script>`;
 		},

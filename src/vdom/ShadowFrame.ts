@@ -782,7 +782,6 @@ function isJavascriptUrl(raw: string): boolean {
  * player/ad bootstrap payloads (e.g. YouTube ytInitialPlayerResponse) before
  * the page executes.
  */
-const CLOSE_SCRIPT_RE = /<\/script/gi;
 const BCP47_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
 const UNDERSCORE_RE = /_/g;
 const stripQuotes = (s: string): string => {
@@ -815,9 +814,30 @@ function injectAdblockScript(html: string, script: string): string {
 					'if(window.ytcfg?.data_?.INNERTUBE_CONTEXT?.client)window.ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent=$1',
 				)
 		: trimmed;
-	const safe = nullSafe.includes('</')
-		? nullSafe.replace(CLOSE_SCRIPT_RE, '<\\/script')
-		: nullSafe;
+	let safe = nullSafe;
+	let close = nullSafe.indexOf('</');
+	if (close !== -1) {
+		const nLen = nullSafe.length;
+		let buf = '';
+		let last = 0;
+		while (close !== -1 && close + 8 <= nLen) {
+			if (
+				(nullSafe.charCodeAt(close + 2) | 32) === 115 &&
+				(nullSafe.charCodeAt(close + 3) | 32) === 99 &&
+				(nullSafe.charCodeAt(close + 4) | 32) === 114 &&
+				(nullSafe.charCodeAt(close + 5) | 32) === 105 &&
+				(nullSafe.charCodeAt(close + 6) | 32) === 112 &&
+				(nullSafe.charCodeAt(close + 7) | 32) === 116
+			) {
+				buf += nullSafe.slice(last, close) + '<\\/script';
+				last = close + 8;
+				close = nullSafe.indexOf('</', last);
+			} else {
+				close = nullSafe.indexOf('</', close + 2);
+			}
+		}
+		if (last !== 0) safe = buf + nullSafe.slice(last);
+	}
 	const tag = `<script data-stomp-adblock="1">(() => {\n${safe}\n})();</script>`;
 	const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
 	if (headMatch) {

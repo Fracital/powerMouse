@@ -450,10 +450,21 @@ function browserDisposition(
 	if (plain !== -1) {
 		const part = parts[plain];
 		if (!pastASCII(part)) return null;
-		const raw = part
-			.slice(part.indexOf('=') + 1)
-			.trim()
-			.replace(QUOTED_RE, unescapeQuoted);
+		const trimmed = part.slice(part.indexOf('=') + 1).trim();
+		let raw: string;
+		if (trimmed.length === 0 || trimmed.charCodeAt(0) !== 34) {
+			raw = trimmed;
+		} else if (trimmed.indexOf('\\', 1) === -1) {
+			const endQ = trimmed.indexOf('"', 1);
+			raw =
+				endQ === -1
+					? trimmed.slice(1)
+					: endQ === trimmed.length - 1
+						? trimmed.slice(1, endQ)
+						: trimmed;
+		} else {
+			raw = trimmed.replace(QUOTED_RE, unescapeQuoted);
+		}
 		name = utf8Text(raw) ?? urlName(url);
 		parts.splice(plain, 1);
 	} else if (navigation) name = urlName(url);
