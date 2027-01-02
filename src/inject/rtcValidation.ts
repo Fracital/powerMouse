@@ -306,11 +306,7 @@ export function serversRefusal(servers: IceServer[]): Refusal | null {
 					return syntax('Invalid transport parameter key.');
 				const eq2 = eq < 0 ? -1 : url.indexOf('=', eq + 1);
 				const val =
-					eq < 0
-						? ''
-						: eq2 < 0
-							? url.slice(eq + 1)
-							: url.slice(eq + 1, eq2);
+					eq < 0 ? '' : eq2 < 0 ? url.slice(eq + 1) : url.slice(eq + 1, eq2);
 				if (val !== 'udp' && val !== 'tcp' && !UDP_TCP_RE.test(val))
 					return syntax('Transport parameter should always be udp or tcp.');
 			}
@@ -479,7 +475,16 @@ export function candidateLine(text: string): string | ParseFailure {
 	const f5 = nextField();
 	const f6 = nextField();
 	const f7 = nextField();
-	if (f0 === null || f1 === null || f2 === null || f3 === null || f4 === null || f5 === null || f6 !== 'typ' || f7 === null)
+	if (
+		f0 === null ||
+		f1 === null ||
+		f2 === null ||
+		f3 === null ||
+		f4 === null ||
+		f5 === null ||
+		f6 !== 'typ' ||
+		f7 === null
+	)
 		return fail('Expect at least 8 fields.');
 	const number = (field: string, max = 0) =>
 		max ? unsigned(field, max) : integer(field);
@@ -491,7 +496,23 @@ export function candidateLine(text: string): string | ParseFailure {
 	let port = number(f5);
 	if (port === null) return bad(f5);
 	if (port < 0 || port > 65535) return fail('Invalid port');
-	const protocol = f2.toLowerCase();
+	let protocol: string;
+	switch (f2) {
+		case 'udp':
+		case 'UDP':
+			protocol = 'udp';
+			break;
+		case 'tcp':
+		case 'TCP':
+			protocol = 'tcp';
+			break;
+		case 'ssltcp':
+			protocol = 'ssltcp';
+			break;
+		default:
+			protocol = f2.toLowerCase();
+			break;
+	}
 	if (protocol !== 'udp' && protocol !== 'tcp' && protocol !== 'ssltcp')
 		return fail('Unsupported transport type');
 	const type = f7;
@@ -667,8 +688,7 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 			if (value === null) return missing('ice-options');
 		} else if (has(line, 'fingerprint')) {
 			const sp = line.indexOf(' ', 2);
-			if (sp < 0 || line.indexOf(' ', sp + 1) >= 0)
-				return 'Expects 2 fields.';
+			if (sp < 0 || line.indexOf(' ', sp + 1) >= 0) return 'Expects 2 fields.';
 			const digest = line.slice(sp + 1);
 			const alg = valueOf(line.slice(2, sp)) ?? '';
 			if (
@@ -762,8 +782,7 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 		const rtp =
 			protocol === '' ||
 			at === 0 ||
-			(at > 0 &&
-				!((prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122)));
+			(at > 0 && !((prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122)));
 		const sp3 = line.indexOf(' ', sp2 + 1);
 		const f3 = sp3 < 0 ? line.slice(sp2 + 1) : line.slice(sp2 + 1, sp3);
 		if (rtp) {
@@ -1030,19 +1049,30 @@ export function codecPreferences(
 	legacy: boolean,
 ): CodecWanted[] {
 	const parsed = list.map((codec) => {
-		const slash = codec.mimeType.indexOf('/');
-		if (slash < 0) refuse(INVALID_CODEC, 'InvalidModificationError');
-		const type = codec.mimeType.slice(0, slash);
-		const typed = legacy ? type : type.toLowerCase();
-		if (typed !== 'audio' && typed !== 'video')
-			refuse(INVALID_CODEC, 'InvalidModificationError');
+		const mime = codec.mimeType;
+		let slash: number;
+		let typed: string;
+		if (
+			mime.length > 5 &&
+			mime.charCodeAt(5) === 47 &&
+			(mime.startsWith('audio/') || mime.startsWith('video/'))
+		) {
+			slash = 5;
+			typed = mime.startsWith('audio/') ? 'audio' : 'video';
+		} else {
+			slash = mime.indexOf('/');
+			if (slash < 0) refuse(INVALID_CODEC, 'InvalidModificationError');
+			const type = mime.slice(0, slash);
+			typed = legacy ? type : type.toLowerCase();
+			if (typed !== 'audio' && typed !== 'video')
+				refuse(INVALID_CODEC, 'InvalidModificationError');
+		}
 		const parameters =
 			codec.sdpFmtpLine === undefined
 				? null
 				: fmtpParameters(codec.sdpFmtpLine);
 		if (codec.sdpFmtpLine !== undefined && !parameters)
 			refuse(INVALID_CODEC, 'InvalidModificationError');
-		const mime = codec.mimeType;
 		const subLen = mime.length - slash - 1;
 		let name = '';
 		if (subLen === 3) {

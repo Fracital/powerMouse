@@ -1037,6 +1037,49 @@ export function relyingPartyGuard({
 				documentHost.endsWith(id))
 		)
 			return false;
+		const idLen = id.length;
+		if (idLen > 0 && idLen <= 253) {
+			let valid = true;
+			let labelLen = 0;
+			let lastLabelStart = 0;
+			let dots = 0;
+			let prev = 46;
+			for (let i = 0; i < idLen; i++) {
+				const c = id.charCodeAt(i);
+				if (c === 46) {
+					if (labelLen === 0 || labelLen > 63 || prev === 45) {
+						valid = false;
+						break;
+					}
+					dots++;
+					labelLen = 0;
+					lastLabelStart = i + 1;
+				} else if (
+					(c >= 97 && c <= 122) ||
+					(c >= 65 && c <= 90) ||
+					(c >= 48 && c <= 57)
+				) {
+					labelLen++;
+				} else if (c === 45 && labelLen > 0) {
+					labelLen++;
+				} else {
+					valid = false;
+					break;
+				}
+				prev = c;
+			}
+			if (valid && dots >= 1 && labelLen > 0 && labelLen <= 63 && prev !== 45) {
+				let allAlphaTld = true;
+				for (let i = lastLabelStart; i < idLen; i++) {
+					const c = id.charCodeAt(i);
+					if (!((c >= 97 && c <= 122) || (c >= 65 && c <= 90))) {
+						allAlphaTld = false;
+						break;
+					}
+				}
+				if (allAlphaTld) return true;
+			}
+		}
 		try {
 			// a name of a host alone: an address with a port, a URL or a
 			// name with a space is refused without a fetch

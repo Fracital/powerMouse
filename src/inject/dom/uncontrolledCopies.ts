@@ -747,7 +747,11 @@ export function uncontrolledCopies(ctx: CopyContext) {
 				if (relKind === 1) return `style ${mode(element)}`;
 				if (relKind === 2) return 'script cors';
 				if (relKind === 4) {
-					const as = (element.getAttribute('as') ?? '').toLowerCase();
+					const rawAs = element.getAttribute('as');
+					if (!rawAs) return null;
+					if (rawAs === 'font') return 'font cors';
+					if (PRELOAD_AS[rawAs]) return `${rawAs} ${mode(element)}`;
+					const as = rawAs.toLowerCase();
 					if (as === 'font') return 'font cors';
 					if (PRELOAD_AS[as]) return `${as} ${mode(element)}`;
 				}

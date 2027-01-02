@@ -267,9 +267,20 @@ export default class WorkerClient extends Client {
 	 * before any of the page's, stops them.
 	 */
 	#hideBrowserViolations(browser: unknown[]) {
-		const texts = browser.filter(
-			(text): text is string => typeof text === 'string' && text !== '',
-		);
+		const len = browser.length;
+		let texts: string[] | null = null;
+		for (let i = 0; i < len; i++) {
+			const item = browser[i];
+			if (typeof item !== 'string' || item === '') {
+				texts = browser.slice(0, i) as string[];
+				for (let j = i + 1; j < len; j++) {
+					const next = browser[j];
+					if (typeof next === 'string' && next !== '') texts.push(next);
+				}
+				break;
+			}
+		}
+		if (texts === null) texts = browser as string[];
 		if (!texts.length) return;
 		this.#browser = texts;
 		const hidden = new Set(texts);
@@ -303,7 +314,11 @@ export default class WorkerClient extends Client {
 		const mapped: WorkerPolicies['policies'] = new Array(len);
 		for (let i = 0; i < len; i++) {
 			const entry = policies[i];
-			mapped[i] = [entry.policy.text, entry.policy.disposition, entry.self.href];
+			mapped[i] = [
+				entry.policy.text,
+				entry.policy.disposition,
+				entry.self.href,
+			];
 		}
 		const out: WorkerPolicies = {
 			policies: mapped,

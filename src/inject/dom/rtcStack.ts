@@ -1140,8 +1140,7 @@ export default class WebRTCStack {
 						`${SET_DIRECTION}Invalid RTCRtpTransceiverDirection.`,
 					);
 				// any other word: the browser warns and leaves it
-				if (!isDirection(direction) || direction === slot.direction)
-					return;
+				if (!isDirection(direction) || direction === slot.direction) return;
 				setDirection(slot, direction as Direction);
 				negotiate(slot.pc);
 			}
@@ -1792,15 +1791,13 @@ export default class WebRTCStack {
 					const c = tones.charCodeAt(i);
 					if (c >= 97 && c <= 100) {
 						hasLower = true;
-					} else if (
-						!(
-							(c >= 48 && c <= 57) ||
-							(c >= 65 && c <= 68) ||
-							c === 35 ||
-							c === 42 ||
-							c === 44
-						)
-					) {
+					} else if (!(
+						(c >= 48 && c <= 57) ||
+						(c >= 65 && c <= 68) ||
+						c === 35 ||
+						c === 42 ||
+						c === 44
+					)) {
 						badTone = true;
 						break;
 					}
@@ -2443,7 +2440,13 @@ export default class WebRTCStack {
 			const fresh = new Set<MediaStream>();
 			const medias: MediaSection[] = (reply as Negotiated | null)?.medias ?? [];
 			for (const section of medias) {
-				let slot = state.slots.find((known) => known.handle === section.handle);
+				let slot: MediaSlot | undefined;
+				for (let si = 0; si < state.slots.length; si++) {
+					if (state.slots[si].handle === section.handle) {
+						slot = state.slots[si];
+						break;
+					}
+				}
 				if (!slot) {
 					// a section the peer offered first
 					if (!hasMedia || section.handle >= 0 || section.stopped) continue;
@@ -3044,7 +3047,7 @@ export default class WebRTCStack {
 			getConfiguration() {
 				const { config } = peerOf(this);
 				const srcServers = config.iceServers;
-				const iceServers = new Array<typeof srcServers[number]>(
+				const iceServers = new Array<(typeof srcServers)[number]>(
 					srcServers.length,
 				);
 				for (let i = 0; i < srcServers.length; i++) {
@@ -3130,22 +3133,35 @@ export default class WebRTCStack {
 								kind === 'audio' ? 'offerToReceiveAudio' : 'offerToReceiveVideo'
 							];
 							if (receive === undefined) continue;
-							const slots = state.slots.filter(
-								(slot) => slot.kind === kind && !slot.stopping,
-							);
 							if (!receive) {
-								for (const slot of slots)
-									if (receives(slot.direction))
+								for (let si = 0; si < state.slots.length; si++) {
+									const slot = state.slots[si];
+									if (
+										slot.kind === kind &&
+										!slot.stopping &&
+										receives(slot.direction)
+									)
 										setDirection(
 											slot,
 											directionOf(sends(slot.direction), false),
 										);
-							} else if (!slots.length)
-								makeSlot(state, state.nextHandle++, kind, 'recvonly', null, {
-									streams: [],
-									id: uuid(),
-									byTrack: false,
-								});
+								}
+							} else {
+								let hasKind = false;
+								for (let si = 0; si < state.slots.length; si++) {
+									const slot = state.slots[si];
+									if (slot.kind === kind && !slot.stopping) {
+										hasKind = true;
+										break;
+									}
+								}
+								if (!hasKind)
+									makeSlot(state, state.nextHandle++, kind, 'recvonly', null, {
+										streams: [],
+										id: uuid(),
+										byTrack: false,
+									});
+							}
 						}
 					const sdp = (await state.call({
 						op: 'createOffer',
@@ -3698,9 +3714,10 @@ export default class WebRTCStack {
 							given = new Array<Record<string, unknown>>(rawEncs.length);
 							for (let i = 0; i < rawEncs.length; i++) {
 								const encoding = rawEncs[i];
-								given[i] = (
-									isObject(encoding) ? encoding : {}
-								) as Record<string, unknown>;
+								given[i] = (isObject(encoding) ? encoding : {}) as Record<
+									string,
+									unknown
+								>;
 							}
 						} else {
 							given = [];
@@ -3786,11 +3803,7 @@ export default class WebRTCStack {
 							rawEnc.scaleResolutionDownBy = 2 ** (count - 1 - at);
 						}
 						slot.encodings.push(
-							encodingOf(
-								rawEnc,
-								isVideo,
-								rids.length ? rids[at] : undefined,
-							),
+							encodingOf(rawEnc, isVideo, rids.length ? rids[at] : undefined),
 						);
 					}
 					sendEncoding(slot);
@@ -4084,11 +4097,7 @@ export default class WebRTCStack {
 					const sp0 = candidate.indexOf(' ');
 					if (sp0 < 0) continue;
 					const sp1 = candidate.indexOf(' ', sp0 + 1);
-					if (
-						sp1 !== sp0 + 2 ||
-						candidate.charCodeAt(sp0 + 1) !== 49
-					)
-						continue;
+					if (sp1 !== sp0 + 2 || candidate.charCodeAt(sp0 + 1) !== 49) continue;
 					const sp2 = candidate.indexOf(' ', sp1 + 1);
 					if (
 						sp2 !== sp1 + 4 ||
@@ -4148,8 +4157,7 @@ export default class WebRTCStack {
 							portEnd++;
 						}
 						if (portEnd > sp1 + 1) {
-							out[head] =
-								mLine.slice(0, sp1 + 1) + port + mLine.slice(portEnd);
+							out[head] = mLine.slice(0, sp1 + 1) + port + mLine.slice(portEnd);
 						}
 					}
 				}
@@ -4343,26 +4351,22 @@ export default class WebRTCStack {
 						candidate: (typeof transport.locals)[number],
 						remote: boolean,
 					) =>
-						add(
-							candidate.id,
-							remote ? 'remote-candidate' : 'local-candidate',
-							{
-								transportId: 'T01',
-								isRemote: remote,
-								// what a browser behind mDNS names tells of the network
-								networkType: remote ? undefined : 'unknown',
-								address: candidate.address,
-								ip: candidate.address,
-								port: candidate.port,
-								protocol: candidate.protocol,
-								candidateType: candidate.type,
-								priority: candidate.priority,
-								foundation: candidate.foundation,
-								usernameFragment: candidate.usernameFragment,
-								url: candidate.url,
-								relayProtocol: candidate.relayProtocol,
-							},
-						);
+						add(candidate.id, remote ? 'remote-candidate' : 'local-candidate', {
+							transportId: 'T01',
+							isRemote: remote,
+							// what a browser behind mDNS names tells of the network
+							networkType: remote ? undefined : 'unknown',
+							address: candidate.address,
+							ip: candidate.address,
+							port: candidate.port,
+							protocol: candidate.protocol,
+							candidateType: candidate.type,
+							priority: candidate.priority,
+							foundation: candidate.foundation,
+							usernameFragment: candidate.usernameFragment,
+							url: candidate.url,
+							relayProtocol: candidate.relayProtocol,
+						});
 					const tLocals = transport.locals;
 					for (let i = 0; i < tLocals.length; i++) {
 						const candidate = tLocals[i];
@@ -4488,7 +4492,13 @@ export default class WebRTCStack {
 							receives(slot.current)))
 				)
 					playing = true;
-				const media = info.media.find((entry) => entry.handle === slot.handle);
+				let media: (typeof info.media)[number] | undefined;
+				for (let mi = 0; mi < info.media.length; mi++) {
+					if (info.media[mi].handle === slot.handle) {
+						media = info.media[mi];
+						break;
+					}
+				}
 				if (isAudio && slot.track && slot.source && !slot.stopping)
 					add(
 						`SA${slot.source}`,
@@ -4692,8 +4702,7 @@ export default class WebRTCStack {
 			const id0 = typeof own.id === 'string' ? own.id : null;
 			const id1 = typeof own.codecId === 'string' ? own.codecId : null;
 			const id2 = typeof own.remoteId === 'string' ? own.remoteId : null;
-			const rawSideId =
-				side === 'sender' ? own.mediaSourceId : own.playoutId;
+			const rawSideId = side === 'sender' ? own.mediaSourceId : own.playoutId;
 			const id3 = typeof rawSideId === 'string' ? rawSideId : null;
 			const id4 = typeof transport?.id === 'string' ? transport.id : null;
 			const id5 =
@@ -4827,8 +4836,13 @@ export default class WebRTCStack {
 					break;
 				case 'pair': {
 					const net = state.net;
-					const origin = (line: string) =>
-						net.locals.find((known) => known.candidate === line);
+					const origin = (line: string) => {
+						const locals = net.locals;
+						for (let li = 0; li < locals.length; li++) {
+							if (locals[li].candidate === line) return locals[li];
+						}
+						return undefined;
+					};
 					const local = origin(event.local);
 					const from = local && candidateOrigins.get(local);
 					const remoteFields = /\bufrag (\S+)/.exec(event.remote);

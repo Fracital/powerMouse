@@ -758,11 +758,7 @@ export default class Client {
 			named.startsWith('file:')
 		)
 			return parseRoutedURL(named, this.codec, prefix).url;
-		if (
-			protocol === 'https:' ||
-			protocol === 'http:' ||
-			protocol === 'file:'
-		) {
+		if (protocol === 'https:' || protocol === 'http:' || protocol === 'file:') {
 			// a link's route (src/visited.ts) is this document's address only
 			// while its history entry is being made (the History module): the
 			// page reads the URL it stands for
@@ -1014,9 +1010,20 @@ export default class Client {
 						hub: sites.hub,
 						token: sites.token,
 						origins: Array.isArray(sites.origins)
-							? sites.origins.filter(
-									(origin): origin is string => typeof origin === 'string',
-								)
+							? (() => {
+									const raw = sites.origins;
+									const len = raw.length;
+									for (let i = 0; i < len; i++) {
+										if (typeof raw[i] !== 'string') {
+											const out = raw.slice(0, i) as string[];
+											for (let j = i + 1; j < len; j++) {
+												if (typeof raw[j] === 'string') out.push(raw[j]);
+											}
+											return out;
+										}
+									}
+									return raw;
+								})()
 							: [],
 					}
 				: null;

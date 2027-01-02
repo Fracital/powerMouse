@@ -199,10 +199,7 @@ function makeSiteWindows() {
 		// with it, and a window whose frame is gone has no parent). Every read of
 		// `top` asks this, and the ancestors' origins are a new list each time
 		const kept = foreign ? undefined : keptTops.get(global);
-		if (
-			kept?.hub === hub &&
-			Reflect.apply(nativeParent!, global, []) !== null
-		)
+		if (kept?.hub === hub && Reflect.apply(nativeParent!, global, []) !== null)
 			return kept.top;
 		if (!foreign)
 			try {
@@ -219,11 +216,7 @@ function makeSiteWindows() {
 				// the window right below it, as the top of a tree under a hub is
 				let context: typeof globalThis = global;
 				for (let depth = 0; depth < 64; depth++) {
-					const parent = Reflect.apply(
-						nativeParent!,
-						context,
-						[],
-					) as unknown;
+					const parent = Reflect.apply(nativeParent!, context, []) as unknown;
 					if (parent === context || parent === top) return context;
 					context = parent as unknown as typeof globalThis;
 				}
@@ -307,8 +300,7 @@ function makeSiteWindows() {
 			for (let depth = 0; depth < 2 && read < AGENT_SEARCH; depth++) {
 				const below: object[] = [];
 				for (const parent of level) {
-					const count =
-						Number(Reflect.apply(nativeLength!, parent, [])) || 0;
+					const count = Number(Reflect.apply(nativeLength!, parent, [])) || 0;
 					for (let i = count - 1; i >= 0 && read < AGENT_SEARCH; i--) {
 						read++;
 						const child = Reflect.get(parent, i) as object | undefined;
@@ -493,8 +485,7 @@ function makeSiteWindows() {
 			const href = get(location, 'href');
 			return () => {
 				try {
-					const entry = Reflect.apply(current, navigation, []) as
-						object | null;
+					const entry = Reflect.apply(current, navigation, []) as object | null;
 					if (!entry) return null;
 					return {
 						key: String(Reflect.apply(key, entry, [])),
@@ -524,7 +515,17 @@ function makeSiteWindows() {
 		client: DocumentClient,
 		keyword: string | null | undefined,
 	): typeof globalThis | null {
-		const name = (keyword ?? '').toLowerCase();
+		if (!keyword) return null;
+		const len = keyword.length;
+		if ((len !== 4 && len !== 7 && len !== 12) || keyword.charCodeAt(0) !== 95)
+			return null;
+		if (
+			keyword === '_parent' ||
+			keyword === '_top' ||
+			keyword === '_unfencedtop'
+		)
+			return deferred('targetAcross')(client, keyword);
+		const name = keyword.toLowerCase();
 		if (name !== '_parent' && name !== '_top' && name !== '_unfencedtop')
 			return null;
 		return deferred('targetAcross')(client, name);
@@ -578,15 +579,31 @@ function makeSiteWindows() {
 		if (typeof told !== 'object' || told === null) return null;
 		const { policies, ancestors } = told as Record<string, unknown>;
 		if (!Array.isArray(policies)) return null;
-		const kept = policies.filter(
-			(policy): policy is HopPolicy =>
-				Array.isArray(policy) &&
-				typeof policy[0] === 'string' &&
-				Array.isArray(policy[1]) &&
-				policy[1].every((source) => typeof source === 'string') &&
-				(policy[2] === 'enforce' || policy[2] === 'report') &&
-				typeof policy[3] === 'string',
-		);
+		const isHopPolicy = (policy: unknown): policy is HopPolicy => {
+			if (
+				!Array.isArray(policy) ||
+				typeof policy[0] !== 'string' ||
+				!Array.isArray(policy[1]) ||
+				(policy[2] !== 'enforce' && policy[2] !== 'report') ||
+				typeof policy[3] !== 'string'
+			)
+				return false;
+			const sources = policy[1];
+			for (let si = 0; si < sources.length; si++) {
+				if (typeof sources[si] !== 'string') return false;
+			}
+			return true;
+		};
+		let allValid = true;
+		for (let i = 0; i < policies.length; i++) {
+			if (!isHopPolicy(policies[i])) {
+				allValid = false;
+				break;
+			}
+		}
+		const kept = allValid
+			? (policies as HopPolicy[])
+			: policies.filter(isHopPolicy);
 		const out: { policies: HopPolicy[]; ancestors?: string[] } = {
 			policies: kept,
 		};

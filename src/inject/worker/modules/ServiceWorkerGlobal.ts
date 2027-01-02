@@ -798,16 +798,14 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 		const encodeUriSafe = (value: string): string => {
 			for (let i = 0; i < value.length; i++) {
 				const c = value.charCodeAt(i);
-				if (
-					!(
-						(c >= 97 && c <= 122) ||
-						(c >= 65 && c <= 90) ||
-						(c >= 48 && c <= 57) ||
-						c === 45 ||
-						c === 95 ||
-						c === 46
-					)
-				) {
+				if (!(
+					(c >= 97 && c <= 122) ||
+					(c >= 65 && c <= 90) ||
+					(c >= 48 && c <= 57) ||
+					c === 45 ||
+					c === 95 ||
+					c === 46
+				)) {
 					return encodeURIComponent(value);
 				}
 			}
@@ -815,32 +813,32 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 		};
 		let sequence = 0;
 		const inflight = new Set<number>();
-// eslint-disable-next-line no-control-regex
-const JSON_UNSAFE_RE = /[\x00-\x1f"\\\ud800-\udfff]/;
+		// eslint-disable-next-line no-control-regex
+		const JSON_UNSAFE_RE = /[\x00-\x1f"\\\ud800-\udfff]/;
 
-function isPlainJsonString(s: string): boolean {
-	const len = s.length;
-	if (len >= 64) return !JSON_UNSAFE_RE.test(s);
-	for (let i = 0; i < len; i++) {
-		const c = s.charCodeAt(i);
-		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
-			return false;
-	}
-	return true;
-}
-
-function encodeJarGetBody(
-	href: string,
-	ctx: { partitionKey: string; site: 'cross-site' } | null,
-): string {
-	if (isPlainJsonString(href)) {
-		if (ctx === null) return `["${href}",null]`;
-		if (isPlainJsonString(ctx.partitionKey)) {
-			return `["${href}",{"partitionKey":"${ctx.partitionKey}","site":"cross-site"}]`;
+		function isPlainJsonString(s: string): boolean {
+			const len = s.length;
+			if (len >= 64) return !JSON_UNSAFE_RE.test(s);
+			for (let i = 0; i < len; i++) {
+				const c = s.charCodeAt(i);
+				if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+					return false;
+			}
+			return true;
 		}
-	}
-	return JSON.stringify([href, ctx]);
-}
+
+		function encodeJarGetBody(
+			href: string,
+			ctx: { partitionKey: string; site: 'cross-site' } | null,
+		): string {
+			if (isPlainJsonString(href)) {
+				if (ctx === null) return `["${href}",null]`;
+				if (isPlainJsonString(ctx.partitionKey)) {
+					return `["${href}",{"partitionKey":"${ctx.partitionKey}","site":"cross-site"}]`;
+				}
+			}
+			return JSON.stringify([href, ctx]);
+		}
 
 		const cookieMethods = cookieStoreMethods({
 			global,
@@ -1576,11 +1574,20 @@ function transferOf(options: unknown): Transferable[] {
 	return [];
 }
 
+const EMPTY_PORTS: MessagePort[] = [];
+
 function portsOf(transfer: Transferable[]): MessagePort[] {
-	return transfer.filter(
-		(item): item is MessagePort =>
-			typeof MessagePort !== 'undefined' && item instanceof MessagePort,
-	);
+	const len = transfer.length;
+	if (!len || typeof MessagePort === 'undefined') return EMPTY_PORTS;
+	let out: MessagePort[] | null = null;
+	for (let i = 0; i < len; i++) {
+		const item = transfer[i];
+		if (item instanceof MessagePort) {
+			if (out === null) out = [item];
+			else out.push(item);
+		}
+	}
+	return out ?? EMPTY_PORTS;
 }
 
 /**
