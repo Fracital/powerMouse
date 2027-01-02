@@ -44348,4 +44348,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave6351_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x6351_6351;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".w6351-a:is(.j, .k):where(:not([inert])) { margin: calc(100lvi - var(--g6351, 5rem)); }",
+            "@media (overflow-inline: scroll) { .w6351-b { background: url(\"https://example.test/6351.svg\"); } }",
+            "@keyframes k6351 { from { transform: rotateY(0deg); } to { transform: rotateY(30deg); } }",
+            "@supports (hyphens: auto) { .w6351-c::file-selector-button { content: \"\\00F4 \\2660\"; } }",
+            ".bad\\:1[title=\"</style>\" i][data-q= { padding: var(--r, calc(67vw + 1rem)); }",
+            "/* unclosed </style> .skip { display: inline; }",
+            ".eof[data-u=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w6351-{i} {{ padding: calc(var(--r, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w6351-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
