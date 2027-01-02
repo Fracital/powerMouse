@@ -159,6 +159,16 @@ const MAX_STACK_CACHE_KEY_CHARS = 8192;
 let cachedStackPageUrl = '';
 const sanitizedStackCache = new Map<string, string>();
 
+function joinSpace(arr: readonly string[]): string {
+	const len = arr.length;
+	if (len === 0) return '';
+	if (len === 1) return arr[0];
+	if (len === 2) return `${arr[0]} ${arr[1]}`;
+	let out = arr[0];
+	for (let i = 1; i < len; i++) out += ' ' + arr[i];
+	return out;
+}
+
 function isStackFrameLine(line: string): boolean {
 	const len = line.length;
 	let i = 0;
@@ -246,7 +256,8 @@ export function sanitizeGuestStackTrace(
 
 	const limit =
 		raw.length > MAX_STACK_RAW_CHARS ? MAX_STACK_RAW_CHARS : raw.length;
-	const out: string[] = [];
+	let result = '';
+	let hasOut = false;
 	let seenFrame = false;
 	let pos = 0;
 	let lineCount = 0;
@@ -260,24 +271,27 @@ export function sanitizeGuestStackTrace(
 		lineCount++;
 		const isFrame = isStackFrameLine(line);
 		if (!isFrame && !seenFrame) {
-			out.push(line);
+			result = hasOut ? result + '\n' + line : line;
+			hasOut = true;
 		} else {
 			seenFrame = true;
 			if (!isFrame) {
 				if (!INTERNAL_STACK_PATTERN.test(line)) {
-					out.push(line);
+					result = hasOut ? result + '\n' + line : line;
+					hasOut = true;
 				}
 			} else {
 				const unwrapped = unwrapEvalWrapper(line);
 				if (!INTERNAL_STACK_PATTERN.test(unwrapped)) {
-					out.push(remapGuestLocation(unwrapped, pageUrl));
+					const remapped = remapGuestLocation(unwrapped, pageUrl);
+					result = hasOut ? result + '\n' + remapped : remapped;
+					hasOut = true;
 				}
 			}
 		}
 		if (nl < 0 || nl >= limit) break;
 		pos = nl + 1;
 	}
-	const result = out.join('\n');
 	if (raw.length <= MAX_STACK_CACHE_KEY_CHARS) {
 		if (sanitizedStackCache.size >= MAX_STACK_CACHE_ENTRIES) {
 			sanitizedStackCache.clear();
@@ -4841,14 +4855,7 @@ export class VirtualTokenList implements Iterable<string> {
 				this.element.setAttribute('class', '');
 			}
 		} else {
-			this.element.setAttribute(
-				'class',
-				len === 1
-					? tokens[0]
-					: len === 2
-						? `${tokens[0]} ${tokens[1]}`
-						: tokens.join(' '),
-			);
+			this.element.setAttribute('class', joinSpace(tokens));
 		}
 	}
 
@@ -13559,7 +13566,7 @@ function collectSimpleIsWhereUnion(
 			? getElementsByTagNameIn(root, c.tag)
 			: getElementsByClassNameIn(
 					root,
-					c.classes.length === 1 ? c.classes[0] : c.classes.join(' '),
+					c.classes.length === 1 ? c.classes[0] : joinSpace(c.classes),
 				);
 	}
 	const seen = new Set<VirtualElement>();
@@ -13571,7 +13578,7 @@ function collectSimpleIsWhereUnion(
 				? getElementsByTagNameIn(root, c.tag)
 				: getElementsByClassNameIn(
 						root,
-						c.classes.length === 1 ? c.classes[0] : c.classes.join(' '),
+						c.classes.length === 1 ? c.classes[0] : joinSpace(c.classes),
 					);
 		for (let j = 0; j < list.length; j++) {
 			const el = list[j];
@@ -13900,7 +13907,7 @@ function querySelectorAllIn(
 			) {
 				const out = getElementsByClassNameIn(
 					root,
-					subj.classes.length === 1 ? subj.classes[0] : subj.classes.join(' '),
+					subj.classes.length === 1 ? subj.classes[0] : joinSpace(subj.classes),
 				);
 				if (cacheDoc !== null && subj.classes.length > 1) {
 					storeCombinatorSelectorCache(
@@ -14561,7 +14568,7 @@ function getElementsByClassNameIn(
 		}
 	}
 	const required = hasWs ? trimmed.split(ASCII_WS_SPLIT_RE) : null;
-	const cacheKey = required ? required.join(' ') : trimmed;
+	const cacheKey = required ? joinSpace(required) : trimmed;
 	let elementClassDoc: VirtualDocument | null = null;
 	if (isDoc) {
 		if (cacheKey !== classNames) {

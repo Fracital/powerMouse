@@ -4828,22 +4828,26 @@ export function scopeCSS(
 		rawCss.indexOf('</') >= 0
 			? rawCss.replace(CLOSING_STYLE_RE, '<\\/style')
 			: rawCss;
-	const rawFontFacesCss =
-		fontFaceChunks.length === 0
-			? ''
-			: fontFaceChunks.length === 1
-				? fontFaceChunks[0]
-				: fontFaceChunks.join('\n');
+	let rawFontFacesCss = '';
+	const ffLen = fontFaceChunks.length;
+	if (ffLen > 0) {
+		rawFontFacesCss = fontFaceChunks[0];
+		for (let i = 1; i < ffLen; i++) {
+			rawFontFacesCss += '\n' + fontFaceChunks[i];
+		}
+	}
 	const escapedFontFacesCss =
 		rawFontFacesCss.indexOf('</') >= 0
 			? rawFontFacesCss.replace(CLOSING_STYLE_RE, '<\\/style')
 			: rawFontFacesCss;
-	const rawPropertiesCss =
-		propertyChunks.length === 0
-			? ''
-			: propertyChunks.length === 1
-				? propertyChunks[0]
-				: propertyChunks.join('\n');
+	let rawPropertiesCss = '';
+	const prLen = propertyChunks.length;
+	if (prLen > 0) {
+		rawPropertiesCss = propertyChunks[0];
+		for (let i = 1; i < prLen; i++) {
+			rawPropertiesCss += '\n' + propertyChunks[i];
+		}
+	}
 	const escapedPropertiesCss =
 		rawPropertiesCss.indexOf('</') >= 0
 			? rawPropertiesCss.replace(CLOSING_STYLE_RE, '<\\/style')

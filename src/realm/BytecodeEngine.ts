@@ -2224,6 +2224,15 @@ function jitScopeHas(scope: JitScope, name: string): boolean {
 	return false;
 }
 
+function joinCommaSpace(arr: readonly string[]): string {
+	const len = arr.length;
+	if (len === 0) return '';
+	if (len === 1) return arr[0];
+	let out = arr[0];
+	for (let i = 1; i < len; i++) out += ', ' + arr[i];
+	return out;
+}
+
 function quoteJitStr(s: string): string {
 	for (let i = 0; i < s.length; i++) {
 		const ch = s.charCodeAt(i);
@@ -2309,9 +2318,9 @@ function emitJitExpr(expr: Expr, locals: JitScope): string {
 			const innerLocals: JitScope = { set: ownSet, parent: locals };
 			if (expr.isArrow) {
 				// Preserve non-constructibility for arrows and bound arrows in Tier 2 JIT.
-				return `((${expr.params.join(', ')}) => { ${joinJitStmts(expr.body, innerLocals)} })`;
+				return `((${joinCommaSpace(expr.params)}) => { ${joinJitStmts(expr.body, innerLocals)} })`;
 			}
-			return `(function ${expr.name ?? ''}(${expr.params.join(', ')}) { ${joinJitStmts(expr.body, innerLocals)} })`;
+			return `(function ${expr.name ?? ''}(${joinCommaSpace(expr.params)}) { ${joinJitStmts(expr.body, innerLocals)} })`;
 		}
 	}
 }
@@ -2424,9 +2433,9 @@ function emitJitStmt(stmt: Stmt, locals: JitScope, isTopLevel = false): string {
 			collectDeclaredLocals(stmt.body, ownSet);
 			const inner: JitScope = { set: ownSet, parent: locals };
 			if (isTopLevel) {
-				return `__vdom_env__["${stmt.name}"] = function ${stmt.name}(${stmt.params.join(', ')}) { ${joinJitStmts(stmt.body, inner)} };`;
+				return `__vdom_env__["${stmt.name}"] = function ${stmt.name}(${joinCommaSpace(stmt.params)}) { ${joinJitStmts(stmt.body, inner)} };`;
 			}
-			return `function ${stmt.name}(${stmt.params.join(', ')}) { ${joinJitStmts(stmt.body, inner)} }`;
+			return `function ${stmt.name}(${joinCommaSpace(stmt.params)}) { ${joinJitStmts(stmt.body, inner)} }`;
 		}
 	}
 }
@@ -3193,8 +3202,8 @@ class FnCompiler {
 		const jitBody = joinJitStmts(body, { set: localSet, parent: null });
 		const jitFnName = bindSelf && name !== null ? name : '';
 		const jitSource = isArrow
-			? `return (${params.join(', ')}) => { ${jitBody} };`
-			: `return function ${jitFnName}(${params.join(', ')}) { ${jitBody} };`;
+			? `return (${joinCommaSpace(params)}) => { ${jitBody} };`
+			: `return function ${jitFnName}(${joinCommaSpace(params)}) { ${jitBody} };`;
 		this.moduleFns[fnIdx] = {
 			name: child.name,
 			params: child.params,

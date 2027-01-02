@@ -8953,12 +8953,14 @@ export class VdomWorkerRuntime {
 		if (typeof s._rawCssText === 'string') return s._rawCssText;
 		const rules = s.cssRules;
 		if (!rules || typeof rules.length !== 'number') return '';
-		const parts: string[] = [];
+		let out = '';
 		for (let i = 0; i < rules.length; i++) {
 			const text = rules[i]?.cssText;
-			if (typeof text === 'string' && text) parts.push(text);
+			if (typeof text === 'string' && text) {
+				out = out ? out + '\n' + text : text;
+			}
 		}
-		return parts.join('\n');
+		return out;
 	}
 
 	private collectAllAdoptedSheetTargets(): Map<object, Set<number>> {
