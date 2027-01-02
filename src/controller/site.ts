@@ -306,31 +306,31 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 				heard();
 			},
 		};
-		controller = new StompController({
-			...init.controller,
-			directory: directory.pathname,
-			serviceworker: registration,
-			// unused: the agent's transport is the hub's
-			transport: { module: 'about:blank' },
-			agent,
-			// the hub's page draws a FedCM account chooser over the frame
-			identityRelay: (request, port) =>
-				hub.call('identityChooser', { request, port }, [port]),
-			// the hub's host asks the user about a ceremony of a site this
-			// slot shows; the slot's worker makes and signs (docs/passkeys.md)
-			...(init.passkeys
-				? {
-						passkeyRelay: {
-							config: {
-								uv: init.passkeys.uv === true,
-								testing: init.passkeys.testing === true,
-							},
-							prompt: (request, port) =>
-								hub.call('passkeyPrompt', { request, port }, [port]),
-						},
-					}
-				: {}),
-		});
+		const controllerOptions: ConstructorParameters<typeof StompController>[0] =
+			{
+				...init.controller,
+				directory: directory.pathname,
+				serviceworker: registration,
+				// unused: the agent's transport is the hub's
+				transport: { module: 'about:blank' },
+				agent,
+				// the hub's page draws a FedCM account chooser over the frame
+				identityRelay: (request, port) =>
+					hub.call('identityChooser', { request, port }, [port]),
+			};
+		// the hub's host asks the user about a ceremony of a site this
+		// slot shows; the slot's worker makes and signs (docs/passkeys.md)
+		if (init.passkeys) {
+			controllerOptions.passkeyRelay = {
+				config: {
+					uv: init.passkeys.uv === true,
+					testing: init.passkeys.testing === true,
+				},
+				prompt: (request, port) =>
+					hub.call('passkeyPrompt', { request, port }, [port]),
+			};
+		}
+		controller = new StompController(controllerOptions);
 		if (!isHeard) {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			try {

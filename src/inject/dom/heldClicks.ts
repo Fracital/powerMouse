@@ -57,31 +57,33 @@ export function heldClicks(client: DocumentClient): HeldClicks {
 			property,
 		);
 		if (!descriptor?.get) continue;
-		Reflect.defineProperty(global.Event.prototype, property, {
-			...descriptor,
+		const next: PropertyDescriptor = {
+			configurable: descriptor.configurable,
+			enumerable: descriptor.enumerable,
 			get: proxyModule.wrapFunction(descriptor.get, (target, that, args) =>
 				typeof that === 'object' && that !== null && ours.has(that as Event)
 					? read(that as Event)
 					: Reflect.apply(target, that, args),
 			),
-			...(descriptor.set && property === 'returnValue'
-				? {
-						set: proxyModule.wrapFunction(
-							descriptor.set,
-							(target, that, args) => {
-								if (
-									typeof that === 'object' &&
-									that !== null &&
-									ours.has(that as Event) &&
-									!args[0]
-								)
-									cancelledByPage.add(that as Event);
-								return Reflect.apply(target, that, args);
-							},
-						),
-					}
-				: {}),
-		});
+		};
+		if (descriptor.set && property === 'returnValue') {
+			next.set = proxyModule.wrapFunction(
+				descriptor.set,
+				(target, that, args) => {
+					if (
+						typeof that === 'object' &&
+						that !== null &&
+						ours.has(that as Event) &&
+						!args[0]
+					)
+						cancelledByPage.add(that as Event);
+					return Reflect.apply(target, that, args);
+				},
+			);
+		} else if (descriptor.set !== undefined) {
+			next.set = descriptor.set;
+		}
+		Reflect.defineProperty(global.Event.prototype, property, next);
 	}
 	const holder: HeldClicks = {
 		hold(event, then) {

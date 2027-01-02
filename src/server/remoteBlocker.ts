@@ -331,14 +331,15 @@ export class RemoteBlocker implements BlockerLike {
 				this.#scripts.set(key, script);
 			}
 		}
-		return {
+		const out = {
 			hide: resources.hide_selectors,
 			procedural: resources.procedural_actions,
 			exceptions: resources.exceptions,
 			script,
 			generichide: resources.generichide,
-			...(payload.replace ? payload.replace : {}),
 		};
+		if (payload.replace) Object.assign(out, payload.replace);
+		return out;
 	}
 	async documentCsp(
 		url: string,

@@ -254,8 +254,6 @@ function keyOf(scope: string, partition = ''): string {
 	return partition ? `${scope} ${partition}` : scope;
 }
 /** a page event's partition member (none for a first-party registration) */
-const partitionOf = (record: RegistrationRecord) =>
-	record.partition ? { partition: record.partition } : {};
 const recordKey = (record: RegistrationRecord) =>
 	keyOf(record.scope, record.partition);
 /** the storage key a registration, client or sender belongs to */
@@ -497,13 +495,14 @@ export class ServiceWorkers {
 				await this.#open()
 			).put('registrations', record, recordKey(record));
 		const snapshot = this.snapshot(record);
-		await this.#broadcast(ownerOf(record), {
+		const msg: PageEvent = {
 			kind: 'steps',
 			origin: record.origin,
-			...partitionOf(record),
 			registration: snapshot,
 			steps,
-		});
+		};
+		if (record.partition) msg.partition = record.partition;
+		await this.#broadcast(ownerOf(record), msg);
 		for (const instance of this.#instances.values())
 			if (instance.scope === recordKey(record) && !instance.dead)
 				instance.rpc
@@ -1216,14 +1215,16 @@ export class ServiceWorkers {
 		// the clients the old version controlled have the new one now
 		const snapshot = this.snapshot(record);
 		for (const client of await this.#liveControlled(record))
-			if (client.type === 'window')
-				await this.#post(client.id, {
+			if (client.type === 'window') {
+				const msg: PageEvent = {
 					kind: 'controller',
 					origin: record.origin,
-					...partitionOf(record),
 					registration: snapshot,
 					worker: this.#worker(next)!,
-				});
+				};
+				if (record.partition) msg.partition = record.partition;
+				await this.#post(client.id, msg);
+			}
 		const host = this.#env?.host();
 		if (host)
 			try {
@@ -1284,12 +1285,13 @@ export class ServiceWorkers {
 				this.#controlled.delete(id);
 				await db.delete('controlled', id);
 			}
-		await this.#broadcast(ownerOf(record), {
+		const msg: PageEvent = {
 			kind: 'removed',
 			origin: record.origin,
-			...partitionOf(record),
 			registration: record.id,
-		});
+		};
+		if (record.partition) msg.partition = record.partition;
+		await this.#broadcast(ownerOf(record), msg);
 	}
 
 	/**
@@ -1984,18 +1986,15 @@ export class ServiceWorkers {
 				if (!client || !described || ownerOf(described) !== ownerOf(own))
 					return;
 				if (client.type !== 'window') return;
-				this.#send(
-					client,
-					{
-						kind: 'message',
-						origin: own.origin,
-						...partitionOf(own),
-						registration: this.snapshot(own),
-						source: this.#worker(version)!,
-						data,
-					},
-					ports,
-				);
+				const msg: PageEvent = {
+					kind: 'message',
+					origin: own.origin,
+					registration: this.snapshot(own),
+					source: this.#worker(version)!,
+					data,
+				};
+				if (own.partition) msg.partition = own.partition;
+				this.#send(client, msg, ports);
 			},
 			postToWorker: async ({ worker, data, ports }) => {
 				const own = record();
@@ -2094,14 +2093,16 @@ export class ServiceWorkers {
 			if (this.match(described.url, described.partition) !== record) continue;
 			if (this.#controlled.get(client.id) === recordKey(record)) continue;
 			await this.#setControlled(client.id, record);
-			if (client.type === 'window')
-				this.#send(client, {
+			if (client.type === 'window') {
+				const msg: PageEvent = {
 					kind: 'controller',
 					origin: record.origin,
-					...partitionOf(record),
 					registration: snapshot,
 					worker: this.#worker(version)!,
-				});
+				};
+				if (record.partition) msg.partition = record.partition;
+				this.#send(client, msg);
+			}
 		}
 		return null;
 	}
@@ -2344,14 +2345,12 @@ export class ServiceWorkers {
 			if (!record?.active) return null;
 			if (request.resultingClientId)
 				await this.#setControlled(request.resultingClientId, record);
-			return {
-				record,
-				control: {
-					registration: this.snapshot(record),
-					worker: this.#worker(record.active)!,
-					...partitionOf(record),
-				},
+			const control: ControlInfo = {
+				registration: this.snapshot(record),
+				worker: this.#worker(record.active)!,
 			};
+			if (record.partition) control.partition = record.partition;
+			return { record, control };
 		}
 		if (!request.clientId) return null;
 		const record = await this.controllerOf(request.clientId);

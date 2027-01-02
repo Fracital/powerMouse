@@ -75,24 +75,26 @@ export default class SandboxModule extends Module<DocumentClient> {
 				owner === global
 					? that === global || that === undefined || that === null
 					: that === global.document;
-			Reflect.defineProperty(owner, property, {
-				...descriptor,
+			const next: PropertyDescriptor = {
+				configurable: descriptor.configurable,
+				enumerable: descriptor.enumerable,
 				get: proxyModule.wrapFunction(descriptor.get, (target, that, args) => {
 					if (opaque() && subject(that)) throw refusal(property);
 					return Reflect.apply(target, that, args);
 				}),
-				...(descriptor.set && setter
-					? {
-							set: proxyModule.wrapFunction(
-								descriptor.set,
-								(target, that, args) => {
-									if (opaque() && subject(that)) throw refusal(property, true);
-									return Reflect.apply(target, that, args);
-								},
-							),
-						}
-					: {}),
-			});
+			};
+			if (descriptor.set && setter) {
+				next.set = proxyModule.wrapFunction(
+					descriptor.set,
+					(target, that, args) => {
+						if (opaque() && subject(that)) throw refusal(property, true);
+						return Reflect.apply(target, that, args);
+					},
+				);
+			} else if (descriptor.set !== undefined) {
+				next.set = descriptor.set;
+			}
+			Reflect.defineProperty(owner, property, next);
 		};
 
 		guardGetter(global, 'localStorage');

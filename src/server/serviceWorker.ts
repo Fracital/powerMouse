@@ -993,6 +993,10 @@ function registerController(
  * (docs/service-workers.md): it starts and stops their Workers, and its
  * server fetches their scripts and routes their navigations
  */
+const SW_SCRIPT_INIT: RequestInit = {
+	headers: { 'service-worker': 'script' },
+};
+
 function workerHost(ref: ControllerRef, ready: StompServer): WorkerHost {
 	return {
 		directory: ref.directory,
@@ -1007,7 +1011,7 @@ function workerHost(ref: ControllerRef, ready: StompServer): WorkerHost {
 			ready.router.route(
 				new Request(
 					ready.routeAs('binary', url),
-					imported ? {} : { headers: { 'service-worker': 'script' } },
+					imported ? undefined : SW_SCRIPT_INIT,
 				),
 				{ clientId, bypassCache, internal: true },
 			),

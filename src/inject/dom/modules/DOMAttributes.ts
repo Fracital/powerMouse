@@ -2227,25 +2227,23 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 						return proxy;
 					}),
 					// `el.style = text` is a write of its cssText
-					...(descriptor.set
-						? {
-								set: proxyModule.wrapFunction(
-									descriptor.set,
-									(target, that, args) => {
-										const declaration = Reflect.apply(get, that, []);
-										if (!declaration || typeof declaration !== 'object')
-											return Reflect.apply(target, that, args);
-										owners.set(declaration, that as Element);
-										// the browser forwards the write to cssText's setter,
-										// which routes it too: written past it, routed once
-										Reflect.apply(cssTextSet, declaration, [
-											rewriteCssText(args[0]),
-										]);
-										afterWrite(declaration);
-									},
-								),
-							}
-						: {}),
+					set: descriptor.set
+						? proxyModule.wrapFunction(
+								descriptor.set,
+								(target, that, args) => {
+									const declaration = Reflect.apply(get, that, []);
+									if (!declaration || typeof declaration !== 'object')
+										return Reflect.apply(target, that, args);
+									owners.set(declaration, that as Element);
+									// the browser forwards the write to cssText's setter,
+									// which routes it too: written past it, routed once
+									Reflect.apply(cssTextSet, declaration, [
+										rewriteCssText(args[0]),
+									]);
+									afterWrite(declaration);
+								},
+							)
+						: undefined,
 				});
 			}
 
