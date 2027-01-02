@@ -200,13 +200,12 @@ const DEFAULT_ACCESS: PageAccess = 'allowed';
  * (ShouldEvaluateRequest) and the browser's pages, restricted to every
  * extension (PermissionsData::IsRestrictedUrl, WebUI hidden by HideRequest)
  */
-const HIDDEN_SCHEMES = new Set([
-	'chrome-extension:',
-	'chrome:',
-	'chrome-untrusted:',
-	'chrome-search:',
-	'devtools:',
-]);
+const isHiddenScheme = (protocol: string) =>
+	protocol === 'chrome-extension:' ||
+	protocol === 'chrome:' ||
+	protocol === 'chrome-untrusted:' ||
+	protocol === 'chrome-search:' ||
+	protocol === 'devtools:';
 
 export class DnrEngine {
 	private extensions = new Map<string, Installed>();
@@ -901,7 +900,7 @@ export class DnrEngine {
 	/** RulesetManager::EvaluateRequestInternal */
 	private evaluate(state: DnrRequestState, stage: Stage): DnrAction[] {
 		const { request, params } = state;
-		if (HIDDEN_SCHEMES.has(params.url.protocol)) return [];
+		if (isHiddenScheme(params.url.protocol)) return [];
 		const list = this.evaluated(request);
 		if (!list.length) return [];
 		// GetAction: block beats redirect beats allow; a tie goes to the more recent extension

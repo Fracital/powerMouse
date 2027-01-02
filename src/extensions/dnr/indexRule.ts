@@ -241,8 +241,9 @@ export type IndexResult =
 const RESOURCE_TYPES = new Set(Object.keys(ELEMENT_TYPES));
 const REQUEST_METHODS = new Set(Object.keys(METHODS));
 const ACTION_TYPES = new Set(Object.keys(ACTION_RANK));
-const OPERATIONS = new Set(['append', 'set', 'remove']);
-const DOMAIN_TYPES = new Set(['firstParty', 'thirdParty']);
+const isHeaderOperation = (op: string) =>
+	op === 'append' || op === 'set' || op === 'remove';
+const isDomainType = (t: string) => t === 'firstParty' || t === 'thirdParty';
 
 class SchemaError extends Error {}
 
@@ -327,7 +328,7 @@ function checkHeaderInfo(value: unknown) {
 function checkModifyHeaderInfo(value: unknown) {
 	if (!isObject(value)) return false;
 	if (typeof value.header !== 'string') return false;
-	if (!OPERATIONS.has(value.operation as string)) return false;
+	if (!isHeaderOperation(value.operation as string)) return false;
 	for (const key of ['value', 'regexFilter', 'regexSubstitution'])
 		if (value[key] !== undefined && typeof value[key] !== 'string')
 			return false;
@@ -381,7 +382,7 @@ export function checkSchema(value: unknown): asserts value is Rule {
 		);
 	if (condition.domainType !== undefined)
 		expect(
-			DOMAIN_TYPES.has(condition.domainType as string),
+			isDomainType(condition.domainType as string),
 			'condition.domainType',
 			'DomainType',
 		);
@@ -514,12 +515,8 @@ export function escapeQueryParam(text: string): string {
 	}
 }
 
-const ALLOWED_TRANSFORM_SCHEMES = new Set([
-	'http',
-	'https',
-	'ftp',
-	'chrome-extension',
-]);
+const isAllowedTransformScheme = (s: string) =>
+	s === 'http' || s === 'https' || s === 'ftp' || s === 'chrome-extension';
 
 /** base::StringToUint and a 65535 bound */
 const isValidPort = (port: string | undefined) =>
@@ -533,7 +530,7 @@ const emptyOrStartsWith = (text: string | undefined, start: string) =>
 function validateTransform(transform: URLTransform): ParseError | null {
 	if (
 		transform.scheme !== undefined &&
-		!ALLOWED_TRANSFORM_SCHEMES.has(transform.scheme)
+		!isAllowedTransformScheme(transform.scheme)
 	)
 		return 'ERROR_INVALID_TRANSFORM_SCHEME';
 	if (!isValidPort(transform.port)) return 'ERROR_INVALID_TRANSFORM_PORT';

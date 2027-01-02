@@ -688,17 +688,22 @@ function matchHeaderPattern(text: string, pattern: string): boolean {
 
 /** MatchesHeaderConditions */
 /** HttpUtil::IsNonCoalescingHeader: the headers a comma does not split */
-const NON_COALESCING = new Set([
-	'date',
-	'expires',
-	'last-modified',
-	'location',
-	'retry-after',
-	'set-cookie',
-	'www-authenticate',
-	'proxy-authenticate',
-	'strict-transport-security',
-]);
+function isNonCoalescingHeader(name: string): boolean {
+	switch (name) {
+		case 'date':
+		case 'expires':
+		case 'last-modified':
+		case 'location':
+		case 'retry-after':
+		case 'set-cookie':
+		case 'www-authenticate':
+		case 'proxy-authenticate':
+		case 'strict-transport-security':
+			return true;
+		default:
+			return false;
+	}
+}
 
 /**
  * the values HttpResponseHeaders::EnumerateHeader yields for one line: a
@@ -706,7 +711,7 @@ const NON_COALESCING = new Set([
  * (HttpUtil::ValuesIterator), each trimmed of spaces and tabs
  */
 function pushValues(values: string[], name: string, value: string) {
-	if (!value.includes(',') || NON_COALESCING.has(name)) {
+	if (!value.includes(',') || isNonCoalescingHeader(name)) {
 		values.push(value);
 		return;
 	}

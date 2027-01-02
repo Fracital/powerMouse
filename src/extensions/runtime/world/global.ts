@@ -109,7 +109,11 @@ const TARGET_MEMBERS = [
 ];
 
 /** the names the global answers as the page's (window, self, globalThis, frames are the world's proxy) */
-const OWN_GLOBAL = new Set(['window', 'self', 'globalThis', 'frames']);
+const isOwnGlobal = (key: string) =>
+	key === 'window' ||
+	key === 'self' ||
+	key === 'globalThis' ||
+	key === 'frames';
 
 /**
  * Make the realm's window, `realm`, the world's global (while its frame is
@@ -236,11 +240,11 @@ export function makeGlobal(
 		key === 'location' ||
 		key === 'top' ||
 		key === 'chrome' ||
-		(typeof key === 'string' && OWN_GLOBAL.has(key));
+		(typeof key === 'string' && isOwnGlobal(key));
 
 	const global: object = new Proxy(realm, {
 		get(target, key) {
-			if (typeof key === 'string' && OWN_GLOBAL.has(key)) return global;
+			if (typeof key === 'string' && isOwnGlobal(key)) return global;
 			switch (key) {
 				case 'document':
 					return membrane.toWorld(page.natives.document);
