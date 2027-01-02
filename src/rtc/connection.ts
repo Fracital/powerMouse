@@ -2429,9 +2429,13 @@ export class Connection {
 					let unnamed = 1;
 					for (const state of this.#medias.values())
 						if (state.mid === null) unnamed++;
+					const nextNames = this.#mids.next(unnamed);
+					let names = nextNames.length ? nextNames[0] : '';
+					for (let i = 1; i < nextNames.length; i++)
+						names += `,${nextNames[i]}`;
 					const result = this.#control({
 						op: 'offer',
-						names: this.#mids.next(unnamed).join(),
+						names,
 					});
 					if (result.error) throw result.error;
 					if (restarting) this.#keepRemotes();
@@ -2679,7 +2683,12 @@ export class Connection {
 						track: this.#cname,
 					};
 					// simulcast: the layers the offer names
-					if (request.rids?.length) mediaCmd.rids = request.rids.join(',');
+					if (request.rids?.length) {
+						let rids = request.rids[0];
+						for (let i = 1; i < request.rids.length; i++)
+							rids += `,${request.rids[i]}`;
+						mediaCmd.rids = rids;
+					}
 					const result = this.#control(mediaCmd);
 					if (result.error) throw result.error;
 					const added = this.#addMedia(

@@ -464,7 +464,10 @@ export function renderChrome(
 			}
 		}
 	}
-	return lines.join(CRLF) + CRLF;
+	if (!lines.length) return CRLF;
+	let out = lines[0];
+	for (let i = 1; i < lines.length; i++) out += CRLF + lines[i];
+	return out + CRLF;
 }
 
 /** a section's payloads: each one's `a=rtpmap`, `a=fmtp` and `a=rtcp-fb` values */
@@ -1001,7 +1004,9 @@ export function stripCandidates(sdp: string): {
 		if (nl === -1) break;
 		start = nl + 1;
 	}
-	return { sdp: out.join(CRLF), candidates };
+	let joined = out.length ? out[0] : '';
+	for (let i = 1; i < out.length; i++) joined += CRLF + out[i];
+	return { sdp: joined, candidates };
 }
 
 /**
@@ -1066,7 +1071,9 @@ export function offerForStack(
 			bundled ? `a=group:BUNDLE ${bundled}` : 'a=group:BUNDLE',
 		);
 	}
-	return { sdp: lines.join(CRLF), grouped, protocols };
+	let joined = lines.length ? lines[0] : '';
+	for (let i = 1; i < lines.length; i++) joined += CRLF + lines[i];
+	return { sdp: joined, grouped, protocols };
 }
 
 /**

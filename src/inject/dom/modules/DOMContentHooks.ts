@@ -259,10 +259,15 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 				const texts = textChildren(style);
 				const pages = texts.map(pageOf);
 				let page = '';
-				for (let i = 0; i < pages.length; i++) page += pages[i];
-				const routed = /@import[^;{}]*\0/i.test(`${pages.join('\0')}\0`)
-					? client.prepareStyleText(page)
-					: null;
+				let nulJoined = '';
+				for (let i = 0; i < pages.length; i++) {
+					page += pages[i];
+					nulJoined += `${pages[i]}\0`;
+				}
+				const routed =
+					pages.length && /@import[^;{}]*\0/i.test(nulJoined)
+						? client.prepareStyleText(page)
+						: null;
 				if (routed === null) held.delete(style);
 				else {
 					held.add(style);

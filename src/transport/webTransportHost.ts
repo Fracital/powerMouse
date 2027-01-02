@@ -163,7 +163,10 @@ function extraRoots(transport: ProxyTransport): string {
 		if (pem) pems.push(pem);
 		current = layer.base;
 	}
-	return pems.join('\n');
+	if (!pems.length) return '';
+	let out = pems[0];
+	for (let i = 1; i < pems.length; i++) out += `\n${pems[i]}`;
+	return out;
 }
 
 const failure = (error: string): [TransportToHost['webtransport'][1], []] => [

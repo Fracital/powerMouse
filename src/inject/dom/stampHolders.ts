@@ -127,10 +127,12 @@ export function hold(store: StampStore, key: string): boolean {
 		const ids = value ? value.split(' ') : [];
 		if (ids.includes(REALM)) return true;
 		ids.push(REALM);
-		Reflect.apply(store.setItem, store.storage, [
-			listOf(key),
-			ids.length > MOST ? MANY : ids.join(' '),
-		]);
+		let next = MANY;
+		if (ids.length <= MOST) {
+			next = ids[0];
+			for (let i = 1; i < ids.length; i++) next += ` ${ids[i]}`;
+		}
+		Reflect.apply(store.setItem, store.storage, [listOf(key), next]);
 	} catch (error) {
 		// no storage: the stamps are written whatever the list says
 		held.delete(key);

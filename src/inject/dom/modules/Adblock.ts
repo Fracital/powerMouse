@@ -562,7 +562,9 @@ function start(
 					// Batch selectors into grouped rules to minimize insertRule/obfuscateCSS calls
 					for (let i = 0; i < added.length; i += 32) {
 						const chunk = added.slice(i, i + 32);
-						const grouped = `${chunk.join(',')}{display:none!important}`;
+						let joined = chunk[0];
+						for (let j = 1; j < chunk.length; j++) joined += `,${chunk[j]}`;
+						const grouped = `${joined}{display:none!important}`;
 						const before = allRules.length;
 						allRules.push(grouped);
 						if (!enabled) continue;

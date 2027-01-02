@@ -182,7 +182,10 @@ function slotContainerPolicySlow(allow: string): string {
 		}
 		entries.push(`${feature} ${none ? "'none'" : '*'}`);
 	}
-	return entries.join('; ');
+	if (!entries.length) return '';
+	let out = entries[0];
+	for (let i = 1; i < entries.length; i++) out += `; ${entries[i]}`;
+	return out;
 }
 
 export function slotContainerPolicy(allow: string): string {

@@ -2794,7 +2794,9 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 						}
 						pos = end;
 					}
-					element.setAttribute('ping', routed.join(' '));
+					let joined = routed.length ? routed[0] : '';
+					for (let i = 1; i < routed.length; i++) joined += ` ${routed[i]}`;
+					element.setAttribute('ping', joined);
 				}
 			},
 			[
