@@ -815,8 +815,13 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 		};
 		let sequence = 0;
 		const inflight = new Set<number>();
+// eslint-disable-next-line no-control-regex
+const JSON_UNSAFE_RE = /[\x00-\x1f"\\\ud800-\udfff]/;
+
 function isPlainJsonString(s: string): boolean {
-	for (let i = 0; i < s.length; i++) {
+	const len = s.length;
+	if (len >= 64) return !JSON_UNSAFE_RE.test(s);
+	for (let i = 0; i < len; i++) {
 		const c = s.charCodeAt(i);
 		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
 			return false;

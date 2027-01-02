@@ -744,10 +744,15 @@ function buildTransparentHeaders(
 			body === null &&
 			(method === 'POST' ||
 				method === 'PUT' ||
-				(method !== 'GET' &&
-					method !== 'HEAD' &&
-					(method.length === 4 || method.length === 3) &&
-					(method.toUpperCase() === 'POST' || method.toUpperCase() === 'PUT')))
+				(method.length === 4 &&
+					(method.charCodeAt(0) | 32) === 112 &&
+					(method.charCodeAt(1) | 32) === 111 &&
+					(method.charCodeAt(2) | 32) === 115 &&
+					(method.charCodeAt(3) | 32) === 116) ||
+				(method.length === 3 &&
+					(method.charCodeAt(0) | 32) === 112 &&
+					(method.charCodeAt(1) | 32) === 117 &&
+					(method.charCodeAt(2) | 32) === 116))
 		)
 			out.push(['content-length', '0']);
 	}
@@ -1437,8 +1442,10 @@ export default class TransparentHttpTransport implements ProxyTransport {
 				!(
 					stream.method === 'HEAD' ||
 					(stream.method.length === 4 &&
-						stream.method !== 'POST' &&
-						stream.method.toUpperCase() === 'HEAD')
+						(stream.method.charCodeAt(0) | 32) === 104 &&
+						(stream.method.charCodeAt(1) | 32) === 101 &&
+						(stream.method.charCodeAt(2) | 32) === 97 &&
+						(stream.method.charCodeAt(3) | 32) === 100)
 				) &&
 				head.status !== 204 &&
 				head.status !== 205 &&

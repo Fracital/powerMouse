@@ -31,6 +31,20 @@ import { worldModule, worldScript } from './worldSource';
 
 declare const self: ServiceWorkerGlobalScope;
 
+const ORIGIN_KEY_CACHE_MAX = 256;
+const originKeyCache = new Map<string, string>();
+function encodeOriginCached(origin: string): string {
+	const hit = originKeyCache.get(origin);
+	if (hit !== undefined) return hit;
+	const encoded = encodeURIComponent(origin);
+	if (originKeyCache.size >= ORIGIN_KEY_CACHE_MAX) {
+		const oldest = originKeyCache.keys().next().value;
+		if (oldest !== undefined) originKeyCache.delete(oldest);
+	}
+	originKeyCache.set(origin, encoded);
+	return encoded;
+}
+
 /** what the shell of a document is told */
 export interface ExtensionShell {
 	/** the markup that goes before the inject bundle's script */
@@ -616,7 +630,7 @@ async function worldModuleResponse(
 		const at = new URL(request.url);
 		originAndPath = `${at.origin}${at.pathname}`;
 	}
-	const key = `${originAndPath}?o=${encodeURIComponent(origin)}`;
+	const key = `${originAndPath}?o=${encodeOriginCached(origin)}`;
 	const cache = await caches.open(scriptCache(id));
 	const kept = await cache.match(key);
 	if (kept) return kept;

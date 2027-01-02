@@ -466,7 +466,9 @@ export function buildBareResponseFromEntry(
 		method === 'head' ||
 		(method.length === 4 &&
 			(method.charCodeAt(0) | 32) === 104 &&
-			method.toUpperCase() === 'HEAD') ||
+			(method.charCodeAt(1) | 32) === 101 &&
+			(method.charCodeAt(2) | 32) === 97 &&
+			(method.charCodeAt(3) | 32) === 100) ||
 		isEmptyStatus(safeStatus);
 	let body: Uint8Array<ArrayBuffer> | undefined;
 	if (!isEmpty) {
@@ -1375,7 +1377,15 @@ export class SwEdgeBundleManager {
 			return null;
 		}
 		const m = opts.method;
-		if (m !== 'GET' && (m.length !== 3 || m.toUpperCase() !== 'GET')) {
+		if (
+			m !== 'GET' &&
+			!(
+				m.length === 3 &&
+				(m.charCodeAt(0) | 32) === 103 &&
+				(m.charCodeAt(1) | 32) === 101 &&
+				(m.charCodeAt(2) | 32) === 116
+			)
+		) {
 			return null;
 		}
 		const methodUpper = 'GET';

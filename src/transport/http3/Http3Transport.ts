@@ -208,10 +208,32 @@ const RECENT = 64;
 /** methods a failed h3 attempt may be retried on the base transport with (RFC 9110 9.2.2, minus those with bodies that matter) */
 const isRetryableMethod = (method: string): boolean => {
 	const len = method.length;
-	if (len === 3) return method === 'GET' || method.toUpperCase() === 'GET';
-	if (len === 4) return method === 'HEAD' || method.toUpperCase() === 'HEAD';
+	if (len === 3)
+		return (
+			method === 'GET' ||
+			((method.charCodeAt(0) | 32) === 103 &&
+				(method.charCodeAt(1) | 32) === 101 &&
+				(method.charCodeAt(2) | 32) === 116)
+		);
+	if (len === 4)
+		return (
+			method === 'HEAD' ||
+			((method.charCodeAt(0) | 32) === 104 &&
+				(method.charCodeAt(1) | 32) === 101 &&
+				(method.charCodeAt(2) | 32) === 97 &&
+				(method.charCodeAt(3) | 32) === 100)
+		);
 	if (len === 7)
-		return method === 'OPTIONS' || method.toUpperCase() === 'OPTIONS';
+		return (
+			method === 'OPTIONS' ||
+			((method.charCodeAt(0) | 32) === 111 &&
+				(method.charCodeAt(1) | 32) === 112 &&
+				(method.charCodeAt(2) | 32) === 116 &&
+				(method.charCodeAt(3) | 32) === 105 &&
+				(method.charCodeAt(4) | 32) === 111 &&
+				(method.charCodeAt(5) | 32) === 110 &&
+				(method.charCodeAt(6) | 32) === 115)
+		);
 	return false;
 };
 
@@ -437,10 +459,15 @@ export function h3RequestHeaders(
 			h3 === null &&
 			(method === 'POST' ||
 				method === 'PUT' ||
-				(method !== 'GET' &&
-					method !== 'HEAD' &&
-					(method.length === 4 || method.length === 3) &&
-					(method.toUpperCase() === 'POST' || method.toUpperCase() === 'PUT')))
+				(method.length === 4 &&
+					(method.charCodeAt(0) | 32) === 112 &&
+					(method.charCodeAt(1) | 32) === 111 &&
+					(method.charCodeAt(2) | 32) === 115 &&
+					(method.charCodeAt(3) | 32) === 116) ||
+				(method.length === 3 &&
+					(method.charCodeAt(0) | 32) === 112 &&
+					(method.charCodeAt(1) | 32) === 117 &&
+					(method.charCodeAt(2) | 32) === 116))
 		)
 			out.push(['content-length', '0']);
 	}

@@ -37,11 +37,28 @@ function isReplayableMethod(method: string): boolean {
 		return true;
 	switch (method.length) {
 		case 3:
-			return method.toUpperCase() === 'GET';
+			return (
+				(method.charCodeAt(0) | 32) === 103 &&
+				(method.charCodeAt(1) | 32) === 101 &&
+				(method.charCodeAt(2) | 32) === 116
+			);
 		case 4:
-			return method.toUpperCase() === 'HEAD';
+			return (
+				(method.charCodeAt(0) | 32) === 104 &&
+				(method.charCodeAt(1) | 32) === 101 &&
+				(method.charCodeAt(2) | 32) === 97 &&
+				(method.charCodeAt(3) | 32) === 100
+			);
 		case 7:
-			return method.toUpperCase() === 'OPTIONS';
+			return (
+				(method.charCodeAt(0) | 32) === 111 &&
+				(method.charCodeAt(1) | 32) === 112 &&
+				(method.charCodeAt(2) | 32) === 116 &&
+				(method.charCodeAt(3) | 32) === 105 &&
+				(method.charCodeAt(4) | 32) === 111 &&
+				(method.charCodeAt(5) | 32) === 110 &&
+				(method.charCodeAt(6) | 32) === 115
+			);
 		default:
 			return false;
 	}

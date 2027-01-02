@@ -99,13 +99,15 @@ export function fetchLater(
 			rawMethod === 'HEAD' ||
 			rawMethod === 'get' ||
 			rawMethod === 'head' ||
-			(rawMethod !== 'POST' &&
-				rawMethod !== 'PUT' &&
-				rawMethod !== 'DELETE' &&
-				rawMethod !== 'OPTIONS' &&
-				rawMethod !== 'PATCH' &&
-				((rawMethod.length === 3 && rawMethod.toUpperCase() === 'GET') ||
-					(rawMethod.length === 4 && rawMethod.toUpperCase() === 'HEAD')));
+			(rawMethod.length === 3 &&
+				(rawMethod.charCodeAt(0) | 32) === 103 &&
+				(rawMethod.charCodeAt(1) | 32) === 101 &&
+				(rawMethod.charCodeAt(2) | 32) === 116) ||
+			(rawMethod.length === 4 &&
+				(rawMethod.charCodeAt(0) | 32) === 104 &&
+				(rawMethod.charCodeAt(1) | 32) === 101 &&
+				(rawMethod.charCodeAt(2) | 32) === 97 &&
+				(rawMethod.charCodeAt(3) | 32) === 100);
 		if (isGetOrHead)
 			throw new global.TypeError(
 				failed('Request with GET/HEAD method cannot have body.'),
