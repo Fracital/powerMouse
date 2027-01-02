@@ -366,20 +366,42 @@ impl CompileOutput {
 		let mut out = String::with_capacity(
 			256 + self.functions.len() * 80 + self.locations.len() * 32,
 		);
-		let _ = write!(
-			out,
-			"{{\"functionCount\":{},\"staticStringCount\":{},\"initialHeapTop\":{},\"debugInfo\":{{\"scriptUrl\":",
-			self.function_count, self.static_string_count, self.initial_heap_top
-		);
+		fn push_u32(out: &mut String, mut v: u32) {
+			if v < 10 {
+				out.push((b'0' + v as u8) as char);
+				return;
+			}
+			let mut buf = [0u8; 10];
+			let mut i = 10;
+			while v > 0 {
+				i -= 1;
+				buf[i] = b'0' + (v % 10) as u8;
+				v /= 10;
+			}
+			out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+		}
+		out.push_str("{\"functionCount\":");
+		push_u32(&mut out, self.function_count);
+		out.push_str(",\"staticStringCount\":");
+		push_u32(&mut out, self.static_string_count);
+		out.push_str(",\"initialHeapTop\":");
+		push_u32(&mut out, self.initial_heap_top);
+		out.push_str(",\"debugInfo\":{\"scriptUrl\":");
 		push_json_str(&mut out, &self.script_url);
 		out.push_str(",\"functions\":[");
 		for (i, f) in self.functions.iter().enumerate() {
 			if i > 0 {
 				out.push(',');
 			}
-			let _ = write!(out, "{{\"fnTableIdx\":{},\"name\":", f.fn_table_idx);
+			out.push_str("{\"fnTableIdx\":");
+			push_u32(&mut out, f.fn_table_idx);
+			out.push_str(",\"name\":");
 			push_json_str(&mut out, &f.name);
-			let _ = write!(out, ",\"line\":{},\"col\":{},\"source\":", f.line, f.col);
+			out.push_str(",\"line\":");
+			push_u32(&mut out, f.line);
+			out.push_str(",\"col\":");
+			push_u32(&mut out, f.col);
+			out.push_str(",\"source\":");
 			push_json_str(&mut out, &f.source);
 			out.push('}');
 		}
@@ -388,11 +410,13 @@ impl CompileOutput {
 			if i > 0 {
 				out.push(',');
 			}
-			let _ = write!(
-				out,
-				"{{\"fnTableIdx\":{},\"line\":{},\"col\":{}}}",
-				l.fn_table_idx, l.line, l.col
-			);
+			out.push_str("{\"fnTableIdx\":");
+			push_u32(&mut out, l.fn_table_idx);
+			out.push_str(",\"line\":");
+			push_u32(&mut out, l.line);
+			out.push_str(",\"col\":");
+			push_u32(&mut out, l.col);
+			out.push('}');
 		}
 		out.push_str("]}}");
 		out
