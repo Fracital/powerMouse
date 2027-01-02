@@ -1,3 +1,22 @@
+// SDP as the page reads it (docs/webrtc-over-wisp.md, section 6): the
+// stack negotiates and writes its own SDP, and what the page gets is that
+// state rendered in Chrome's shape, line for line, with the identifiers the
+// wire uses (ufrag, pwd, fingerprint, mids, SCTP port) and the candidates
+// the worker chose to show. What the page hands over for the remote side
+// goes to the stack as it is, minus what the stack cannot read (a candidate
+// at a name instead of an address, which the worker maps itself).
+//
+// A media section is written the way this browser writes one: the lines
+// its own offer has (the template), in its order, for what the stack
+// negotiated. The stack's SDP says which payloads, header extensions and
+// sources the section has; the template says how Chrome lists them, which
+// feedback each codec names and which lines stand around them; the worker
+// says what the transceiver wants and what its sender is called.
+import type { CodecCapability, Direction } from './protocol';
+
+const MIME_SUBTYPE_CACHE = new Map<string, string>();
+const MIME_SUBTYPE_CACHE_LIMIT = 64;
+
 const UFRAG_RE = / ufrag \S+/;
 function stripCandidateUfrag(candidate: string): string {
 	const idx = candidate.indexOf(' ufrag ');
@@ -15,22 +34,6 @@ function stripCandidateUfrag(candidate: string): string {
 	if (end === idx + 7) return candidate.replace(UFRAG_RE, '');
 	return candidate.slice(0, idx) + candidate.slice(end);
 }
-
-// SDP as the page reads it (docs/webrtc-over-wisp.md, section 6): the
-// stack negotiates and writes its own SDP, and what the page gets is that
-// state rendered in Chrome's shape, line for line, with the identifiers the
-// wire uses (ufrag, pwd, fingerprint, mids, SCTP port) and the candidates
-// the worker chose to show. What the page hands over for the remote side
-// goes to the stack as it is, minus what the stack cannot read (a candidate
-// at a name instead of an address, which the worker maps itself).
-//
-// A media section is written the way this browser writes one: the lines
-// its own offer has (the template), in its order, for what the stack
-// negotiated. The stack's SDP says which payloads, header extensions and
-// sources the section has; the template says how Chrome lists them, which
-// feedback each codec names and which lines stand around them; the worker
-// says what the transceiver wants and what its sender is called.
-import type { CodecCapability, Direction } from './protocol';
 
 export interface Media {
 	kind: string;
@@ -698,8 +701,17 @@ function preferredFormats(
 		const slash = mapped.indexOf('/');
 		return (slash === -1 ? mapped : mapped.slice(0, slash)).toLowerCase();
 	};
-	const subtype = (codec: CodecCapability) =>
-		codec.mimeType.slice(codec.mimeType.indexOf('/') + 1).toLowerCase();
+	const subtype = (codec: CodecCapability) => {
+		const mime = codec.mimeType;
+		let sub = MIME_SUBTYPE_CACHE.get(mime);
+		if (sub === undefined) {
+			sub = mime.slice(mime.indexOf('/') + 1).toLowerCase();
+			if (MIME_SUBTYPE_CACHE.size < MIME_SUBTYPE_CACHE_LIMIT) {
+				MIME_SUBTYPE_CACHE.set(mime, sub);
+			}
+		}
+		return sub;
+	};
 	const describes = (pt: string, codec: CodecCapability, sub: string) => {
 		const mapped = own.map.get(pt) ?? '';
 		const s1 = mapped.indexOf('/');
@@ -1126,7 +1138,8 @@ export function stripCandidates(sdp: string): {
 export function offerForStack(
 	offer: string,
 ): { sdp: string; grouped: boolean; protocols: (string | null)[] } | null {
-	const lines = offer.indexOf('\r') === -1 ? offer.split('\n') : offer.split(/\r?\n/);
+	const lines =
+		offer.indexOf('\r') === -1 ? offer.split('\n') : offer.split(/\r?\n/);
 	const starts: number[] = [];
 	for (let at = 0; at < lines.length; at++)
 		if (lines[at].startsWith('m=')) starts.push(at);
@@ -1144,9 +1157,17 @@ export function offerForStack(
 		const sp2 = sp1 === -1 ? -1 : mLine.indexOf(' ', sp1 + 1);
 		const f0 = sp0 === -1 ? mLine : mLine.slice(0, sp0);
 		const f1 =
-			sp0 === -1 ? '' : sp1 === -1 ? mLine.slice(sp0 + 1) : mLine.slice(sp0 + 1, sp1);
+			sp0 === -1
+				? ''
+				: sp1 === -1
+					? mLine.slice(sp0 + 1)
+					: mLine.slice(sp0 + 1, sp1);
 		const f2 =
-			sp1 === -1 ? '' : sp2 === -1 ? mLine.slice(sp1 + 1) : mLine.slice(sp1 + 1, sp2);
+			sp1 === -1
+				? ''
+				: sp2 === -1
+					? mLine.slice(sp1 + 1)
+					: mLine.slice(sp1 + 1, sp2);
 		rejected[index] = f1 === '0';
 		protocols[index] = null;
 		if (f0 === 'm=application' && f2 === 'TCP/DTLS/SCTP') {

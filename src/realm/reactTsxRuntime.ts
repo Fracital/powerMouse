@@ -16,6 +16,8 @@ import type {
 	StompRewriterOutput,
 } from './StompRealm';
 
+const EVENT_NAME_CACHE = new Map<string, string>();
+const EVENT_NAME_CACHE_LIMIT = 256;
 
 function isEnumNumericLiteral(value: string): boolean {
 	const len = value.length;
@@ -2916,7 +2918,10 @@ class TsxTransformer {
 		if (children.length === 1) {
 			extraProps.push({ name: 'children', value: children[0] });
 		} else if (children.length > 1) {
-			extraProps.push({ name: 'children', value: `[${joinCommaSpace(children)}]` });
+			extraProps.push({
+				name: 'children',
+				value: `[${joinCommaSpace(children)}]`,
+			});
 		}
 
 		const propsExpr = this.buildPropsExpression(
@@ -4337,7 +4342,13 @@ export function createReactRuntime(
 					key.length > 2 &&
 					typeof val === 'function'
 				) {
-					const eventName = key.slice(2).toLowerCase();
+					let eventName = EVENT_NAME_CACHE.get(key);
+					if (eventName === undefined) {
+						eventName = key.slice(2).toLowerCase();
+						if (EVENT_NAME_CACHE.size < EVENT_NAME_CACHE_LIMIT) {
+							EVENT_NAME_CACHE.set(key, eventName);
+						}
+					}
 					el.addEventListener(eventName, val as (ev: unknown) => void);
 					continue;
 				}
