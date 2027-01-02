@@ -105,21 +105,38 @@ function matches(
 	target: string | null,
 	self: string,
 ): boolean {
-	if (!allowlist.length) return true;
-	return allowlist.some((token) => {
-		const lower = token.toLowerCase();
-		if (token === '*' || lower === "'src'") return true;
-		if (target === null || lower === "'none'") return false;
-		if (lower === "'self'") return target === self && self !== 'null';
-		if (unrecognized(token)) return false;
-		const fast = fastCanonicalOrigin(token);
-		if (fast !== null) return fast === target;
-		try {
-			return new URL(token).origin === target;
-		} catch (error) {
-			return false;
+	const len = allowlist.length;
+	if (!len) return true;
+	for (let i = 0; i < len; i++) {
+		const token = allowlist[i];
+		const c0 = token.charCodeAt(0);
+		if (c0 === 42 && token.length === 1) return true;
+		if (c0 === 39) {
+			const lower = token.toLowerCase();
+			if (lower === "'src'") return true;
+			if (target === null || lower === "'none'") return false;
+			if (lower === "'self'") {
+				if (target === self && self !== 'null') return true;
+				continue;
+			}
+			continue;
 		}
-	});
+		if (target === null) return false;
+		if (token.includes('*') || token.includes('[')) continue;
+		if ((c0 | 32) === 98 && token.toLowerCase().startsWith('blob:')) continue;
+		const fast = fastCanonicalOrigin(token);
+		if (fast !== null) {
+			if (fast === target) return true;
+			continue;
+		}
+		try {
+			const origin = new URL(token).origin;
+			if (origin !== 'null' && origin === target) return true;
+		} catch (error) {
+			continue;
+		}
+	}
+	return false;
 }
 
 export interface FrameFocus {
@@ -159,10 +176,7 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 	}
 	const directive = `${FOCUS_FEATURE} ${keptStr}`;
 	if (!base) return directive;
-	if (
-		base.length < FOCUS_FEATURE.length ||
-		base.indexOf(FOCUS_FEATURE) === -1
-	)
+	if (base.length < FOCUS_FEATURE.length || base.indexOf(FOCUS_FEATURE) === -1)
 		return `${base.trim() ? `${base}; ` : ''}${directive}`;
 	const featLen = FOCUS_FEATURE.length;
 	let pos = 0;
@@ -199,14 +213,7 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 					nonAscii = true;
 					break;
 				}
-				if (
-					c !== 32 &&
-					c !== 9 &&
-					c !== 10 &&
-					c !== 13 &&
-					c !== 12 &&
-					c !== 11
-				)
+				if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11)
 					break;
 				e--;
 			}

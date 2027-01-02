@@ -210,9 +210,14 @@ function getAttributeValue(
 			if (lowerVal !== undefined) return lowerVal;
 		}
 		const nameLen = name.length;
+		const name0 = nameLen > 0 ? lower.charCodeAt(0) : -1;
 		for (const entry of attrs) {
 			const k = entry[0];
-			if (k.length === nameLen && (k === lower || k.toLowerCase() === lower))
+			if (
+				k.length === nameLen &&
+				(k === lower ||
+					((k.charCodeAt(0) | 32) === name0 && k.toLowerCase() === lower))
+			)
 				return entry[1];
 		}
 		return null;
@@ -220,10 +225,15 @@ function getAttributeValue(
 	if (Array.isArray(attrs)) {
 		const nameLen = name.length;
 		const lower = name.toLowerCase();
+		const name0 = nameLen > 0 ? lower.charCodeAt(0) : -1;
 		for (let i = 0; i < attrs.length; i++) {
 			const entry = attrs[i];
 			const k = entry[0];
-			if (k.length === nameLen && (k === lower || k.toLowerCase() === lower))
+			if (
+				k.length === nameLen &&
+				(k === lower ||
+					((k.charCodeAt(0) | 32) === name0 && k.toLowerCase() === lower))
+			)
 				return entry[1];
 		}
 		return null;
@@ -233,9 +243,14 @@ function getAttributeValue(
 	) {
 		const nameLen = name.length;
 		const lower = name.toLowerCase();
+		const name0 = nameLen > 0 ? lower.charCodeAt(0) : -1;
 		for (const entry of attrs as Iterable<[string, string]>) {
 			const k = entry[0];
-			if (k.length === nameLen && (k === lower || k.toLowerCase() === lower))
+			if (
+				k.length === nameLen &&
+				(k === lower ||
+					((k.charCodeAt(0) | 32) === name0 && k.toLowerCase() === lower))
+			)
 				return entry[1];
 		}
 		return null;
@@ -245,10 +260,12 @@ function getAttributeValue(
 	const lower = name.toLowerCase();
 	if (lower !== name && HAS_OWN.call(rec, lower)) return rec[lower];
 	const nameLen = name.length;
+	const name0 = nameLen > 0 ? lower.charCodeAt(0) : -1;
 	for (const k in rec) {
 		if (
 			HAS_OWN.call(rec, k) &&
 			k.length === nameLen &&
+			(k.charCodeAt(0) | 32) === name0 &&
 			k.toLowerCase() === lower
 		) {
 			return rec[k];

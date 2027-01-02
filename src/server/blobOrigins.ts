@@ -139,7 +139,7 @@ export function recordBlobOrigin(
 ) {
 	const entry: Entry = { origin, minter, at: Date.now() };
 	if (top) entry.top = top;
-	record(url, entry);
+	record(stripHash(url), entry);
 }
 
 /** record the URL an inline document is served at, of real origin `origin` (in the partition of top-level site `top`) */

@@ -133,11 +133,13 @@ function shellRuns(parts: string[]): boolean {
 	for (let i = 1; i < parts.length; i++) {
 		const s = parts[i];
 		if (s.charCodeAt(0) === 39) {
-			if (STRICT.test(s)) return false;
 			if (s === "'unsafe-inline'") hasInline = true;
 			else if (s === "'unsafe-eval'") hasEval = true;
 			else if (s === "'self'") hasSelf = true;
 			else {
+				const c1 = s.charCodeAt(1) | 32;
+				if ((c1 === 110 || c1 === 115) && s.length >= 8 && STRICT.test(s))
+					return false;
 				const lower = s.toLowerCase();
 				if (lower === "'unsafe-inline'") hasInline = true;
 				else if (lower === "'unsafe-eval'") hasEval = true;
