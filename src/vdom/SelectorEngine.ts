@@ -1393,7 +1393,13 @@ const HTML_ASCII_CI_ATTRS = new Set([
 	'vlink',
 ]);
 
+const ATTR_UPPER_RE = /[A-Z]/;
+// eslint-disable-next-line no-control-regex
+const ATTR_NON_ASCII_RE = /[^\x00-\x7f]/;
+
 function asciiLowerAttrValue(s: string): string {
+	if (!ATTR_UPPER_RE.test(s)) return s;
+	if (!ATTR_NON_ASCII_RE.test(s)) return s.toLowerCase();
 	let out = '';
 	let start = 0;
 	for (let i = 0; i < s.length; i++) {

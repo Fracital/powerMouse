@@ -22,6 +22,7 @@ export interface ReadPackage {
 
 const decoder = new TextDecoder();
 const WS_RE = /\s+/g;
+const WS_TEST_RE = /\s/;
 
 function isIdRange(s: string, start: number): boolean {
 	const end = start + 32;
@@ -79,8 +80,7 @@ const decode = (bytes: Uint8Array | undefined) =>
 	bytes ? decoder.decode(bytes) : '';
 
 function base64Bytes(text: string): Uint8Array {
-	const clean = WS_RE.test(text) ? text.replace(WS_RE, '') : text;
-	WS_RE.lastIndex = 0;
+	const clean = WS_TEST_RE.test(text) ? text.replace(WS_RE, '') : text;
 	return decodeBase64(clean);
 }
 

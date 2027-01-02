@@ -67,6 +67,10 @@ const decodePct = (_: string, hex: string): string =>
 		(hexNib(hex.charCodeAt(0)) << 4) | hexNib(hex.charCodeAt(1)),
 	);
 const HEX_UPPER = '0123456789ABCDEF';
+const PCT_HEX: string[] = Array.from(
+	{ length: 256 },
+	(_, b) => `%${HEX_UPPER[b >> 4]}${HEX_UPPER[b & 15]}`,
+);
 
 /** whether `text` holds a byte ISO-2022-JP cannot encode as itself (SO, SI, ESC) */
 const hasISO2022Escape = (text: string) =>
@@ -166,7 +170,7 @@ export function legacyFormQuery(
 			) {
 				out += bytes[i];
 			} else {
-				out += `%${HEX_UPPER[byte >> 4]}${HEX_UPPER[byte & 15]}`;
+				out += PCT_HEX[byte];
 			}
 		}
 		return out;

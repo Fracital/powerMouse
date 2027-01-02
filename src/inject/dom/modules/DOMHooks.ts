@@ -380,10 +380,11 @@ export class CustomElement extends Element {
 	}
 	getAttributeNamesOG(): string[] {
 		const names: string[] = [];
+		const prefix = markerPrefix();
+		const pLen = prefix.length;
 
 		for (const name of this.getAttributeNames())
-			if (name.startsWith(markerPrefix()))
-				names.push(name.slice(markerPrefix().length));
+			if (name.startsWith(prefix)) names.push(name.slice(pLen));
 
 		return names;
 	}
