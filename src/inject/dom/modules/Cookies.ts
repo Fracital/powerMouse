@@ -112,6 +112,25 @@ interface Unsettled {
  * it applied, which it sends before answering the response that carried
  * them.
  */
+function encodeUriSafe(value: string): string {
+	for (let i = 0; i < value.length; i++) {
+		const c = value.charCodeAt(i);
+		if (
+			!(
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57) ||
+				c === 45 ||
+				c === 95 ||
+				c === 46
+			)
+		) {
+			return encodeURIComponent(value);
+		}
+	}
+	return value;
+}
+
 export class CookiesModule extends Module<DocumentClient> {
 	private cookieDescriptor: PropertyDescriptor;
 	#defaultView?: () => Window | null;
@@ -438,7 +457,7 @@ export class CookiesModule extends Module<DocumentClient> {
 			// it reads again
 			this.#restamp();
 		};
-		const url = `${routedPrefix(client)}cookies/ordered?sender=${encodeURIComponent(this.#sender)}&seq=${seq}&base=${base}`;
+		const url = `${routedPrefix(client)}cookies/ordered?sender=${encodeUriSafe(this.#sender)}&seq=${seq}&base=${base}`;
 		client
 			.routedFetch(url, {
 				method: 'POST',
@@ -471,7 +490,7 @@ export class CookiesModule extends Module<DocumentClient> {
 		this.#inflight.add(seq);
 		let base = seq;
 		for (const other of this.#inflight.values()) base = Math.min(base, other);
-		const url = `${routedPrefix(client)}cookies/ordered?sender=${encodeURIComponent(this.#sender)}&seq=${seq}&base=${base}`;
+		const url = `${routedPrefix(client)}cookies/ordered?sender=${encodeUriSafe(this.#sender)}&seq=${seq}&base=${base}`;
 		try {
 			const response = await client.routedFetch(url, {
 				method: 'POST',

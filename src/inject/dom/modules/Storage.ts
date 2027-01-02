@@ -404,6 +404,24 @@ export default class StorageModule extends Module<DocumentClient> {
 		// the worker hears of the write when the request arrives, so the next
 		// document's reads wait for it however long a large body takes to be
 		// read, and a body that never comes is known by its key.
+		const encodeUriSafe = (value: string): string => {
+			for (let i = 0; i < value.length; i++) {
+				const c = value.charCodeAt(i);
+				if (
+					!(
+						(c >= 97 && c <= 122) ||
+						(c >= 65 && c <= 90) ||
+						(c >= 48 && c <= 57) ||
+						c === 45 ||
+						c === 95 ||
+						c === 46
+					)
+				) {
+					return encodeURIComponent(value);
+				}
+			}
+			return value;
+		};
 		const post = (
 			directory: string,
 			operation: Record<string, string>,
@@ -412,7 +430,7 @@ export default class StorageModule extends Module<DocumentClient> {
 			let query = '';
 			for (const name in operation) {
 				query += query ? '&' : '?';
-				query += `${encodeURIComponent(name)}=${encodeURIComponent(operation[name])}`;
+				query += `${encodeUriSafe(name)}=${encodeUriSafe(operation[name])}`;
 			}
 			const url = `${routeOf(directory).href}${query}`;
 			return fetch(url, {
@@ -488,9 +506,9 @@ export default class StorageModule extends Module<DocumentClient> {
 				if (Object.hasOwn(operation, name)) {
 					query +=
 						(query ? '&' : '?') +
-						encodeURIComponent(name) +
+						encodeUriSafe(name) +
 						'=' +
-						encodeURIComponent(operation[name]);
+						encodeUriSafe(operation[name]);
 				}
 			}
 			query +=

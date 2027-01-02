@@ -57,6 +57,29 @@ const normSlow = (value: string) =>
 	value.replace(QUOTES_RE, '').replace(WS_RE, ' ').trim().toLowerCase();
 const norm = (value: string): string => {
 	const len = value.length;
+	let clean = true;
+	let prevSpace = true;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c > 127) return normSlow(value);
+		if (c === 34 || c === 39 || (c >= 65 && c <= 90)) {
+			clean = false;
+			break;
+		}
+		if (c === 32) {
+			if (prevSpace) {
+				clean = false;
+				break;
+			}
+			prevSpace = true;
+		} else if (isAsciiWs(c)) {
+			clean = false;
+			break;
+		} else {
+			prevSpace = false;
+		}
+	}
+	if (clean && !prevSpace) return value;
 	let out = '';
 	let inWs = false;
 	let started = false;

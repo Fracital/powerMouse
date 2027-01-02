@@ -772,6 +772,24 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 				? null
 				: { partitionKey, site: 'cross-site' as const };
 		};
+		const encodeUriSafe = (value: string): string => {
+			for (let i = 0; i < value.length; i++) {
+				const c = value.charCodeAt(i);
+				if (
+					!(
+						(c >= 97 && c <= 122) ||
+						(c >= 65 && c <= 90) ||
+						(c >= 48 && c <= 57) ||
+						c === 45 ||
+						c === 95 ||
+						c === 46
+					)
+				) {
+					return encodeURIComponent(value);
+				}
+			}
+			return value;
+		};
 		let sequence = 0;
 		const inflight = new Set<number>();
 		const cookieMethods = cookieStoreMethods({
@@ -801,7 +819,7 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 				inflight.add(seq);
 				let base = seq;
 				for (const item of inflight) if (item < base) base = item;
-				const url = `${jarRoute('ordered')}?sender=${encodeURIComponent(sender)}&seq=${seq}&base=${base}`;
+				const url = `${jarRoute('ordered')}?sender=${encodeUriSafe(sender)}&seq=${seq}&base=${base}`;
 				try {
 					const response = await moduleClient.nativeFetch(url, {
 						method: 'POST',
