@@ -676,10 +676,31 @@ export async function contentScriptResponse(
 	let shared = false;
 	if (q !== -1) {
 		const qs = request.url.slice(q + 1);
-		shared =
-			qs === SHARED ||
-			((qs.indexOf(SHARED) !== -1 || qs.indexOf('%') !== -1) &&
-				new URLSearchParams(qs).has(SHARED));
+		if (qs === SHARED) {
+			shared = true;
+		} else if (qs.indexOf('%') !== -1 || qs.charCodeAt(0) === 63) {
+			shared = new URLSearchParams(qs).has(SHARED);
+		} else {
+			const keyLen = SHARED.length;
+			const qsLen = qs.length;
+			for (
+				let idx = qs.indexOf(SHARED);
+				idx !== -1;
+				idx = qs.indexOf(SHARED, idx + 1)
+			) {
+				if (idx === 0 || qs.charCodeAt(idx - 1) === 38) {
+					const end = idx + keyLen;
+					if (
+						end === qsLen ||
+						qs.charCodeAt(end) === 38 ||
+						qs.charCodeAt(end) === 61
+					) {
+						shared = true;
+						break;
+					}
+				}
+			}
+		}
 	}
 	if (shared && isInjectionPrefix(path))
 		return sharedInjection(cache, request, rewriteJS);
