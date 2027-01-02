@@ -132,10 +132,22 @@ function navigationTiming(client: DocumentClient, entry: object) {
 				if (activation && before === null) foreign = true;
 				else if (before && typeof before.url === 'string') {
 					const beforeReal = unrouteURL(client, before.url) ?? before.url;
-					foreign =
-						!beforeReal ||
-						beforeReal.indexOf(':') === -1 ||
-						new URL(beforeReal).origin !== client.origin;
+					const origin = client.origin;
+					const originLen = origin.length;
+					let sameOrigin = false;
+					if (origin !== 'null' && beforeReal.startsWith(origin)) {
+						if (beforeReal.length === originLen) {
+							sameOrigin = true;
+						} else {
+							const b = beforeReal.charCodeAt(originLen);
+							sameOrigin = b === 47 || b === 63 || b === 35;
+						}
+					}
+					foreign = sameOrigin
+						? false
+						: !beforeReal ||
+							beforeReal.indexOf(':') === -1 ||
+							new URL(beforeReal).origin !== origin;
 				}
 			} catch (error) {
 				// no previous entry to read: as the browser has it
