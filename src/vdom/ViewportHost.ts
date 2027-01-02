@@ -1441,8 +1441,18 @@ function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
 	if (
 		compact.length < 18 ||
 		(compact.charCodeAt(11) | 32) !== 115 ||
-		(!compact.startsWith('data:image/svg+xml') &&
-			compact.slice(0, 18).toLowerCase() !== 'data:image/svg+xml')
+		(compact.charCodeAt(12) | 32) !== 118 ||
+		(compact.charCodeAt(13) | 32) !== 103 ||
+		compact.charCodeAt(14) !== 43 ||
+		(compact.charCodeAt(15) | 32) !== 120 ||
+		(compact.charCodeAt(16) | 32) !== 109 ||
+		(compact.charCodeAt(17) | 32) !== 108 ||
+		(compact.charCodeAt(5) | 32) !== 105 ||
+		(compact.charCodeAt(6) | 32) !== 109 ||
+		(compact.charCodeAt(7) | 32) !== 97 ||
+		(compact.charCodeAt(8) | 32) !== 103 ||
+		(compact.charCodeAt(9) | 32) !== 101 ||
+		compact.charCodeAt(10) !== 47
 	) {
 		return true;
 	}
