@@ -21816,6 +21816,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4040_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4040_4040;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<canvas width=\"320\" height=\"240\"><template shadowrootmode=\"closed\" shadowrootserializable><slot name=\"s4040\"></slot></template></canvas>",
+			"<samp data-m4040=\"&#xD83E;&#xDDE0;&#xE800;&amp;&lt;&gt;&quot;&apos;\" data-n4040=\"\u{0460}\u{29f0}\u{1f3c6}\"></samp>",
+			"<progress value=\"40\" max=\"100\"></progress><datalist id=\"dl4040\"><option value=\"a\"/><option value=\"b\"/></datalist>",
+			"<svg><radialGradient id=\"rg4040\"><stop offset=\"0%\" stop-color=\"white\"/><stop offset=\"100%\" stop-color=\"black\"/></radialGradient></svg>",
+			"<script>const r4040=\"</script><title></title>\";</script><style>canvas{content:\"</style>\"}</style>",
+			"<iframe loading=\"lazy\" referrerpolicy=\"no-referrer\" srcdoc=\"<span>s4040</span>\"></iframe>",
+			"<canvas width=\"open&#x4040",
+			"</datalist",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
