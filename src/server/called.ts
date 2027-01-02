@@ -571,7 +571,8 @@ function callPages(): Map<string, Set<string>> {
 		for (const candidate of [
 			...proxyOrigins(config),
 			...(config.frameAncestors ?? []),
-		])
+		]) {
+			if (candidate.indexOf(':') === -1) continue;
 			try {
 				const url = new URL(candidate);
 				if (url.protocol === 'http:' || url.protocol === 'https:')
@@ -579,6 +580,7 @@ function callPages(): Map<string, Set<string>> {
 			} catch (error) {
 				// not an origin ('self', a scheme, a wildcard): it lets no parent call
 			}
+		}
 		pages.set(path, origins);
 	}
 	return pages;
