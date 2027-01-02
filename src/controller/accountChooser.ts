@@ -18,7 +18,7 @@ const CHOOSER_CSS =
 	'.d a{color:#0b57d0}';
 
 function isSafeHttpUrl(url: string | undefined): url is string {
-	if (!url) return false;
+	if (!url || !url.includes(':')) return false;
 	try {
 		const parsed = new URL(url);
 		return parsed.protocol === 'https:' || parsed.protocol === 'http:';

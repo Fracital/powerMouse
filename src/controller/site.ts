@@ -41,19 +41,23 @@ function allowedOrigins(): string[] {
 	const content = meta?.content;
 	const listed = content ? content.split(/\s+/).filter(Boolean) : [];
 	if (listed.length) return listed;
+	const ref = document.referrer;
+	if (!ref || !ref.includes(':')) return [];
 	try {
-		return [new URL(document.referrer).origin];
+		return [new URL(ref).origin];
 	} catch (error) {
 		return [];
 	}
 }
 
 let hostOrigin: string | null = null;
-try {
-	const embedder = new URL(document.referrer).origin;
-	if (allowedOrigins().includes(embedder)) hostOrigin = embedder;
-} catch (error) {
-	// no referrer: nobody may drive this frame
+if (document.referrer && document.referrer.includes(':')) {
+	try {
+		const embedder = new URL(document.referrer).origin;
+		if (allowedOrigins().includes(embedder)) hostOrigin = embedder;
+	} catch (error) {
+		// no referrer: nobody may drive this frame
+	}
 }
 
 if (window === window.parent || !hostOrigin) {

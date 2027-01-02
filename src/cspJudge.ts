@@ -32,7 +32,12 @@ function nonceMatches(sources: string[], nonce: string): boolean {
 			s.length === wantLen &&
 			s.charCodeAt(0) === 39 &&
 			s.charCodeAt(wantLen - 1) === 39 &&
-			s.slice(1, 7).toLowerCase() === 'nonce-' &&
+			(s.charCodeAt(1) | 32) === 110 &&
+			(s.charCodeAt(2) | 32) === 111 &&
+			(s.charCodeAt(3) | 32) === 110 &&
+			(s.charCodeAt(4) | 32) === 99 &&
+			(s.charCodeAt(5) | 32) === 101 &&
+			s.charCodeAt(6) === 45 &&
 			s.slice(7, wantLen - 1) === nonce
 		)
 			return true;

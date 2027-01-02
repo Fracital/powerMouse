@@ -992,22 +992,25 @@ export class CalledFrame {
 				// only this page can have the worker of the frame's origin hold
 				// (a route of its own, on this page's origin or a slot's)
 				let token: string | null = null;
-				try {
-					const routed = new URL(String(told.routed));
-					const { controller } = this;
-					if (
-						(routed.origin === ownOrigin() ||
-							// (a file: page's, offline.html's: a file: URL's origin
-							// reads "null", its location's "file://")
-							(location.protocol === 'file:' && routed.protocol === 'file:') ||
-							controller.siteOrigins.includes(routed.origin)) &&
-						routed.pathname.startsWith(controller.directory.pathname) &&
-						!routed.username &&
-						!routed.password
-					)
-						token = await controller.callToken(routed.href);
-				} catch (error) {
-					// none: the frame's call is refused
+				const rawRouted = String(told.routed);
+				if (rawRouted.includes(':')) {
+					try {
+						const routed = new URL(rawRouted);
+						const { controller } = this;
+						if (
+							(routed.origin === ownOrigin() ||
+								// (a file: page's, offline.html's: a file: URL's origin
+								// reads "null", its location's "file://")
+								(location.protocol === 'file:' && routed.protocol === 'file:') ||
+								controller.siteOrigins.includes(routed.origin)) &&
+							routed.pathname.startsWith(controller.directory.pathname) &&
+							!routed.username &&
+							!routed.password
+						)
+							token = await controller.callToken(routed.href);
+					} catch (error) {
+						// none: the frame's call is refused
+					}
 				}
 				if (port === this.#port)
 					port.postMessage({ token: { id: told.id, value: token } });
