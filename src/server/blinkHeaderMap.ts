@@ -192,7 +192,8 @@ function insert(into: (string | undefined)[], name: string): void {
 /** the names as a Blink HTTPHeaderMap that had them set in this order iterates them */
 export function blinkHeaderMapOrder(names: string[]): string[] {
 	if (names.length <= 1) return names;
-	const key = names.join('\0');
+	let key = names[0];
+	for (let i = 1; i < names.length; i++) key += `\0${names[i]}`;
 	const cached = orderCache.get(key);
 	if (cached !== undefined) return cached;
 	let table: (string | undefined)[] = new Array(8);

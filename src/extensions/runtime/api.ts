@@ -1167,7 +1167,7 @@ export function tabsApi(ctx: Context) {
 		typeof details.code === 'string'
 			? { code: details.code }
 			: { files: [String(details.file ?? '')] };
-	return {
+	const api: Record<string, unknown> = {
 		TAB_ID_NONE: -1,
 		TAB_INDEX_NONE: -1,
 		MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND: 2,
@@ -1272,24 +1272,38 @@ export function tabsApi(ctx: Context) {
 				? natives.Promise.all(ids.map((id) => ctx.hub('tabs.get', id)))
 				: ctx.hub('tabs.get', ids),
 		),
-		...Object.fromEntries(
-			[
-				'onCreated',
-				'onUpdated',
-				'onActivated',
-				'onRemoved',
-				'onReplaced',
-				'onMoved',
-				'onHighlighted',
-				'onAttached',
-				'onDetached',
-				'onZoomChange',
-			].map((name) => [name, ctx.event(`tabs.${name}`).api]),
-		),
 	};
+	for (let i = 0; i < TABS_EVENTS.length; i++) {
+		const name = TABS_EVENTS[i];
+		api[name] = ctx.event(`tabs.${name}`).api;
+	}
+	return api;
 }
 
-/** webNavigation: the hub's events of the tabs' documents, and the frames it knows of them */
+const TABS_EVENTS = [
+	'onCreated',
+	'onUpdated',
+	'onActivated',
+	'onRemoved',
+	'onReplaced',
+	'onMoved',
+	'onHighlighted',
+	'onAttached',
+	'onDetached',
+	'onZoomChange',
+];
+const WEB_NAV_EVENTS = [
+	'onBeforeNavigate',
+	'onCommitted',
+	'onDOMContentLoaded',
+	'onCompleted',
+	'onErrorOccurred',
+	'onCreatedNavigationTarget',
+	'onReferenceFragmentUpdated',
+	'onTabReplaced',
+	'onHistoryStateUpdated',
+];
+
 function upperEnum(list: readonly string[]): Record<string, string> {
 	const out: Record<string, string> = {};
 	for (let i = 0; i < list.length; i++) {
@@ -1299,9 +1313,10 @@ function upperEnum(list: readonly string[]): Record<string, string> {
 	return out;
 }
 
+/** webNavigation: the hub's events of the tabs' documents, and the frames it knows of them */
 export function webNavigationApi(ctx: Context) {
 	const m = ctx.method.bind(ctx);
-	return {
+	const api: Record<string, unknown> = {
 		TransitionType: upperEnum([
 			'link',
 			'typed',
@@ -1333,20 +1348,12 @@ export function webNavigationApi(ctx: Context) {
 		getAllFrames: m((details: { tabId: number }) =>
 			ctx.hub('webNavigation.getAllFrames', details?.tabId),
 		),
-		...Object.fromEntries(
-			[
-				'onBeforeNavigate',
-				'onCommitted',
-				'onDOMContentLoaded',
-				'onCompleted',
-				'onErrorOccurred',
-				'onCreatedNavigationTarget',
-				'onReferenceFragmentUpdated',
-				'onTabReplaced',
-				'onHistoryStateUpdated',
-			].map((name) => [name, ctx.event(`webNavigation.${name}`).api]),
-		),
 	};
+	for (let i = 0; i < WEB_NAV_EVENTS.length; i++) {
+		const name = WEB_NAV_EVENTS[i];
+		api[name] = ctx.event(`webNavigation.${name}`).api;
+	}
+	return api;
 }
 
 export function windowsApi(ctx: Context) {
