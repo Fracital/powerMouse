@@ -25731,6 +25731,94 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4568_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4568_4568;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let tags = [
+			"div", "span", "section", "article", "svg", "math", "script", "style", "textarea",
+			"title", "xmp", "iframe", "template", "table", "tbody", "tr", "td", "select", "option",
+			"noscript", "plaintext", "form", "input", "custom-el",
+		];
+		let attrs = [
+			"id",
+			"class",
+			"data-w4568",
+			"href",
+			"src",
+			"style",
+			"aria-label",
+			"xlink:href",
+			"xmlns:ns",
+			"title",
+		];
+		let vals = [
+			"a&amp;b&lt;c&gt;&quot;d&#39;e",
+			"&#x2603;&#128640;&nbsp;&#xD800;&#x110000;",
+			"javascript:void(0)",
+			"a'\"=<>` \t\r\n/b",
+			"&#0;&#x00;&#xFFFD;&#x10FFFF;",
+			"",
+		];
+		let mut out = Vec::with_capacity(1024);
+		for i in 0..200usize {
+			let r1 = next_u64();
+			let r2 = next_u64();
+			let mut doc = String::with_capacity(512);
+			let depth = ((r1 % 10) + 1) as usize;
+			for d in 0..depth {
+				let tag = tags[((r1 >> (d % 32)) as usize + i + d) % tags.len()];
+				let attr = attrs[(i + d + (r2 as usize)) % attrs.len()];
+				let val = vals[(i.wrapping_mul(3) + d + (r2 as usize)) % vals.len()];
+				let quote = match (r1.wrapping_add(d as u64)) % 3 {
+					0 => "\"",
+					1 => "'",
+					_ => "",
+				};
+				doc.push('<');
+				doc.push_str(tag);
+				doc.push(' ');
+				doc.push_str(attr);
+				doc.push('=');
+				doc.push_str(quote);
+				doc.push_str(val);
+				doc.push_str(quote);
+				doc.push('>');
+				if tag == "script" {
+					doc.push_str("var x=1<2;<!--x--></script ");
+				} else if tag == "style" || tag == "textarea" || tag == "title" || tag == "xmp" {
+					doc.push_str("a&amp;b<c>\"d'");
+				} else if tag == "svg" {
+					doc.push_str("<![CDATA[raw<tag>&ent;]]><g/>");
+				} else if d % 2 == 0 {
+					doc.push_str("txt&copy;&#x20AC;<!--cm-->");
+				}
+			}
+			for d in (0..depth).rev() {
+				let tag = tags[((r1 >> (d % 32)) as usize + i + d) % tags.len()];
+				doc.push_str("</");
+				doc.push_str(tag);
+				doc.push('>');
+			}
+			if i % 4 == 0 {
+				let cut = ((r2 as usize) % (doc.len() + 1)).min(doc.len());
+				let mut safe = cut;
+				while safe > 0 && !doc.is_char_boundary(safe) {
+					safe -= 1;
+				}
+				doc.truncate(safe);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
