@@ -59,7 +59,7 @@ export function cssURLValue(url: string): string {
 
 const URL_TOKEN_RE =
 	/^url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^]*?))\s*\)$/i;
-const CSS_ESCAPE_RE = /\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|([^]))/g;
+const CSS_ESCAPE_RE = /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|([^]))/g;
 
 function unescapeCSS(_: string, hex?: string, char?: string): string {
 	if (hex === undefined) return char ?? '';

@@ -158,11 +158,11 @@ function resolveSafeUrlAndOrigin(
 		const fast = fastCanonicalOrigin(origin);
 		if (fast !== null) {
 			origin = fast;
-		} else {
+		} else if (origin !== 'null' && origin.indexOf(':') !== -1) {
 			try {
 				origin = new URL(origin).origin;
 			} catch {
-				// Keep non-URL origin tokens such as "null" verbatim.
+				// Keep non-URL origin tokens verbatim.
 			}
 		}
 	}
