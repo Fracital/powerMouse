@@ -5,9 +5,6 @@
 // until a page script accesses an API.
 
 import { encodeBase64 } from '../base64';
-
-const MEDIA_URL_NONCE = Math.random().toString(36).slice(2, 10);
-let mediaUrlSeq = 0;
 import {
 	createNotificationClass,
 	createReportingObserverClass,
@@ -93,6 +90,9 @@ import {
 	VirtualEventTarget,
 	type VirtualNode,
 } from './VirtualDOM';
+
+const MEDIA_URL_NONCE = Math.random().toString(36).slice(2, 10);
+let mediaUrlSeq = 0;
 
 export { VirtualHTMLMediaElement, VirtualHTMLVideoElement };
 
@@ -3447,7 +3447,10 @@ async function createVirtualImageBitmap(
 		srcPixels = image.data;
 	} else {
 		const like = image as ImageBitmapSourceLike;
-		srcWidth = Math.max(0, finiteTrunc(like.naturalWidth || like.width || 1, 1));
+		srcWidth = Math.max(
+			0,
+			finiteTrunc(like.naturalWidth || like.width || 1, 1),
+		);
 		srcHeight = Math.max(
 			0,
 			finiteTrunc(like.naturalHeight || like.height || 1, 1),
@@ -4246,11 +4249,54 @@ function isSupportedMseMime(mimeType: string): boolean {
 	if (!trimmed) return false;
 	const semiIdx = trimmed.indexOf(';');
 	const essence = (semiIdx === -1 ? trimmed : trimmed.slice(0, semiIdx)).trim();
-	const containerMatch = MSE_CONTAINER_MIME_RE.exec(essence);
-	if (!containerMatch) return false;
-
-	const kind = containerMatch[1].toLowerCase();
-	const subtype = containerMatch[2].toLowerCase();
+	let kind: string;
+	let subtype: string;
+	let lowerEssence: string;
+	switch (essence) {
+		case 'video/mp4':
+			kind = 'video';
+			subtype = 'mp4';
+			lowerEssence = essence;
+			break;
+		case 'video/webm':
+			kind = 'video';
+			subtype = 'webm';
+			lowerEssence = essence;
+			break;
+		case 'audio/mp4':
+			kind = 'audio';
+			subtype = 'mp4';
+			lowerEssence = essence;
+			break;
+		case 'audio/webm':
+			kind = 'audio';
+			subtype = 'webm';
+			lowerEssence = essence;
+			break;
+		case 'audio/mpeg':
+			kind = 'audio';
+			subtype = 'mpeg';
+			lowerEssence = essence;
+			break;
+		case 'audio/ogg':
+			kind = 'audio';
+			subtype = 'ogg';
+			lowerEssence = essence;
+			break;
+		case 'video/mp2t':
+			kind = 'video';
+			subtype = 'mp2t';
+			lowerEssence = essence;
+			break;
+		default: {
+			const containerMatch = MSE_CONTAINER_MIME_RE.exec(essence);
+			if (!containerMatch) return false;
+			kind = containerMatch[1].toLowerCase();
+			subtype = containerMatch[2].toLowerCase();
+			lowerEssence = `${kind}/${subtype}`;
+			break;
+		}
+	}
 	const requiresCodecs = isMseCodecRequiredContainer(subtype);
 	if (semiIdx === -1) {
 		return !requiresCodecs;
@@ -4347,7 +4393,6 @@ function isSupportedMseMime(mimeType: string): boolean {
 		if (Object.prototype.hasOwnProperty.call(hostMseCodecsMap, exactKey)) {
 			if (!hostMseCodecsMap[exactKey]) return false;
 		} else if (hostMseFamilySupport && parsedCodecs) {
-			const lowerEssence = essence.toLowerCase();
 			for (let i = 0; i < parsedCodecs.length; i++) {
 				const fam = mseCodecFamilyKey(lowerEssence, parsedCodecs[i]);
 				if (fam && hostMseFamilySupport.get(fam) === false) {
@@ -7867,7 +7912,9 @@ export function installWorkerGraphicsMediaApis(
 			}
 			pendingAudioDecodes.clear();
 			if (activeAudioContexts.size > 0) {
-				const ctxs = new Array<(typeof activeAudioContexts extends Set<infer T> ? T : never)>(activeAudioContexts.size);
+				const ctxs = new Array<
+					typeof activeAudioContexts extends Set<infer T> ? T : never
+				>(activeAudioContexts.size);
 				let idx = 0;
 				for (const ctx of activeAudioContexts) ctxs[idx++] = ctx;
 				for (let i = 0; i < ctxs.length; i++) {
@@ -7901,7 +7948,9 @@ export function installWorkerGraphicsMediaApis(
 			}
 			activeMediaSources.clear();
 			if (activeEventSources.size > 0) {
-				const sources = new Array<(typeof activeEventSources extends Set<infer T> ? T : never)>(activeEventSources.size);
+				const sources = new Array<
+					typeof activeEventSources extends Set<infer T> ? T : never
+				>(activeEventSources.size);
 				let idx = 0;
 				for (const es of activeEventSources) sources[idx++] = es;
 				for (let i = 0; i < sources.length; i++) {
