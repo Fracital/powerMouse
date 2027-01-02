@@ -2108,18 +2108,26 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		 * copy in a document no worker controls): it stands at the marker's
 		 * place too.
 		 */
-		const visibleNames = (names: string[]): string[] => {
+		const visibleNames = (names: string[], owner?: Element): string[] => {
 			const result: string[] = [];
 			const prefix = markerPrefix();
 			for (let index = 0; index < names.length; index++) {
 				const name = names[index];
 				if (!isMarker(name)) {
 					const marker = names.indexOf(`${prefix}${name}`);
-					if (marker === -1 || marker > index) result.push(name);
+					if (
+						(marker === -1 || marker > index) &&
+						(!owner || !isHidden(owner, name))
+					)
+						result.push(name);
 				} else {
 					const bare = name.slice(prefix.length);
 					const base = names.indexOf(bare);
-					if (base === -1 || base > index) result.push(bare);
+					if (
+						(base === -1 || base > index) &&
+						(!owner || !isHidden(owner, bare))
+					)
+						result.push(bare);
 				}
 			}
 			return result;
@@ -2159,8 +2167,14 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 						}
 					}
 					if (!anyHidden) return names;
+					const filtered: string[] = [];
+					for (let i = 0; i < names.length; i++) {
+						const name = names[i];
+						if (!isHidden(that, name)) filtered.push(name);
+					}
+					return filtered;
 				}
-				return visibleNames(names).filter((name) => !isHidden(that, name));
+				return visibleNames(names, that);
 			},
 		);
 

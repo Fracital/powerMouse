@@ -928,17 +928,18 @@ export default class MutationObserverModule extends Module<DocumentClient> {
 							}
 						}
 					} else {
-						const names = Array.from(filter, String);
-						const n = names.length;
-						expanded = new Array(n * 2);
+						expanded = [];
+						for (const raw of filter) {
+							expanded.push(String(raw));
+						}
+						const n = expanded.length;
+						expanded.length = n * 2;
 						for (let i = 0; i < n; i++) {
-							const name = names[i];
-							expanded[i] = name;
-							expanded[n + i] = prefix + name;
+							expanded[n + i] = prefix + expanded[i];
 						}
 						if (obfFn) {
 							for (let i = 0; i < n; i++) {
-								const name = names[i];
+								const name = expanded[i];
 								const obf = obfFn(name);
 								if (obf !== name) expanded.push(obf);
 							}

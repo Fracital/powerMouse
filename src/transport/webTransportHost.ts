@@ -440,9 +440,9 @@ function serveSession(session: WtSession, port: MessagePort) {
 		const message: WebTransportMessage = {
 			t: 'e',
 			id,
-			...(write ? { w: true } : {}),
-			...(code === undefined ? {} : { code }),
 		};
+		if (write) message.w = true;
+		if (code !== undefined) message.code = code;
 		if (!stopMayCome) return void post(message);
 		const posted = after().then(() => {
 			late.delete(posted);
@@ -580,7 +580,9 @@ function serveSession(session: WtSession, port: MessagePort) {
 			if (handle === undefined || over) return;
 			const id = --incoming;
 			track(id, Promise.resolve(handle), uni ? 'r' : 'rw');
-			post({ t: 'i', id, ...(uni ? { uni } : {}) });
+			const msg: WebTransportMessage = { t: 'i', id };
+			if (uni) msg.uni = uni;
+			post(msg);
 			if (!uni) watchStop(id, handle);
 			ends.set(id, receive(id, handle));
 		}
