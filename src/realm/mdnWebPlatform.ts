@@ -3421,7 +3421,7 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 		if (this.#readyState < 2) return null;
 		const strName = typeof name === 'string' ? name : String(name);
 		const len = strName.length;
-		if (len === 10 || len === 11) {
+		if ((len === 10 || len === 11) && (strName.charCodeAt(0) | 32) === 115) {
 			const lower = strName.toLowerCase();
 			if (lower === 'set-cookie' || lower === 'set-cookie2') {
 				return null;

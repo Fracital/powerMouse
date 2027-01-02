@@ -7689,6 +7689,38 @@ const SVG_UNIT_BY_SUFFIX: Record<string, number> = {
 	pc: 10,
 };
 
+function svgUnitFromSuffix(rawSuffix: string): number {
+	switch (rawSuffix) {
+		case '':
+			return 1;
+		case '%':
+			return 2;
+		case 'em':
+			return 3;
+		case 'ex':
+			return 4;
+		case 'px':
+			return 5;
+		case 'cm':
+			return 6;
+		case 'mm':
+			return 7;
+		case 'in':
+			return 8;
+		case 'pt':
+			return 9;
+		case 'pc':
+			return 10;
+	}
+	if (rawSuffix.length === 2) {
+		const low = rawSuffix.toLowerCase();
+		if (Object.prototype.hasOwnProperty.call(SVG_UNIT_BY_SUFFIX, low)) {
+			return SVG_UNIT_BY_SUFFIX[low];
+		}
+	}
+	return 1;
+}
+
 export class VirtualSVGLength {
 	get [Symbol.toStringTag](): string {
 		return 'SVGLength';
@@ -7754,16 +7786,9 @@ export class VirtualSVGLength {
 		}
 		this._valueInSpecifiedUnits = n;
 		const rawSuffix = m[2];
-		if (!rawSuffix) {
-			this._unitType = VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
-		} else {
-			this._unitType =
-				(Object.prototype.hasOwnProperty.call(SVG_UNIT_BY_SUFFIX, rawSuffix)
-					? SVG_UNIT_BY_SUFFIX[rawSuffix]
-					: undefined) ??
-				SVG_UNIT_BY_SUFFIX[rawSuffix.toLowerCase()] ??
-				VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
-		}
+		this._unitType = rawSuffix
+			? svgUnitFromSuffix(rawSuffix)
+			: VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
 	}
 
 	private _notify(): void {
@@ -7830,16 +7855,9 @@ export class VirtualSVGLength {
 		}
 		this._valueInSpecifiedUnits = n;
 		const rawSuffix = m[2];
-		if (!rawSuffix) {
-			this._unitType = VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
-		} else {
-			this._unitType =
-				(Object.prototype.hasOwnProperty.call(SVG_UNIT_BY_SUFFIX, rawSuffix)
-					? SVG_UNIT_BY_SUFFIX[rawSuffix]
-					: undefined) ??
-				SVG_UNIT_BY_SUFFIX[rawSuffix.toLowerCase()] ??
-				VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
-		}
+		this._unitType = rawSuffix
+			? svgUnitFromSuffix(rawSuffix)
+			: VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
 		this._notify();
 	}
 

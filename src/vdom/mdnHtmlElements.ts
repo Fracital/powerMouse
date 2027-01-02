@@ -4162,14 +4162,27 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 	_requestSubmit(submitter?: VirtualHTMLElement | null, trusted = false): void {
 		let skipValidation = this.noValidate;
 		if (submitter !== undefined && submitter !== null) {
-			const subType = (
-				submitter.getAttribute('type') ??
-				(submitter.localName === 'button' ? 'submit' : 'text')
-			).toLowerCase();
-			const isSubmitButton =
-				(submitter.localName === 'button' && isButtonSubmitType(submitter)) ||
-				(submitter.localName === 'input' &&
-					(subType === 'submit' || subType === 'image'));
+			let isSubmitButton = false;
+			const subLocal = submitter.localName;
+			if (subLocal === 'button') {
+				isSubmitButton = isButtonSubmitType(submitter);
+			} else if (subLocal === 'input') {
+				const rawType = submitter.getAttribute('type');
+				if (rawType) {
+					const tlen = rawType.length;
+					if (tlen === 6) {
+						isSubmitButton =
+							rawType === 'submit' ||
+							((rawType.charCodeAt(0) | 32) === 115 &&
+								rawType.toLowerCase() === 'submit');
+					} else if (tlen === 5) {
+						isSubmitButton =
+							rawType === 'image' ||
+							((rawType.charCodeAt(0) | 32) === 105 &&
+								rawType.toLowerCase() === 'image');
+					}
+				}
+			}
 			if (!isSubmitButton) {
 				throw new TypeError('The specified element is not a submit button.');
 			}
@@ -4724,9 +4737,11 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 	}
 
 	get shadowRootMode(): string {
-		const raw = (this.getAttribute('shadowrootmode') ?? '')
-			.trim()
-			.toLowerCase();
+		const attr = this.getAttribute('shadowrootmode');
+		if (!attr || attr.length < 4) return '';
+		if (attr === 'open') return 'open';
+		if (attr === 'closed') return 'closed';
+		const raw = attr.trim().toLowerCase();
 		return raw === 'open' || raw === 'closed' ? raw : '';
 	}
 
@@ -4893,10 +4908,14 @@ export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
 	}
 
 	get loading(): string {
-		const raw = (
-			this._getAttributeInternal('loading') ?? 'eager'
-		).toLowerCase();
-		return raw === 'lazy' ? 'lazy' : 'eager';
+		const attr = this._getAttributeInternal('loading');
+		if (!attr || attr === 'eager') return 'eager';
+		if (attr === 'lazy') return 'lazy';
+		return attr.length === 4 &&
+			(attr.charCodeAt(0) | 32) === 108 &&
+			attr.toLowerCase() === 'lazy'
+			? 'lazy'
+			: 'eager';
 	}
 
 	set loading(value: string) {
