@@ -63,6 +63,7 @@ function parseContext(
 	if (OPAQUE_CONTEXT.test(text)) return { frame: 'null', top: text };
 	const split = text.indexOf('^');
 	const frame = split === -1 ? text : text.slice(0, split);
+	if (frame.indexOf(':') === -1) return null;
 	try {
 		const origin = new URL(frame);
 		if (

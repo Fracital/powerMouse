@@ -230,8 +230,18 @@ function isDisplayNone(raw: string): boolean {
 	let s = 0;
 	let e = raw.length;
 	if (e < 4) return false;
-	while (s < e && raw.charCodeAt(s) <= 32) s++;
-	while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+	while (
+		s < e &&
+		(raw.charCodeAt(s) === 32 ||
+			(raw.charCodeAt(s) >= 9 && raw.charCodeAt(s) <= 13))
+	)
+		s++;
+	while (
+		e > s &&
+		(raw.charCodeAt(e - 1) === 32 ||
+			(raw.charCodeAt(e - 1) >= 9 && raw.charCodeAt(e - 1) <= 13))
+	)
+		e--;
 	if (
 		(s < raw.length && raw.charCodeAt(s) > 127) ||
 		(e > 0 && raw.charCodeAt(e - 1) > 127)
@@ -651,16 +661,21 @@ export function serializeFormSubmission(
 	if (method === 'get') {
 		const qs = encodeFormUrlEncoded(entries);
 		let finalUrl = actionUrl;
-		try {
-			const parsed = new URL(actionUrl);
-			parsed.search = qs ? `?${qs}` : '';
-			finalUrl = parsed.href;
-		} catch {
-			if (qs) {
-				const qIdx = actionUrl.indexOf('?');
-				const stripped = qIdx >= 0 ? actionUrl.slice(0, qIdx) : actionUrl;
-				finalUrl = `${stripped}?${qs}`;
+		let parsedOk = false;
+		if (actionUrl.indexOf(':') !== -1) {
+			try {
+				const parsed = new URL(actionUrl);
+				parsed.search = qs ? `?${qs}` : '';
+				finalUrl = parsed.href;
+				parsedOk = true;
+			} catch {
+				// Fallback below for malformed URLs.
 			}
+		}
+		if (!parsedOk && qs) {
+			const qIdx = actionUrl.indexOf('?');
+			const stripped = qIdx >= 0 ? actionUrl.slice(0, qIdx) : actionUrl;
+			finalUrl = `${stripped}?${qs}`;
 		}
 		return {
 			actionUrl,

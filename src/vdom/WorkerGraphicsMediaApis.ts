@@ -3997,22 +3997,124 @@ let hostMseCodecsMap: Record<string, boolean> | null = null;
 let hostMseFamilySupport: Map<string, boolean> | null = null;
 
 function mseCodecFamilyKey(essence: string, codec: string): string | null {
-	const c = codec.trim().toLowerCase();
-	if (essence === 'video/mp4') {
-		if (c.startsWith('avc1') || c.startsWith('avc3') || c === 'h264') {
-			return 'video/mp4:avc1';
+	let s = 0;
+	let e = codec.length;
+	while (
+		s < e &&
+		(codec.charCodeAt(s) === 32 ||
+			(codec.charCodeAt(s) >= 9 && codec.charCodeAt(s) <= 13))
+	)
+		s++;
+	while (
+		e > s &&
+		(codec.charCodeAt(e - 1) === 32 ||
+			(codec.charCodeAt(e - 1) >= 9 && codec.charCodeAt(e - 1) <= 13))
+	)
+		e--;
+	if (s === e) return null;
+	if (codec.charCodeAt(s) > 127 || codec.charCodeAt(e - 1) > 127) {
+		const c = codec.trim().toLowerCase();
+		if (essence === 'video/mp4') {
+			if (c.startsWith('avc1') || c.startsWith('avc3') || c === 'h264') {
+				return 'video/mp4:avc1';
+			}
+			if (c.startsWith('av01') || c.startsWith('av1')) return 'video/mp4:av01';
+			if (c.startsWith('vp09') || c.startsWith('vp9')) return 'video/mp4:vp9';
+		} else if (essence === 'video/webm') {
+			if (c.startsWith('vp09') || c.startsWith('vp9')) return 'video/webm:vp9';
+			if (c.startsWith('vp8')) return 'video/webm:vp8';
+			if (c.startsWith('av01') || c.startsWith('av1')) return 'video/webm:av01';
+		} else if (essence === 'audio/mp4') {
+			if (c.startsWith('mp4a') || c === 'aac') return 'audio/mp4:mp4a';
+		} else if (essence === 'audio/webm') {
+			if (c === 'opus') return 'audio/webm:opus';
+			if (c === 'vorbis') return 'audio/webm:vorbis';
 		}
-		if (c.startsWith('av01') || c.startsWith('av1')) return 'video/mp4:av01';
-		if (c.startsWith('vp09') || c.startsWith('vp9')) return 'video/mp4:vp9';
+		return null;
+	}
+	const len = e - s;
+	if (len < 3) return null;
+	const c0 = codec.charCodeAt(s) | 32;
+	const c1 = codec.charCodeAt(s + 1) | 32;
+	const c2 = codec.charCodeAt(s + 2) | 32;
+	if (essence === 'video/mp4') {
+		if (c0 === 97 && c1 === 118) {
+			if (
+				len >= 4 &&
+				c2 === 99 &&
+				(codec.charCodeAt(s + 3) === 49 || codec.charCodeAt(s + 3) === 51)
+			) {
+				return 'video/mp4:avc1';
+			}
+			if (
+				c2 === 49 ||
+				(len >= 4 && c2 === 48 && codec.charCodeAt(s + 3) === 49)
+			) {
+				return 'video/mp4:av01';
+			}
+		} else if (c0 === 104 && len === 4) {
+			if (c1 === 50 && c2 === 54 && codec.charCodeAt(s + 3) === 52) {
+				return 'video/mp4:avc1';
+			}
+		} else if (c0 === 118 && c1 === 112) {
+			if (
+				c2 === 57 ||
+				(len >= 4 && c2 === 48 && codec.charCodeAt(s + 3) === 57)
+			) {
+				return 'video/mp4:vp9';
+			}
+		}
 	} else if (essence === 'video/webm') {
-		if (c.startsWith('vp09') || c.startsWith('vp9')) return 'video/webm:vp9';
-		if (c.startsWith('vp8')) return 'video/webm:vp8';
-		if (c.startsWith('av01') || c.startsWith('av1')) return 'video/webm:av01';
+		if (c0 === 118 && c1 === 112) {
+			if (
+				c2 === 57 ||
+				(len >= 4 && c2 === 48 && codec.charCodeAt(s + 3) === 57)
+			) {
+				return 'video/webm:vp9';
+			}
+			if (c2 === 56) return 'video/webm:vp8';
+		} else if (c0 === 97 && c1 === 118) {
+			if (
+				c2 === 49 ||
+				(len >= 4 && c2 === 48 && codec.charCodeAt(s + 3) === 49)
+			) {
+				return 'video/webm:av01';
+			}
+		}
 	} else if (essence === 'audio/mp4') {
-		if (c.startsWith('mp4a') || c === 'aac') return 'audio/mp4:mp4a';
+		if (
+			len >= 4 &&
+			c0 === 109 &&
+			c1 === 112 &&
+			c2 === 52 &&
+			(codec.charCodeAt(s + 3) | 32) === 97
+		) {
+			return 'audio/mp4:mp4a';
+		}
+		if (len === 3 && c0 === 97 && c1 === 97 && c2 === 99) {
+			return 'audio/mp4:mp4a';
+		}
 	} else if (essence === 'audio/webm') {
-		if (c === 'opus') return 'audio/webm:opus';
-		if (c === 'vorbis') return 'audio/webm:vorbis';
+		if (
+			len === 4 &&
+			c0 === 111 &&
+			c1 === 112 &&
+			c2 === 117 &&
+			(codec.charCodeAt(s + 3) | 32) === 115
+		) {
+			return 'audio/webm:opus';
+		}
+		if (
+			len === 6 &&
+			c0 === 118 &&
+			c1 === 111 &&
+			c2 === 114 &&
+			(codec.charCodeAt(s + 3) | 32) === 98 &&
+			(codec.charCodeAt(s + 4) | 32) === 105 &&
+			(codec.charCodeAt(s + 5) | 32) === 115
+		) {
+			return 'audio/webm:vorbis';
+		}
 	}
 	return null;
 }

@@ -220,12 +220,27 @@ export function warningsOf(manifest: Record<string, unknown>) {
 
 /** a name as Chrome's dialogs show it: 75 characters at most (ui_util.cc) */
 function shown(name: string): string {
-	if (name.length <= 75) return name;
-	const chars = [...name];
-	if (chars.length <= 75) return name;
-	let out = '';
-	for (let i = 0; i < 74; i++) out += chars[i];
-	return `${out}…`;
+	const len = name.length;
+	if (len <= 75) return name;
+	let count = 0;
+	let cut = 0;
+	let i = 0;
+	while (i < len) {
+		const c = name.charCodeAt(i);
+		const step =
+			c >= 0xd800 &&
+			c <= 0xdbff &&
+			i + 1 < len &&
+			name.charCodeAt(i + 1) >= 0xdc00 &&
+			name.charCodeAt(i + 1) <= 0xdfff
+				? 2
+				: 1;
+		count++;
+		if (count === 74) cut = i + step;
+		if (count > 75) return `${name.slice(0, cut)}…`;
+		i += step;
+	}
+	return name;
 }
 
 // ---- installs --------------------------------------------------------------
