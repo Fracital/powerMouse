@@ -247,27 +247,66 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Bytes(vec![fill; size]))
 		}
 		"concat" => {
+			let limit = args.get(1).and_then(|v| match v {
+				JsVal::Number(n) => Some((*n).max(0.0) as usize),
+				_ => None,
+			});
 			let mut out = Vec::new();
 			if let Some(JsVal::Array(list)) = args.first() {
+				let mut total: usize = 0;
 				for item in list {
-					out.extend_from_slice(&item.as_bytes());
+					let len = match item {
+						JsVal::Bytes(b) => b.len(),
+						JsVal::Str(s) => s.len(),
+						JsVal::Array(items) => items.len(),
+						JsVal::Undefined | JsVal::Null => 0,
+						JsVal::Number(_) | JsVal::Bool(_) => 1,
+						_ => item.as_bytes().len(),
+					};
+					total = total.saturating_add(len);
 				}
-			}
-			if let Some(JsVal::Number(n)) = args.get(1) {
-				out.truncate((*n).max(0.0) as usize);
+				if let Some(max) = limit {
+					total = total.min(max);
+				}
+				out.reserve(total);
+				for item in list {
+					if out.len() >= total {
+						break;
+					}
+					let rem = total - out.len();
+					match item {
+						JsVal::Bytes(b) => {
+							let n = b.len().min(rem);
+							out.extend_from_slice(&b[..n]);
+						}
+						JsVal::Str(s) => {
+							let bytes = s.as_bytes();
+							let n = bytes.len().min(rem);
+							out.extend_from_slice(&bytes[..n]);
+						}
+						_ => {
+							let bytes = item.as_bytes();
+							let n = bytes.len().min(rem);
+							out.extend_from_slice(&bytes[..n]);
+						}
+					}
+				}
 			}
 			Ok(JsVal::Bytes(out))
 		}
 		"byteLength" => {
-			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
 			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "utf8".to_owned());
-			Ok(JsVal::Number(byte_length(&v, &enc) as f64))
+			let len = match args.first() {
+				Some(v) => byte_length(v, &enc),
+				None => 0,
+			};
+			Ok(JsVal::Number(len as f64))
 		}
 		"isBuffer" => Ok(JsVal::Bool(matches!(args.first(), Some(JsVal::Bytes(_))))),
 		"compare" => {
-			let a = args.first().map(JsVal::as_bytes).unwrap_or_default();
-			let b = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
-			let ord = match a.cmp(&b) {
+			let a = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
+			let b = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
+			let ord = match a.as_ref().cmp(b.as_ref()) {
 				std::cmp::Ordering::Less => -1.0,
 				std::cmp::Ordering::Equal => 0.0,
 				std::cmp::Ordering::Greater => 1.0,
@@ -275,17 +314,17 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Number(ord))
 		}
 		"toString" => {
-			let bytes = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let bytes = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "utf8".to_owned());
 			Ok(decode_bytes(&bytes, &enc))
 		}
 		"equals" => {
-			let a = args.first().map(JsVal::as_bytes).unwrap_or_default();
-			let b = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
-			Ok(JsVal::Bool(a == b))
+			let a = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
+			let b = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
+			Ok(JsVal::Bool(a.as_ref() == b.as_ref()))
 		}
 		"slice" | "subarray" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let len = b.len() as i64;
 			let start = args.get(1).map(JsVal::as_i64).unwrap_or(0);
 			let end = args.get(2).map(JsVal::as_i64).unwrap_or(len);
@@ -294,14 +333,14 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Bytes(if s < e { b[s..e].to_vec() } else { Vec::new() }))
 		}
 		"indexOf" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
-			let n = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
+			let n = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			let off = args.get(2).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			Ok(JsVal::Number(index_of(&b, &n, off) as f64))
 		}
 		"includes" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
-			let n = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
+			let n = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			Ok(JsVal::Bool(index_of(&b, &n, 0) >= 0))
 		}
 		"swap16" => {
@@ -315,38 +354,38 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Bytes(b))
 		}
 		"readUInt8" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			let v = *b.get(off).ok_or_else(|| "RangeError: Index out of range".to_owned())?;
 			Ok(JsVal::Number(v as f64))
 		}
 		"readUInt16LE" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			Ok(JsVal::Number(read_uint16_le(&b, off)? as f64))
 		}
 		"readUInt16BE" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			Ok(JsVal::Number(read_uint16_be(&b, off)? as f64))
 		}
 		"readUInt32LE" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			Ok(JsVal::Number(read_uint32_le(&b, off)? as f64))
 		}
 		"readUInt32BE" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			Ok(JsVal::Number(read_uint32_be(&b, off)? as f64))
 		}
 		"readFloatLE" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			Ok(JsVal::Number(read_float_le(&b, off)? as f64))
 		}
 		"readFloatBE" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			Ok(JsVal::Number(read_float_be(&b, off)? as f64))
 		}

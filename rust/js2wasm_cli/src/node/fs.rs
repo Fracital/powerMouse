@@ -421,13 +421,13 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"writeFileSync" | "writeFile" => {
 			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let data = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let data = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			write_file_sync(&p, &data)?;
 			Ok(JsVal::Undefined)
 		}
 		"appendFileSync" | "appendFile" => {
 			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let data = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let data = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			append_file_sync(&p, &data)?;
 			Ok(JsVal::Undefined)
 		}
@@ -535,7 +535,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"writeSync" => {
 			let fd = args.first().map(JsVal::as_i64).unwrap_or(-1) as i32;
-			let data = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let data = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			let pos = args.get(2).and_then(|v| match v {
 				JsVal::Number(n) if *n >= 0.0 => Some(*n as u64),
 				_ => None,

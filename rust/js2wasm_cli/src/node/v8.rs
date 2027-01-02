@@ -132,7 +132,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Bytes(serialize(&v)))
 		}
 		"deserialize" => {
-			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
+			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 			deserialize(&b)
 		}
 		"setFlagsFromString" => {

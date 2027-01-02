@@ -118,7 +118,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"send" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let msg = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let msg = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			let target = args.get(2).map(JsVal::as_str_lossy).unwrap_or_default();
 			Ok(JsVal::Number(send_to(id, &msg, &target)? as f64))
 		}

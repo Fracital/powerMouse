@@ -90,7 +90,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 	if method == "constants" {
 		return Ok(constants());
 	}
-	let input = args.first().map(JsVal::as_bytes).unwrap_or_default();
+	let input = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
 	let out = match method {
 		"gzipSync" | "gzip" | "createGzip" => gzip_sync(&input)?,
 		"gunzipSync" | "gunzip" | "createGunzip" => gunzip_sync(&input)?,

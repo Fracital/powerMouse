@@ -153,6 +153,15 @@ impl JsVal {
 		}
 	}
 
+	pub fn borrow_bytes(&self) -> std::borrow::Cow<'_, [u8]> {
+		match self {
+			Self::Bytes(b) => std::borrow::Cow::Borrowed(b.as_slice()),
+			Self::Str(s) => std::borrow::Cow::Borrowed(s.as_bytes()),
+			Self::Undefined | Self::Null => std::borrow::Cow::Borrowed(&[]),
+			_ => std::borrow::Cow::Owned(self.as_bytes()),
+		}
+	}
+
 	pub fn as_f64(&self) -> f64 {
 		match self {
 			Self::Undefined => f64::NAN,

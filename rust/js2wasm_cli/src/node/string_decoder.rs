@@ -28,7 +28,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"write" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let chunk = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let chunk = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			let mut s = store().lock().unwrap();
 			let buf = s.buffers.entry(id).or_default();
 			buf.extend_from_slice(&chunk);
@@ -56,7 +56,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let mut s = store().lock().unwrap();
 			let buf = s.buffers.entry(id).or_default();
 			if let Some(extra) = args.get(1) {
-				buf.extend_from_slice(&extra.as_bytes());
+				buf.extend_from_slice(&extra.borrow_bytes());
 			}
 			let out = match std::str::from_utf8(buf) {
 				Ok(valid) => valid.to_owned(),
