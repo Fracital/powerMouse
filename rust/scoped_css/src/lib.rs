@@ -27800,4 +27800,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4117_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4117_4117;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4117:popover-open { z-index: 10; position: fixed; }",
+            "@media (height >= 40rem) { .b4117 { background: url(\"https://cdn.example/4117.png\"); } }",
+            "@keyframes kf4117 { from { opacity: 0.25; } to { opacity: 0.95; } }",
+            "@layer tokens { .c4117::before { content: \"\\0520\\2ab0\"; } }",
+            "/* unclosed comment 4117",
+            ".eof4117 { background: url('eof4117",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4117-{i} {{ inset: 0;")
+            } else {
+                format!("{r1} {r2} .w4117-{i} {{ overflow: hidden; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
