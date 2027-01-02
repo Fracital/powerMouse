@@ -973,10 +973,11 @@ async function openSession(
 
 /** the u32 LE at `at` */
 const u32 = (bytes: Uint8Array, at: number) =>
-	bytes[at] |
-	(bytes[at + 1] << 8) |
-	(bytes[at + 2] << 16) |
-	(bytes[at + 3] * 2 ** 24);
+	(bytes[at] |
+		(bytes[at + 1] << 8) |
+		(bytes[at + 2] << 16) |
+		(bytes[at + 3] << 24)) >>>
+	0;
 /** a packet's stream id (u32 LE after its type) */
 const streamOf = (packet: Uint8Array) => u32(packet, 1);
 

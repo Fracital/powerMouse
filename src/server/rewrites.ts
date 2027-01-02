@@ -881,29 +881,25 @@ interface RedirectHop {
 }
 
 /** the destinations and modes a LOAD_HEADER may name: a page's subresource loads, never a navigation */
-const LOAD_DESTINATION_SET = new Set([
-	'image',
-	'script',
-	'style',
-	'font',
-	'audio',
-	'video',
-	'track',
-	// an <embed>'s or <object>'s resource, which the inject loads as a copy
-	'embed',
-	'object',
-	// a FedCM endpoint (config, accounts, client metadata, token, disconnect),
-	// which the Credentials inject fetches through the proxy in the browser's
-	// place; the destination makes Sec-Fetch-Dest: webidentity go to the IdP
-	// (src/inject/dom/modules/Credentials.ts)
-	'webidentity',
-	// a violation's report to the page's policy's report-uri, which the
-	// inject sends in the browser's place (src/inject/dom/violationDelivery.ts)
-	'report',
-	// and one to its report-to endpoint, which the inject hands to this
-	// worker to deliver (reportUploads.ts): never forwarded as it is
-	'reports',
-]);
+function isLoadDestination(destination: string): boolean {
+	switch (destination) {
+		case 'image':
+		case 'script':
+		case 'style':
+		case 'font':
+		case 'audio':
+		case 'video':
+		case 'track':
+		case 'embed':
+		case 'object':
+		case 'webidentity':
+		case 'report':
+		case 'reports':
+			return true;
+		default:
+			return false;
+	}
+}
 // (`same-origin`: an SVG <use>'s external document, which Chrome loads as
 // an image of the document's own origin only)
 /**
@@ -973,7 +969,7 @@ function loadOf(
 		i++;
 	}
 	const mode = s.slice(modeStart);
-	if (!LOAD_DESTINATION_SET.has(destination)) return null;
+	if (!isLoadDestination(destination)) return null;
 	if (
 		mode !== 'no-cors' &&
 		mode !== 'cors' &&
@@ -7243,37 +7239,44 @@ function keepRepeat(
  * nothing of the request it was made from reaches a later one, and one
  * that differs from a new response only in these is the same to the page
  */
-const UNACTED_HEADERS = new Set([
-	'age',
-	'akamai-grn',
-	'alt-svc',
-	'connection',
-	'date',
-	'etag',
-	'expires',
-	'keep-alive',
-	'last-modified',
-	'nel',
-	'report-to',
-	'reporting-endpoints',
-	'request-id',
-	'server',
-	'traceparent',
-	'tracestate',
-	'via',
-]);
+function isUnactedHeader(name: string): boolean {
+	switch (name) {
+		case 'age':
+		case 'akamai-grn':
+		case 'alt-svc':
+		case 'connection':
+		case 'date':
+		case 'etag':
+		case 'expires':
+		case 'keep-alive':
+		case 'last-modified':
+		case 'nel':
+		case 'report-to':
+		case 'reporting-endpoints':
+		case 'request-id':
+		case 'server':
+		case 'traceparent':
+		case 'tracestate':
+		case 'via':
+			return true;
+		default:
+			return false;
+	}
+}
 /** the x- headers a browser (or the inject: the worker's own) does act on */
-const ACTED_X_HEADERS = new Set([
-	RESPONSE_TYPE_HEADER,
-	'x-content-type-options',
-	'x-frame-options',
-	'x-sourcemap',
-	'x-xss-protection',
-]);
-const actedOn = (name: string) =>
-	!UNACTED_HEADERS.has(name) &&
-	!name.startsWith('cf-') &&
-	(!name.startsWith('x-') || ACTED_X_HEADERS.has(name));
+const isActedXHeader = (name: string): boolean =>
+	name === RESPONSE_TYPE_HEADER ||
+	name === 'x-content-type-options' ||
+	name === 'x-frame-options' ||
+	name === 'x-sourcemap' ||
+	name === 'x-xss-protection';
+const actedOn = (name: string): boolean => {
+	if (isUnactedHeader(name)) return false;
+	const c0 = name.charCodeAt(0);
+	if (c0 === 99 && name.startsWith('cf-')) return false;
+	if (c0 === 120 && name.startsWith('x-')) return isActedXHeader(name);
+	return true;
+};
 /** the worker's own Server-Timing marks, which the inject reads */
 const WORKER_DIRECTIVE_SET = new Set(WORKER_DIRECTIVES);
 const isOwnMark = (metric: string): boolean =>
@@ -7462,12 +7465,11 @@ function documentSizes(
 }
 
 /** what the forward sets itself on a rewritten body, whatever the origin said */
-const FORWARD_HEADERS = new Set([
-	'age',
-	'cache-control',
-	'content-length',
-	'expires',
-]);
+const isForwardHeader = (name: string): boolean =>
+	name === 'age' ||
+	name === 'cache-control' ||
+	name === 'content-length' ||
+	name === 'expires';
 
 function ownTiming(headers: Headers): string {
 	const serverTiming = headers.get('server-timing');
@@ -7494,7 +7496,7 @@ function sameServedHeaders(kept: Headers, fresh: Headers): boolean {
 	const a = kept.entries();
 	const b = fresh.entries();
 	const skip = (name: string) =>
-		name === 'server-timing' || FORWARD_HEADERS.has(name) || !actedOn(name);
+		name === 'server-timing' || isForwardHeader(name) || !actedOn(name);
 	for (;;) {
 		let na = a.next();
 		while (!na.done && skip(na.value[0])) na = a.next();
@@ -11148,18 +11150,17 @@ export function registerRewrites(
 }
 
 /** the request headers that are STomp's own, never a page's */
-const OWN_HEADERS = new Set([
-	ABORT_HEADER,
-	LOAD_HEADER,
-	OPAQUE_HEADER,
-	CREDENTIALS_HEADER,
-	PREFLIGHT_HEADER,
-]);
+const isOwnHeader = (name: string): boolean =>
+	name === ABORT_HEADER ||
+	name === LOAD_HEADER ||
+	name === OPAQUE_HEADER ||
+	name === CREDENTIALS_HEADER ||
+	name === PREFLIGHT_HEADER;
 
 function stripOwnHeaders(headers: Headers): [string, string][] {
 	const out: [string, string][] = [];
 	for (const entry of headers) {
-		if (!OWN_HEADERS.has(entry[0])) out.push(entry);
+		if (!isOwnHeader(entry[0])) out.push(entry);
 	}
 	return out;
 }

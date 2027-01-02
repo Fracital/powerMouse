@@ -754,24 +754,29 @@ function toWireTarget(
 	return target;
 }
 
-const CLASSIC_JS_MIME_TYPES = new Set([
-	'text/javascript',
-	'application/javascript',
-	'application/ecmascript',
-	'application/x-ecmascript',
-	'application/x-javascript',
-	'text/ecmascript',
-	'text/javascript1.0',
-	'text/javascript1.1',
-	'text/javascript1.2',
-	'text/javascript1.3',
-	'text/javascript1.4',
-	'text/javascript1.5',
-	'text/jscript',
-	'text/livescript',
-	'text/x-ecmascript',
-	'text/x-javascript',
-]);
+function isClassicJsMime(mime: string): boolean {
+	switch (mime) {
+		case 'text/javascript':
+		case 'application/javascript':
+		case 'application/ecmascript':
+		case 'application/x-ecmascript':
+		case 'application/x-javascript':
+		case 'text/ecmascript':
+		case 'text/javascript1.0':
+		case 'text/javascript1.1':
+		case 'text/javascript1.2':
+		case 'text/javascript1.3':
+		case 'text/javascript1.4':
+		case 'text/javascript1.5':
+		case 'text/jscript':
+		case 'text/livescript':
+		case 'text/x-ecmascript':
+		case 'text/x-javascript':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function stripMimeParams(trimmed: string): string {
 	const semi = trimmed.indexOf(';');
@@ -782,7 +787,7 @@ function isExecutableScriptType(typeAttr: string | null): boolean {
 	if (typeAttr === null) return true;
 	const trimmed = typeAttr.trim().toLowerCase();
 	if (!trimmed) return true;
-	return CLASSIC_JS_MIME_TYPES.has(stripMimeParams(trimmed));
+	return isClassicJsMime(stripMimeParams(trimmed));
 }
 
 function isModuleScriptType(typeAttr: string | null): boolean {
@@ -4943,19 +4948,24 @@ function isMouseEventType(type: string): boolean {
 	);
 }
 
-const POINTER_EVENT_TYPES = new Set([
-	'pointerdown',
-	'pointerup',
-	'pointermove',
-	'pointerrawupdate',
-	'pointerover',
-	'pointerout',
-	'pointerenter',
-	'pointerleave',
-	'pointercancel',
-	'gotpointercapture',
-	'lostpointercapture',
-]);
+function isPointerEventType(type: string): boolean {
+	switch (type) {
+		case 'pointerdown':
+		case 'pointerup':
+		case 'pointermove':
+		case 'pointerrawupdate':
+		case 'pointerover':
+		case 'pointerout':
+		case 'pointerenter':
+		case 'pointerleave':
+		case 'pointercancel':
+		case 'gotpointercapture':
+		case 'lostpointercapture':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const isKeyEventType = (type: string): boolean =>
 	type === 'keydown' || type === 'keyup' || type === 'keypress';
@@ -5060,7 +5070,7 @@ function buildTrustedDomEvent(
 			deltaZ: typeof ev.deltaZ === 'number' ? ev.deltaZ : undefined,
 			deltaMode: typeof ev.deltaMode === 'number' ? ev.deltaMode : undefined,
 		});
-	} else if (POINTER_EVENT_TYPES.has(type)) {
+	} else if (isPointerEventType(type)) {
 		event = new VirtualPointerEvent(type, {
 			bubbles,
 			cancelable,
