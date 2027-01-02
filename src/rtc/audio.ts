@@ -311,9 +311,15 @@ export class AudioSender {
 	/** the payload to send: the first the section negotiated that can be encoded here */
 	configure(payloads: Payload[]) {
 		const payload =
-			payloads.find((candidate) =>
-				['opus', 'g722', 'pcmu', 'pcma'].includes(candidate.name.toLowerCase()),
-			) ?? null;
+			payloads.find((candidate) => {
+				const name = candidate.name.toLowerCase();
+				return (
+					name === 'opus' ||
+					name === 'g722' ||
+					name === 'pcmu' ||
+					name === 'pcma'
+				);
+			}) ?? null;
 		this.#event = payload ? eventPayload(payloads) : null;
 		this.#noise =
 			payload && payload.name.toLowerCase() !== 'opus'

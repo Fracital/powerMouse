@@ -1080,7 +1080,7 @@ export class Connection {
 						payload.pt,
 						{
 							clock: name === 'g722' ? 8000 : payload.clock,
-							sound: !['telephone-event', 'cn', 'red'].includes(name),
+							sound: name !== 'telephone-event' && name !== 'cn' && name !== 'red',
 						},
 					];
 				}),
@@ -2135,7 +2135,10 @@ export class Connection {
 			// as Chrome, which allocates on no system port but 53, 80 and 443
 			if (
 				server.relay &&
-				(server.port >= 1024 || [53, 80, 443].includes(server.port))
+				(server.port >= 1024 ||
+					server.port === 53 ||
+					server.port === 80 ||
+					server.port === 443)
 			)
 				this.#allocate(server, relayPriority(server, servers));
 		}

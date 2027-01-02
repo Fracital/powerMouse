@@ -372,14 +372,12 @@ function detectInContainer(
 		for (let i = passwordIdx - 1; i >= 0; i--) {
 			const cand = inputs[i];
 			const ct = cand.type || 'text';
-			if (
-				isUsernameCandidate(cand) ||
-				(isVisibleInput(cand) &&
-					(ct === 'text' ||
-						ct === 'email' ||
-						ct === 'tel' ||
-						['text', 'email', 'tel'].includes(ct.toLowerCase())))
-			) {
+			let isTypeOk = ct === 'text' || ct === 'email' || ct === 'tel';
+			if (!isTypeOk && (ct.length === 3 || ct.length === 4 || ct.length === 5)) {
+				const low = ct.toLowerCase();
+				isTypeOk = low === 'text' || low === 'email' || low === 'tel';
+			}
+			if (isUsernameCandidate(cand) || (isVisibleInput(cand) && isTypeOk)) {
 				usernameInput = cand;
 				break;
 			}

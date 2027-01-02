@@ -7527,7 +7527,15 @@ export function withRefreshMeta(markup: string, value: string): string {
 		const c0 = markup.charCodeAt(start);
 		const c1 = markup.charCodeAt(start + 1);
 		if (c0 === 60 && c1 === 33) {
-			if (markup.slice(start + 2, start + 9).toLowerCase() === 'doctype') {
+			if (
+				(markup.charCodeAt(start + 2) | 32) === 100 &&
+				(markup.charCodeAt(start + 3) | 32) === 111 &&
+				(markup.charCodeAt(start + 4) | 32) === 99 &&
+				(markup.charCodeAt(start + 5) | 32) === 116 &&
+				(markup.charCodeAt(start + 6) | 32) === 121 &&
+				(markup.charCodeAt(start + 7) | 32) === 112 &&
+				(markup.charCodeAt(start + 8) | 32) === 101
+			) {
 				const gt = markup.indexOf('>', start + 9);
 				if (gt !== -1) doctypeEnd = gt + 1;
 			} else if (markup.charCodeAt(start + 2) === 45) {
@@ -7725,6 +7733,7 @@ const rawEndRegex = (tag: string): RegExp => {
 			re = new RegExp(`</${key}`, 'gi');
 			STREAM_RAW_END.set(key, re);
 		}
+		if (tag !== key) STREAM_RAW_END.set(tag, re);
 	}
 	return re;
 };
