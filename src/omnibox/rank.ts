@@ -186,6 +186,7 @@ export const hostOf = (url: string) => {
 			return stripWww(url.slice(start, i));
 		}
 	}
+	if (url.indexOf(':') === -1) return url;
 	try {
 		return stripWww(new URL(url).hostname);
 	} catch {
@@ -303,6 +304,7 @@ const canonicalAscii = (url: string): string | null => {
 export const canonicalUrl = (url: string) => {
 	const fast = canonicalAscii(url);
 	if (fast !== null) return fast;
+	if (url.indexOf(':') === -1) return fold(url);
 	try {
 		const u = new URL(url);
 		return `${u.protocol}//${stripWww(u.host)}${stripTrailingSlashes(u.pathname)}${u.search}`.toLowerCase();

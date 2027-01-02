@@ -99,7 +99,7 @@ async function relatedOrigin(
 	const labels = new Set<string>();
 	let ignored = false;
 	for (const entry of listed) {
-		if (typeof entry !== 'string') continue;
+		if (typeof entry !== 'string' || entry.indexOf(':') === -1) continue;
 		let url: URL;
 		try {
 			url = new URL(entry);

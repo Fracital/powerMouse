@@ -944,10 +944,12 @@ export function registerNetworkRuntimeDomains(
 					});
 					if (pageEnabled && !disposed) {
 						let securityOrigin = '://';
-						try {
-							securityOrigin = new URL(url).origin;
-						} catch {
-							// Keep fallback origin for non-standard URLs.
+						if (url.indexOf(':') !== -1) {
+							try {
+								securityOrigin = new URL(url).origin;
+							} catch {
+								// Keep fallback origin for non-standard URLs.
+							}
 						}
 						bridge.emitEvent(
 							'Page.frameNavigated',

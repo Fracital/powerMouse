@@ -1134,8 +1134,8 @@ export class SiteHub {
 						origins: this.#slots.origins.slice(),
 						slots: this.#slots.origins.length,
 						controller,
-						...(passkeys ? { passkeys } : {}),
 					};
+					if (passkeys) init.passkeys = passkeys;
 					try {
 						target.postMessage({ [SITE_INIT]: init }, origin, [port]);
 					} catch (error) {

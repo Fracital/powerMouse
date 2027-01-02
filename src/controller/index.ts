@@ -9126,38 +9126,32 @@ export class StompController extends EventTarget {
 			}
 		}
 
-		const shadow = createShadowFrame(container, {
+		let nextHostEnv = options.hostEnv;
+		if (detectedColorScheme || configuredUserAgent) {
+			const mergedEnv: NonNullable<typeof options.hostEnv> = options.hostEnv
+				? { ...options.hostEnv }
+				: {};
+			if (detectedColorScheme) mergedEnv.colorScheme = detectedColorScheme;
+			if (configuredUserAgent) mergedEnv.userAgent = configuredUserAgent;
+			if (derivedIdentity) {
+				mergedEnv.platform =
+					options.hostEnv?.platform ?? derivedIdentity.platform;
+				mergedEnv.userAgentData = {
+					brands: derivedIdentity.brands,
+					mobile: derivedIdentity.mobile,
+					platform: derivedIdentity.uaPlatform,
+					fullVersionList: derivedIdentity.fullVersionList,
+					platformVersion: derivedIdentity.platformVersion,
+					architecture: derivedIdentity.architecture,
+					bitness: derivedIdentity.bitness,
+					model: derivedIdentity.model,
+					wow64: derivedIdentity.wow64,
+				};
+			}
+			nextHostEnv = mergedEnv;
+		}
+		const shadowOpts: Parameters<typeof createShadowFrame>[1] = {
 			...options,
-			...(detectedColorScheme || configuredUserAgent
-				? {
-						hostEnv: {
-							...options.hostEnv,
-							...(detectedColorScheme
-								? { colorScheme: detectedColorScheme }
-								: {}),
-							...(configuredUserAgent
-								? { userAgent: configuredUserAgent }
-								: {}),
-							...(derivedIdentity
-								? {
-										platform:
-											options.hostEnv?.platform ?? derivedIdentity.platform,
-										userAgentData: {
-											brands: derivedIdentity.brands,
-											mobile: derivedIdentity.mobile,
-											platform: derivedIdentity.uaPlatform,
-											fullVersionList: derivedIdentity.fullVersionList,
-											platformVersion: derivedIdentity.platformVersion,
-											architecture: derivedIdentity.architecture,
-											bitness: derivedIdentity.bitness,
-											model: derivedIdentity.model,
-											wow64: derivedIdentity.wow64,
-										},
-									}
-								: {}),
-						},
-					}
-				: {}),
 			edgeBundle:
 				options.edgeBundle === undefined
 					? (() => {
@@ -9500,7 +9494,9 @@ export class StompController extends EventTarget {
 			onAdSlot,
 			onWebStoreApi: (area, call, args) =>
 				this.#handleDirectWebStoreApi(area, call, args, shadowRef),
-		});
+		};
+		if (nextHostEnv) shadowOpts.hostEnv = nextHostEnv;
+		const shadow = createShadowFrame(container, shadowOpts);
 		shadowRef = shadow;
 		this.#shadowFrames.push(shadow);
 		if (typeof Element === 'function' && container instanceof Element) {

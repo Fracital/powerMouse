@@ -778,7 +778,7 @@ class DirectLoaderImpl implements DirectLoader {
 					let originVal = init?.origin;
 					if (!originVal && init?.referrer) {
 						originVal = fastCanonicalOrigin(init.referrer) ?? undefined;
-						if (!originVal) {
+						if (!originVal && init.referrer.indexOf(':') !== -1) {
 							try {
 								originVal = new URL(init.referrer).origin;
 							} catch {
@@ -2034,6 +2034,7 @@ class DirectLoaderImpl implements DirectLoader {
 		let ac = new AbortController();
 
 		const getCookiesForUrl = (targetUrl: string): string => {
+			if (!targetUrl || targetUrl.indexOf(':') === -1) return '';
 			try {
 				return this.cookies.getHeader(new URL(targetUrl), true);
 			} catch {
@@ -2115,10 +2116,14 @@ class DirectLoaderImpl implements DirectLoader {
 									(hk === 'set-cookie' || hk.toLowerCase() === 'set-cookie')
 								) {
 									if (entryParsedUrl === undefined) {
-										try {
-											entryParsedUrl = new URL(entryUrl);
-										} catch {
+										if (!entryUrl || entryUrl.indexOf(':') === -1) {
 											entryParsedUrl = null;
+										} else {
+											try {
+												entryParsedUrl = new URL(entryUrl);
+											} catch {
+												entryParsedUrl = null;
+											}
 										}
 									}
 									if (entryParsedUrl) {
