@@ -21848,6 +21848,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4046_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4046_4046;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><time datetime=\"2027-01-02\">t4046</time><template shadowrootmode=\"open\" shadowrootclonable><slot name=\"s4046\"></slot></template></article>",
+			"<code data-m4046=\"&#xD83D;&#xDE0E;&#xE900;&amp;&lt;&gt;&quot;&apos;\" data-n4046=\"\u{0470}\u{2a00}\u{1f408}\"></code>",
+			"<object data=\"//cdn4046.example/app.svg\" type=\"image/svg+xml\"><param name=\"p\" value=\"4046\"/></object>",
+			"<svg><pattern id=\"pt4046\" width=\"8\" height=\"8\" patternUnits=\"userSpaceOnUse\"><circle cx=\"4\" cy=\"4\" r=\"2\"/></pattern></svg>",
+			"<script>const r4046=\"</script><textarea></textarea>\";</script><style>article{content:\"</style>\"}</style>",
+			"<embed src=\"//cdn4046.example/x\" type=\"text/plain\"/><title>t4046</title>",
+			"<object data=\"open&#x4046",
+			"</pattern",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
