@@ -40597,6 +40597,82 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave5614_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x5614_5614;
+		let mut next = || {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		};
+		let tags = [
+			"div", "span", "section", "article", "header", "footer", "p", "a",
+			"ul", "li", "table", "tr", "td", "form", "input", "button",
+			"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "svg", "math",
+		];
+		let attrs = [
+			"id", "class", "href", "src", "data-w5614", "data-y", "aria-label",
+			"role", "style", "title", "type", "value", "name", "alt",
+		];
+		let ents = [
+			"&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&#x2f;", "&#65;",
+			"&#x1F600;", "&nbsp;", "&copy;", "&mdash;", "&unknown;", "&#999999999;", "&#x;",
+		];
+		let mut out = Vec::with_capacity(1024);
+		for i in 0..200usize {
+			let mut html = String::new();
+			let count = (next() as usize) % 5 + 1;
+			for _ in 0..count {
+				let tag = tags[(next() as usize) % tags.len()];
+				let a1 = attrs[(next() as usize) % attrs.len()];
+				let a2 = attrs[(next() as usize) % attrs.len()];
+				let ent = ents[(next() as usize) % ents.len()];
+				match next() % 6 {
+					0 => {
+						html.push_str(&format!(
+							"<{tag} {a1}=\"{ent}v{i}\" {a2}='w{i}'>{ent}body{i}</{tag}>"
+						));
+					}
+					1 => {
+						html.push_str(&format!("<{tag} {a1}=bare{i} {a2}>text{ent}</{tag}>"));
+					}
+					2 => {
+						html.push_str(&format!("<!-- cmt {i} {ent} --><{tag}>{ent}</{tag}>"));
+					}
+					3 => {
+						html.push_str(&format!(
+							"<![CDATA[raw {i} <{tag}> {ent}]]><{tag} {a1}=\"z{i}\"/>"
+						));
+					}
+					4 => {
+						html.push_str(&format!(
+							"<script>var x{i} = \"{ent}\";</script><style>.c{i}{{color:red;}}</style>"
+						));
+					}
+					_ => {
+						html.push_str(&format!(
+							"<svg><title>{ent}t{i}</title><rect {a1}=\"{i}\"/></svg>"
+						));
+					}
+				}
+			}
+			let input = if i % 7 == 6 && html.len() > 4 {
+				let cut = (next() as usize) % (html.len() - 1) + 1;
+				let mut c = cut;
+				while c > 0 && !html.is_char_boundary(c) {
+					c -= 1;
+				}
+				&html[..c]
+			} else {
+				html.as_str()
+			};
+			html::tokenize_html_into(input, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
