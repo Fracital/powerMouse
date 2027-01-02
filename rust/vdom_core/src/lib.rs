@@ -46217,6 +46217,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6412_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6412_6412;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><h3>w6412</h3><details><summary>s12</summary><p>body</p></details></article>",
+			"<div data-e=\"&#xDC30;&#xDCA0;&#xDFFF;&#x1100A0;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00e2}\u{26c8}\u{1f31f}\"></div>",
+			"<template shadowrootmode=\"closed\"><slot name=\"s6412\"></slot></template><dialog open><p>12</p></dialog>",
+			"<svg><defs><filter id=\"f6412\"/></defs><foreignObject><math><mi>c</mi></math></foreignObject></svg>",
+			"<script>const m=\"</script><style></style>\";</script><style>summary{content:\"</style>\"}</style>",
+			"<textarea><small>raw6412</small></textarea><title>t6412</title><noframes><img alt=\"nf6412\"></noframes>",
+			"<input value=\"open&#x27",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
