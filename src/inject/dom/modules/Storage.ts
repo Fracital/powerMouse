@@ -24,6 +24,9 @@ import { hold, onLeave, othersHold, StampStore } from '../stampHolders';
 import type { StorageAccessTaken } from '../storageAccess';
 import SyncModule, { beaconInURL, WRITE_BUDGET } from './Sync';
 
+const STORAGE_STAMP_NONCE = Math.random().toString(36).slice(2, 8);
+let storageStampSeq = 0;
+
 function jsonKeyArray(key: string): string {
 	for (let i = 0; i < key.length; i++) {
 		const c = key.charCodeAt(i);
@@ -271,7 +274,6 @@ export default class StorageModule extends Module<DocumentClient> {
 		 * the store (a Storage Access handle's) are emptied.
 		 */
 		const stamp = (cache: ReadCache): string | null => {
-			const version = `${Date.now()}:${Math.random()}`;
 			try {
 				const key = stampOf(cache);
 				if (stampStore && !othersHold(stampStore, key)) {
@@ -280,7 +282,8 @@ export default class StorageModule extends Module<DocumentClient> {
 							(other as ReadCache).version = LEFT;
 					return Reflect.apply(nativeGetItem!, stamps, [key]) ?? '';
 				}
-				Reflect.apply(nativeSetItem!, stamps, [stampOf(cache), version]);
+				const version = `${STORAGE_STAMP_NONCE}:${(++storageStampSeq).toString(36)}`;
+				Reflect.apply(nativeSetItem!, stamps, [key, version]);
 				return version;
 			} catch (error) {
 				return null;

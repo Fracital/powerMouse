@@ -37,6 +37,9 @@ import type { ResponseParser } from '../xhrParse';
 import BlobDocumentsModule from './BlobDocuments';
 import SyncModule from './Sync';
 
+const XHR_ID_NONCE = Math.random().toString(36).slice(2, 8);
+let xhrIdSeq = 0;
+
 function stripHash(href: string): string {
 	const at = href.indexOf('#');
 	return at === -1 ? href : href.slice(0, at);
@@ -599,7 +602,7 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 					init.signal = this.#abort.signal;
 					// abort() and a timeout reach the worker under this id; its
 					// prefix tells the worker the request is an XMLHttpRequest
-					const id = `xhr-${Date.now()}-${Math.random()}`;
+					const id = `xhr-${XHR_ID_NONCE}${(++xhrIdSeq).toString(36)}`;
 					headers[ABORT_HEADER] = id;
 					if (this.#timeout > 0)
 						headers[TIMEOUT_HEADER] = String(this.#timeout);

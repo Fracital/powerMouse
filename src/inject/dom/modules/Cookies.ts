@@ -21,6 +21,9 @@ import DocumentClient, { addDocumentOpenListener } from '../Client';
 import { hold, onLeave, othersHold, StampStore } from '../stampHolders';
 import SyncModule, { BEACON_QUOTA, WRITE_BUDGET } from './Sync';
 
+const COOKIE_STAMP_NONCE = Math.random().toString(36).slice(2, 8);
+let cookieStampSeq = 0;
+
 const publicSuffix = (host: string) => getPublicSuffix(host);
 const TURN_PREFIX = `${JAR_TURN_COOKIE}=`;
 
@@ -381,7 +384,6 @@ export class CookiesModule extends Module<DocumentClient> {
 	 * dropped, and the realm's other views are dropped.
 	 */
 	#stamp(key = this.#versionKey): string | null {
-		const version = `${Date.now()}:${Math.random()}`;
 		try {
 			if (!this.#setItem) return null;
 			if (this.#store && !othersHold(this.#store, key)) {
@@ -390,6 +392,7 @@ export class CookiesModule extends Module<DocumentClient> {
 				for (const view of views.values()) if (view !== own) view.fresh = false;
 				return this.#version();
 			}
+			const version = `${COOKIE_STAMP_NONCE}:${(++cookieStampSeq).toString(36)}`;
 			this.#setItem.call(this.#versions, key, version);
 			return version;
 		} catch (error) {
