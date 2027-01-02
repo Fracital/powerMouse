@@ -153,7 +153,17 @@ function ccAddFlags(cc: CC, lo: number, hi: number, flags: number) {
 }
 function ccSize(cc: CC) {
 	let n = 0;
-	for (let r = 0; r < 256; r++) n += cc[r];
+	for (let r = 0; r < 256; r += 8) {
+		n +=
+			cc[r] +
+			cc[r + 1] +
+			cc[r + 2] +
+			cc[r + 3] +
+			cc[r + 4] +
+			cc[r + 5] +
+			cc[r + 6] +
+			cc[r + 7];
+	}
 	return n;
 }
 function ccRanges(cc: CC) {
@@ -171,7 +181,20 @@ function ccFoldsASCII(cc: CC) {
 	return true;
 }
 function ccEqual(a: CC, b: CC) {
-	for (let r = 0; r < 256; r++) if (a[r] !== b[r]) return false;
+	for (let r = 0; r < 256; r += 8) {
+		if (
+			a[r] !== b[r] ||
+			a[r + 1] !== b[r + 1] ||
+			a[r + 2] !== b[r + 2] ||
+			a[r + 3] !== b[r + 3] ||
+			a[r + 4] !== b[r + 4] ||
+			a[r + 5] !== b[r + 5] ||
+			a[r + 6] !== b[r + 6] ||
+			a[r + 7] !== b[r + 7]
+		) {
+			return false;
+		}
+	}
 	return true;
 }
 
@@ -261,6 +284,13 @@ const unicodeLatin1: Record<string, string> = {
 	Z: '20-20,a0-a0',
 	Zs: '20-20,a0-a0',
 };
+Object.setPrototypeOf(perlGroups, null);
+Object.setPrototypeOf(posixGroups, null);
+Object.setPrototypeOf(unicodeLatin1, null);
+const unicodeCache: Record<string, number[]> = Object.create(null);
+const posixCache: Record<string, number[]> = Object.create(null);
+const perlCache: Record<string, number[]> = Object.create(null);
+const addGroupScratch = ccNew();
 const unicodeEmpty = new Set(
 	(
 		'Adlam Ahom Anatolian_Hieroglyphs Arabic Armenian Avestan Balinese Bamum Bassa_Vah Batak ' +
@@ -285,16 +315,29 @@ const unicodeEmpty = new Set(
 	).split(' '),
 );
 function lookupUnicode(name: string): Group | null {
-	if (Object.prototype.hasOwnProperty.call(unicodeLatin1, name))
-		return [1, hexRanges(unicodeLatin1[name])];
+	const raw = unicodeLatin1[name];
+	if (raw !== undefined) {
+		let ranges = unicodeCache[name];
+		if (!ranges) {
+			ranges = hexRanges(raw);
+			unicodeCache[name] = ranges;
+		}
+		return [1, ranges];
+	}
 	return unicodeEmpty.has(name) ? [1, []] : null;
 }
 function lookupPosix(name: string): Group | null {
 	// "[:alpha:]" or "[:^alpha:]"
 	const neg = name[2] === '^';
 	const key = name.slice(neg ? 3 : 2, -2);
-	if (!Object.prototype.hasOwnProperty.call(posixGroups, key)) return null;
-	return [neg ? -1 : 1, hexRanges(posixGroups[key])];
+	const raw = posixGroups[key];
+	if (raw === undefined) return null;
+	let ranges = posixCache[key];
+	if (!ranges) {
+		ranges = hexRanges(raw);
+		posixCache[key] = ranges;
+	}
+	return [neg ? -1 : 1, ranges];
 }
 function lookupPerl(c: number): Group | null {
 	let key: string;
@@ -320,7 +363,12 @@ function lookupPerl(c: number): Group | null {
 	} else {
 		return null;
 	}
-	return [sign, hexRanges(perlGroups[key])];
+	let ranges = perlCache[key];
+	if (!ranges) {
+		ranges = hexRanges(perlGroups[key]);
+		perlCache[key] = ranges;
+	}
+	return [sign, ranges];
 }
 /** AddUGroup */
 function addGroup(cc: CC, g: Group, sign: number, flags: number) {
@@ -330,9 +378,9 @@ function addGroup(cc: CC, g: Group, sign: number, flags: number) {
 		return;
 	}
 	if (flags & FoldCase) {
-		const tmp = ccNew();
-		addGroup(tmp, g, 1, flags);
-		for (let i = 0; i < 256; i++) if (!tmp[i]) cc[i] = 1;
+		addGroupScratch.fill(0);
+		addGroup(addGroupScratch, g, 1, flags);
+		for (let i = 0; i < 256; i++) if (!addGroupScratch[i]) cc[i] = 1;
 		return;
 	}
 	let next = 0;
@@ -346,13 +394,18 @@ function addGroup(cc: CC, g: Group, sign: number, flags: number) {
 const nameRunes = hexRanges(
 	'30-39,41-5a,5f-5f,61-7a,aa-aa,b5-b5,ba-ba,c0-d6,d8-f6,f8-ff',
 );
+const nameRuneLut = new Uint8Array(256);
+for (let i = 0; i < nameRunes.length; i += 2) {
+	for (let r = nameRunes[i]; r <= nameRunes[i + 1]; r++) nameRuneLut[r] = 1;
+}
 function validCaptureName(name: number[]) {
-	if (!name.length) return false;
-	return name.every((r) => {
-		for (let i = 0; i < nameRunes.length; i += 2)
-			if (r >= nameRunes[i] && r <= nameRunes[i + 1]) return true;
-		return false;
-	});
+	const len = name.length;
+	if (!len) return false;
+	for (let i = 0; i < len; i++) {
+		const r = name[i];
+		if (r < 0 || r >= 256 || !nameRuneLut[r]) return false;
+	}
+	return true;
 }
 
 // ---- Regexp
