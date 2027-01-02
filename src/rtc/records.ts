@@ -110,7 +110,10 @@ export function decodeText(bytes: Uint8Array): Record<string, string> {
 	return out;
 }
 
+const NON_ASCII_RE = /[\u0080-\uffff]/;
+
 function isAscii(text: string): boolean {
+	if (text.length >= 128) return !NON_ASCII_RE.test(text);
 	for (let i = 0; i < text.length; i++) {
 		if (text.charCodeAt(i) > 0x7f) return false;
 	}

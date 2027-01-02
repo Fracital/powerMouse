@@ -734,6 +734,8 @@ export function deobfuscateHTMLTags(html: string, key: string): string {
 	return rewriteHTMLCustomTags(html, key, false);
 }
 
+const NON_ASCII_RE = /[\u0080-\uffff]/;
+
 function isAsciiWs(c: number): boolean {
 	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
 }
@@ -744,15 +746,13 @@ function mapClassTokens(
 	obfuscate: boolean,
 ): string {
 	const len = value.length;
-	for (let k = 0; k < len; k++) {
-		if (value.charCodeAt(k) >= 128) {
-			return obfuscate
-				? value.replace(/\S+/g, (token) => obfuscateToken(token, key))
-				: value.replace(
-						/\S+/g,
-						(token) => deobfuscateToken(token, key) ?? token,
-					);
-		}
+	if (NON_ASCII_RE.test(value)) {
+		return obfuscate
+			? value.replace(/\S+/g, (token) => obfuscateToken(token, key))
+			: value.replace(
+					/\S+/g,
+					(token) => deobfuscateToken(token, key) ?? token,
+				);
 	}
 	let out = '';
 	let i = 0;
