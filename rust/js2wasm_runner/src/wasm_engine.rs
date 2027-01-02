@@ -1309,16 +1309,7 @@ impl WasmRuntime {
 								Val::ExternRef(opt) => {
 									let _ = write!(args_json, "{}", extern_handle_from_ref(&caller, opt));
 								}
-								_ => {
-									let v = wasm_val_to_json(p);
-									for b in v.bytes() {
-										match b {
-											b'"' => args_json.push_str("\\\""),
-											b'\\' => args_json.push_str("\\\\"),
-											_ => args_json.push(b as char),
-										}
-									}
-								}
+								_ => push_wasm_val_json(&mut args_json, p),
 							}
 						}
 						args_json.push_str("]\"]");
@@ -2408,21 +2399,28 @@ fn wasm_val_to_f64(v: &Val) -> f64 {
 	}
 }
 
-fn wasm_val_to_json(v: &Val) -> String {
+fn push_wasm_val_json(out: &mut String, v: &Val) {
 	let n = wasm_val_to_f64(v);
 	if n.is_nan() || n.is_infinite() {
-		"null".to_owned()
+		out.push_str("null");
 	} else if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
-		fmt_i64(n as i64)
+		push_i64(out, n as i64);
 	} else {
-		format!("{n}")
+		let _ = write!(out, "{n}");
 	}
 }
 
+fn wasm_val_to_json(v: &Val) -> String {
+	let mut out = String::with_capacity(24);
+	push_wasm_val_json(&mut out, v);
+	out
+}
+
 #[inline]
-fn fmt_i64(v: i64) -> String {
+fn push_i64(out: &mut String, v: i64) {
 	if v == 0 {
-		return "0".to_owned();
+		out.push('0');
+		return;
 	}
 	let mut buf = [0u8; 21];
 	let mut pos = 21usize;
@@ -2438,7 +2436,7 @@ fn fmt_i64(v: i64) -> String {
 		buf[pos] = b'-';
 	}
 	// SAFETY: buf[pos..21] contains only ASCII digits and optional '-'.
-	unsafe { String::from_utf8_unchecked(buf[pos..21].to_vec()) }
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..21]) });
 }
 
 #[cfg(test)]

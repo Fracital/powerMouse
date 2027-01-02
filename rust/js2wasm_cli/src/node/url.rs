@@ -107,16 +107,16 @@ pub fn params_to_string(id: u64) -> String {
 		.tables
 		.get(&id)
 		.map(|list| {
-			list.iter()
-				.map(|(k, v)| {
-					format!(
-						"{}={}",
-						crate::node::querystring::escape(k),
-						crate::node::querystring::escape(v)
-					)
-				})
-				.collect::<Vec<_>>()
-				.join("&")
+			let mut out = String::with_capacity(list.len() * 24);
+			for (i, (k, v)) in list.iter().enumerate() {
+				if i > 0 {
+					out.push('&');
+				}
+				crate::node::querystring::push_escape(&mut out, k);
+				out.push('=');
+				crate::node::querystring::push_escape(&mut out, v);
+			}
+			out
 		})
 		.unwrap_or_default()
 }
@@ -131,10 +131,21 @@ pub fn parse_url(raw: &str, base: Option<&str>) -> Result<JsVal, String> {
 			let after = &b[scheme_end + 3..];
 			let origin_len = scheme_end + 3 + after.find('/').unwrap_or(after.len());
 			if raw.starts_with('/') {
-				format!("{}{raw}", &b[..origin_len])
+				let origin = &b[..origin_len];
+				let mut out = String::with_capacity(origin.len() + raw.len());
+				out.push_str(origin);
+				out.push_str(raw);
+				out
 			} else {
+				let origin = &b[..origin_len];
 				let dir = crate::node::path::dirname(&b[origin_len..]);
-				format!("{}{}/{raw}", &b[..origin_len], dir.trim_end_matches('/'))
+				let dir_t = dir.trim_end_matches('/');
+				let mut out = String::with_capacity(origin.len() + dir_t.len() + 1 + raw.len());
+				out.push_str(origin);
+				out.push_str(dir_t);
+				out.push('/');
+				out.push_str(raw);
+				out
 			}
 		} else {
 			return Err(format!("TypeError: Invalid base URL: {b}"));
@@ -252,8 +263,12 @@ pub fn file_url_to_path(url: &str) -> Result<String, String> {
 
 pub fn path_to_file_url(path: &str) -> String {
 	let abs = crate::node::path::resolve(&[path.to_owned()]);
-	let encoded = utf8_percent_encode(&abs, QUERY_SET).to_string();
-	format!("file://{encoded}")
+	let mut out = String::with_capacity(7 + abs.len() + 8);
+	out.push_str("file://");
+	for chunk in utf8_percent_encode(&abs, QUERY_SET) {
+		out.push_str(chunk);
+	}
+	out
 }
 
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {

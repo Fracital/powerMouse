@@ -37,11 +37,30 @@ const QS_ENCODE: &AsciiSet = &CONTROLS
 	.add(b'|')
 	.add(b'}');
 
+pub fn push_escape(out: &mut String, s: &str) {
+	for chunk in utf8_percent_encode(s, QS_ENCODE) {
+		out.push_str(chunk);
+	}
+}
+
 pub fn escape(s: &str) -> String {
 	utf8_percent_encode(s, QS_ENCODE).to_string()
 }
 
 pub fn unescape(s: &str) -> String {
+	if !s.bytes().any(|b| b == b'+' || b == b'%') {
+		return s.to_owned();
+	}
+	if !s.as_bytes().contains(&b'%') {
+		let mut out = String::with_capacity(s.len());
+		for (i, part) in s.split('+').enumerate() {
+			if i > 0 {
+				out.push(' ');
+			}
+			out.push_str(part);
+		}
+		return out;
+	}
 	let replaced = s.replace('+', " ");
 	percent_decode_str(&replaced).decode_utf8_lossy().into_owned()
 }

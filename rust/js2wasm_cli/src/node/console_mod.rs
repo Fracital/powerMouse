@@ -122,11 +122,31 @@ pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<S
 			let label = args.first().map(JsVal::as_str_lossy).unwrap_or_else(|| "default".to_owned());
 			let n = {
 				let mut s = state().lock().unwrap();
-				let entry = s.counts.entry(label.clone()).or_insert(0);
-				*entry += 1;
-				*entry
+				if let Some(entry) = s.counts.get_mut(&label) {
+					*entry += 1;
+					*entry
+				} else {
+					s.counts.insert(label.clone(), 1);
+					1
+				}
 			};
-			out.push(format!("{indent}{label}: {n}"));
+			let mut line = String::with_capacity(depth * 2 + label.len() + 24);
+			for _ in 0..depth {
+				line.push_str("  ");
+			}
+			line.push_str(&label);
+			line.push_str(": ");
+			let mut buf = [0u8; 20];
+			let mut pos = 20usize;
+			let mut v = n;
+			while v > 0 {
+				pos -= 1;
+				buf[pos] = b'0' + (v % 10) as u8;
+				v /= 10;
+			}
+			// SAFETY: buf[pos..20] contains only ASCII digits.
+			line.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
+			out.push(line);
 			Ok(JsVal::Undefined)
 		}
 		"countReset" => {

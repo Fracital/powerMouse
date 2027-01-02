@@ -12,7 +12,14 @@ pub fn inspect_with_colors(val: &JsVal, depth: usize, colors: bool) -> String {
 		return val.inspect(depth, 0);
 	}
 	match val {
-		JsVal::Number(n) => format!("\x1b[33m{}\x1b[39m", crate::value::format_js_number(*n)),
+		JsVal::Number(n) => {
+			let num = crate::value::format_js_number(*n);
+			let mut out = String::with_capacity(10 + num.len());
+			out.push_str("\x1b[33m");
+			out.push_str(&num);
+			out.push_str("\x1b[39m");
+			out
+		}
 		JsVal::Bool(b) => {
 			if *b {
 				"\x1b[33mtrue\x1b[39m".to_owned()
@@ -20,11 +27,41 @@ pub fn inspect_with_colors(val: &JsVal, depth: usize, colors: bool) -> String {
 				"\x1b[33mfalse\x1b[39m".to_owned()
 			}
 		}
-		JsVal::Str(_) => format!("\x1b[32m{}\x1b[39m", val.inspect(depth, 0)),
+		JsVal::Str(_) => {
+			let s = val.inspect(depth, 0);
+			let mut out = String::with_capacity(10 + s.len());
+			out.push_str("\x1b[32m");
+			out.push_str(&s);
+			out.push_str("\x1b[39m");
+			out
+		}
 		JsVal::Null => "\x1b[1mnull\x1b[22m".to_owned(),
 		JsVal::Undefined => "\x1b[90mundefined\x1b[39m".to_owned(),
 		other => other.inspect(depth, 0),
 	}
+}
+
+#[inline]
+fn push_i64_dec(out: &mut String, v: i64) {
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 21];
+	let mut pos = 21usize;
+	let neg = v < 0;
+	let mut u = if neg { (-(v as i128)) as u64 } else { v as u64 };
+	while u > 0 {
+		pos -= 1;
+		buf[pos] = b'0' + (u % 10) as u8;
+		u /= 10;
+	}
+	if neg {
+		pos -= 1;
+		buf[pos] = b'-';
+	}
+	// SAFETY: buf[pos..21] contains only ASCII digits and optional '-'.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..21]) });
 }
 
 /// Node's printf-style `util.format(fmt, ...args)`.
@@ -42,56 +79,80 @@ pub fn format(args: &[JsVal]) -> String {
 		}
 		return out;
 	};
-	let mut out = String::new();
+	let mut out = String::with_capacity(fmt.len() + args.len() * 8);
 	let mut idx = 1usize;
-	let mut chars = fmt.chars().peekable();
-	while let Some(c) = chars.next() {
-		if c == '%' {
-			if let Some(&spec) = chars.peek() {
-				match spec {
-					'%' => {
-						chars.next();
-						out.push('%');
-						continue;
+	let bytes = fmt.as_bytes();
+	let mut i = 0usize;
+	let mut lit_start = 0usize;
+	while i < bytes.len() {
+		if bytes[i] == b'%' && i + 1 < bytes.len() {
+			let spec = bytes[i + 1];
+			let handled = match spec {
+				b'%' => {
+					if lit_start < i {
+						out.push_str(&fmt[lit_start..i]);
 					}
-					's' if idx < args.len() => {
-						chars.next();
-						out.push_str(&args[idx].as_str_lossy());
-						idx += 1;
-						continue;
-					}
-					'd' | 'i' if idx < args.len() => {
-						chars.next();
-						out.push_str(&args[idx].as_i64().to_string());
-						idx += 1;
-						continue;
-					}
-					'f' if idx < args.len() => {
-						chars.next();
-						use std::fmt::Write as _;
-						let _ = write!(out, "{}", args[idx].as_f64());
-						idx += 1;
-						continue;
-					}
-					'j' if idx < args.len() => {
-						chars.next();
-						let json = serde_json::to_string(&args[idx].to_json())
-							.unwrap_or_else(|_| "undefined".to_owned());
-						out.push_str(&json);
-						idx += 1;
-						continue;
-					}
-					'o' | 'O' if idx < args.len() => {
-						chars.next();
-						out.push_str(&args[idx].inspect(2, 0));
-						idx += 1;
-						continue;
-					}
-					_ => {}
+					out.push('%');
+					true
 				}
+				b's' if idx < args.len() => {
+					if lit_start < i {
+						out.push_str(&fmt[lit_start..i]);
+					}
+					match &args[idx] {
+						JsVal::Str(s) => out.push_str(s),
+						other => out.push_str(&other.as_str_lossy()),
+					}
+					idx += 1;
+					true
+				}
+				b'd' | b'i' if idx < args.len() => {
+					if lit_start < i {
+						out.push_str(&fmt[lit_start..i]);
+					}
+					push_i64_dec(&mut out, args[idx].as_i64());
+					idx += 1;
+					true
+				}
+				b'f' if idx < args.len() => {
+					if lit_start < i {
+						out.push_str(&fmt[lit_start..i]);
+					}
+					use std::fmt::Write as _;
+					let _ = write!(out, "{}", args[idx].as_f64());
+					idx += 1;
+					true
+				}
+				b'j' if idx < args.len() => {
+					if lit_start < i {
+						out.push_str(&fmt[lit_start..i]);
+					}
+					let json = serde_json::to_string(&args[idx].to_json())
+						.unwrap_or_else(|_| "undefined".to_owned());
+					out.push_str(&json);
+					idx += 1;
+					true
+				}
+				b'o' | b'O' if idx < args.len() => {
+					if lit_start < i {
+						out.push_str(&fmt[lit_start..i]);
+					}
+					out.push_str(&args[idx].inspect(2, 0));
+					idx += 1;
+					true
+				}
+				_ => false,
+			};
+			if handled {
+				i += 2;
+				lit_start = i;
+				continue;
 			}
 		}
-		out.push(c);
+		i += 1;
+	}
+	if lit_start < bytes.len() {
+		out.push_str(&fmt[lit_start..]);
 	}
 	while idx < args.len() {
 		out.push(' ');
