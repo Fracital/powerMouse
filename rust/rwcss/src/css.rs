@@ -1210,14 +1210,87 @@ impl<'a> Parser<'a> {
 				// case name (no other character lowers to one of theirs)
 				let at_name = self.text(name);
 				let style = match at_name.len() {
-					4 if at_name.eq_ignore_ascii_case(b"nest")
-						|| at_name.eq_ignore_ascii_case(b"page") =>
+					4 if ((at_name[0] | 32) == b'n'
+						&& (at_name[1] | 32) == b'e'
+						&& (at_name[2] | 32) == b's'
+						&& (at_name[3] | 32) == b't')
+						|| ((at_name[0] | 32) == b'p'
+							&& (at_name[1] | 32) == b'a'
+							&& (at_name[2] | 32) == b'g'
+							&& (at_name[3] | 32) == b'e') =>
 					{
 						true
 					}
-					5 if at_name.eq_ignore_ascii_case(b"layer") => false,
-					5 if at_name.eq_ignore_ascii_case(b"media")
-						|| at_name.eq_ignore_ascii_case(b"scope") =>
+					5 if (at_name[0] | 32) == b'l'
+						&& (at_name[1] | 32) == b'a'
+						&& (at_name[2] | 32) == b'y'
+						&& (at_name[3] | 32) == b'e'
+						&& (at_name[4] | 32) == b'r' =>
+					{
+						false
+					}
+					5 if ((at_name[0] | 32) == b'm'
+						&& (at_name[1] | 32) == b'e'
+						&& (at_name[2] | 32) == b'd'
+						&& (at_name[3] | 32) == b'i'
+						&& (at_name[4] | 32) == b'a')
+						|| ((at_name[0] | 32) == b's'
+							&& (at_name[1] | 32) == b'c'
+							&& (at_name[2] | 32) == b'o'
+							&& (at_name[3] | 32) == b'p'
+							&& (at_name[4] | 32) == b'e') =>
+					{
+						is_declaration
+					}
+					8 if (at_name[0] | 32) == b's'
+						&& (at_name[1] | 32) == b'u'
+						&& (at_name[2] | 32) == b'p'
+						&& (at_name[3] | 32) == b'p'
+						&& (at_name[4] | 32) == b'o'
+						&& (at_name[5] | 32) == b'r'
+						&& (at_name[6] | 32) == b't'
+						&& (at_name[7] | 32) == b's' =>
+					{
+						is_declaration
+					}
+					9 if (at_name[0] | 32) == b'f'
+						&& (at_name[1] | 32) == b'o'
+						&& (at_name[2] | 32) == b'n'
+						&& (at_name[3] | 32) == b't'
+						&& at_name[4] == b'-'
+						&& (at_name[5] | 32) == b'f'
+						&& (at_name[6] | 32) == b'a'
+						&& (at_name[7] | 32) == b'c'
+						&& (at_name[8] | 32) == b'e' =>
+					{
+						true
+					}
+					9 if (at_name[0] | 32) == b'c'
+						&& (at_name[1] | 32) == b'o'
+						&& (at_name[2] | 32) == b'n'
+						&& (at_name[3] | 32) == b't'
+						&& (at_name[4] | 32) == b'a'
+						&& (at_name[5] | 32) == b'i'
+						&& (at_name[6] | 32) == b'n'
+						&& (at_name[7] | 32) == b'e'
+						&& (at_name[8] | 32) == b'r' =>
+					{
+						is_declaration
+					}
+					14 if (at_name[0] | 32) == b's'
+						&& (at_name[1] | 32) == b't'
+						&& (at_name[2] | 32) == b'a'
+						&& (at_name[3] | 32) == b'r'
+						&& (at_name[4] | 32) == b't'
+						&& (at_name[5] | 32) == b'i'
+						&& (at_name[6] | 32) == b'n'
+						&& (at_name[7] | 32) == b'g'
+						&& at_name[8] == b'-'
+						&& (at_name[9] | 32) == b's'
+						&& (at_name[10] | 32) == b't'
+						&& (at_name[11] | 32) == b'y'
+						&& (at_name[12] | 32) == b'l'
+						&& (at_name[13] | 32) == b'e' =>
 					{
 						is_declaration
 					}
