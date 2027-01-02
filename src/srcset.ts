@@ -65,7 +65,23 @@ export function parseSrcset(srcset: string): SrcSetDefinition[] {
 			if (p <= tokStart + 1) continue;
 			const postfix = srcset.charCodeAt(p - 1);
 			if (postfix !== 119 && postfix !== 104 && postfix !== 120) continue;
-			const value = Number.parseFloat(srcset.slice(tokStart, p - 1));
+			const descEndPos = p - 1;
+			let value: number;
+			if (descEndPos - tokStart <= 15) {
+				let acc = 0;
+				let isInt = true;
+				for (let di = tokStart; di < descEndPos; di++) {
+					const dc = srcset.charCodeAt(di);
+					if (dc < 48 || dc > 57) {
+						isInt = false;
+						break;
+					}
+					acc = acc * 10 + (dc - 48);
+				}
+				value = isInt ? acc : Number.parseFloat(srcset.slice(tokStart, descEndPos));
+			} else {
+				value = Number.parseFloat(srcset.slice(tokStart, descEndPos));
+			}
 			if (Number.isNaN(value)) continue;
 			if (postfix === 119) result.width = value;
 			else if (postfix === 104) result.height = value;

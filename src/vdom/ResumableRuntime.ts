@@ -396,14 +396,39 @@ export function selectSrcsetCandidate(
 			let val = 1;
 			if (dEnd > sp + 1) {
 				const last = srcset.charCodeAt(dEnd - 1);
+				const descEnd = dEnd - 1;
 				if (last === 119 || last === 87) {
-					const w = Number(srcset.slice(sp, dEnd - 1));
+					let w = 0;
+					let isInt = descEnd - sp <= 15;
+					if (isInt) {
+						for (let di = sp; di < descEnd; di++) {
+							const dc = srcset.charCodeAt(di);
+							if (dc < 48 || dc > 57) {
+								isInt = false;
+								break;
+							}
+							w = w * 10 + (dc - 48);
+						}
+					}
+					if (!isInt) w = Number(srcset.slice(sp, descEnd));
 					if (Number.isFinite(w) && w > 0) {
 						isWidth = true;
 						val = w;
 					}
 				} else if (last === 120 || last === 88) {
-					const x = Number(srcset.slice(sp, dEnd - 1));
+					let x = 0;
+					let isInt = descEnd - sp <= 15;
+					if (isInt) {
+						for (let di = sp; di < descEnd; di++) {
+							const dc = srcset.charCodeAt(di);
+							if (dc < 48 || dc > 57) {
+								isInt = false;
+								break;
+							}
+							x = x * 10 + (dc - 48);
+						}
+					}
+					if (!isInt) x = Number(srcset.slice(sp, descEnd));
 					if (Number.isFinite(x) && x > 0) {
 						val = x;
 					}

@@ -178,6 +178,18 @@ export function parseParameters(fmtp: string): Record<string, string> {
 	return parameters;
 }
 
+function parseUintSlice(s: string, start: number, end: number): number {
+	const len = end - start;
+	if (len <= 0 || len > 15) return Number(s.slice(start, end));
+	let val = 0;
+	for (let i = start; i < end; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return Number(s.slice(start, end));
+		val = val * 10 + (c - 48);
+	}
+	return val;
+}
+
 /** the stack's `payloads` list (`pt,name,clock,channels,fmtp` entries) */
 export function parsePayloads(list: string): Payload[] {
 	if (!list) return [];
@@ -198,16 +210,16 @@ export function parsePayloads(list: string): Payload[] {
 		const c2 = entry.indexOf(',', c1 + 1);
 		const c3 = c2 === -1 ? -1 : entry.indexOf(',', c2 + 1);
 		const c4 = c3 === -1 ? -1 : entry.indexOf(',', c3 + 1);
-		const pt = Number(entry.slice(0, c1));
+		const pt = parseUintSlice(entry, 0, c1);
 		const name = entry.slice(c1 + 1, c2 === -1 ? entry.length : c2);
 		const rawClock =
 			c2 === -1
 				? Number.NaN
-				: Number(entry.slice(c2 + 1, c3 === -1 ? entry.length : c3));
+				: parseUintSlice(entry, c2 + 1, c3 === -1 ? entry.length : c3);
 		const rawChannels =
 			c3 === -1
 				? Number.NaN
-				: Number(entry.slice(c3 + 1, c4 === -1 ? entry.length : c4));
+				: parseUintSlice(entry, c3 + 1, c4 === -1 ? entry.length : c4);
 		const fmtp = c4 === -1 ? '' : entry.slice(c4 + 1);
 		out.push({
 			pt,

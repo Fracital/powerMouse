@@ -4438,6 +4438,22 @@ function isBridgeMouseEventType(type: string): boolean {
 	}
 }
 
+const HTTP_TOKEN_CHAR = new Uint8Array(128);
+for (let i = 48; i <= 57; i++) HTTP_TOKEN_CHAR[i] = 1;
+for (let i = 65; i <= 90; i++) HTTP_TOKEN_CHAR[i] = 1;
+for (let i = 97; i <= 122; i++) HTTP_TOKEN_CHAR[i] = 1;
+for (const ch of "!#$%&'*+-.^_`|~") HTTP_TOKEN_CHAR[ch.charCodeAt(0)] = 1;
+
+function isValidHttpHeaderName(name: string): boolean {
+	const len = name.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (c >= 128 || HTTP_TOKEN_CHAR[c] === 0) return false;
+	}
+	return true;
+}
+
 function isBridgeKeyEventType(type: string): boolean {
 	return type === 'keydown' || type === 'keyup' || type === 'keypress';
 }
@@ -9395,7 +9411,7 @@ export function installWorkerDomGlobals(
 				);
 			}
 			const rawName = String(name);
-			if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(rawName)) {
+			if (!isValidHttpHeaderName(rawName)) {
 				throw createBridgeDOMException(
 					`Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '${rawName}' is not a valid HTTP header field name.`,
 					'SyntaxError',

@@ -293,7 +293,24 @@ class StandaloneJsRewriter implements JsRewriter {
 			if (kind === ROUTE_IMPORT) {
 				const colon = text.indexOf(':');
 				if (colon < 0) return null;
-				const typeLen = Number(text.slice(0, colon));
+				let typeLen = 0;
+				if (colon === 1) {
+					const c0 = text.charCodeAt(0);
+					typeLen = c0 >= 48 && c0 <= 57 ? c0 - 48 : Number(text.slice(0, colon));
+				} else if (colon > 0 && colon <= 15) {
+					let isInt = true;
+					for (let ti = 0; ti < colon; ti++) {
+						const tc = text.charCodeAt(ti);
+						if (tc < 48 || tc > 57) {
+							isInt = false;
+							break;
+						}
+						typeLen = typeLen * 10 + (tc - 48);
+					}
+					if (!isInt) typeLen = Number(text.slice(0, colon));
+				} else {
+					typeLen = Number(text.slice(0, colon));
+				}
 				const moduleType =
 					typeLen > 0 ? text.slice(colon + 1, colon + 1 + typeLen) : undefined;
 				const specifier = text.slice(colon + 1 + typeLen);

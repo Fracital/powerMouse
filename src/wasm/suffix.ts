@@ -78,25 +78,45 @@ function ask(input: string, flags: number): [string | null] | null {
 			if (!('output' in result)) return null;
 			if (result.output === '') return keep(null);
 			const out = result.output;
-			const s1 = out.indexOf(' ');
-			if (s1 === -1) return null;
-			const s2 = out.indexOf(' ', s1 + 1);
-			const start = +out.slice(0, s1);
-			const end = s2 === -1 ? +out.slice(s1 + 1) : +out.slice(s1 + 1, s2);
+			const outLen = out.length;
+			let i = 0;
+			let start = 0;
+			while (i < outLen) {
+				const c = out.charCodeAt(i);
+				if (c < 48 || c > 57) break;
+				start = start * 10 + (c - 48);
+				i++;
+			}
+			if (i === 0 || i >= outLen || out.charCodeAt(i) !== 32) return null;
+			i++;
+			const endStart = i;
+			let end = 0;
+			while (i < outLen) {
+				const c = out.charCodeAt(i);
+				if (c < 48 || c > 57) break;
+				end = end * 10 + (c - 48);
+				i++;
+			}
+			if (i === endStart) return null;
 			let then: number | undefined;
-			if (s2 !== -1) {
-				const s3 = out.indexOf(' ', s2 + 1);
-				then = s3 === -1 ? +out.slice(s2 + 1) : +out.slice(s2 + 1, s3);
+			if (i < outLen) {
+				if (out.charCodeAt(i) !== 32) return null;
+				i++;
+				const thenStart = i;
+				let thenVal = 0;
+				while (i < outLen) {
+					const c = out.charCodeAt(i);
+					if (c < 48 || c > 57) break;
+					thenVal = thenVal * 10 + (c - 48);
+					i++;
+				}
+				if (i === thenStart || (i < outLen && out.charCodeAt(i) !== 32)) {
+					return null;
+				}
+				then = thenVal;
 			}
 			// an answer this code does not read is no answer
-			if (
-				!Number.isInteger(start) ||
-				!Number.isInteger(end) ||
-				start < 0 ||
-				end < start ||
-				end > text.length
-			)
-				return null;
+			if (start < 0 || end < start || end > text.length) return null;
 			if (then === undefined) return keep(text.slice(start, end));
 			if (then === 1) return keep(text.slice(start, end).toLowerCase());
 			if (then === 2 || then === 3) {

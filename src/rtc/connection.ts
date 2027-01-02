@@ -1419,7 +1419,26 @@ export class Connection {
 			const end = comma === -1 ? len : comma;
 			const at = list.indexOf(':', start);
 			if (at !== -1 && at < end) {
-				named.set(Number(list.slice(start, at)), list.slice(at + 1, end));
+				let idx: number;
+				if (at - start === 1) {
+					const c0 = list.charCodeAt(start);
+					idx = c0 >= 48 && c0 <= 57 ? c0 - 48 : Number(list.slice(start, at));
+				} else if (at > start && at - start <= 15) {
+					let acc = 0;
+					let isInt = true;
+					for (let ki = start; ki < at; ki++) {
+						const kc = list.charCodeAt(ki);
+						if (kc < 48 || kc > 57) {
+							isInt = false;
+							break;
+						}
+						acc = acc * 10 + (kc - 48);
+					}
+					idx = isInt ? acc : Number(list.slice(start, at));
+				} else {
+					idx = Number(list.slice(start, at));
+				}
+				named.set(idx, list.slice(at + 1, end));
 			}
 			if (comma === -1) break;
 			start = comma + 1;
