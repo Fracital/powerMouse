@@ -653,20 +653,40 @@ export async function decryptFolder(
 
 // ---- RFC 6238 TOTP 2FA Generator --------------------------------------------------------------
 
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const BASE32_NON_ASCII_WS_RE = /\s/;
 
 export function base32Decode(input: string): Uint8Array {
-	const cleaned = input.toUpperCase().replace(/[\s=-]+/g, '');
-	if (!cleaned.length) {
-		throw new Error('Empty Base32 secret');
-	}
 	let bits = 0;
 	let value = 0;
+	let seen = 0;
 	const out: number[] = [];
-	for (let i = 0; i < cleaned.length; i++) {
-		const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
-		if (idx === -1) {
-			throw new Error(`Invalid Base32 character: ${cleaned[i]}`);
+	const len = input.length;
+	for (let i = 0; i < len; i++) {
+		const c = input.charCodeAt(i);
+		// Skip whitespace, '=', and '-' (matches /[\s=-]+/g)
+		if (
+			c === 32 ||
+			c === 9 ||
+			c === 10 ||
+			c === 13 ||
+			c === 11 ||
+			c === 12 ||
+			c === 61 ||
+			c === 45 ||
+			(c >= 128 && BASE32_NON_ASCII_WS_RE.test(input[i]))
+		) {
+			continue;
+		}
+		seen++;
+		let idx: number;
+		if (c >= 65 && c <= 90) {
+			idx = c - 65;
+		} else if (c >= 97 && c <= 122) {
+			idx = c - 97;
+		} else if (c >= 50 && c <= 55) {
+			idx = c - 24;
+		} else {
+			throw new Error(`Invalid Base32 character: ${input[i].toUpperCase()}`);
 		}
 		value = (value << 5) | idx;
 		bits += 5;
@@ -674,6 +694,9 @@ export function base32Decode(input: string): Uint8Array {
 			bits -= 8;
 			out.push((value >>> bits) & 0xff);
 		}
+	}
+	if (seen === 0) {
+		throw new Error('Empty Base32 secret');
 	}
 	return new Uint8Array(out);
 }

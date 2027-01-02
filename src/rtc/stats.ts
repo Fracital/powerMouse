@@ -260,6 +260,15 @@ function readServerHello(
  * order, the generation always, the user name (the description's when the
  * line has none), the network's id and cost where they are not zero
  */
+const lowerProtocol = (protocol: string): string =>
+	protocol === 'udp' || protocol === 'tcp'
+		? protocol
+		: protocol === 'UDP'
+			? 'udp'
+			: protocol === 'TCP'
+				? 'tcp'
+				: protocol.toLowerCase();
+
 function remoteLine(fields: CandidateFields, ufrag: string): string {
 	const value = (key: string) => {
 		const at = fields.rest.indexOf(key);
@@ -268,7 +277,7 @@ function remoteLine(fields: CandidateFields, ufrag: string): string {
 	const parts = [
 		`candidate:${fields.foundation}`,
 		fields.component,
-		fields.protocol.toLowerCase(),
+		lowerProtocol(fields.protocol),
 		fields.priority,
 		fields.address,
 		fields.port,
@@ -355,7 +364,7 @@ export class TransportStats {
 			port: Number(fields.port),
 			priority: Number(fields.priority),
 			foundation: fields.foundation,
-			protocol: fields.protocol.toLowerCase(),
+			protocol: lowerProtocol(fields.protocol),
 			usernameFragment: ufrag,
 			...(url && { url }),
 			...(relayProtocol && { relayProtocol }),
@@ -384,7 +393,7 @@ export class TransportStats {
 			port: Number(fields.port),
 			priority: Number(fields.priority),
 			foundation: fields.foundation,
-			protocol: fields.protocol.toLowerCase(),
+			protocol: lowerProtocol(fields.protocol),
 			usernameFragment:
 				fields.rest.includes('ufrag') && own !== undefined ? own : ufrag,
 			line: remoteLine(fields, ufrag),

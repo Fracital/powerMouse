@@ -912,7 +912,13 @@ function defaultCandidate(
 	let best: CandidateFields | null = null;
 	for (const candidate of candidates) {
 		const fields = candidateFields(candidate);
-		if (!fields || fields.protocol.toLowerCase() !== 'udp') continue;
+		if (
+			!fields ||
+			(fields.protocol !== 'udp' &&
+				fields.protocol !== 'UDP' &&
+				fields.protocol.toLowerCase() !== 'udp')
+		)
+			continue;
 		if (fields.component !== '1') continue;
 		const rank = RANK[fields.type] ?? 0;
 		const bestRank = best ? (RANK[best.type] ?? 0) : -1;
