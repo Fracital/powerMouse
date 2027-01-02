@@ -347,20 +347,30 @@ export function extractSchemefulSite(url: string): string {
 		lastDot === host.length - 1 ||
 		host.includes('..')
 	) {
-		const labels = host.split('.').filter(Boolean);
-		const len = labels.length;
-		if (len <= 2) {
-			return len === 2
-				? `${scheme}//${labels[0]}.${labels[1]}`
-				: `${scheme}//${labels[0] ?? ''}`;
+		let tld = '';
+		let sld = '';
+		let third = '';
+		let count = 0;
+		let end = host.length;
+		while (end > 0 && count < 3) {
+			while (end > 0 && host.charCodeAt(end - 1) === 46) end--;
+			if (end === 0) break;
+			const dot = host.lastIndexOf('.', end - 1);
+			const label = host.slice(dot + 1, end);
+			if (count === 0) tld = label;
+			else if (count === 1) sld = label;
+			else third = label;
+			count++;
+			end = dot;
 		}
-		const tld = labels[len - 1];
-		const sld = labels[len - 2];
+		if (count <= 2) {
+			return count === 2 ? `${scheme}//${sld}.${tld}` : `${scheme}//${tld}`;
+		}
 		if (
 			MULTI_PART_PUBLIC_SUFFIXES.has(`${sld}.${tld}`) ||
 			(tld.length === 2 && isCcSecondLevelLabel(sld))
 		) {
-			return `${scheme}//${labels[len - 3]}.${sld}.${tld}`;
+			return `${scheme}//${third}.${sld}.${tld}`;
 		}
 		return `${scheme}//${sld}.${tld}`;
 	}

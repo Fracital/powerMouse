@@ -33,12 +33,32 @@ pub fn bind(addr: &str) -> Result<JsVal, String> {
 	]))
 }
 
+fn invalid_udp_socket(id: u64) -> String {
+	let mut msg = String::with_capacity(46);
+	msg.push_str("Error: invalid UDP socket ");
+	let mut v = id;
+	if v == 0 {
+		msg.push('0');
+	} else {
+		let mut buf = [0u8; 20];
+		let mut i = 20usize;
+		while v > 0 {
+			i -= 1;
+			buf[i] = b'0' + (v % 10) as u8;
+			v /= 10;
+		}
+		// SAFETY: buf[i..20] contains only ASCII digits.
+		msg.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..20]) });
+	}
+	msg
+}
+
 pub fn send_to(id: u64, msg: &[u8], target: &str) -> Result<usize, String> {
 	let s = store().lock().unwrap();
 	let sock = s
 		.sockets
 		.get(&id)
-		.ok_or_else(|| format!("Error: invalid UDP socket {id}"))?;
+		.ok_or_else(|| invalid_udp_socket(id))?;
 	sock.send_to(msg, target)
 		.map_err(|e| format!("Error: dgram send_to {target}: {e}"))
 }
@@ -48,7 +68,7 @@ pub fn recv_from(id: u64, max_len: usize) -> Result<JsVal, String> {
 	let sock = s
 		.sockets
 		.get(&id)
-		.ok_or_else(|| format!("Error: invalid UDP socket {id}"))?;
+		.ok_or_else(|| invalid_udp_socket(id))?;
 	let mut buf = vec![0u8; max_len.max(1)];
 	let (n, peer) = sock
 		.recv_from(&mut buf)

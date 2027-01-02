@@ -26,11 +26,15 @@ export function isNative(source: string) {
 		start += 4;
 	for (let i = start; i < end; i++) {
 		const c = source.charCodeAt(i);
-		if (!(
-			(c >= 65 && c <= 90) ||
-			(c >= 97 && c <= 122) ||
-			(c >= 48 && c <= 57)
-		))
+		if (
+			!(
+				(c >= 65 && c <= 90) ||
+				(c >= 97 && c <= 122) ||
+				(c >= 48 && c <= 57) ||
+				c === 95 ||
+				c === 36
+			)
+		)
 			return false;
 	}
 	return true;

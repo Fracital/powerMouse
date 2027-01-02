@@ -111,13 +111,46 @@ pub fn mkdir_sync(path: &str, recursive: bool) -> Result<(), String> {
 	}
 }
 
+fn push_i32_dec(out: &mut String, n: i32) {
+	if n < 0 {
+		out.push('-');
+	}
+	let mut v = n.unsigned_abs();
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 10];
+	let mut i = 10usize;
+	while v > 0 {
+		i -= 1;
+		buf[i] = b'0' + (v % 10) as u8;
+		v /= 10;
+	}
+	// SAFETY: buf[i..10] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..10]) });
+}
+
+fn ebadf_err(op: &str, fd: i32) -> String {
+	let mut msg = String::with_capacity(36 + op.len() + 11);
+	msg.push_str("Error: EBADF: bad file descriptor, ");
+	msg.push_str(op);
+	msg.push(' ');
+	push_i32_dec(&mut msg, fd);
+	msg
+}
+
 pub fn rm_sync(path: &str, recursive: bool, force: bool) -> Result<(), String> {
 	let p = std::path::Path::new(path);
 	if !p.exists() {
 		if force {
 			return Ok(());
 		}
-		return Err(format!("Error: ENOENT: no such file or directory, rm '{path}'"));
+		let mut msg = String::with_capacity(47 + path.len());
+		msg.push_str("Error: ENOENT: no such file or directory, rm '");
+		msg.push_str(path);
+		msg.push('\'');
+		return Err(msg);
 	}
 	if p.is_dir() {
 		if recursive {
@@ -171,7 +204,7 @@ pub fn read_sync(fd: i32, length: usize, position: Option<u64>) -> Result<JsVal,
 	let file = tbl
 		.1
 		.get_mut(&fd)
-		.ok_or_else(|| format!("Error: EBADF: bad file descriptor, read {fd}"))?;
+		.ok_or_else(|| ebadf_err("read", fd))?;
 	if let Some(pos) = position {
 		file.seek(SeekFrom::Start(pos))
 			.map_err(|e| format!("Error: seek fd {fd}: {e}"))?;
@@ -190,7 +223,7 @@ pub fn write_sync(fd: i32, data: &[u8], position: Option<u64>) -> Result<usize, 
 	let file = tbl
 		.1
 		.get_mut(&fd)
-		.ok_or_else(|| format!("Error: EBADF: bad file descriptor, write {fd}"))?;
+		.ok_or_else(|| ebadf_err("write", fd))?;
 	if let Some(pos) = position {
 		file.seek(SeekFrom::Start(pos))
 			.map_err(|e| format!("Error: seek fd {fd}: {e}"))?;
@@ -203,7 +236,7 @@ pub fn close_sync(fd: i32) -> Result<(), String> {
 	if tbl.1.remove(&fd).is_some() {
 		Ok(())
 	} else {
-		Err(format!("Error: EBADF: bad file descriptor, close {fd}"))
+		Err(ebadf_err("close", fd))
 	}
 }
 
