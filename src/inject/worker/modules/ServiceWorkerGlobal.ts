@@ -1034,7 +1034,10 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 					1,
 				),
 			});
-		const nativeNames = new Set(info.native?.names ?? []);
+		const rawNativeNames = info.native?.names;
+		const nativeNames = rawNativeNames?.length
+			? new Set(rawNativeNames)
+			: new Set<string>();
 		for (const name of [...DEDICATED_ONLY, ...DEDICATED_ONLY_INTERFACES])
 			if (!nativeNames.has(name)) Reflect.deleteProperty(global, name);
 		// a service worker cannot mint blob: URLs

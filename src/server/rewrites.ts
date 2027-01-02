@@ -2204,7 +2204,8 @@ export function imagesSeen(urls: unknown) {
 		seenImages.delete(url);
 		if (seenImages.size >= SEEN_KEPT) evictMapBatch(seenImages, SEEN_KEPT);
 		seenImages.set(url, now);
-		for (const raise of unansweredImages.get(url) ?? []) raise();
+		const waiters = unansweredImages.get(url);
+		if (waiters) for (const raise of waiters) raise();
 	}
 }
 
@@ -4402,20 +4403,21 @@ function genericForward(
 			headers.set('service-worker-navigation-preload', value);
 			const preloaded = await fetchUpstream(headers);
 			const rest: [string, string][] = [];
-			for (const [header, field] of preloaded.rawHeaders ?? [])
-				if (
-					header.length !== 10 ||
-					(header !== 'set-cookie' && header.toLowerCase() !== 'set-cookie')
-				)
-					rest.push([header, field]);
-				else if (credentials)
-					await rewriter.cookies.set(
-						field,
-						url.url,
-						'http',
-						partitionKey,
-						crossSiteSet,
-					);
+			if (preloaded.rawHeaders)
+				for (const [header, field] of preloaded.rawHeaders)
+					if (
+						header.length !== 10 ||
+						(header !== 'set-cookie' && header.toLowerCase() !== 'set-cookie')
+					)
+						rest.push([header, field]);
+					else if (credentials)
+						await rewriter.cookies.set(
+							field,
+							url.url,
+							'http',
+							partitionKey,
+							crossSiteSet,
+						);
 			preloaded.rawHeaders = rest;
 			return preloaded;
 		};
@@ -4850,12 +4852,13 @@ function genericForward(
 					sent.set('if-range', (kept.etag ?? kept.lastModified)!);
 				asks++;
 				const upstream = await fetchUpstream(sent);
-				for (const raw of upstream.rawHeaders ?? [])
-					if (
-						raw[0].length === 10 &&
-						(raw[0] === 'set-cookie' || raw[0].toLowerCase() === 'set-cookie')
-					)
-						cookies.push(raw);
+				if (upstream.rawHeaders)
+					for (const raw of upstream.rawHeaders)
+						if (
+							raw[0].length === 10 &&
+							(raw[0] === 'set-cookie' || raw[0].toLowerCase() === 'set-cookie')
+						)
+							cookies.push(raw);
 				return upstream;
 			};
 			// the bytes it lacks, by range: a 206 of exactly them, of this version
@@ -4991,8 +4994,8 @@ function genericForward(
 					withValidators(requestHeaders, true),
 				);
 				// (no page reads this answer: its cookies are set here)
-				if (credentials)
-					for (const [header, value] of upstream.rawHeaders ?? [])
+				if (credentials && upstream.rawHeaders)
+					for (const [header, value] of upstream.rawHeaders)
 						if (
 							header.length === 10 &&
 							(header === 'set-cookie' || header.toLowerCase() === 'set-cookie')
@@ -6249,7 +6252,8 @@ function genericForward(
 			);
 
 		const outcomes: [string, JarCookie | null][] = [];
-		for (const [header, value] of response.rawHeaders ?? []) {
+		if (response.rawHeaders)
+			for (const [header, value] of response.rawHeaders) {
 			if (
 				header.length === 10 &&
 				(header === 'set-cookie' || header.toLowerCase() === 'set-cookie')
@@ -8184,7 +8188,8 @@ function handBlob(
 		handedBlobs.delete(old);
 		handedSize -= bytes.byteLength;
 	}
-	for (const wake of handedWaits.get(uuid) ?? []) wake();
+	const waiters = handedWaits.get(uuid);
+	if (waiters) for (const wake of waiters) wake();
 	handedWaits.delete(uuid);
 }
 
@@ -9483,7 +9488,8 @@ export function registerRewrites(
 		// no such Blob, which ends the wait for them
 		const answer = request.headers.get(BLOB_ANSWER_HEADER);
 		if (answer === 'none') {
-			for (const wake of handedWaits.get(uuid) ?? []) wake();
+			const waiters = handedWaits.get(uuid);
+			if (waiters) for (const wake of waiters) wake();
 			handedWaits.delete(uuid);
 			return new Response(null, { status: 202 });
 		}

@@ -542,8 +542,11 @@ export function metaHints(markup: string): {
 		const content = metaAttr(tag, 'content');
 		if (content === null) continue;
 		if (equiv === 'accept-ch') {
-			for (const hint of parseAcceptCH(content) ?? [])
-				if (!accept.includes(hint)) accept.push(hint);
+			const parsed = parseAcceptCH(content);
+			if (parsed) {
+				for (const hint of parsed)
+					if (!accept.includes(hint)) accept.push(hint);
+			}
 		} else {
 			for (const [hint, origins] of parseDelegateCH(content)) {
 				const existing = delegate.get(hint);

@@ -556,7 +556,7 @@ export async function grantDevice(
 		await loadGrants();
 		had = grants.get(id);
 	}
-	const kept = new Set(had ?? []);
+	const kept = had?.length ? new Set(had) : new Set<string>();
 	const limit = Math.min(services.length, 256);
 	for (let i = 0; i < limit; i++) {
 		const service = services[i];
