@@ -4431,11 +4431,12 @@ export function scopeCSS(
 					? namespaceCustomPropertyName(prop, prefix)
 					: prop;
 			let value = d.value;
+			let hasParen = value.indexOf('(') >= 0;
 			if (
 				!hasMediaRules &&
 				value.length >= 12 &&
 				value.indexOf('-') >= 0 &&
-				value.indexOf('(') >= 0 &&
+				hasParen &&
 				LIGHT_DARK_FUNC_RE.test(value)
 			) {
 				hasMediaRules = true;
@@ -4448,9 +4449,10 @@ export function scopeCSS(
 				if (dual.isDual) {
 					hasMediaRules = true;
 					value = dual.value;
+					hasParen = value.indexOf('(') >= 0;
 				}
 			}
-			if (value.indexOf('(') >= 0) {
+			if (hasParen) {
 				if (URL_OR_ESC_RE.test(value)) {
 					value = rewriteCssUrls(value, options.baseUrl, resolver);
 				}

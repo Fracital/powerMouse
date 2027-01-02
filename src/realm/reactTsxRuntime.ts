@@ -2071,7 +2071,7 @@ class TsxTransformer {
 
 		this.pos = endBrace;
 		const declPrefix = isExported ? 'export var' : 'var';
-		return `${declPrefix} ${enumName};\n(function (${enumName}) {\n${lines.join('\n')}\n})(${enumName} || (${enumName} = {}));`;
+		return `${declPrefix} ${enumName};\n(function (${enumName}) {\n${joinNewline(lines)}\n})(${enumName} || (${enumName} = {}));`;
 	}
 
 	private transformVarDecl(keyword: string, afterKw: number): string {
@@ -2993,7 +2993,7 @@ function extractHookSignatureFromBody(body: string): {
 		}
 	}
 	return {
-		signature: entries.join('\n'),
+		signature: joinNewline(entries),
 		customHooks: Array.from(customHooks),
 	};
 }
@@ -3069,10 +3069,19 @@ function instrumentFastRefresh(
 	}
 
 	return {
-		code: `${jsCode}\n${footerLines.join('\n')}\n`,
+		code: `${jsCode}\n${joinNewline(footerLines)}\n`,
 		registeredComponents,
 		hookSignatures,
 	};
+}
+
+function joinNewline(arr: readonly string[]): string {
+	const len = arr.length;
+	if (len === 0) return '';
+	if (len === 1) return arr[0];
+	let out = arr[0];
+	for (let i = 1; i < len; i++) out += '\n' + arr[i];
+	return out;
 }
 
 function joinCommaSpace(arr: readonly string[]): string {

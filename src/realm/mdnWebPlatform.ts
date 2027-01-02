@@ -2038,9 +2038,16 @@ export class VirtualHeaders {
 	}
 
 	#sortedPairs(): Array<[string, string]> {
-		const keys = Array.from(this.#map.keys());
+		const mapSize = this.#map.size;
+		const keys: string[] = new Array(
+			this.#setCookies.length > 0 ? mapSize + 1 : mapSize,
+		);
+		let ki = 0;
+		for (const k of this.#map.keys()) {
+			keys[ki++] = k;
+		}
 		if (this.#setCookies.length > 0) {
-			keys.push('set-cookie');
+			keys[ki] = 'set-cookie';
 		}
 		if (keys.length > 1) keys.sort();
 		const pairs: Array<[string, string]> = [];
