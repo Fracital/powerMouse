@@ -293,8 +293,12 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			state: PermissionState,
 		) => {
 			shown.set(status, state);
-			if (!live.has(name)) live.set(name, new Set());
-			live.get(name)!.add(new WeakRef(status));
+			let bucket = live.get(name);
+			if (bucket === undefined) {
+				bucket = new Set();
+				live.set(name, bucket);
+			}
+			bucket.add(new WeakRef(status));
 			Reflect.apply(addListener, status, [
 				'change',
 				(event: Event) => {

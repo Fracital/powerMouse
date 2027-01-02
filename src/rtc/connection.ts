@@ -1376,9 +1376,12 @@ export class Connection {
 				const taken = layersOf(described);
 				// (the first layer goes on when it takes none)
 				const sent = taken.length ? taken : state.rids.slice(0, 1);
-				state.ridsDeclined = new Set(
-					state.rids.filter((rid) => !sent.includes(rid)),
-				);
+				const declined = new Set<string>();
+				for (let i = 0; i < state.rids.length; i++) {
+					const rid = state.rids[i]!;
+					if (!sent.includes(rid)) declined.add(rid);
+				}
+				state.ridsDeclined = declined;
 				if (state.sender instanceof VideoSender)
 					state.sender.setAccepted(
 						state.rids.filter((rid) => taken.includes(rid)),

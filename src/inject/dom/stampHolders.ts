@@ -124,13 +124,28 @@ export function hold(store: StampStore, key: string): boolean {
 		const value = read(store, key);
 		held.set(key, store);
 		if (value === MANY) return true;
-		const ids = value ? value.split(' ') : [];
-		if (ids.includes(REALM)) return true;
-		ids.push(REALM);
-		let next = MANY;
-		if (ids.length <= MOST) {
-			next = ids[0];
-			for (let i = 1; i < ids.length; i++) next += ` ${ids[i]}`;
+		let next = REALM;
+		if (value) {
+			const len = value.length;
+			const rLen = REALM.length;
+			let pos = 0;
+			while (pos <= len - rLen) {
+				const idx = value.indexOf(REALM, pos);
+				if (idx === -1) break;
+				const end = idx + rLen;
+				if (
+					(idx === 0 || value.charCodeAt(idx - 1) === 32) &&
+					(end === len || value.charCodeAt(end) === 32)
+				) {
+					return true;
+				}
+				pos = idx + 1;
+			}
+			let spaces = 0;
+			for (let i = 0; i < len; i++) {
+				if (value.charCodeAt(i) === 32) spaces++;
+			}
+			next = spaces + 2 <= MOST ? `${value} ${REALM}` : MANY;
 		}
 		Reflect.apply(store.setItem, store.storage, [listOf(key), next]);
 	} catch (error) {
