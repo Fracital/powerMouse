@@ -4563,14 +4563,30 @@ export default class WebRTCStack {
 			{ slot, side }: StatsPick,
 		) => {
 			const type = side === 'sender' ? 'outbound-rtp' : 'inbound-rtp';
-			const own = list.find(
-				([, entry]) => entry.type === type && entry.mid === slot.mid,
-			)?.[1];
+			let own: Record<string, unknown> | undefined;
+			let transport: Record<string, unknown> | undefined;
+			for (let i = 0; i < list.length; i++) {
+				const item = list[i];
+				if (!own && item[1].type === type && item[1].mid === slot.mid) {
+					own = item[1];
+					if (transport) break;
+				}
+				if (!transport && item[0] === 'T01') {
+					transport = item[1];
+					if (own) break;
+				}
+			}
 			if (!own) return [];
-			const transport = list.find(([id]) => id === 'T01')?.[1];
-			const pair = list.find(
-				([id]) => id === transport?.selectedCandidatePairId,
-			)?.[1];
+			const pairId = transport?.selectedCandidatePairId;
+			let pair: Record<string, unknown> | undefined;
+			if (pairId !== undefined) {
+				for (let i = 0; i < list.length; i++) {
+					if (list[i][0] === pairId) {
+						pair = list[i][1];
+						break;
+					}
+				}
+			}
 			const wanted = new Set(
 				[
 					own.id,
