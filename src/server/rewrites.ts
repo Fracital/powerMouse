@@ -5,7 +5,7 @@ import {
 	type RawHeaders,
 } from '@mercuryworkshop/proxy-transports';
 import { acceptLanguage } from '../acceptLanguage';
-import { FP_DEFAULT_ON_SURFACES, FP_SEEDED_SURFACES } from '../blocker/types';
+import { FP_DEFAULT_ON_SURFACES } from '../blocker/types';
 import GenericCodec from '../Codecs';
 import { codecType, Config, ParsedConfig } from '../config';
 import {
@@ -797,7 +797,9 @@ const isOwnConditional = (name: string): boolean =>
 	name === 'if-match' ||
 	name === 'if-unmodified-since' ||
 	name === 'if-range';
-let fpSeededSet: Set<string> | null = null;
+function isSeededFpSurface(s: string): boolean {
+	return s === 'canvas' || s === 'webgl' || s === 'audio';
+}
 function evictMapBatch<K, V>(map: Map<K, V>, cap: number): void {
 	const count = Math.max(1, cap >> 3);
 	let evicted = 0;
@@ -2308,9 +2310,12 @@ function genericForward(
 				? ''
 				: routeIntegrity ||
 					(resource === 'js:genericModule'
-						? integrityMark(importMapIntegrity(context?.clientId, url.url.href))
-								.slice(INTEGRITY_MARK.length)
-								.replace(NO_INTEGRITY, '')
+						? (() => {
+								const m = integrityMark(
+									importMapIntegrity(context?.clientId, url.url.href),
+								).slice(INTEGRITY_MARK.length);
+								return m === NO_INTEGRITY ? '' : m;
+							})()
 						: '');
 
 		// the same document asking again for an output it was just given, or
@@ -10590,10 +10595,9 @@ export function registerRewrites(
 				const fingerprintOn = rewriter.shields?.fingerprintConfig(shieldsHost);
 				let fingerprintSeed: number | undefined;
 				if (rewriter.shields) {
-					if (!fpSeededSet) fpSeededSet = new Set(FP_SEEDED_SURFACES);
 					const surfaces = fingerprintOn ?? FP_DEFAULT_ON_SURFACES;
 					for (let i = 0; i < surfaces.length; i++) {
-						if (fpSeededSet.has(surfaces[i])) {
+						if (isSeededFpSurface(surfaces[i])) {
 							fingerprintSeed = rewriter.shields.seed;
 							break;
 						}
