@@ -21784,6 +21784,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4034_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4034_4034;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<select multiple size=\"4\"><optgroup label=\"g4034\"><option value=\"1\" selected>a</option><option value=\"2\">b</option></optgroup></select>",
+			"<output data-m4034=\"&#xD83D;&#xDE09;&#xE700;&amp;&lt;&gt;&quot;&apos;\" data-n4034=\"\u{0450}\u{29e0}\u{1f3b5}\"></output>",
+			"<template shadowrootmode=\"open\" shadowrootslotassignment=\"named\"><slot name=\"s4034\"></slot></template>",
+			"<svg><use href=\"#sym4034\" x=\"4\" y=\"4\" width=\"16\" height=\"16\"/><rect x=\"0\" y=\"0\" width=\"24\" height=\"24\"/></svg>",
+			"<script>const r4034=\"</script><style></style>\";</script><style>select{content:\"</style>\"}</style>",
+			"<audio controls preload=\"metadata\"><source src=\"//cdn4034.example/a.ogg\" type=\"audio/ogg\"/></audio><title>t4034</title>",
+			"<select data-z=\"open&#x4034",
+			"</optgroup",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
