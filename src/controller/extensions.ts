@@ -3591,58 +3591,6 @@ function pageUrlMatches(
 	if (fastHost !== null && !hostMatchesUrlFilter(filter, fastHost)) {
 		return false;
 	}
-	let url: URL;
-	try {
-		url = new URL(href);
-	} catch (error) {
-		return false;
-	}
-	if (fastHost === null && !hostMatchesUrlFilter(filter, url.hostname)) {
-		return false;
-	}
-	const path = url.pathname;
-	if (
-		typeof filter.pathContains === 'string' &&
-		!path.includes(filter.pathContains)
-	)
-		return false;
-	if (typeof filter.pathEquals === 'string' && path !== filter.pathEquals)
-		return false;
-	if (
-		typeof filter.pathPrefix === 'string' &&
-		!path.startsWith(filter.pathPrefix)
-	)
-		return false;
-	if (
-		typeof filter.pathSuffix === 'string' &&
-		!path.endsWith(filter.pathSuffix)
-	)
-		return false;
-	if (
-		typeof filter.queryContains === 'string' ||
-		typeof filter.queryEquals === 'string' ||
-		typeof filter.queryPrefix === 'string' ||
-		typeof filter.querySuffix === 'string'
-	) {
-		const query = url.search.startsWith('?') ? url.search.slice(1) : url.search;
-		if (
-			typeof filter.queryContains === 'string' &&
-			!query.includes(filter.queryContains)
-		)
-			return false;
-		if (typeof filter.queryEquals === 'string' && query !== filter.queryEquals)
-			return false;
-		if (
-			typeof filter.queryPrefix === 'string' &&
-			!query.startsWith(filter.queryPrefix)
-		)
-			return false;
-		if (
-			typeof filter.querySuffix === 'string' &&
-			!query.endsWith(filter.querySuffix)
-		)
-			return false;
-	}
 	if (
 		typeof filter.urlContains === 'string' ||
 		typeof filter.urlEquals === 'string' ||
@@ -3672,6 +3620,78 @@ function pageUrlMatches(
 		if (
 			typeof filter.urlMatches === 'string' &&
 			!matchesFilterRegex(filter.urlMatches, noRef)
+		)
+			return false;
+	}
+	const needsPath =
+		typeof filter.pathContains === 'string' ||
+		typeof filter.pathEquals === 'string' ||
+		typeof filter.pathPrefix === 'string' ||
+		typeof filter.pathSuffix === 'string';
+	const needsQuery =
+		typeof filter.queryContains === 'string' ||
+		typeof filter.queryEquals === 'string' ||
+		typeof filter.queryPrefix === 'string' ||
+		typeof filter.querySuffix === 'string';
+	if (
+		fastHost !== null &&
+		!needsPath &&
+		!needsQuery &&
+		typeof filter.originAndPathMatches !== 'string' &&
+		!Array.isArray(filter.schemes) &&
+		!Array.isArray(filter.ports)
+	) {
+		return true;
+	}
+	let url: URL;
+	try {
+		url = new URL(href);
+	} catch (error) {
+		return false;
+	}
+	if (fastHost === null && !hostMatchesUrlFilter(filter, url.hostname)) {
+		return false;
+	}
+	const path =
+		needsPath || typeof filter.originAndPathMatches === 'string'
+			? url.pathname
+			: '';
+	if (needsPath) {
+		if (
+			typeof filter.pathContains === 'string' &&
+			!path.includes(filter.pathContains)
+		)
+			return false;
+		if (typeof filter.pathEquals === 'string' && path !== filter.pathEquals)
+			return false;
+		if (
+			typeof filter.pathPrefix === 'string' &&
+			!path.startsWith(filter.pathPrefix)
+		)
+			return false;
+		if (
+			typeof filter.pathSuffix === 'string' &&
+			!path.endsWith(filter.pathSuffix)
+		)
+			return false;
+	}
+	if (needsQuery) {
+		const query = url.search.startsWith('?') ? url.search.slice(1) : url.search;
+		if (
+			typeof filter.queryContains === 'string' &&
+			!query.includes(filter.queryContains)
+		)
+			return false;
+		if (typeof filter.queryEquals === 'string' && query !== filter.queryEquals)
+			return false;
+		if (
+			typeof filter.queryPrefix === 'string' &&
+			!query.startsWith(filter.queryPrefix)
+		)
+			return false;
+		if (
+			typeof filter.querySuffix === 'string' &&
+			!query.endsWith(filter.querySuffix)
 		)
 			return false;
 	}

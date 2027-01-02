@@ -1796,7 +1796,6 @@ fn is_latin_font_face_block(block: &str, url: &str) -> bool {
             || range.contains("u+00-ff")
             || range.contains("u+0020")
             || range.contains("u+0-ff")
-            || range.contains("u+0000-00ff")
         {
             return true;
         }
