@@ -2198,20 +2198,6 @@ function hitTestSubtreeElements(
 			) {
 				continue;
 			}
-			const isAsciiNone = (raw: string): boolean => {
-				if (raw === 'none') return true;
-				let s = 0;
-				let e = raw.length;
-				while (s < e && raw.charCodeAt(s) <= 32) s++;
-				while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
-				return (
-					e - s === 4 &&
-					(raw.charCodeAt(s) | 32) === 110 &&
-					(raw.charCodeAt(s + 1) | 32) === 111 &&
-					(raw.charCodeAt(s + 2) | 32) === 110 &&
-					(raw.charCodeAt(s + 3) | 32) === 101
-				);
-			};
 			const rawDisplay = child.style.getPropertyValue('display');
 			if (
 				rawDisplay.length >= 4 &&
@@ -2260,6 +2246,21 @@ function hitTestSubtreeElements(
 	};
 	visit(root);
 	return hits;
+}
+
+function isAsciiNone(raw: string): boolean {
+	if (raw === 'none') return true;
+	let s = 0;
+	let e = raw.length;
+	while (s < e && raw.charCodeAt(s) <= 32) s++;
+	while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+	return (
+		e - s === 4 &&
+		(raw.charCodeAt(s) | 32) === 110 &&
+		(raw.charCodeAt(s + 1) | 32) === 111 &&
+		(raw.charCodeAt(s + 2) | 32) === 110 &&
+		(raw.charCodeAt(s + 3) | 32) === 101
+	);
 }
 
 const docAutoPopoverStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
@@ -9397,16 +9398,22 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				if (rawH === '100%' || rawH === '100vh' || rawH === '100dvh') {
 					return true;
 				}
-				const h = rawH.trim().toLowerCase();
-				if (h === '100%' || h === '100vh' || h === '100dvh') return true;
+				const c0 = rawH.charCodeAt(0);
+				if (c0 === 49 || c0 <= 32 || c0 > 127) {
+					const h = rawH.trim().toLowerCase();
+					if (h === '100%' || h === '100vh' || h === '100dvh') return true;
+				}
 			}
 			const rawMh = el.style.getPropertyValue('min-height');
 			if (rawMh.length >= 4) {
 				if (rawMh === '100%' || rawMh === '100vh' || rawMh === '100dvh') {
 					return true;
 				}
-				const mh = rawMh.trim().toLowerCase();
-				if (mh === '100%' || mh === '100vh' || mh === '100dvh') return true;
+				const c0 = rawMh.charCodeAt(0);
+				if (c0 === 49 || c0 <= 32 || c0 > 127) {
+					const mh = rawMh.trim().toLowerCase();
+					if (mh === '100%' || mh === '100vh' || mh === '100dvh') return true;
+				}
 			}
 			return false;
 		};
@@ -9414,6 +9421,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			const rawW = el.style.getPropertyValue('width');
 			if (rawW.length < 4) return false;
 			if (rawW === '100%' || rawW === '100vw' || rawW === '100dvw') return true;
+			const c0 = rawW.charCodeAt(0);
+			if (c0 !== 49 && c0 > 32 && c0 <= 127) return false;
 			const w = rawW.trim().toLowerCase();
 			return w === '100%' || w === '100vw' || w === '100dvw';
 		};
@@ -9421,14 +9430,20 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			const rawH = el.style.getPropertyValue('height');
 			if (rawH.length >= 5) {
 				if (rawH === '100vh' || rawH === '100dvh') return true;
-				const h = rawH.trim().toLowerCase();
-				if (h === '100vh' || h === '100dvh') return true;
+				const c0 = rawH.charCodeAt(0);
+				if (c0 === 49 || c0 <= 32 || c0 > 127) {
+					const h = rawH.trim().toLowerCase();
+					if (h === '100vh' || h === '100dvh') return true;
+				}
 			}
 			const rawMh = el.style.getPropertyValue('min-height');
 			if (rawMh.length >= 5) {
 				if (rawMh === '100vh' || rawMh === '100dvh') return true;
-				const mh = rawMh.trim().toLowerCase();
-				if (mh === '100vh' || mh === '100dvh') return true;
+				const c0 = rawMh.charCodeAt(0);
+				if (c0 === 49 || c0 <= 32 || c0 > 127) {
+					const mh = rawMh.trim().toLowerCase();
+					if (mh === '100vh' || mh === '100dvh') return true;
+				}
 			}
 			return false;
 		};

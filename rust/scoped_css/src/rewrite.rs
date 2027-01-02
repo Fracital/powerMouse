@@ -28,8 +28,11 @@ pub fn unquote_font_family(name: &str) -> &str {
 }
 
 pub fn split_top_level_by_comma(input: &str) -> Vec<&str> {
-    let mut out = Vec::new();
     let bytes = input.as_bytes();
+    if !bytes.contains(&b',') {
+        return vec![input];
+    }
+    let mut out = Vec::new();
     let len = bytes.len();
     let mut depth: u32 = 0;
     let mut quote: u8 = 0;

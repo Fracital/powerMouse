@@ -636,7 +636,7 @@ fn find_ascii_case_insensitive(haystack: &[u8], start: usize, needle: &[u8]) -> 
 
 /// Parse HTML tag attributes from the slice between `<tagname` and `>`.
 fn parse_attributes<'a>(slice: &'a [u8]) -> Vec<(Cow<'a, str>, String)> {
-    let mut attrs = Vec::new();
+    let mut attrs = Vec::with_capacity(6);
     let mut i = 0;
     let len = slice.len();
     while i < len {
@@ -1926,6 +1926,9 @@ pub fn discover_css_subresources(
     flags: u8,
     max_items: usize,
 ) -> Vec<DiscoveredResource> {
+    if !css_bytes.contains(&b'(') && !css_bytes.contains(&b'@') {
+        return Vec::new();
+    }
     let base = match Url::parse(css_url) {
         Ok(u) => u,
         Err(_) => return Vec::new(),

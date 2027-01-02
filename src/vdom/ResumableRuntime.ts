@@ -333,19 +333,31 @@ export function parseViewportRequestHeaders(
 				out.dpr = d;
 			}
 		} else if (key === 'sec-ch-prefers-color-scheme') {
-			const scheme = rawVal.trim().toLowerCase();
-			if (scheme === 'dark' || scheme === 'light') {
-				out.colorScheme = scheme;
+			if (rawVal === 'dark' || rawVal === 'light') {
+				out.colorScheme = rawVal;
+			} else {
+				const scheme = rawVal.trim().toLowerCase();
+				if (scheme === 'dark' || scheme === 'light') {
+					out.colorScheme = scheme;
+				}
 			}
 		} else if (key === 'sec-ch-prefers-reduced-motion') {
-			const motion = rawVal.trim().toLowerCase();
-			if (motion === 'reduce' || motion === 'no-preference') {
-				out.reducedMotion = motion;
+			if (rawVal === 'reduce' || rawVal === 'no-preference') {
+				out.reducedMotion = rawVal;
+			} else {
+				const motion = rawVal.trim().toLowerCase();
+				if (motion === 'reduce' || motion === 'no-preference') {
+					out.reducedMotion = motion;
+				}
 			}
 		} else if (key === 'sec-ch-prefers-reduced-transparency') {
-			const transparency = rawVal.trim().toLowerCase();
-			if (transparency === 'reduce' || transparency === 'no-preference') {
-				out.prefersReducedTransparency = transparency;
+			if (rawVal === 'reduce' || rawVal === 'no-preference') {
+				out.prefersReducedTransparency = rawVal;
+			} else {
+				const transparency = rawVal.trim().toLowerCase();
+				if (transparency === 'reduce' || transparency === 'no-preference') {
+					out.prefersReducedTransparency = transparency;
+				}
 			}
 		}
 	}

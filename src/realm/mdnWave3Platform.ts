@@ -1471,13 +1471,18 @@ export class VirtualDataTransfer {
 	}
 
 	getData(format: string): string {
-		const rawFormat = String(format).toLowerCase();
-		const normalized = normalizeDataTransferFormat(rawFormat);
+		const normalized = normalizeDataTransferFormat(format);
+		const isUrl =
+			format === 'url' ||
+			format === 'URL' ||
+			(typeof format === 'string'
+				? format.length === 3 && format.toLowerCase() === 'url'
+				: String(format).toLowerCase() === 'url');
 		const raw = this._items._rawItems();
 		for (let i = 0; i < raw.length; i++) {
 			if (raw[i].kind === 'string' && raw[i].type === normalized) {
 				const value = raw[i]._getStringSync() ?? '';
-				if (rawFormat === 'url') {
+				if (isUrl) {
 					const len = value.length;
 					let pos = 0;
 					while (pos < len) {

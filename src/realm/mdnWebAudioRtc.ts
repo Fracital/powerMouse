@@ -4232,8 +4232,17 @@ export class VirtualRTCIceCandidate {
 			if (parts.length >= 8) {
 				foundation = parts[0] || null;
 				component = parts[1] === '1' ? 'rtp' : parts[1] === '2' ? 'rtcp' : null;
-				const proto = parts[2]?.toLowerCase();
-				protocol = proto === 'udp' || proto === 'tcp' ? proto : null;
+				const rawProto = parts[2];
+				if (rawProto === 'udp' || rawProto === 'UDP') {
+					protocol = 'udp';
+				} else if (rawProto === 'tcp' || rawProto === 'TCP') {
+					protocol = 'tcp';
+				} else if (rawProto && rawProto.length === 3) {
+					const proto = rawProto.toLowerCase();
+					protocol = proto === 'udp' || proto === 'tcp' ? proto : null;
+				} else {
+					protocol = null;
+				}
 				const prio = Number(parts[3]);
 				priority = Number.isFinite(prio) ? prio : null;
 				address = parts[4] || null;
@@ -5245,7 +5254,30 @@ export class VirtualMediaBlob {
 		}
 		this.#bytes = merged;
 		this.size = merged.byteLength;
-		this.type = String(type).toLowerCase();
+		if (typeof type === 'string') {
+			switch (type) {
+				case '':
+				case 'text/plain':
+				case 'text/html':
+				case 'application/json':
+				case 'application/octet-stream':
+				case 'image/png':
+				case 'image/jpeg':
+				case 'image/webp':
+				case 'audio/mpeg':
+				case 'audio/ogg':
+				case 'audio/webm':
+				case 'video/mp4':
+				case 'video/webm':
+					this.type = type;
+					break;
+				default:
+					this.type = type.toLowerCase();
+					break;
+			}
+		} else {
+			this.type = String(type).toLowerCase();
+		}
 	}
 
 	async arrayBuffer(): Promise<ArrayBuffer> {
@@ -5329,6 +5361,23 @@ function isAsciiWs(c: number): boolean {
 }
 
 function normalizeMimeForCheck(mimeType: string): string {
+	if (typeof mimeType === 'string') {
+		switch (mimeType) {
+			case '':
+			case 'audio/webm':
+			case 'audio/ogg':
+			case 'audio/mp4':
+			case 'audio/mpeg':
+			case 'audio/wav':
+			case 'video/webm':
+			case 'video/mp4':
+			case 'video/ogg':
+			case 'application/octet-stream':
+				return mimeType;
+			default:
+				break;
+		}
+	}
 	const s = String(mimeType).trim().toLowerCase();
 	const len = s.length;
 	let out = '';
