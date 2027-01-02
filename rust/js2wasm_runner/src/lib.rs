@@ -1000,7 +1000,12 @@ impl Js2wasmSession {
 					}
 				}
 			}
-			Err(e) => self.record_coro_error(&format!("gc: {e}")),
+			Err(e) => {
+				let mut msg = String::with_capacity(4 + e.len());
+				msg.push_str("gc: ");
+				msg.push_str(&e);
+				self.record_coro_error(&msg);
+			}
 		}
 	}
 
@@ -1035,7 +1040,12 @@ impl Js2wasmSession {
 		if rc != 0 {
 			let msg = match &self.host.error {
 				Some(e) => format_err_pair(&e.name, &e.message),
-				None => format!("WebAssembly prelude trapped with code {rc}"),
+				None => {
+					let mut msg = String::with_capacity(49);
+					msg.push_str("WebAssembly prelude trapped with code ");
+					push_i32_dec(&mut msg, rc);
+					msg
+				}
 			};
 			return Err(msg);
 		}
@@ -1777,7 +1787,12 @@ impl Js2wasmSession {
 				.error
 				.as_ref()
 				.map(|e| format_err_pair(&e.name, &e.message))
-				.or_else(|| Some(format!("trap {trapped}")))
+				.or_else(|| {
+					let mut msg = String::with_capacity(16);
+					msg.push_str("trap ");
+					push_i32_dec(&mut msg, trapped);
+					Some(msg)
+				})
 		} else {
 			None
 		};
@@ -1988,7 +2003,14 @@ impl Js2wasmSession {
 			}
 			let msg = match &self.host.error {
 				Some(err) => format_err_pair(&err.name, &err.message),
-				None => format!("call_global '{name}' trapped with code {trapped}"),
+				None => {
+					let mut msg = String::with_capacity(44 + name.len());
+					msg.push_str("call_global '");
+					msg.push_str(name);
+					msg.push_str("' trapped with code ");
+					push_i32_dec(&mut msg, trapped);
+					msg
+				}
 			};
 			self.last_error_utf8 = msg.as_bytes().to_vec();
 			return Err(msg);
@@ -2449,7 +2471,7 @@ pub unsafe extern "C" fn js2wasm_session_terminate(sess: *mut Js2wasmSession) {
 	}
 }
 
-fn push_u64_dec(out: &mut String, mut n: u64) {
+pub(crate) fn push_u64_dec(out: &mut String, mut n: u64) {
 	if n == 0 {
 		out.push('0');
 		return;

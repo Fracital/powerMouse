@@ -1492,9 +1492,13 @@ pub unsafe extern "C" fn rt_lazy_compile(vmctx: *mut VmContext, elem_idx: u32) -
 	let Some((lazy_mod, local_idx)) = entry else {
 		ctx.trapped.store(3, Ordering::Release);
 		if host.error.is_none() {
+			let mut message = String::with_capacity(46);
+			message.push_str("invalid indirect call target (slot ");
+			crate::push_u64_dec(&mut message, u64::from(elem_idx));
+			message.push(')');
 			host.error = Some(JsError {
 				name: "RuntimeError".to_owned(),
-				message: format!("invalid indirect call target (slot {elem_idx})"),
+				message,
 				loc_idx: -1,
 			});
 		}
@@ -2232,7 +2236,9 @@ pub unsafe extern "C" fn host_global_call(
 			match unsafe { (*sess).eval_compile_with(&src, has_with) } {
 				Ok(val) => val,
 				Err(err) => {
-					let msg = format!("[rw-eval-with] {err}");
+					let mut msg = String::with_capacity(15 + err.len());
+					msg.push_str("[rw-eval-with] ");
+					msg.push_str(&err);
 					let host = unsafe { &mut *(*vmctx).host };
 					if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
 						let ud = host.binding_user_data();

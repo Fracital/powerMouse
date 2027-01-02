@@ -65,12 +65,39 @@ pub fn create_hmac(alg: &str, key: &[u8]) -> Result<u64, String> {
 	Ok(id)
 }
 
+fn invalid_hash_handle(id: u64) -> String {
+	let mut msg = String::with_capacity(47);
+	msg.push_str("Error: invalid hash handle ");
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	let mut v = id;
+	if v == 0 {
+		i -= 1;
+		buf[i] = b'0';
+	} else {
+		while v > 0 {
+			i -= 1;
+			buf[i] = b'0' + (v % 10) as u8;
+			v /= 10;
+		}
+	}
+	msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+	msg
+}
+
+fn unsupported_digest_err(algorithm: &str) -> String {
+	let mut msg = String::with_capacity(36 + algorithm.len());
+	msg.push_str("Error: Digest method not supported: ");
+	msg.push_str(algorithm);
+	msg
+}
+
 pub fn hash_update(id: u64, chunk: &[u8]) -> Result<u64, String> {
 	let mut s = store().lock().unwrap();
 	let h = s
 		.hashes
 		.get_mut(&id)
-		.ok_or_else(|| format!("Error: invalid hash handle {id}"))?;
+		.ok_or_else(|| invalid_hash_handle(id))?;
 	if h.finalized {
 		return Err("Error: Digest already called".to_owned());
 	}
@@ -84,7 +111,7 @@ pub fn hash_digest(id: u64, encoding: &str) -> Result<JsVal, String> {
 		let h = s
 			.hashes
 			.get_mut(&id)
-			.ok_or_else(|| format!("Error: invalid hash handle {id}"))?;
+			.ok_or_else(|| invalid_hash_handle(id))?;
 		if h.finalized {
 			return Err("Error: Digest already called".to_owned());
 		}
@@ -220,7 +247,7 @@ pub fn hash_bytes(algorithm: &str, data: &[u8]) -> Result<Vec<u8>, String> {
 			h.update(data);
 			Ok(h.finalize().to_vec())
 		}
-		_ => Err(format!("Error: Digest method not supported: {algorithm}")),
+		_ => Err(unsupported_digest_err(algorithm)),
 	}
 }
 
@@ -265,7 +292,7 @@ pub fn hmac_bytes(algorithm: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, S
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
-		_ => Err(format!("Error: Digest method not supported: {algorithm}")),
+		_ => Err(unsupported_digest_err(algorithm)),
 	}
 }
 

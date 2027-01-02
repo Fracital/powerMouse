@@ -114,7 +114,12 @@ pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<S
 			if let Some(ms) = elapsed {
 				out.push(format!("{indent}{label}: {ms:.3}ms"));
 			} else {
-				err.push(format!("{indent}Timer '{label}' does not exist"));
+				let mut line = String::with_capacity(indent.len() + label.len() + 23);
+				line.push_str(&indent);
+				line.push_str("Timer '");
+				line.push_str(&label);
+				line.push_str("' does not exist");
+				err.push(line);
 			}
 			Ok(JsVal::Undefined)
 		}
@@ -163,7 +168,11 @@ pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<S
 				} else {
 					format_console_args(rest)
 				};
-				err.push(format!("{indent}Assertion failed: {msg}"));
+				let mut line = String::with_capacity(indent.len() + msg.len() + 18);
+				line.push_str(&indent);
+				line.push_str("Assertion failed: ");
+				line.push_str(&msg);
+				err.push(line);
 			}
 			Ok(JsVal::Undefined)
 		}
