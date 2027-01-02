@@ -1387,9 +1387,10 @@ function pipeOf(
 					const writer = stream.writable.getWriter();
 					// the LANE packet first: type, stream 0, the lane's index
 					// (a refusal is told by its reader: laneEnded)
-					writer
-						.write(framed(new Uint8Array([LANE, 0, 0, 0, 0, index])))
-						.catch(() => {});
+					const lane = new Uint8Array(6);
+					lane[0] = LANE;
+					lane[5] = index;
+					writer.write(framed(lane)).catch(() => {});
 					addLane(index, stream.readable, writer);
 				},
 				() => {

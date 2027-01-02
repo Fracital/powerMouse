@@ -506,6 +506,14 @@ function scanHeadScope(markup: string): string {
 }
 
 /** the hints-relevant `<meta http-equiv>` of a document's markup */
+const EMPTY_META_HINTS: {
+	accept: string[];
+	delegate: Map<string, string[]>;
+} = Object.freeze({
+	accept: Object.freeze([]) as unknown as string[],
+	delegate: new Map<string, string[]>(),
+});
+
 export function metaHints(markup: string): {
 	accept: string[];
 	delegate: Map<string, string[]>;
@@ -516,7 +524,7 @@ export function metaHints(markup: string): {
 		const rawHead = markup.slice(0, headEnd);
 		scope = rawHead.includes('<!--') ? scanHeadScope(markup) : rawHead;
 	} else {
-		if (!HINT_META_RE.test(markup)) return { accept: [], delegate: new Map() };
+		if (!HINT_META_RE.test(markup)) return EMPTY_META_HINTS;
 		if (!markup.includes('<!--')) {
 			const bodyStart = markup.search(BODY_START_RE);
 			scope = bodyStart === -1 ? markup : markup.slice(0, bodyStart);
@@ -524,7 +532,7 @@ export function metaHints(markup: string): {
 			scope = scanHeadScope(markup);
 		}
 	}
-	if (!HINT_META_RE.test(scope)) return { accept: [], delegate: new Map() };
+	if (!HINT_META_RE.test(scope)) return EMPTY_META_HINTS;
 	const accept: string[] = [];
 	const delegate = new Map<string, string[]>();
 	const metas = collectMetaTags(scope, true);

@@ -163,7 +163,11 @@ async function hkdfExpandSha256(
 	let collected = 0;
 	let counter = 1;
 	while (collected < length) {
-		const input = concatBytes(prev, infoBytes, new Uint8Array([counter]));
+		const prevLen = prev.length;
+		const input = new Uint8Array(prevLen + infoBytes.length + 1);
+		if (prevLen) input.set(prev, 0);
+		if (infoBytes.length) input.set(infoBytes, prevLen);
+		input[prevLen + infoBytes.length] = counter;
 		const sig = new Uint8Array(
 			await subtle.sign('HMAC', hmacKey, toArrayBuffer(input)),
 		);
