@@ -325,6 +325,7 @@ export class RewriteCache {
 			}
 			if (this.#keys.has(url)) return false;
 			if (url.startsWith(KEY_PREFIX)) return true;
+			if (url.indexOf(':') === -1) return false;
 			try {
 				const href = new URL(url).href;
 				return !this.#keys.has(href) && !this.#recent.has(href);
@@ -334,6 +335,7 @@ export class RewriteCache {
 		}
 		if (this.#index.has(url)) return false;
 		if (url.startsWith(KEY_PREFIX)) return true;
+		if (url.indexOf(':') === -1) return false;
 		// (the index has the URL as the store's Request serialized it)
 		try {
 			return !this.#index.has(new URL(url).href);

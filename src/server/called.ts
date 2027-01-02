@@ -603,6 +603,7 @@ export function isCallPagePath(pathname: string): boolean {
  * two of its ancestors have)
  */
 export function isCallPage(url: string): boolean {
+	if (!url || url.indexOf(':') === -1) return false;
 	let parsed: URL;
 	try {
 		parsed = new URL(url);
@@ -791,6 +792,7 @@ export function callable(
 ): boolean {
 	const fast = fastPathname(url);
 	if (fast !== null) return controllerFor(fast)?.config.dialing === true;
+	if (!url || url.indexOf(':') === -1) return false;
 	try {
 		return controllerFor(new URL(url).pathname)?.config.dialing === true;
 	} catch (error) {

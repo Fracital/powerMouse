@@ -74,6 +74,7 @@ let sweeping = false;
 function comparable(url: string): string | null {
 	const fast = fastHttpStripHash(url);
 	if (fast !== null) return fast;
+	if (!url || url.indexOf(':') === -1) return null;
 	try {
 		const parsed = new URL(url);
 		parsed.hash = '';

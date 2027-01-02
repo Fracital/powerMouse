@@ -100,6 +100,7 @@ const withoutHash = (url: string) => {
 function hostOf(from: string): string {
 	const fast = fastCanonicalHost(from);
 	if (fast !== null) return fast;
+	if (!from || from.indexOf(':') === -1) return '';
 	try {
 		return new URL(from).hostname;
 	} catch {
