@@ -544,7 +544,9 @@ export async function postReport(
 	if (!clientId || typeof clients === 'undefined') return;
 	try {
 		(await clients.get(clientId))?.postMessage({
-			[CSP_REPORT]: [directive, url.href, ...(hop ?? [])],
+			[CSP_REPORT]: hop
+				? [directive, url.href, hop[0], hop[1], hop[2]]
+				: [directive, url.href],
 		});
 	} catch (error) {
 		// the client went away: nobody to tell

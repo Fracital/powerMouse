@@ -378,10 +378,14 @@ export function definition(
 	body: string,
 	result: boolean,
 ): string {
-	const parameters = [
-		...(world === 'MAIN' ? [] : ['chrome', 'browser']),
-		...(result ? ['$result', '$eval'] : []),
-	].join(',');
+	const parameters =
+		world === 'MAIN'
+			? result
+				? '$result,$eval'
+				: ''
+			: result
+				? 'chrome,browser,$result,$eval'
+				: 'chrome,browser';
 	return `self.${RUNTIME_GLOBAL}?.define(${JSON.stringify(id)},${JSON.stringify(key)},function(${parameters}){\n${body}\n});`;
 }
 

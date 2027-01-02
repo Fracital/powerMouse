@@ -688,13 +688,16 @@ export class DnrHost {
 		const at = (q: number) =>
 			count ? sorted[Math.min(count - 1, Math.floor(q * count))] : 0;
 		const out: DnrStats = {
-			extensions: [...this.extensions.keys()].map((id) => ({
-				id,
-				...(this.engine.matcherOf(id)?.counts() ?? {
-					beforeRequest: 0,
-					headersReceived: 0,
-				}),
-			})),
+			extensions: [...this.extensions.keys()].map((id) => {
+				const counts = this.engine.matcherOf(id)?.counts();
+				return counts
+					? {
+							id,
+							beforeRequest: counts.beforeRequest,
+							headersReceived: counts.headersReceived,
+						}
+					: { id, beforeRequest: 0, headersReceived: 0 };
+			}),
 			lastInstall: this.lastInstall,
 			requests: this.sampled,
 			p50: Math.round(at(0.5) * 100) / 100,
