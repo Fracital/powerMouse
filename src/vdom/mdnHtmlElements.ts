@@ -440,7 +440,8 @@ export function collectFormEntries(
 			if (!name) continue;
 			if (type === 'checkbox' || type === 'radio') {
 				if (!el.checked) continue;
-				entries.push([name, String(el.value)]);
+				const rawVal = el.getAttribute('value');
+				entries.push([name, rawVal !== null ? String(el.value) : el.value || 'on']);
 				continue;
 			}
 			if (type === 'file') {

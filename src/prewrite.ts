@@ -224,7 +224,7 @@ export const JS_MIME_TYPES = new Set([
 	'text/x-javascript',
 ]);
 
-function isJsMimeType(type: string): boolean {
+export function isJsMimeType(type: string): boolean {
 	switch (type) {
 		case 'application/ecmascript':
 		case 'application/javascript':

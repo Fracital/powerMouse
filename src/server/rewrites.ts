@@ -3664,23 +3664,32 @@ function genericForward(
 		// before the built-in blocker so a host rule (e.g. a synthetic 200 JS
 		// shim for an ad SDK) wins over EasyList instead of being blocked.
 		const realDestination = serverRequest.destination || 'empty';
-		const rule = rewriter.rules.find(
-			(candidate) =>
-				candidate.matches(
-					url.url,
-					serverRequest.method,
-					realDestination,
-					site,
-				) ||
-				(load !== null &&
-					candidate.action === 'block' &&
+		const rules = rewriter.rules;
+		let rule: (typeof rules)[number] | undefined;
+		if (rules.length > 0) {
+			for (let i = 0; i < rules.length; i++) {
+				const candidate = rules[i]!;
+				if (
 					candidate.matches(
 						url.url,
 						serverRequest.method,
-						load.destination,
+						realDestination,
 						site,
-					)),
-		);
+					) ||
+					(load !== null &&
+						candidate.action === 'block' &&
+						candidate.matches(
+							url.url,
+							serverRequest.method,
+							load.destination,
+							site,
+						))
+				) {
+					rule = candidate;
+					break;
+				}
+			}
+		}
 		if (rule) {
 			const answer = (
 				status: number,

@@ -54,9 +54,9 @@ import {
 	ATTR_SRCSET,
 	ATTR_SVG_IMAGE,
 	httpOriginOf,
+	isJsMimeType,
 	isObfuscatedNameTag,
 	isSafeFramePayload,
-	JS_MIME_TYPES,
 	isListIdrefAttr,
 	resolveMaybe,
 	shortSafeFrameToken,
@@ -1525,7 +1525,7 @@ class DirectLoaderImpl implements DirectLoader {
 					const rawType = normalizeScriptType(
 						extractTagAttr(scriptAttrs, 'type'),
 					);
-					if (!JS_MIME_TYPES.has(rawType)) {
+					if (!isJsMimeType(rawType)) {
 						return `<script${this.obfuscateSimpleTagAttrs(scriptAttrs, baseUrl)}>${scriptBody ?? ''}</script>`;
 					}
 					const isModule = rawType === 'module';
@@ -1682,7 +1682,7 @@ class DirectLoaderImpl implements DirectLoader {
 					// Unclosed or self-closing <script src="..."> that missed Branch 1:
 					// never emit a raw external src attribute to the browser.
 					const rawType = normalizeScriptType(extractTagAttr(tagAttrs, 'type'));
-					if (!JS_MIME_TYPES.has(rawType)) return full;
+					if (!isJsMimeType(rawType)) return full;
 					const rawSrc = extractTagAttr(tagAttrs, 'src');
 					if (rawSrc !== null) {
 						const resolved = resolveMaybe(rawSrc, baseUrl);
@@ -1895,7 +1895,7 @@ class DirectLoaderImpl implements DirectLoader {
 				const rawType = normalizeScriptType(
 					extractTagAttr(scriptAttrs, 'type'),
 				);
-				if (!JS_MIME_TYPES.has(rawType)) continue;
+				if (!isJsMimeType(rawType)) continue;
 				const rawSrc = extractTagAttr(scriptAttrs, 'src');
 				if (rawSrc === null) continue;
 				const resolved = resolveMaybe(rawSrc, baseUrl);

@@ -7,7 +7,7 @@ import {
 import { handlerMark, keepSource, sourceKey } from '../../../functionSource';
 import { helperNames } from '../../../helperNames';
 import type { modifyHTML } from '../../../htmlShell';
-import { handlerPreamble, JS_MIME_TYPES } from '../../../prewrite';
+import { handlerPreamble, isJsMimeType } from '../../../prewrite';
 import { routeHTML } from '../../../rewriteHTML';
 import {
 	proxyBlobURL,
@@ -272,7 +272,7 @@ export function scriptKind(element: Element): 'classic' | 'module' | null {
 	if (lower === 'module') return 'module';
 	const trimmed = lower.trim();
 	if (trimmed === '') return 'classic';
-	return JS_MIME_TYPES.has(trimmed) ? 'classic' : null;
+	return isJsMimeType(trimmed) ? 'classic' : null;
 }
 
 export function shouldRewriteScript(element: Element) {
