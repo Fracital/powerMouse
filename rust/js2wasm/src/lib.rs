@@ -30989,4 +30989,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4086_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x4086_4086;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 3559) + 1;
+			let b = (next() % 2917) + 1;
+			let programs = [
+				format!("function cf4086_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1801 === 0) s += k; else continue; }} return s + {a}; }} cf4086_{i}({b});"),
+				format!("function cl4086_{i}(x = {a}) {{ let g = (y) => x * 1801 + y + {b}; return g(1811); }} cl4086_{i}();"),
+				format!("function tb4086_{i}() {{ let u = new Int8Array([{a} & 127, {b} & 127]); try {{ if ({a} > 3150) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb4086_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad4086_{i}() {{ let {{ a4086 = {a} = {{ a4086: {b} /* trunc")
+				} else {
+					format!("function ds4086_{i}() {{ let {{ a4086, b4086: bv }} = {{ a4086: {a}, b4086: {b} }}; let [d4086, e4086] = [a4086 + 1543, bv + 1549]; return d4086 * e4086; }} ds4086_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w4086_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
