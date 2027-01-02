@@ -137,7 +137,8 @@ const CACHE_CONTROL_CACHE_MAX = 128;
 const CACHE_CONTROL_CACHE_KEY_MAX = 256;
 
 function splitCacheControl(value: string): string[] {
-	if (!value.includes('"')) return value.split(',');
+	if (value.indexOf('"') === -1)
+		return value.indexOf(',') === -1 ? [value] : value.split(',');
 	const parts: string[] = [];
 	let start = 0;
 	let inQuotes = false;

@@ -770,9 +770,14 @@ export class ServiceWorkers {
 			}
 			case 'postMessage': {
 				const record = this.#own(sender, args.scope);
-				const version = [record.installing, record.waiting, record.active].find(
-					(candidate) => candidate?.id === args.worker,
-				);
+				const version =
+					record.installing?.id === args.worker
+						? record.installing
+						: record.waiting?.id === args.worker
+							? record.waiting
+							: record.active?.id === args.worker
+								? record.active
+								: undefined;
 				if (!version || !host) return null;
 				const window = await self.clients.get(sender.clientId);
 				const described = window ? await this.#describeClient(window) : null;
@@ -1994,9 +1999,14 @@ export class ServiceWorkers {
 			},
 			postToWorker: async ({ worker, data, ports }) => {
 				const own = record();
-				const target = [own.installing, own.waiting, own.active].find(
-					(candidate) => candidate?.id === worker,
-				);
+				const target =
+					own.installing?.id === worker
+						? own.installing
+						: own.waiting?.id === worker
+							? own.waiting
+							: own.active?.id === worker
+								? own.active
+								: undefined;
 				if (!target) return;
 				this.#message(own, target, instance.host, {
 					data,

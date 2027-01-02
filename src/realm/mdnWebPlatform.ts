@@ -442,7 +442,9 @@ export class VirtualTextDecoder {
 								(len === 1 && combined[0] === 0xef) ||
 								(len === 2 && combined[0] === 0xef && combined[1] === 0xbb);
 							if (matchesPrefix) {
-								this.#pending = Array.from(combined);
+								const copy = new Array<number>(len);
+								for (let k = 0; k < len; k++) copy[k] = combined[k];
+								this.#pending = copy;
 								return '';
 							}
 						}
@@ -561,7 +563,9 @@ export class VirtualTextDecoder {
 					(len === 1 && bytes[0] === 0xef) ||
 					(len === 2 && bytes[0] === 0xef && bytes[1] === 0xbb);
 				if (matchesPrefix) {
-					this.#pending = Array.from(bytes);
+					const copy = new Array<number>(len);
+					for (let k = 0; k < len; k++) copy[k] = bytes[k];
+					this.#pending = copy;
 					return '';
 				}
 			}
@@ -631,7 +635,10 @@ export class VirtualTextDecoder {
 					}
 				}
 				if (stream && validPrefix) {
-					this.#pending = Array.from(bytes.subarray(i));
+					const tailLen = len - i;
+					const copy = new Array<number>(tailLen);
+					for (let k = 0; k < tailLen; k++) copy[k] = bytes[i + k];
+					this.#pending = copy;
 					break;
 				}
 				if (this.fatal) {

@@ -84,9 +84,12 @@ function clonePlainState(value: unknown, depth: number): unknown {
 	if (t === 'boolean' || t === 'string') return value;
 	if (t === 'number')
 		return Number.isFinite(value) ? (value === 0 ? 0 : value) : null;
+	if (t === 'bigint') return NOT_PLAIN_STATE;
 	if (t !== 'object') return undefined;
-	if (depth >= 16) return NOT_PLAIN_STATE;
+	if (depth >= 16 || 'toJSON' in (value as object)) return NOT_PLAIN_STATE;
 	if (Array.isArray(value)) {
+		if (Object.getPrototypeOf(value) !== Array.prototype)
+			return NOT_PLAIN_STATE;
 		const out = new Array(value.length);
 		for (let i = 0; i < value.length; i++) {
 			const c = clonePlainState(value[i], depth + 1);

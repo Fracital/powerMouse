@@ -171,11 +171,11 @@ export async function serviceWorkerDocument(loaded: Loaded): Promise<string> {
 				.filter(Boolean);
 	// the imports it loaded, which the runtime's importScripts skips
 	const imported = escapeAttribute(JSON.stringify(imports));
-	return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="${IMPORTED_META}" content="${imported}"></head><body>${imports
-		.map((path) => `<script src="/${escapeAttribute(path)}"></script>`)
-		.join(
-			'',
-		)}<script${module ? ' type="module"' : ''} src="/${escapeAttribute(script)}"></script></body></html>`;
+	let scripts = '';
+	for (let i = 0; i < imports.length; i++) {
+		scripts += `<script src="/${escapeAttribute(imports[i])}"></script>`;
+	}
+	return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="${IMPORTED_META}" content="${imported}"></head><body>${scripts}<script${module ? ' type="module"' : ''} src="/${escapeAttribute(script)}"></script></body></html>`;
 }
 
 /** the origin of the document that asked, from the headers the proxy sends for it */

@@ -2349,11 +2349,16 @@ export class ExtensionRegistry {
 				out[name] = previous[name];
 				continue;
 			}
-			const declared =
-				commands[name] ??
-				(ACTION_COMMANDS.includes(name)
-					? ACTION_COMMANDS.map((action) => commands[action]).find(Boolean)
-					: undefined);
+			let declared = commands[name];
+			if (!declared && ACTION_COMMANDS.includes(name)) {
+				for (let i = 0; i < ACTION_COMMANDS.length; i++) {
+					const found = commands[ACTION_COMMANDS[i]];
+					if (found) {
+						declared = found;
+						break;
+					}
+				}
+			}
 			const suggested = suggestedShortcut(declared?.suggested_key, platform);
 			const free = !!suggested && !taken.has(suggested);
 			if (free) taken.add(suggested);
