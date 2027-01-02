@@ -188,10 +188,12 @@ function initiatorOf(headers: RawHeaders): string | null {
 	if (referer) {
 		const fast = fastCanonicalOrigin(referer);
 		if (fast !== null) return fast;
-		try {
-			return new URL(referer).origin;
-		} catch (error) {
-			// no origin to name
+		if (referer.indexOf(':') !== -1) {
+			try {
+				return new URL(referer).origin;
+			} catch (error) {
+				// no origin to name
+			}
 		}
 	}
 	return null;

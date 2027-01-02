@@ -475,6 +475,10 @@ const EXPECTED_MS = 5000;
 function navigationKey(url: string): string {
 	const fast = fastHttpStripHash(url);
 	if (fast !== null) return fast;
+	if (!url || url.indexOf(':') === -1) {
+		const hash = url.indexOf('#');
+		return hash === -1 ? url : url.slice(0, hash);
+	}
 	try {
 		const parsed = new URL(url);
 		parsed.hash = '';
@@ -1474,7 +1478,7 @@ export class ExtensionRegistry {
 		await this.ready();
 		const loaded = this.#found(id);
 		let origin: string | null = url ? fastCanonicalOrigin(url) : null;
-		if (origin === null && url) {
+		if (origin === null && url && url.indexOf(':') !== -1) {
 			try {
 				origin = new URL(url).origin;
 			} catch (error) {
@@ -1520,6 +1524,7 @@ export class ExtensionRegistry {
 		if (!loaded.siteAccess.withheld) return true;
 		let origin = fastCanonicalOrigin(url);
 		if (origin === null) {
+			if (!url || url.indexOf(':') === -1) return false;
 			try {
 				origin = new URL(url).origin;
 			} catch (error) {

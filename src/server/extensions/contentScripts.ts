@@ -248,6 +248,7 @@ export async function documentShell(
 				? fastCanonicalOrigin(doc.url)
 				: null;
 		if (fastOrigin === null) {
+			if (!doc.url || doc.url.indexOf(':') === -1) return null;
 			let proto: string;
 			try {
 				proto = new URL(doc.url).protocol;

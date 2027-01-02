@@ -99,6 +99,7 @@ function fastHttpOrigin(text: string, allowWildcard: boolean): string | null {
 function originPattern(text: string): string | null {
 	const fast = fastHttpOrigin(text, true);
 	if (fast !== null) return fast;
+	if (!text || text.indexOf(':') === -1) return null;
 	try {
 		const hasWildcard = text.includes('://*.');
 		const url = new URL(
@@ -413,6 +414,7 @@ export function parseDelegateCH(value: string): Map<string, string[]> {
 							target.push(fast);
 							continue;
 						}
+						if (!token || token.indexOf(':') === -1) continue;
 						try {
 							const url = new URL(token);
 							if (url.protocol === 'http:' || url.protocol === 'https:')
@@ -442,6 +444,7 @@ export function parseDelegateCH(value: string): Map<string, string[]> {
 							target.push(fast);
 							continue;
 						}
+						if (!token || token.indexOf(':') === -1) continue;
 						try {
 							const url = new URL(token);
 							if (url.protocol === 'http:' || url.protocol === 'https:')
