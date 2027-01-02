@@ -1358,18 +1358,25 @@ export type VirtualEffectAllowed =
 	| 'all'
 	| 'uninitialized';
 
-const VALID_DROP_EFFECTS = new Set<string>(['none', 'copy', 'link', 'move']);
-const VALID_EFFECT_ALLOWED = new Set<string>([
-	'none',
-	'copy',
-	'copyLink',
-	'copyMove',
-	'link',
-	'linkMove',
-	'move',
-	'all',
-	'uninitialized',
-]);
+function isValidDropEffect(v: string): boolean {
+	return v === 'none' || v === 'copy' || v === 'link' || v === 'move';
+}
+function isValidEffectAllowed(v: string): boolean {
+	switch (v) {
+		case 'none':
+		case 'copy':
+		case 'copyLink':
+		case 'copyMove':
+		case 'link':
+		case 'linkMove':
+		case 'move':
+		case 'all':
+		case 'uninitialized':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function normalizeDataTransferFormat(format: string): string {
 	const lower = String(format).toLowerCase();
@@ -1409,7 +1416,7 @@ export class VirtualDataTransfer {
 	}
 
 	set dropEffect(value: VirtualDropEffect) {
-		if (VALID_DROP_EFFECTS.has(String(value))) {
+		if (isValidDropEffect(String(value))) {
 			this._dropEffect = value;
 		}
 	}
@@ -1419,7 +1426,7 @@ export class VirtualDataTransfer {
 	}
 
 	set effectAllowed(value: VirtualEffectAllowed) {
-		if (VALID_EFFECT_ALLOWED.has(String(value))) {
+		if (isValidEffectAllowed(String(value))) {
 			this._effectAllowed = value;
 		}
 	}
@@ -1796,16 +1803,21 @@ interface PendingWhenDefined {
 	resolve: (ctor: VirtualCustomElementConstructor) => void;
 }
 
-const RESERVED_CUSTOM_ELEMENT_NAMES = new Set<string>([
-	'annotation-xml',
-	'color-profile',
-	'font-face',
-	'font-face-src',
-	'font-face-uri',
-	'font-face-format',
-	'font-face-name',
-	'missing-glyph',
-]);
+function isReservedCustomElementName(name: string): boolean {
+	switch (name) {
+		case 'annotation-xml':
+		case 'color-profile':
+		case 'font-face':
+		case 'font-face-src':
+		case 'font-face-uri':
+		case 'font-face-format':
+		case 'font-face-name':
+		case 'missing-glyph':
+			return true;
+		default:
+			return false;
+	}
+}
 
 // Potential custom element name grammar (HTML spec section 4.13.2)
 const CUSTOM_ELEMENT_NAME_RE =
@@ -1813,7 +1825,7 @@ const CUSTOM_ELEMENT_NAME_RE =
 
 function isValidCustomElementName(name: string): boolean {
 	if (typeof name !== 'string' || name.length === 0) return false;
-	if (RESERVED_CUSTOM_ELEMENT_NAMES.has(name)) return false;
+	if (isReservedCustomElementName(name)) return false;
 	return CUSTOM_ELEMENT_NAME_RE.test(name);
 }
 

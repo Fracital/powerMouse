@@ -2779,34 +2779,39 @@ function clampUnit(v: number): number {
 	return v;
 }
 
-const VALID_COMPOSITE_OPS = new Set<string>([
-	'source-over',
-	'source-in',
-	'source-out',
-	'source-atop',
-	'destination-over',
-	'destination-in',
-	'destination-out',
-	'destination-atop',
-	'lighter',
-	'copy',
-	'xor',
-	'multiply',
-	'screen',
-	'overlay',
-	'darken',
-	'lighten',
-	'color-dodge',
-	'color-burn',
-	'hard-light',
-	'soft-light',
-	'difference',
-	'exclusion',
-	'hue',
-	'saturation',
-	'color',
-	'luminosity',
-]);
+function isValidCompositeOp(op: string): boolean {
+	switch (op) {
+		case 'source-over':
+		case 'source-in':
+		case 'source-out':
+		case 'source-atop':
+		case 'destination-over':
+		case 'destination-in':
+		case 'destination-out':
+		case 'destination-atop':
+		case 'lighter':
+		case 'copy':
+		case 'xor':
+		case 'multiply':
+		case 'screen':
+		case 'overlay':
+		case 'darken':
+		case 'lighten':
+		case 'color-dodge':
+		case 'color-burn':
+		case 'hard-light':
+		case 'soft-light':
+		case 'difference':
+		case 'exclusion':
+		case 'hue':
+		case 'saturation':
+		case 'color':
+		case 'luminosity':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function blendChannel(op: string, cb: number, cs: number): number {
 	switch (op) {
@@ -4738,7 +4743,7 @@ export class VirtualCanvasRenderingContext2D {
 
 	set globalCompositeOperation(value: string) {
 		if (value === this._state.globalCompositeOperation) return;
-		if (VALID_COMPOSITE_OPS.has(value)) {
+		if (isValidCompositeOp(value)) {
 			this._state.globalCompositeOperation = value;
 		}
 	}

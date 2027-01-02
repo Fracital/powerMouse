@@ -780,13 +780,15 @@ interface HubExtension {
 }
 
 /** the commands after which the hub reads the list again: what is installed or on changed */
-const LISTED_AFTER = new Set<string>([
-	'install',
-	'enable',
-	'remove',
-	'update',
-	'reload',
-]);
+function isListedAfter(op: string): boolean {
+	return (
+		op === 'install' ||
+		op === 'enable' ||
+		op === 'remove' ||
+		op === 'update' ||
+		op === 'reload'
+	);
+}
 
 /**
  * Chrome's net error for a document request the proxy failed (webNavigation's
@@ -936,7 +938,7 @@ export class ExtensionHub {
 		// a change of what is installed or on: the hub reads the list before
 		// its caller hears of it, so the caller's next call finds it (the
 		// worker's message to the hubs may come after the answer)
-		if (LISTED_AFTER.has(command.op)) await this.refresh().catch(() => {});
+		if (isListedAfter(command.op)) await this.refresh().catch(() => {});
 		return result;
 	}
 

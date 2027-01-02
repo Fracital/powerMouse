@@ -34,21 +34,26 @@ export interface RestrictedWindowProxyOptions {
 	) => void;
 }
 
-const CROSS_ORIGIN_WINDOW_READ_KEYS = new Set<string>([
-	'window',
-	'self',
-	'frames',
-	'parent',
-	'top',
-	'opener',
-	'length',
-	'closed',
-	'location',
-	'blur',
-	'close',
-	'focus',
-	'postMessage',
-]);
+function isCrossOriginWindowReadKey(prop: string): boolean {
+	switch (prop) {
+		case 'window':
+		case 'self':
+		case 'frames':
+		case 'parent':
+		case 'top':
+		case 'opener':
+		case 'length':
+		case 'closed':
+		case 'location':
+		case 'blur':
+		case 'close':
+		case 'focus':
+		case 'postMessage':
+			return true;
+		default:
+			return false;
+	}
+}
 
 /**
  * Creates a WHATWG-compliant `SecurityError` DOMException (with `code === 18`).
@@ -338,7 +343,7 @@ export function createRestrictedWindowProxy(
 			) {
 				return undefined;
 			}
-			if (typeof prop === 'string' && CROSS_ORIGIN_WINDOW_READ_KEYS.has(prop)) {
+			if (typeof prop === 'string' && isCrossOriginWindowReadKey(prop)) {
 				return getCrossOriginValue(prop, proxy);
 			}
 			if (typeof prop === 'string' && options.getNamedOrIndexedChild) {
@@ -365,7 +370,7 @@ export function createRestrictedWindowProxy(
 			}
 			if (prop === 'then') return false;
 			if (prop === Symbol.toStringTag) return true;
-			if (typeof prop === 'string' && CROSS_ORIGIN_WINDOW_READ_KEYS.has(prop)) {
+			if (typeof prop === 'string' && isCrossOriginWindowReadKey(prop)) {
 				return true;
 			}
 			if (
@@ -402,7 +407,7 @@ export function createRestrictedWindowProxy(
 					configurable: true,
 				};
 			}
-			if (typeof prop === 'string' && CROSS_ORIGIN_WINDOW_READ_KEYS.has(prop)) {
+			if (typeof prop === 'string' && isCrossOriginWindowReadKey(prop)) {
 				if (prop === 'location') {
 					return {
 						get: () => restrictedLocation,

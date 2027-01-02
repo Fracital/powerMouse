@@ -101,7 +101,9 @@ const SETTLE_WAIT_MS = 6e3;
 const APPLY_WAIT_MS = 2e3;
 
 type OrderedName = 'setItem' | 'removeItem' | 'clear';
-const ORDERED_NAMES = new Set<string>(['setItem', 'removeItem', 'clear']);
+function isOrderedStorageName(name: string): boolean {
+	return name === 'setItem' || name === 'removeItem' || name === 'clear';
+}
 
 /**
  * how long a document's place in its asynchronous operations is kept after
@@ -331,7 +333,7 @@ export default class Storage {
 			origin === null ||
 			keyVal === undefined ||
 			inURL === undefined ||
-			!ORDERED_NAMES.has(name) ||
+			!isOrderedStorageName(name) ||
 			!Number.isInteger(seq) ||
 			!Number.isInteger(base) ||
 			(name !== 'clear' && keyVal === null)

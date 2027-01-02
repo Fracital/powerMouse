@@ -77,7 +77,9 @@ export function encodeReadyStatePayload(p: ReadyStatePayload): Uint8Array {
 	return encoder.encode(JSON.stringify(p));
 }
 
-const FIRED_BY = new Set<string>(['selector', 'expr', 'networkIdle', 'load']);
+function isFiredBy(f: string): boolean {
+	return f === 'selector' || f === 'expr' || f === 'networkIdle' || f === 'load';
+}
 
 /** Throws on anything that is not a well formed, bounded marker. */
 export function decodeReadyStatePayload(bytes: Uint8Array): ReadyStatePayload {
@@ -101,7 +103,7 @@ export function decodeReadyStatePayload(bytes: Uint8Array): ReadyStatePayload {
 		throw new TypeError('ready state rule malformed');
 	}
 	const firedBy = Array.isArray(raw.firedBy) ? raw.firedBy : [];
-	if (firedBy.length > 4 || !firedBy.every((f) => FIRED_BY.has(String(f)))) {
+	if (firedBy.length > 4 || !firedBy.every((f) => isFiredBy(String(f)))) {
 		throw new TypeError('ready state firedBy malformed');
 	}
 	return {
