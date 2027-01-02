@@ -4041,7 +4041,12 @@ export class VirtualMediaStream extends VirtualAudioRtcEventTarget {
 	}
 
 	clone(): VirtualMediaStream {
-		const clonedTracks = this.#tracks.map((t) => t.clone());
+		const tracks = this.#tracks;
+		const len = tracks.length;
+		const clonedTracks = new Array<VirtualMediaStreamTrack>(len);
+		for (let i = 0; i < len; i++) {
+			clonedTracks[i] = tracks[i].clone();
+		}
 		return new VirtualMediaStream(clonedTracks);
 	}
 }

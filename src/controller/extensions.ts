@@ -3998,10 +3998,15 @@ export class Extensions {
 	 * gives it every site it asks for again.
 	 */
 	setSiteHosts(id: string, hosts: string[]): Promise<ExtensionInfo> {
+		const len = hosts.length;
+		const normalized = new Array<string>(len);
+		for (let i = 0; i < len; i++) {
+			normalized[i] = String(hosts[i]);
+		}
 		return this.#backend.command<ExtensionInfo>({
 			op: 'siteHosts',
 			id,
-			hosts: [...hosts].map(String),
+			hosts: normalized,
 		});
 	}
 

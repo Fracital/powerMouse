@@ -2602,7 +2602,13 @@ export class VirtualCache {
 		options?: VirtualCacheQueryOptions,
 	): Promise<Response[]> {
 		if (request === undefined) {
-			return this.#entries.map((e) => e.response.clone());
+			const entries = this.#entries;
+			const len = entries.length;
+			const out = new Array<Response>(len);
+			for (let i = 0; i < len; i++) {
+				out[i] = entries[i].response.clone();
+			}
+			return out;
 		}
 		const queryReq = toVirtualRequest(request, this.#origin);
 		const normalizedOpts = normalizeCacheQueryOptions(options);
@@ -2705,7 +2711,13 @@ export class VirtualCache {
 		options?: VirtualCacheQueryOptions,
 	): Promise<Request[]> {
 		if (request === undefined) {
-			return this.#entries.map((e) => e.request.clone());
+			const entries = this.#entries;
+			const len = entries.length;
+			const out = new Array<Request>(len);
+			for (let i = 0; i < len; i++) {
+				out[i] = entries[i].request.clone();
+			}
+			return out;
 		}
 		const queryReq = toVirtualRequest(request, this.#origin);
 		const normalizedOpts = normalizeCacheQueryOptions(options);
