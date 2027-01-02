@@ -389,14 +389,22 @@ pub fn cache_key(
     u.set_fragment(None);
     let _ = u.set_username("");
     let _ = u.set_password(None);
-    format!(
-        "rs2|{}|{}|{}|{}|{}",
-        rule.name,
-        viewport_class(viewport_width),
-        ua_class(user_agent),
-        color_scheme_class(color_scheme),
-        u.as_str()
-    )
+    let vp = viewport_class(viewport_width);
+    let ua = ua_class(user_agent);
+    let cs = color_scheme_class(color_scheme);
+    let us = u.as_str();
+    let mut key = String::with_capacity(8 + rule.name.len() + vp.len() + ua.len() + cs.len() + us.len());
+    key.push_str("rs2|");
+    key.push_str(rule.name);
+    key.push('|');
+    key.push_str(vp);
+    key.push('|');
+    key.push_str(ua);
+    key.push('|');
+    key.push_str(cs);
+    key.push('|');
+    key.push_str(us);
+    key
 }
 
 pub fn looks_like_auth_key(key: &str) -> bool {

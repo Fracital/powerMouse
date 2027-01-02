@@ -120,9 +120,40 @@ fn compute_script_key(src_attr: &str, inline_code: &str, page: &Url) -> String {
         }
         return format!("url:{trimmed}");
     }
-    let normalized = inline_code.replace("\r\n", "\n");
-    let h = fnv1a_64(normalized.trim().as_bytes());
-    format!("inline:{h:x}")
+    let trimmed = inline_code.trim();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            i += 1;
+            continue;
+        }
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 23];
+    buf[..7].copy_from_slice(b"inline:");
+    let mut n = 7usize;
+    if h == 0 {
+        buf[n] = b'0';
+        n += 1;
+    } else {
+        let mut started = false;
+        for s in (0..16).rev() {
+            let nibble = ((h >> (s * 4)) & 0x0f) as usize;
+            if nibble != 0 || started {
+                started = true;
+                buf[n] = HEX[nibble];
+                n += 1;
+            }
+        }
+    }
+    // SAFETY: buf[..n] contains only ASCII bytes.
+    unsafe { std::str::from_utf8_unchecked(&buf[..n]) }.to_owned()
 }
 
 fn js_escape_json_str(s: &str) -> String {
@@ -814,16 +845,23 @@ fn install_bridge<'js>(
                 }
                 NodeData::Element { name, .. } => {
                     let is_html = name.ns == ns!(html);
-                    let tag_out = if is_html {
-                        name.local.to_string().to_ascii_uppercase()
-                    } else {
-                        name.local.to_string()
-                    };
-                    format!(
-                        "{{\"nodeType\":1,\"nodeName\":{},\"tagName\":{},\"parentId\":{parent_id}}}",
-                        js_escape_json_str(&tag_out),
-                        js_escape_json_str(&tag_out),
-                    )
+                    let raw = name.local.as_ref();
+                    let mut out = Vec::with_capacity(56 + raw.len() * 2);
+                    out.extend_from_slice(b"{\"nodeType\":1,\"nodeName\":");
+                    let start_tag = out.len();
+                    json_str(&mut out, raw);
+                    if is_html {
+                        for b in &mut out[start_tag..] {
+                            b.make_ascii_uppercase();
+                        }
+                    }
+                    let tag_end = out.len();
+                    out.extend_from_slice(b",\"tagName\":");
+                    out.extend_from_within(start_tag..tag_end);
+                    out.extend_from_slice(b",\"parentId\":");
+                    let _ = std::io::Write::write_fmt(&mut out, format_args!("{parent_id}}}"));
+                    // SAFETY: json_str emits valid UTF-8 and ASCII uppercasing preserves UTF-8.
+                    unsafe { String::from_utf8_unchecked(out) }
                 }
                 NodeData::Text { .. } => {
                     format!("{{\"nodeType\":3,\"nodeName\":\"#text\",\"tagName\":null,\"parentId\":{parent_id}}}")
@@ -1284,42 +1322,80 @@ fn install_bridge<'js>(
             let Ok(u) = parsed else {
                 return "null".into();
             };
-            let port_str = u.port().map(|p| p.to_string()).unwrap_or_default();
             let host_str = u.host_str().unwrap_or("");
-            let host_port = if port_str.is_empty() {
-                host_str.to_owned()
+            let origin_str = u.origin().ascii_serialization();
+            let mut out = Vec::with_capacity(128 + u.as_str().len() * 2 + origin_str.len());
+            out.extend_from_slice(b"{\"href\":");
+            json_str(&mut out, u.as_str());
+            out.extend_from_slice(b",\"origin\":");
+            json_str(&mut out, &origin_str);
+            out.extend_from_slice(b",\"protocol\":\"");
+            out.extend_from_slice(u.scheme().as_bytes());
+            out.extend_from_slice(b":\",\"host\":");
+            out.push(b'"');
+            let hs_start = out.len();
+            json_str(&mut out, host_str);
+            // Strip outer quotes emitted by json_str and append optional :port
+            out.remove(hs_start);
+            out.pop();
+            if let Some(p) = u.port() {
+                let _ = std::io::Write::write_fmt(&mut out, format_args!(":{p}"));
+            }
+            out.push(b'"');
+            out.extend_from_slice(b",\"hostname\":");
+            json_str(&mut out, host_str);
+            out.extend_from_slice(b",\"port\":\"");
+            if let Some(p) = u.port() {
+                let _ = std::io::Write::write_fmt(&mut out, format_args!("{p}"));
+            }
+            out.extend_from_slice(b"\",\"pathname\":");
+            json_str(&mut out, u.path());
+            out.extend_from_slice(b",\"search\":");
+            if let Some(q) = u.query() {
+                out.push(b'"');
+                out.push(b'?');
+                let qs = out.len();
+                json_str(&mut out, q);
+                out.remove(qs);
+                out.pop();
+                out.push(b'"');
             } else {
-                format!("{host_str}:{port_str}")
-            };
-            let search = u.query().map(|q| format!("?{q}")).unwrap_or_default();
-            let hash = u.fragment().map(|f| format!("#{f}")).unwrap_or_default();
-            format!(
-                "{{\"href\":{},\"origin\":{},\"protocol\":{},\"host\":{},\"hostname\":{},\"port\":{},\"pathname\":{},\"search\":{},\"hash\":{}}}",
-                js_escape_json_str(u.as_str()),
-                js_escape_json_str(&u.origin().ascii_serialization()),
-                js_escape_json_str(&format!("{}:", u.scheme())),
-                js_escape_json_str(&host_port),
-                js_escape_json_str(host_str),
-                js_escape_json_str(&port_str),
-                js_escape_json_str(u.path()),
-                js_escape_json_str(&search),
-                js_escape_json_str(&hash),
-            )
+                out.extend_from_slice(b"\"\"");
+            }
+            out.extend_from_slice(b",\"hash\":");
+            if let Some(f) = u.fragment() {
+                out.push(b'"');
+                out.push(b'#');
+                let fs = out.len();
+                json_str(&mut out, f);
+                out.remove(fs);
+                out.pop();
+                out.push(b'"');
+            } else {
+                out.extend_from_slice(b"\"\"");
+            }
+            out.push(b'}');
+            // SAFETY: all appended parts are valid UTF-8.
+            unsafe { String::from_utf8_unchecked(out) }
         });
     }
 
-    let env_json = format!(
-        "{{\"url\":{},\"width\":{},\"height\":{},\"dpr\":{},\"screenWidth\":{},\"screenHeight\":{},\"colorScheme\":{},\"ua\":{},\"nowMs\":{}}}",
-        js_escape_json_str(url),
-        vp.width,
-        vp.height,
-        vp.dpr,
-        vp.screen_width,
-        vp.screen_height,
-        js_escape_json_str(&vp.color_scheme),
-        js_escape_json_str(&vp.user_agent),
-        vp.now_ms,
+    let mut env_buf = Vec::with_capacity(140 + url.len() + vp.color_scheme.len() + vp.user_agent.len());
+    env_buf.extend_from_slice(b"{\"url\":");
+    json_str(&mut env_buf, url);
+    let _ = std::io::Write::write_fmt(
+        &mut env_buf,
+        format_args!(
+            ",\"width\":{},\"height\":{},\"dpr\":{},\"screenWidth\":{},\"screenHeight\":{},\"colorScheme\":",
+            vp.width, vp.height, vp.dpr, vp.screen_width, vp.screen_height
+        ),
     );
+    json_str(&mut env_buf, &vp.color_scheme);
+    env_buf.extend_from_slice(b",\"ua\":");
+    json_str(&mut env_buf, &vp.user_agent);
+    let _ = std::io::Write::write_fmt(&mut env_buf, format_args!(",\"nowMs\":{}}}", vp.now_ms));
+    // SAFETY: all appended parts are valid UTF-8.
+    let env_json = unsafe { String::from_utf8_unchecked(env_buf) };
     globals.set("__stomp_bridge", bridge).map_err(|e| format!("{e:?}"))?;
     globals.set("__stomp_env_json", env_json).map_err(|e| format!("{e:?}"))?;
 

@@ -436,16 +436,21 @@ fn origin_of(url: &str) -> Option<(String, String, u16)> {
 fn origin_header_value(url: &str) -> Option<String> {
     let (scheme, host, port) = origin_of(url)?;
     let default_port = if scheme == "https" { 443 } else { 80 };
-    let host_fmt = if host.contains(':') {
-        format!("[{host}]")
+    let mut out = String::with_capacity(scheme.len() + 3 + host.len() + 8);
+    out.push_str(&scheme);
+    out.push_str("://");
+    if host.contains(':') {
+        out.push('[');
+        out.push_str(&host);
+        out.push(']');
     } else {
-        host
-    };
-    if port == default_port {
-        Some(format!("{scheme}://{host_fmt}"))
-    } else {
-        Some(format!("{scheme}://{host_fmt}:{port}"))
+        out.push_str(&host);
     }
+    if port != default_port {
+        use std::fmt::Write as _;
+        let _ = write!(out, ":{port}");
+    }
+    Some(out)
 }
 
 fn is_two_label_public_suffix(s: &str) -> bool {
@@ -534,20 +539,38 @@ fn is_two_label_public_suffix(s: &str) -> bool {
     )
 }
 
-fn registrable_site(host: &str) -> String {
+fn registrable_site(host: &str) -> std::borrow::Cow<'_, str> {
     let trimmed = host.trim_end_matches('.');
     if trimmed.contains(':') || trimmed.parse::<IpAddr>().is_ok() {
-        return trimmed.to_owned();
+        return std::borrow::Cow::Borrowed(trimmed);
     }
-    let parts: Vec<&str> = trimmed.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.len() <= 2 {
-        return trimmed.to_owned();
+    if trimmed.starts_with('.') || trimmed.contains("..") {
+        let parts: Vec<&str> = trimmed.split('.').filter(|p| !p.is_empty()).collect();
+        if parts.len() <= 2 {
+            return std::borrow::Cow::Borrowed(trimmed);
+        }
+        let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        return if is_two_label_public_suffix(&last_two) {
+            std::borrow::Cow::Owned(format!("{}.{}", parts[parts.len() - 3], last_two))
+        } else {
+            std::borrow::Cow::Owned(last_two)
+        };
     }
-    let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-    if parts.len() >= 3 && is_two_label_public_suffix(&last_two) {
-        format!("{}.{}", parts[parts.len() - 3], last_two)
+    let Some(last_dot) = trimmed.rfind('.') else {
+        return std::borrow::Cow::Borrowed(trimmed);
+    };
+    let Some(second_dot) = trimmed[..last_dot].rfind('.') else {
+        return std::borrow::Cow::Borrowed(trimmed);
+    };
+    let last_two = &trimmed[second_dot + 1..];
+    if is_two_label_public_suffix(last_two) {
+        if let Some(third_dot) = trimmed[..second_dot].rfind('.') {
+            std::borrow::Cow::Borrowed(&trimmed[third_dot + 1..])
+        } else {
+            std::borrow::Cow::Borrowed(trimmed)
+        }
     } else {
-        last_two
+        std::borrow::Cow::Borrowed(last_two)
     }
 }
 

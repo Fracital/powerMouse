@@ -888,29 +888,52 @@ impl Fetcher for HttpFetcher {
     }
 }
 
-pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
-    let mut path = url.path().to_owned();
-    if path.is_empty() {
-        path.push('/');
+#[inline]
+fn push_no_crlf(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    if !bytes.iter().any(|&b| b == b'\r' || b == b'\n') {
+        out.extend_from_slice(bytes);
+        return;
     }
-    if let Some(q) = url.query() {
-        path.push('?');
-        path.push_str(q);
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\r' || b == b'\n' {
+            if start < i {
+                out.extend_from_slice(&bytes[start..i]);
+            }
+            start = i + 1;
+        }
     }
-    let host_hdr = match url.port() {
-        Some(p) => format!("{}:{}", url.host_str().unwrap_or(""), p),
-        None => url.host_str().unwrap_or("").to_owned(),
-    };
+    if start < bytes.len() {
+        out.extend_from_slice(&bytes[start..]);
+    }
+}
 
+pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
     let mut out = Vec::with_capacity(256 + req.body.len());
     let method = if req.method.is_empty() {
         "GET"
     } else {
         req.method.as_str()
     };
-    let _ = write!(out, "{method} {path} HTTP/1.1\r\n");
-    let _ = write!(out, "Host: {host_hdr}\r\n");
-    let _ = write!(out, "Connection: keep-alive\r\n");
+    out.extend_from_slice(method.as_bytes());
+    out.push(b' ');
+    let path = url.path();
+    if path.is_empty() {
+        out.push(b'/');
+    } else {
+        out.extend_from_slice(path.as_bytes());
+    }
+    if let Some(q) = url.query() {
+        out.push(b'?');
+        out.extend_from_slice(q.as_bytes());
+    }
+    out.extend_from_slice(b" HTTP/1.1\r\nHost: ");
+    out.extend_from_slice(url.host_str().unwrap_or("").as_bytes());
+    if let Some(p) = url.port() {
+        let _ = write!(out, ":{p}");
+    }
+    out.extend_from_slice(b"\r\nConnection: keep-alive\r\n");
 
     let mut has_ua = false;
     let mut has_content_len = false;
@@ -927,9 +950,10 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
             _ => {}
         }
         // Strip CR/LF to prevent header injection.
-        let clean_k: String = k.chars().filter(|&c| c != '\r' && c != '\n').collect();
-        let clean_v: String = v.chars().filter(|&c| c != '\r' && c != '\n').collect();
-        let _ = write!(out, "{clean_k}: {clean_v}\r\n");
+        push_no_crlf(&mut out, k);
+        out.extend_from_slice(b": ");
+        push_no_crlf(&mut out, v);
+        out.extend_from_slice(b"\r\n");
     }
     if !has_ua {
         let _ = write!(
