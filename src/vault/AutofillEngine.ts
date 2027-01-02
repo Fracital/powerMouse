@@ -340,13 +340,19 @@ function isVisibleInput(input: HTMLInputElement): boolean {
 }
 
 function isUsernameCandidate(input: HTMLInputElement): boolean {
-	if (!isVisibleInput(input)) return false;
-	const type = (input.type || 'text').toLowerCase();
-	if (type === 'password') return false;
-	if (type === 'email') return true;
-	if (type !== 'text' && type !== 'tel') return false;
-	const ac = (input.getAttribute('autocomplete') ?? '').toLowerCase();
-	if (ac.includes('username') || ac.includes('email')) return true;
+	if (input.disabled || input.readOnly) return false;
+	const rawType = input.type || 'text';
+	if (rawType === 'email') return true;
+	if (rawType !== 'text' && rawType !== 'tel') {
+		const type = rawType.toLowerCase();
+		if (type === 'email') return true;
+		if (type !== 'text' && type !== 'tel') return false;
+	}
+	const rawAc = input.getAttribute('autocomplete');
+	if (rawAc && rawAc.length >= 5 && rawAc !== 'off') {
+		const ac = rawAc.toLowerCase();
+		if (ac.includes('username') || ac.includes('email')) return true;
+	}
 	const meta = `${input.name} ${input.id} ${input.placeholder} ${input.getAttribute('aria-label') ?? ''}`;
 	return USERNAME_HINTS.test(meta);
 }

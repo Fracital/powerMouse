@@ -112,6 +112,94 @@ export interface ComplexSelector {
 
 export type Specificity = [number, number, number];
 
+function fastAttrName(name: string): string {
+	switch (name) {
+		case 'type':
+		case 'href':
+		case 'src':
+		case 'id':
+		case 'class':
+		case 'name':
+		case 'value':
+		case 'role':
+		case 'style':
+		case 'title':
+		case 'alt':
+		case 'for':
+		case 'rel':
+		case 'target':
+		case 'disabled':
+		case 'checked':
+		case 'selected':
+		case 'hidden':
+		case 'readonly':
+		case 'required':
+		case 'placeholder':
+		case 'aria-label':
+		case 'aria-hidden':
+		case 'aria-expanded':
+		case 'aria-selected':
+		case 'aria-disabled':
+		case 'aria-checked':
+		case 'aria-controls':
+		case 'tabindex':
+		case 'data-testid':
+			return name;
+		default:
+			return name.toLowerCase();
+	}
+}
+
+function fastPseudoName(name: string): string {
+	switch (name) {
+		case 'hover':
+		case 'focus':
+		case 'active':
+		case 'visited':
+		case 'link':
+		case 'checked':
+		case 'disabled':
+		case 'enabled':
+		case 'required':
+		case 'optional':
+		case 'valid':
+		case 'invalid':
+		case 'empty':
+		case 'root':
+		case 'first-child':
+		case 'last-child':
+		case 'only-child':
+		case 'first-of-type':
+		case 'last-of-type':
+		case 'only-of-type':
+		case 'nth-child':
+		case 'nth-last-child':
+		case 'nth-of-type':
+		case 'nth-last-of-type':
+		case 'not':
+		case 'is':
+		case 'where':
+		case 'has':
+		case 'focus-visible':
+		case 'focus-within':
+		case 'placeholder-shown':
+		case 'indeterminate':
+		case 'in-range':
+		case 'out-of-range':
+		case 'read-only':
+		case 'read-write':
+		case 'before':
+		case 'after':
+		case 'placeholder':
+		case 'selection':
+		case 'marker':
+		case 'backdrop':
+			return name;
+		default:
+			return name.toLowerCase();
+	}
+}
+
 const MAX_CACHE_SIZE = 2048;
 let selectorCache: Map<string, ComplexSelector[]> | null = null;
 
@@ -370,7 +458,7 @@ class SelectorParser {
 		this.pos++; // consume '['
 		this.skipWs();
 		const rawName = this.readIdent();
-		const name = rawName.toLowerCase();
+		const name = fastAttrName(rawName);
 		if (!name) {
 			throw new SyntaxError(
 				`Expected attribute name in selector: ${this.input}`,
@@ -480,7 +568,7 @@ class SelectorParser {
 		if (this.peek() === ':') {
 			// Pseudo-elements (::before, ::after, etc.) do not match DOM elements directly.
 			this.pos++;
-			const name = this.readIdent().toLowerCase();
+			const name = fastPseudoName(this.readIdent());
 			if (!name) {
 				throw new SyntaxError(
 					`Expected pseudo-element name in selector: ${this.input}`,
@@ -489,7 +577,7 @@ class SelectorParser {
 			if (this.peek() === '(') this.readBalancedParens();
 			return { kind: 'unknown', name: `::${name}` };
 		}
-		const name = this.readIdent().toLowerCase();
+		const name = fastPseudoName(this.readIdent());
 		if (!name) {
 			throw new SyntaxError(
 				`Expected pseudo-class name in selector: ${this.input}`,
@@ -2439,12 +2527,15 @@ function matchPseudo(
 									name?: string;
 									form?: SelectorElement | null;
 								};
-								const curType = (
+								const rawCurType =
 									typeof curLive.type === 'string'
 										? curLive.type
-										: (curEl.getAttribute('type') ?? '')
-								).toLowerCase();
-								if (curType === 'radio') {
+										: (curEl.getAttribute('type') ?? '');
+								if (
+									rawCurType.length === 5 &&
+									(rawCurType === 'radio' ||
+										rawCurType.toLowerCase() === 'radio')
+								) {
 									const curName =
 										typeof curLive.name === 'string'
 											? curLive.name

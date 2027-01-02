@@ -849,7 +849,8 @@ function parseStyleBody(
 					) {
 						nameEnd++;
 					}
-					const atName = raw.slice(headStart + 1, nameEnd).toLowerCase();
+					const rawAtName = raw.slice(headStart + 1, nameEnd);
+					const atName = fastAtName(rawAtName);
 					const prelude = raw.slice(nameEnd, headEnd).trim();
 					if (
 						atName === 'media' ||
@@ -2238,16 +2239,7 @@ export function rewriteFontShorthandValue(
 			i++;
 		}
 		const token = value.slice(start, i);
-		const lower = token.toLowerCase();
 		const firstCode = token.charCodeAt(0);
-		const isAsciiDigits = (s: string): boolean => {
-			if (s.length === 0) return false;
-			for (let k = 0; k < s.length; k++) {
-				const c = s.charCodeAt(k);
-				if (c < 48 || c > 57) return false;
-			}
-			return true;
-		};
 		const isSize =
 			(((firstCode >= 48 && firstCode <= 57) ||
 				(firstCode === 46 &&
@@ -2255,12 +2247,17 @@ export function rewriteFontShorthandValue(
 					token.charCodeAt(1) >= 48 &&
 					token.charCodeAt(1) <= 57)) &&
 				!isAsciiDigits(token)) ||
-			isFontSizeKeyword(lower) ||
-			lower.startsWith('calc(') ||
-			lower.startsWith('clamp(') ||
-			lower.startsWith('min(') ||
-			lower.startsWith('max(') ||
-			lower.startsWith('var(');
+			(() => {
+				const lower = token.toLowerCase();
+				return (
+					isFontSizeKeyword(lower) ||
+					lower.startsWith('calc(') ||
+					lower.startsWith('clamp(') ||
+					lower.startsWith('min(') ||
+					lower.startsWith('max(') ||
+					lower.startsWith('var(')
+				);
+			})();
 		if (isSize) {
 			let after = i;
 			while (after < len && isCssSpaceCode(value.charCodeAt(after))) after++;
@@ -3526,6 +3523,34 @@ function isAsciiWsCode(c: number): boolean {
 	return c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
 }
 
+function isAsciiDigits(s: string): boolean {
+	if (s.length === 0) return false;
+	for (let k = 0; k < s.length; k++) {
+		const c = s.charCodeAt(k);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
+function fastAtName(name: string): string {
+	switch (name) {
+		case 'media':
+		case 'supports':
+		case 'layer':
+		case 'container':
+		case 'scope':
+		case 'starting-style':
+		case 'keyframes':
+		case 'font-face':
+		case 'import':
+		case 'charset':
+		case 'property':
+			return name;
+		default:
+			return name.toLowerCase();
+	}
+}
+
 function extractFontSizeFromShorthand(shorthand: string): string | null {
 	const len = shorthand.length;
 	let i = 0;
@@ -3539,6 +3564,10 @@ function extractFontSizeFromShorthand(shorthand: string): string | null {
 			slashIdx >= start && slashIdx < i
 				? shorthand.slice(start, slashIdx)
 				: shorthand.slice(start, i);
+		const c0 = candidate.charCodeAt(0);
+		if ((c0 >= 48 && c0 <= 57) || c0 === 46) {
+			if (isFontSizeLengthToken(candidate)) return candidate;
+		}
 		const lower = candidate.toLowerCase();
 		if (
 			rootFontSizeKeywordPx(lower) !== undefined ||
