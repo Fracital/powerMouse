@@ -255,9 +255,19 @@ const textEncoder = new TextEncoder();
 const MAX_REDIRECTS = 20;
 const MAX_CSS_PREFETCH_URLS = 24;
 const MAX_IMPORT_DEPTH = 4;
-const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
-const ORIGIN_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-const MEDIA_TAGS = new Set(['video', 'audio', 'source']);
+const isRedirectCode = (status: number): boolean =>
+	status === 301 ||
+	status === 302 ||
+	status === 303 ||
+	status === 307 ||
+	status === 308;
+const isOriginMethod = (method: string): boolean =>
+	method === 'POST' ||
+	method === 'PUT' ||
+	method === 'PATCH' ||
+	method === 'DELETE';
+const isMediaTag = (tag: string): boolean =>
+	tag === 'video' || tag === 'audio' || tag === 'source';
 
 // Single-pass HTML token alternation: skips HTML comments first, consumes
 // <script>...</script> and <style>...</style> as atomic tokens (including
@@ -764,7 +774,7 @@ class DirectLoaderImpl implements DirectLoader {
 				if (init?.referrer && !headerMap.has('referer')) {
 					headerMap.set('referer', ['Referer', init.referrer]);
 				}
-				if (ORIGIN_METHODS.has(method) && !headerMap.has('origin')) {
+				if (isOriginMethod(method) && !headerMap.has('origin')) {
 					let originVal = init?.origin;
 					if (!originVal && init?.referrer) {
 						originVal = fastCanonicalOrigin(init.referrer) ?? undefined;
@@ -798,7 +808,7 @@ class DirectLoaderImpl implements DirectLoader {
 					this.cookies.setFromHeader(currentUrl, setCookies[i]!, false);
 				}
 
-				if (REDIRECT_CODES.has(resp.status) && headers['location']) {
+				if (isRedirectCode(resp.status) && headers['location']) {
 					if (
 						resp.body &&
 						typeof (resp.body as ReadableStream).cancel === 'function'
@@ -1460,7 +1470,7 @@ class DirectLoaderImpl implements DirectLoader {
 						return '';
 					}
 				}
-				const isMedia = MEDIA_TAGS.has(lowerTag);
+				const isMedia = isMediaTag(lowerTag);
 				let extraAttrs = '';
 				const rewrittenAttrs = tagAttrs.replace(
 					RE_ATTR,

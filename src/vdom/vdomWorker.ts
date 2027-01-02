@@ -4953,7 +4953,6 @@ const POINTER_EVENT_TYPES = new Set([
 
 const isKeyEventType = (type: string): boolean =>
 	type === 'keydown' || type === 'keyup' || type === 'keypress';
-const INPUT_EVENT_TYPES = new Set(['input', 'beforeinput']);
 const isCompositionEventType = (type: string): boolean =>
 	type === 'compositionstart' ||
 	type === 'compositionupdate' ||
@@ -5210,7 +5209,7 @@ function buildTrustedDomEvent(
 			charCode: resolvedCharCode,
 			which: resolvedWhich,
 		});
-	} else if (INPUT_EVENT_TYPES.has(type)) {
+	} else if (type === 'input' || type === 'beforeinput') {
 		event = new VirtualInputEvent(type, {
 			bubbles,
 			cancelable,

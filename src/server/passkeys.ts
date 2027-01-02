@@ -245,7 +245,12 @@ const WELL_KNOWN_MS = 10_000;
 const WELL_KNOWN_BYTES = 256 * 1024;
 const WELL_KNOWN_REDIRECTS = 10;
 const JSON_TYPE_RE = /^application\/json\s*(;|$)/i;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const isRedirectStatus = (status: number): boolean =>
+	status === 301 ||
+	status === 302 ||
+	status === 303 ||
+	status === 307 ||
+	status === 308;
 const STREAM_OPT = { stream: true } as const;
 const UTF8_DECODER = new TextDecoder();
 const ignore = () => {};
@@ -338,7 +343,7 @@ async function wellKnown(
 				requestHeaders,
 				abort.signal,
 			);
-			if (REDIRECT_STATUSES.has(response.status)) {
+			if (isRedirectStatus(response.status)) {
 				cancelBody(response.body);
 				const location = findHeader(response.headers, 'location');
 				if (!location) return 'failed';

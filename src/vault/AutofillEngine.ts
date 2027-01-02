@@ -155,7 +155,6 @@ function parseUrlSafe(raw: string): URL | null {
 	}
 }
 
-const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
 
 interface ParsedUriInfo {
 	protocol: string;
@@ -172,7 +171,7 @@ function getParsedUriInfo(rawUri: string): ParsedUriInfo | null {
 	if (cached !== undefined) return cached;
 	const saved = parseUrlSafe(rawUri);
 	let info: ParsedUriInfo | null = null;
-	if (saved && ALLOWED_SCHEMES.has(saved.protocol)) {
+	if (saved && (saved.protocol === 'http:' || saved.protocol === 'https:')) {
 		const host = normalizeHost(saved.hostname);
 		info = {
 			protocol: saved.protocol,
@@ -204,7 +203,11 @@ export function matchCredentialsForUrl(
 	neverSaveHosts: string[] = [],
 ): VaultCipher[] {
 	const target = parseUrlSafe(targetUrl);
-	if (!target || !ALLOWED_SCHEMES.has(target.protocol)) return [];
+	if (
+		!target ||
+		(target.protocol !== 'http:' && target.protocol !== 'https:')
+	)
+		return [];
 
 	const targetHost = normalizeHost(target.hostname);
 	for (let i = 0; i < neverSaveHosts.length; i++) {

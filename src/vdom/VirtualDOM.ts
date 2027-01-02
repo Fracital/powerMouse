@@ -6701,19 +6701,17 @@ export class VirtualAnimation extends VirtualEventTarget {
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
-const SVG_HTML_INTEGRATION_POINTS = new Set([
-	'foreignObject',
-	'foreignobject',
-	'desc',
-	'title',
-]);
-const MATHML_TEXT_INTEGRATION_POINTS = new Set([
-	'mi',
-	'mo',
-	'mn',
-	'ms',
-	'mtext',
-]);
+const isSvgHtmlIntegrationPoint = (name: string): boolean =>
+	name === 'foreignObject' ||
+	name === 'foreignobject' ||
+	name === 'desc' ||
+	name === 'title';
+const isMathMlTextIntegrationPoint = (name: string): boolean =>
+	name === 'mi' ||
+	name === 'mo' ||
+	name === 'mn' ||
+	name === 'ms' ||
+	name === 'mtext';
 
 export class VirtualSVGAnimatedString {
 	readonly [Symbol.toStringTag] = 'SVGAnimatedString';
@@ -16367,19 +16365,19 @@ function parseHTMLInto(
 				current instanceof VirtualElement &&
 				((tagName !== 'svg' &&
 					current.namespaceURI === SVG_NS &&
-					!SVG_HTML_INTEGRATION_POINTS.has(current.localName)) ||
+					!isSvgHtmlIntegrationPoint(current.localName)) ||
 					(tagName !== 'math' &&
 						current.namespaceURI === MATHML_NS &&
-						!MATHML_TEXT_INTEGRATION_POINTS.has(current.localName)))
+						!isMathMlTextIntegrationPoint(current.localName)))
 			) {
 				while (stack.length > 1) {
 					const top = stack[stack.length - 1];
 					if (
 						top instanceof VirtualElement &&
 						((top.namespaceURI === SVG_NS &&
-							!SVG_HTML_INTEGRATION_POINTS.has(top.localName)) ||
+							!isSvgHtmlIntegrationPoint(top.localName)) ||
 							(top.namespaceURI === MATHML_NS &&
-								!MATHML_TEXT_INTEGRATION_POINTS.has(top.localName)))
+								!isMathMlTextIntegrationPoint(top.localName)))
 					) {
 						stack.pop();
 					} else {
@@ -16398,7 +16396,7 @@ function parseHTMLInto(
 				tagName === 'svg' ||
 				(current.nodeType === 1
 					? (current as VirtualElement).namespaceURI === SVG_NS &&
-						!SVG_HTML_INTEGRATION_POINTS.has(
+						!isSvgHtmlIntegrationPoint(
 							(current as VirtualElement).localName,
 						)
 					: current === container && contextNamespace === SVG_NS);
@@ -16407,7 +16405,7 @@ function parseHTMLInto(
 				(tagName === 'math' ||
 					(current.nodeType === 1
 						? (current as VirtualElement).namespaceURI === MATHML_NS &&
-							(!MATHML_TEXT_INTEGRATION_POINTS.has(
+							(!isMathMlTextIntegrationPoint(
 								(current as VirtualElement).localName,
 							) ||
 								tagName === 'mglyph' ||
