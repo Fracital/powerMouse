@@ -40,6 +40,8 @@ const isCacheableStatus = (s: number): boolean =>
 const STORED_AT = 'x-stomp-stored-at';
 const SIZE = 'x-stomp-size';
 const VARY = 'x-stomp-vary';
+const VARY_STAR_NONCE = Math.random().toString(36).slice(2);
+let varyStarSeq = 0;
 /**
  * a `Vary` that names `*`, while the entry is in the store: the Cache API
  * refuses a response that carries one
@@ -920,7 +922,7 @@ export class HttpCache {
 										? 'accept'
 										: vary.trim().toLowerCase();
 			if (!single) return '[]';
-			if (single === '*') return `* ${Date.now()} ${Math.random()}`;
+			if (single === '*') return `* ${VARY_STAR_NONCE} ${(++varyStarSeq).toString(36)}`;
 			const value = headers.get(single);
 			if (isJsonPlain(single)) {
 				if (value === null) return `[["${single}",null]]`;
@@ -945,7 +947,7 @@ export class HttpCache {
 						? raw.trim()
 						: raw;
 				if (trimmed) {
-					if (trimmed === '*') return `* ${Date.now()} ${Math.random()}`;
+					if (trimmed === '*') return `* ${VARY_STAR_NONCE} ${(++varyStarSeq).toString(36)}`;
 					names.push(lowerVaryName(trimmed));
 				}
 			}

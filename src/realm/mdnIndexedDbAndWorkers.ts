@@ -3316,6 +3316,9 @@ export class LockOriginRegistry {
 	}
 }
 
+const LOCK_CLIENT_NONCE = Math.random().toString(36).slice(2, 8);
+let lockClientSeq = 0;
+
 export class VirtualLockManager {
 	get [Symbol.toStringTag](): string {
 		return 'LockManager';
@@ -3332,7 +3335,8 @@ export class VirtualLockManager {
 		this.origin = normalizeOrigin(origin);
 		this.#registry = options?.registry ?? new LockOriginRegistry();
 		this.clientId =
-			options?.clientId ?? `client-${Math.random().toString(36).slice(2, 10)}`;
+			options?.clientId ??
+			`client-${LOCK_CLIENT_NONCE}-${(++lockClientSeq).toString(36)}`;
 	}
 
 	#isLockCompatible(

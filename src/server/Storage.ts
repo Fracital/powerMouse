@@ -17,6 +17,8 @@ declare const clients: Clients | undefined;
 
 const ignore = () => {};
 const ZERO_USAGE = Promise.resolve(0);
+const STORAGE_TAG_NONCE = Math.random().toString(36).slice(2);
+let storageTagSeq = 0;
 const WINDOW_CLIENTS_OPTIONS: ClientQueryOptions = {
 	type: 'window',
 	includeUncontrolled: true,
@@ -521,7 +523,7 @@ export default class Storage {
 			value,
 			origin,
 			key: this.resolveKey(origin, item),
-			tag: `${Date.now()}:${Math.random()}`,
+			tag: `${STORAGE_TAG_NONCE}:${(++storageTagSeq).toString(36)}`,
 		} as ItemEntry);
 		this.count(
 			origin,

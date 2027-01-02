@@ -31,6 +31,9 @@ export type SameSite = 'lax' | 'strict' | 'none';
 /** how an emulated service worker's writes name their sender (src/inject/worker/modules/ServiceWorkerGlobal.ts) */
 const WORKER_SENDER = 'sw-';
 
+const JAR_TURN_NONCE = Math.random().toString(36).slice(2, 6);
+let jarTurnSeq = 0;
+
 /** a new value of JAR_TURN_COOKIE, in the real jar of the proxy origin */
 async function turnJar(): Promise<void> {
 	if (typeof cookieStore === 'undefined') return;
@@ -39,7 +42,7 @@ async function turnJar(): Promise<void> {
 		// isolation mode is a cross-site embed, which sees no other
 		await cookieStore.set({
 			name: JAR_TURN_COOKIE,
-			value: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+			value: `${JAR_TURN_NONCE}${(++jarTurnSeq).toString(36)}`,
 			expires: Date.now() + 10 * 60e3,
 			path: '/',
 			sameSite: 'none',
