@@ -22360,6 +22360,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4142_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4142_4142;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><aside><nav><a href=\"/w4142\" download=\"f4142.txt\">4142</a></nav></aside><template shadowrootmode=\"open\"><slot name=\"s4142\"></slot></template></article>",
+			"<em data-m4142=\"&#xD83D;&#xDE12;&#xF900;&amp;&lt;&gt;&quot;&apos;\" data-n4142=\"\u{0570}\u{2b00}\u{1f600}\">4142</em>",
+			"<select required><optgroup label=\"g4142\"><option value=\"1\">one</option></optgroup></select>",
+			"<svg><g stroke-linecap=\"round\"><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"10\" stroke=\"black\"/></g></svg>",
+			"<script>const r4142=\"</script><style></style>\";</script><style>em{content:\"</style>\"}</style>",
+			"<dialog><form method=\"dialog\"><button type=\"submit\">ok</button></form></dialog><title>t4142</title>",
+			"<optgroup label=\"open&#x4142",
+			"</select",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
