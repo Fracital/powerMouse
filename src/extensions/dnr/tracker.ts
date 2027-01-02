@@ -91,10 +91,22 @@ export class ActionTracker {
 				? TAB_ID_NONE
 				: requestTab;
 		if (this.hooks.debug) {
+			const rawMethod = request.method;
+			const method =
+				rawMethod === undefined || rawMethod === 'GET'
+					? 'GET'
+					: rawMethod === 'POST' ||
+						  rawMethod === 'HEAD' ||
+						  rawMethod === 'PUT' ||
+						  rawMethod === 'DELETE' ||
+						  rawMethod === 'OPTIONS' ||
+						  rawMethod === 'PATCH'
+						? rawMethod
+						: rawMethod.toUpperCase();
 			const details: RequestDetails = {
 				requestId: request.requestId ?? '',
 				url: request.url,
-				method: (request.method ?? 'GET').toUpperCase(),
+				method,
 				frameId: request.frameId ?? (request.type === 'main_frame' ? 0 : -1),
 				parentFrameId: request.parentFrameId ?? -1,
 				tabId,

@@ -958,7 +958,16 @@ export function installDirectShim(
 		private timer: ReturnType<typeof setTimeout> | null = null;
 
 		open(method: string, url: string | URL): void {
-			this.method = method.toUpperCase();
+			this.method =
+				method === 'GET' ||
+				method === 'POST' ||
+				method === 'HEAD' ||
+				method === 'PUT' ||
+				method === 'DELETE' ||
+				method === 'OPTIONS' ||
+				method === 'PATCH'
+					? method
+					: method.toUpperCase();
 			this.reqUrl = resolveUrl(String(url));
 			this.reqHeaders = Object.create(null);
 			this.aborted = false;

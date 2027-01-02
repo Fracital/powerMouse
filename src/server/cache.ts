@@ -1770,7 +1770,9 @@ export class MemoryCache {
 		if (status !== 200) return false;
 		const control = parseCacheControl(headers.get('cache-control'));
 		if (control.has('no-store') || alwaysRevalidated(headers)) return false;
-		if ((headers.get('vary') || '').trim() === '*') return false;
+		const vary = headers.get('vary') || '';
+		if (vary === '*' || (vary && vary.includes('*') && vary.trim() === '*'))
+			return false;
 		const lifetime = freshnessLifetime(headers);
 		if (lifetime === null || lifetime <= 0) return false;
 		const rawLength = headers.get('content-length');

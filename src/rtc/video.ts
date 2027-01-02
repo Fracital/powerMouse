@@ -135,7 +135,17 @@ function maxBitrate(pixels: number): number {
  */
 export function videoCodec(payload: Payload): string | null {
 	const parameters = payload.parameters;
-	switch (payload.name.toUpperCase()) {
+	const rawName = payload.name;
+	const name =
+		rawName === 'VP8' ||
+		rawName === 'VP9' ||
+		rawName === 'H264' ||
+		rawName === 'H265' ||
+		rawName === 'HEVC' ||
+		rawName === 'AV1'
+			? rawName
+			: rawName.toUpperCase();
+	switch (name) {
 		case 'VP8':
 			return 'vp8';
 		case 'VP9': {
@@ -198,10 +208,10 @@ export function videoCodec(payload: Payload): string | null {
  */
 export function sendable(payload: Payload): boolean {
 	if (videoCodec(payload) === null) return false;
-	return (
-		payload.name.toUpperCase() !== 'H264' ||
-		payload.parameters['packetization-mode'] === '1'
-	);
+	const pName = payload.name;
+	const isH264 =
+		pName === 'H264' || (pName.length === 4 && pName.toUpperCase() === 'H264');
+	return !isH264 || payload.parameters['packetization-mode'] === '1';
 }
 
 /**
@@ -1022,7 +1032,8 @@ export class VideoReceiver {
 			frame.pt === undefined ? undefined : this.#payloads.get(frame.pt);
 		const codec = payload
 			? videoCodec(payload)
-			: frame.codec.toUpperCase() === 'VP8'
+			: frame.codec === 'VP8' ||
+				  (frame.codec.length === 3 && frame.codec.toUpperCase() === 'VP8')
 				? 'vp8'
 				: null;
 		if (!codec) return;

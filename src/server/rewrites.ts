@@ -9758,7 +9758,7 @@ export function registerRewrites(
 					handedSize -= handed.bytes.byteLength;
 				}
 				if (!blob) return Response.error();
-				const mime = getMime(blob.type).trim().toLowerCase();
+				const mime = getMime(blob.type);
 				const bytes = new Uint8Array(blob.bytes);
 				if (isXMLDocumentMime(mime)) {
 					headers['content-type'] = `${mime}; charset=utf-8`;
