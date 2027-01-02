@@ -241,6 +241,15 @@ export class DnrEngine {
 	}
 
 	private resort() {
+		const size = this.extensions.size;
+		if (size === 0) {
+			this.sorted = [];
+			return;
+		}
+		if (size === 1) {
+			this.sorted = [this.extensions.values().next().value!];
+			return;
+		}
 		// ExtensionRulesetData::operator<: descending install time, then id
 		this.sorted = [...this.extensions.values()].sort((a, b) => {
 			const ta = a.info.installTime ?? 0;
