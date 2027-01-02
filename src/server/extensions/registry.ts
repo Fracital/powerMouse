@@ -3022,31 +3022,54 @@ export class ExtensionRegistry {
 
 		const toChrome = (
 			cookie: Awaited<ReturnType<Cookies['list']>>[number],
-		) => ({
-			name: cookie.name,
-			value: cookie.value,
-			domain: cookie.hostOnly
-				? cookie.domain
-				: `.${stripLeadingDot(cookie.domain)}`,
-			path: cookie.path,
-			secure: cookie.secure,
-			httpOnly: cookie.httpOnly,
-			sameSite:
-				cookie.sameSite === 'none'
-					? 'no_restriction'
-					: (cookie.sameSite ?? 'unspecified'),
-			hostOnly: cookie.hostOnly,
-			session: cookie.expires === null,
-			...(cookie.expires !== null && cookie.expires !== undefined
-				? (() => {
-						const parsed = Date.parse(String(cookie.expires));
-						return Number.isFinite(parsed)
-							? { expirationDate: parsed / 1000 }
-							: {};
-					})()
-				: {}),
-			storeId: '0',
-		});
+		) => {
+			const out: {
+				name: string;
+				value: string;
+				domain: string;
+				path: string;
+				secure: boolean;
+				httpOnly: boolean;
+				sameSite: string;
+				hostOnly: boolean;
+				session: boolean;
+				expirationDate?: number;
+				storeId: string;
+			} = {
+				name: cookie.name,
+				value: cookie.value,
+				domain: cookie.hostOnly
+					? cookie.domain
+					: `.${stripLeadingDot(cookie.domain)}`,
+				path: cookie.path,
+				secure: cookie.secure,
+				httpOnly: cookie.httpOnly,
+				sameSite:
+					cookie.sameSite === 'none'
+						? 'no_restriction'
+						: (cookie.sameSite ?? 'unspecified'),
+				hostOnly: cookie.hostOnly,
+				session: cookie.expires === null,
+			} as {
+				name: string;
+				value: string;
+				domain: string;
+				path: string;
+				secure: boolean;
+				httpOnly: boolean;
+				sameSite: string;
+				hostOnly: boolean;
+				session: boolean;
+				expirationDate?: number;
+				storeId: string;
+			};
+			if (cookie.expires !== null && cookie.expires !== undefined) {
+				const parsed = Date.parse(String(cookie.expires));
+				if (Number.isFinite(parsed)) out.expirationDate = parsed / 1000;
+			}
+			out.storeId = '0';
+			return out;
+		};
 		const list = async (url?: string) => {
 			let parsed: URL | undefined;
 			if (url) {
