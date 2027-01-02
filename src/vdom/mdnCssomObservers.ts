@@ -2732,9 +2732,11 @@ export class VirtualIntersectionObserver {
 			? rawThresholds
 			: [rawThresholds];
 		const list: number[] = [];
+		let sorted = true;
 		if (rawList.length === 0) {
 			list.push(0);
 		} else {
+			let prev = -1;
 			for (const t of rawList) {
 				const n = Number(t);
 				if (!Number.isFinite(n) || n < 0 || n > 1) {
@@ -2742,10 +2744,12 @@ export class VirtualIntersectionObserver {
 						`IntersectionObserver threshold must be between 0 and 1, got ${n}`,
 					);
 				}
+				if (n < prev) sorted = false;
+				prev = n;
 				list.push(n);
 			}
 		}
-		list.sort((a, b) => a - b);
+		if (!sorted) list.sort((a, b) => a - b);
 		this.thresholds = Object.freeze(list);
 	}
 

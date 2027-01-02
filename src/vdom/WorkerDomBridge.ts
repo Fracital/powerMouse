@@ -10606,6 +10606,8 @@ export function installWorkerDomGlobals(
 			if (Array.isArray(rawThreshold)) {
 				const len = rawThreshold.length;
 				normalizedThresholds = len === 0 ? [0] : new Array<number>(len);
+				let sorted = true;
+				let prev = -1;
 				for (let i = 0; i < len; i++) {
 					const num = Number(rawThreshold[i]);
 					if (!Number.isFinite(num) || num < 0 || num > 1) {
@@ -10613,9 +10615,11 @@ export function installWorkerDomGlobals(
 							"Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1.",
 						);
 					}
+					if (num < prev) sorted = false;
+					prev = num;
 					normalizedThresholds[i] = num;
 				}
-				if (normalizedThresholds.length > 1) {
+				if (!sorted && normalizedThresholds.length > 1) {
 					normalizedThresholds.sort((a, b) => a - b);
 				}
 			} else {

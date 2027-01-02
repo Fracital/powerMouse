@@ -4157,8 +4157,10 @@ export class VirtualCanvasGradient {
 		if (!parsed) {
 			throw new DOMException(`Invalid color stop: ${col}`, 'SyntaxError');
 		}
+		const len = this._stops.length;
+		const needsSort = len > 0 && off < this._stops[len - 1].offset;
 		this._stops.push({ offset: off, color: parsed });
-		this._stops.sort((a, b) => a.offset - b.offset);
+		if (needsSort) this._stops.sort((a, b) => a.offset - b.offset);
 		this._lutOpaqueCache = null;
 		this._lutAlphaCache = null;
 	}

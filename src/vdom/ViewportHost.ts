@@ -2075,21 +2075,39 @@ function selectBestSrcsetCandidate(
 	}
 	if (widthCandidates.length > 0) {
 		const desiredPx = Math.max(1, safeWidth * safeDpr);
-		widthCandidates.sort((a, b) => a.w - b.w);
+		let bestIdx = -1;
+		let bestW = Infinity;
+		let maxIdx = 0;
+		let maxW = widthCandidates[0].w;
 		for (let i = 0; i < widthCandidates.length; i++) {
-			if (widthCandidates[i].w >= desiredPx) {
-				return widthCandidates[i].item;
+			const w = widthCandidates[i].w;
+			if (w >= desiredPx && w < bestW) {
+				bestW = w;
+				bestIdx = i;
+			}
+			if (w > maxW || (w === maxW && i > maxIdx)) {
+				maxW = w;
+				maxIdx = i;
 			}
 		}
-		return widthCandidates[widthCandidates.length - 1].item;
+		return widthCandidates[bestIdx !== -1 ? bestIdx : maxIdx].item;
 	}
-	densityCandidates.sort((a, b) => a.x - b.x);
+	let bestIdx = -1;
+	let bestX = Infinity;
+	let maxIdx = 0;
+	let maxX = densityCandidates[0].x;
 	for (let i = 0; i < densityCandidates.length; i++) {
-		if (densityCandidates[i].x >= safeDpr) {
-			return densityCandidates[i].item;
+		const x = densityCandidates[i].x;
+		if (x >= safeDpr && x < bestX) {
+			bestX = x;
+			bestIdx = i;
+		}
+		if (x > maxX || (x === maxX && i > maxIdx)) {
+			maxX = x;
+			maxIdx = i;
 		}
 	}
-	return densityCandidates[densityCandidates.length - 1].item;
+	return densityCandidates[bestIdx !== -1 ? bestIdx : maxIdx].item;
 }
 
 function sanitizeColorSchemeValue(

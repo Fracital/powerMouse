@@ -1358,13 +1358,12 @@ export async function fetchSubresourcesFast<T>(
 	}
 	if (fallback) {
 		queue = tasks
-			.map((task, idx) => ({
-				task,
-				idx,
-				prio: task.priority ?? defaultPriority(task.entryType),
-			}))
-			.sort((a, b) => a.prio - b.prio || a.idx - b.idx)
-			.map((x) => x.task);
+			.slice()
+			.sort(
+				(a, b) =>
+					(a.priority ?? defaultPriority(a.entryType)) -
+					(b.priority ?? defaultPriority(b.entryType)),
+			);
 	} else {
 		queue = new Array(b0.length + b1.length + b2.length + b3.length);
 		let k = 0;

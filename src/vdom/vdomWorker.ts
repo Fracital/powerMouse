@@ -11182,14 +11182,35 @@ export class VdomWorkerRuntime {
 			}
 		}
 		if (matchedScopes !== null) {
-			if (matchedScopes.length > 1)
-				matchedScopes.sort((a, b) => b.length - a.length);
-			for (let i = 0; i < matchedScopes.length; i++) {
+			if (matchedScopes.length === 1) {
 				const matched = this.matchSpecifierInMap(
 					specifier,
-					scopes[matchedScopes[i]],
+					scopes[matchedScopes[0]],
 				);
 				if (matched !== null) return matched;
+			} else {
+				let longestIdx = 0;
+				let longestLen = matchedScopes[0].length;
+				for (let i = 1; i < matchedScopes.length; i++) {
+					const l = matchedScopes[i].length;
+					if (l > longestLen) {
+						longestLen = l;
+						longestIdx = i;
+					}
+				}
+				const longest = matchedScopes[longestIdx];
+				const firstMatched = this.matchSpecifierInMap(
+					specifier,
+					scopes[longest],
+				);
+				if (firstMatched !== null) return firstMatched;
+				matchedScopes.sort((a, b) => b.length - a.length);
+				for (let i = 0; i < matchedScopes.length; i++) {
+					const scope = matchedScopes[i];
+					if (scope === longest) continue;
+					const matched = this.matchSpecifierInMap(specifier, scopes[scope]);
+					if (matched !== null) return matched;
+				}
 			}
 		}
 
