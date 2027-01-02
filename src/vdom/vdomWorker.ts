@@ -5882,11 +5882,11 @@ export class VdomWorkerRuntime {
 			if (typeof maybeThenable.then === 'function') {
 				return false;
 			}
-			const keys = Object.keys(val);
-			for (let i = 0; i < keys.length; i++) {
+			for (const key in val) {
+				if (!Object.hasOwn(val, key)) continue;
 				let propVal: unknown;
 				try {
-					propVal = (val as Record<string, unknown>)[keys[i]];
+					propVal = (val as Record<string, unknown>)[key];
 				} catch {
 					return false;
 				}
