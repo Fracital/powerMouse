@@ -290,8 +290,22 @@ pub fn holder_room(api: &str, key: &str, text: &str) -> usize {
 /// it (and the two line separators escaped, which a script's line cannot
 /// hold before ES2019)
 pub fn quote(text: &str) -> String {
-	let mut out = String::with_capacity(text.len() + 2);
+	quote_wrapped("", text, "")
+}
+
+/// `prefix` + `text` + `suffix` as a JavaScript string literal without
+/// allocating an intermediate formatted string
+pub fn quote_wrapped(prefix: &str, text: &str, suffix: &str) -> String {
+	let mut out = String::with_capacity(prefix.len() + text.len() + suffix.len() + 2);
 	out.push('"');
+	push_quoted(&mut out, prefix);
+	push_quoted(&mut out, text);
+	push_quoted(&mut out, suffix);
+	out.push('"');
+	out
+}
+
+fn push_quoted(out: &mut String, text: &str) {
 	// a byte at a time, the runs with nothing to escape copied whole: what
 	// is escaped is ASCII but for the two separators (E2 80 A8, E2 80 A9)
 	let bytes = text.as_bytes();
@@ -329,8 +343,6 @@ pub fn quote(text: &str) -> String {
 		from = at;
 	}
 	out.push_str(&text[from..]);
-	out.push('"');
-	out
 }
 
 fn base36(n: u32) -> String {

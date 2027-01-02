@@ -35,6 +35,7 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -642,11 +643,13 @@ impl Conn {
 		if pairs == self.pairs {
 			return;
 		}
-		let list = pairs
-			.iter()
-			.map(|(base, remote, writable)| format!("{base}|{remote}|{}", u8::from(*writable)))
-			.collect::<Vec<_>>()
-			.join(",");
+		let mut list = String::with_capacity(pairs.len() * 48);
+		for (i, (base, remote, writable)) in pairs.iter().enumerate() {
+			if i > 0 {
+				list.push(',');
+			}
+			let _ = write!(list, "{base}|{remote}|{}", u8::from(*writable));
+		}
 		self.pairs = pairs;
 		self.event(&[("ev", "pairs"), ("list", &list)]);
 	}
@@ -685,11 +688,14 @@ impl Conn {
 		if live == self.remotes {
 			return;
 		}
-		let list = live
-			.iter()
-			.map(|(proto, addr)| format!("{}/{}", if *proto == Protocol::Udp { "udp" } else { "tcp" }, addr))
-			.collect::<Vec<_>>()
-			.join(",");
+		let mut list = String::with_capacity(live.len() * 28);
+		for (i, (proto, addr)) in live.iter().enumerate() {
+			if i > 0 {
+				list.push(',');
+			}
+			list.push_str(if *proto == Protocol::Udp { "udp/" } else { "tcp/" });
+			let _ = write!(list, "{addr}");
+		}
 		self.remotes = live;
 		self.event(&[("ev", "remotes"), ("list", &list)]);
 	}
@@ -795,11 +801,15 @@ impl Conn {
 			Event::MediaAdded(added) => {
 				let index = self.media_index(added.mid, added.kind);
 				let rids = |layers: &[SimulcastLayer]| {
-					layers
-						.iter()
-						.map(|layer| layer.rid.to_string())
-						.collect::<Vec<_>>()
-						.join(",")
+					let cap = layers.iter().map(|layer| layer.rid.len() + 1).sum();
+					let mut out = String::with_capacity(cap);
+					for (i, layer) in layers.iter().enumerate() {
+						if i > 0 {
+							out.push(',');
+						}
+						out.push_str(&layer.rid);
+					}
+					out
 				};
 				let (send, recv) = match &added.simulcast {
 					Some(simulcast) => (rids(&simulcast.send), rids(&simulcast.recv)),
@@ -1249,7 +1259,18 @@ impl Conn {
 			"remote_offer" => {
 				// `dir<n>`: what this side wants of the offer's nth section
 				let (sdp, wanted) = media::narrowed(field(fields, "sdp").unwrap_or(""), |n| {
-					field(fields, &format!("dir{n}")).and_then(media::direction)
+					let v = match n {
+						0 => field(fields, "dir0"),
+						1 => field(fields, "dir1"),
+						2 => field(fields, "dir2"),
+						3 => field(fields, "dir3"),
+						4 => field(fields, "dir4"),
+						5 => field(fields, "dir5"),
+						6 => field(fields, "dir6"),
+						7 => field(fields, "dir7"),
+						_ => field(fields, &format!("dir{n}")),
+					};
+					v.and_then(media::direction)
 				});
 				let sdp = sdp.as_str();
 				let offer = SdpOffer::from_sdp_string(sdp).map_err(|e| e.to_string())?;

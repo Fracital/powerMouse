@@ -1088,7 +1088,7 @@ pub fn link(input: &str) -> Option<String> {
 		let mut export_names = Vec::new();
 		let mut stars = Vec::new();
 		linker.names(m, &mut export_names, &mut stars, &mut Vec::new(), true);
-		let mut through = Vec::new();
+		let mut through: Vec<(String, &str)> = Vec::new();
 		let mut facade = String::from("import \"\u{1}\";\n");
 		for name in &export_names {
 			let explicit = members[m].exports.iter().any(|(n, _)| n == name);
@@ -1100,14 +1100,24 @@ pub fn link(input: &str) -> Option<String> {
 			};
 			match &target {
 				Target::Outside(source, Imported::Name(imported)) => {
-					facade.push_str(&format!("export {{ {} as {} }} {};\n", quote(imported), quote(name), from(source)))
+					facade.push_str("export { ");
+					facade.push_str(&quote(imported));
+					facade.push_str(" as ");
+					facade.push_str(&quote(name));
+					facade.push_str(" } ");
+					facade.push_str(&from(source));
+					facade.push_str(";\n");
 				}
 				Target::Outside(source, Imported::Namespace) => {
-					facade.push_str(&format!("export * as {} {};\n", quote(name), from(source)))
+					facade.push_str("export * as ");
+					facade.push_str(&quote(name));
+					facade.push(' ');
+					facade.push_str(&from(source));
+					facade.push_str(";\n");
 				}
 				target => {
 					let read = head.read(target);
-					through.push(format!("{read} as {}", quote(name)));
+					through.push((read.clone(), name.as_str()));
 					if !exported.contains(&read) {
 						exported.push(read);
 					}
@@ -1115,10 +1125,21 @@ pub fn link(input: &str) -> Option<String> {
 			}
 		}
 		if !through.is_empty() {
-			facade.push_str(&format!("export {{ {} }} from \"\u{1}\";\n", through.join(", ")));
+			facade.push_str("export { ");
+			for (i, (read, name)) in through.iter().enumerate() {
+				if i > 0 {
+					facade.push_str(", ");
+				}
+				facade.push_str(read);
+				facade.push_str(" as ");
+				facade.push_str(&quote(name));
+			}
+			facade.push_str(" } from \"\u{1}\";\n");
 		}
 		for source in &stars {
-			facade.push_str(&format!("export * {};\n", from(source)));
+			facade.push_str("export * ");
+			facade.push_str(&from(source));
+			facade.push_str(";\n");
 		}
 		facades.push(facade);
 	}

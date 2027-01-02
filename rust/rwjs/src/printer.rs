@@ -332,25 +332,51 @@ fn visit(e: &Expression) -> String {
 			let op = b.operator.as_str();
 			let mut parts = Vec::new();
 			chain(e, op, &mut parts);
-			format!("({})", parts.join(&format!(" {op} ")))
+			wrap_join(&parts, op)
 		}
 		Expression::LogicalExpression(l) => {
 			let op = l.operator.as_str();
 			let mut parts = Vec::new();
 			chain(e, op, &mut parts);
-			format!("({})", parts.join(&format!(" {op} ")))
+			wrap_join(&parts, op)
 		}
 		Expression::PrivateInExpression(_) => {
 			let mut parts = Vec::new();
 			chain(e, "in", &mut parts);
-			format!("({})", parts.join(" in "))
+			wrap_join(&parts, "in")
 		}
 		Expression::SequenceExpression(s) => {
-			format!("({})", s.expressions.iter().map(shown).collect::<Vec<_>>().join(" , "))
+			let mut out = String::from('(');
+			for (i, expr) in s.expressions.iter().enumerate() {
+				if i > 0 {
+					out.push_str(" , ");
+				}
+				out.push_str(&shown(expr));
+			}
+			out.push(')');
+			out
 		}
 		Expression::AssignmentExpression(a) => or_intermediate(target(&a.left)),
 		_ => String::new(),
 	}
+}
+
+#[optimize(size)]
+fn wrap_join(parts: &[String], op: &str) -> String {
+	let sep_len = 2 + op.len();
+	let cap = 2 + parts.iter().map(String::len).sum::<usize>() + parts.len().saturating_sub(1) * sep_len;
+	let mut out = String::with_capacity(cap);
+	out.push('(');
+	for (i, part) in parts.iter().enumerate() {
+		if i > 0 {
+			out.push(' ');
+			out.push_str(op);
+			out.push(' ');
+		}
+		out.push_str(part);
+	}
+	out.push(')');
+	out
 }
 
 /// the ESTree node type V8's error message would carry, as src/callPrinter.ts

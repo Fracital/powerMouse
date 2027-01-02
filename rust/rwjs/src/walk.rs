@@ -29,7 +29,8 @@ use crate::shape::{
 	is_literal, iterates, post_message, pure, pure_arguments, refers_to, spreads_plain,
 	spec_text, unparen,
 };
-use crate::source::{Utf16Offsets, function_mark, quote, source_key};
+use crate::source::{Utf16Offsets, function_mark, quote, quote_wrapped, source_key};
+use std::fmt::Write as _;
 
 /// What a node's place says about it, handed from the parent to the next
 /// expression visited
@@ -392,7 +393,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	fn partial(&self, span: Span) -> String {
 		let text = self.slice(span);
 		if self.parents.last().copied().unwrap_or(false) {
-			quote(&format!("({text})"))
+			quote_wrapped("(", text, ")")
 		} else {
 			quote(text)
 		}
@@ -830,11 +831,13 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		if cx.tag {
 			// o[k]`t`: the tag is called on its object, so what stands there is
 			// the function the access API read, bound to it
-			let partial = quote(&format!("{}()", self.slice(span)));
+			let partial = quote_wrapped("", self.slice(span), "()");
 			let mut seq = self.seq(span, "fn2");
 			self.seq_operand(&mut seq, m.object());
 			self.seq_key(&mut seq, m);
-			seq.pending.push_str(&format!(", {partial})"));
+			seq.pending.push_str(", ");
+			seq.pending.push_str(&partial);
+			seq.pending.push(')');
 			self.seq_end(seq);
 			self.chain_out = false;
 			return;
@@ -1165,7 +1168,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		self.seq_arguments(&mut seq, &c.arguments, ", [", Some("], "));
 		seq.pending.push_str(&partial);
 		if links > 0 {
-			seq.pending.push_str(&format!(", {links}"));
+			let _ = write!(seq.pending, ", {links}");
 		}
 		seq.pending.push(')');
 		self.seq_end(seq);
@@ -1180,7 +1183,9 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let mut seq = self.seq(c.span, "fn2");
 		self.seq_operand(&mut seq, m.object());
 		self.seq_key(&mut seq, m);
-		seq.pending.push_str(&format!(", {partial})"));
+		seq.pending.push_str(", ");
+		seq.pending.push_str(&partial);
+		seq.pending.push(')');
 		self.seq_arguments(&mut seq, &c.arguments, "(", None);
 		self.seq_end(seq);
 		self.chain_out = false;
@@ -1199,7 +1204,13 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		}
 		let mut seq = self.seq(c.span, "method");
 		self.seq_operand(&mut seq, m.object());
-		seq.pending.push_str(&format!(", {chained}, {}, {partial})?.(", c.optional));
+		seq.pending.push_str(", ");
+		seq.pending.push_str(if chained { "true" } else { "false" });
+		seq.pending.push_str(", ");
+		seq.pending.push_str(if c.optional { "true" } else { "false" });
+		seq.pending.push_str(", ");
+		seq.pending.push_str(&partial);
+		seq.pending.push_str(")?.(");
 		match m {
 			Mem::Static(m) => seq.pending.push_str(&quote(m.property.name.as_str())),
 			Mem::Computed(m) => self.seq_operand(&mut seq, &m.expression),
@@ -1230,14 +1241,20 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			// a nullish w throws before it
 			let mut seq = self.seq(c.span, "poster");
 			self.seq_operand(&mut seq, m.object());
-			seq.pending.push_str(&format!(", {partial}, {links}"));
+			seq.pending.push_str(", ");
+			seq.pending.push_str(&partial);
+			seq.pending.push_str(", ");
+			seq.pending.push_str(links);
 			self.seq_arguments(&mut seq, args, if links == "1" { ")(" } else { ")?.(" }, None);
 			return self.seq_end(seq);
 		}
 		let mut seq = self.seq(c.span, "post");
 		self.seq_operand(&mut seq, m.object());
 		self.seq_arguments(&mut seq, args, ", [", Some("], "));
-		seq.pending.push_str(&format!("{links}, {partial})"));
+		seq.pending.push_str(links);
+		seq.pending.push_str(", ");
+		seq.pending.push_str(&partial);
+		seq.pending.push(')');
 		self.seq_end(seq);
 	}
 
@@ -1416,7 +1433,9 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				let mut seq = self.seq(a.span, "set2");
 				self.seq_operand(&mut seq, m.object());
 				self.seq_key(&mut seq, m);
-				seq.pending.push_str(&format!(", {write}, "));
+				seq.pending.push_str(", ");
+				seq.pending.push_str(&write);
+				seq.pending.push_str(", ");
 				self.seq_operand(&mut seq, &a.right);
 				seq.pending.push(')');
 				self.seq_end(seq);
@@ -1517,7 +1536,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				let mut seq = self.seq(u.span, "set2");
 				self.seq_operand(&mut seq, m.object());
 				self.seq_key(&mut seq, m);
-				seq.pending.push_str(&format!(", {write}, undefined){end}"));
+				seq.pending.push_str(", ");
+				seq.pending.push_str(&write);
+				seq.pending.push_str(", undefined)");
+				seq.pending.push_str(end);
 				self.seq_end(seq);
 			}
 		}
@@ -1577,7 +1599,9 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let mut seq = self.seq(m.span(), "ref2");
 		self.seq_operand(&mut seq, m.object());
 		self.seq_key(&mut seq, m);
-		seq.pending.push_str(&format!(", {write}).value"));
+		seq.pending.push_str(", ");
+		seq.pending.push_str(&write);
+		seq.pending.push_str(").value");
 		self.seq_end(seq);
 	}
 
