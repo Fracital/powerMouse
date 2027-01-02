@@ -127,7 +127,7 @@ async function load(): Promise<EchCacheEntry[]> {
 
 /** batch window (ms) for coalescing IndexedDB put transactions */
 const PUT_FLUSH_MS = 50;
-const pendingPuts = new Map<
+let pendingPuts = new Map<
 	string,
 	{ ech: Uint8Array | null; until: number; answer?: ArrayBuffer | null }
 >();
@@ -136,16 +136,15 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null;
 function flushPuts() {
 	flushTimer = null;
 	if (!pendingPuts.size) return;
-	const batch = [...pendingPuts.entries()];
-	pendingPuts.clear();
+	const batch = pendingPuts;
+	pendingPuts = new Map();
 	void db().then((database) => {
 		if (!database) return;
 		try {
 			const store = database.transaction(STORE, 'readwrite').objectStore(STORE);
 			const now = Date.now();
-			for (let i = 0; i < batch.length; i++) {
-				const entry = batch[i];
-				if (entry[1].until > now) store.put(entry[1], entry[0]);
+			for (const [key, val] of batch) {
+				if (val.until > now) store.put(val, key);
 			}
 		} catch {
 			opened = null;

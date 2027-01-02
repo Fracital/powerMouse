@@ -158,25 +158,26 @@ function graph(client: DocumentClient) {
 	/** every module `imports` leads to, fetched (throws when one fails) */
 	const fetchAll = async (imports: Map<string, string>) => {
 		const seen = new Set<string>();
-		let level = [...imports.values()];
-		while (level.length) {
-			const urls: string[] = [];
-			for (let i = 0; i < level.length; i++) {
-				const url = level[i];
-				if (!seen.has(url)) {
-					seen.add(url);
-					urls.push(url);
-				}
+		let urls: string[] = [];
+		for (const url of imports.values()) {
+			if (!seen.has(url)) {
+				seen.add(url);
+				urls.push(url);
 			}
-			if (!urls.length) break;
+		}
+		while (urls.length) {
 			const next: string[] = [];
 			const modules = await Promise.all(urls.map(fetchOne));
 			for (let at = 0; at < urls.length; at++) {
 				const mod = modules[at];
 				settled.set(urls[at], mod);
-				for (const imp of mod.imports.values()) next.push(imp);
+				for (const imp of mod.imports.values())
+					if (!seen.has(imp)) {
+						seen.add(imp);
+						next.push(imp);
+					}
 			}
-			level = next;
+			urls = next;
 		}
 	};
 	/** `text` with each import naming what `copy` makes of its route, made in the text's order */

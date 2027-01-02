@@ -64,6 +64,17 @@ export function registerWasmOomReclaimer(reclaimer: () => void): () => void {
  * idle worker virtual address space. Returns the number of reclaimers invoked.
  */
 export function reclaimWasmMemory(): number {
+	const sz = reclaimers.size;
+	if (sz === 0) return 0;
+	if (sz === 1) {
+		const reclaimer = reclaimers.values().next().value!;
+		try {
+			reclaimer();
+			return 1;
+		} catch {
+			return 0;
+		}
+	}
 	let count = 0;
 	for (const reclaimer of Array.from(reclaimers)) {
 		try {

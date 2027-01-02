@@ -2683,14 +2683,16 @@ export class ExtensionHub {
 				: manifest.page_action
 					? 'page_action'
 					: 'browser_action';
+		if (ext.menus.size === 0) return [];
 		const all = [...ext.menus.values()];
 		const relevant = (parent: unknown) =>
 			all.filter((item) => {
 				if ((item.parentId ?? null) !== (parent ?? null)) return false;
-				const contexts = Array.isArray(item.contexts)
-					? (item.contexts as string[])
-					: ['page'];
-				return contexts.includes('all') || contexts.includes(context);
+				const contexts = item.contexts;
+				return (
+					Array.isArray(contexts) &&
+					(contexts.includes('all') || contexts.includes(context))
+				);
 			});
 		const build = (
 			items: Record<string, unknown>[],

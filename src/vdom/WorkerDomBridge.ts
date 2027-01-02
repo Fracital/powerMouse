@@ -10936,7 +10936,7 @@ export function installWorkerDomGlobals(
 				!(this.root instanceof VirtualElement) ||
 				doc._readGeometry(this.root.nodeId) !== null;
 			let cachedRootBounds: VirtualDOMRect | undefined;
-			for (const el of Array.from(this.targets)) {
+			for (const el of this.targets) {
 				const geom = doc._readGeometry(el.nodeId);
 				const measured = geom !== null;
 				const prev = this.lastStates.get(el);
@@ -16013,24 +16013,34 @@ export function installWorkerDomGlobals(
 						}
 					}
 				} else {
-					for (const entry of Array.from(trackedMediaQueries)) {
-						const nextMatches = entry.evalMatches();
-						if (nextMatches === entry.lastMatches) continue;
-						entry.lastMatches = nextMatches;
-						const ev = new VirtualEvent('change');
-						Object.defineProperties(ev, {
-							media: { value: entry.mql.media, enumerable: true },
-							matches: { value: nextMatches, enumerable: true },
-						});
-						try {
-							entry.mqlEvents.dispatchEvent(ev);
-						} catch {
-							// Isolate MediaQueryList listener errors during viewport updates.
-						}
-						try {
-							entry.mql.onchange?.call(entry.mql, ev);
-						} catch {
-							// Isolate MediaQueryList onchange handler errors during viewport updates.
+					const mqCount = trackedMediaQueries.size;
+					if (mqCount === 0) {
+						// no tracked media queries
+					} else {
+						const list =
+							mqCount === 1
+								? [trackedMediaQueries.values().next().value!]
+								: Array.from(trackedMediaQueries);
+						for (let i = 0; i < list.length; i++) {
+							const entry = list[i];
+							const nextMatches = entry.evalMatches();
+							if (nextMatches === entry.lastMatches) continue;
+							entry.lastMatches = nextMatches;
+							const ev = new VirtualEvent('change');
+							Object.defineProperties(ev, {
+								media: { value: entry.mql.media, enumerable: true },
+								matches: { value: nextMatches, enumerable: true },
+							});
+							try {
+								entry.mqlEvents.dispatchEvent(ev);
+							} catch {
+								// Isolate MediaQueryList listener errors during viewport updates.
+							}
+							try {
+								entry.mql.onchange?.call(entry.mql, ev);
+							} catch {
+								// Isolate MediaQueryList onchange handler errors during viewport updates.
+							}
 						}
 					}
 				}
