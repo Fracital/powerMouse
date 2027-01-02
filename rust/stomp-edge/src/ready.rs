@@ -587,19 +587,19 @@ pub(crate) fn text_content(node: &Handle) -> String {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Default, Clone)]
-struct Compound {
-    tag: Option<String>,
-    id: Option<String>,
-    classes: Vec<String>,
+struct Compound<'a> {
+    tag: Option<std::borrow::Cow<'a, str>>,
+    id: Option<&'a str>,
+    classes: Vec<&'a str>,
     /// (name, op, value): op is None for presence, '=' exact, '*' substring.
-    attrs: Vec<(String, Option<char>, String)>,
+    attrs: Vec<(&'a str, Option<char>, &'a str)>,
 }
 
-fn parse_compound(s: &str) -> Option<Compound> {
+fn parse_compound<'a>(s: &'a str) -> Option<Compound<'a>> {
     let mut c = Compound::default();
     let bytes = s.as_bytes();
     let mut i = 0usize;
-    let ident = |i: &mut usize| -> String {
+    let ident = |i: &mut usize| -> &'a str {
         let st = *i;
         while *i < bytes.len() {
             let b = bytes[*i];
@@ -616,7 +616,7 @@ fn parse_compound(s: &str) -> Option<Compound> {
                 break;
             }
         }
-        s[st..*i].to_owned()
+        &s[st..*i]
     };
     while i < bytes.len() {
         match bytes[i] {
@@ -633,7 +633,7 @@ fn parse_compound(s: &str) -> Option<Compound> {
                 i += 1;
                 let name = ident(&mut i);
                 let mut op = None;
-                let mut val = String::new();
+                let mut val: &'a str = "";
                 if i < bytes.len()
                     && (bytes[i] == b'=' || (bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'=')))
                 {
@@ -650,7 +650,7 @@ fn parse_compound(s: &str) -> Option<Compound> {
                     {
                         i += 1;
                     }
-                    val.push_str(&s[vs..i]);
+                    val = &s[vs..i];
                     if quote.is_some() {
                         i += 1;
                     }
@@ -662,16 +662,22 @@ fn parse_compound(s: &str) -> Option<Compound> {
                 c.attrs.push((name, op, val));
             }
             b if b.is_ascii_alphabetic() => {
-                let mut tag = ident(&mut i);
-                tag.make_ascii_lowercase();
-                c.tag = Some(tag);
+                let tag = ident(&mut i);
+                c.tag = Some(if tag.bytes().any(|ch| ch.is_ascii_uppercase()) {
+                    std::borrow::Cow::Owned(tag.to_ascii_lowercase())
+                } else {
+                    std::borrow::Cow::Borrowed(tag)
+                });
             }
             b if b >= 0x80 => {
                 let ch = s[i..].chars().next().unwrap();
                 if ch.is_alphabetic() {
-                    let mut tag = ident(&mut i);
-                    tag.make_ascii_lowercase();
-                    c.tag = Some(tag);
+                    let tag = ident(&mut i);
+                    c.tag = Some(if tag.bytes().any(|ch| ch.is_ascii_uppercase()) {
+                        std::borrow::Cow::Owned(tag.to_ascii_lowercase())
+                    } else {
+                        std::borrow::Cow::Borrowed(tag)
+                    });
                 } else {
                     return None;
                 }
@@ -682,12 +688,12 @@ fn parse_compound(s: &str) -> Option<Compound> {
     Some(c)
 }
 
-fn compound_matches(c: &Compound, n: &Handle) -> bool {
+fn compound_matches(c: &Compound<'_>, n: &Handle) -> bool {
     let NodeData::Element { name, attrs, .. } = &n.data else {
         return false;
     };
     if let Some(t) = &c.tag {
-        if &*name.local != t.as_str() {
+        if &*name.local != t.as_ref() {
             return false;
         }
     }
@@ -695,11 +701,11 @@ fn compound_matches(c: &Compound, n: &Handle) -> bool {
         return true;
     }
     let borrowed = attrs.borrow();
-    if let Some(id) = &c.id {
+    if let Some(id) = c.id {
         if !borrowed
             .iter()
             .find(|a| &*a.name.local == "id")
-            .is_some_and(|a| &*a.value == id.as_str())
+            .is_some_and(|a| &*a.value == id)
         {
             return false;
         }
@@ -715,22 +721,22 @@ fn compound_matches(c: &Compound, n: &Handle) -> bool {
         if !c
             .classes
             .iter()
-            .all(|k| cls.split_ascii_whitespace().any(|tok| tok == k.as_str()))
+            .all(|&k| cls.split_ascii_whitespace().any(|tok| tok == k))
         {
             return false;
         }
     }
-    for (attr_name, op, val) in &c.attrs {
+    for &(attr_name, op, val) in &c.attrs {
         let Some(v) = borrowed
             .iter()
-            .find(|a| &*a.name.local == attr_name.as_str())
+            .find(|a| &*a.name.local == attr_name)
             .map(|a| &*a.value)
         else {
             return false;
         };
         match op {
-            Some('=') if v != val.as_str() => return false,
-            Some('*') if !v.contains(val.as_str()) => return false,
+            Some('=') if v != val => return false,
+            Some('*') if !v.contains(val) => return false,
             _ => {}
         }
     }
@@ -766,7 +772,8 @@ pub fn selector_matches(root: &Handle, selector: &str) -> bool {
         if !cur.is_empty() {
             parts.push(cur);
         }
-        let compounds: Option<Vec<Compound>> = parts.iter().map(|p| parse_compound(p)).collect();
+        let compounds: Option<Vec<Compound<'_>>> =
+            parts.iter().map(|p| parse_compound(p.as_str())).collect();
         let Some(compounds) = compounds else { continue };
         if compounds.is_empty() {
             continue;

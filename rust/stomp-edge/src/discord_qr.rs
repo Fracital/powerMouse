@@ -178,7 +178,9 @@ fn json_extract_str(json: &str, key: &str) -> Option<String> {
 fn json_extract_u64(json: &str, key: &str) -> Option<u64> {
     let after = find_json_key_value(json, key)?;
     let end = after
-        .find(|c: char| !c.is_ascii_digit())
+        .as_bytes()
+        .iter()
+        .position(|b| !b.is_ascii_digit())
         .unwrap_or(after.len());
     after[..end].parse::<u64>().ok()
 }

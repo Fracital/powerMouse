@@ -133,7 +133,9 @@ fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
     let colon = rest.find(':')?;
     let after = rest[colon + 1..].trim_start();
     let end = after
-        .find(|c: char| !c.is_ascii_digit())
+        .as_bytes()
+        .iter()
+        .position(|b| !b.is_ascii_digit())
         .unwrap_or(after.len());
     after[..end].parse::<u64>().ok()
 }

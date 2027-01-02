@@ -298,7 +298,9 @@ fn split_trailing_sizes_length(item: &str) -> Option<usize> {
         }
         return Some(start);
     }
-    item.rfind(|c: char| c.is_ascii_whitespace())
+    item.as_bytes()
+        .iter()
+        .rposition(|b| b.is_ascii_whitespace())
         .map(|ws| ws + 1)
 }
 
@@ -373,7 +375,9 @@ pub fn select_srcset_candidate(srcset: &str, viewport: ViewportHints) -> Option<
 fn parse_media_length_px(rest: &str) -> Option<f32> {
     let s = rest.trim_start();
     let num_end = s
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .as_bytes()
+        .iter()
+        .position(|b| !b.is_ascii_digit() && *b != b'.')
         .unwrap_or(s.len());
     if num_end == 0 {
         return None;
