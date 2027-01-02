@@ -21,6 +21,40 @@
 // scripts ran).
 import type DocumentClient from './Client';
 
+function isPlainJsonString(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+			return false;
+	}
+	return true;
+}
+
+function serializePlainStringArray(items: string[]): string {
+	const len = items.length;
+	if (len === 0) return '[]';
+	if (len === 1) {
+		const a = items[0];
+		return isPlainJsonString(a) ? `["${a}"]` : JSON.stringify(items);
+	}
+	if (len === 2) {
+		const a = items[0];
+		const b = items[1];
+		return isPlainJsonString(a) && isPlainJsonString(b)
+			? `["${a}","${b}"]`
+			: JSON.stringify(items);
+	}
+	if (len === 3) {
+		const a = items[0];
+		const b = items[1];
+		const c = items[2];
+		return isPlainJsonString(a) && isPlainJsonString(b) && isPlainJsonString(c)
+			? `["${a}","${b}","${c}"]`
+			: JSON.stringify(items);
+	}
+	return JSON.stringify(items);
+}
+
 /** the proxy origin's own localStorage, and its native members */
 export interface PresentationStore {
 	stamps: Storage;
@@ -82,7 +116,10 @@ export function presentationIds(
 					kept.length = 31;
 				}
 				kept[kept.length] = id;
-				Reflect.apply(store.setItem, store.stamps, [key, JSON.stringify(kept)]);
+				Reflect.apply(store.setItem, store.stamps, [
+					key,
+					serializePlainStringArray(kept),
+				]);
 			} catch (error) {
 				// no store of its own (an opaque origin): nothing to rejoin
 			}
