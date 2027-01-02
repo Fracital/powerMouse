@@ -5778,14 +5778,11 @@ function genericForward(
 				context?.clientId,
 				loads === 'unsafe-none'
 					? null
-					: {
-							policy: loads,
-							// (a Document-Isolation-Policy asks nothing of the
-							// document's workers)
-							...(frameCredentialless || isolation.coep === 'unsafe-none'
-								? { frame: true as const }
-								: {}),
-						},
+					: // (a Document-Isolation-Policy asks nothing of the
+						// document's workers)
+						frameCredentialless || isolation.coep === 'unsafe-none'
+						? { policy: loads, frame: true as const }
+						: { policy: loads },
 			);
 		}
 		// what its Origin-Agent-Cluster asks for, a structured boolean (the
