@@ -1834,11 +1834,23 @@ fn fetch_or_cache_subresource<F: Fetcher>(
 ) -> BundleEntry {
     let url_hash = fnv1a_64_url(&res.url);
     let cache_key = {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
+        const HEX_PAIRS: [[u8; 2]; 256] = {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut t = [[0u8; 2]; 256];
+            let mut i = 0usize;
+            while i < 256 {
+                t[i] = [HEX[i >> 4], HEX[i & 0x0f]];
+                i += 1;
+            }
+            t
+        };
         #[inline]
         fn write_hex16(dst: &mut [u8], v: u64) {
-            for i in 0..16 {
-                dst[i] = HEX[((v >> ((15 - i) * 4)) & 0x0f) as usize];
+            let bytes = v.to_be_bytes();
+            for (i, &b) in bytes.iter().enumerate() {
+                let p = HEX_PAIRS[b as usize];
+                dst[i * 2] = p[0];
+                dst[i * 2 + 1] = p[1];
             }
         }
         if let Some(origin) = header_value(headers, "origin") {

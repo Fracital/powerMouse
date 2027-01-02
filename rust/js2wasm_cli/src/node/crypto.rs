@@ -31,8 +31,29 @@ fn store() -> &'static Mutex<CryptoStore> {
 	STORE.get_or_init(|| Mutex::new(CryptoStore::default()))
 }
 
+fn validate_hash_alg(algorithm: &str) -> Result<(), String> {
+	match algorithm.len() {
+		3 if algorithm.eq_ignore_ascii_case("md5") => Ok(()),
+		4 if algorithm.eq_ignore_ascii_case("sha1") => Ok(()),
+		5 if algorithm.eq_ignore_ascii_case("sha-1") => Ok(()),
+		6 if algorithm.eq_ignore_ascii_case("sha256")
+			|| algorithm.eq_ignore_ascii_case("sha384")
+			|| algorithm.eq_ignore_ascii_case("sha512") =>
+		{
+			Ok(())
+		}
+		7 if algorithm.eq_ignore_ascii_case("sha-256")
+			|| algorithm.eq_ignore_ascii_case("sha-384")
+			|| algorithm.eq_ignore_ascii_case("sha-512") =>
+		{
+			Ok(())
+		}
+		_ => Err(unsupported_digest_err(algorithm)),
+	}
+}
+
 pub fn create_hash(alg: &str) -> Result<u64, String> {
-	let _ = hash_bytes(alg, b"")?;
+	validate_hash_alg(alg)?;
 	let mut s = store().lock().unwrap();
 	s.next_id += 1;
 	let id = s.next_id;
@@ -49,7 +70,7 @@ pub fn create_hash(alg: &str) -> Result<u64, String> {
 }
 
 pub fn create_hmac(alg: &str, key: &[u8]) -> Result<u64, String> {
-	let _ = hmac_bytes(alg, key, b"")?;
+	validate_hash_alg(alg)?;
 	let mut s = store().lock().unwrap();
 	s.next_id += 1;
 	let id = s.next_id;
@@ -761,10 +782,11 @@ fn aes_key_expansion(key: &[u8]) -> (usize, Vec<u8>) {
 	(nr, w)
 }
 
+#[inline]
 fn aes_add_round_key(s: &mut [u8; 16], rk: &[u8]) {
-	for i in 0..16 {
-		s[i] ^= rk[i];
-	}
+	let a = u128::from_ne_bytes(*s);
+	let b = u128::from_ne_bytes(rk[..16].try_into().unwrap());
+	*s = (a ^ b).to_ne_bytes();
 }
 
 fn aes_encrypt_block(input: &[u8; 16], nr: usize, rk: &[u8]) -> [u8; 16] {
@@ -915,19 +937,16 @@ pub fn aes_cbc_encrypt(alg: &str, key: &[u8], iv: &[u8], plaintext: &[u8]) -> Re
 	let chunks = plaintext.chunks_exact(16);
 	let rem = chunks.remainder();
 	for chunk in chunks {
-		let mut block = [0u8; 16];
-		for i in 0..16 {
-			block[i] = chunk[i] ^ prev[i];
-		}
+		let a = u128::from_ne_bytes(chunk.try_into().unwrap());
+		let b = u128::from_ne_bytes(prev);
+		let block = (a ^ b).to_ne_bytes();
 		let enc = aes_encrypt_block(&block, nr, &rk);
 		out.extend_from_slice(&enc);
 		prev = enc;
 	}
 	let mut tail = [pad_len as u8; 16];
 	tail[..rem.len()].copy_from_slice(rem);
-	for i in 0..16 {
-		tail[i] ^= prev[i];
-	}
+	tail = (u128::from_ne_bytes(tail) ^ u128::from_ne_bytes(prev)).to_ne_bytes();
 	let enc = aes_encrypt_block(&tail, nr, &rk);
 	out.extend_from_slice(&enc);
 	Ok(out)
@@ -953,13 +972,10 @@ pub fn aes_cbc_decrypt(alg: &str, key: &[u8], iv: &[u8], ciphertext: &[u8]) -> R
 	prev.copy_from_slice(iv);
 	let mut out = Vec::with_capacity(ciphertext.len());
 	for chunk in ciphertext.chunks_exact(16) {
-		let mut block = [0u8; 16];
-		block.copy_from_slice(chunk);
-		let mut dec = aes_decrypt_block(&block, nr, &rk);
-		for i in 0..16 {
-			dec[i] ^= prev[i];
-		}
-		out.extend_from_slice(&dec);
+		let block: [u8; 16] = chunk.try_into().unwrap();
+		let dec = aes_decrypt_block(&block, nr, &rk);
+		let xored = (u128::from_ne_bytes(dec) ^ u128::from_ne_bytes(prev)).to_ne_bytes();
+		out.extend_from_slice(&xored);
 		prev = block;
 	}
 	let pad = *out.last().unwrap_or(&0) as usize;
@@ -1020,10 +1036,9 @@ fn gctr(nr: usize, rk: &[u8], icb: &[u8; 16], input: &[u8]) -> Vec<u8> {
 	let rem = chunks.remainder();
 	for chunk in chunks {
 		let ks = aes_encrypt_block(&cb, nr, rk);
-		let mut block = [0u8; 16];
-		for i in 0..16 {
-			block[i] = chunk[i] ^ ks[i];
-		}
+		let a = u128::from_ne_bytes(chunk.try_into().unwrap());
+		let b = u128::from_ne_bytes(ks);
+		let block = (a ^ b).to_ne_bytes();
 		out.extend_from_slice(&block);
 		inc32(&mut cb);
 	}
