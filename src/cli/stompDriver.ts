@@ -356,9 +356,7 @@ export function resolveDriverBinary(
 	}
 
 	const repoRoot = resolveRepoRoot(cwd, env);
-	const roots = Array.from(
-		new Set([cwd, ...(repoRoot && repoRoot !== cwd ? [repoRoot] : [])]),
-	);
+	const roots = repoRoot && repoRoot !== cwd ? [cwd, repoRoot] : [cwd];
 	const binName =
 		os.platform() === 'win32' ? 'stomp-webview.exe' : 'stomp-webview';
 

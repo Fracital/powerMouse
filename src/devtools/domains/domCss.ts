@@ -187,6 +187,7 @@ function getAttributeEntries(
 ): Array<[string, string]> {
 	const attrs = node.attributes;
 	if (!attrs) return [];
+	if (Array.isArray(attrs)) return attrs.slice();
 	if (attrs instanceof Map) {
 		return Array.from(attrs.entries());
 	}

@@ -291,7 +291,13 @@ export class ExtensionPipeline {
 			'onSendHeaders',
 			this.#details(request, { requestHeaders: toList(visible) }),
 		).catch(ignore);
-		return own.length ? visible.concat(own) : visible;
+		if (!own.length) return visible;
+		const vLen = visible.length;
+		const oLen = own.length;
+		const out = new Array<typeof visible[number]>(vLen + oLen);
+		for (let i = 0; i < vLen; i++) out[i] = visible[i];
+		for (let i = 0; i < oLen; i++) out[vLen + i] = own[i];
+		return out;
 	}
 
 	/** the response's head (after DnrHost's changes): onHeadersReceived (cancel, redirect, new headers) */
