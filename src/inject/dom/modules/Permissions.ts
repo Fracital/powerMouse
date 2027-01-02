@@ -26,30 +26,36 @@ const hasOwn = Object.hasOwn;
 
 // the permissions each site keeps that are policy-controlled features too
 // (default allowlist `self`, by their own names)
-const KEPT_FEATURES = [
-	'geolocation',
-	'camera',
-	'microphone',
-	'clipboard-read',
-	'midi',
-	'local-fonts',
-	'idle-detection',
-	'window-management',
-	'display-capture',
-	'captured-surface-control',
-	'local-network-access',
-];
-// (lists asked with includes, the method the bundle took as it loaded: a
-// Set's has is the page's to replace)
+// (prototype-safe switches instead of Set.has, which the page can replace)
+const isKeptFeature = (name: string): boolean => {
+	switch (name) {
+		case 'geolocation':
+		case 'camera':
+		case 'microphone':
+		case 'clipboard-read':
+		case 'midi':
+		case 'local-fonts':
+		case 'idle-detection':
+		case 'window-management':
+		case 'display-capture':
+		case 'captured-surface-control':
+		case 'local-network-access':
+			return true;
+		default:
+			return false;
+	}
+};
 /** the permissions each site keeps (src/server/permissions.ts); push is notifications' */
-const SIMULATED = [...KEPT_FEATURES, 'notifications', 'persistent-storage'];
+const isSimulated = (name: string): boolean =>
+	name === 'notifications' ||
+	name === 'persistent-storage' ||
+	isKeptFeature(name);
 /** the permissions that are a policy-controlled feature of their name */
-const FEATURE = [
-	...KEPT_FEATURES,
-	'clipboard-write',
-	'screen-wake-lock',
-	'speaker-selection',
-];
+const isFeature = (name: string): boolean =>
+	name === 'clipboard-write' ||
+	name === 'screen-wake-lock' ||
+	name === 'speaker-selection' ||
+	isKeptFeature(name);
 
 /**
  * What the browser converts as an object where it expects a dictionary: a
@@ -260,7 +266,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 			// frame of its own origin
 			if (name === 'notifications' || name === 'push')
 				return client.url.url.origin === site;
-			if (!FEATURE.includes(name)) return true;
+			if (!isFeature(name)) return true;
 			if (!browserAllows(name)) return false;
 			if (features && hasOwn(features, name)) return features[name];
 			return sameOriginAsParent();
@@ -321,7 +327,7 @@ export default class PermissionsModule extends Module<DocumentClient> {
 						Reflect.apply(nativeState, status, []) === 'prompt'
 					)
 						track(status, asked, 'granted');
-					else if (SIMULATED.includes(simulatedName(asked))) {
+					else if (isSimulated(simulatedName(asked))) {
 						await states;
 						track(status, asked, siteState(asked));
 					}

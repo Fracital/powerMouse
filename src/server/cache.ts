@@ -185,7 +185,23 @@ export function parseCacheControl(value: string | null): Map<string, string> {
 			if (end > start && val[end - 1] === '"') end--;
 			val = val.slice(start, end);
 		}
-		directives.set(name.toLowerCase(), val);
+		let key: string;
+		switch (name) {
+			case 'max-age':
+			case 'public':
+			case 'private':
+			case 'no-cache':
+			case 'no-store':
+			case 'must-revalidate':
+			case 'immutable':
+			case 's-maxage':
+				key = name;
+				break;
+			default:
+				key = name.toLowerCase();
+				break;
+		}
+		directives.set(key, val);
 	}
 	if (cacheable) {
 		if (CACHE_CONTROL_CACHE.size >= CACHE_CONTROL_CACHE_MAX) {

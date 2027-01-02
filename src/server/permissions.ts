@@ -53,6 +53,10 @@ export const SIMULATED_PERMISSIONS = [
 	'local-network-access',
 ];
 
+export const SIMULATED_PERMISSION_SET: ReadonlySet<string> = new Set(
+	SIMULATED_PERMISSIONS,
+);
+
 /** the policy-controlled features of a WebAuthn request: creating a credential, asking for an assertion */
 export const PASSKEY_FEATURES = [
 	'publickey-credentials-create',

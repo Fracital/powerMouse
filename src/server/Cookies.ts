@@ -165,7 +165,6 @@ export interface CookieRequestContext {
 	partitionKey?: string;
 }
 
-const SAME_SITES: SameSite[] = ['lax', 'strict', 'none'];
 /** RFC 6265bis 5.6 step 3: name plus value */
 const MAX_COOKIE_BYTES = 4096;
 /** RFC 6265bis 5.6: a longer attribute value is ignored, not the cookie */
@@ -623,8 +622,12 @@ export function parseCookie(
 				break;
 			default: {
 				const sameSiteAttribute = rawSameSite.toLowerCase();
-				if (SAME_SITES.includes(sameSiteAttribute as SameSite)) {
-					sameSite = sameSiteAttribute as SameSite;
+				if (
+					sameSiteAttribute === 'lax' ||
+					sameSiteAttribute === 'strict' ||
+					sameSiteAttribute === 'none'
+				) {
+					sameSite = sameSiteAttribute;
 					sameSiteDefault = false;
 				}
 				break;
@@ -743,7 +746,7 @@ export function storeCookie(
 		typeof name !== 'string' ||
 		typeof value !== 'string' ||
 		typeof path !== 'string' ||
-		!SAME_SITES.includes(sameSite) ||
+		(sameSite !== 'lax' && sameSite !== 'strict' && sameSite !== 'none') ||
 		// a deletion names the cookie only
 		(name === '' &&
 			value === '' &&
@@ -1645,7 +1648,21 @@ function migrateLegacy(
 		rawExpires !== undefined && Number.isFinite(rawExpires)
 			? rawExpires
 			: undefined;
-	const sameSite = String(record.sameSite ?? '').toLowerCase() as SameSite;
+	const rawSameSite = record.sameSite;
+	let sameSite: SameSite;
+	if (
+		rawSameSite === 'lax' ||
+		rawSameSite === 'strict' ||
+		rawSameSite === 'none'
+	) {
+		sameSite = rawSameSite;
+	} else {
+		const lowered = String(rawSameSite ?? '').toLowerCase();
+		sameSite =
+			lowered === 'lax' || lowered === 'strict' || lowered === 'none'
+				? lowered
+				: 'lax';
+	}
 	const name = String(record.name ?? '');
 	const path = String(record.path ?? '/');
 	return {
@@ -1657,7 +1674,7 @@ function migrateLegacy(
 		path,
 		secure: !!record.secure,
 		httpOnly: !!record.httpOnly,
-		sameSite: SAME_SITES.includes(sameSite) ? sameSite : 'lax',
+		sameSite,
 		expires: Number.isNaN(expires) ? undefined : expires,
 		created: now,
 	};
