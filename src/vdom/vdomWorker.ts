@@ -783,16 +783,20 @@ function isClassicJsMime(mime: string): boolean {
 	}
 }
 
-function stripMimeParams(trimmed: string): string {
-	const semi = trimmed.indexOf(';');
-	return semi === -1 ? trimmed : trimmed.slice(0, semi).trim();
-}
-
 function isExecutableScriptType(typeAttr: string | null): boolean {
-	if (typeAttr === null) return true;
-	const trimmed = typeAttr.trim().toLowerCase();
+	if (
+		typeAttr === null ||
+		typeAttr === '' ||
+		typeAttr === 'text/javascript' ||
+		typeAttr === 'application/javascript'
+	)
+		return true;
+	const semi = typeAttr.indexOf(';');
+	const trimmed = (semi === -1 ? typeAttr : typeAttr.slice(0, semi))
+		.trim()
+		.toLowerCase();
 	if (!trimmed) return true;
-	return isClassicJsMime(stripMimeParams(trimmed));
+	return isClassicJsMime(trimmed);
 }
 
 function matchScriptTypeEssence(typeAttr: string | null, expected: string): boolean {
@@ -4590,18 +4594,63 @@ function findClosestAnchorWithHref(
 	return null;
 }
 
+function isControlWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function isSubmitOrImage(raw: string, allowEmptyOrSubmitOnly: boolean): boolean {
+	let s = 0;
+	let e = raw.length;
+	while (s < e && isControlWs(raw.charCodeAt(s))) s++;
+	while (e > s && isControlWs(raw.charCodeAt(e - 1))) e--;
+	const n = e - s;
+	if (n === 0) return allowEmptyOrSubmitOnly;
+	if (n === 6) {
+		return (
+			(raw.charCodeAt(s) | 32) === 115 &&
+			(raw.charCodeAt(s + 1) | 32) === 117 &&
+			(raw.charCodeAt(s + 2) | 32) === 98 &&
+			(raw.charCodeAt(s + 3) | 32) === 109 &&
+			(raw.charCodeAt(s + 4) | 32) === 105 &&
+			(raw.charCodeAt(s + 5) | 32) === 116
+		);
+	}
+	if (!allowEmptyOrSubmitOnly && n === 5) {
+		return (
+			(raw.charCodeAt(s) | 32) === 105 &&
+			(raw.charCodeAt(s + 1) | 32) === 109 &&
+			(raw.charCodeAt(s + 2) | 32) === 97 &&
+			(raw.charCodeAt(s + 3) | 32) === 103 &&
+			(raw.charCodeAt(s + 4) | 32) === 101
+		);
+	}
+	return false;
+}
+
 function findSubmitControl(node: VirtualNode | null): VirtualElement | null {
 	let cur: VirtualNode | null = node;
 	while (cur) {
 		if (cur instanceof VirtualElement) {
 			if (cur.localName === 'button') {
-				const t = (cur.getAttribute('type') ?? 'submit').trim().toLowerCase();
-				if (t === '' || t === 'submit') return cur;
+				const raw = cur.getAttribute('type');
+				if (raw === null || isSubmitOrImage(raw, true)) return cur;
 				return null;
 			}
 			if (cur.localName === 'input') {
-				const t = (cur.getAttribute('type') ?? '').trim().toLowerCase();
-				if (t === 'submit' || t === 'image') return cur;
+				const raw = cur.getAttribute('type');
+				if (raw !== null && isSubmitOrImage(raw, false)) return cur;
 				return null;
 			}
 		}

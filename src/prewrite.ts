@@ -274,7 +274,14 @@ function kindOf(attributes: string): 'c' | 'm' | null {
 		const language = attribute(attributes, 'language');
 		type = language ? `text/${language}` : '';
 	}
-	if (type.toLowerCase() === 'module') return 'm';
+	if (
+		type === '' ||
+		type === 'text/javascript' ||
+		type === 'application/javascript'
+	)
+		return 'c';
+	if (type === 'module') return 'm';
+	if (type.length === 6 && type.toLowerCase() === 'module') return 'm';
 	type = type.trim().toLowerCase();
 	if (type === '') return 'c';
 	return isJsMimeType(type) ? 'c' : null;
