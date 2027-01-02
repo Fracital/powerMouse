@@ -878,17 +878,38 @@ pub fn discover_embedded_media_urls(html: &[u8], doc_url: &str, max_urls: usize)
         let abs = pos + rel;
         let slice = &text[abs..];
         if prefixes.iter().any(|p| slice.starts_with(p)) {
+            let sbytes = slice.as_bytes();
+            let scan_limit = sbytes.len().min(1026);
             let mut end = 0usize;
-            for (idx, ch) in slice.char_indices() {
-                if ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch.is_whitespace() {
+            for (idx, &b) in sbytes[..scan_limit].iter().enumerate() {
+                if b >= 128 {
+                    for (rel_idx, ch) in slice[idx..].char_indices() {
+                        let abs_idx = idx + rel_idx;
+                        if ch == '"'
+                            || ch == '\''
+                            || ch == '<'
+                            || ch == '>'
+                            || ch.is_whitespace()
+                            || abs_idx > 1024
+                        {
+                            end = abs_idx;
+                            break;
+                        }
+                        end = abs_idx + ch.len_utf8();
+                    }
+                    break;
+                }
+                if b == b'"'
+                    || b == b'\''
+                    || b == b'<'
+                    || b == b'>'
+                    || b.is_ascii_whitespace()
+                    || idx > 1024
+                {
                     end = idx;
                     break;
                 }
-                if idx > 1024 {
-                    end = idx;
-                    break;
-                }
-                end = idx + ch.len_utf8();
+                end = idx + 1;
             }
             let raw = unescape_json_url(&slice[..end]);
             let lower = raw.to_ascii_lowercase();

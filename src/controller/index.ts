@@ -7482,23 +7482,45 @@ export class StompController extends EventTarget {
 			!reqInit?.stream &&
 			rawDest
 		) {
-			const destLen = rawDest.length;
-			if (destLen === 4 || destLen === 5 || destLen === 6) {
-				if (
-					rawDest === 'script' ||
-					rawDest === 'style' ||
-					rawDest === 'font' ||
-					rawDest === 'image'
-				) {
-					isCacheableStatic = true;
-				} else {
-					const destLower = rawDest.toLowerCase();
+			switch (rawDest.length) {
+				case 4:
 					isCacheableStatic =
-						destLower === 'script' ||
-						destLower === 'style' ||
-						destLower === 'font' ||
-						destLower === 'image';
-				}
+						rawDest === 'font' ||
+						((rawDest.charCodeAt(0) | 32) === 102 &&
+							(rawDest.charCodeAt(1) | 32) === 111 &&
+							(rawDest.charCodeAt(2) | 32) === 110 &&
+							(rawDest.charCodeAt(3) | 32) === 116);
+					break;
+				case 5:
+					if (rawDest === 'style' || rawDest === 'image') {
+						isCacheableStatic = true;
+					} else {
+						const c0 = rawDest.charCodeAt(0) | 32;
+						if (c0 === 115) {
+							isCacheableStatic =
+								(rawDest.charCodeAt(1) | 32) === 116 &&
+								(rawDest.charCodeAt(2) | 32) === 121 &&
+								(rawDest.charCodeAt(3) | 32) === 108 &&
+								(rawDest.charCodeAt(4) | 32) === 101;
+						} else if (c0 === 105) {
+							isCacheableStatic =
+								(rawDest.charCodeAt(1) | 32) === 109 &&
+								(rawDest.charCodeAt(2) | 32) === 97 &&
+								(rawDest.charCodeAt(3) | 32) === 103 &&
+								(rawDest.charCodeAt(4) | 32) === 101;
+						}
+					}
+					break;
+				case 6:
+					isCacheableStatic =
+						rawDest === 'script' ||
+						((rawDest.charCodeAt(0) | 32) === 115 &&
+							(rawDest.charCodeAt(1) | 32) === 99 &&
+							(rawDest.charCodeAt(2) | 32) === 114 &&
+							(rawDest.charCodeAt(3) | 32) === 105 &&
+							(rawDest.charCodeAt(4) | 32) === 112 &&
+							(rawDest.charCodeAt(5) | 32) === 116);
+					break;
 			}
 		}
 		if (isCacheableStatic && !reqInit?.internalBypassCache) {
