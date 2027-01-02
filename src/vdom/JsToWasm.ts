@@ -322,7 +322,8 @@ function unboxWasmValToJs(
 			const dv = getMemoryDataView(memory);
 			if (payload === 0 || payload + 16 > dv.byteLength) return {};
 			const memo = seen ?? new Map<number, unknown>();
-			if (memo.has(payload)) return memo.get(payload);
+			const cached = memo.get(payload);
+			if (cached !== undefined) return cached;
 			const count = dv.getUint32(payload + 4, true);
 			const entriesPtr = dv.getUint32(payload + 12, true);
 			const obj: Record<string, unknown> = {};
@@ -363,7 +364,8 @@ function unboxWasmValToJs(
 			const dv = getMemoryDataView(memory);
 			if (payload === 0 || payload + 16 > dv.byteLength) return [];
 			const memo = seen ?? new Map<number, unknown>();
-			if (memo.has(payload)) return memo.get(payload);
+			const cached = memo.get(payload);
+			if (cached !== undefined) return cached;
 			const len = dv.getUint32(payload + 4, true);
 			const itemsPtr = dv.getUint32(payload + 12, true);
 			if (itemsPtr >= dv.byteLength) return [];

@@ -606,21 +606,21 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		}
 
 		for (const ctor of ctors) {
-			if (!this.trackProperties.has(ctor)) {
-				this.trackProperties.set(ctor, new Map());
+			let propMap = this.trackProperties.get(ctor);
+			if (propMap === undefined) {
+				propMap = new Map();
+				this.trackProperties.set(ctor, propMap);
 			}
 
 			for (const property in properties) {
-				if (!this.trackProperties.get(ctor)!.has(property)) {
-					this.trackProperties.get(ctor)!.set(property, []);
-					console.error(this.trackProperties.get(ctor), property);
+				const list = propMap.get(property);
+				if (list === undefined) {
+					propMap.set(property, []);
+					console.error(propMap, property);
 					throw new Error(`Property hooks cannot overlap.`);
 				}
 
-				this.trackProperties
-					.get(ctor)!
-					.get(property)!
-					.push(properties[property]);
+				list.push(properties[property]);
 			}
 		}
 

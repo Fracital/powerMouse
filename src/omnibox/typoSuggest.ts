@@ -329,7 +329,10 @@ function splitInput(raw: string): {
 		schemeMatch[1].length >= 3
 	) {
 		hadScheme = true;
-		scheme = /s$/i.test(schemeMatch[1]) ? 'https:' : 'http:';
+		scheme =
+			(schemeMatch[1].charCodeAt(schemeMatch[1].length - 1) | 32) === 115
+				? 'https:'
+				: 'http:';
 		rest = schemeMatch[2];
 	}
 
@@ -372,7 +375,7 @@ function splitInput(raw: string): {
 	const colonIdx = rawHost.lastIndexOf(':');
 	if (colonIdx > 0) {
 		const afterColon = rawHost.slice(colonIdx + 1);
-		if (/^\d{1,5}$/.test(afterColon)) {
+		if (isPortDigits(afterColon)) {
 			port = `:${afterColon}`;
 			rawHost = rawHost.slice(0, colonIdx);
 		}
@@ -380,6 +383,16 @@ function splitInput(raw: string): {
 
 	if (!rawHost) return null;
 	return { scheme, rawHost, port, suffix, hadScheme };
+}
+
+function isPortDigits(s: string): boolean {
+	const len = s.length;
+	if (len === 0 || len > 5) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
 }
 
 function cleanHostname(rawHost: string): {

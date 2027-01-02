@@ -285,15 +285,19 @@ export function addDocumentOpenListener(
 	global: typeof globalThis,
 	callback: OpenCallback,
 ) {
-	if (!onDocumentOpen.has(global)) onDocumentOpen.set(global, []);
+	let listeners = onDocumentOpen.get(global);
+	if (listeners === undefined) {
+		listeners = [];
+		onDocumentOpen.set(global, listeners);
+	}
 
-	return onDocumentOpen.get(global)!.push(callback);
+	return listeners.push(callback);
 }
 
 /** @internal the document on `global` was just opened */
 export function runDocumentOpenListeners(global: typeof globalThis) {
-	if (onDocumentOpen.has(global))
-		for (const callback of onDocumentOpen.get(global)!) callback();
+	const listeners = onDocumentOpen.get(global);
+	if (listeners !== undefined) for (const callback of listeners) callback();
 }
 
 /** style texts shorter than this are routed every time: a lookup costs as much */

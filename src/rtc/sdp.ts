@@ -536,9 +536,10 @@ function isShapedAttr(name: string): boolean {
  * where the peer did not renumber it, else one of the same codec
  */
 function twinOf(own: Payloads, browser: Payloads) {
-	const twins = new Map<string, string | undefined>();
+	const twins = new Map<string, string | null>();
 	return (pt: string) => {
-		if (twins.has(pt)) return twins.get(pt);
+		const cached = twins.get(pt);
+		if (cached !== undefined) return cached === null ? undefined : cached;
 		const map = own.map.get(pt)?.toLowerCase();
 		const mlen = map?.length ?? -1;
 		const m0 = mlen > 0 ? map!.charCodeAt(0) : -1;
@@ -562,7 +563,7 @@ function twinOf(own: Payloads, browser: Payloads) {
 					found = candidate;
 			}
 		}
-		twins.set(pt, found);
+		twins.set(pt, found === undefined ? null : found);
 		return found;
 	};
 }
