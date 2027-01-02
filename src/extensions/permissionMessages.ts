@@ -294,7 +294,6 @@ const RULES: Rule[] = [
 	],
 ];
 
-const PATTERN_RE = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i;
 const ALL_PATTERN = { all: true } as const;
 
 function stripPort(host: string): string {
@@ -318,13 +317,47 @@ function patternHost(
 	pattern: string,
 ): { readonly all: true } | { scheme: string; host: string } | null {
 	if (pattern === '<all_urls>') return ALL_PATTERN;
-	const parts = PATTERN_RE.exec(pattern);
-	if (!parts) return null;
-	const scheme = parts[1].toLowerCase();
-	// (a host with a port: the port says nothing here)
-	const hostPart = parts[2];
-	const host = stripPort(hostPart).toLowerCase();
+	const sep = pattern.indexOf('://');
+	if (sep <= 0) return null;
+	const rawScheme = pattern.slice(0, sep);
+	let scheme: string;
+	if (
+		rawScheme === 'https' ||
+		rawScheme === 'http' ||
+		rawScheme === '*' ||
+		rawScheme === 'file' ||
+		rawScheme === 'chrome' ||
+		rawScheme === 'ftp'
+	) {
+		scheme = rawScheme;
+	} else {
+		const c0 = rawScheme.charCodeAt(0) | 32;
+		if (c0 < 97 || c0 > 122) return null;
+		for (let i = 1; i < sep; i++) {
+			const c = rawScheme.charCodeAt(i);
+			if (
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57) ||
+				c === 43 ||
+				c === 46 ||
+				c === 45
+			)
+				continue;
+			return null;
+		}
+		scheme = rawScheme.toLowerCase();
+	}
 	if (scheme === 'file') return { scheme, host: '' };
+	const hostStart = sep + 3;
+	const slash = pattern.indexOf('/', hostStart);
+	const hostPart =
+		slash === -1 ? pattern.slice(hostStart) : pattern.slice(hostStart, slash);
+	if (hostPart === '*' || (hostPart === '' && scheme !== 'chrome')) {
+		return ALL_PATTERN;
+	}
+	// (a host with a port: the port says nothing here)
+	const host = stripPort(hostPart).toLowerCase();
 	if (host === '*' || (host === '' && scheme !== 'chrome')) return ALL_PATTERN;
 	return { scheme, host };
 }

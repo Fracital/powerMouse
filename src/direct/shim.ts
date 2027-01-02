@@ -339,7 +339,8 @@ function isJavascriptScheme(s: string): boolean {
 }
 
 function isBlockedHttpEquiv(raw: string): boolean {
-	if (raw.length < 7) return false;
+	const len = raw.length;
+	if (len < 7) return false;
 	if (
 		raw === 'refresh' ||
 		raw === 'content-security-policy' ||
@@ -347,7 +348,34 @@ function isBlockedHttpEquiv(raw: string): boolean {
 	) {
 		return true;
 	}
-	const eq = raw.trim().toLowerCase();
+	let start = 0;
+	let end = len;
+	while (start < end) {
+		const c = raw.charCodeAt(start);
+		if (c === 32 || (c >= 9 && c <= 13)) start++;
+		else break;
+	}
+	while (end > start) {
+		const c = raw.charCodeAt(end - 1);
+		if (c === 32 || (c >= 9 && c <= 13)) end--;
+		else break;
+	}
+	if (
+		(start < end && raw.charCodeAt(start) > 127) ||
+		(end > start && raw.charCodeAt(end - 1) > 127)
+	) {
+		const eq = raw.trim().toLowerCase();
+		return (
+			eq === 'refresh' ||
+			eq === 'content-security-policy' ||
+			eq === 'content-security-policy-report-only'
+		);
+	}
+	const tLen = end - start;
+	if (tLen !== 7 && tLen !== 23 && tLen !== 35) return false;
+	const eq = (
+		start === 0 && end === len ? raw : raw.slice(start, end)
+	).toLowerCase();
 	return (
 		eq === 'refresh' ||
 		eq === 'content-security-policy' ||
@@ -3492,33 +3520,55 @@ export function installDirectShim(
 	};
 
 	elProto.getAttribute = function (name: string) {
-		const lower = String(name).toLowerCase();
-		const tag = this.tagName;
-		if (lower === 'src') {
-			if (tag === 'SCRIPT') {
-				const p = pendingScriptSrc.get(this as HTMLScriptElement);
-				if (p !== undefined) return p;
-				const cs = Reflect.apply(nativeGetAttr, this, [ATTR_SCRIPT_CURSRC]) as
-					string | null;
-				if (cs !== null) return cs;
-			} else if (tag === 'IFRAME') {
-				const p = pendingFrameSrc.get(this as HTMLIFrameElement);
-				if (p !== undefined) return p;
-			} else if (tag === 'IMG') {
-				const p = virtualImgSrc.get(this as HTMLImageElement);
+		const strName = typeof name === 'string' ? name : String(name);
+		const nLen = strName.length;
+		let lower: string | null = null;
+		if (nLen === 3 || nLen === 4 || nLen === 6) {
+			const tag = this.tagName;
+			if (nLen === 3) {
+				if (
+					(tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG') &&
+					(strName === 'src' || (lower = strName.toLowerCase()) === 'src')
+				) {
+					if (tag === 'SCRIPT') {
+						const p = pendingScriptSrc.get(this as HTMLScriptElement);
+						if (p !== undefined) return p;
+						const cs = Reflect.apply(nativeGetAttr, this, [
+							ATTR_SCRIPT_CURSRC,
+						]) as string | null;
+						if (cs !== null) return cs;
+					} else if (tag === 'IFRAME') {
+						const p = pendingFrameSrc.get(this as HTMLIFrameElement);
+						if (p !== undefined) return p;
+					} else {
+						const p = virtualImgSrc.get(this as HTMLImageElement);
+						if (p !== undefined) return p;
+					}
+				}
+			} else if (nLen === 4) {
+				if (
+					tag === 'LINK' &&
+					(strName === 'href' || (lower = strName.toLowerCase()) === 'href')
+				) {
+					const p = pendingLinkHref.get(this as HTMLLinkElement);
+					if (p !== undefined) return p;
+				} else if (
+					isObfuscatedNameTag(tag) &&
+					(strName === 'name' || (lower ??= strName.toLowerCase()) === 'name')
+				) {
+					const stored = host.rawIframeNames.get(this as HTMLIFrameElement);
+					if (stored !== undefined) return stored;
+				}
+			} else if (
+				tag === 'IFRAME' &&
+				(strName === 'srcdoc' || (lower = strName.toLowerCase()) === 'srcdoc')
+			) {
+				const p = pendingFrameSrcdoc.get(this as HTMLIFrameElement);
 				if (p !== undefined) return p;
 			}
-		} else if (lower === 'href' && tag === 'LINK') {
-			const p = pendingLinkHref.get(this as HTMLLinkElement);
-			if (p !== undefined) return p;
-		} else if (lower === 'srcdoc' && tag === 'IFRAME') {
-			const p = pendingFrameSrcdoc.get(this as HTMLIFrameElement);
-			if (p !== undefined) return p;
-		} else if (lower === 'name' && isObfuscatedNameTag(tag)) {
-			const stored = host.rawIframeNames.get(this as HTMLIFrameElement);
-			if (stored !== undefined) return stored;
 		}
 		if (key) {
+			if (lower === null) lower = strName.toLowerCase();
 			if (isDataAttr(lower) && !isInternalAttr(lower)) {
 				const obf = Reflect.apply(nativeGetAttr, this, [
 					obfuscateAttrName(lower, key, ''),
@@ -3528,6 +3578,7 @@ export function installDirectShim(
 		}
 		const raw = Reflect.apply(nativeGetAttr, this, [name]) as string | null;
 		if (raw === null) return null;
+		if (lower === null) lower = strName.toLowerCase();
 		return decodeAttrValue(this, lower, raw);
 	};
 

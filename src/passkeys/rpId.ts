@@ -160,7 +160,51 @@ async function relatedOrigin(
 
 /** whether `text` is a host name and nothing more (no port, no path, no address of a page) */
 function isHostName(text: string): boolean {
-	if (!text || BAD_HOST_CHARS.test(text)) return false;
+	const len = text.length;
+	if (!len) return false;
+	if (len <= 253) {
+		let valid = true;
+		let labelLen = 0;
+		let lastLabelStart = 0;
+		let dots = 0;
+		let prev = 46;
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c === 46) {
+				if (labelLen === 0 || labelLen > 63 || prev === 45) {
+					valid = false;
+					break;
+				}
+				dots++;
+				labelLen = 0;
+				lastLabelStart = i + 1;
+			} else if (
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57)
+			) {
+				labelLen++;
+			} else if (c === 45 && labelLen > 0) {
+				labelLen++;
+			} else {
+				valid = false;
+				break;
+			}
+			prev = c;
+		}
+		if (valid && dots >= 1 && labelLen > 0 && labelLen <= 63 && prev !== 45) {
+			let allAlphaTld = true;
+			for (let i = lastLabelStart; i < len; i++) {
+				const c = text.charCodeAt(i);
+				if (!((c >= 97 && c <= 122) || (c >= 65 && c <= 90))) {
+					allAlphaTld = false;
+					break;
+				}
+			}
+			if (allAlphaTld) return true;
+		}
+	}
+	if (BAD_HOST_CHARS.test(text)) return false;
 	try {
 		const url = new URL(`https://${text}`);
 		return (
