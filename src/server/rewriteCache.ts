@@ -88,7 +88,7 @@ export class RewriteCache {
 	#partitionKeys = new Map<string, Promise<string>>();
 	/**
 	 * the digest the output for `body` (its bytes as they came) is kept
-	 * under, given everything else it depends on. Small bodies (<= 32 KiB)
+	 * under, given everything else it depends on. Small bodies (<= 128 KiB)
 	 * use a single SHA-256 digest to avoid a second SubtleCrypto microtask
 	 * hop; larger bodies digest `body` separately so it is never copied.
 	 */

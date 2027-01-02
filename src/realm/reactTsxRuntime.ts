@@ -4524,7 +4524,7 @@ export function createReactRuntime(
 		useId,
 		createRoot,
 		getRealmGlobals() {
-			return {
+			const out: Record<string, unknown> = {
 				React: reactObj,
 				_jsx: jsx,
 				_jsxs: jsx,
@@ -4547,8 +4547,9 @@ export function createReactRuntime(
 				useActionState,
 				useOptimistic,
 				useId,
-				...(refreshRuntime ? refreshRuntime.getGlobals() : {}),
 			};
+			if (refreshRuntime) Object.assign(out, refreshRuntime.getGlobals());
+			return out;
 		},
 	};
 

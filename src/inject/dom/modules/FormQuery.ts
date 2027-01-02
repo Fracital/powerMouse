@@ -61,8 +61,28 @@ export default class FormQueryModule extends Module<DocumentClient> {
 			const raw =
 				own || Reflect.apply(getAttribute, form, ['method']) || 'get';
 			if (raw === 'get' || raw === 'post' || raw === 'dialog') return raw;
-			const method = raw.toLowerCase();
-			return method === 'post' || method === 'dialog' ? method : 'get';
+			const len = raw.length;
+			if (
+				len === 4 &&
+				(raw.charCodeAt(0) | 32) === 112 &&
+				(raw.charCodeAt(1) | 32) === 111 &&
+				(raw.charCodeAt(2) | 32) === 115 &&
+				(raw.charCodeAt(3) | 32) === 116
+			) {
+				return 'post';
+			}
+			if (
+				len === 6 &&
+				(raw.charCodeAt(0) | 32) === 100 &&
+				(raw.charCodeAt(1) | 32) === 105 &&
+				(raw.charCodeAt(2) | 32) === 97 &&
+				(raw.charCodeAt(3) | 32) === 108 &&
+				(raw.charCodeAt(4) | 32) === 111 &&
+				(raw.charCodeAt(5) | 32) === 103
+			) {
+				return 'dialog';
+			}
+			return 'get';
 		};
 
 		// The submission's formdata comes after every page listener of the

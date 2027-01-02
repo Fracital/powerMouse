@@ -1003,15 +1003,41 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			if (!element.hasAttribute(attribute)) return;
 			const value = element.getAttribute(attribute)!;
 			const len = value.length;
-			if (
-				(len !== 4 && len !== 7 && len !== 12) ||
-				value.charCodeAt(0) !== 95
-			)
-				return;
-			if (value !== '_top' && value !== '_parent' && value !== '_unfencedtop') {
-				const low = value.toLowerCase();
-				if (low !== '_top' && low !== '_parent' && low !== '_unfencedtop')
+			if (value.charCodeAt(0) !== 95) return;
+			if (len === 4) {
+				if (
+					(value.charCodeAt(1) | 32) !== 116 ||
+					(value.charCodeAt(2) | 32) !== 111 ||
+					(value.charCodeAt(3) | 32) !== 112
+				)
 					return;
+			} else if (len === 7) {
+				if (
+					(value.charCodeAt(1) | 32) !== 112 ||
+					(value.charCodeAt(2) | 32) !== 97 ||
+					(value.charCodeAt(3) | 32) !== 114 ||
+					(value.charCodeAt(4) | 32) !== 101 ||
+					(value.charCodeAt(5) | 32) !== 110 ||
+					(value.charCodeAt(6) | 32) !== 116
+				)
+					return;
+			} else if (len === 12) {
+				if (
+					(value.charCodeAt(1) | 32) !== 117 ||
+					(value.charCodeAt(2) | 32) !== 110 ||
+					(value.charCodeAt(3) | 32) !== 102 ||
+					(value.charCodeAt(4) | 32) !== 101 ||
+					(value.charCodeAt(5) | 32) !== 110 ||
+					(value.charCodeAt(6) | 32) !== 99 ||
+					(value.charCodeAt(7) | 32) !== 101 ||
+					(value.charCodeAt(8) | 32) !== 100 ||
+					(value.charCodeAt(9) | 32) !== 116 ||
+					(value.charCodeAt(10) | 32) !== 111 ||
+					(value.charCodeAt(11) | 32) !== 112
+				)
+					return;
+			} else {
+				return;
 			}
 			if (moduleClient.sandboxFlags !== null) return;
 			element.setAttributeOG(attribute, value);

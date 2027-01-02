@@ -155,16 +155,18 @@ export async function constructTransport(
 ): Promise<ProxyTransport> {
 	const parsedProxy = proxy ? parseProxyConfig(proxy) : null;
 	// WireGuard with a Wisp bridge URL rides the bridge directly as its Wisp URL
-	const baseOptions =
-		parsedProxy?.type === 'wireguard' && parsedProxy.bridge
-			? [
-					{
-						...((options?.[0] as Record<string, unknown> | undefined) ?? {}),
-						wisp: parsedProxy.bridge,
-					},
-					...(options?.slice(1) ?? []),
-				]
-			: options || [];
+	let baseOptions: unknown[];
+	if (parsedProxy?.type === 'wireguard' && parsedProxy.bridge) {
+		const opts = options ?? [];
+		const first = opts[0] as Record<string, unknown> | undefined;
+		baseOptions = new Array<unknown>(opts.length || 1);
+		baseOptions[0] = first
+			? { ...first, wisp: parsedProxy.bridge }
+			: { wisp: parsedProxy.bridge };
+		for (let i = 1; i < opts.length; i++) baseOptions[i] = opts[i];
+	} else {
+		baseOptions = options || [];
+	}
 	// Lazily load and initialize `fallbackModule` (e.g. Epoxy for E2E `wss://`
 	// or hosts where `0xE5` is declined) only on the first delegated call so
 	// pure-JS holyWisp sessions never fetch or instantiate WASM unnecessarily.
@@ -282,15 +284,17 @@ export async function constructTransport(
 				};
 			})()
 		: null;
-	const rawOptions = lazyFallback
-		? [
-				{
-					...((baseOptions[0] as Record<string, unknown> | undefined) ?? {}),
-					fallback: lazyFallback,
-				},
-				...baseOptions.slice(1),
-			]
-		: baseOptions;
+	let rawOptions: unknown[];
+	if (lazyFallback) {
+		const first = baseOptions[0] as Record<string, unknown> | undefined;
+		rawOptions = new Array<unknown>(baseOptions.length || 1);
+		rawOptions[0] = first
+			? { ...first, fallback: lazyFallback }
+			: { fallback: lazyFallback };
+		for (let i = 1; i < baseOptions.length; i++) rawOptions[i] = baseOptions[i];
+	} else {
+		rawOptions = baseOptions;
+	}
 	const importing = (
 		import(/* @vite-ignore */ module) as Promise<{
 			default: new (...args: unknown[]) => ProxyTransport;
