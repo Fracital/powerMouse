@@ -329,14 +329,23 @@ export function blackholeDelay(rttMs: number): number {
 	return Math.round(2 * tlp + 31 * rto);
 }
 
-/** `https://host[:port]` for a `force` entry given either way */
-function forcedOrigin(entry: string): string | null {
+/** `https://host[:port]` and parsed host/port for a `force` entry given either way */
+function forcedOrigin(
+	entry: string,
+): { origin: string; host: string; port: number } | null {
 	if (entry.length > 8 && entry.startsWith('https://')) {
 		const fast = fastCanonicalOrigin(entry);
-		if (fast !== null) return fast;
+		if (fast !== null && fast.indexOf(':', 8) === -1) {
+			return { origin: fast, host: fast.slice(8), port: 443 };
+		}
 	}
 	try {
-		return new URL(entry.includes('://') ? entry : `https://${entry}`).origin;
+		const url = new URL(entry.includes('://') ? entry : `https://${entry}`);
+		return {
+			origin: url.origin,
+			host: url.hostname,
+			port: Number(url.port) || 443,
+		};
 	} catch {
 		return null;
 	}
@@ -556,12 +565,11 @@ export default class Http3Transport implements ProxyTransport {
 		this.#moduleUrl = opts.module ?? moduleUrl ?? null;
 		this.#workerUrl = workerUrl ?? null;
 		for (const entry of opts.force || []) {
-			const origin = forcedOrigin(entry);
-			if (!origin) continue;
-			const url = new URL(origin);
-			this.#cache.add(origin, {
-				host: url.hostname,
-				port: Number(url.port) || 443,
+			const parsed = forcedOrigin(entry);
+			if (!parsed) continue;
+			this.#cache.add(parsed.origin, {
+				host: parsed.host,
+				port: parsed.port,
 				expires: Number.MAX_SAFE_INTEGER,
 				source: 'force',
 			});

@@ -443,12 +443,21 @@ async function claimKeptId(place: number): Promise<string> {
 						if (i > start) encoded += ',';
 						encoded += `"${item}"`;
 					}
-					localStorage.setItem(
-						storeName(KEY),
-						plain
-							? `${encoded}]`
-							: JSON.stringify([...kept, id].slice(-KEPT_IDS)),
-					);
+					let encodedPayload: string;
+					if (plain) {
+						encodedPayload = `${encoded}]`;
+					} else {
+						const total = kept.length + 1;
+						const len = total < KEPT_IDS ? total : KEPT_IDS;
+						const skip = total - len;
+						const tail = new Array<string>(len);
+						let out = 0;
+						for (let i = skip; i < total; i++) {
+							tail[out++] = i < kept.length ? kept[i] : id;
+						}
+						encodedPayload = JSON.stringify(tail);
+					}
+					localStorage.setItem(storeName(KEY), encodedPayload);
 				} catch {
 					// not kept (a full store): the id still serves this page
 				}

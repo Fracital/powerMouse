@@ -107,15 +107,29 @@ export default class SearchBuilder {
 		const host = /^([^\s@:]+|\[[\d:a-f.]+\])(:\d+)?$/i.exec(authority);
 		if (!host) return search();
 		const name = (host[1] ?? '').toLowerCase();
-		const labels = name.split('.');
-		const last = labels[labels.length - 1] ?? '';
+		const lastDot = name.lastIndexOf('.');
+		let dottedNonNumeric = false;
+		if (
+			lastDot > 0 &&
+			lastDot < name.length - 1 &&
+			name.charCodeAt(0) !== 46 &&
+			name.indexOf('..') === -1
+		) {
+			for (let i = lastDot + 1; i < name.length; i++) {
+				const c = name.charCodeAt(i);
+				if (c < 48 || c > 57) {
+					dottedNonNumeric = true;
+					break;
+				}
+			}
+		}
 		const hostLike =
 			name === 'localhost' ||
 			name.endsWith('.localhost') ||
 			name.startsWith('[') ||
 			IPV4.test(name) ||
 			// a dotted name whose last label is not a number (`1.5` is searched)
-			(labels.length > 1 && labels.every(Boolean) && !/^\d+$/.test(last)) ||
+			dottedNonNumeric ||
 			// a single label with a port (`intranet:8080`)
 			!!host[2];
 		if (!hostLike) return search();

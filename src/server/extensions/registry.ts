@@ -2207,7 +2207,15 @@ export class ExtensionRegistry {
 			return entry;
 		});
 		const before = loaded.errors.length;
-		loaded.errors = [...made, ...kept].slice(-MAX_ERRORS);
+		const total = made.length + kept.length;
+		const len = total < MAX_ERRORS ? total : MAX_ERRORS;
+		const skip = total - len;
+		const nextErrors = new Array<ExtensionErrorEntry>(len);
+		let out = 0;
+		for (let i = skip; i < total; i++) {
+			nextErrors[out++] = i < made.length ? made[i] : kept[i - made.length];
+		}
+		loaded.errors = nextErrors;
 		if (made.length || before !== loaded.errors.length)
 			this.#errorsChanged(loaded);
 	}

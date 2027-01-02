@@ -59,11 +59,19 @@ const newId = (_now: number) => `${ID_NONCE}${(++counter).toString(36)}`;
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const DEFAULT_MAX_ICON_LENGTH = 16 * 1024;
 
-const stripIcons = (list: Visit[]): Visit[] =>
-	list.map((v) => {
-		if (!v.icon) return v;
-		return { id: v.id, url: v.url, title: v.title, at: v.at };
-	});
+const stripIcons = (list: Visit[]): Visit[] => {
+	let out: Visit[] | null = null;
+	for (let i = 0; i < list.length; i++) {
+		const v = list[i];
+		if (!v.icon) {
+			if (out) out[i] = v;
+			continue;
+		}
+		if (!out) out = list.slice();
+		out[i] = { id: v.id, url: v.url, title: v.title, at: v.at };
+	}
+	return out ?? list;
+};
 
 export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 	const key = options.key ?? 'omnibox:visits';
@@ -178,18 +186,30 @@ export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 			const icon = fitIcon(entry.icon);
 			const list = visits();
 			const lastId = lastByTab.get(tab);
-			const last = lastId ? list.find((v) => v.id === lastId) : undefined;
+			let lastIdx = -1;
+			if (lastId) {
+				for (let i = 0; i < list.length; i++) {
+					if (list[i].id === lastId) {
+						lastIdx = i;
+						break;
+					}
+				}
+			}
+			const last = lastIdx >= 0 ? list[lastIdx] : undefined;
 			if (last && last.url === entry.url) {
 				if ((!title || title === last.title) && (!icon || icon === last.icon))
 					return;
-				save(
-					list.map((v) => {
-						if (v.id !== last.id) return v;
-						const next: Visit = { ...v, title: title || v.title };
-						if (icon) next.icon = icon;
-						return next;
-					}),
-				);
+				const nextList = list.slice();
+				const next: Visit = {
+					id: last.id,
+					url: last.url,
+					title: title || last.title,
+					at: last.at,
+				};
+				if (icon) next.icon = icon;
+				else if (last.icon !== undefined) next.icon = last.icon;
+				nextList[lastIdx] = next;
+				save(nextList);
 				return;
 			}
 			const visit: Visit = {
@@ -200,11 +220,29 @@ export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 			};
 			if (icon) visit.icon = icon;
 			lastByTab.set(tab, visit.id);
-			save([visit, ...list].slice(0, cap));
+			if (cap <= 0) {
+				save([]);
+				return;
+			}
+			const keep = list.length < cap - 1 ? list.length : cap - 1;
+			const nextList: Visit[] = new Array(keep + 1);
+			nextList[0] = visit;
+			for (let i = 0; i < keep; i++) nextList[i + 1] = list[i];
+			save(nextList);
 		},
 		forget(url) {
 			const page = canonicalUrl(url);
-			save(visits().filter((v) => canonicalUrl(v.url) !== page));
+			const list = visits();
+			let out: Visit[] | null = null;
+			for (let i = 0; i < list.length; i++) {
+				const v = list[i];
+				if (canonicalUrl(v.url) === page) {
+					if (!out) out = list.slice(0, i);
+				} else if (out) {
+					out.push(v);
+				}
+			}
+			if (out) save(out);
 		},
 		clear() {
 			lastByTab.clear();
