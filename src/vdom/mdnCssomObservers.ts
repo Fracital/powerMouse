@@ -1843,6 +1843,11 @@ function evaluateSupportsCondition(raw: string): boolean {
 	return false;
 }
 
+const CSS_HEX_ESC: string[] = new Array(128);
+for (let c = 0; c < 128; c++) {
+	CSS_HEX_ESC[c] = '\\' + c.toString(16) + ' ';
+}
+
 export const VirtualCSS = {
 	escape(value: string): string {
 		const str = String(value);
@@ -1865,7 +1870,7 @@ export const VirtualCSS = {
 					codeUnit <= 0x0039 &&
 					firstCodeUnit === 0x002d)
 			) {
-				result += `\\${codeUnit.toString(16)} `;
+				result += CSS_HEX_ESC[codeUnit];
 				continue;
 			}
 			if (i === 0 && length === 1 && codeUnit === 0x002d) {

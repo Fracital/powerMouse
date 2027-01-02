@@ -81,10 +81,103 @@ export class DirectCookieJar {
 			pos = nextEnd + 1;
 			if (!seg) continue;
 			const sep = seg.indexOf('=');
-			const attr = (sep < 0 ? seg : seg.slice(0, sep)).trim().toLowerCase();
+			let s = 0;
+			let e = sep < 0 ? seg.length : sep;
+			let nonAscii = false;
+			while (s < e) {
+				const c = seg.charCodeAt(s);
+				if (c === 32 || (c >= 9 && c <= 13)) s++;
+				else {
+					if (c >= 128) nonAscii = true;
+					break;
+				}
+			}
+			while (e > s) {
+				const c = seg.charCodeAt(e - 1);
+				if (c === 32 || (c >= 9 && c <= 13)) e--;
+				else {
+					if (c >= 128) nonAscii = true;
+					break;
+				}
+			}
+			let attrKind = 0;
+			if (nonAscii) {
+				const attr = (sep < 0 ? seg : seg.slice(0, sep)).trim().toLowerCase();
+				if (attr === 'domain') attrKind = 1;
+				else if (attr === 'path') attrKind = 2;
+				else if (attr === 'secure') attrKind = 3;
+				else if (attr === 'httponly') attrKind = 4;
+				else if (attr === 'max-age') attrKind = 5;
+				else if (attr === 'expires') attrKind = 6;
+			} else {
+				const span = e - s;
+				if (span === 6) {
+					const c0 = seg.charCodeAt(s) | 32;
+					if (
+						c0 === 100 &&
+						(seg.charCodeAt(s + 1) | 32) === 111 &&
+						(seg.charCodeAt(s + 2) | 32) === 109 &&
+						(seg.charCodeAt(s + 3) | 32) === 97 &&
+						(seg.charCodeAt(s + 4) | 32) === 105 &&
+						(seg.charCodeAt(s + 5) | 32) === 110
+					)
+						attrKind = 1;
+					else if (
+						c0 === 115 &&
+						(seg.charCodeAt(s + 1) | 32) === 101 &&
+						(seg.charCodeAt(s + 2) | 32) === 99 &&
+						(seg.charCodeAt(s + 3) | 32) === 117 &&
+						(seg.charCodeAt(s + 4) | 32) === 114 &&
+						(seg.charCodeAt(s + 5) | 32) === 101
+					)
+						attrKind = 3;
+				} else if (span === 4) {
+					if (
+						(seg.charCodeAt(s) | 32) === 112 &&
+						(seg.charCodeAt(s + 1) | 32) === 97 &&
+						(seg.charCodeAt(s + 2) | 32) === 116 &&
+						(seg.charCodeAt(s + 3) | 32) === 104
+					)
+						attrKind = 2;
+				} else if (span === 8) {
+					if (
+						(seg.charCodeAt(s) | 32) === 104 &&
+						(seg.charCodeAt(s + 1) | 32) === 116 &&
+						(seg.charCodeAt(s + 2) | 32) === 116 &&
+						(seg.charCodeAt(s + 3) | 32) === 112 &&
+						(seg.charCodeAt(s + 4) | 32) === 111 &&
+						(seg.charCodeAt(s + 5) | 32) === 110 &&
+						(seg.charCodeAt(s + 6) | 32) === 108 &&
+						(seg.charCodeAt(s + 7) | 32) === 121
+					)
+						attrKind = 4;
+				} else if (span === 7) {
+					const c0 = seg.charCodeAt(s) | 32;
+					if (
+						c0 === 109 &&
+						(seg.charCodeAt(s + 1) | 32) === 97 &&
+						(seg.charCodeAt(s + 2) | 32) === 120 &&
+						seg.charCodeAt(s + 3) === 45 &&
+						(seg.charCodeAt(s + 4) | 32) === 97 &&
+						(seg.charCodeAt(s + 5) | 32) === 103 &&
+						(seg.charCodeAt(s + 6) | 32) === 101
+					)
+						attrKind = 5;
+					else if (
+						c0 === 101 &&
+						(seg.charCodeAt(s + 1) | 32) === 120 &&
+						(seg.charCodeAt(s + 2) | 32) === 112 &&
+						(seg.charCodeAt(s + 3) | 32) === 105 &&
+						(seg.charCodeAt(s + 4) | 32) === 114 &&
+						(seg.charCodeAt(s + 5) | 32) === 101 &&
+						(seg.charCodeAt(s + 6) | 32) === 115
+					)
+						attrKind = 6;
+				}
+			}
 			const attrVal = sep < 0 ? '' : seg.slice(sep + 1).trim();
 
-			if (attr === 'domain' && attrVal) {
+			if (attrKind === 1 && attrVal) {
 				let start = 0;
 				while (start < attrVal.length && attrVal.charCodeAt(start) === 46)
 					start++;
@@ -104,13 +197,13 @@ export class DirectCookieJar {
 				} else {
 					return; // reject invalid domain attribute
 				}
-			} else if (attr === 'path' && attrVal.startsWith('/')) {
+			} else if (attrKind === 2 && attrVal.startsWith('/')) {
 				path = attrVal;
-			} else if (attr === 'secure') {
+			} else if (attrKind === 3) {
 				secure = true;
-			} else if (attr === 'httponly') {
+			} else if (attrKind === 4) {
 				httpOnly = true;
-			} else if (attr === 'max-age') {
+			} else if (attrKind === 5) {
 				if (isSignedInt(attrVal)) {
 					const secs = Number(attrVal);
 					if (secs <= 0) {
@@ -120,7 +213,7 @@ export class DirectCookieJar {
 						expires = now + secs * 1000;
 					}
 				}
-			} else if (attr === 'expires' && expires === Number.POSITIVE_INFINITY) {
+			} else if (attrKind === 6 && expires === Number.POSITIVE_INFINITY) {
 				const parsed = Date.parse(attrVal);
 				if (!Number.isNaN(parsed)) expires = parsed;
 			}

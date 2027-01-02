@@ -2467,14 +2467,61 @@ function parseCookieAssignment(
 			const attr = str.slice(start, end).trim();
 			if (attr) {
 				const attrEq = attr.indexOf('=');
-				const attrName = (attrEq >= 0 ? attr.slice(0, attrEq) : attr)
-					.trim()
-					.toLowerCase();
-				if (attrName === 'max-age') {
+				let s = 0;
+				let e = attrEq >= 0 ? attrEq : attr.length;
+				let nonAscii = false;
+				while (s < e) {
+					const c = attr.charCodeAt(s);
+					if (c === 32 || (c >= 9 && c <= 13)) s++;
+					else {
+						if (c >= 128) nonAscii = true;
+						break;
+					}
+				}
+				while (e > s) {
+					const c = attr.charCodeAt(e - 1);
+					if (c === 32 || (c >= 9 && c <= 13)) e--;
+					else {
+						if (c >= 128) nonAscii = true;
+						break;
+					}
+				}
+				let kind = 0;
+				if (nonAscii) {
+					const attrName = (attrEq >= 0 ? attr.slice(0, attrEq) : attr)
+						.trim()
+						.toLowerCase();
+					if (attrName === 'max-age') kind = 1;
+					else if (attrName === 'expires') kind = 2;
+				} else if (e - s === 7) {
+					const c0 = attr.charCodeAt(s) | 32;
+					if (
+						c0 === 109 &&
+						(attr.charCodeAt(s + 1) | 32) === 97 &&
+						(attr.charCodeAt(s + 2) | 32) === 120 &&
+						attr.charCodeAt(s + 3) === 45 &&
+						(attr.charCodeAt(s + 4) | 32) === 97 &&
+						(attr.charCodeAt(s + 5) | 32) === 103 &&
+						(attr.charCodeAt(s + 6) | 32) === 101
+					) {
+						kind = 1;
+					} else if (
+						c0 === 101 &&
+						(attr.charCodeAt(s + 1) | 32) === 120 &&
+						(attr.charCodeAt(s + 2) | 32) === 112 &&
+						(attr.charCodeAt(s + 3) | 32) === 105 &&
+						(attr.charCodeAt(s + 4) | 32) === 114 &&
+						(attr.charCodeAt(s + 5) | 32) === 101 &&
+						(attr.charCodeAt(s + 6) | 32) === 115
+					) {
+						kind = 2;
+					}
+				}
+				if (kind === 1) {
 					const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : '';
 					const secs = Number(attrVal);
 					if (Number.isFinite(secs) && secs <= 0) expired = true;
-				} else if (attrName === 'expires') {
+				} else if (kind === 2) {
 					const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : '';
 					const ts = Date.parse(attrVal);
 					if (Number.isFinite(ts) && ts <= Date.now()) expired = true;
@@ -5690,7 +5737,15 @@ export function installWorkerDomGlobals(
 		) {
 			return false;
 		}
-		return prev.hash !== next.hash || rawInput.trim().startsWith('#');
+		if (prev.hash !== next.hash) return true;
+		let s = 0;
+		const len = rawInput.length;
+		while (s < len) {
+			const c = rawInput.charCodeAt(s);
+			if (c === 32 || (c >= 9 && c <= 13)) s++;
+			else return c >= 128 ? rawInput.trim().startsWith('#') : c === 35;
+		}
+		return false;
 	};
 
 	const applySameDocumentHashNav = (
@@ -15117,10 +15172,15 @@ export function installWorkerDomGlobals(
 		const lowerProp = p.toLowerCase();
 		let unprefixed = lowerProp;
 		if (lowerProp.charCodeAt(0) === 45) {
-			if (lowerProp.startsWith('-webkit-')) unprefixed = lowerProp.slice(8);
-			else if (lowerProp.startsWith('-moz-')) unprefixed = lowerProp.slice(5);
-			else if (lowerProp.startsWith('-ms-')) unprefixed = lowerProp.slice(4);
-			else if (lowerProp.startsWith('-o-')) unprefixed = lowerProp.slice(3);
+			const c1 = lowerProp.charCodeAt(1);
+			if (c1 === 119 && lowerProp.startsWith('-webkit-')) {
+				unprefixed = lowerProp.slice(8);
+			} else if (c1 === 109) {
+				if (lowerProp.startsWith('-moz-')) unprefixed = lowerProp.slice(5);
+				else if (lowerProp.startsWith('-ms-')) unprefixed = lowerProp.slice(4);
+			} else if (c1 === 111 && lowerProp.startsWith('-o-')) {
+				unprefixed = lowerProp.slice(3);
+			}
 		}
 		let lowerVal = v.toLowerCase();
 		if (lowerVal.includes('!')) {
