@@ -4862,11 +4862,7 @@ function genericForward(
 				const upstream = await fetchUpstream(sent);
 				if (upstream.rawHeaders)
 					for (const raw of upstream.rawHeaders)
-						if (
-							raw[0].length === 10 &&
-							(raw[0] === 'set-cookie' || raw[0].toLowerCase() === 'set-cookie')
-						)
-							cookies.push(raw);
+						if (isSetCookieHeader(raw[0])) cookies.push(raw);
 				return upstream;
 			};
 			// the bytes it lacks, by range: a 206 of exactly them, of this version
@@ -5004,10 +5000,7 @@ function genericForward(
 				// (no page reads this answer: its cookies are set here)
 				if (credentials && upstream.rawHeaders)
 					for (const [header, value] of upstream.rawHeaders)
-						if (
-							header.length === 10 &&
-							(header === 'set-cookie' || header.toLowerCase() === 'set-cookie')
-						)
+						if (isSetCookieHeader(header))
 							await rewriter.cookies.set(value, url.url, 'http', partitionKey);
 				if (upstream.status === 304)
 					await cache!.refresh(
@@ -5187,10 +5180,8 @@ function genericForward(
 					requestHeaders,
 				);
 				// (the cookies a 304 sets are set, as any answer's)
-				response.rawHeaders = upstream.rawHeaders?.filter(
-					([header]) =>
-						header.length === 10 &&
-						(header === 'set-cookie' || header.toLowerCase() === 'set-cookie'),
+				response.rawHeaders = upstream.rawHeaders?.filter(([header]) =>
+					isSetCookieHeader(header),
 				);
 				revalidated = true;
 				memory = memoryKey !== null && rendererHas.has(memoryKey);
@@ -6259,10 +6250,7 @@ function genericForward(
 		const outcomes: [string, JarCookie | null][] = [];
 		if (response.rawHeaders)
 			for (const [header, value] of response.rawHeaders) {
-			if (
-				header.length === 10 &&
-				(header === 'set-cookie' || header.toLowerCase() === 'set-cookie')
-			) {
+			if (isSetCookieHeader(header)) {
 				// a response to a request without credentials sets nothing
 				if (credentials)
 					await rewriter.cookies.set(
@@ -7819,6 +7807,23 @@ const nextTask = () =>
 		};
 		channel.port2.postMessage(null);
 	});
+
+function isSetCookieHeader(k: string): boolean {
+	return (
+		k.length === 10 &&
+		(k === 'set-cookie' ||
+			((k.charCodeAt(0) | 32) === 115 &&
+				(k.charCodeAt(1) | 32) === 101 &&
+				(k.charCodeAt(2) | 32) === 116 &&
+				k.charCodeAt(3) === 45 &&
+				(k.charCodeAt(4) | 32) === 99 &&
+				(k.charCodeAt(5) | 32) === 111 &&
+				(k.charCodeAt(6) | 32) === 111 &&
+				(k.charCodeAt(7) | 32) === 107 &&
+				(k.charCodeAt(8) | 32) === 105 &&
+				(k.charCodeAt(9) | 32) === 101))
+	);
+}
 
 const TOKEN_ALPHABET =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';

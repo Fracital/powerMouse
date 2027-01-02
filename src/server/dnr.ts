@@ -1037,10 +1037,18 @@ export class DnrHost {
 
 function isSetCookie(name: string): boolean {
 	return (
-		name === 'set-cookie' ||
-		(name.length === 10 &&
-			(name.charCodeAt(0) | 32) === 115 &&
-			name.toLowerCase() === 'set-cookie')
+		name.length === 10 &&
+		(name === 'set-cookie' ||
+			((name.charCodeAt(0) | 32) === 115 &&
+				(name.charCodeAt(1) | 32) === 101 &&
+				(name.charCodeAt(2) | 32) === 116 &&
+				name.charCodeAt(3) === 45 &&
+				(name.charCodeAt(4) | 32) === 99 &&
+				(name.charCodeAt(5) | 32) === 111 &&
+				(name.charCodeAt(6) | 32) === 111 &&
+				(name.charCodeAt(7) | 32) === 107 &&
+				(name.charCodeAt(8) | 32) === 105 &&
+				(name.charCodeAt(9) | 32) === 101))
 	);
 }
 

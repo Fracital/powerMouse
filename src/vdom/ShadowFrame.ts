@@ -96,6 +96,23 @@ import {
 } from './wsHandoff';
 
 const EMPTY_BYTES = new Uint8Array(0);
+
+function isSetCookieHeader(k: string): boolean {
+	return (
+		k.length === 10 &&
+		(k === 'set-cookie' ||
+			((k.charCodeAt(0) | 32) === 115 &&
+				(k.charCodeAt(1) | 32) === 101 &&
+				(k.charCodeAt(2) | 32) === 116 &&
+				k.charCodeAt(3) === 45 &&
+				(k.charCodeAt(4) | 32) === 99 &&
+				(k.charCodeAt(5) | 32) === 111 &&
+				(k.charCodeAt(6) | 32) === 111 &&
+				(k.charCodeAt(7) | 32) === 107 &&
+				(k.charCodeAt(8) | 32) === 105 &&
+				(k.charCodeAt(9) | 32) === 101))
+	);
+}
 const ACCEPT_LANG_Q = ['', ';q=0.9', ';q=0.8', ';q=0.7', ';q=0.6', ';q=0.5'];
 
 export type {
@@ -2674,14 +2691,15 @@ export class ShadowFrame {
 			this.originValue,
 		);
 		this.hasLoadedHtml = true;
-		this.sendToWorker(WIRE_OP.LOAD_HTML, {
+		const loadMsg: Record<string, unknown> = {
 			html: snapshotHtml,
 			url: nextUrl,
 			initialCookies: this.currentCookies,
 			offloadedFromRemote: true,
-			...(initialLocalStorage ? { initialLocalStorage } : {}),
-			...(snapshot.state !== undefined ? { ssrState: snapshot.state } : {}),
-		});
+		};
+		if (initialLocalStorage) loadMsg.initialLocalStorage = initialLocalStorage;
+		if (snapshot.state !== undefined) loadMsg.ssrState = snapshot.state;
+		this.sendToWorker(WIRE_OP.LOAD_HTML, loadMsg);
 
 		const endMs =
 			typeof performance !== 'undefined' &&
@@ -2783,18 +2801,18 @@ export class ShadowFrame {
 		);
 		this.hasLoadedHtml = true;
 		this.remoteWorkerDirty = true;
-		this.sendToWorker(WIRE_OP.CUSTOM, {
+		const remoteMsg: Record<string, unknown> = {
 			kind: 'REMOTE_NAVIGATE',
 			type: 'REMOTE_NAVIGATE',
 			tabId: this.tabId,
 			url: nextUrl,
 			initialCookies: this.currentCookies,
-			...(initialLocalStorage ? { initialLocalStorage } : {}),
-			adblockEnabled: this.lastAdblockEnabled,
-			...(this.lastAdblockScript
-				? { adblockScript: this.lastAdblockScript }
-				: {}),
-		});
+		};
+		if (initialLocalStorage)
+			remoteMsg.initialLocalStorage = initialLocalStorage;
+		remoteMsg.adblockEnabled = this.lastAdblockEnabled;
+		if (this.lastAdblockScript) remoteMsg.adblockScript = this.lastAdblockScript;
+		this.sendToWorker(WIRE_OP.CUSTOM, remoteMsg);
 
 		const endMs =
 			typeof performance !== 'undefined' &&
@@ -3327,13 +3345,14 @@ export class ShadowFrame {
 		const initialLocalStorage = this.readOriginLocalStorageSeed(
 			this.originValue,
 		);
-		this.sendToWorker(WIRE_OP.LOAD_HTML, {
+		const loadMsg: Record<string, unknown> = {
 			html,
 			url: this.urlValue,
 			initialCookies: this.currentCookies,
-			...(initialLocalStorage ? { initialLocalStorage } : {}),
-			...(ssrState ? { ssrState } : {}),
-		});
+		};
+		if (initialLocalStorage) loadMsg.initialLocalStorage = initialLocalStorage;
+		if (ssrState) loadMsg.ssrState = ssrState;
+		this.sendToWorker(WIRE_OP.LOAD_HTML, loadMsg);
 		if (!html.trim()) {
 			this.viewport.setRenderBlocked(false);
 		}
@@ -4036,11 +4055,7 @@ export class ShadowFrame {
 				): string[] => {
 					const out: string[] = [];
 					for (const [k, v] of headers) {
-						if (
-							k.length === 10 &&
-							(k === 'set-cookie' || k.toLowerCase() === 'set-cookie') &&
-							v
-						) {
+						if (isSetCookieHeader(k) && v) {
 							out.push(v);
 						}
 					}
