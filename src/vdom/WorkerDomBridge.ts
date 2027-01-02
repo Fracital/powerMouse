@@ -4496,8 +4496,8 @@ function normalizeFetchHeaders(
 		}
 	}
 	const out: Record<string, string> = Object.create(null);
-	for (const [, [k, v]] of byLower) {
-		out[k] = v;
+	for (const pair of byLower.values()) {
+		out[pair[0]] = pair[1];
 	}
 	return out;
 }

@@ -1398,14 +1398,14 @@ export class VirtualURLSearchParams {
 	}
 
 	*keys(): IterableIterator<string> {
-		for (const [k] of this.#entries) {
-			yield k;
+		for (const entry of this.#entries) {
+			yield entry[0];
 		}
 	}
 
 	*values(): IterableIterator<string> {
-		for (const [, v] of this.#entries) {
-			yield v;
+		for (const entry of this.#entries) {
+			yield entry[1];
 		}
 	}
 
@@ -2168,14 +2168,14 @@ export class VirtualFormData {
 	}
 
 	*keys(): IterableIterator<string> {
-		for (const [k] of this.#entries) {
-			yield k;
+		for (const entry of this.#entries) {
+			yield entry[0];
 		}
 	}
 
 	*values(): IterableIterator<VirtualFormDataEntryValue> {
-		for (const [, v] of this.#entries) {
-			yield v;
+		for (const entry of this.#entries) {
+			yield entry[1];
 		}
 	}
 

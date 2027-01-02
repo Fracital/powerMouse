@@ -272,7 +272,7 @@ export function createDirectRewriteWorker(
 			};
 			worker.onerror = (ev) => {
 				slot.broken = true;
-				for (const [, p] of slot.pending)
+				for (const p of slot.pending.values())
 					p.reject(ev.error ?? new Error(ev.message));
 				slot.pending.clear();
 			};
@@ -333,7 +333,7 @@ export function createDirectRewriteWorker(
 			for (let i = 0; i < slots.length; i++) {
 				const s = slots[i]!;
 				s.broken = true;
-				for (const [, p] of s.pending) p.reject(new Error('disposed'));
+				for (const p of s.pending.values()) p.reject(new Error('disposed'));
 				s.pending.clear();
 				s.worker.terminate();
 			}
