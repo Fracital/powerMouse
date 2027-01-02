@@ -32139,4 +32139,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4236_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x4236_4236;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 3767) + 1;
+			let b = (next() % 3163) + 1;
+			let programs = [
+				format!("function cf4236_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1741 === 0) s += k; else continue; }} return s + {a}; }} cf4236_{i}({b});"),
+				format!("function cl4236_{i}(x = {a}) {{ let g = (y) => x * 1741 + y + {b}; return g(1747); }} cl4236_{i}();"),
+				format!("function tb4236_{i}() {{ let u = new Int16Array([{a}, {b}]); try {{ if ({a} > 3760) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb4236_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad4236_{i}() {{ let {{ a4236 = {a} = {{ a4236: {b} /* trunc")
+				} else {
+					format!("function ds4236_{i}() {{ let {{ a4236, b4236: bv }} = {{ a4236: {a}, b4236: {b} }}; let [d4236, e4236] = [a4236 + 1861, bv + 1867]; return d4236 * e4236; }} ds4236_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w4236_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
