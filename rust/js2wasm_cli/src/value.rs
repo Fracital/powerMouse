@@ -54,6 +54,43 @@ impl JsVal {
 		}
 	}
 
+	pub fn write_str_lossy(&self, out: &mut String) {
+		match self {
+			Self::Undefined => out.push_str("undefined"),
+			Self::Null => out.push_str("null"),
+			Self::Bool(true) => out.push_str("true"),
+			Self::Bool(false) => out.push_str("false"),
+			Self::Number(n) => out.push_str(&format_js_number(*n)),
+			Self::Str(s) => out.push_str(s),
+			Self::Bytes(b) => out.push_str(&String::from_utf8_lossy(b)),
+			Self::Array(items) => {
+				for (i, v) in items.iter().enumerate() {
+					if i > 0 {
+						out.push(',');
+					}
+					v.write_str_lossy(out);
+				}
+			}
+			Self::Object(_) => out.push_str("[object Object]"),
+			Self::Function { name } => {
+				if name.is_empty() {
+					out.push_str("[Function (anonymous)]");
+				} else {
+					out.push_str("[Function: ");
+					out.push_str(name);
+					out.push(']');
+				}
+			}
+			Self::Error { name, message, .. } => {
+				out.push_str(name);
+				if !message.is_empty() {
+					out.push_str(": ");
+					out.push_str(message);
+				}
+			}
+		}
+	}
+
 	pub fn as_str_lossy(&self) -> String {
 		match self {
 			Self::Undefined => "undefined".to_owned(),
@@ -63,7 +100,16 @@ impl JsVal {
 			Self::Number(n) => format_js_number(*n),
 			Self::Str(s) => s.clone(),
 			Self::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
-			Self::Array(items) => items.iter().map(|v| v.as_str_lossy()).collect::<Vec<_>>().join(","),
+			Self::Array(items) => {
+				let mut out = String::with_capacity(items.len().saturating_mul(8));
+				for (i, v) in items.iter().enumerate() {
+					if i > 0 {
+						out.push(',');
+					}
+					v.write_str_lossy(&mut out);
+				}
+				out
+			}
 			Self::Object(_) => "[object Object]".to_owned(),
 			Self::Function { name } => {
 				if name.is_empty() {

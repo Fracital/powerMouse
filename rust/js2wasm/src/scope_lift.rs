@@ -1803,38 +1803,6 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 			.copied()
 		{
 			if self.ctx.scopes[c_scope].lifted {
-				let c_var = self.ctx.scopes[c_scope].var_name.clone();
-				let parent_expr = self
-					.active_lifted
-					.map(|i| self.ctx.scopes[i].var_name.as_str())
-					.unwrap_or("null")
-					.to_owned();
-				let (header, init_stmt) = if let Some(param) = &catch.param {
-					let synth = format!("__err_{c_scope}");
-					let init = if let BindingPattern::BindingIdentifier(id) = &param.pattern {
-						let bname = id.name.as_str();
-						format!(
-							"const {c_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}, {bname}: {synth} }};\n"
-						)
-					} else {
-						let lhs = self.ctx.emit_lifted_pattern(
-							&param.pattern,
-							c_scope,
-							Some(c_scope),
-						);
-						format!(
-							"const {c_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n({lhs} = {synth});\n"
-						)
-					};
-					(format!("catch ({synth})"), init)
-				} else {
-					(
-						"catch".to_owned(),
-						format!(
-							"const {c_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n"
-						),
-					)
-				};
 				let inner_start = (catch.body.span.start as usize).saturating_add(1);
 				let inner_end = (catch.body.span.end as usize).saturating_sub(1);
 				let (hoisted_decls, inner_text) = self.ctx.rewrite_block_inner(
@@ -1844,10 +1812,65 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					c_scope,
 					Some(c_scope),
 				);
-				let mut text = String::with_capacity(header.len() + init_stmt.len() + inner_text.len() + 16);
-				text.push_str(&header);
-				text.push_str(" {\n");
-				text.push_str(&init_stmt);
+				let lhs = match &catch.param {
+					Some(param) if !matches!(&param.pattern, BindingPattern::BindingIdentifier(_)) => {
+						Some(self.ctx.emit_lifted_pattern(&param.pattern, c_scope, Some(c_scope)))
+					}
+					_ => None,
+				};
+				let c_var = self.ctx.scopes[c_scope].var_name.as_str();
+				let parent_expr = self
+					.active_lifted
+					.map(|i| self.ctx.scopes[i].var_name.as_str())
+					.unwrap_or("null");
+				let mut text = String::with_capacity(inner_text.len() + 96 + c_var.len() + parent_expr.len());
+				if let Some(param) = &catch.param {
+					let mut num = [0u8; 20];
+					let scope_str = {
+						let mut n = c_scope;
+						let mut i = num.len();
+						if n == 0 {
+							i -= 1;
+							num[i] = b'0';
+						} else {
+							while n > 0 {
+								i -= 1;
+								num[i] = b'0' + (n % 10) as u8;
+								n /= 10;
+							}
+						}
+						std::str::from_utf8(&num[i..]).unwrap()
+					};
+					text.push_str("catch (__err_");
+					text.push_str(scope_str);
+					text.push_str(") {\nconst ");
+					text.push_str(c_var);
+					text.push_str(" = { ");
+					text.push_str(STOMP_SCOPE_TAG_KEY);
+					text.push_str(": 1, $parent: ");
+					text.push_str(parent_expr);
+					if let BindingPattern::BindingIdentifier(id) = &param.pattern {
+						text.push_str(", ");
+						text.push_str(id.name.as_str());
+						text.push_str(": __err_");
+						text.push_str(scope_str);
+						text.push_str(" };\n");
+					} else if let Some(lhs) = &lhs {
+						text.push_str(" };\n(");
+						text.push_str(lhs);
+						text.push_str(" = __err_");
+						text.push_str(scope_str);
+						text.push_str(");\n");
+					}
+				} else {
+					text.push_str("catch {\nconst ");
+					text.push_str(c_var);
+					text.push_str(" = { ");
+					text.push_str(STOMP_SCOPE_TAG_KEY);
+					text.push_str(": 1, $parent: ");
+					text.push_str(parent_expr);
+					text.push_str(" };\n");
+				}
 				for decl in &hoisted_decls {
 					text.push_str(decl);
 					text.push('\n');

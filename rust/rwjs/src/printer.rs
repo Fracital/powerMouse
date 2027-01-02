@@ -164,11 +164,27 @@ fn regex_flags(flags: RegExpFlags) -> String {
 fn literal(e: &Expression) -> String {
 	match e {
 		Expression::RegExpLiteral(r) => {
-			format!("/{}/{}", r.regex.pattern.text.as_str(), regex_flags(r.regex.flags))
+			let pattern = r.regex.pattern.text.as_str();
+			let flags = regex_flags(r.regex.flags);
+			let mut out = String::with_capacity(pattern.len() + flags.len() + 2);
+			out.push('/');
+			out.push_str(pattern);
+			out.push('/');
+			out.push_str(&flags);
+			out
 		}
-		Expression::StringLiteral(s) => format!("\"{}\"", s.value.as_str().unwrap_or_default()),
+		Expression::StringLiteral(s) => {
+			let text = s.value.as_str().unwrap_or_default();
+			let mut out = String::with_capacity(text.len() + 2);
+			out.push('"');
+			out.push_str(text);
+			out.push('"');
+			out
+		}
 		Expression::NumericLiteral(n) => n.value.to_js_string(),
-		Expression::BooleanLiteral(b) => b.value.to_string(),
+		Expression::BooleanLiteral(b) => {
+			if b.value { "true".to_owned() } else { "false".to_owned() }
+		}
 		Expression::NullLiteral(_) => "null".to_owned(),
 		// a BigInt: CallPrinter prints nothing for one
 		_ => String::new(),
@@ -200,19 +216,36 @@ fn chain(e: &Expression, operator: &str, out: &mut Vec<String>) {
 
 #[optimize(size)]
 fn member(m: Mem) -> String {
-	let object = shown(m.object());
+	let mut object = shown(m.object());
 	let dot = if m.optional() { "?." } else { "." };
 	match m {
-		Mem::Private(p) => format!("{object}{dot}#{}", p.field.name.as_str()),
+		Mem::Private(p) => {
+			let name = p.field.name.as_str();
+			object.reserve(dot.len() + 1 + name.len());
+			object.push_str(dot);
+			object.push('#');
+			object.push_str(name);
+			object
+		}
 		_ => match named_key(m) {
-			Some(name) => format!("{object}{dot}{name}"),
+			Some(name) => {
+				object.reserve(dot.len() + name.len());
+				object.push_str(dot);
+				object.push_str(name);
+				object
+			}
 			None => {
 				let key = match m {
 					Mem::Computed(c) => shown(&c.expression),
 					_ => String::new(),
 				};
 				let open = if m.optional() { "?." } else { "" };
-				format!("{object}{open}[{key}]")
+				object.reserve(open.len() + key.len() + 2);
+				object.push_str(open);
+				object.push('[');
+				object.push_str(&key);
+				object.push(']');
+				object
 			}
 		},
 	}
@@ -295,10 +328,34 @@ fn visit(e: &Expression) -> String {
 			out
 		}
 		// CallPrinter visits an object's properties without printing them
-		Expression::ObjectExpression(o) => format!("{{{}}}", INTERMEDIATE.repeat(o.properties.len())),
-		Expression::CallExpression(c) => format!("{}(...)", shown(&c.callee)),
-		Expression::TaggedTemplateExpression(t) => format!("{}(...)", shown(&t.tag)),
-		Expression::ImportExpression(i) => format!("ImportCall({})", shown(&i.source)),
+		Expression::ObjectExpression(o) => {
+			let n = o.properties.len();
+			let mut out = String::with_capacity(n * INTERMEDIATE.len() + 2);
+			out.push('{');
+			for _ in 0..n {
+				out.push_str(INTERMEDIATE);
+			}
+			out.push('}');
+			out
+		}
+		Expression::CallExpression(c) => {
+			let mut out = shown(&c.callee);
+			out.push_str("(...)");
+			out
+		}
+		Expression::TaggedTemplateExpression(t) => {
+			let mut out = shown(&t.tag);
+			out.push_str("(...)");
+			out
+		}
+		Expression::ImportExpression(i) => {
+			let src = shown(&i.source);
+			let mut out = String::with_capacity(12 + src.len());
+			out.push_str("ImportCall(");
+			out.push_str(&src);
+			out.push(')');
+			out
+		}
 		// three unprinted operands for a conditional, nothing for the rest
 		Expression::ConditionalExpression(_) => INTERMEDIATE.repeat(3),
 		Expression::NewExpression(_)
@@ -314,24 +371,36 @@ fn visit(e: &Expression) -> String {
 			if let Some(f) = folded(e) {
 				return folded_text(f);
 			}
+			let op = u.operator.as_str();
 			let space = matches!(
 				u.operator,
 				UnaryOperator::Typeof | UnaryOperator::Void | UnaryOperator::Delete
 			);
-			format!(
-				"({}{}{})",
-				u.operator.as_str(),
-				if space { " " } else { "" },
-				shown(&u.argument)
-			)
+			let arg = shown(&u.argument);
+			let mut out = String::with_capacity(op.len() + arg.len() + 2 + usize::from(space));
+			out.push('(');
+			out.push_str(op);
+			if space {
+				out.push(' ');
+			}
+			out.push_str(&arg);
+			out.push(')');
+			out
 		}
 		Expression::UpdateExpression(u) => {
+			let op = u.operator.as_str();
 			let arg = or_intermediate(simple_target(&u.argument));
+			let mut out = String::with_capacity(op.len() + arg.len() + 2);
+			out.push('(');
 			if u.prefix {
-				format!("({}{arg})", u.operator.as_str())
+				out.push_str(op);
+				out.push_str(&arg);
 			} else {
-				format!("({arg}{})", u.operator.as_str())
+				out.push_str(&arg);
+				out.push_str(op);
 			}
+			out.push(')');
+			out
 		}
 		Expression::BinaryExpression(b) => {
 			if let Some(f) = folded(e) {
@@ -621,24 +690,50 @@ fn reprint(node: &Expression, part: &str) -> Option<String> {
 /// assignment's first property name and its source), else the expression.
 #[optimize(size)]
 pub fn print_expression(source: &str, part: &str) -> Option<String> {
-	let wrapped = format!("({source}\n)");
-	let privates = private_names(source);
-	let class = format!(
-		"class C extends Object {{ {}async *m() {{{wrapped}}} }}",
-		privates.iter().map(|name| format!("{name};")).collect::<String>()
-	);
-	let generator = format!("async function* f() {{{wrapped}}}");
-	// a script, then where `await` and `yield` are expressions, then in a class
-	// method (`super`, the private names it uses), then as a module
-	let attempts: [(&str, bool); 4] =
-		[(&wrapped, false), (&generator, false), (&class, false), (&wrapped, true)];
-	for (text, module) in attempts {
-		// each attempt owns its parse; the printing (owned String) finishes
-		// before the arena drops
+	let mut wrapped = String::with_capacity(source.len() + 3);
+	wrapped.push('(');
+	wrapped.push_str(source);
+	wrapped.push_str("\n)");
+	// a script first (common fast path), then where `await` and `yield` are
+	// expressions, then in a class method (`super`, private names), then module
+	let allocator = Allocator::default();
+	if let Some(expression) = parse_in(&allocator, &wrapped, false) {
+		return reprint(expression, part);
+	}
+	drop(allocator);
+	{
+		const GEN_PREFIX: &str = "async function* f() {";
+		let mut generator = String::with_capacity(GEN_PREFIX.len() + wrapped.len() + 1);
+		generator.push_str(GEN_PREFIX);
+		generator.push_str(&wrapped);
+		generator.push('}');
 		let allocator = Allocator::default();
-		if let Some(expression) = parse_in(&allocator, text, module) {
+		if let Some(expression) = parse_in(&allocator, &generator, false) {
 			return reprint(expression, part);
 		}
+	}
+	{
+		let privates = private_names(source);
+		const CLS_PREFIX: &str = "class C extends Object { ";
+		const CLS_MID: &str = "async *m() {";
+		let priv_len: usize = privates.iter().map(|n| n.len() + 1).sum();
+		let mut class = String::with_capacity(CLS_PREFIX.len() + priv_len + CLS_MID.len() + wrapped.len() + 3);
+		class.push_str(CLS_PREFIX);
+		for name in &privates {
+			class.push_str(name);
+			class.push(';');
+		}
+		class.push_str(CLS_MID);
+		class.push_str(&wrapped);
+		class.push_str("} }");
+		let allocator = Allocator::default();
+		if let Some(expression) = parse_in(&allocator, &class, false) {
+			return reprint(expression, part);
+		}
+	}
+	let allocator = Allocator::default();
+	if let Some(expression) = parse_in(&allocator, &wrapped, true) {
+		return reprint(expression, part);
 	}
 	None
 }

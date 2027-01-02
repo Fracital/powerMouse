@@ -1059,7 +1059,16 @@ pub fn link(input: &str) -> Option<String> {
 		let renamed = |name| renamed(&index, &given, m, name);
 		for decl in &member.decls {
 			if let Some(given) = renamed(decl.name) {
-				edits.push(replace(decl.span, if decl.shorthand { format!("{}: {given}", decl.name) } else { given.clone() }));
+				let text = if decl.shorthand {
+					let mut s = String::with_capacity(decl.name.len() + 2 + given.len());
+					s.push_str(decl.name);
+					s.push_str(": ");
+					s.push_str(given);
+					s
+				} else {
+					given.clone()
+				};
+				edits.push(replace(decl.span, text));
 			}
 		}
 		let mut reads: Vec<bool> = Vec::with_capacity(member.refs.len());
@@ -1073,7 +1082,16 @@ pub fn link(input: &str) -> Option<String> {
 			};
 			reads.push(read.is_some());
 			if let Some(read) = read {
-				edits.push(replace(r.span, if r.shorthand { format!("{}: {read}", r.name) } else { read }));
+				let text = if r.shorthand {
+					let mut s = String::with_capacity(r.name.len() + 2 + read.len());
+					s.push_str(r.name);
+					s.push_str(": ");
+					s.push_str(&read);
+					s
+				} else {
+					read
+				};
+				edits.push(replace(r.span, text));
 			}
 		}
 		if !member.metas.is_empty() {
@@ -1096,10 +1114,18 @@ pub fn link(input: &str) -> Option<String> {
 			};
 			if let Some(was) = was {
 				let key = quote(was);
+				let mut open = String::with_capacity(key.len() + 3);
+				open.push('{');
+				open.push_str(&key);
+				open.push_str(": ");
+				let mut close = String::with_capacity(key.len() + 3);
+				close.push_str("}[");
+				close.push_str(&key);
+				close.push(']');
 				edits.push(Edit::wrap(
 					edits::Span::new(span.start, span.end),
-					vec![Piece::Text(format!("{{{key}: "))],
-					vec![Piece::Text(format!("}}[{key}]"))],
+					vec![Piece::Text(open)],
+					vec![Piece::Text(close)],
 				));
 			}
 		}
@@ -1119,19 +1145,30 @@ pub fn link(input: &str) -> Option<String> {
 			match default {
 				Default::Expression { prefix, end, anonymous } => {
 					let open = if *anonymous { "{\"default\": " } else { "" };
-					edits.push(replace(*prefix, format!("const {given} = {open}")));
+					let mut s = String::with_capacity(9 + given.len() + open.len());
+					s.push_str("const ");
+					s.push_str(given);
+					s.push_str(" = ");
+					s.push_str(open);
+					edits.push(replace(*prefix, s));
 					if *anonymous {
 						edits.push(Edit::insert(*end, vec![Piece::Text("}[\"default\"]".into())], 0));
 					}
 				}
 				Default::Function { prefix, at } => {
 					edits.push(replace(*prefix, String::new()));
-					edits.push(Edit::insert(*at, vec![Piece::Text(format!(" {given}"))], 0));
+					let mut s = String::with_capacity(1 + given.len());
+					s.push(' ');
+					s.push_str(given);
+					edits.push(Edit::insert(*at, vec![Piece::Text(s)], 0));
 					fixes.push_str(&fix(given, "default"));
 				}
 				Default::Class { prefix, at, end } => {
 					edits.push(replace(*prefix, String::new()));
-					edits.push(Edit::insert(*at, vec![Piece::Text(format!(" {given}"))], 0));
+					let mut s = String::with_capacity(1 + given.len());
+					s.push(' ');
+					s.push_str(given);
+					edits.push(Edit::insert(*at, vec![Piece::Text(s)], 0));
 					if let Some(end) = end {
 						edits.push(Edit::insert(*end, vec![Piece::Text(format!("\n{}", fix(given, "default")))], 0));
 					}

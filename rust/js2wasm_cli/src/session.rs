@@ -386,7 +386,12 @@ impl Session {
 	/// Validate and register a JS closure/function source in `slot`.
 	pub fn register_callback(&mut self, slot: u32, src: &str) -> Result<(), String> {
 		let trimmed = src.trim();
-		let check_src = format!("const __cb_check = ({trimmed});");
+		const PREFIX: &str = "const __cb_check = (";
+		const SUFFIX: &str = ");";
+		let mut check_src = String::with_capacity(PREFIX.len() + trimmed.len() + SUFFIX.len());
+		check_src.push_str(PREFIX);
+		check_src.push_str(trimmed);
+		check_src.push_str(SUFFIX);
 		let _ = compile_js_to_wasm(&check_src, "<callback>")?;
 		self.callbacks.insert(slot, trimmed.to_owned());
 		Ok(())
@@ -675,7 +680,15 @@ fn format_node_error(name: &str, message: &str, filename: &str) -> String {
 	if mb.len() > nlen && (0..mb.len() - nlen).any(|i| mb[i + nlen] == b':' && &mb[i..i + nlen] == nb) {
 		return message.to_owned();
 	}
-	format!("Uncaught {name}: {message}\n    at {filename}:1:1")
+	let mut out = String::with_capacity(24 + name.len() + message.len() + filename.len());
+	out.push_str("Uncaught ");
+	out.push_str(name);
+	out.push_str(": ");
+	out.push_str(message);
+	out.push_str("\n    at ");
+	out.push_str(filename);
+	out.push_str(":1:1");
+	out
 }
 
 /// If the last evaluated expression in the active eval settled to a fulfilled Promise
@@ -933,9 +946,13 @@ unsafe extern "C" fn cb_global_call(
 									if let Some(parent) = Path::new(&resolved).parent() {
 										child.set_base_dir(parent);
 									}
-									let wrapped = format!(
-										"var module = {{ exports: {{}} }};\nvar exports = module.exports;\n{src}\n__node_set_global('__cjs_exports', module.exports);"
-									);
+									const PREFIX: &str = "var module = { exports: {} };\nvar exports = module.exports;\n";
+									const SUFFIX: &str = "\n__node_set_global('__cjs_exports', module.exports);";
+									let mut wrapped =
+										String::with_capacity(PREFIX.len() + src.len() + SUFFIX.len());
+									wrapped.push_str(PREFIX);
+									wrapped.push_str(&src);
+									wrapped.push_str(SUFFIX);
 									let res = child.eval(&wrapped, &resolved);
 									ACTIVE_HOST.with(|slot| {
 										if let Some(h) = slot.borrow_mut().as_mut() {
@@ -1569,11 +1586,12 @@ fn collect_node_call_edits<'a>(
 					let end = call.span.end as usize;
 					let arg_sp = call.arguments[0].span();
 					let arg_src = &self.source[arg_sp.start as usize..arg_sp.end as usize];
-					self.edits.push((
-						start,
-						end,
-						format!("Promise.resolve().then({arg_src})"),
-					));
+					const PREFIX: &str = "Promise.resolve().then(";
+					let mut repl = String::with_capacity(PREFIX.len() + arg_src.len() + 1);
+					repl.push_str(PREFIX);
+					repl.push_str(arg_src);
+					repl.push(')');
+					self.edits.push((start, end, repl));
 					return;
 				}
 				// Bare global timer calls: setTimeout, setInterval, clearTimeout, clearInterval,

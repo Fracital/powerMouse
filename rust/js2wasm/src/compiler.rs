@@ -21950,7 +21950,13 @@ pub fn wrap_eval_body(src: &str, has_with: bool) -> String {
 		}
 	}
 	if has_with {
-		format!("with (__rw_with_0__) {{\n{body}\n}}")
+		const PREFIX: &str = "with (__rw_with_0__) {\n";
+		const SUFFIX: &str = "\n}";
+		let mut out = String::with_capacity(PREFIX.len() + body.len() + SUFFIX.len());
+		out.push_str(PREFIX);
+		out.push_str(&body);
+		out.push_str(SUFFIX);
+		out
 	} else {
 		body
 	}

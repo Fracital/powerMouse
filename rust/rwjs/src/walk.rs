@@ -1053,11 +1053,19 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let head = self.head(span.start, "sset");
 		let key_end = match key {
 			SuperKey::Named(name) => {
-				let text = format!("{head}{}{rest}", quote(name));
+				let mut text = String::with_capacity(head.len() + name.len() + rest.len() + 2);
+				text.push_str(&head);
+				text.push('"');
+				push_quoted(&mut text, name);
+				text.push('"');
+				text.push_str(&rest);
 				match value {
 					Some(value) => self.replace(span.start, value.span().start, text),
 					None => {
-						self.replace(span.start, span.end, format!("{text}undefined){end}"));
+						text.reserve(10 + end.len());
+						text.push_str("undefined)");
+						text.push_str(end);
+						self.replace(span.start, span.end, text);
 						return true;
 					}
 				}
@@ -1405,8 +1413,14 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			// iterated by the access API first, which fails as the page's
 			// expression would
 			let head = self.head(s.argument.span().start, "iter");
-			let source = quote(self.slice(inner_span(&s.argument)));
-			self.wrap(s.argument.span(), head, format!(", \"{shape}\", {source})"));
+			let slice = self.slice(inner_span(&s.argument));
+			let mut tail = String::with_capacity(shape.len() + slice.len() + 9);
+			tail.push_str(", \"");
+			tail.push_str(shape);
+			tail.push_str("\", \"");
+			push_quoted(&mut tail, slice);
+			tail.push_str("\")");
+			self.wrap(s.argument.span(), head, tail);
 			return self.operand(&s.argument);
 		}
 		self.cx = Cx::default();
