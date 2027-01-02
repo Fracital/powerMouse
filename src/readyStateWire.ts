@@ -78,10 +78,21 @@ export function encodeReadyStatePayload(p: ReadyStatePayload): Uint8Array {
 }
 
 function isFiredBy(f: string): boolean {
-	return f === 'selector' || f === 'expr' || f === 'networkIdle' || f === 'load';
+	return (
+		f === 'selector' || f === 'expr' || f === 'networkIdle' || f === 'load'
+	);
 }
 
 /** Throws on anything that is not a well formed, bounded marker. */
+function isHex64(s: string): boolean {
+	if (s.length !== 64) return false;
+	for (let i = 0; i < 64; i++) {
+		const c = s.charCodeAt(i);
+		if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) return false;
+	}
+	return true;
+}
+
 export function decodeReadyStatePayload(bytes: Uint8Array): ReadyStatePayload {
 	if (bytes.byteLength > READY_MAX_PAYLOAD_BYTES) {
 		throw new RangeError('ready state marker too large');
@@ -96,7 +107,7 @@ export function decodeReadyStatePayload(bytes: Uint8Array): ReadyStatePayload {
 		}
 		return v;
 	};
-	if (typeof raw.digest !== 'string' || !/^[0-9a-f]{64}$/.test(raw.digest)) {
+	if (typeof raw.digest !== 'string' || !isHex64(raw.digest)) {
 		throw new TypeError('ready state digest malformed');
 	}
 	if (typeof raw.rule !== 'string' || raw.rule.length > 64) {

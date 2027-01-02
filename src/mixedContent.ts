@@ -52,7 +52,10 @@ export function potentiallyTrustworthy(url: URL): boolean {
 		host === 'localhost' ||
 		host.endsWith('.localhost') ||
 		host === '[::1]' ||
-		LOOPBACK_V4_RE.test(host)
+		(host.length >= 7 &&
+			host.charCodeAt(0) === 49 &&
+			host.startsWith('127.') &&
+			LOOPBACK_V4_RE.test(host))
 	);
 }
 
@@ -82,7 +85,13 @@ export function upgradedURL(url: URL): URL {
 /** a host Chrome does not upgrade: an IP address or a local name */
 function notUpgraded(url: URL): 'ip' | 'local' | null {
 	const host = url.hostname;
-	if (IPV4_RE.test(host) || host.startsWith('[')) return 'ip';
+	const len = host.length;
+	const c0 = host.charCodeAt(0);
+	if (
+		c0 === 91 ||
+		(len >= 7 && len <= 15 && c0 >= 48 && c0 <= 57 && IPV4_RE.test(host))
+	)
+		return 'ip';
 	if (host === 'localhost' || host.endsWith('.localhost')) return 'local';
 	return null;
 }

@@ -1324,7 +1324,20 @@ export class MidNames {
 						: nl;
 			if (sdp.startsWith('a=mid:', start)) {
 				const name = sdp.slice(start + 6, lineEnd).trim();
-				if (/^\d{1,9}$/.test(name)) this.#known.add(Number(name));
+				const nl = name.length;
+				if (nl >= 1 && nl <= 9) {
+					let val = 0;
+					let ok = true;
+					for (let i = 0; i < nl; i++) {
+						const d = name.charCodeAt(i) - 48;
+						if (d < 0 || d > 9) {
+							ok = false;
+							break;
+						}
+						val = val * 10 + d;
+					}
+					if (ok) this.#known.add(val);
+				}
 			}
 			if (nl === -1) break;
 			start = nl + 1;

@@ -76,8 +76,17 @@ export function sealedFragmentText(
  * (src/extensions/origin.ts), so an extension URL a page or an extension
  * writes loads where Chrome loads it
  */
+function isExtensionId(host: string): boolean {
+	if (host.length !== 32) return false;
+	for (let i = 0; i < 32; i++) {
+		const c = host.charCodeAt(i);
+		if (c < 97 || c > 112) return false;
+	}
+	return true;
+}
+
 const served = (url: URL) =>
-	url.protocol === 'chrome-extension:' && /^[a-p]{32}$/.test(url.host)
+	url.protocol === 'chrome-extension:' && isExtensionId(url.host)
 		? // (what follows `chrome-extension://` and the id: its path, query and fragment)
 			new URL(`https://${url.host}.invalid${url.href.slice(51)}`)
 		: url;

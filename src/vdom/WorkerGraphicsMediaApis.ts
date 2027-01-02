@@ -4139,6 +4139,16 @@ function mseCodecFamilyKey(essence: string, codec: string): string | null {
 const WS_GLOBAL_RE = /\s+/g;
 
 function normalizeMimeLookupKey(mime: string): string {
+	switch (mime) {
+		case 'video/mp4':
+		case 'video/webm':
+		case 'audio/mp4':
+		case 'audio/webm':
+		case 'audio/mpeg':
+		case 'audio/ogg':
+		case 'video/ogg':
+			return mime;
+	}
 	const t = mime.trim().toLowerCase();
 	let needsCollapse = false;
 	for (let i = 0; i < t.length; i++) {

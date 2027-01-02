@@ -19,6 +19,25 @@ import { canonicalHttpSpan, fastCanonicalOrigin } from './urlShape';
  */
 export type PublicSuffix = (host: string) => string | null;
 
+function isSimpleIpv4(host: string): boolean {
+	const len = host.length;
+	if (len < 7 || len > 15) return false;
+	let dots = 0;
+	let digits = 0;
+	for (let i = 0; i < len; i++) {
+		const ch = host.charCodeAt(i);
+		if (ch >= 48 && ch <= 57) {
+			if (++digits > 3) return false;
+		} else if (ch === 46) {
+			if (digits === 0 || ++dots > 3) return false;
+			digits = 0;
+		} else {
+			return false;
+		}
+	}
+	return dots === 3 && digits > 0;
+}
+
 /**
  * The registrable domain of `host` (the public suffix and one label more),
  * or the host itself for an IP, a public suffix or a name with none
@@ -28,8 +47,7 @@ export function registrableDomain(
 	publicSuffix: PublicSuffix,
 ): string {
 	const c = host.charCodeAt(0);
-	if (c === 91 || (c >= 48 && c <= 57 && /^\d{1,3}(\.\d{1,3}){3}$/.test(host)))
-		return host;
+	if (c === 91 || (c >= 48 && c <= 57 && isSimpleIpv4(host))) return host;
 	const suffix = publicSuffix(host);
 	if (
 		!suffix ||

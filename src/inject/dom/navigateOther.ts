@@ -225,7 +225,13 @@ const FRAMEBUSTING =
  * public suffix itself (localhost)
  */
 function registrableDomainOf(host: string): string {
-	if (IPV4_RE.test(host) || host.startsWith('[')) return '';
+	const len = host.length;
+	const c0 = host.charCodeAt(0);
+	if (
+		c0 === 91 ||
+		(len >= 7 && len <= 15 && c0 >= 48 && c0 <= 57 && IPV4_RE.test(host))
+	)
+		return '';
 	const suffix = getPublicSuffix(host);
 	if (
 		!suffix ||
@@ -378,9 +384,7 @@ function refusal(
 			// (openers as the browser has them: a window's own `opener`
 			// answers one of another origin as a stand-in)
 			const openerOf = (window: Context): unknown =>
-				nativeOpener
-					? Reflect.apply(nativeOpener, window, [])
-					: window.opener;
+				nativeOpener ? Reflect.apply(nativeOpener, window, []) : window.opener;
 			if (openerOf(client.global) === target) return null;
 			const theirs = openerOf(target);
 			if (theirs && reachesAncestor(nav, theirs)) return null;

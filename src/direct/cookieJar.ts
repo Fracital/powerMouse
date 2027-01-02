@@ -61,7 +61,11 @@ function parseCookieDateCached(raw: string): number {
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 function isIpHost(host: string): boolean {
-	return host.includes(':') || IPV4_RE.test(host);
+	if (host.includes(':')) return true;
+	const len = host.length;
+	if (len < 7 || len > 15) return false;
+	const c0 = host.charCodeAt(0);
+	return c0 >= 48 && c0 <= 57 && IPV4_RE.test(host);
 }
 
 function defaultPath(pathname: string): string {
