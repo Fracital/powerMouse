@@ -899,15 +899,15 @@ export class DnrEngine {
 		const allowPriority =
 			after.length && isAllow(after[0]) ? after[0].priority : 0;
 		if (allowPriority > 0) {
-			let needsFilter = false;
 			for (let i = 0; i < before.length; i++) {
 				if (before[i].priority < allowPriority) {
-					needsFilter = true;
+					const kept = i === 0 ? [] : before.slice(0, i);
+					for (let j = i + 1; j < before.length; j++) {
+						if (before[j].priority >= allowPriority) kept.push(before[j]);
+					}
+					before = kept;
 					break;
 				}
-			}
-			if (needsFilter) {
-				before = before.filter((action) => action.priority >= allowPriority);
 			}
 		}
 		if (!before.length || intercepted(after)) return report(after);
@@ -1150,19 +1150,19 @@ export class DnrEngine {
 		const actions = state.actions;
 		const maxAllow = state.params.maxAllow;
 		if (!actions.length || !maxAllow.size) return;
-		let needsFilter = false;
 		for (let i = 0; i < actions.length; i++) {
 			const allow = maxAllow.get(actions[i].extensionId);
 			if (actions[i].priority < (allow ? allow.priority : 0)) {
-				needsFilter = true;
-				break;
+				const kept = i === 0 ? [] : actions.slice(0, i);
+				for (let j = i + 1; j < actions.length; j++) {
+					const a = actions[j];
+					const jAllow = maxAllow.get(a.extensionId);
+					if (a.priority >= (jAllow ? jAllow.priority : 0)) kept.push(a);
+				}
+				state.actions = kept;
+				return;
 			}
 		}
-		if (!needsFilter) return;
-		state.actions = actions.filter((action) => {
-			const allow = maxAllow.get(action.extensionId);
-			return action.priority >= (allow ? allow.priority : 0);
-		});
 	}
 
 	/** WebRequestInfo::ShouldRecordMatchedAllowRuleInOnHeadersReceived */

@@ -2348,11 +2348,25 @@ function prefilter(re: Re): Info {
 }
 /** the longest substring (of 3 or more) all of `c` contain, or '' */
 function common(c: string[]) {
-	const base = c.reduce((a, b) => (b.length < a.length ? b : a));
+	let baseIdx = 0;
+	let base = c[0];
+	for (let k = 1; k < c.length; k++) {
+		if (c[k].length < base.length) {
+			baseIdx = k;
+			base = c[k];
+		}
+	}
 	for (let n = base.length; n >= 3; n--)
 		for (let i = 0; i + n <= base.length; i++) {
 			const sub = base.slice(i, i + n);
-			if (c.every((s) => s.includes(sub))) return sub;
+			let all = true;
+			for (let k = 0; k < c.length; k++) {
+				if (k !== baseIdx && !c[k].includes(sub)) {
+					all = false;
+					break;
+				}
+			}
+			if (all) return sub;
 		}
 	return '';
 }
