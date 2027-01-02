@@ -612,26 +612,29 @@ fn resolve_http_url(base: &Url, raw: &str) -> Option<String> {
     }
 }
 
+const IDENT_PROP_BIT: u8 = 1;
+const IDENT_COLON_BIT: u8 = 2;
+
 const IDENT_BYTE_LUT: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = b'0';
     while i <= b'9' {
-        t[i as usize] = 1;
+        t[i as usize] = IDENT_PROP_BIT;
         i += 1;
     }
     let mut i = b'A';
     while i <= b'Z' {
-        t[i as usize] = 1;
+        t[i as usize] = IDENT_PROP_BIT;
         i += 1;
     }
     let mut i = b'a';
     while i <= b'z' {
-        t[i as usize] = 1;
+        t[i as usize] = IDENT_PROP_BIT;
         i += 1;
     }
-    t[b'-' as usize] = 1;
-    t[b'_' as usize] = 1;
-    t[b':' as usize] = 1;
+    t[b'-' as usize] = IDENT_PROP_BIT;
+    t[b'_' as usize] = IDENT_PROP_BIT;
+    t[b':' as usize] = IDENT_COLON_BIT;
     t
 };
 
@@ -1813,12 +1816,12 @@ fn current_css_prop(clean: &str, decl_start: usize, pos: usize) -> Option<std::b
         return None;
     }
     let slice = &clean[decl_start..pos];
-    let colon = slice.find(':')?;
+    let colon = slice.as_bytes().iter().position(|&b| b == b':')?;
     let prop = slice[..colon].trim();
     if prop.is_empty()
         || !prop
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            .all(|b| (IDENT_BYTE_LUT[b as usize] & IDENT_PROP_BIT) != 0)
     {
         return None;
     }

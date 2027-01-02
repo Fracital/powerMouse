@@ -1,61 +1,77 @@
 //! Low-level CSS byte classification, comment stripping, escape decoding,
 //! URL security validation, and `</style>` breakout escaping.
 
-#[inline]
-pub fn is_css_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0C)
-}
+const CLASS_ALNUM_UNDERSCORE: u8 = 1 << 0;
+const CLASS_DASH: u8 = 1 << 1;
+const CLASS_COLON: u8 = 1 << 2;
+const CLASS_HEX: u8 = 1 << 3;
+const CLASS_ALPHA: u8 = 1 << 4;
+const CLASS_SPACE: u8 = 1 << 5;
 
-#[inline]
-pub fn is_hex_digit(b: u8) -> bool {
-    b.is_ascii_hexdigit()
-}
-
-#[inline]
-pub fn is_ascii_alpha(b: u8) -> bool {
-    b.is_ascii_alphabetic()
-}
-
-const IDENT_ALNUM_UNDERSCORE: u8 = 1;
-const IDENT_DASH: u8 = 2;
-const IDENT_COLON: u8 = 4;
-
-const IDENT_LUT: [u8; 256] = {
+const CHAR_CLASS: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = b'0';
     while i <= b'9' {
-        t[i as usize] = IDENT_ALNUM_UNDERSCORE;
+        t[i as usize] = CLASS_ALNUM_UNDERSCORE | CLASS_HEX;
         i += 1;
     }
     let mut i = b'A';
     while i <= b'Z' {
-        t[i as usize] = IDENT_ALNUM_UNDERSCORE;
+        let mut bits = CLASS_ALNUM_UNDERSCORE | CLASS_ALPHA;
+        if i <= b'F' {
+            bits |= CLASS_HEX;
+        }
+        t[i as usize] = bits;
         i += 1;
     }
     let mut i = b'a';
     while i <= b'z' {
-        t[i as usize] = IDENT_ALNUM_UNDERSCORE;
+        let mut bits = CLASS_ALNUM_UNDERSCORE | CLASS_ALPHA;
+        if i <= b'f' {
+            bits |= CLASS_HEX;
+        }
+        t[i as usize] = bits;
         i += 1;
     }
-    t[b'_' as usize] = IDENT_ALNUM_UNDERSCORE;
-    t[b'-' as usize] = IDENT_DASH;
-    t[b':' as usize] = IDENT_COLON;
+    t[b'_' as usize] = CLASS_ALNUM_UNDERSCORE;
+    t[b'-' as usize] = CLASS_DASH;
+    t[b':' as usize] = CLASS_COLON;
+    t[b' ' as usize] = CLASS_SPACE;
+    t[b'\t' as usize] = CLASS_SPACE;
+    t[b'\n' as usize] = CLASS_SPACE;
+    t[b'\r' as usize] = CLASS_SPACE;
+    t[0x0C] = CLASS_SPACE;
     t
 };
 
 #[inline]
+pub fn is_css_space(b: u8) -> bool {
+    (CHAR_CLASS[b as usize] & CLASS_SPACE) != 0
+}
+
+#[inline]
+pub fn is_hex_digit(b: u8) -> bool {
+    (CHAR_CLASS[b as usize] & CLASS_HEX) != 0
+}
+
+#[inline]
+pub fn is_ascii_alpha(b: u8) -> bool {
+    (CHAR_CLASS[b as usize] & CLASS_ALPHA) != 0
+}
+
+#[inline]
 pub fn is_ident_char(b: u8) -> bool {
-    (IDENT_LUT[b as usize] & (IDENT_ALNUM_UNDERSCORE | IDENT_DASH)) != 0
+    (CHAR_CLASS[b as usize] & (CLASS_ALNUM_UNDERSCORE | CLASS_DASH)) != 0
 }
 
 #[inline]
 pub fn is_ident_or_colon(b: u8) -> bool {
-    IDENT_LUT[b as usize] != 0
+    (CHAR_CLASS[b as usize] & (CLASS_ALNUM_UNDERSCORE | CLASS_DASH | CLASS_COLON)) != 0
 }
 
 #[inline]
 pub fn is_alnum_or_underscore(b: u8) -> bool {
-    (IDENT_LUT[b as usize] & IDENT_ALNUM_UNDERSCORE) != 0
+    (CHAR_CLASS[b as usize] & CLASS_ALNUM_UNDERSCORE) != 0
 }
 
 #[inline]
