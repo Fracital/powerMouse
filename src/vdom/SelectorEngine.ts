@@ -1,6 +1,8 @@
 // Fast CSS selector parser, specificity calculator, and matcher for VirtualDOM
 // and ScopedCSS. Keeps no global DOM references and allocates nothing on import.
 
+const NTH_OF_RE = /^(.+?)\s+of\s+([\s\S]+)$/i;
+
 export interface SelectorElement {
 	readonly nodeType: number;
 	readonly localName: string;
@@ -497,7 +499,7 @@ class SelectorParser {
 		if (this.peek() === '(') {
 			const arg = this.readBalancedParens().trim();
 			if (name === 'nth-child' || name === 'nth-last-child') {
-				const ofMatch = /^(.+?)\s+of\s+([\s\S]+)$/i.exec(arg);
+				const ofMatch = arg.length >= 6 ? NTH_OF_RE.exec(arg) : null;
 				if (ofMatch) {
 					if (this.depth >= MAX_SELECTOR_NESTING_DEPTH) {
 						throw new SyntaxError('Selector nesting depth exceeded');

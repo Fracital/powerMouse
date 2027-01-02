@@ -1025,6 +1025,8 @@ export class VirtualCSSKeyframesRule extends VirtualCSSRule {
 
 const IMPORT_PRELUDE_RE =
 	/^(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)|"([^"]*)"|'([^']*)')([\s\S]*)$/i;
+const IMPORT_LAYER_RE = /^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i;
+const IMPORT_SUPPORTS_RE = /^supports\(\s*([\s\S]*?)\s*\)(?:\s+|$)/i;
 
 export class VirtualCSSImportRule extends VirtualCSSRule {
 	override get [Symbol.toStringTag](): string {
@@ -1045,12 +1047,18 @@ export class VirtualCSSImportRule extends VirtualCSSRule {
 		let rest = m ? m[6].trim() : '';
 		let layerName: string | null = null;
 		let supportsText: string | null = null;
-		const layerMatch = /^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i.exec(rest);
+		const layerMatch =
+			rest.length >= 5 && (rest.charCodeAt(0) | 32) === 108
+				? IMPORT_LAYER_RE.exec(rest)
+				: null;
 		if (layerMatch) {
 			layerName = (layerMatch[1] ?? '').trim();
 			rest = rest.slice(layerMatch[0].length).trim();
 		}
-		const supportsMatch = /^supports\(\s*([\s\S]*?)\s*\)(?:\s+|$)/i.exec(rest);
+		const supportsMatch =
+			rest.length >= 10 && (rest.charCodeAt(0) | 32) === 115
+				? IMPORT_SUPPORTS_RE.exec(rest)
+				: null;
 		if (supportsMatch) {
 			supportsText = supportsMatch[1].trim();
 			rest = rest.slice(supportsMatch[0].length).trim();

@@ -87,6 +87,7 @@ import {
 	shareRewriter,
 } from '../rewriter';
 import { learnSites, siteAnswers } from '../sites';
+const REFUSED_URI_RE = /^[a-z]+:\/\/([^/:]+\.refused\.invalid)(?:[:/]|$)/;
 import { ownScripts, trustedHTML, trustedScript } from '../trusted';
 import type { ActivationNote, markActivation } from './activation';
 import type { ActivationPart } from './activationPart';
@@ -2583,9 +2584,8 @@ export default class DocumentClient extends Client {
 	}
 	/** what a blockedURI the browser reports for a URL of refusalURL's stands for, or null for another */
 	refusedURI(value: string): { url: string; blocked: string } | null {
-		const host = /^[a-z]+:\/\/([^/:]+\.refused\.invalid)(?:[:/]|$)/.exec(
-			value,
-		)?.[1];
+		if (!value.includes('.refused.invalid')) return null;
+		const host = REFUSED_URI_RE.exec(value)?.[1];
 		if (!host) return null;
 		const known = this.refusals.get(host);
 		if (known !== undefined) return known;
