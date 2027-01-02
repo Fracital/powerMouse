@@ -1191,7 +1191,10 @@ export class LoopbackRouter {
 		const headers: Record<string, string> = { ...req.headers };
 		let hasHost = false;
 		for (const k in headers) {
-			if (k.length === 4 && k.toLowerCase() === 'host') {
+			if (
+				k.length === 4 &&
+				(k === 'host' || k === 'Host' || k.toLowerCase() === 'host')
+			) {
 				hasHost = true;
 				break;
 			}

@@ -367,14 +367,16 @@ function siteOf(
 	initiator: string,
 	url: string,
 ): 'same-origin' | 'same-site' | 'cross-site' {
+	if (!initiator || !url) return 'cross-site';
 	if (isCanonicalSameOrigin(initiator, url)) return 'same-origin';
 	try {
 		const from = new URL(initiator);
 		const to = new URL(url);
 		// schemeful same-site: ws is http, wss is https
-		for (const u of [from, to])
-			if (u.protocol === 'ws:') u.protocol = 'http:';
-			else if (u.protocol === 'wss:') u.protocol = 'https:';
+		if (from.protocol === 'ws:') from.protocol = 'http:';
+		else if (from.protocol === 'wss:') from.protocol = 'https:';
+		if (to.protocol === 'ws:') to.protocol = 'http:';
+		else if (to.protocol === 'wss:') to.protocol = 'https:';
 		return siteBetween(from, to);
 	} catch (error) {
 		return 'cross-site';
@@ -3521,6 +3523,7 @@ export function isHttpOrHttpsUrl(raw: string): boolean {
 			}
 		}
 	}
+	if (!raw || raw.indexOf(':') === -1) return false;
 	try {
 		const proto = new URL(raw).protocol;
 		return proto === 'http:' || proto === 'https:';
