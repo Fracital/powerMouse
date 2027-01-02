@@ -642,7 +642,9 @@ export class VirtualAudioParam {
 						return ev.value;
 					}
 					const ratio = Math.max(0, Math.min(1, (time - currentTime) / span));
-					return this.#clamp(current * Math.pow(ev.value / current, ratio));
+					return this.#clamp(
+						current * Math.exp(ratio * Math.log(ev.value / current)),
+					);
 				}
 				current = ev.value;
 				currentTime = ev.time;
@@ -2901,7 +2903,8 @@ function computeBiquadCoeffs(
 	const safeQ = Number.isFinite(q) ? Math.max(1e-4, q) : 1e-4;
 	const alpha = sinW0 / (2 * safeQ);
 	const safeGainDb = Number.isFinite(gainDb) ? gainDb : 0;
-	const a = Math.pow(10, safeGainDb / 40);
+	const a =
+		safeGainDb === 0 ? 1 : Math.exp(safeGainDb * (Math.LN10 / 40));
 
 	let b0 = 1;
 	let b1 = 0;
