@@ -450,14 +450,20 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 			constructor(type: string, init: Record<string, unknown> | null = {}) {
 				const opts = init ?? {};
 				super(type, opts);
+				const rawPorts = opts.ports as MessagePort[] | undefined;
+				const ports = !rawPorts
+					? []
+					: Array.isArray(rawPorts)
+						? rawPorts.length
+							? rawPorts.slice()
+							: []
+						: [...rawPorts];
 				messages.set(this, {
 					data: opts.data ?? null,
 					origin: String(opts.origin ?? ''),
 					lastEventId: String(opts.lastEventId ?? ''),
 					source: opts.source ?? null,
-					ports: global.Object.freeze([
-						...((opts.ports as MessagePort[]) ?? []),
-					]),
+					ports: global.Object.freeze(ports),
 				});
 			}
 			get data() {
