@@ -19,6 +19,14 @@ import { StompRealm, type StompRealmOptions } from './StompRealm';
 // Shared helpers: DOMException, cloning, origin normalization, EventTarget
 // ---------------------------------------------------------------------------
 
+function serializeIdList(ids: readonly number[]): string {
+	const n = ids.length;
+	if (n === 1) return `[${ids[0]}]`;
+	let out = `[${ids[0]}`;
+	for (let i = 1; i < n; i++) out += `,${ids[i]}`;
+	return `${out}]`;
+}
+
 function toStringArray(arr: readonly unknown[]): string[] {
 	const n = arr.length;
 	if (n === 0) return [];
@@ -6059,12 +6067,20 @@ const WORKER_REALM_BOOTSTRAP = `
 					onPortPostMessage(
 						id,
 						msgCodec.encode(item.data, realmExternalTable),
-						childIds.length > 0 ? JSON.stringify(childIds) : '',
+						childIds.length > 0 ? serializeIdList(childIds) : '',
 					);
 				}
 			});
 		}
 		return id;
+	}
+
+	function serializeIdList(ids) {
+		const n = ids.length;
+		if (n === 1) return '[' + ids[0] + ']';
+		let out = '[' + ids[0];
+		for (let i = 1; i < n; i++) out += ',' + ids[i];
+		return out + ']';
 	}
 
 	const realmExternalTable = {
@@ -6105,7 +6121,7 @@ const WORKER_REALM_BOOTSTRAP = `
 			if (typeof id === 'number') portIds.push(id);
 		}
 		const serialized = msgCodec.encode(data, realmExternalTable);
-		onPostMessage(serialized, portIds.length > 0 ? JSON.stringify(portIds) : '');
+		onPostMessage(serialized, portIds.length > 0 ? serializeIdList(portIds) : '');
 	};
 	self.close = function close() {
 		onClose();
@@ -6310,7 +6326,7 @@ const WORKER_REALM_BOOTSTRAP = `
 			onPortPostMessage(
 				state.bridgeId,
 				serialized,
-				portIds.length > 0 ? JSON.stringify(portIds) : '',
+				portIds.length > 0 ? serializeIdList(portIds) : '',
 			);
 			return;
 		}
@@ -6693,7 +6709,7 @@ export class VirtualWorker extends VirtualEventTarget {
 					1,
 					id,
 					serialized,
-					childIds.length > 0 ? JSON.stringify(childIds) : '',
+					childIds.length > 0 ? serializeIdList(childIds) : '',
 				);
 			} catch (err) {
 				this.#emitError(err);
@@ -6750,7 +6766,7 @@ export class VirtualWorker extends VirtualEventTarget {
 					1,
 					id,
 					serialized,
-					childIds.length > 0 ? JSON.stringify(childIds) : '',
+					childIds.length > 0 ? serializeIdList(childIds) : '',
 				);
 			} catch (err) {
 				this.#emitError(err);
@@ -6804,7 +6820,7 @@ export class VirtualWorker extends VirtualEventTarget {
 						0,
 						0,
 						serialized,
-						portIds.length > 0 ? JSON.stringify(portIds) : '',
+						portIds.length > 0 ? serializeIdList(portIds) : '',
 					);
 				} catch (err) {
 					this.#emitError(err);

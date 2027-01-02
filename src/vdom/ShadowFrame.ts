@@ -97,6 +97,57 @@ import {
 
 const EMPTY_BYTES = new Uint8Array(0);
 
+function upperMethod(m: string | undefined): string {
+	if (m === undefined) return 'GET';
+	if (
+		m === 'GET' ||
+		m === 'POST' ||
+		m === 'HEAD' ||
+		m === 'PUT' ||
+		m === 'DELETE' ||
+		m === 'OPTIONS' ||
+		m === 'PATCH'
+	)
+		return m;
+	if (m === 'get') return 'GET';
+	if (m === 'post') return 'POST';
+	if (m === 'head') return 'HEAD';
+	return m.toUpperCase();
+}
+
+function isGetMethod(m: string): boolean {
+	if (m === 'GET') return true;
+	if (m.length !== 3) return false;
+	return (
+		(m.charCodeAt(0) | 32) === 103 &&
+		(m.charCodeAt(1) | 32) === 101 &&
+		(m.charCodeAt(2) | 32) === 116
+	);
+}
+
+function isPostMethod(m: string): boolean {
+	if (m === 'POST') return true;
+	if (m.length !== 4) return false;
+	return (
+		(m.charCodeAt(0) | 32) === 112 &&
+		(m.charCodeAt(1) | 32) === 111 &&
+		(m.charCodeAt(2) | 32) === 115 &&
+		(m.charCodeAt(3) | 32) === 116
+	);
+}
+
+function eqAsciiLower(a: string, lower: string): boolean {
+	if (a === lower) return true;
+	const len = lower.length;
+	if (a.length !== len) return false;
+	for (let i = 0; i < len; i++) {
+		const lc = lower.charCodeAt(i);
+		const ac = a.charCodeAt(i);
+		if (ac !== lc && !(lc >= 97 && lc <= 122 && (ac | 32) === lc)) return false;
+	}
+	return true;
+}
+
 function isHttpOrHttps(s: string): boolean {
 	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
 	if (
@@ -3905,7 +3956,7 @@ export class ShadowFrame {
 			const fetchInit: ShadowNavigateInit = init
 				? { ...init, signal: navSignal }
 				: { signal: navSignal };
-			const methodUpper = (fetchInit.method ?? 'GET').toUpperCase();
+			const methodUpper = upperMethod(fetchInit.method);
 			if (
 				this.edgeBundleClient &&
 				!this.edgeBundleClient.isBackedOff() &&
@@ -6013,7 +6064,7 @@ export class ShadowFrame {
 				: undefined;
 		if (!this.edgeBundleClient) return baseLoader;
 		return async (url: string, init) => {
-			const method = (init?.method ?? 'GET').toUpperCase();
+			const method = upperMethod(init?.method);
 			if (method === 'GET' && init?.body === undefined) {
 				const hit = await this.lookupEdgeBundleResource(url);
 				if (hit) {
@@ -6045,12 +6096,11 @@ export class ShadowFrame {
 			if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
 			const len = k.length;
 			if (len === 6) {
-				if (k === 'accept' || k.toLowerCase() === 'accept') continue;
+				if (eqAsciiLower(k, 'accept')) continue;
 			} else if (len === 7) {
-				if (k === 'referer' || k.toLowerCase() === 'referer') continue;
+				if (eqAsciiLower(k, 'referer')) continue;
 			} else if (len === 15) {
-				if (k === 'accept-language' || k.toLowerCase() === 'accept-language')
-					continue;
+				if (eqAsciiLower(k, 'accept-language')) continue;
 			}
 			return true;
 		}
@@ -6062,7 +6112,7 @@ export class ShadowFrame {
 		init?: Parameters<WorkerBinaryFetchFn>[1],
 	): Promise<WorkerBinaryFetchResult> {
 		const fetcher = this.fetchBinaryResource!;
-		const method = (init?.method ?? 'GET').toUpperCase();
+		const method = upperMethod(init?.method);
 		if (method !== 'GET' && method !== 'HEAD') {
 			return fetcher(url, init);
 		}
@@ -6163,7 +6213,7 @@ export class ShadowFrame {
 		): WorkerBinaryFetchFn => {
 			if (!this.edgeBundleClient || !checkPreloaded) return baseFn;
 			return async (url, init) => {
-				const method = (init?.method ?? 'GET').toUpperCase();
+				const method = upperMethod(init?.method);
 				if (method === 'GET' && init?.body === undefined) {
 					const hit = await this.lookupEdgeBundleResource(url);
 					if (hit) {
@@ -6227,7 +6277,7 @@ export class ShadowFrame {
 				) {
 					throw new TypeError(`Refused to fetch blocked URL: ${url}`);
 				}
-				const method = (init?.method ?? 'GET').toUpperCase();
+				const method = upperMethod(init?.method);
 				let body: BodyInit | undefined;
 				const rawBody = init?.body;
 				if (rawBody !== undefined && method !== 'GET' && method !== 'HEAD') {
@@ -6923,7 +6973,7 @@ export class ShadowFrame {
 							const childNodeId = matchedChild.nodeId;
 							const effectiveContentType =
 								contentType ??
-								(method.toUpperCase() === 'POST' && body !== undefined
+								(isPostMethod(method) && body !== undefined
 									? 'application/x-www-form-urlencoded'
 									: undefined);
 							const headers = effectiveContentType
@@ -6998,7 +7048,7 @@ export class ShadowFrame {
 					} else if (this.fetchHtml) {
 						const effectiveContentType =
 							contentType ??
-							(method.toUpperCase() === 'POST' && body !== undefined
+							(isPostMethod(method) && body !== undefined
 								? 'application/x-www-form-urlencoded'
 								: undefined);
 						const headers = effectiveContentType
@@ -7902,7 +7952,7 @@ export class ShadowFrame {
 			const hasCustomHeader = this.#hasCustomCoalesceHeader(headers);
 			const canCoalesceGet =
 				!wantStream &&
-				method.toUpperCase() === 'GET' &&
+				isGetMethod(method) &&
 				body === undefined &&
 				!hasCustomHeader;
 			const reqInit = {
@@ -8118,7 +8168,7 @@ export class ShadowFrame {
 				},
 			);
 		};
-		if (method.toUpperCase() === 'GET' && body === undefined) {
+		if (isGetMethod(method) && body === undefined) {
 			const preloaded = this.getPreloadedEdgeResource(parsedBinUrl.href);
 			if (preloaded) {
 				replyPreloadedBinary(preloaded, dispatchBinaryNetworkFetch);
@@ -8775,7 +8825,7 @@ export class ShadowFrame {
 					} else if (this.fetchHtml) {
 						const effectiveContentType =
 							contentType ??
-							(method.toUpperCase() === 'POST' && body !== undefined
+							(isPostMethod(method) && body !== undefined
 								? 'application/x-www-form-urlencoded'
 								: undefined);
 						const headers = effectiveContentType
@@ -8794,7 +8844,7 @@ export class ShadowFrame {
 				} else if (navUrl && isRemoteChildWorker) {
 					const effectiveContentType =
 						contentType ??
-						(method.toUpperCase() === 'POST' && body !== undefined
+						(isPostMethod(method) && body !== undefined
 							? 'application/x-www-form-urlencoded'
 							: undefined);
 					const headers = effectiveContentType
@@ -8821,7 +8871,7 @@ export class ShadowFrame {
 				} else if (navUrl && this.fetchHtml) {
 					const effectiveContentType =
 						contentType ??
-						(method.toUpperCase() === 'POST' && body !== undefined
+						(isPostMethod(method) && body !== undefined
 							? 'application/x-www-form-urlencoded'
 							: undefined);
 					const headers = effectiveContentType

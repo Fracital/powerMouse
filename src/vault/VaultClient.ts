@@ -408,9 +408,17 @@ export class VaultClient {
 				: 0;
 		}
 		if (patch.neverSaveHosts !== undefined) {
-			this.#settings.neverSaveHosts = Array.from(
-				new Set(patch.neverSaveHosts.map(extractHost).filter(Boolean)),
-			);
+			const seen = new Set<string>();
+			const out: string[] = [];
+			const list = patch.neverSaveHosts;
+			for (let i = 0; i < list.length; i++) {
+				const h = extractHost(list[i]);
+				if (h && !seen.has(h)) {
+					seen.add(h);
+					out.push(h);
+				}
+			}
+			this.#settings.neverSaveHosts = out;
 		}
 		if (patch.serverUrl !== undefined) {
 			this.#serverUrl = normalizeServerUrl(patch.serverUrl);

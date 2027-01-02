@@ -2224,6 +2224,16 @@ function jitScopeHas(scope: JitScope, name: string): boolean {
 	return false;
 }
 
+function quoteJitStr(s: string): string {
+	for (let i = 0; i < s.length; i++) {
+		const ch = s.charCodeAt(i);
+		if (ch === 34 || ch === 92 || ch < 32 || (ch >= 0xd800 && ch <= 0xdfff)) {
+			return JSON.stringify(s);
+		}
+	}
+	return `"${s}"`;
+}
+
 function emitJitExpr(expr: Expr, locals: JitScope): string {
 	switch (expr.type) {
 		case 'Literal': {
@@ -2236,6 +2246,7 @@ function emitJitExpr(expr: Expr, locals: JitScope): string {
 				if (v === -Infinity) return '(-Infinity)';
 				return String(v);
 			}
+			if (typeof v === 'string') return quoteJitStr(v);
 			return JSON.stringify(v);
 		}
 		case 'Ident':
@@ -2284,9 +2295,9 @@ function emitJitExpr(expr: Expr, locals: JitScope): string {
 		case 'Object': {
 			const props = expr.props;
 			if (props.length === 0) return '({})';
-			let pStr = `${JSON.stringify(props[0].key)}: ${emitJitExpr(props[0].value, locals)}`;
+			let pStr = `${quoteJitStr(props[0].key)}: ${emitJitExpr(props[0].value, locals)}`;
 			for (let i = 1; i < props.length; i++) {
-				pStr += `, ${JSON.stringify(props[i].key)}: ${emitJitExpr(props[i].value, locals)}`;
+				pStr += `, ${quoteJitStr(props[i].key)}: ${emitJitExpr(props[i].value, locals)}`;
 			}
 			return `({${pStr}})`;
 		}

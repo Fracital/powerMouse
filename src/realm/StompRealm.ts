@@ -154,6 +154,16 @@ export function tryGetNodeVM(): NodeVMLike | null {
 /** Fast deterministic 64-bit FNV-1a hex content hash (zero crypto/WASM overhead). */
 const HASH_HEX = '0123456789abcdef';
 
+function quoteJsonStr(s: string): string {
+	for (let i = 0; i < s.length; i++) {
+		const ch = s.charCodeAt(i);
+		if (ch === 34 || ch === 92 || ch < 32 || (ch >= 0xd800 && ch <= 0xdfff)) {
+			return JSON.stringify(s);
+		}
+	}
+	return `"${s}"`;
+}
+
 function hex32Pair(h1: number, h2: number): string {
 	const a = h1 >>> 0;
 	const b = h2 >>> 0;
@@ -4574,7 +4584,7 @@ function parseModuleExports(source: string): {
 				(_m, lead: string, ns: string, _q: string, spec: string) => {
 					const idx = reexports.length;
 					reexports.push({ specifier: spec, kind: 'namespace', namespaceName: ns });
-					return `${lead}__stomp_exports__[${JSON.stringify(ns)}] = __stomp_reexports__[${idx}];`;
+					return `${lead}__stomp_exports__[${quoteJsonStr(ns)}] = __stomp_reexports__[${idx}];`;
 				},
 			);
 
@@ -4707,7 +4717,7 @@ function parseModuleExports(source: string): {
 	for (let i = 0; i < exportedNames.length; i++) {
 		const { local, exported } = exportedNames[i];
 		if (i > 0) assignments += '\n';
-		assignments += `__stomp_exports__[${JSON.stringify(exported)}] = ${local};`;
+		assignments += `__stomp_exports__[${quoteJsonStr(exported)}] = ${local};`;
 	}
 
 	if (reexports.length > 0) {
