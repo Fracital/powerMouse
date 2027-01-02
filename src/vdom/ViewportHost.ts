@@ -4250,7 +4250,7 @@ export class ViewportHost {
 		this.lastLayoutMetrics.clear();
 		this.appendListPool.length = 0;
 
-		for (const overlay of Array.from(this.hostOverlays.values())) {
+		for (const overlay of this.hostOverlays.values()) {
 			try {
 				overlay.dispose();
 			} catch {
@@ -11354,10 +11354,12 @@ export class ViewportHost {
 	}
 
 	private cleanupAudioContexts(): void {
-		for (const ctxId of Array.from(this.audioContexts.keys())) {
-			this.cleanupHostAudioContext(ctxId);
+		if (this.audioContexts.size > 0) {
+			for (const ctxId of Array.from(this.audioContexts.keys())) {
+				this.cleanupHostAudioContext(ctxId);
+			}
+			this.audioContexts.clear();
 		}
-		this.audioContexts.clear();
 	}
 
 	private applyHostAudioParam(
@@ -14410,7 +14412,7 @@ export class ViewportHost {
 		this.lastLayoutMetrics.clear();
 		this.appendListPool.length = 0;
 
-		for (const overlay of Array.from(this.hostOverlays.values())) {
+		for (const overlay of this.hostOverlays.values()) {
 			try {
 				overlay.dispose();
 			} catch {

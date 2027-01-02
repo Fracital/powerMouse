@@ -777,6 +777,7 @@ export class WidgetPostMessageRelay {
 	}
 
 	disposePeer(direction: WidgetBridgeDirection, nodeId: number): void {
+		if (this.portsById.size === 0) return;
 		const peerKey = `${direction}:${nodeId}`;
 		for (const rec of Array.from(this.portsById.values())) {
 			if (rec.peerKey === peerKey) {
@@ -788,10 +789,12 @@ export class WidgetPostMessageRelay {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
-		for (const rec of Array.from(this.portsById.values())) {
-			this.closeBridgedPort(rec, false);
+		if (this.portsById.size > 0) {
+			for (const rec of Array.from(this.portsById.values())) {
+				this.closeBridgedPort(rec, false);
+			}
+			this.portsById.clear();
 		}
-		this.portsById.clear();
 	}
 
 	private registerOutboundPorts(

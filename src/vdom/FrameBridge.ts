@@ -552,10 +552,12 @@ export class FrameMessageRouter {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
-		for (const peerId of Array.from(this.ports.keys())) {
-			this.detachPort(peerId);
+		if (this.ports.size > 0) {
+			for (const peerId of Array.from(this.ports.keys())) {
+				this.detachPort(peerId);
+			}
+			this.ports.clear();
 		}
-		this.ports.clear();
 		this.listeners.clear();
 	}
 }

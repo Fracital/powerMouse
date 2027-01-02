@@ -2399,13 +2399,14 @@ export class ExtensionHub {
 					pinned: ext.info.pinned,
 					...(await this.actionState(ext.info.id, tabId)),
 				});
-		const order = (row: ExtensionAction) =>
-			this.#extensions.get(row.id)?.info.pinOrder ?? Infinity;
-		return rows.sort(
-			(a, b) =>
-				order(a) - order(b) ||
-				a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
-		);
+		return rows
+			.map((row) => ({
+				row,
+				order: this.#extensions.get(row.id)?.info.pinOrder ?? Infinity,
+				lower: row.name.toLowerCase(),
+			}))
+			.sort((a, b) => a.order - b.order || a.lower.localeCompare(b.lower))
+			.map((entry) => entry.row);
 	}
 
 	/** grant the extension the tab (activeTab, its withheld sites): its waiting scripts run */

@@ -368,7 +368,9 @@ async function createMemoryDB<T>(
 				return s.autoIncrement;
 			},
 			get indexNames() {
-				return makeDOMStringList(Array.from(s.indexes.keys()));
+				return makeDOMStringList(
+					s.indexes.size === 0 ? [] : Array.from(s.indexes.keys()),
+				);
 			},
 			createIndex(
 				name: string,
@@ -478,7 +480,9 @@ async function createMemoryDB<T>(
 			return version;
 		},
 		get objectStoreNames() {
-			return makeDOMStringList(Array.from(stores.keys()));
+			return makeDOMStringList(
+				stores.size === 0 ? [] : Array.from(stores.keys()),
+			);
 		},
 		createObjectStore(name: string, options?: IDBObjectStoreParameters) {
 			stores.set(name, {

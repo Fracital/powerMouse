@@ -410,12 +410,21 @@ function stripTagAttr(attrs: string, targetLower: string): string {
 		return attrs;
 	}
 	RE_ATTR.lastIndex = 0;
-	return attrs.replace(RE_ATTR, (full, name: string) =>
-		name.length === targetLower.length &&
-		(name === targetLower || name.toLowerCase() === targetLower)
-			? ''
-			: full,
-	);
+	let out = '';
+	let last = 0;
+	let m: RegExpExecArray | null;
+	const targetLen = targetLower.length;
+	while ((m = RE_ATTR.exec(attrs)) !== null) {
+		const name = m[1];
+		if (
+			name.length === targetLen &&
+			(name === targetLower || name.toLowerCase() === targetLower)
+		) {
+			out += attrs.slice(last, m.index);
+			last = m.index + m[0].length;
+		}
+	}
+	return last === 0 ? attrs : out + attrs.slice(last);
 }
 
 const HEX_LUT = Array.from({ length: 256 }, (_, i) =>

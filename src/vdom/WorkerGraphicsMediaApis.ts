@@ -6730,7 +6730,9 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 	}
 
 	async getRegistrations(): Promise<VirtualServiceWorkerRegistration[]> {
-		return Array.from(this._registrations.values());
+		return this._registrations.size === 0
+			? []
+			: Array.from(this._registrations.values());
 	}
 
 	startMessages(): void {

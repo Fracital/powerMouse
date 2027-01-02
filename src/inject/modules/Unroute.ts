@@ -180,7 +180,6 @@ export function computedURL(client: Client, text: string): string | null {
 // a stack frame carries `:line:column` after the script URL
 const LINE_COLUMN = /(?::\d+){1,2}$/;
 // a frame's location always has both, the last two
-const FRAME_LINE_COLUMN = /:\d+:\d+$/;
 // a frame line of V8's stack (`    at f (url:1:2)`, `    at url:1:2`)
 const FRAME_LINE = /^\s*at\s/;
 
@@ -298,9 +297,64 @@ export function unrouteText(
 				? entry.routedRe
 				: entry.linkRe;
 	return text.replace(pattern, (match, offset: number, whole: string) => {
-		const line = whole.slice(whole.lastIndexOf('\n', offset - 1) + 1, offset);
-		const inFrame = frame || FRAME_LINE.test(line) || whole[offset - 1] === '@';
-		const suffix = inFrame ? (FRAME_LINE_COLUMN.exec(match)?.[0] ?? '') : '';
+		let inFrame = frame || (offset > 0 && whole.charCodeAt(offset - 1) === 64);
+		if (!inFrame) {
+			let pos = whole.lastIndexOf('\n', offset - 1) + 1;
+			let nonAscii = false;
+			while (pos < offset) {
+				const c = whole.charCodeAt(pos);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 11
+				) {
+					pos++;
+				} else {
+					if (c >= 128) nonAscii = true;
+					break;
+				}
+			}
+			if (nonAscii) {
+				inFrame = FRAME_LINE.test(whole.slice(pos, offset));
+			} else if (
+				pos + 3 <= offset &&
+				whole.charCodeAt(pos) === 97 &&
+				whole.charCodeAt(pos + 1) === 116
+			) {
+				const after = whole.charCodeAt(pos + 2);
+				inFrame =
+					after === 32 ||
+					after === 9 ||
+					after === 10 ||
+					after === 13 ||
+					after === 12 ||
+					after === 11 ||
+					(after >= 128 && FRAME_LINE.test(whole.slice(pos, offset)));
+			}
+		}
+		let suffix = '';
+		if (inFrame) {
+			let i = match.length - 1;
+			while (i >= 0) {
+				const c = match.charCodeAt(i);
+				if (c < 48 || c > 57) break;
+				i--;
+			}
+			if (i < match.length - 1 && i >= 2 && match.charCodeAt(i) === 58) {
+				let j = i - 1;
+				while (j >= 0) {
+					const c = match.charCodeAt(j);
+					if (c < 48 || c > 57) break;
+					j--;
+				}
+				if (j < i - 1 && j >= 0 && match.charCodeAt(j) === 58) {
+					suffix = match.slice(j);
+				}
+			}
+		}
 		const url = match.slice(0, match.length - suffix.length);
 		const real = unrouteURL(client, url);
 		if (real !== null && real !== url) return real + suffix;

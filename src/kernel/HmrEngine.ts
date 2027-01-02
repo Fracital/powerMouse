@@ -537,7 +537,7 @@ export class HmrEngine implements KernelSubsystem {
 
 	/** Returns all registered module IDs. */
 	listModules(): string[] {
-		return Array.from(this.#modules.keys());
+		return this.#modules.size === 0 ? [] : Array.from(this.#modules.keys());
 	}
 
 	/**

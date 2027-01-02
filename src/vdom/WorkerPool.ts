@@ -1681,11 +1681,15 @@ export class WorkerPool {
 		this.disposed = true;
 		this.standbyTargetCount = 0;
 		this.unregisterOomReclaimer();
-		for (const channelId of Array.from(this.channels.keys())) {
-			this.disconnectChannel(channelId);
+		if (this.channels.size > 0) {
+			for (const channelId of Array.from(this.channels.keys())) {
+				this.disconnectChannel(channelId);
+			}
 		}
-		for (const tabId of Array.from(this.tabs.keys())) {
-			this.release(tabId);
+		if (this.tabs.size > 0) {
+			for (const tabId of Array.from(this.tabs.keys())) {
+				this.release(tabId);
+			}
 		}
 		for (const slot of this.slots.values()) {
 			this.clearSlotIdleTimer(slot);

@@ -238,7 +238,9 @@ export class StompKernel {
 
 	/** Lists all registered subsystem names. */
 	listSubsystems(): string[] {
-		return Array.from(this.#subsystems.keys());
+		return this.#subsystems.size === 0
+			? []
+			: Array.from(this.#subsystems.keys());
 	}
 
 	/** Returns runtime stats without mutating kernel state. */
