@@ -3327,9 +3327,12 @@ export function installWorkerPlatformApis(
 			disposed = true;
 
 			if (activeWorkers) {
-				for (const worker of Array.from(activeWorkers)) {
+				const workers = new Array<(typeof activeWorkers extends Set<infer T> ? T : never)>(activeWorkers.size);
+				let idx = 0;
+				for (const worker of activeWorkers) workers[idx++] = worker;
+				for (let i = 0; i < workers.length; i++) {
 					try {
-						worker.terminate();
+						workers[i].terminate();
 					} catch {
 						// Ignore worker termination errors during teardown.
 					}
@@ -3348,9 +3351,12 @@ export function installWorkerPlatformApis(
 			}
 
 			if (activeAudioContexts) {
-				for (const ctx of Array.from(activeAudioContexts)) {
+				const ctxs = new Array<(typeof activeAudioContexts extends Set<infer T> ? T : never)>(activeAudioContexts.size);
+				let idx = 0;
+				for (const ctx of activeAudioContexts) ctxs[idx++] = ctx;
+				for (let i = 0; i < ctxs.length; i++) {
 					try {
-						const result = ctx.close();
+						const result = ctxs[i].close();
 						if (result && typeof result.catch === 'function') {
 							result.catch(() => {});
 						}
@@ -3363,9 +3369,12 @@ export function installWorkerPlatformApis(
 			}
 
 			if (activePeerConnections) {
-				for (const pc of Array.from(activePeerConnections)) {
+				const pcs = new Array<(typeof activePeerConnections extends Set<infer T> ? T : never)>(activePeerConnections.size);
+				let idx = 0;
+				for (const pc of activePeerConnections) pcs[idx++] = pc;
+				for (let i = 0; i < pcs.length; i++) {
 					try {
-						pc.close();
+						pcs[i].close();
 					} catch {
 						// Ignore peer connection close errors during teardown.
 					}

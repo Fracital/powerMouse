@@ -391,8 +391,15 @@ export class FrameMessageRouter {
 				const single = this.listeners.values().next().value;
 				if (single) single(event);
 			} else if (listenerCount > 1) {
-				for (const listener of Array.from(this.listeners)) {
-					listener(event);
+				const snapshot = new Array<(event: FramePostMessageEvent) => void>(
+					listenerCount,
+				);
+				let idx = 0;
+				for (const listener of this.listeners) {
+					snapshot[idx++] = listener;
+				}
+				for (let i = 0; i < snapshot.length; i++) {
+					snapshot[i](event);
 				}
 			}
 		};

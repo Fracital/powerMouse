@@ -237,9 +237,14 @@ export class ServerWorkerHost {
 			if (entry.terminated) return;
 			const set = listeners.get(type);
 			if (!set || set.size === 0) return;
-			for (const listener of Array.from(set)) {
+			const snapshot = new Array<(event: unknown) => void>(set.size);
+			let idx = 0;
+			for (const listener of set) {
+				snapshot[idx++] = listener;
+			}
+			for (let i = 0; i < snapshot.length; i++) {
 				try {
-					listener(event);
+					snapshot[i](event);
 				} catch (err) {
 					reportError(err);
 				}

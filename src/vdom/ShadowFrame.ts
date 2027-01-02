@@ -5523,9 +5523,13 @@ export class ShadowFrame {
 		if (targetHref !== undefined && !cancelAll) {
 			const set = this.activeManifestWaiters.get(targetHref);
 			if (!set || set.size === 0) return;
-			const waiters = Array.from(set);
-			for (const wake of waiters) {
-				wake(false);
+			const waiters = new Array<(cancel?: boolean) => void>(set.size);
+			let idx = 0;
+			for (const wake of set) {
+				waiters[idx++] = wake;
+			}
+			for (let i = 0; i < waiters.length; i++) {
+				waiters[i](false);
 			}
 			return;
 		}

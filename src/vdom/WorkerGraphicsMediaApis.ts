@@ -7664,14 +7664,19 @@ export function installWorkerGraphicsMediaApis(
 				pending.resolve(null);
 			}
 			pendingAudioDecodes.clear();
-			for (const ctx of Array.from(activeAudioContexts)) {
-				try {
-					const result = ctx.close();
-					if (result && typeof result.catch === 'function') {
-						result.catch(() => {});
+			if (activeAudioContexts.size > 0) {
+				const ctxs = new Array<(typeof activeAudioContexts extends Set<infer T> ? T : never)>(activeAudioContexts.size);
+				let idx = 0;
+				for (const ctx of activeAudioContexts) ctxs[idx++] = ctx;
+				for (let i = 0; i < ctxs.length; i++) {
+					try {
+						const result = ctxs[i].close();
+						if (result && typeof result.catch === 'function') {
+							result.catch(() => {});
+						}
+					} catch {
+						// Ignore audio context close errors during teardown.
 					}
-				} catch {
-					// Ignore audio context close errors during teardown.
 				}
 			}
 			activeAudioContexts.clear();
@@ -7693,11 +7698,16 @@ export function installWorkerGraphicsMediaApis(
 				}
 			}
 			activeMediaSources.clear();
-			for (const es of Array.from(activeEventSources)) {
-				try {
-					es.close();
-				} catch {
-					// Ignore errors during teardown.
+			if (activeEventSources.size > 0) {
+				const sources = new Array<(typeof activeEventSources extends Set<infer T> ? T : never)>(activeEventSources.size);
+				let idx = 0;
+				for (const es of activeEventSources) sources[idx++] = es;
+				for (let i = 0; i < sources.length; i++) {
+					try {
+						sources[i].close();
+					} catch {
+						// Ignore errors during teardown.
+					}
 				}
 			}
 			activeEventSources.clear();

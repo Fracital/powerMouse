@@ -63,7 +63,7 @@ function resolveScopedCssWasmUrls(explicitUrl?: string): string[] {
 	const addRelativeTo = (base: string) => {
 		if (
 			!base ||
-			(!base.startsWith('http://') && !base.startsWith('https://'))
+			(!base.startsWith('https://') && !base.startsWith('http://'))
 		) {
 			return;
 		}
