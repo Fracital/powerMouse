@@ -808,10 +808,8 @@ export class VideoSender {
 				height,
 				bitrate: this.#bitrate(layer, width * height),
 				latencyMode: 'realtime',
-				...(codec.startsWith('avc1.')
-					? { avc: { format: 'annexb' as const } }
-					: {}),
 			};
+			if (codec.startsWith('avc1.')) config.avc = { format: 'annexb' };
 			if (layers > 1) config.scalabilityMode = `L1T${layers}`;
 			encoder.configure(config);
 			layer.temporal = layers;

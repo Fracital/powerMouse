@@ -708,15 +708,20 @@ export class Connection {
 		this.#sessionId = String(
 			BigInt.asUintN(63, crypto.getRandomValues(new BigUint64Array(1))[0]),
 		);
-		const base = {
-			// relay only: the stack has no socket of its own to send from
-			...(config.iceTransportPolicy === 'relay' ? {} : { local: this.#local }),
+		const base: {
+			cert: string;
+			key: string;
+			bwe: number;
+			local?: string;
+		} = {
 			cert: hex(certificate.certificate),
 			key: hex(certificate.privateKey),
 			// send-side bandwidth estimation from Chrome's start bitrate,
 			// which the video encoders follow
 			bwe: START_BITRATE,
 		};
+		// relay only: the stack has no socket of its own to send from
+		if (config.iceTransportPolicy !== 'relay') base.local = this.#local;
 		// with the browser's own codecs and header extensions; a list the
 		// stack cannot read leaves it with its own
 		this.#id = stack.create({ ...base, ...formats });
@@ -1125,15 +1130,20 @@ export class Connection {
 		const fmtp = all(model!.attributes, 'fmtp').find((value) =>
 			value.startsWith(`${pt} `),
 		);
-		return {
+		const out: {
+			payloadType: number;
+			mimeType: string;
+			clockRate: number;
+			channels?: number;
+			sdpFmtpLine?: string;
+		} = {
 			payloadType: pt,
 			mimeType: `${kind}/${name}`,
 			clockRate: Number(clock),
-			...(kind === 'audio' && { channels: Number(channels || 1) }),
-			...(fmtp !== undefined && {
-				sdpFmtpLine: fmtp.slice(fmtp.indexOf(' ') + 1),
-			}),
 		};
+		if (kind === 'audio') out.channels = Number(channels || 1);
+		if (fmtp !== undefined) out.sdpFmtpLine = fmtp.slice(fmtp.indexOf(' ') + 1);
+		return out;
 	}
 
 	/**

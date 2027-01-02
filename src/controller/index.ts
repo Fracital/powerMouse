@@ -6584,7 +6584,10 @@ export class StompController extends EventTarget {
 		const origin = routedOrigin(routed);
 		if (origin !== location.origin && this.#sites?.has(origin))
 			return this.#sites.navigation(origin, { op: 'stop', routed, early });
-		await this.#call('stopNavigation', { routed, ...(early && { early }) });
+		await this.#call(
+			'stopNavigation',
+			early ? { routed, early } : { routed },
+		);
 	}
 	/** @internal a frame is sent to the route `routed` again: the worker drops it no longer (stopNavigation `early`) */
 	async navigationSent(routed: string): Promise<void> {
@@ -11070,10 +11073,9 @@ export class Frame extends EventTarget {
 			asked.push(
 				this.#ask(
 					run,
-					{
-						kind: 'stop',
-						...(sent && sentFrom === run.origin && { routed: sent }),
-					},
+					sent && sentFrom === run.origin
+						? { kind: 'stop', routed: sent }
+						: { kind: 'stop' },
 					false,
 				),
 			);
