@@ -142,7 +142,12 @@ export function fitHeaders(
 			if (
 				name === 'Cookie' ||
 				name === 'cookie' ||
-				name.toLowerCase() === 'cookie'
+				((name.charCodeAt(0) | 32) === 99 &&
+					(name.charCodeAt(1) | 32) === 111 &&
+					(name.charCodeAt(2) | 32) === 111 &&
+					(name.charCodeAt(3) | 32) === 107 &&
+					(name.charCodeAt(4) | 32) === 105 &&
+					(name.charCodeAt(5) | 32) === 101)
 			) {
 				const text = cookieText(entry[1]);
 				out.push(text === entry[1] ? entry : [name, text]);

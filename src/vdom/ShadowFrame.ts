@@ -4812,7 +4812,13 @@ export class ShadowFrame {
 											(hk === 'location' ||
 												hk === 'Location' ||
 												((hk.charCodeAt(0) | 32) === 108 &&
-													hk.toLowerCase() === 'location')) &&
+													(hk.charCodeAt(1) | 32) === 111 &&
+													(hk.charCodeAt(2) | 32) === 99 &&
+													(hk.charCodeAt(3) | 32) === 97 &&
+													(hk.charCodeAt(4) | 32) === 116 &&
+													(hk.charCodeAt(5) | 32) === 105 &&
+													(hk.charCodeAt(6) | 32) === 111 &&
+													(hk.charCodeAt(7) | 32) === 110)) &&
 											hv
 										) {
 											redirectLocation = hv.trim();

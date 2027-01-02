@@ -213,11 +213,23 @@ pub fn generate_token() -> String {
     unsafe { String::from_utf8_unchecked(out.to_vec()) }
 }
 
+const LOWER_HEX_LUT: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = b'0';
+    while i <= b'9' {
+        t[i as usize] = true;
+        i += 1;
+    }
+    let mut i = b'a';
+    while i <= b'f' {
+        t[i as usize] = true;
+        i += 1;
+    }
+    t
+};
+
 pub fn is_valid_token(token: &str) -> bool {
-    token.len() == 32
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    token.len() == 32 && token.as_bytes().iter().all(|&b| LOWER_HEX_LUT[b as usize])
 }
 
 /// Pure-Rust SHA-1 (RFC 3174) for RFC 6455 `Sec-WebSocket-Accept` verification.
