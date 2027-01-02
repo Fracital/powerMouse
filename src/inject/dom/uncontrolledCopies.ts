@@ -376,7 +376,14 @@ export function uncontrolledCopies(ctx: CopyContext) {
 						? String.fromCodePoint(cp)
 						: '\ufffd';
 				at += hexLen;
-				if (at + 1 < len && isWsCode(text.charCodeAt(at + 1))) at++;
+				if (at + 1 < len && isWsCode(text.charCodeAt(at + 1))) {
+					at +=
+						text.charCodeAt(at + 1) === 13 &&
+						at + 2 < len &&
+						text.charCodeAt(at + 2) === 10
+							? 2
+							: 1;
+				}
 			} else if (at + 1 < len) {
 				named += text[++at];
 			}

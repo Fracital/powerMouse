@@ -2269,14 +2269,20 @@ export class StompController extends EventTarget {
 			} else this.serviceworker = given;
 			// a worker of another profile would keep this one's pages in its
 			// stores (it refuses the handshake too)
-			if (
-				this.serviceworker?.scriptURL &&
-				profileOfScript(new URL(this.serviceworker.scriptURL).search) !==
-					this.profile
-			)
-				throw new Error(
-					`The service worker is not of profile ${JSON.stringify(this.profile)}: register serviceWorker.js${this.profile ? `?profile=${this.profile}` : ''}`,
-				);
+			if (this.serviceworker?.scriptURL) {
+				const sUrl = this.serviceworker.scriptURL;
+				const q = sUrl.indexOf('?');
+				let search = '';
+				if (q !== -1) {
+					const h = sUrl.indexOf('#', q);
+					const end = h === -1 ? sUrl.length : h;
+					if (end > q + 1) search = sUrl.slice(q, end);
+				}
+				if (profileOfScript(search) !== this.profile)
+					throw new Error(
+						`The service worker is not of profile ${JSON.stringify(this.profile)}: register serviceWorker.js${this.profile ? `?profile=${this.profile}` : ''}`,
+					);
+			}
 		};
 		// register()'s promise, unawaited: what follows starts while the
 		// worker installs, and the first handshake waits for it (#hostReady)
@@ -10829,7 +10835,7 @@ export class Frame extends EventTarget {
 		this.#send(url);
 		win.location.replace(url);
 		await reported;
-		const landed = new URL(url).origin;
+		const landed = fastCanonicalOrigin(url) ?? new URL(url).origin;
 		if (landed !== location.origin) this.#bounced(landed);
 		return true;
 	}
@@ -11091,7 +11097,9 @@ export class Frame extends EventTarget {
 		for (const resolve of this.#awaitingReport) resolve();
 		this.#awaitingReport.clear();
 		const asked: Promise<unknown>[] = [];
-		const sentFrom = sent ? new URL(sent).origin : null;
+		const sentFrom = sent
+			? (fastCanonicalOrigin(sent) ?? new URL(sent).origin)
+			: null;
 		// (a navigation to a slot of the site pool is its worker's, which its
 		// agent reaches. The document's own stop ends a navigation this page
 		// sent a frame of its origin; one of a slot's document goes on)

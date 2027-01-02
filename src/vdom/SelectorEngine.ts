@@ -267,7 +267,12 @@ class SelectorParser {
 		if (this.pos < this.len) {
 			const ws = this.input.charCodeAt(this.pos);
 			if (ws === 32 || ws === 9 || ws === 10 || ws === 12 || ws === 13) {
-				this.pos++;
+				this.pos +=
+					ws === 13 &&
+					this.pos + 1 < this.len &&
+					this.input.charCodeAt(this.pos + 1) === 10
+						? 2
+						: 1;
 			}
 		}
 		if (cp === 0 || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) {

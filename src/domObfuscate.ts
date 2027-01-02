@@ -981,7 +981,7 @@ export function deobfuscateExportParts(value: string, key: string): string {
 	return out;
 }
 
-const RE_CSS_HEX_ESCAPE = /^[0-9a-fA-F]{1,6}[ \t\r\n\f]?/;
+const RE_CSS_HEX_ESCAPE = /^[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?/;
 
 /** Unescape a CSS identifier token into its raw string value. */
 function unescapeCSSIdent(raw: string): string {
@@ -1000,7 +1000,7 @@ function unescapeCSSIdent(raw: string): string {
 		if (hex) {
 			const cp = parseInt(hex[0], 16);
 			out +=
-				cp > 0 && cp <= 0x10ffff
+				cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
 					? String.fromCodePoint(cp)
 					: String.fromCharCode(0xfffd);
 			start = bs + 1 + hex[0].length;
@@ -1027,8 +1027,14 @@ function unescapeCSSString(raw: string): string {
 			start = raw.length;
 			break;
 		}
-		if (raw[bs + 1] === '\n') {
+		const next = raw[bs + 1];
+		if (next === '\n' || next === '\f') {
 			start = bs + 2;
+			bs = raw.indexOf('\\', start);
+			continue;
+		}
+		if (next === '\r') {
+			start = bs + (raw[bs + 2] === '\n' ? 3 : 2);
 			bs = raw.indexOf('\\', start);
 			continue;
 		}
@@ -1036,12 +1042,12 @@ function unescapeCSSString(raw: string): string {
 		if (hex) {
 			const cp = parseInt(hex[0], 16);
 			out +=
-				cp > 0 && cp <= 0x10ffff
+				cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
 					? String.fromCodePoint(cp)
 					: String.fromCharCode(0xfffd);
 			start = bs + 1 + hex[0].length;
 		} else {
-			out += raw[bs + 1]!;
+			out += next!;
 			start = bs + 2;
 		}
 		bs = raw.indexOf('\\', start);
@@ -1067,7 +1073,7 @@ function readCSSIdent(input: string, start: number): number {
 	while (i < input.length) {
 		const ch = input[i]!;
 		if (ch === '\\' && i + 1 < input.length) {
-			const hex = /^[0-9a-fA-F]{1,6}[ \t\r\n\f]?/.exec(input.slice(i + 1));
+			const hex = RE_CSS_HEX_ESCAPE.exec(input.slice(i + 1));
 			i += hex ? 1 + hex[0].length : 2;
 		} else if (isIdentChar(input.charCodeAt(i))) {
 			i++;

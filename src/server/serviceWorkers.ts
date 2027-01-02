@@ -566,6 +566,7 @@ export class ServiceWorkers {
 		let found: RegistrationRecord | null = null;
 		let origin = fastCanonicalOrigin(url);
 		if (origin === null) {
+			if (!url || url.indexOf(':') === -1) return null;
 			try {
 				origin = new URL(url).origin;
 			} catch (error) {
