@@ -63,7 +63,7 @@ pub fn totalmem() -> u64 {
 	if let Ok(content) = fs::read_to_string("/proc/meminfo") {
 		for line in content.lines() {
 			if let Some(rest) = line.strip_prefix("MemTotal:") {
-				if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+				if let Some(kb) = rest.split_ascii_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
 					return kb * 1024;
 				}
 			}
@@ -76,7 +76,7 @@ pub fn freemem() -> u64 {
 	if let Ok(content) = fs::read_to_string("/proc/meminfo") {
 		for line in content.lines() {
 			if let Some(rest) = line.strip_prefix("MemAvailable:") {
-				if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+				if let Some(kb) = rest.split_ascii_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
 					return kb * 1024;
 				}
 			}
@@ -87,7 +87,7 @@ pub fn freemem() -> u64 {
 
 pub fn uptime() -> f64 {
 	if let Ok(content) = fs::read_to_string("/proc/uptime") {
-		if let Some(first) = content.split_whitespace().next() {
+		if let Some(first) = content.split_ascii_whitespace().next() {
 			if let Ok(v) = first.parse::<f64>() {
 				return v;
 			}
@@ -99,7 +99,7 @@ pub fn uptime() -> f64 {
 pub fn loadavg() -> JsVal {
 	if let Ok(content) = fs::read_to_string("/proc/loadavg") {
 		let nums: Vec<JsVal> = content
-			.split_whitespace()
+			.split_ascii_whitespace()
 			.take(3)
 			.map(|s| JsVal::Number(s.parse::<f64>().unwrap_or(0.0)))
 			.collect();

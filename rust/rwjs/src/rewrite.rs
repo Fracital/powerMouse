@@ -248,19 +248,42 @@ fn target_freed(allocator: &Allocator, text: &str, start: usize, end: usize) -> 
 			copy[at + index] = *with.get(index).unwrap_or(&b' ');
 		}
 	};
+	let rb = rest.as_bytes();
+	let assign_op_len = match rb.first() {
+		Some(b'=') => Some(1),
+		Some(b'+' | b'-' | b'/' | b'%' | b'&' | b'|' | b'^') => {
+			(rb.get(1) == Some(&b'=')).then_some(2)
+		}
+		Some(b'*') => {
+			if rb.starts_with(b"**=") {
+				Some(3)
+			} else if rb.get(1) == Some(&b'=') {
+				Some(2)
+			} else {
+				None
+			}
+		}
+		Some(b'<') => rb.starts_with(b"<<=").then_some(3),
+		Some(b'>') => {
+			if rb.starts_with(b">>>=") {
+				Some(4)
+			} else if rb.starts_with(b">>=") {
+				Some(3)
+			} else {
+				None
+			}
+		}
+		_ => None,
+	};
 	if rest.starts_with("++") || rest.starts_with("--") {
 		blank(&mut copy, after, 2, b"");
-	} else if let Some(operator) = ["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^="]
-		.iter()
-		.filter(|operator| rest.starts_with(**operator))
-		.max_by_key(|operator| operator.len())
-	{
+	} else if let Some(op_len) = assign_op_len {
 		// (`==` and `=>` are no assignment, and `&&=`, `||=`, `??=` take no
 		// call: V8 refuses them)
-		if rest[operator.len()..].starts_with(['=', '>']) {
+		if matches!(rb.get(op_len), Some(b'=') | Some(b'>')) {
 			return None;
 		}
-		blank(&mut copy, after, operator.len(), b",");
+		blank(&mut copy, after, op_len, b",");
 	} else if (rest.starts_with("in") || rest.starts_with("of"))
 		&& !rest[2..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
 	{

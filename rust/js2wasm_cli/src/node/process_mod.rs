@@ -40,7 +40,7 @@ pub fn versions_object() -> JsVal {
 pub fn memory_usage() -> JsVal {
 	let mut rss_bytes: u64 = 0;
 	if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-		if let Some(pages) = statm.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()) {
+		if let Some(pages) = statm.split_ascii_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()) {
 			rss_bytes = pages * 4096;
 		}
 	}

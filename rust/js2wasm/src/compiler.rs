@@ -21904,17 +21904,38 @@ fn rewrite_annex_b_call_target(
 		scan = outer_start;
 	}
 	let rest = &text[after..];
+	let rb = rest.as_bytes();
+	let assign_op_len = match rb.first() {
+		Some(b'=') => Some(1),
+		Some(b'+' | b'-' | b'/' | b'%' | b'&' | b'|' | b'^') => {
+			(rb.get(1) == Some(&b'=')).then_some(2)
+		}
+		Some(b'*') => {
+			if rb.starts_with(b"**=") {
+				Some(3)
+			} else if rb.get(1) == Some(&b'=') {
+				Some(2)
+			} else {
+				None
+			}
+		}
+		Some(b'<') => rb.starts_with(b"<<=").then_some(3),
+		Some(b'>') => {
+			if rb.starts_with(b">>>=") {
+				Some(4)
+			} else if rb.starts_with(b">>=") {
+				Some(3)
+			} else {
+				None
+			}
+		}
+		_ => None,
+	};
 	let valid_annex_b = if rest.starts_with("++") || rest.starts_with("--") {
 		true
-	} else if let Some(operator) = [
-		"=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=",
-	]
-	.iter()
-	.filter(|operator| rest.starts_with(**operator))
-	.max_by_key(|operator| operator.len())
-	{
+	} else if let Some(op_len) = assign_op_len {
 		// `==`, `=>`, and logical assignment (`&&=`, `||=`, `??=`) are not valid Annex B targets.
-		!rest[operator.len()..].starts_with(['=', '>'])
+		!matches!(rb.get(op_len), Some(b'=') | Some(b'>'))
 	} else if (rest.starts_with("in") || rest.starts_with("of"))
 		&& !rest[2..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
 	{
