@@ -80,6 +80,7 @@ const textEncoder = new TextEncoder();
 
 function encodeAsciiOrUtf8(text: string): Uint8Array {
 	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
 	if (len <= 128) {
 		const out = new Uint8Array(len);
 		for (let i = 0; i < len; i++) {
@@ -398,7 +399,7 @@ export function encodePageBundleRequest(
 		req.body === undefined
 			? EMPTY_BYTES
 			: typeof req.body === 'string'
-				? textEncoder.encode(req.body)
+				? encodeAsciiOrUtf8(req.body)
 				: req.body;
 
 	const payloadLen =
@@ -583,7 +584,7 @@ export function encodeManifestPayload(urls: ReadonlyArray<string>): Uint8Array {
 		const norm = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
 		if (norm) out = out ? `${out}\n${norm}` : norm;
 	}
-	return textEncoder.encode(out);
+	return encodeAsciiOrUtf8(out);
 }
 
 /**
@@ -718,7 +719,9 @@ export function encodeWasmHeapPayload(
 	}> = [];
 	let listenersByteLen = 0;
 	for (const l of payload.listeners) {
-		const typeBytes = textEncoder.encode(l.eventType).subarray(0, 0xffff);
+		const rawType = encodeAsciiOrUtf8(l.eventType);
+		const typeBytes =
+			rawType.byteLength > 0xffff ? rawType.subarray(0, 0xffff) : rawType;
 		listenersByteLen += 4 + 4 + 2 + typeBytes.byteLength;
 		encodedListeners.push({
 			nodeId: l.nodeId >>> 0,

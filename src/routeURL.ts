@@ -875,8 +875,24 @@ export function createDataURI(data: DataURI) {
 		for (let i = 1; i < attrs.length; i++) header += `;${attrs[i]}`;
 	}
 	if (isBase64DataUri(data.attributes)) {
+		const raw = data.data;
+		const len = raw.length;
+		if (len === 0) return `data:${header},`;
+		if (len <= 128) {
+			const out = new Uint8Array(len);
+			let ascii = true;
+			for (let i = 0; i < len; i++) {
+				const c = raw.charCodeAt(i);
+				if (c >= 0x80) {
+					ascii = false;
+					break;
+				}
+				out[i] = c;
+			}
+			if (ascii) return `data:${header},${bytesToBase64(out)}`;
+		}
 		if (!sharedDataEncoder) sharedDataEncoder = new TextEncoder();
-		return `data:${header},${bytesToBase64(sharedDataEncoder.encode(data.data))}`;
+		return `data:${header},${bytesToBase64(sharedDataEncoder.encode(raw))}`;
 	}
 	return `data:${header},${encodeURIComponent(data.data)}`;
 }

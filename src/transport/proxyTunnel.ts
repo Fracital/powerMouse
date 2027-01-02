@@ -40,8 +40,10 @@ const MAX_WISP_DATA_CHUNK = 61440;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+const EMPTY_BYTES = new Uint8Array(0);
 function encodeAsciiOrUtf8(s: string): Uint8Array {
 	const len = s.length;
+	if (len === 0) return EMPTY_BYTES;
 	if (len > 128) return textEncoder.encode(s);
 	const out = new Uint8Array(len);
 	for (let i = 0; i < len; i++) {
@@ -53,7 +55,6 @@ function encodeAsciiOrUtf8(s: string): Uint8Array {
 }
 
 const ignore = () => {};
-const EMPTY_BYTES = new Uint8Array(0);
 const BAD_HOST_RE = /[\r\n\s]/;
 
 function isJsWs(c: number): boolean {
@@ -595,7 +596,7 @@ function parseIPv6(host: string): Uint8Array | null {
 }
 
 function base64Ascii(str: string): string {
-	return encodeBase64(textEncoder.encode(str));
+	return encodeBase64(encodeAsciiOrUtf8(str));
 }
 
 // ---------------------------------------------------------------------------
@@ -673,8 +674,8 @@ function createSocks5Handshake(
 	}
 
 	function buildAuthMsg(): Uint8Array {
-		const ub = textEncoder.encode(proxy.username ?? '');
-		const pb = textEncoder.encode(proxy.password ?? '');
+		const ub = encodeAsciiOrUtf8(proxy.username ?? '');
+		const pb = encodeAsciiOrUtf8(proxy.password ?? '');
 		if (ub.byteLength > 255 || pb.byteLength > 255)
 			throw new RangeError('SOCKS5 credentials too long');
 		const out = new Uint8Array(3 + ub.byteLength + pb.byteLength);
@@ -747,7 +748,7 @@ function createSocks4Handshake(
 	return {
 		initial() {
 			const ipv4 = parseIPv4(targetHost);
-			const userBytes = textEncoder.encode(proxy.username ?? '');
+			const userBytes = encodeAsciiOrUtf8(proxy.username ?? '');
 			if (ipv4) {
 				const out = new Uint8Array(8 + userBytes.byteLength + 1);
 				out[0] = 0x04;
