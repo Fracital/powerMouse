@@ -27920,4 +27920,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4135_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4135_4135;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4135:where(.x, .y) { accent-color: var(--ac-4135, auto); }",
+            "@media (hover: none) { .b4135 { background: url(\"https://cdn.example/4135.webp\"); } }",
+            "@keyframes kf4135 { from { translate: 0 0; } to { translate: 4px 8px; } }",
+            "@layer theme { .c4135::before { content: \"\\0550\\2ae0\"; } }",
+            "/* unclosed comment 4135",
+            ".eof4135 { background: url('eof4135",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4135-{i} {{ border: 1px solid #4135;")
+            } else {
+                format!("{r1} {r2} .w4135-{i} {{ color: inherit; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
