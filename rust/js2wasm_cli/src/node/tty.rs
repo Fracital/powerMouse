@@ -15,6 +15,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let fd = args.first().map(JsVal::as_i64).unwrap_or(-1) as i32;
 			Ok(JsVal::Bool(isatty(fd)))
 		}
-		other => Err(format!("TypeError: tty.{other} is not a function")),
+		other => Err(super::method_not_a_function("tty", other)),
 	}
 }

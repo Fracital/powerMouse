@@ -99,6 +99,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let code = args.first().map(JsVal::as_i64).unwrap_or(0) as i32;
 			Err(format!("__PROCESS_EXIT__:{code}"))
 		}
-		other => Err(format!("TypeError: process.{other} is not a function")),
+		other => Err(super::method_not_a_function("process", other)),
 	}
 }

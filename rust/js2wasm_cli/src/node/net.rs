@@ -26,6 +26,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"isIP" => Ok(JsVal::Number(is_ip(&s) as f64)),
 		"isIPv4" => Ok(JsVal::Bool(is_ipv4(&s))),
 		"isIPv6" => Ok(JsVal::Bool(is_ipv6(&s))),
-		other => Err(format!("TypeError: net.{other} is not a function")),
+		other => Err(super::method_not_a_function("net", other)),
 	}
 }

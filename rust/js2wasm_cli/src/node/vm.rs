@@ -529,6 +529,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			("USE_MAIN_CONTEXT_DEFAULT_LOADER", JsVal::Number(1.0)),
 			("DONT_CONTEXTIFY", JsVal::Number(2.0)),
 		])),
-		other => Err(format!("TypeError: vm.{other} is not a function")),
+		other => Err(super::method_not_a_function("vm", other)),
 	}
 }

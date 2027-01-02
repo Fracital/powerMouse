@@ -54,6 +54,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let _ = out.flush();
 			Ok(JsVal::Bool(true))
 		}
-		other => Err(format!("TypeError: readline.{other} is not a function")),
+		other => Err(super::method_not_a_function("readline", other)),
 	}
 }

@@ -480,6 +480,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			close_sync(fd)?;
 			Ok(JsVal::Undefined)
 		}
-		other => Err(format!("TypeError: fs.{other} is not a function")),
+		other => Err(super::method_not_a_function("fs", other)),
 	}
 }

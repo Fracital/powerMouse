@@ -276,6 +276,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let verb = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "GET".to_owned());
 			http_request_sync(&verb, &url)
 		}
-		other => Err(format!("TypeError: http.{other} is not a function")),
+		other => Err(super::method_not_a_function("http", other)),
 	}
 }

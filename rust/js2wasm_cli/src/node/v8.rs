@@ -116,6 +116,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			("id", JsVal::Number(1.0)),
 			("engine", JsVal::Str("js2wasm-cranelift".to_owned())),
 		])),
-		other => Err(format!("TypeError: v8.{other} is not a function")),
+		other => Err(super::method_not_a_function("v8", other)),
 	}
 }

@@ -91,7 +91,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"inflateRawSync" | "inflateRaw" => inflate_raw_sync(&input)?,
 		"brotliCompressSync" | "brotliCompress" => brotli_compress_sync(&input)?,
 		"brotliDecompressSync" | "brotliDecompress" => brotli_decompress_sync(&input)?,
-		other => return Err(format!("TypeError: zlib.{other} is not a function")),
+		other => return Err(super::method_not_a_function("zlib", other)),
 	};
 	Ok(JsVal::Bytes(out))
 }

@@ -7,12 +7,6 @@ pub fn call(method: &str, _args: &[JsVal]) -> Result<JsVal, String> {
 		"isPrimary" | "isMaster" => Ok(JsVal::Bool(true)),
 		"isWorker" => Ok(JsVal::Bool(false)),
 		"workers" => Ok(JsVal::Object(std::collections::BTreeMap::new())),
-		other => {
-			let mut msg = String::with_capacity(40 + other.len());
-			msg.push_str("TypeError: cluster.");
-			msg.push_str(other);
-			msg.push_str(" is not yet supported");
-			Err(msg)
-		}
+		other => Err(super::not_yet_supported("cluster", other)),
 	}
 }

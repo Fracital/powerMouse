@@ -47,6 +47,16 @@ pub(crate) fn method_not_a_function(module: &str, method: &str) -> String {
 	msg
 }
 
+pub(crate) fn not_yet_supported(module: &str, method: &str) -> String {
+	let mut msg = String::with_capacity(33 + module.len() + method.len());
+	msg.push_str("TypeError: ");
+	msg.push_str(module);
+	msg.push('.');
+	msg.push_str(method);
+	msg.push_str(" is not yet supported");
+	msg
+}
+
 /// Dispatch a `"<module>.<method>"` call into the real Rust Node core implementation.
 pub fn dispatch(
 	target: &str,

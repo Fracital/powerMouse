@@ -280,6 +280,6 @@ pub fn call(method: &str, _args: &[JsVal]) -> Result<JsVal, String> {
 		"release" => Ok(JsVal::Str(release())),
 		"EOL" => Ok(JsVal::Str(eol().to_owned())),
 		"devNull" => Ok(JsVal::Str("/dev/null".to_owned())),
-		other => Err(format!("TypeError: os.{other} is not a function")),
+		other => Err(super::method_not_a_function("os", other)),
 	}
 }

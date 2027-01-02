@@ -39,12 +39,52 @@ pub fn create_channel() -> (u64, u64) {
 	(p1, p2)
 }
 
+fn fmt_worker_name(buf: &mut [u8; 30], mut id: u64) -> &str {
+	buf[..7].copy_from_slice(b"worker-");
+	let end = if id == 0 {
+		buf[7] = b'0';
+		8
+	} else {
+		let mut tmp = [0u8; 20];
+		let mut i = 20usize;
+		while id > 0 {
+			i -= 1;
+			tmp[i] = b'0' + (id % 10) as u8;
+			id /= 10;
+		}
+		let len = 20 - i;
+		buf[7..7 + len].copy_from_slice(&tmp[i..20]);
+		7 + len
+	};
+	buf[end..end + 3].copy_from_slice(b".js");
+	// SAFETY: buf[..end + 3] contains only ASCII bytes.
+	unsafe { std::str::from_utf8_unchecked(&buf[..end + 3]) }
+}
+
 pub fn post_message(port_id: u64, msg: JsVal) -> Result<(), String> {
 	let s = store().lock().unwrap();
 	let port = s
 		.ports
 		.get(&port_id)
-		.ok_or_else(|| format!("Error: invalid MessagePort {port_id}"))?;
+		.ok_or_else(|| {
+			let mut err = String::with_capacity(47);
+			err.push_str("Error: invalid MessagePort ");
+			let mut v = port_id;
+			if v == 0 {
+				err.push('0');
+			} else {
+				let mut buf = [0u8; 20];
+				let mut i = 20usize;
+				while v > 0 {
+					i -= 1;
+					buf[i] = b'0' + (v % 10) as u8;
+					v /= 10;
+				}
+				// SAFETY: buf[i..20] contains only ASCII digits.
+				err.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..20]) });
+			}
+			err
+		})?;
 	port.tx
 		.send(msg)
 		.map_err(|_| "Error: MessagePort closed".to_owned())
@@ -69,7 +109,8 @@ pub fn spawn_worker(code: String, worker_data: JsVal) -> u64 {
 		session.set_global("isMainThread", JsVal::Bool(false));
 		session.set_global("threadId", JsVal::Number(id as f64));
 		session.set_global("workerData", worker_data);
-		let res = session.eval(&code, &format!("worker-{id}.js"));
+		let mut name_buf = [0u8; 30];
+		let res = session.eval(&code, fmt_worker_name(&mut name_buf, id));
 		Ok(res.value)
 	});
 	s.threads.insert(id, handle);
@@ -119,6 +160,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
 			join_worker(id)
 		}
-		other => Err(format!("TypeError: worker_threads.{other} is not a function")),
+		other => Err(super::method_not_a_function("worker_threads", other)),
 	}
 }

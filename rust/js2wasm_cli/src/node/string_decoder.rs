@@ -62,6 +62,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			buf.clear();
 			Ok(JsVal::Str(out))
 		}
-		other => Err(format!("TypeError: StringDecoder.{other} is not a function")),
+		other => Err(super::method_not_a_function("StringDecoder", other)),
 	}
 }

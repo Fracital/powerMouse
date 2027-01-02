@@ -112,6 +112,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			list.retain(|e| e.entry_type != "measure" || name.as_deref().is_some_and(|n| e.name != n));
 			Ok(JsVal::Undefined)
 		}
-		other => Err(format!("TypeError: performance.{other} is not a function")),
+		other => Err(super::method_not_a_function("performance", other)),
 	}
 }

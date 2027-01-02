@@ -87,6 +87,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			std::thread::sleep(Duration::from_millis(ms));
 			Ok(JsVal::Undefined)
 		}
-		other => Err(format!("TypeError: timers.{other} is not a function")),
+		other => Err(super::method_not_a_function("timers", other)),
 	}
 }

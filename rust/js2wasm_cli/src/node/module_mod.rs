@@ -227,6 +227,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				parse_esm_imports(&src).into_iter().map(JsVal::Str).collect(),
 			))
 		}
-		other => Err(format!("TypeError: module.{other} is not a function")),
+		other => Err(super::method_not_a_function("module", other)),
 	}
 }

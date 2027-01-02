@@ -116,6 +116,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"resolve6" => resolve_all(&host, false, true),
 		"reverse" => reverse(&host),
 		"getServers" => Ok(get_servers()),
-		other => Err(format!("TypeError: dns.{other} is not a function")),
+		other => Err(super::method_not_a_function("dns", other)),
 	}
 }

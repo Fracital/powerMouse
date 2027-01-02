@@ -147,6 +147,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let eq = args.get(2).map(JsVal::as_str_lossy).filter(|x| !x.is_empty()).unwrap_or_else(|| "=".to_owned());
 			Ok(JsVal::Str(stringify(&obj, &sep, &eq)))
 		}
-		other => Err(format!("TypeError: querystring.{other} is not a function")),
+		other => Err(super::method_not_a_function("querystring", other)),
 	}
 }
