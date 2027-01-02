@@ -1143,11 +1143,10 @@ function isValidFontFaceUrl(rawUrl: string): boolean {
 		return lower !== 'data:,' && VALID_DATA_FONT_RE.test(compact);
 	}
 	if (lc0 === 98 && lower.startsWith('blob:')) {
-		const rest = lower.slice(5);
 		return (
-			rest.startsWith('https://') ||
-			rest.startsWith('http://') ||
-			rest.startsWith('null/')
+			lower.startsWith('https://', 5) ||
+			lower.startsWith('http://', 5) ||
+			lower.startsWith('null/', 5)
 		);
 	}
 	if (
@@ -1601,11 +1600,10 @@ function isSafeUrlAttrValue(raw: string): boolean {
 		return true;
 	}
 	if (lc0 === 98 && lower.startsWith('blob:')) {
-		const rest = lower.slice(5);
 		return (
-			rest.startsWith('https://') ||
-			rest.startsWith('http://') ||
-			rest.startsWith('null/')
+			lower.startsWith('https://', 5) ||
+			lower.startsWith('http://', 5) ||
+			lower.startsWith('null/', 5)
 		);
 	}
 	if (lc0 === 100 && lower.startsWith('data:')) {
