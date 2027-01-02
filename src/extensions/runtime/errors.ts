@@ -32,17 +32,30 @@ const OWN =
 function framesOf(stack: unknown): Frame[] {
 	if (typeof stack !== 'string') return [];
 	const frames: Frame[] = [];
-	for (const line of stack.split('\n')) {
-		const found = STACK_LINE.exec(line);
-		if (!found) continue;
-		const url = found[2];
-		if (OWN.test(url)) continue;
-		frames.push({
-			url,
-			lineNumber: Number(found[3]),
-			columnNumber: Number(found[4]),
-			functionName: found[1] ?? '',
-		});
+	const len = stack.length;
+	let start = 0;
+	while (start <= len) {
+		const nl = stack.indexOf('\n', start);
+		const end = nl === -1 ? len : nl;
+		if (end - start >= 6) {
+			const line = stack.slice(start, end);
+			if (line.indexOf('at ') !== -1) {
+				const found = STACK_LINE.exec(line);
+				if (found) {
+					const url = found[2];
+					if (!OWN.test(url)) {
+						frames.push({
+							url,
+							lineNumber: Number(found[3]),
+							columnNumber: Number(found[4]),
+							functionName: found[1] ?? '',
+						});
+					}
+				}
+			}
+		}
+		if (nl === -1) break;
+		start = nl + 1;
 	}
 	return frames;
 }

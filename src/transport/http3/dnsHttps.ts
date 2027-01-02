@@ -60,23 +60,25 @@ export function httpsQuery(name: string): Uint8Array {
 	const buf = new Uint8Array(end + 18);
 	buf[2] = 1;
 	buf[5] = 1;
-	let pos = 0;
-	let w = 12;
-	for (;;) {
-		const dot = name.indexOf('.', pos);
-		const segEnd = dot === -1 || dot > end ? end : dot;
-		const len = segEnd - pos;
-		if (len === 0) throw new Error('bad DNS name');
-		if (len > 63) return httpsQueryUtf8(name, end);
-		buf[w++] = len;
-		for (let i = pos; i < segEnd; i++) {
-			const c = name.charCodeAt(i);
-			if (c > 127) return httpsQueryUtf8(name, end);
-			buf[w++] = c;
+	let labelAt = 12;
+	let w = 13;
+	for (let i = 0; i < end; i++) {
+		const c = name.charCodeAt(i);
+		if (c === 46) {
+			const len = w - labelAt - 1;
+			if (len === 0) throw new Error('bad DNS name');
+			if (len > 63) return httpsQueryUtf8(name, end);
+			buf[labelAt] = len;
+			labelAt = w++;
+			continue;
 		}
-		if (segEnd === end) break;
-		pos = segEnd + 1;
+		if (c > 127) return httpsQueryUtf8(name, end);
+		buf[w++] = c;
 	}
+	const lastLen = w - labelAt - 1;
+	if (lastLen === 0) throw new Error('bad DNS name');
+	if (lastLen > 63) return httpsQueryUtf8(name, end);
+	buf[labelAt] = lastLen;
 	buf[w + 2] = TYPE_HTTPS;
 	buf[w + 4] = 1;
 	return buf;
