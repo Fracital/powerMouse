@@ -14,7 +14,9 @@ import type { DeviceIds } from './modules/Permissions';
 type IdKey = 'deviceId' | 'groupId';
 
 const HEX_RE = /^[0-9a-f]{64}$/;
-const HEX_DIGITS = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 const isLiteral = (v: string) =>
 	v === '' || v === 'default' || v === 'communications';
 const INFO_KEYS = ['deviceId', 'groupId', 'label'] as const;
@@ -70,10 +72,7 @@ export function installDeviceIds(
 	)?.get;
 	const hex = (bytes: Uint8Array) => {
 		let out = '';
-		for (let i = 0; i < bytes.length; i++) {
-			const b = bytes[i];
-			out += HEX_DIGITS[b >> 4] + HEX_DIGITS[b & 15];
-		}
+		for (let i = 0; i < bytes.length; i++) out += HEX_LUT[bytes[i]];
 		return out;
 	};
 	const random = () =>

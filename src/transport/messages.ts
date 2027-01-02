@@ -403,7 +403,7 @@ export const WORKER_SCRIPT_MARKER = 'stomp-worker-script';
 const SITE_METRICS_RE = /("(?:[^"\\]|\\.)*")|((?:^|,)\s*stomp-)!/g;
 
 export const siteMetrics = (value: string) =>
-	value.indexOf('stomp-') === -1
+	value.indexOf('stomp-!') === -1
 		? value
 		: value.replace(SITE_METRICS_RE, (all, quoted, start) => quoted ?? start);
 /**

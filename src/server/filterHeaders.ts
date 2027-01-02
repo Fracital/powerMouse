@@ -89,7 +89,9 @@ const CHARSET_PARAM_RE = /;\s*charset\s*=\s*("[^"]*"|[^;\s]*)/i;
 const MIME_ESSENCE_RE = /^[^\s/]+\/[^\s/]+$/;
 const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"?$/;
 const UNESCAPE_RE = /\\(.)/g;
-const HEX_UPPER = '0123456789ABCDEF';
+const PCT_HEX = Array.from({ length: 128 }, (_, i) =>
+	`%${(i + 0x80).toString(16).toUpperCase()}`,
+);
 
 function escapeHighBytes(value: string): string {
 	let last = 0;
@@ -98,7 +100,7 @@ function escapeHighBytes(value: string): string {
 	for (let i = 0; i < len; i++) {
 		const c = value.charCodeAt(i);
 		if (c >= 0x80 && c <= 0xff) {
-			out += `${value.slice(last, i)}%${HEX_UPPER[c >>> 4]}${HEX_UPPER[c & 15]}`;
+			out += value.slice(last, i) + PCT_HEX[c - 0x80];
 			last = i + 1;
 		}
 	}

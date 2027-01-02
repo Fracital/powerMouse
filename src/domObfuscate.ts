@@ -1022,7 +1022,36 @@ export function deobfuscateExportParts(value: string, key: string): string {
 	return out;
 }
 
-const RE_CSS_HEX_ESCAPE = /^[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?/;
+function readCssHexEscape(
+	s: string,
+	pos: number,
+): [number, number] | null {
+	const len = s.length;
+	let i = pos;
+	let cp = 0;
+	let digits = 0;
+	while (i < len && digits < 6) {
+		const c = s.charCodeAt(i);
+		let d: number;
+		if (c >= 48 && c <= 57) d = c - 48;
+		else if (c >= 97 && c <= 102) d = c - 87;
+		else if (c >= 65 && c <= 70) d = c - 55;
+		else break;
+		cp = (cp << 4) | d;
+		digits++;
+		i++;
+	}
+	if (digits === 0) return null;
+	if (i < len) {
+		const ws = s.charCodeAt(i);
+		if (ws === 13) {
+			i += i + 1 < len && s.charCodeAt(i + 1) === 10 ? 2 : 1;
+		} else if (ws === 32 || ws === 9 || ws === 10 || ws === 12) {
+			i++;
+		}
+	}
+	return [cp, i];
+}
 
 /** Unescape a CSS identifier token into its raw string value. */
 function unescapeCSSIdent(raw: string): string {
@@ -1037,14 +1066,14 @@ function unescapeCSSIdent(raw: string): string {
 			start = raw.length;
 			break;
 		}
-		const hex = RE_CSS_HEX_ESCAPE.exec(raw.slice(bs + 1));
+		const hex = readCssHexEscape(raw, bs + 1);
 		if (hex) {
-			const cp = parseInt(hex[0], 16);
+			const cp = hex[0];
 			out +=
 				cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
 					? String.fromCodePoint(cp)
 					: String.fromCharCode(0xfffd);
-			start = bs + 1 + hex[0].length;
+			start = hex[1];
 		} else {
 			out += raw[bs + 1]!;
 			start = bs + 2;
@@ -1079,14 +1108,14 @@ function unescapeCSSString(raw: string): string {
 			bs = raw.indexOf('\\', start);
 			continue;
 		}
-		const hex = RE_CSS_HEX_ESCAPE.exec(raw.slice(bs + 1));
+		const hex = readCssHexEscape(raw, bs + 1);
 		if (hex) {
-			const cp = parseInt(hex[0], 16);
+			const cp = hex[0];
 			out +=
 				cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
 					? String.fromCodePoint(cp)
 					: String.fromCharCode(0xfffd);
-			start = bs + 1 + hex[0].length;
+			start = hex[1];
 		} else {
 			out += next!;
 			start = bs + 2;
@@ -1114,8 +1143,8 @@ function readCSSIdent(input: string, start: number): number {
 	while (i < input.length) {
 		const ch = input[i]!;
 		if (ch === '\\' && i + 1 < input.length) {
-			const hex = RE_CSS_HEX_ESCAPE.exec(input.slice(i + 1));
-			i += hex ? 1 + hex[0].length : 2;
+			const hex = readCssHexEscape(input, i + 1);
+			i = hex ? hex[1] : i + 2;
 		} else if (isIdentChar(input.charCodeAt(i))) {
 			i++;
 		} else {

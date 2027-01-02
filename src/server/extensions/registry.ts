@@ -626,15 +626,14 @@ function manifestEntries(manifest: Manifest): ScriptEntry[] {
 	});
 }
 
-const HEX_CHARS = '0123456789abcdef';
+const HEX_BYTE = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 function encodeHexId(prefix: string, id: string): string {
 	const raw = utf8Bytes(id);
 	let out = prefix;
-	for (let i = 0; i < raw.length; i++) {
-		const code = raw.charCodeAt(i);
-		out += HEX_CHARS[code >> 4] + HEX_CHARS[code & 15];
-	}
+	for (let i = 0; i < raw.length; i++) out += HEX_BYTE[raw.charCodeAt(i)];
 	return out;
 }
 
