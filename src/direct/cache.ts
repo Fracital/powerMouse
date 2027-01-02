@@ -208,10 +208,22 @@ export function parseCacheControl(header: string | undefined): {
 	maxAgeMs?: number;
 } {
 	if (!header) return { cacheable: true };
+	if (
+		header === 'no-store' ||
+		header === 'no-cache' ||
+		header === 'no-store, no-cache' ||
+		header === 'no-cache, no-store'
+	) {
+		return { cacheable: false };
+	}
+	if (header === 'public' || header === 'private' || header === 'immutable') {
+		return { cacheable: true };
+	}
 	const lower = header.toLowerCase();
 	if (lower.includes('no-store') || lower.includes('no-cache')) {
 		return { cacheable: false };
 	}
+	if (!lower.includes('max-age')) return { cacheable: true };
 	const m = MAX_AGE_RE.exec(lower);
 	if (m) {
 		const secs = Number(m[1] ?? m[2]);

@@ -7456,12 +7456,34 @@ let utf8LenScratch: Uint8Array | null = null;
 
 /** how many bytes `text` is in UTF-8 (a lone surrogate goes out as U+FFFD, three) */
 function utf8Length(text: string): number {
-	if (!NON_ASCII_RE.test(text)) return text.length;
+	const len = text.length;
+	if (len < 256) {
+		let bytes = 0;
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c < 0x80) {
+				bytes += 1;
+			} else if (c < 0x800) {
+				bytes += 2;
+			} else if (c >= 0xd800 && c <= 0xdbff) {
+				const next = i + 1 < len ? text.charCodeAt(i + 1) : 0;
+				if (next >= 0xdc00 && next <= 0xdfff) {
+					bytes += 4;
+					i++;
+				} else {
+					bytes += 3;
+				}
+			} else {
+				bytes += 3;
+			}
+		}
+		return bytes;
+	}
+	if (!NON_ASCII_RE.test(text)) return len;
 	if (!utf8LenEncoder) utf8LenEncoder = new TextEncoder();
 	if (!utf8LenScratch) utf8LenScratch = new Uint8Array(65536);
 	let total = 0;
 	let pos = 0;
-	const len = text.length;
 	while (pos < len) {
 		const res = utf8LenEncoder.encodeInto(
 			pos === 0 ? text : text.slice(pos),
@@ -7488,8 +7510,16 @@ export function getMime(contentType: string): string {
 		case 'text/css':
 		case 'application/json':
 		case 'image/png':
+		case 'image/jpeg':
+		case 'image/gif':
 		case 'image/webp':
 		case 'image/svg+xml':
+		case 'image/x-icon':
+		case 'font/woff2':
+		case 'application/wasm':
+		case 'video/mp4':
+		case 'audio/mpeg':
+		case 'text/xml':
 		case 'text/plain':
 		case 'application/octet-stream':
 			return raw;
