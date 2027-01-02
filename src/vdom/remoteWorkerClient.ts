@@ -304,15 +304,18 @@ export class RemoteWorkerClient implements PoolWorkerLike {
 				}
 			}
 		} else if (this.ws.readyState === 0 /* CONNECTING */) {
-			// Copy ArrayBufferView payloads queued before open so later mutation or
-			// detachment of the caller's scratch buffer cannot corrupt queued frames.
+			// Copy ArrayBuffer and ArrayBufferView payloads queued before open so
+			// later mutation or detachment of the caller's scratch buffer cannot
+			// corrupt queued frames.
 			const queued = ArrayBuffer.isView(payload)
 				? new Uint8Array(
 						payload.buffer,
 						payload.byteOffset,
 						payload.byteLength,
 					).slice()
-				: payload;
+				: payload instanceof ArrayBuffer
+					? payload.slice(0)
+					: payload;
 			this.pending.push(queued);
 		} else {
 			this.emitClosedError('Remote worker WebSocket is not open');

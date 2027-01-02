@@ -812,6 +812,28 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 		};
 		let sequence = 0;
 		const inflight = new Set<number>();
+function isPlainJsonString(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+			return false;
+	}
+	return true;
+}
+
+function encodeJarGetBody(
+	href: string,
+	ctx: { partitionKey: string; site: 'cross-site' } | null,
+): string {
+	if (isPlainJsonString(href)) {
+		if (ctx === null) return `["${href}",null]`;
+		if (isPlainJsonString(ctx.partitionKey)) {
+			return `["${href}",{"partitionKey":"${ctx.partitionKey}","site":"cross-site"}]`;
+		}
+	}
+	return JSON.stringify([href, ctx]);
+}
+
 		const cookieMethods = cookieStoreMethods({
 			global,
 			base: () => scriptURL().href,
@@ -824,7 +846,7 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 				const response = await moduleClient.nativeFetch(jarRoute('get'), {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify([scriptURL().href, partitionContext()]),
+					body: encodeJarGetBody(scriptURL().href, partitionContext()),
 				});
 				if (!response.ok)
 					throw new Error(`${response.status} ${response.statusText}`);
