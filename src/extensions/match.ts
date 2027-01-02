@@ -13,8 +13,10 @@ function isMatchScheme(s: string): boolean {
 	);
 }
 const ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
+const ESCAPE_TEST_RE = /[.+?^${}()|[\]\\]/;
 const ALL_URLS_RE = /^(https?|wss?|ftp|file):\/\//;
 const GLOB_TOKEN_RE = /[.+?^${}()|[\]\\*]/g;
+const GLOB_TOKEN_TEST_RE = /[.+?^${}()|[\]\\*]/;
 
 function parseMatchPattern(pattern: string): [string, string, string] | null {
 	const sep = pattern.indexOf('://');
@@ -36,7 +38,8 @@ function parseMatchPattern(pattern: string): [string, string, string] | null {
 const globToken = (c: string) =>
 	c === '*' ? '.*' : c === '?' ? '.' : '\\' + c;
 
-const escape = (text: string) => text.replace(ESCAPE_RE, '\\$&');
+const escape = (text: string) =>
+	ESCAPE_TEST_RE.test(text) ? text.replace(ESCAPE_RE, '\\$&') : text;
 
 const COMPILED_CACHE_MAX = 4096;
 const COMPILED_EVICT_BATCH = COMPILED_CACHE_MAX >> 3;
@@ -150,7 +153,10 @@ const globs = new Map<string, RegExp>();
 function globToRegExp(glob: string): RegExp {
 	let re = globs.get(glob);
 	if (!re) {
-		re = new RegExp(`^${glob.replace(GLOB_TOKEN_RE, globToken)}$`);
+		const body = GLOB_TOKEN_TEST_RE.test(glob)
+			? glob.replace(GLOB_TOKEN_RE, globToken)
+			: glob;
+		re = new RegExp(`^${body}$`);
 		if (globs.size >= GLOBS_CACHE_MAX) evictOldest(globs, GLOBS_EVICT_BATCH);
 		globs.set(glob, re);
 	}
