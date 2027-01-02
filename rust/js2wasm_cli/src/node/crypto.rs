@@ -116,7 +116,7 @@ pub fn hash_digest(id: u64, encoding: &str) -> Result<JsVal, String> {
 			return Err("Error: Digest already called".to_owned());
 		}
 		h.finalized = true;
-		(h.alg.clone(), h.key.clone(), std::mem::take(&mut h.buf))
+		(std::mem::take(&mut h.alg), h.key.take(), std::mem::take(&mut h.buf))
 	};
 	let bytes = if let Some(k) = key {
 		hmac_bytes(&alg, &k, &data)?
@@ -360,16 +360,36 @@ fn md5_vec(data: &[u8]) -> Vec<u8> {
 }
 
 fn hmac_raw(key: &[u8], data: &[u8], block_size: usize, hash: fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+	if block_size == 64 {
+		let mut k = [0u8; 64];
+		if key.len() > 64 {
+			let hk = hash(key);
+			k[..hk.len().min(64)].copy_from_slice(&hk[..hk.len().min(64)]);
+		} else {
+			k[..key.len()].copy_from_slice(key);
+		}
+		let mut ipad = Vec::with_capacity(64 + data.len());
+		let mut opad = [0x5cu8; 84];
+		for i in 0..64 {
+			ipad.push(k[i] ^ 0x36);
+			opad[i] ^= k[i];
+		}
+		ipad.extend_from_slice(data);
+		let inner = hash(&ipad);
+		let inner_len = inner.len().min(20);
+		opad[64..64 + inner_len].copy_from_slice(&inner[..inner_len]);
+		return hash(&opad[..64 + inner_len]);
+	}
 	let mut k = if key.len() > block_size {
 		hash(key)
 	} else {
 		key.to_vec()
 	};
 	k.resize(block_size, 0);
-	let mut ipad = vec![0x36u8; block_size];
+	let mut ipad = Vec::with_capacity(block_size + data.len());
 	let mut opad = vec![0x5cu8; block_size];
 	for i in 0..block_size {
-		ipad[i] ^= k[i];
+		ipad.push(k[i] ^ 0x36);
 		opad[i] ^= k[i];
 	}
 	ipad.extend_from_slice(data);
@@ -528,14 +548,15 @@ pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
 	let mut h4: u32 = 0xC3D2E1F0;
 
 	let bit_len = (data.len() as u64) * 8;
-	let mut msg = data.to_vec();
-	msg.push(0x80);
-	while (msg.len() % 64) != 56 {
-		msg.push(0);
-	}
-	msg.extend_from_slice(&bit_len.to_be_bytes());
+	let chunks = data.chunks_exact(64);
+	let rem = chunks.remainder();
+	let mut tail = [0u8; 128];
+	tail[..rem.len()].copy_from_slice(rem);
+	tail[rem.len()] = 0x80;
+	let tail_len = if rem.len() < 56 { 64 } else { 128 };
+	tail[tail_len - 8..tail_len].copy_from_slice(&bit_len.to_be_bytes());
 
-	for chunk in msg.chunks_exact(64) {
+	for chunk in chunks.chain(tail[..tail_len].chunks_exact(64)) {
 		let mut w = [0u32; 80];
 		for i in 0..16 {
 			w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
@@ -607,14 +628,15 @@ pub fn md5_digest(data: &[u8]) -> [u8; 16] {
 	let mut d0: u32 = 0x10325476;
 
 	let bit_len = (data.len() as u64) * 8;
-	let mut msg = data.to_vec();
-	msg.push(0x80);
-	while (msg.len() % 64) != 56 {
-		msg.push(0);
-	}
-	msg.extend_from_slice(&bit_len.to_le_bytes());
+	let chunks = data.chunks_exact(64);
+	let rem = chunks.remainder();
+	let mut tail = [0u8; 128];
+	tail[..rem.len()].copy_from_slice(rem);
+	tail[rem.len()] = 0x80;
+	let tail_len = if rem.len() < 56 { 64 } else { 128 };
+	tail[tail_len - 8..tail_len].copy_from_slice(&bit_len.to_le_bytes());
 
-	for chunk in msg.chunks_exact(64) {
+	for chunk in chunks.chain(tail[..tail_len].chunks_exact(64)) {
 		let mut m = [0u32; 16];
 		for i in 0..16 {
 			m[i] = u32::from_le_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
