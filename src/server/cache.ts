@@ -936,45 +936,7 @@ export class HttpCache {
 						: raw;
 				if (trimmed) {
 					if (trimmed === '*') return `* ${Date.now()} ${Math.random()}`;
-					let name: string;
-					switch (trimmed) {
-						case 'Accept-Encoding':
-						case 'accept-encoding':
-							name = 'accept-encoding';
-							break;
-						case 'Origin':
-						case 'origin':
-							name = 'origin';
-							break;
-						case 'User-Agent':
-						case 'user-agent':
-							name = 'user-agent';
-							break;
-						case 'Cookie':
-						case 'cookie':
-							name = 'cookie';
-							break;
-						case 'Accept-Language':
-						case 'accept-language':
-							name = 'accept-language';
-							break;
-						case 'Accept':
-						case 'accept':
-							name = 'accept';
-							break;
-						case 'Authorization':
-						case 'authorization':
-							name = 'authorization';
-							break;
-						case 'Referer':
-						case 'referer':
-							name = 'referer';
-							break;
-						default:
-							name = trimmed.toLowerCase();
-							break;
-					}
-					names.push(name);
+					names.push(lowerVaryName(trimmed));
 				}
 			}
 			if (comma === -1) break;
@@ -1657,6 +1619,37 @@ interface MemoryEntry {
 const isAsciiWs = (c: number): boolean =>
 	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
 
+function lowerVaryName(trimmed: string): string {
+	switch (trimmed) {
+		case 'Accept-Encoding':
+		case 'accept-encoding':
+			return 'accept-encoding';
+		case 'Origin':
+		case 'origin':
+			return 'origin';
+		case 'User-Agent':
+		case 'user-agent':
+			return 'user-agent';
+		case 'Cookie':
+		case 'cookie':
+			return 'cookie';
+		case 'Accept-Language':
+		case 'accept-language':
+			return 'accept-language';
+		case 'Accept':
+		case 'accept':
+			return 'accept';
+		case 'Authorization':
+		case 'authorization':
+			return 'authorization';
+		case 'Referer':
+		case 'referer':
+			return 'referer';
+		default:
+			return trimmed.toLowerCase();
+	}
+}
+
 function buildVaryPairs(
 	vary: string | null,
 	requestHeaders: Headers,
@@ -1677,12 +1670,7 @@ function buildVaryPairs(
 				: raw;
 		if (!trimmed) return [];
 		if (trimmed === '*') return 'never';
-		const single =
-			trimmed === 'Accept-Encoding' || trimmed === 'accept-encoding'
-				? 'accept-encoding'
-				: trimmed === 'Origin' || trimmed === 'origin'
-					? 'origin'
-					: trimmed.toLowerCase();
+		const single = lowerVaryName(trimmed);
 		return [[single, requestHeaders.get(single)]];
 	}
 	const pairs: [string, string | null][] = [];
@@ -1700,8 +1688,8 @@ function buildVaryPairs(
 					? raw.trim()
 					: raw;
 			if (trimmed) {
-				const name = trimmed.toLowerCase();
-				if (name === '*') return 'never';
+				if (trimmed === '*') return 'never';
+				const name = lowerVaryName(trimmed);
 				pairs.push([name, requestHeaders.get(name)]);
 			}
 		}

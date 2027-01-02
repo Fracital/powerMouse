@@ -1393,7 +1393,56 @@ export class SwEdgeBundleManager {
 			screenWidth: vp?.screenWidth,
 			screenHeight: vp?.screenHeight,
 		})) {
-			const hkLower = hk.toLowerCase();
+			let hkLower: string;
+			switch (hk) {
+				case 'User-Agent':
+				case 'user-agent':
+					hkLower = 'user-agent';
+					break;
+				case 'Accept-Language':
+				case 'accept-language':
+					hkLower = 'accept-language';
+					break;
+				case 'Sec-CH-UA':
+				case 'sec-ch-ua':
+					hkLower = 'sec-ch-ua';
+					break;
+				case 'Sec-CH-UA-Mobile':
+				case 'sec-ch-ua-mobile':
+					hkLower = 'sec-ch-ua-mobile';
+					break;
+				case 'Sec-CH-UA-Platform':
+				case 'sec-ch-ua-platform':
+					hkLower = 'sec-ch-ua-platform';
+					break;
+				case 'Sec-CH-Prefers-Color-Scheme':
+				case 'sec-ch-prefers-color-scheme':
+					hkLower = 'sec-ch-prefers-color-scheme';
+					break;
+				case 'Sec-CH-Viewport-Width':
+				case 'sec-ch-viewport-width':
+					hkLower = 'sec-ch-viewport-width';
+					break;
+				case 'Sec-CH-Viewport-Height':
+				case 'sec-ch-viewport-height':
+					hkLower = 'sec-ch-viewport-height';
+					break;
+				case 'Sec-CH-DPR':
+				case 'sec-ch-dpr':
+					hkLower = 'sec-ch-dpr';
+					break;
+				case 'Viewport-Width':
+				case 'viewport-width':
+					hkLower = 'viewport-width';
+					break;
+				case 'DPR':
+				case 'dpr':
+					hkLower = 'dpr';
+					break;
+				default:
+					hkLower = hk.toLowerCase();
+					break;
+			}
 			if (!seenHeaders.has(hkLower)) {
 				wireHeaders.push([hk, hv]);
 				seenHeaders.add(hkLower);

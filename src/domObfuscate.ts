@@ -911,7 +911,6 @@ export function obfuscateAttrName(
 			lc0 === 121 ||
 			lc0 === 116 ||
 			lc0 === 110 ||
-			lc0 === 127 ||
 			lc0 === 95 ||
 			lc0 === 115 ||
 			lc0 === 97 ||

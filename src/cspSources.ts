@@ -110,14 +110,17 @@ function decodePath(text: string): string {
 			}
 			continue;
 		}
-		parts[i] = seg.replace(/%(?:2[fF]|(?:[0-9a-fA-F]{2}))/g, (m) => {
-			if (m === '%2F' || m === '%2f') return m;
+		const chunks = seg.split(/(%2[fF])/);
+		for (let j = 0; j < chunks.length; j += 2) {
+			const chunk = chunks[j];
+			if (chunk.indexOf('%') === -1) continue;
 			try {
-				return decodeURIComponent(m);
+				chunks[j] = decodeURIComponent(chunk);
 			} catch (error) {
-				return m;
+				// leave invalid escape chunk as-is
 			}
-		});
+		}
+		parts[i] = chunks.join('');
 	}
 	return parts.join('/');
 }

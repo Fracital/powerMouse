@@ -574,11 +574,27 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					href.includes(INTEGRITY_MARK + NO_INTEGRITY)
 				)
 					return;
-				const relRaw = (
-					(Reflect.apply(read, target, ['rel']) as string | null) ?? ''
-				).toLowerCase();
-				if (relRaw !== 'stylesheet' && !hasRelToken(relRaw, 'stylesheet'))
-					return;
+				const raw =
+					(Reflect.apply(read, target, ['rel']) as string | null) ?? '';
+				if (raw.length < 10) return;
+				switch (raw) {
+					case 'stylesheet':
+						break;
+					case 'dns-prefetch':
+					case 'preconnect':
+					case 'modulepreload':
+					case 'canonical':
+					case 'alternate':
+					case 'mask-icon':
+					case 'shortcut icon':
+					case 'apple-touch-icon':
+						return;
+					default: {
+						const relRaw = raw.toLowerCase();
+						if (relRaw !== 'stylesheet' && !hasRelToken(relRaw, 'stylesheet'))
+							return;
+					}
+				}
 				const metadata =
 					(Reflect.apply(read, target, [`${markerPrefix()}integrity`]) as
 						string | null) ??
