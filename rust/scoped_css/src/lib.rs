@@ -44061,4 +44061,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave6309_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x6309_6309;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".w6309-a:is(.k, .l):where(:not([required])) { margin: calc(100svb - var(--g6309, 7rem)); }",
+            "@media (color-gamut: p3) { .w6309-b { background: url(\"https://example.test/6309.svg\"); } }",
+            "@keyframes k6309 { from { outline-offset: 0; } to { outline-offset: 4px; } }",
+            "@supports (scrollbar-gutter: stable) { .w6309-c::cue { content: \"\\00EA \\2615\"; } }",
+            ".bad\\:9[title=\"</style>\" i][data-c= { padding: var(--d, calc(37vw + 1rem)); }",
+            "/* unclosed </style> .skip { clear: both; }",
+            ".eof[data-u=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w6309-{i} {{ padding: calc(var(--d, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w6309-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
