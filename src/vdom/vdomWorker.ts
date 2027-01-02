@@ -117,6 +117,7 @@ import {
 import {
 	isWidgetBridgeEnvelope,
 	isWidgetPortLike,
+	type WidgetPortLike,
 	matchesTargetOrigin,
 	parsePostMessageArgs,
 	safeCloneWidgetPayload,
@@ -4617,6 +4618,8 @@ function getPreloadLinkKind(
 
 const JSONP_PATH_RE = /\/(?:complete\/s|autosuggest)|\/suggest(?:[?#]|$)/i;
 const JSONP_QUERY_RE = /[?&](?:callback|jsonp|cb|q)(?:[=&#]|$)/i;
+const EMPTY_WIDGET_PORTS: WidgetPortLike[] = [];
+
 const CSS_URL_HINT_RE = /url\(/i;
 const CSS_ABS_URL_SCHEME_RE = /^(?:data:|blob:|https?:|about:|javascript:)/i;
 
@@ -5742,10 +5745,15 @@ function getSkipScriptKeysFromState(
 		return state.executedScripts;
 	}
 	if (heap && typeof heap === 'object' && Array.isArray(heap.pureDataScripts)) {
+		const rawPure = heap.pureDataScripts;
+		if (rawPure.length === 0) return [];
 		const hasGlobals = Boolean(state.globals && hasOwnKey(state.globals));
-		const allowed = new Set(
-			heap.pureDataScripts.filter((k): k is string => typeof k === 'string'),
-		);
+		const allowed = new Set<string>();
+		for (let i = 0; i < rawPure.length; i++) {
+			const k = rawPure[i];
+			if (typeof k === 'string') allowed.add(k);
+		}
+		if (allowed.size === 0) return [];
 		return state.executedScripts.filter(
 			(k) => allowed.has(k) && (hasGlobals || !k.startsWith('inline:')),
 		);
@@ -9646,7 +9654,16 @@ export class VdomWorkerRuntime {
 			transfer?: readonly unknown[],
 		): void => {
 			const parsed = parsePostMessageArgs(targetOriginOrOptions, transfer);
-			const ports = parsed.transfer.filter(isWidgetPortLike);
+			const rawTransfer = parsed.transfer;
+			let ports: WidgetPortLike[] | null = null;
+			for (let i = 0; i < rawTransfer.length; i++) {
+				const item = rawTransfer[i];
+				if (isWidgetPortLike(item)) {
+					if (ports === null) ports = [item];
+					else ports.push(item);
+				}
+			}
+			const transferPorts = ports ?? EMPTY_WIDGET_PORTS;
 			const cloned = safeCloneWidgetPayload(data);
 			const resolvedTargetOrigin = parsed.targetOrigin || '*';
 			if (!this.isChildFrame && !this.disposed) {
@@ -9672,7 +9689,7 @@ export class VdomWorkerRuntime {
 					cloned,
 					this.origin,
 					this.windowObject ?? g,
-					ports,
+					transferPorts,
 				);
 			}
 		};

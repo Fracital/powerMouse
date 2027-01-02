@@ -2621,14 +2621,19 @@ export class ShadowFrame {
 	private createInProcessRuntime(): VdomWorkerRuntime {
 		return new VdomWorkerRuntime(
 			(msg, transfer) => {
-				const ports =
-					Array.isArray(transfer) && transfer.length > 0
-						? (transfer.filter(
-								(item) =>
-									item &&
-									typeof (item as VdomPortLike).postMessage === 'function',
-							) as unknown as readonly MessagePortLike[])
-						: undefined;
+				let ports: MessagePortLike[] | undefined;
+				if (Array.isArray(transfer)) {
+					for (let i = 0; i < transfer.length; i++) {
+						const item = transfer[i];
+						if (
+							item &&
+							typeof (item as VdomPortLike).postMessage === 'function'
+						) {
+							if (ports === undefined) ports = [item as MessagePortLike];
+							else ports.push(item as MessagePortLike);
+						}
+					}
+				}
 				this.handleWorkerInbound(msg, ports);
 			},
 			{
@@ -7193,7 +7198,24 @@ export class ShadowFrame {
 						? frame.payload.targetNodeId
 						: undefined;
 				if (navUrl && !isJavascriptUrl(navUrl)) {
-					const targetLower = target ? target.trim().toLowerCase() : '';
+					const trimmedTarget = target ? target.trim() : '';
+					let targetLower: string;
+					if (!trimmedTarget) {
+						targetLower = '';
+					} else if (
+						trimmedTarget === '_blank' ||
+						trimmedTarget === '_self' ||
+						trimmedTarget === '_top' ||
+						trimmedTarget === '_parent'
+					) {
+						targetLower = trimmedTarget;
+					} else {
+						const tLen = trimmedTarget.length;
+						targetLower =
+							tLen === 4 || tLen === 6 || tLen === 7
+								? trimmedTarget.toLowerCase()
+								: trimmedTarget;
+					}
 					if (targetLower === '_blank' && this.onOpen) {
 						this.onOpen({
 							url: navUrl,
@@ -7205,7 +7227,7 @@ export class ShadowFrame {
 						break;
 					}
 					const isNamedTarget =
-						Boolean(target && target.trim()) &&
+						trimmedTarget.length > 0 &&
 						targetLower !== '_self' &&
 						targetLower !== '_top' &&
 						targetLower !== '_parent' &&
@@ -7214,8 +7236,7 @@ export class ShadowFrame {
 					if (targetNodeId !== undefined) {
 						matchedChild = this.children.get(targetNodeId);
 					}
-					if (!matchedChild && isNamedTarget && target) {
-						const trimmedTarget = target.trim();
+					if (!matchedChild && isNamedTarget) {
 						for (const child of this.children.values()) {
 							if (child.name === trimmedTarget) {
 								matchedChild = child;

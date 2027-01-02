@@ -6000,9 +6000,22 @@ export function installWorkerDomGlobals(
 		? (target.location as Record<string, unknown> | undefined)
 		: undefined;
 	const ancestorOriginList = Array.isArray(options.ancestorOrigins)
-		? options.ancestorOrigins.filter(
-				(o): o is string => typeof o === 'string' && o.length > 0,
-			)
+		? (() => {
+				const raw = options.ancestorOrigins;
+				const len = raw.length;
+				for (let i = 0; i < len; i++) {
+					const o = raw[i];
+					if (typeof o !== 'string' || o.length === 0) {
+						const out = raw.slice(0, i) as string[];
+						for (let j = i + 1; j < len; j++) {
+							const next = raw[j];
+							if (typeof next === 'string' && next.length > 0) out.push(next);
+						}
+						return out;
+					}
+				}
+				return raw as string[];
+			})()
 		: [];
 	const ancestorOriginsObj: Record<string | number | symbol, unknown> = {
 		length: ancestorOriginList.length,
@@ -7343,11 +7356,20 @@ export function installWorkerDomGlobals(
 			newValue: string | null,
 		): void {
 			if (el.localName === 'iframe') {
-				const attrLower = name.toLowerCase();
-				if (attrLower === 'name' || attrLower === 'id') {
-					syncFrameWindowSlots();
-				} else if (attrLower === 'src' || attrLower === 'srcdoc') {
-					resetIFrameBridgeOnNavigate(el);
+				const nameLen = name.length;
+				if (nameLen === 2 || nameLen === 3 || nameLen === 4 || nameLen === 6) {
+					if (name === 'name' || name === 'id') {
+						syncFrameWindowSlots();
+					} else if (name === 'src' || name === 'srcdoc') {
+						resetIFrameBridgeOnNavigate(el);
+					} else {
+						const attrLower = name.toLowerCase();
+						if (attrLower === 'name' || attrLower === 'id') {
+							syncFrameWindowSlots();
+						} else if (attrLower === 'src' || attrLower === 'srcdoc') {
+							resetIFrameBridgeOnNavigate(el);
+						}
+					}
 				}
 			} else if (
 				!syncingCanvasAttr &&
@@ -11546,15 +11568,36 @@ export function installWorkerDomGlobals(
 		}
 
 		const rawTarget = (anchor.getAttribute('target') ?? '').trim();
-		const targetAttr = rawTarget.toLowerCase();
+		const targetAttr =
+			rawTarget === '' ||
+			rawTarget === '_self' ||
+			rawTarget === '_blank' ||
+			rawTarget === '_top' ||
+			rawTarget === '_parent'
+				? rawTarget
+				: rawTarget.toLowerCase();
 		const rawRel = anchor.getAttribute('rel') ?? '';
 		let noreferrer = false;
 		let noopener = targetAttr === '_blank';
-		if (rawRel) {
-			const lowerRel = rawRel.toLowerCase();
-			noreferrer = hasBridgeRelToken(lowerRel, 'noreferrer');
-			if (noreferrer || hasBridgeRelToken(lowerRel, 'noopener'))
+		if (rawRel.length >= 8) {
+			if (rawRel === 'noopener') {
 				noopener = true;
+			} else if (
+				rawRel === 'noreferrer' ||
+				rawRel === 'noopener noreferrer' ||
+				rawRel === 'noreferrer noopener'
+			) {
+				noreferrer = true;
+				noopener = true;
+			} else {
+				const lowerRel = rawRel.toLowerCase();
+				noreferrer = hasBridgeRelToken(lowerRel, 'noreferrer');
+				if (
+					noreferrer ||
+					(!noopener && hasBridgeRelToken(lowerRel, 'noopener'))
+				)
+					noopener = true;
+			}
 		}
 		if (targetAttr === '_blank') {
 			options.onOpen?.({

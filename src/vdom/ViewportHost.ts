@@ -5352,20 +5352,25 @@ export class ViewportHost {
 	}
 
 	private computeChildViewportOverflow(el: HostDOMElementLike): string {
-		const scrolling = (el.getAttribute?.('scrolling') ?? '')
-			.trim()
-			.toLowerCase();
-		if (scrolling === 'no') return 'hidden';
+		const scrollingAttr = el.getAttribute?.('scrolling');
+		let scrolling = '';
+		if (scrollingAttr) {
+			if (scrollingAttr === 'no') return 'hidden';
+			if (scrollingAttr === 'yes' || scrollingAttr === 'auto') {
+				scrolling = scrollingAttr;
+			} else {
+				scrolling = scrollingAttr.trim().toLowerCase();
+				if (scrolling === 'no') return 'hidden';
+			}
+		}
 
 		const readStyleProp = (prop: string): string => {
 			const fromDecl = el.style?.getPropertyValue?.(prop);
 			if (fromDecl) return fromDecl.trim().toLowerCase();
-			const raw = (
-				el.getAttribute?.('style') ??
-				el.style?.cssText ??
-				''
-			).toLowerCase();
-			if (!raw || !raw.includes(prop)) return '';
+			const styleText = el.getAttribute?.('style') ?? el.style?.cssText;
+			if (!styleText) return '';
+			const raw = styleText.toLowerCase();
+			if (!raw.includes(prop)) return '';
 			const len = raw.length;
 			const pLen = prop.length;
 			const isWs = (idx: number): boolean => {
