@@ -308,7 +308,97 @@ export class VirtualCookieJar {
 			const hasEq = aEq !== -1 && aEq < e;
 			let nEnd = hasEq ? aEq : e;
 			while (nEnd > s && isCspWs(raw.charCodeAt(nEnd - 1))) nEnd--;
-			const attrName = raw.slice(s, nEnd).toLowerCase();
+			const nLen = nEnd - s;
+			let attrKind = 0; // 1=domain, 2=path, 3=max-age, 4=expires, 5=secure, 6=httponly, 7=samesite
+			const c0 = raw.charCodeAt(s) | 32;
+			switch (nLen) {
+				case 4:
+					if (
+						c0 === 112 &&
+						(raw.charCodeAt(s + 1) | 32) === 97 &&
+						(raw.charCodeAt(s + 2) | 32) === 116 &&
+						(raw.charCodeAt(s + 3) | 32) === 104
+					)
+						attrKind = 2;
+					break;
+				case 6:
+					if (
+						c0 === 100 &&
+						(raw.charCodeAt(s + 1) | 32) === 111 &&
+						(raw.charCodeAt(s + 2) | 32) === 109 &&
+						(raw.charCodeAt(s + 3) | 32) === 97 &&
+						(raw.charCodeAt(s + 4) | 32) === 105 &&
+						(raw.charCodeAt(s + 5) | 32) === 110
+					)
+						attrKind = 1;
+					else if (
+						c0 === 115 &&
+						(raw.charCodeAt(s + 1) | 32) === 101 &&
+						(raw.charCodeAt(s + 2) | 32) === 99 &&
+						(raw.charCodeAt(s + 3) | 32) === 117 &&
+						(raw.charCodeAt(s + 4) | 32) === 114 &&
+						(raw.charCodeAt(s + 5) | 32) === 101
+					)
+						attrKind = 5;
+					break;
+				case 7:
+					if (
+						c0 === 109 &&
+						(raw.charCodeAt(s + 1) | 32) === 97 &&
+						(raw.charCodeAt(s + 2) | 32) === 120 &&
+						raw.charCodeAt(s + 3) === 45 &&
+						(raw.charCodeAt(s + 4) | 32) === 97 &&
+						(raw.charCodeAt(s + 5) | 32) === 103 &&
+						(raw.charCodeAt(s + 6) | 32) === 101
+					)
+						attrKind = 3;
+					else if (
+						c0 === 101 &&
+						(raw.charCodeAt(s + 1) | 32) === 120 &&
+						(raw.charCodeAt(s + 2) | 32) === 112 &&
+						(raw.charCodeAt(s + 3) | 32) === 105 &&
+						(raw.charCodeAt(s + 4) | 32) === 114 &&
+						(raw.charCodeAt(s + 5) | 32) === 101 &&
+						(raw.charCodeAt(s + 6) | 32) === 115
+					)
+						attrKind = 4;
+					break;
+				case 8:
+					if (
+						c0 === 104 &&
+						(raw.charCodeAt(s + 1) | 32) === 116 &&
+						(raw.charCodeAt(s + 2) | 32) === 116 &&
+						(raw.charCodeAt(s + 3) | 32) === 112 &&
+						(raw.charCodeAt(s + 4) | 32) === 111 &&
+						(raw.charCodeAt(s + 5) | 32) === 110 &&
+						(raw.charCodeAt(s + 6) | 32) === 108 &&
+						(raw.charCodeAt(s + 7) | 32) === 121
+					)
+						attrKind = 6;
+					else if (
+						c0 === 115 &&
+						(raw.charCodeAt(s + 1) | 32) === 97 &&
+						(raw.charCodeAt(s + 2) | 32) === 109 &&
+						(raw.charCodeAt(s + 3) | 32) === 101 &&
+						(raw.charCodeAt(s + 4) | 32) === 115 &&
+						(raw.charCodeAt(s + 5) | 32) === 105 &&
+						(raw.charCodeAt(s + 6) | 32) === 116 &&
+						(raw.charCodeAt(s + 7) | 32) === 101
+					)
+						attrKind = 7;
+					break;
+			}
+			if (attrKind === 0) continue;
+			if (attrKind === 5) {
+				secure = true;
+				continue;
+			}
+			if (attrKind === 6) {
+				// RFC 6265 section 5.3: non-HTTP APIs must ignore HttpOnly cookies.
+				if (!fromHttp) return;
+				httpOnly = true;
+				continue;
+			}
 			let attrVal = '';
 			if (hasEq) {
 				let vStart = aEq + 1;
@@ -316,7 +406,7 @@ export class VirtualCookieJar {
 				attrVal = raw.slice(vStart, e);
 			}
 
-			if (attrName === 'domain' && attrVal) {
+			if (attrKind === 1 && attrVal) {
 				hasDomainAttr = true;
 				const lower = attrVal.toLowerCase();
 				const candidate = lower.charCodeAt(0) === 46 ? lower.slice(1) : lower;
@@ -327,9 +417,9 @@ export class VirtualCookieJar {
 					return;
 				}
 				domain = candidate;
-			} else if (attrName === 'path' && attrVal.startsWith('/')) {
+			} else if (attrKind === 2 && attrVal.startsWith('/')) {
 				path = attrVal;
-			} else if (attrName === 'max-age') {
+			} else if (attrKind === 3) {
 				let isInt = attrVal.length > 0;
 				let start = 0;
 				if (isInt && attrVal.charCodeAt(0) === 45) {
@@ -357,20 +447,14 @@ export class VirtualCookieJar {
 								: -8.64e15;
 					}
 				}
-			} else if (attrName === 'expires') {
+			} else if (attrKind === 4) {
 				if (!hasMaxAge) {
 					const parsed = Date.parse(attrVal);
 					if (!Number.isNaN(parsed)) {
 						expires = parsed;
 					}
 				}
-			} else if (attrName === 'secure') {
-				secure = true;
-			} else if (attrName === 'httponly') {
-				// RFC 6265 section 5.3: non-HTTP APIs must ignore HttpOnly cookies.
-				if (!fromHttp) return;
-				httpOnly = true;
-			} else if (attrName === 'samesite') {
+			} else if (attrKind === 7) {
 				const lower = attrVal.toLowerCase();
 				if (lower === 'strict') sameSite = 'Strict';
 				else if (lower === 'none') sameSite = 'None';

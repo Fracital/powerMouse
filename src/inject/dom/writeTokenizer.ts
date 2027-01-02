@@ -32,29 +32,6 @@ const enum State {
 	RawText,
 }
 
-// elements whose content the tokenizer takes as text up to the matching end
-// tag (RAWTEXT, RCDATA, script data; noscript counts, scripting being on).
-// A pure switch: this is a deferred part, evaluated after the page's
-// scripts, whose top level makes nothing of a global the page may have
-// replaced.
-function isRawTextTag(tag: string): boolean {
-	switch (tag) {
-		case 'script':
-		case 'style':
-		case 'xmp':
-		case 'iframe':
-		case 'noembed':
-		case 'noframes':
-		case 'noscript':
-		case 'textarea':
-		case 'title':
-		case 'plaintext':
-			return true;
-		default:
-			return false;
-	}
-}
-
 const isSpaceCode = (c: number) =>
 	c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
 const isAlphaCode = (c: number) =>
@@ -63,22 +40,54 @@ const isAlphaCode = (c: number) =>
 const endsNameCode = (c: number) =>
 	c !== c || isSpaceCode(c) || c === 47 || c === 62;
 
+function matchLowerAscii(
+	text: string,
+	start: number,
+	target: string,
+): boolean {
+	for (let i = 0; i < target.length; i++) {
+		const c = text.charCodeAt(start + i);
+		const lower = c >= 65 && c <= 90 ? c + 32 : c;
+		if (lower !== target.charCodeAt(i)) return false;
+	}
+	return true;
+}
+
 function readRawTextTag(text: string, start: number, end: number): string {
 	const len = end - start;
-	if (len < 3 || len > 9 || len === 4) return '';
 	const c0 = text.charCodeAt(start) | 32;
-	if (
-		c0 !== 115 && // s
-		c0 !== 120 && // x
-		c0 !== 105 && // i
-		c0 !== 110 && // n
-		c0 !== 116 && // t
-		c0 !== 112 // p
-	) {
-		return '';
+	switch (len) {
+		case 3:
+			return c0 === 120 && matchLowerAscii(text, start, 'xmp') ? 'xmp' : '';
+		case 5:
+			if (c0 === 115) return matchLowerAscii(text, start, 'style') ? 'style' : '';
+			if (c0 === 116) return matchLowerAscii(text, start, 'title') ? 'title' : '';
+			return '';
+		case 6:
+			if (c0 === 115)
+				return matchLowerAscii(text, start, 'script') ? 'script' : '';
+			if (c0 === 105)
+				return matchLowerAscii(text, start, 'iframe') ? 'iframe' : '';
+			return '';
+		case 7:
+			return c0 === 110 && matchLowerAscii(text, start, 'noembed')
+				? 'noembed'
+				: '';
+		case 8:
+			if (c0 === 116)
+				return matchLowerAscii(text, start, 'textarea') ? 'textarea' : '';
+			if (c0 === 110) {
+				if (matchLowerAscii(text, start, 'noscript')) return 'noscript';
+				if (matchLowerAscii(text, start, 'noframes')) return 'noframes';
+			}
+			return '';
+		case 9:
+			return c0 === 112 && matchLowerAscii(text, start, 'plaintext')
+				? 'plaintext'
+				: '';
+		default:
+			return '';
 	}
-	const tag = text.slice(start, end).toLowerCase();
-	return isRawTextTag(tag) ? tag : '';
 }
 
 function startsWithIgnoreCase(text: string, at: number, what: string) {

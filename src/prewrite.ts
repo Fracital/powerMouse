@@ -292,16 +292,6 @@ const LIMIT = 16 * 1024 * 1024;
  */
 export const hasBase = (markup: string) => BASE_HREF_RE.test(markup);
 
-/** where an element's text stands in `markup`: before its end tag, the last `</` of the match */
-const textRange = (
-	markup: string,
-	match: RegExpMatchArray,
-	text: string,
-): [number, number] => {
-	const end = match.index! + match[0].lastIndexOf('</');
-	return [end - text.length, end];
-};
-
 /**
  * The elements `pattern` matches in `markup` (start tag attributes, text,
  * where the text stands), or the same elements as the scanner found them
@@ -322,8 +312,12 @@ function* elements(
 			];
 		return;
 	}
-	for (const match of markup.matchAll(pattern))
-		yield [match[1]!, match[2]!, ...textRange(markup, match, match[2]!)];
+	pattern.lastIndex = 0;
+	for (let match; (match = pattern.exec(markup)) !== null; ) {
+		const text = match[2]!;
+		const end = match.index + match[0].lastIndexOf('</');
+		yield [match[1]!, text, end - text.length, end];
+	}
 }
 
 /**

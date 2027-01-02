@@ -122,6 +122,7 @@ const TLD_TYPOS: Record<string, string> = {
 	giift: 'gift',
 	la: 'al',
 };
+Object.setPrototypeOf(TLD_TYPOS, null);
 
 export interface TypoSuggestion {
 	/** Suggested full URL (e.g. `https://krunk.io/`). */
@@ -487,9 +488,7 @@ function cleanHostname(rawHost: string): {
 	const dot = h.lastIndexOf('.');
 	if (dot !== -1) {
 		const last = h.slice(dot + 1);
-		const replacement = Object.hasOwn(TLD_TYPOS, last)
-			? TLD_TYPOS[last]
-			: undefined;
+		const replacement = TLD_TYPOS[last];
 		if (replacement) {
 			h = `${h.slice(0, dot + 1)}${replacement}`;
 			fixedTld = true;
