@@ -3107,9 +3107,36 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get formMethod(): string {
-		const raw = (this.getAttribute('formmethod') ?? '').toLowerCase();
-		if (raw === 'get' || raw === 'post' || raw === 'dialog') return raw;
-		return '';
+		const attr = this.getAttribute('formmethod');
+		if (!attr) return '';
+		switch (attr.length) {
+			case 3:
+				if (
+					attr === 'get' ||
+					((attr.charCodeAt(0) | 32) === 103 && attr.toLowerCase() === 'get')
+				) {
+					return 'get';
+				}
+				return '';
+			case 4:
+				if (
+					attr === 'post' ||
+					((attr.charCodeAt(0) | 32) === 112 && attr.toLowerCase() === 'post')
+				) {
+					return 'post';
+				}
+				return '';
+			case 6:
+				if (
+					attr === 'dialog' ||
+					((attr.charCodeAt(0) | 32) === 100 && attr.toLowerCase() === 'dialog')
+				) {
+					return 'dialog';
+				}
+				return '';
+			default:
+				return '';
+		}
 	}
 
 	set formMethod(value: string) {

@@ -1241,7 +1241,13 @@ export class BridgeDataTransfer {
 
 	getData(format: string): string {
 		const rawFormat = String(format).toLowerCase();
-		const mime = normalizeDataTransferFormat(rawFormat);
+		const trimmed = rawFormat.trim();
+		const mime =
+			trimmed === 'text'
+				? 'text/plain'
+				: trimmed === 'url'
+					? 'text/uri-list'
+					: trimmed;
 		for (const item of this.items._all()) {
 			if (item.kind === 'string' && item.type === mime) {
 				const value = item._getStringSync() ?? '';
