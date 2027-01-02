@@ -2175,6 +2175,58 @@ function createBridgeDOMException(message: string, name: string): Error {
 	return err;
 }
 
+const PLAIN_CLONE_FALLBACK = Symbol('plain-clone-fallback');
+
+function clonePlain(value: unknown, depth: number): unknown {
+	if (depth > 16) return PLAIN_CLONE_FALLBACK;
+	if (
+		value === null ||
+		value === undefined ||
+		typeof value === 'string' ||
+		typeof value === 'number' ||
+		typeof value === 'boolean'
+	) {
+		return value;
+	}
+	if (typeof value !== 'object') return PLAIN_CLONE_FALLBACK;
+	if (Array.isArray(value)) {
+		const len = value.length;
+		const out = new Array(len);
+		for (let i = 0; i < len; i++) {
+			if (!Object.prototype.hasOwnProperty.call(value, i)) {
+				return PLAIN_CLONE_FALLBACK;
+			}
+			const c = clonePlain(value[i], depth + 1);
+			if (c === PLAIN_CLONE_FALLBACK) return PLAIN_CLONE_FALLBACK;
+			out[i] = c;
+		}
+		return out;
+	}
+	if (Object.getPrototypeOf(value) !== Object.prototype) {
+		return PLAIN_CLONE_FALLBACK;
+	}
+	const rec = value as Record<string, unknown>;
+	const out: Record<string, unknown> = {};
+	for (const k in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+		const desc = Object.getOwnPropertyDescriptor(rec, k);
+		if (!desc || desc.get || desc.set) return PLAIN_CLONE_FALLBACK;
+		const c = clonePlain(desc.value, depth + 1);
+		if (c === PLAIN_CLONE_FALLBACK) return PLAIN_CLONE_FALLBACK;
+		if (k === '__proto__') {
+			Object.defineProperty(out, k, {
+				value: c,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
+		} else {
+			out[k] = c;
+		}
+	}
+	return out;
+}
+
 function safeClone<T>(
 	value: T,
 	seen?: WeakMap<object, unknown>,
@@ -2185,6 +2237,10 @@ function safeClone<T>(
 	}
 	if (seen && seen.has(value as object)) {
 		return seen.get(value as object) as T;
+	}
+	if (isRoot) {
+		const fast = clonePlain(value, 0);
+		if (fast !== PLAIN_CLONE_FALLBACK) return fast as T;
 	}
 	if (isRoot && typeof structuredClone === 'function') {
 		try {

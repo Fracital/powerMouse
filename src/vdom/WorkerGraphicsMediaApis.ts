@@ -5934,6 +5934,58 @@ export type VirtualServiceWorkerState =
 	| 'activated'
 	| 'redundant';
 
+const SW_PLAIN_CLONE_FALLBACK = Symbol('sw-plain-clone-fallback');
+
+function clonePlainSwMessage(value: unknown, depth: number): unknown {
+	if (depth > 16) return SW_PLAIN_CLONE_FALLBACK;
+	if (
+		value === null ||
+		value === undefined ||
+		typeof value === 'string' ||
+		typeof value === 'number' ||
+		typeof value === 'boolean'
+	) {
+		return value;
+	}
+	if (typeof value !== 'object') return SW_PLAIN_CLONE_FALLBACK;
+	if (Array.isArray(value)) {
+		const len = value.length;
+		const out = new Array(len);
+		for (let i = 0; i < len; i++) {
+			if (!Object.prototype.hasOwnProperty.call(value, i)) {
+				return SW_PLAIN_CLONE_FALLBACK;
+			}
+			const c = clonePlainSwMessage(value[i], depth + 1);
+			if (c === SW_PLAIN_CLONE_FALLBACK) return SW_PLAIN_CLONE_FALLBACK;
+			out[i] = c;
+		}
+		return out;
+	}
+	if (Object.getPrototypeOf(value) !== Object.prototype) {
+		return SW_PLAIN_CLONE_FALLBACK;
+	}
+	const rec = value as Record<string, unknown>;
+	const out: Record<string, unknown> = {};
+	for (const k in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+		const desc = Object.getOwnPropertyDescriptor(rec, k);
+		if (!desc || desc.get || desc.set) return SW_PLAIN_CLONE_FALLBACK;
+		const c = clonePlainSwMessage(desc.value, depth + 1);
+		if (c === SW_PLAIN_CLONE_FALLBACK) return SW_PLAIN_CLONE_FALLBACK;
+		if (k === '__proto__') {
+			Object.defineProperty(out, k, {
+				value: c,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
+		} else {
+			out[k] = c;
+		}
+	}
+	return out;
+}
+
 export class VirtualServiceWorker extends VirtualEventTarget {
 	readonly scriptURL: string;
 	private _state: VirtualServiceWorkerState = 'parsed';
@@ -5988,13 +6040,19 @@ export class VirtualServiceWorker extends VirtualEventTarget {
 				ports.push(item);
 			}
 		}
-		let cloned = message;
-		try {
-			if (typeof structuredClone === 'function') {
-				cloned = structuredClone(message);
+		let cloned: unknown;
+		const fast = clonePlainSwMessage(message, 0);
+		if (fast !== SW_PLAIN_CLONE_FALLBACK) {
+			cloned = fast;
+		} else {
+			cloned = message;
+			try {
+				if (typeof structuredClone === 'function') {
+					cloned = structuredClone(message);
+				}
+			} catch {
+				// Fall back to direct reference when message contains non-cloneable handles.
 			}
-		} catch {
-			// Fall back to direct reference when message contains non-cloneable handles.
 		}
 		const deliver = this._deliverMessage;
 		queueMicrotask(() => {

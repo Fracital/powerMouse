@@ -152,6 +152,58 @@ function containsPreservedValue(
 	return false;
 }
 
+const IDB_PLAIN_CLONE_FALLBACK = Symbol('idb-plain-clone-fallback');
+
+function clonePlainIdb(value: unknown, depth: number): unknown {
+	if (depth > 16) return IDB_PLAIN_CLONE_FALLBACK;
+	if (
+		value === null ||
+		value === undefined ||
+		typeof value === 'string' ||
+		typeof value === 'number' ||
+		typeof value === 'boolean'
+	) {
+		return value;
+	}
+	if (typeof value !== 'object') return IDB_PLAIN_CLONE_FALLBACK;
+	if (Array.isArray(value)) {
+		const len = value.length;
+		const out = new Array(len);
+		for (let i = 0; i < len; i++) {
+			if (!Object.prototype.hasOwnProperty.call(value, i)) {
+				return IDB_PLAIN_CLONE_FALLBACK;
+			}
+			const c = clonePlainIdb(value[i], depth + 1);
+			if (c === IDB_PLAIN_CLONE_FALLBACK) return IDB_PLAIN_CLONE_FALLBACK;
+			out[i] = c;
+		}
+		return out;
+	}
+	if (Object.getPrototypeOf(value) !== Object.prototype) {
+		return IDB_PLAIN_CLONE_FALLBACK;
+	}
+	const rec = value as Record<string, unknown>;
+	const out: Record<string, unknown> = {};
+	for (const k in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+		const desc = Object.getOwnPropertyDescriptor(rec, k);
+		if (!desc || desc.get || desc.set) return IDB_PLAIN_CLONE_FALLBACK;
+		const c = clonePlainIdb(desc.value, depth + 1);
+		if (c === IDB_PLAIN_CLONE_FALLBACK) return IDB_PLAIN_CLONE_FALLBACK;
+		if (k === '__proto__') {
+			Object.defineProperty(out, k, {
+				value: c,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
+		} else {
+			out[k] = c;
+		}
+	}
+	return out;
+}
+
 function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	if (typeof value === 'function' || typeof value === 'symbol') {
 		throw createDOMException(
@@ -164,6 +216,10 @@ function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	}
 	if (isPreservedValue(value)) {
 		return value;
+	}
+	if (!seen && !containsPreservedValue(value)) {
+		const fast = clonePlainIdb(value, 0);
+		if (fast !== IDB_PLAIN_CLONE_FALLBACK) return fast as T;
 	}
 	if (
 		!seen &&
