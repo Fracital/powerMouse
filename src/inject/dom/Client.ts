@@ -93,7 +93,27 @@ const isCspHttpEquiv = (raw: string | null): boolean =>
 	(raw === 'Content-Security-Policy' ||
 		raw === 'content-security-policy' ||
 		raw.toLowerCase() === 'content-security-policy');
-const REFUSED_URI_RE = /^[a-z]+:\/\/([^/:]+\.refused\.invalid)(?:[:/]|$)/;
+function parseRefusedUriHost(value: string): string | null {
+	if (!value.includes('.refused.invalid')) return null;
+	const sep = value.indexOf('://');
+	if (sep <= 0) return null;
+	for (let i = 0; i < sep; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 97 || c > 122) return null;
+	}
+	const start = sep + 3;
+	const len = value.length;
+	let end = start;
+	while (end < len) {
+		const c = value.charCodeAt(end);
+		if (c === 47 || c === 58) break;
+		end++;
+	}
+	if (end - start <= 16) return null;
+	return value.endsWith('.refused.invalid', end)
+		? value.slice(start, end)
+		: null;
+}
 import { ownScripts, trustedHTML, trustedScript } from '../trusted';
 import type { ActivationNote, markActivation } from './activation';
 import type { ActivationPart } from './activationPart';
@@ -2591,8 +2611,7 @@ export default class DocumentClient extends Client {
 	}
 	/** what a blockedURI the browser reports for a URL of refusalURL's stands for, or null for another */
 	refusedURI(value: string): { url: string; blocked: string } | null {
-		if (!value.includes('.refused.invalid')) return null;
-		const host = REFUSED_URI_RE.exec(value)?.[1];
+		const host = parseRefusedUriHost(value);
 		if (!host) return null;
 		const known = this.refusals.get(host);
 		if (known !== undefined) return known;

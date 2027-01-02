@@ -14,7 +14,30 @@ import { clickedLink } from '../links';
 
 // a window's opener as the browser has it, taken when the bundle runs
 const nativeOpener = Reflect.getOwnPropertyDescriptor(window, 'opener')!.get!;
-const REFUSED_INVALID_RE = /^[a-z]+:\/\/[^/]*\.refused\.invalid[:/]/;
+function isRefusedInvalidUri(uri: string): boolean {
+	const marker = uri.indexOf('.refused.invalid');
+	if (marker === -1) return false;
+	const sep = uri.indexOf('://');
+	if (sep <= 0) return false;
+	for (let i = 0; i < sep; i++) {
+		const c = uri.charCodeAt(i);
+		if (c < 97 || c > 122) return false;
+	}
+	const start = sep + 3;
+	const slash = uri.indexOf('/', start);
+	const limit = slash === -1 ? uri.length : slash;
+	if (marker < start || marker + 16 > limit) return false;
+	let pos = marker;
+	while (pos !== -1 && pos + 16 <= limit) {
+		const end = pos + 16;
+		if (end < uri.length) {
+			const next = uri.charCodeAt(end);
+			if (next === 58 || next === 47) return true;
+		}
+		pos = uri.indexOf('.refused.invalid', pos + 1);
+	}
+	return false;
+}
 
 /**
  * Tells the service worker, before a document's navigation leaves it, who
@@ -189,7 +212,7 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 			if (
 				!real ||
 				!(real.startsWith('https:') || real.startsWith('http:')) ||
-				(real.includes('.refused.invalid') && REFUSED_INVALID_RE.test(real)) ||
+				isRefusedInvalidUri(real) ||
 				navigate.navigationType === 'traverse'
 			)
 				return null;

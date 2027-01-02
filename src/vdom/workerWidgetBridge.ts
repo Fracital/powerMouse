@@ -409,8 +409,40 @@ function isIframeCopiedAttr(lower: string): boolean {
 	}
 }
 
-const EXPLICIT_WIDTH_STYLE_RE = /(?:^|;)\s*width\s*:/;
-const EXPLICIT_HEIGHT_STYLE_RE = /(?:^|;)\s*height\s*:/;
+function isStyleWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function hasExplicitStyleDecl(style: string, prop: string): boolean {
+	const len = style.length;
+	const pLen = prop.length;
+	let pos = 0;
+	while (pos < len) {
+		const idx = style.indexOf(prop, pos);
+		if (idx === -1) return false;
+		let j = idx - 1;
+		while (j >= 0 && isStyleWs(style.charCodeAt(j))) j--;
+		if (j < 0 || style.charCodeAt(j) === 59) {
+			let k = idx + pLen;
+			while (k < len && isStyleWs(style.charCodeAt(k))) k++;
+			if (k < len && style.charCodeAt(k) === 58) return true;
+		}
+		pos = idx + 1;
+	}
+	return false;
+}
 
 /**
  * Syncs a single iframe HTML presentation attribute (`width`, `height`,
@@ -432,10 +464,7 @@ export function syncIframePresentationAttribute(
 	).toLowerCase();
 
 	if (lower === 'width' || lower === 'height') {
-		const hasExplicit = (
-			lower === 'width' ? EXPLICIT_WIDTH_STYLE_RE : EXPLICIT_HEIGHT_STYLE_RE
-		).test(inlineStyle);
-		if (hasExplicit) return;
+		if (hasExplicitStyleDecl(inlineStyle, lower)) return;
 		if (value === null || value === '') {
 			targetEl.style.removeProperty?.(lower);
 			return;
