@@ -7164,7 +7164,14 @@ function keepRepeat(
 			body.set(chunk, offset);
 			offset += chunk.byteLength;
 		}
-		const output = { ...response, body, bytes: size };
+		const output: RecentOutput = {
+			status: response.status,
+			statusText: response.statusText,
+			headers: response.headers,
+			body,
+			bytes: size,
+		};
+		if (response.served !== undefined) output.served = response.served;
 		rememberOutput(key, output);
 		return output;
 	};

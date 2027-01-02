@@ -4046,20 +4046,42 @@ class BridgeElementInternals {
 		message = '',
 		_anchor?: VirtualElement,
 	): void {
-		const next = { ...this._validity, ...flags };
-		next.valid =
-			!next.valueMissing &&
-			!next.typeMismatch &&
-			!next.patternMismatch &&
-			!next.tooLong &&
-			!next.tooShort &&
-			!next.rangeUnderflow &&
-			!next.rangeOverflow &&
-			!next.stepMismatch &&
-			!next.badInput &&
-			!next.customError;
-		this._validity = next;
-		this._validationMessage = next.valid ? '' : String(message);
+		const cur = this._validity;
+		const valueMissing = flags.valueMissing ?? cur.valueMissing;
+		const typeMismatch = flags.typeMismatch ?? cur.typeMismatch;
+		const patternMismatch = flags.patternMismatch ?? cur.patternMismatch;
+		const tooLong = flags.tooLong ?? cur.tooLong;
+		const tooShort = flags.tooShort ?? cur.tooShort;
+		const rangeUnderflow = flags.rangeUnderflow ?? cur.rangeUnderflow;
+		const rangeOverflow = flags.rangeOverflow ?? cur.rangeOverflow;
+		const stepMismatch = flags.stepMismatch ?? cur.stepMismatch;
+		const badInput = flags.badInput ?? cur.badInput;
+		const customError = flags.customError ?? cur.customError;
+		const valid =
+			!valueMissing &&
+			!typeMismatch &&
+			!patternMismatch &&
+			!tooLong &&
+			!tooShort &&
+			!rangeUnderflow &&
+			!rangeOverflow &&
+			!stepMismatch &&
+			!badInput &&
+			!customError;
+		this._validity = {
+			valueMissing,
+			typeMismatch,
+			patternMismatch,
+			tooLong,
+			tooShort,
+			rangeUnderflow,
+			rangeOverflow,
+			stepMismatch,
+			badInput,
+			customError,
+			valid,
+		};
+		this._validationMessage = valid ? '' : String(message);
 	}
 
 	checkValidity(): boolean {

@@ -250,9 +250,18 @@ export function frameRealm(
 	 * (Chrome 157) a received video frame without its receiveTime
 	 */
 	const copyOf = (state: FrameState): FrameState => {
-		const meta = { ...state.meta };
-		if (state.kind === 'video' && state.side === 'receive')
-			delete meta.receiveTime;
+		const srcMeta = state.meta;
+		let meta: Record<string, unknown>;
+		if (state.kind === 'video' && state.side === 'receive') {
+			meta = {};
+			for (const k in srcMeta) {
+				if (k !== 'receiveTime' && Object.hasOwn(srcMeta, k)) {
+					meta[k] = srcMeta[k];
+				}
+			}
+		} else {
+			meta = { ...srcMeta };
+		}
 		return { ...state, data: copyBuffer(state.data), meta, original: false };
 	};
 

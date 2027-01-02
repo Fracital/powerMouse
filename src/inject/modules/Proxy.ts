@@ -831,18 +831,31 @@ export default class ProxyModule extends Module<Client> {
 			}
 			// one that cannot be moved stays as and where it is
 			if (!mine.configurable) continue;
-			const mirrored = { ...nativeDescriptor };
+			let mirrored: PropertyDescriptor;
 			if ('value' in nativeDescriptor) {
-				if (
-					typeof mine.value === 'function' &&
-					typeof nativeDescriptor.value === 'function'
-				)
-					mirrored.value = mirror(nativeDescriptor.value, mine.value, key);
+				mirrored = {
+					value:
+						typeof mine.value === 'function' &&
+						typeof nativeDescriptor.value === 'function'
+							? mirror(nativeDescriptor.value, mine.value, key)
+							: nativeDescriptor.value,
+					writable: nativeDescriptor.writable,
+					enumerable: nativeDescriptor.enumerable,
+					configurable: nativeDescriptor.configurable,
+				};
 			} else {
-				if (typeof mine.get === 'function' && nativeDescriptor.get)
-					mirrored.get = mirror(nativeDescriptor.get, mine.get, key);
-				if (typeof mine.set === 'function' && nativeDescriptor.set)
-					mirrored.set = mirror(nativeDescriptor.set, mine.set, key);
+				mirrored = {
+					get:
+						typeof mine.get === 'function' && nativeDescriptor.get
+							? mirror(nativeDescriptor.get, mine.get, key)
+							: nativeDescriptor.get,
+					set:
+						typeof mine.set === 'function' && nativeDescriptor.set
+							? mirror(nativeDescriptor.set, mine.set, key)
+							: nativeDescriptor.set,
+					enumerable: nativeDescriptor.enumerable,
+					configurable: nativeDescriptor.configurable,
+				};
 			}
 			Reflect.defineProperty(mock, key, mirrored);
 		}
