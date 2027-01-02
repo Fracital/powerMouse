@@ -3083,8 +3083,27 @@ function hasAllUrlsScheme(url: string): boolean {
 	if (c0 === 102) return url.startsWith('ftp:') || url.startsWith('file:');
 	return false;
 }
-const URL_PATTERN_PARTS_RE = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)?$/;
 const URL_PATTERN_ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
+
+function parseUrlPatternParts(
+	pattern: string,
+): [string, string, string | undefined] | null {
+	const sep = pattern.indexOf('://');
+	if (sep <= 0) return null;
+	for (let i = 0; i < sep; i++) {
+		const c = pattern.charCodeAt(i);
+		if ((c < 97 || c > 122) && c !== 45 && !(sep === 1 && c === 42))
+			return null;
+	}
+	const rest = sep + 3;
+	const slash = pattern.indexOf('/', rest);
+	if (slash === -1) return [pattern.slice(0, sep), pattern.slice(rest), undefined];
+	return [
+		pattern.slice(0, sep),
+		pattern.slice(rest, slash),
+		pattern.slice(slash),
+	];
+}
 const escapePatternPart = (text: string) =>
 	text.replace(URL_PATTERN_ESCAPE_RE, '\\$&');
 const filterRegexCache = new Map<string, RegExp | null>();
@@ -3113,18 +3132,18 @@ function matchesFilterRegex(pattern: string, target: string): boolean {
 function getCompiledUrlMatch(pattern: string): RegExp | null {
 	let re = urlMatchRegexCache.get(pattern);
 	if (re === undefined) {
-		const parts = URL_PATTERN_PARTS_RE.exec(pattern);
+		const parts = parseUrlPatternParts(pattern);
 		if (!parts) {
 			re = null;
 		} else {
-			const scheme = parts[1] === '*' ? 'https?' : escapePatternPart(parts[1]);
+			const scheme = parts[0] === '*' ? 'https?' : escapePatternPart(parts[0]);
 			const host =
-				parts[2] === '*'
+				parts[1] === '*'
 					? '[^/]*'
-					: parts[2].startsWith('*.')
-						? `(?:[^/]*\\.)?${escapePatternPart(parts[2].slice(2))}`
-						: escapePatternPart(parts[2]);
-			const rawPath = parts[3] ?? '/';
+					: parts[1].startsWith('*.')
+						? `(?:[^/]*\\.)?${escapePatternPart(parts[1].slice(2))}`
+						: escapePatternPart(parts[1]);
+			const rawPath = parts[2] ?? '/';
 			const path =
 				rawPath.indexOf('*') === -1
 					? escapePatternPart(rawPath)

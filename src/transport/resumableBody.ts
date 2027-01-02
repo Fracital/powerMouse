@@ -40,18 +40,31 @@ export const RESUME_AT = 4 * MiB;
 /** what must still be to come for a full queue to let the body go (less is simply received) */
 export const RESUME_MIN = 8 * MiB;
 
-const WEAK_ETAG_RE = /^\s*W\//;
+function isJsWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
 function isWeakEtag(etag: string): boolean {
 	let i = 0;
 	const len = etag.length;
 	while (i < len) {
 		const c = etag.charCodeAt(i);
 		if (c === 87) return i + 1 < len && etag.charCodeAt(i + 1) === 47;
-		if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) {
+		if (isJsWs(c)) {
 			i++;
 			continue;
 		}
-		if (c > 127) return WEAK_ETAG_RE.test(etag);
 		return false;
 	}
 	return false;

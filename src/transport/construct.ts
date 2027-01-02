@@ -72,10 +72,23 @@ const isBuildDirectory = (name: string): boolean =>
 	name === 'esm' ||
 	name === 'cjs' ||
 	name === 'out';
-const EXT_RE = /\.[cm]?js$/;
 const TRANSPORT_SUFFIX_RE = /-transport$/;
 const EMPTY_META = {};
 const ignore = () => {};
+
+function stripJsExt(s: string): string {
+	const len = s.length;
+	if (len >= 3 && s.charCodeAt(len - 1) === 115 && s.charCodeAt(len - 2) === 106) {
+		if (s.charCodeAt(len - 3) === 46) return s.slice(0, len - 3);
+		if (
+			len >= 4 &&
+			s.charCodeAt(len - 4) === 46 &&
+			(s.charCodeAt(len - 3) === 99 || s.charCodeAt(len - 3) === 109)
+		)
+			return s.slice(0, len - 4);
+	}
+	return s;
+}
 
 /**
  * A transport module as the host's console names it: its file, or for an
@@ -100,7 +113,7 @@ export function transportName(module: string): string {
 	const parts = pathname.split('/');
 	let i = parts.length - 1;
 	while (i >= 0 && !parts[i]) i--;
-	let name = (i >= 0 ? parts[i]! : '').replace(EXT_RE, '');
+	let name = stripJsExt(i >= 0 ? parts[i]! : '');
 	i--;
 	while ((name === 'index' || isBuildDirectory(name)) && i >= 0) {
 		while (i >= 0 && !parts[i]) i--;

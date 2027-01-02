@@ -592,7 +592,44 @@ function sameParameters(a: string | undefined, b: string | undefined) {
 	return read(a) === read(b);
 }
 
-const APT_RE = /(?:^|;)\s*apt=(\d+)/;
+function isAptWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function parseApt(fmtp: string): string | null {
+	const len = fmtp.length;
+	let pos = 0;
+	while (pos < len) {
+		const idx = fmtp.indexOf('apt=', pos);
+		if (idx === -1) return null;
+		let j = idx - 1;
+		while (j >= 0 && isAptWs(fmtp.charCodeAt(j))) j--;
+		if (j < 0 || fmtp.charCodeAt(j) === 59) {
+			const start = idx + 4;
+			let end = start;
+			while (end < len) {
+				const d = fmtp.charCodeAt(end);
+				if (d < 48 || d > 57) break;
+				end++;
+			}
+			if (end > start) return fmtp.slice(start, end);
+		}
+		pos = idx + 4;
+	}
+	return null;
+}
 
 /**
  * The payloads of `formats` a transceiver's codec preferences keep, in
@@ -680,9 +717,8 @@ function preferredFormats(
 	for (let i = 0; i < formats.length; i++) {
 		const repair = formats[i];
 		if (nameOf(repair) !== 'rtx') continue;
-		const match = APT_RE.exec(own.fmtp.get(repair) ?? '');
-		if (!match) continue;
-		const apt = match[1];
+		const apt = parseApt(own.fmtp.get(repair) ?? '');
+		if (apt === null) continue;
 		let list = rtxByApt.get(apt);
 		if (!list) {
 			list = [];

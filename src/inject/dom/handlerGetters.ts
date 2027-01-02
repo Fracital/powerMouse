@@ -19,7 +19,18 @@ import { nativeGetAttribute } from './Client';
 import type DocumentClient from './Client';
 import { nativeNodeType } from './cloneNode';
 
-const MARK_RE = /^\/\*(.+?)\*\//;
+function readLeadingMark(s: string): string | undefined {
+	const len = s.length;
+	if (len < 5 || s.charCodeAt(0) !== 47 || s.charCodeAt(1) !== 42)
+		return undefined;
+	for (let i = 2; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) return undefined;
+		if (c === 42 && i + 1 < len && s.charCodeAt(i + 1) === 47)
+			return i > 2 ? s.slice(2, i) : undefined;
+	}
+	return undefined;
+}
 
 /** the handlers a body's attributes give its window, besides those of the body's own interface */
 const isBodyWindow = (name: string) =>
@@ -121,8 +132,7 @@ function read(
 	if (!element) return value;
 	const attr = Reflect.apply(nativeGetAttribute, element, nameArg) as
 		string | null;
-	const key =
-		attr && attr.startsWith('/*') ? MARK_RE.exec(attr)?.[1] : undefined;
+	const key = attr ? readLeadingMark(attr) : undefined;
 	if (!key) return value;
 	client.handlerRead = true;
 	try {

@@ -37,7 +37,22 @@ const SAFE_SCHEMES: Record<string, 1 | undefined> = {
 	xmpp: 1,
 } as unknown as Record<string, 1 | undefined>;
 
-const WEB_PLUS_RE = /^web\+[a-z]+$/;
+function isWebPlusScheme(s: string): boolean {
+	const len = s.length;
+	if (
+		len < 5 ||
+		s.charCodeAt(0) !== 119 ||
+		s.charCodeAt(1) !== 101 ||
+		s.charCodeAt(2) !== 98 ||
+		s.charCodeAt(3) !== 43
+	)
+		return false;
+	for (let i = 4; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 97 || c > 122) return false;
+	}
+	return true;
+}
 
 /** what a call of `name` with `args` (two or more) answers: undefined, or the browser's error */
 export function protocolHandler(
@@ -47,7 +62,7 @@ export function protocolHandler(
 ): undefined {
 	const scheme = String(args[0]);
 	const lower = scheme.toLowerCase();
-	if (!SAFE_SCHEMES[lower] && !WEB_PLUS_RE.test(lower))
+	if (!SAFE_SCHEMES[lower] && !isWebPlusScheme(lower))
 		throw withStack(
 			new global.DOMException(
 				`Failed to execute '${name}' on 'Navigator': The scheme '${scheme}' doesn't belong to the scheme allowlist. Please prefix non-allowlisted schemes with the string 'web+'.`,
