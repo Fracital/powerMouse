@@ -595,6 +595,28 @@ struct Compound<'a> {
     attrs: Vec<(&'a str, Option<char>, &'a str)>,
 }
 
+const CSS_IDENT_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = b'0';
+    while i <= b'9' {
+        t[i as usize] = 1;
+        i += 1;
+    }
+    let mut i = b'A';
+    while i <= b'Z' {
+        t[i as usize] = 1;
+        i += 1;
+    }
+    let mut i = b'a';
+    while i <= b'z' {
+        t[i as usize] = 1;
+        i += 1;
+    }
+    t[b'-' as usize] = 1;
+    t[b'_' as usize] = 1;
+    t
+};
+
 fn parse_compound<'a>(s: &'a str) -> Option<Compound<'a>> {
     let mut c = Compound::default();
     let bytes = s.as_bytes();
@@ -603,7 +625,7 @@ fn parse_compound<'a>(s: &'a str) -> Option<Compound<'a>> {
         let st = *i;
         while *i < bytes.len() {
             let b = bytes[*i];
-            if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+            if CSS_IDENT_LUT[b as usize] != 0 {
                 *i += 1;
             } else if b >= 0x80 {
                 let ch = s[*i..].chars().next().unwrap();

@@ -242,6 +242,35 @@ fn subtree_contains_element(node: &Handle) -> bool {
     false
 }
 
+const JS_IDENT_ALPHA_US: u8 = 1;
+const JS_IDENT_DIGIT: u8 = 2;
+const JS_IDENT_DOLLAR: u8 = 4;
+const JS_IDENT_START: u8 = JS_IDENT_ALPHA_US | JS_IDENT_DOLLAR;
+const JS_IDENT_CONT: u8 = JS_IDENT_ALPHA_US | JS_IDENT_DIGIT | JS_IDENT_DOLLAR;
+const JS_ALNUM_UNDERSCORE: u8 = JS_IDENT_ALPHA_US | JS_IDENT_DIGIT;
+
+const JS_IDENT_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = b'0';
+    while i <= b'9' {
+        t[i as usize] = JS_IDENT_DIGIT;
+        i += 1;
+    }
+    let mut i = b'A';
+    while i <= b'Z' {
+        t[i as usize] = JS_IDENT_ALPHA_US;
+        i += 1;
+    }
+    let mut i = b'a';
+    while i <= b'z' {
+        t[i as usize] = JS_IDENT_ALPHA_US;
+        i += 1;
+    }
+    t[b'_' as usize] = JS_IDENT_ALPHA_US;
+    t[b'$' as usize] = JS_IDENT_DOLLAR;
+    t
+};
+
 fn has_top_level_lexical_decl(code: &str) -> bool {
     let bytes = code.as_bytes();
     let len = bytes.len();
@@ -303,7 +332,7 @@ fn has_top_level_lexical_decl(code: &str) -> bool {
                         in_class = false;
                     } else if c == b'/' && !in_class {
                         i += 1;
-                        while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                        while i < len && (JS_IDENT_LUT[bytes[i] as usize] & JS_ALNUM_UNDERSCORE) != 0 {
                             i += 1;
                         }
                         break;
@@ -424,12 +453,10 @@ fn has_top_level_lexical_decl(code: &str) -> bool {
             i += 2;
             continue;
         }
-        if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+        if (JS_IDENT_LUT[b as usize] & JS_IDENT_START) != 0 {
             let st = i;
             i += 1;
-            while i < len
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
+            while i < len && (JS_IDENT_LUT[bytes[i] as usize] & JS_IDENT_CONT) != 0 {
                 i += 1;
             }
             let word = &code[st..i];

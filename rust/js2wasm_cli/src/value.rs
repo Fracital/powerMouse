@@ -545,15 +545,42 @@ fn format_js_string_literal(s: &str) -> String {
 	out
 }
 
+const JS_IDENT_START: u8 = 1;
+const JS_IDENT_CONT: u8 = 2;
+
+const JS_IDENT_LUT: [u8; 256] = {
+	let mut t = [0u8; 256];
+	let mut i = b'0';
+	while i <= b'9' {
+		t[i as usize] = JS_IDENT_CONT;
+		i += 1;
+	}
+	let mut i = b'A';
+	while i <= b'Z' {
+		t[i as usize] = JS_IDENT_START | JS_IDENT_CONT;
+		i += 1;
+	}
+	let mut i = b'a';
+	while i <= b'z' {
+		t[i as usize] = JS_IDENT_START | JS_IDENT_CONT;
+		i += 1;
+	}
+	t[b'_' as usize] = JS_IDENT_START | JS_IDENT_CONT;
+	t[b'$' as usize] = JS_IDENT_START | JS_IDENT_CONT;
+	t
+};
+
+#[inline]
 fn is_simple_ident(s: &str) -> bool {
-	let mut chars = s.chars();
-	let Some(first) = chars.next() else {
+	let bytes = s.as_bytes();
+	let Some((&first, rest)) = bytes.split_first() else {
 		return false;
 	};
-	if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+	if (JS_IDENT_LUT[first as usize] & JS_IDENT_START) == 0 {
 		return false;
 	}
-	chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+	rest.iter()
+		.all(|&b| (JS_IDENT_LUT[b as usize] & JS_IDENT_CONT) != 0)
 }
 
 // ---------------------------------------------------------------------------
