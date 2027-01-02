@@ -102,7 +102,7 @@ export class BlockerInstance {
 	/** the last call's output, copied out */
 	bytes(): Uint8Array<ArrayBuffer> {
 		const len = this.#exports.n();
-		if (!len) return new Uint8Array(0);
+		if (!len) return EMPTY_BYTES;
 		const ptr = this.#exports.p();
 		return this.#mem().slice(ptr, ptr + len);
 	}

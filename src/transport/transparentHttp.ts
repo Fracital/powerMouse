@@ -328,9 +328,11 @@ function buildClosePacket(streamId: number, reason: number): Uint8Array {
 	return out;
 }
 
+const EMPTY_BYTES = new Uint8Array(0);
+
 export function encodeTlvFrame(
 	type: number,
-	payload: Uint8Array = new Uint8Array(0),
+	payload: Uint8Array = EMPTY_BYTES,
 ): Uint8Array {
 	const out = new Uint8Array(5 + payload.byteLength);
 	out[0] = type;
@@ -509,8 +511,6 @@ export function parseErrorFrame(payload: Uint8Array): {
 	const message = textDecoder.decode(payload.subarray(2));
 	return { status, message };
 }
-
-const EMPTY_BYTES = new Uint8Array(0);
 
 const TLV_SHRINK_THRESHOLD = 65536;
 

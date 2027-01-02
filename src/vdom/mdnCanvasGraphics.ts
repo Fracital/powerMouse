@@ -22321,6 +22321,7 @@ function zlibDeflate(raw: Uint8Array): Uint8Array {
 }
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+const EMPTY_BYTES = new Uint8Array(0);
 
 export function encodeRgbaToPng(
 	width: number,
@@ -22348,7 +22349,7 @@ export function encodeRgbaToPng(
 		rawScanlines.set(rgba.subarray(srcRow, srcRow + rowBytes), dstRow + 1);
 	}
 	const idat = makePngChunk('IDAT', zlibDeflate(rawScanlines));
-	const iend = makePngChunk('IEND', new Uint8Array(0));
+	const iend = makePngChunk('IEND', EMPTY_BYTES);
 
 	const png = new Uint8Array(
 		signature.length + ihdr.length + idat.length + iend.length,

@@ -12,6 +12,8 @@ import { fnv1a64UrlHash } from './edgeBundleHash';
 
 export { fnv1a64UrlHash };
 
+const EMPTY_BYTES = new Uint8Array(0);
+
 export const PB_WIRE_VERSION = 1;
 export const PB_KEY_LEN = 16;
 export const PB_RESP_XOR_MASK = 0x5a;
@@ -380,7 +382,7 @@ export function encodePageBundleRequest(
 
 	const bodyBytes =
 		req.body === undefined
-			? new Uint8Array(0)
+			? EMPTY_BYTES
 			: typeof req.body === 'string'
 				? textEncoder.encode(req.body)
 				: req.body;
@@ -713,7 +715,7 @@ export function encodeWasmHeapPayload(
 	const debugBytes =
 		payload.debugInfo !== undefined
 			? textEncoder.encode(JSON.stringify(payload.debugInfo))
-			: new Uint8Array(0);
+			: EMPTY_BYTES;
 
 	const totalLen =
 		1 + // version
@@ -993,7 +995,7 @@ export function encodePageBundleFrame(
 		hdrBytesLen += 4 + kb.length + vb.length;
 		encodedHdrs.push([kb, vb]);
 	}
-	const payload = entry.payload ?? new Uint8Array(0);
+	const payload = entry.payload ?? EMPTY_BYTES;
 	const rawLen =
 		1 +
 		1 +
@@ -1763,7 +1765,7 @@ export class PageBundleStreamDecoder {
 	}
 
 	private readSlice(count: number): Uint8Array {
-		if (count === 0) return new Uint8Array(0);
+		if (count === 0) return EMPTY_BYTES;
 		const head = this.chunks[this.headIndex];
 		const headAvail = head.byteLength - this.headOffset;
 		if (headAvail >= count) {
