@@ -537,18 +537,16 @@ export function validKey(key: unknown): key is string {
 	return true;
 }
 
-const HEX_CHARS = '0123456789abcdef';
+const HEX2 = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 function hex32(w: number): string {
 	return (
-		HEX_CHARS[(w >>> 28) & 15] +
-		HEX_CHARS[(w >>> 24) & 15] +
-		HEX_CHARS[(w >>> 20) & 15] +
-		HEX_CHARS[(w >>> 16) & 15] +
-		HEX_CHARS[(w >>> 12) & 15] +
-		HEX_CHARS[(w >>> 8) & 15] +
-		HEX_CHARS[(w >>> 4) & 15] +
-		HEX_CHARS[w & 15]
+		HEX2[(w >>> 24) & 255] +
+		HEX2[(w >>> 16) & 255] +
+		HEX2[(w >>> 8) & 255] +
+		HEX2[w & 255]
 	);
 }
 

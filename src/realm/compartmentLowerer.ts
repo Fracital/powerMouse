@@ -58,6 +58,14 @@ function openPersistentLowerCache(): Promise<Cache | null> {
 }
 
 const FAST_HASH_THRESHOLD = 4 * 1024;
+const HEX_LUT: string[] = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
+const u32hex = (w: number): string =>
+	HEX_LUT[(w >>> 24) & 255]! +
+	HEX_LUT[(w >>> 16) & 255]! +
+	HEX_LUT[(w >>> 8) & 255]! +
+	HEX_LUT[w & 255]!;
 const HEX_MIN: string[] = Array.from({ length: 256 }, (_, i) =>
 	i.toString(16),
 );
@@ -87,7 +95,7 @@ function hashLowerSourceFull(input: string): string {
 		h1 = Math.imul(h1 ^ ch, 0x01000193);
 		h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
 	}
-	return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${len.toString(16)}`;
+	return `${u32hex(h1)}_${u32hex(h2)}_${u32hex(len)}`;
 }
 
 function hashLowerSource(input: string): string {
@@ -111,14 +119,14 @@ function hashLowerSource(input: string): string {
 		}
 	}
 	if (len === 0) {
-		return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_0_0_0_0`;
+		return `${u32hex(h1)}_${u32hex(h2)}_0_0_0_0`;
 	}
 	const c0 = hexMin(input.charCodeAt(0));
 	const c7 = hexMin(input.charCodeAt(len > 7 ? 7 : len - 1));
 	const cm = hexMin(input.charCodeAt(len >>> 1));
 	const ct = hexMin(input.charCodeAt(len > 8 ? len - 8 : 0));
 	const cl = hexMin(input.charCodeAt(len - 1));
-	return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${len.toString(16)}_${c0}.${c7}_${cm}_${ct}.${cl}`;
+	return `${u32hex(h1)}_${u32hex(h2)}_${u32hex(len)}_${c0}.${c7}_${cm}_${ct}.${cl}`;
 }
 
 export function hydratePersistentLowerCache(): Promise<void> {

@@ -418,16 +418,15 @@ function stripTagAttr(attrs: string, targetLower: string): string {
 	);
 }
 
-const HEX_CHARS = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 function mintDirectKey(): string {
 	const bytes = new Uint8Array(16);
 	crypto.getRandomValues(bytes);
 	let hex = '';
-	for (let i = 0; i < 16; i++) {
-		const b = bytes[i]!;
-		hex += HEX_CHARS[b >> 4] + HEX_CHARS[b & 15];
-	}
+	for (let i = 0; i < 16; i++) hex += HEX_LUT[bytes[i]!];
 	return hex;
 }
 

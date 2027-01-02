@@ -19,6 +19,10 @@ import { StompRealm, type StompRealmOptions } from './StompRealm';
 // Shared helpers: DOMException, cloning, origin normalization, EventTarget
 // ---------------------------------------------------------------------------
 
+const IDB_HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
+
 function serializeIdList(ids: readonly number[]): string {
 	const n = ids.length;
 	if (n === 1) return `[${ids[0]}]`;
@@ -7472,12 +7476,8 @@ export class VirtualWorker extends VirtualEventTarget {
 								bytes[i] = Math.floor(Math.random() * 256);
 							}
 						}
-						const HEX_CHARS = '0123456789abcdef';
 						let hex = '';
-						for (let i = 0; i < n; i++) {
-							const b = bytes[i]!;
-							hex += HEX_CHARS[(b >>> 4) & 0xf] + HEX_CHARS[b & 0xf];
-						}
+						for (let i = 0; i < n; i++) hex += IDB_HEX_LUT[bytes[i]!];
 						return hex;
 					},
 					(s: string) => (typeof atob === 'function' ? atob(s) : ''),
@@ -8525,12 +8525,8 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 								bytes[i] = Math.floor(Math.random() * 256);
 							}
 						}
-						const HEX_CHARS = '0123456789abcdef';
 						let hex = '';
-						for (let i = 0; i < n; i++) {
-							const b = bytes[i]!;
-							hex += HEX_CHARS[(b >>> 4) & 0xf] + HEX_CHARS[b & 0xf];
-						}
+						for (let i = 0; i < n; i++) hex += IDB_HEX_LUT[bytes[i]!];
 						return hex;
 					},
 					(s: string) => (typeof atob === 'function' ? atob(s) : ''),

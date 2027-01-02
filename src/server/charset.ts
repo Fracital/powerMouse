@@ -64,7 +64,9 @@ const xmlEncodingLabel = (head: string): string | null =>
 	head.startsWith('<?') ? (XML_ENCODING_RE.exec(head)?.[1] ?? null) : null;
 const isUserDefinedLabel = (label: string): boolean =>
 	label.length === 14 && label.toLowerCase() === 'x-user-defined';
-const HEX_CHARS = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 export const utf8Encoder = new TextEncoder();
 
@@ -322,7 +324,7 @@ export function encodeShell(
 		for (let i = 0; i < len; i++) {
 			const code = text.charCodeAt(i);
 			if (code >= 0x80) {
-				out += `${text.slice(last, i)}\\u${HEX_CHARS[(code >>> 12) & 15]}${HEX_CHARS[(code >>> 8) & 15]}${HEX_CHARS[(code >>> 4) & 15]}${HEX_CHARS[code & 15]}`;
+				out += `${text.slice(last, i)}\\u${HEX_LUT[(code >>> 8) & 255]}${HEX_LUT[code & 255]}`;
 				last = i + 1;
 			}
 		}
