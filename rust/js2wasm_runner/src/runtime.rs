@@ -950,18 +950,7 @@ pub fn format_ecma_f64(n: f64) -> String {
 	}
 	let neg = n.is_sign_negative();
 	let abs = n.abs();
-
-	let mut chosen = String::new();
-	for prec in 1..=17 {
-		let cand = format!("{:.*e}", prec - 1, abs);
-		if cand.parse::<f64>().ok() == Some(abs) {
-			chosen = cand;
-			break;
-		}
-	}
-	if chosen.is_empty() {
-		chosen = format!("{:.16e}", abs);
-	}
+	let chosen = format!("{abs:e}");
 
 	let (mant, exp_str) = chosen.split_once('e').unwrap_or((chosen.as_str(), "0"));
 	let exp: i32 = exp_str.parse().unwrap_or(0);

@@ -179,10 +179,14 @@ where
 		500 => "Internal Server Error",
 		_ => "OK",
 	};
-	let resp = format!(
-		"HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}",
+	use std::fmt::Write as _;
+	let mut resp = String::with_capacity(96 + reason.len() + body.len());
+	let _ = write!(
+		resp,
+		"HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
 		body.len()
 	);
+	resp.push_str(&body);
 	let _ = stream.write_all(resp.as_bytes());
 	let _ = stream.flush();
 	Ok(addr)
@@ -236,10 +240,14 @@ pub fn start_server_background(
 					} else {
 						res.value.as_str_lossy()
 					};
-					let resp = format!(
-						"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}",
+					use std::fmt::Write as _;
+					let mut resp = String::with_capacity(96 + body.len());
+					let _ = write!(
+						resp,
+						"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
 						body.len()
 					);
+					resp.push_str(&body);
 					let _ = stream.write_all(resp.as_bytes());
 					let _ = stream.flush();
 				}

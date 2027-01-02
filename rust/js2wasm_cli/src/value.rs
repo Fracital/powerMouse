@@ -394,13 +394,10 @@ pub fn format_js_number(n: f64) -> String {
 			"0".to_owned()
 		}
 	} else if n.abs() < 1e-6 || n.abs() >= 1e21 {
-		let s = format!("{n:e}");
-		if let Some((mant, exp)) = s.split_once('e') {
-			if let Ok(e) = exp.parse::<i32>() {
-				if e >= 0 {
-					return format!("{mant}e+{e}");
-				}
-				return format!("{mant}e{e}");
+		let mut s = format!("{n:e}");
+		if let Some(pos) = s.as_bytes().iter().position(|&b| b == b'e') {
+			if s.as_bytes().get(pos + 1).is_some_and(|&b| b != b'-') {
+				s.insert(pos + 1, '+');
 			}
 		}
 		s
