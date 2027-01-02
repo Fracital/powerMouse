@@ -527,11 +527,14 @@ export function keyHalves(key: string): [number, number] {
 	];
 }
 
-const VALID_KEY_RE = /^[0-9a-f]{16}$/;
-
 /** whether `key` is a key of this wire: 16 lower-case hex digits */
 export function validKey(key: unknown): key is string {
-	return typeof key === 'string' && VALID_KEY_RE.test(key);
+	if (typeof key !== 'string' || key.length !== 16) return false;
+	for (let i = 0; i < 16; i++) {
+		const c = key.charCodeAt(i);
+		if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) return false;
+	}
+	return true;
 }
 
 const HEX_CHARS = '0123456789abcdef';
