@@ -33228,4 +33228,53 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave4607_async_gen_optchain_nullish_destr_static_err_fuzz() {
+		let mut state: u64 = 0x4607_4607;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let valid_snips = [
+			"var r = (s?.t?.u ?? 4607);",
+			"async function exec(x) { return await x?.run?.(); }",
+			"function* emit(k) { for (let i = 0; i < k; i++) yield i + 4607; }",
+			"const { p = 7, q: [r, ...s] = [4, 6, 0] } = opt || {};",
+			"class D { static k = 4607; static { D.v = D.k + 7; } get() { return D.v; } }",
+			"try { globalThis.m = c?.d?.(); } catch (e) { void e; }",
+			"const join = (a = 0, ...bs) => bs.reduce((s, v) => s + (v ?? a), 0);",
+			"export const out = [4, 6, 0, 7].map(n => n + 3);",
+		];
+		let err_snips = [
+			"function bad( { return 7;",
+			"var = 4607;",
+			"async () => await /;",
+			"class { static = ; }",
+		];
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..200usize {
+			let r = next_u64();
+			let src = if i % 10 == 0 {
+				err_snips[(i / 10 + (r as usize)) % err_snips.len()].to_string()
+			} else {
+				let a = valid_snips[(i + (r as usize)) % valid_snips.len()];
+				let b = valid_snips[(i.wrapping_mul(3) + (r as usize)) % valid_snips.len()];
+				format!("{a}\n{b}\n")
+			};
+			total += 1;
+			match lower_compartment_script(&src, (i & 1) != 0) {
+				LowerResult::Lowered(out) => {
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
+					lowered += 1;
+				}
+				LowerResult::Bailout(_reason) => {}
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
