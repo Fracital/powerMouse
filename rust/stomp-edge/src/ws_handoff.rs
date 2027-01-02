@@ -1658,8 +1658,22 @@ fn dial_upstream_ws(
         req.push_str(host);
     }
     if port != default_port {
-        use std::fmt::Write as _;
-        let _ = write!(req, ":{port}");
+        req.push(':');
+        let mut buf = [0u8; 5];
+        let mut i = buf.len();
+        let mut v = port;
+        if v == 0 {
+            i -= 1;
+            buf[i] = b'0';
+        } else {
+            while v > 0 {
+                i -= 1;
+                buf[i] = b'0' + (v % 10) as u8;
+                v /= 10;
+            }
+        }
+        // SAFETY: buf[i..5] contains only ASCII digits.
+        req.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
     }
     req.push_str("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
     req.push_str(&ws_key);

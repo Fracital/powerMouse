@@ -159,6 +159,22 @@ fn push_u16_dec(out: &mut String, mut v: u16) {
 	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..5]) });
 }
 
+fn push_usize_dec(out: &mut String, mut v: usize) {
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	while v > 0 {
+		i -= 1;
+		buf[i] = b'0' + (v % 10) as u8;
+		v /= 10;
+	}
+	// SAFETY: buf[i..20] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
+
 fn err_prefixed(prefix: &str, e: impl std::fmt::Display) -> String {
 	let es = e.to_string();
 	let mut msg = String::with_capacity(prefix.len() + es.len());
@@ -300,13 +316,14 @@ where
 		500 => "Internal Server Error",
 		_ => "OK",
 	};
-	use std::fmt::Write as _;
 	let mut resp = String::with_capacity(96 + reason.len() + body.len());
-	let _ = write!(
-		resp,
-		"HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
-		body.len()
-	);
+	resp.push_str("HTTP/1.1 ");
+	push_u16_dec(&mut resp, status);
+	resp.push(' ');
+	resp.push_str(reason);
+	resp.push_str("\r\nContent-Length: ");
+	push_usize_dec(&mut resp, body.len());
+	resp.push_str("\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n");
 	resp.push_str(&body);
 	let _ = stream.write_all(resp.as_bytes());
 	let _ = stream.flush();
@@ -363,13 +380,10 @@ pub fn start_server_background(
 					} else {
 						res.value.as_str_lossy()
 					};
-					use std::fmt::Write as _;
 					let mut resp = String::with_capacity(96 + body.len());
-					let _ = write!(
-						resp,
-						"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
-						body.len()
-					);
+					resp.push_str("HTTP/1.1 200 OK\r\nContent-Length: ");
+					push_usize_dec(&mut resp, body.len());
+					resp.push_str("\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n");
 					resp.push_str(&body);
 					let _ = stream.write_all(resp.as_bytes());
 					let _ = stream.flush();

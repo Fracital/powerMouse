@@ -2021,10 +2021,25 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         }
         json_str(&mut snapshot, s);
     }
-    {
-        use std::io::Write as _;
-        let _ = write!(snapshot, "],\"ssrNodeCount\":{node_count}}}");
+    #[inline]
+    fn push_u64_dec(out: &mut Vec<u8>, mut v: u64) {
+        let mut buf = [0u8; 20];
+        let mut i = buf.len();
+        if v == 0 {
+            i -= 1;
+            buf[i] = b'0';
+        } else {
+            while v > 0 {
+                i -= 1;
+                buf[i] = b'0' + (v % 10) as u8;
+                v /= 10;
+            }
+        }
+        out.extend_from_slice(&buf[i..]);
     }
+    snapshot.extend_from_slice(b"],\"ssrNodeCount\":");
+    push_u64_dec(&mut snapshot, node_count as u64);
+    snapshot.push(b'}');
 
     let mut state: Vec<u8> = Vec::with_capacity(512);
     state.extend_from_slice(b"{\"version\":1,\"executedScripts\":[");
@@ -2053,14 +2068,13 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         state.extend_from_slice(b",\"heap\":");
         state.extend_from_slice(heap.as_bytes());
     }
-    {
-        use std::io::Write as _;
-        let _ = write!(
-            state,
-            ",\"stats\":{{\"ssrMs\":{},\"scriptsExecuted\":{},\"domMutations\":{}}}}}",
-            ssr.ssr_ms, ssr.scripts_executed, ssr.dom_mutations
-        );
-    }
+    state.extend_from_slice(b",\"stats\":{\"ssrMs\":");
+    push_u64_dec(&mut state, ssr.ssr_ms);
+    state.extend_from_slice(b",\"scriptsExecuted\":");
+    push_u64_dec(&mut state, ssr.scripts_executed as u64);
+    state.extend_from_slice(b",\"domMutations\":");
+    push_u64_dec(&mut state, ssr.dom_mutations as u64);
+    state.extend_from_slice(b"}}");
     if snapshot.len() > MAX_SNAPSHOT_BYTES
         || state.len() > MAX_STATE_BYTES
         || (inlined > 0 && snapshot.len() > inlined_cap)
@@ -2080,11 +2094,10 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         ttl_ms: rule.ttl_ms,
         digest_hex: digest,
     };
-    let mut ready: Vec<u8> = Vec::new();
-    {
-        use std::io::Write as _;
-        let _ = write!(ready, "{{\"version\":{READY_STATE_VERSION},\"rule\":");
-    }
+    let mut ready: Vec<u8> = Vec::with_capacity(192 + meta.digest_hex.len());
+    ready.extend_from_slice(b"{\"version\":");
+    push_u64_dec(&mut ready, READY_STATE_VERSION as u64);
+    ready.extend_from_slice(b",\"rule\":");
     json_str(&mut ready, meta.rule);
     ready.extend_from_slice(b",\"firedBy\":[");
     for (i, f) in fired_by.iter().enumerate() {
@@ -2093,12 +2106,21 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         }
         json_str(&mut ready, f);
     }
-    use std::io::Write as _;
-    let _ = write!(
-        &mut ready,
-        "],\"elapsedMs\":{},\"nodeCount\":{},\"singleUse\":{},\"capturedAt\":{},\"ttlMs\":{},\"digest\":\"{}\"}}",
-        meta.elapsed_ms, meta.node_count, meta.single_use, meta.captured_at_ms, meta.ttl_ms, meta.digest_hex
-    );
+    ready.extend_from_slice(b"],\"elapsedMs\":");
+    push_u64_dec(&mut ready, meta.elapsed_ms);
+    ready.extend_from_slice(b",\"nodeCount\":");
+    push_u64_dec(&mut ready, meta.node_count as u64);
+    ready.extend_from_slice(if meta.single_use {
+        b",\"singleUse\":true,\"capturedAt\":"
+    } else {
+        b",\"singleUse\":false,\"capturedAt\":"
+    });
+    push_u64_dec(&mut ready, meta.captured_at_ms);
+    ready.extend_from_slice(b",\"ttlMs\":");
+    push_u64_dec(&mut ready, meta.ttl_ms);
+    ready.extend_from_slice(b",\"digest\":\"");
+    ready.extend_from_slice(meta.digest_hex.as_bytes());
+    ready.extend_from_slice(b"\"}");
 
     // Shareable only when nothing single-use or cookie-bearing is in it.
     let cacheable = !rule.single_use && !rule.capture_cookies;

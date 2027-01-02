@@ -1089,7 +1089,21 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
     out.extend_from_slice(b" HTTP/1.1\r\nHost: ");
     out.extend_from_slice(url.host_str().unwrap_or("").as_bytes());
     if let Some(p) = url.port() {
-        let _ = write!(out, ":{p}");
+        out.push(b':');
+        let mut buf = [0u8; 5];
+        let mut i = buf.len();
+        let mut v = p;
+        if v == 0 {
+            i -= 1;
+            buf[i] = b'0';
+        } else {
+            while v > 0 {
+                i -= 1;
+                buf[i] = b'0' + (v % 10) as u8;
+                v /= 10;
+            }
+        }
+        out.extend_from_slice(&buf[i..]);
     }
     out.extend_from_slice(b"\r\nConnection: keep-alive\r\n");
 
@@ -1114,14 +1128,28 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
         out.extend_from_slice(b"\r\n");
     }
     if !has_ua {
-        let _ = write!(
-            out,
-            "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36\r\n"
+        out.extend_from_slice(
+            b"User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36\r\n",
         );
     }
-    let _ = write!(out, "Accept-Encoding: br, gzip, deflate, identity\r\n");
+    out.extend_from_slice(b"Accept-Encoding: br, gzip, deflate, identity\r\n");
     if !req.body.is_empty() && !has_content_len {
-        let _ = write!(out, "Content-Length: {}\r\n", req.body.len());
+        out.extend_from_slice(b"Content-Length: ");
+        let mut buf = [0u8; 20];
+        let mut i = buf.len();
+        let mut v = req.body.len();
+        if v == 0 {
+            i -= 1;
+            buf[i] = b'0';
+        } else {
+            while v > 0 {
+                i -= 1;
+                buf[i] = b'0' + (v % 10) as u8;
+                v /= 10;
+            }
+        }
+        out.extend_from_slice(&buf[i..]);
+        out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(b"\r\n");
     out.extend_from_slice(&req.body);

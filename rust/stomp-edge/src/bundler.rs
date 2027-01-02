@@ -503,8 +503,22 @@ fn origin_header_with_slash(scheme: &str, host: &str, port: u16, trailing_slash:
         out.push_str(host);
     }
     if port != default_port {
-        use std::fmt::Write as _;
-        let _ = write!(out, ":{port}");
+        out.push(':');
+        let mut buf = [0u8; 5];
+        let mut i = buf.len();
+        let mut v = port;
+        if v == 0 {
+            i -= 1;
+            buf[i] = b'0';
+        } else {
+            while v > 0 {
+                i -= 1;
+                buf[i] = b'0' + (v % 10) as u8;
+                v /= 10;
+            }
+        }
+        // SAFETY: buf[i..5] contains only ASCII digits.
+        out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
     }
     if trailing_slash {
         out.push('/');
