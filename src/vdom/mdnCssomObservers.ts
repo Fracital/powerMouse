@@ -312,12 +312,13 @@ export class VirtualCSSStyleDeclaration {
 	}
 
 	get cssText(): string {
-		const parts: string[] = [];
+		let out = '';
 		for (const [prop, entry] of this._props) {
 			const suffix = entry.priority === 'important' ? ' !important' : '';
-			parts.push(`${prop}: ${entry.value}${suffix};`);
+			const part = `${prop}: ${entry.value}${suffix};`;
+			out = out === '' ? part : `${out} ${part}`;
 		}
-		return parts.join(' ');
+		return out;
 	}
 
 	set cssText(value: string) {
@@ -458,7 +459,11 @@ export class VirtualMediaList {
 	}
 
 	get mediaText(): string {
-		return this._items.join(', ');
+		const items = this._items;
+		if (items.length === 0) return '';
+		let out = items[0];
+		for (let i = 1; i < items.length; i++) out += ', ' + items[i];
+		return out;
 	}
 
 	set mediaText(value: string) {
@@ -832,9 +837,11 @@ export class VirtualCSSLayerStatementRule extends VirtualCSSRule {
 	}
 
 	get cssText(): string {
-		return this.nameList.length > 0
-			? `@layer ${this.nameList.join(', ')};`
-			: '@layer;';
+		const names = this.nameList;
+		if (names.length === 0) return '@layer;';
+		let out = names[0];
+		for (let i = 1; i < names.length; i++) out += ', ' + names[i];
+		return `@layer ${out};`;
 	}
 }
 

@@ -144,7 +144,9 @@ export class StageTrace {
 		const steps = this.#left
 			? [...this.#steps, `(${this.#left} more steps left out)`]
 			: this.#steps;
-		const line = `[wt] #${this.id} ${this.#title} ${head}: ${steps.join(' | ')}`;
+		let stepText = steps.length ? steps[0] : '';
+		for (let i = 1; i < steps.length; i++) stepText += ' | ' + steps[i];
+		const line = `[wt] #${this.id} ${this.#title} ${head}: ${stepText}`;
 		logTransport(
 			line.length > MAX_LINE ? `${line.slice(0, MAX_LINE - 3)}...` : line,
 		);

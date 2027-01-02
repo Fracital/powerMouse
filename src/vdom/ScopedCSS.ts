@@ -1666,8 +1666,10 @@ function rewriteDefinedPseudo(selectorText: string): string {
 	}
 
 	if (parts.length === 0) return selectorText;
-	if (lastCopy < len) parts.push(selectorText.slice(lastCopy));
-	return parts.join('');
+	let out = parts[0];
+	for (let k = 1; k < parts.length; k++) out += parts[k];
+	if (lastCopy < len) out += selectorText.slice(lastCopy);
+	return out;
 }
 
 /**
@@ -2588,8 +2590,10 @@ function namespaceStyleQueryBody(body: string, fullPrefix: string): string {
 		i++;
 	}
 	if (parts.length === 0) return body;
-	if (lastCopy < len) parts.push(body.slice(lastCopy));
-	return parts.join('');
+	let out = parts[0];
+	for (let k = 1; k < parts.length; k++) out += parts[k];
+	if (lastCopy < len) out += body.slice(lastCopy);
+	return out;
 }
 
 function namespaceCustomPropertiesInContainerPrelude(
@@ -2776,8 +2780,10 @@ function namespaceCustomPropertiesInKeyframesBlock(
 		i++;
 	}
 	if (parts.length === 0) return rawBlock;
-	if (lastCopy < len) parts.push(rawBlock.slice(lastCopy));
-	return parts.join('');
+	let out = parts[0];
+	for (let k = 1; k < parts.length; k++) out += parts[k];
+	if (lastCopy < len) out += rawBlock.slice(lastCopy);
+	return out;
 }
 
 const LIGHT_DARK_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])light-dark\(/i;
@@ -2914,8 +2920,10 @@ function resolveColorSchemeDual(
 	}
 
 	if (changed) {
-		parts.push(value.slice(lastCopy));
-		return { isDual: foundDual, value: parts.join('') };
+		let out = parts.length ? parts[0] : '';
+		for (let k = 1; k < parts.length; k++) out += parts[k];
+		out += value.slice(lastCopy);
+		return { isDual: foundDual, value: out };
 	}
 	return { isDual: foundDual, value };
 }
@@ -3235,8 +3243,10 @@ function resolveRootRelativeUnitsInMathExpr(value: string): string {
 	}
 
 	if (parts.length === 0) return value;
-	if (lastCopy < len) parts.push(value.slice(lastCopy));
-	return parts.join('');
+	let out = parts[0];
+	for (let k = 1; k < parts.length; k++) out += parts[k];
+	if (lastCopy < len) out += value.slice(lastCopy);
+	return out;
 }
 
 /**

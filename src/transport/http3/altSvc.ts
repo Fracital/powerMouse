@@ -265,10 +265,9 @@ export class AltSvcCache {
 	 */
 	learn(origin: string, hostname: string, values: string[]): void {
 		if (!values.length) return;
-		const parsed = parseAltSvc(
-			values.length === 1 ? values[0] : values.join(', '),
-			hostname,
-		);
+		let joined = values[0];
+		for (let i = 1; i < values.length; i++) joined += ', ' + values[i];
+		const parsed = parseAltSvc(joined, hostname);
 		if (parsed === 'clear') {
 			this.#entries.delete(origin);
 			return;

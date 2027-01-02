@@ -793,14 +793,9 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 				this.element.setAttribute(this.attributeName, '');
 			}
 		} else {
-			this.element.setAttribute(
-				this.attributeName,
-				len === 1
-					? tokens[0]
-					: len === 2
-						? `${tokens[0]} ${tokens[1]}`
-						: tokens.join(' '),
-			);
+			let out = tokens[0];
+			for (let i = 1; i < len; i++) out += ' ' + tokens[i];
+			this.element.setAttribute(this.attributeName, out);
 		}
 	}
 

@@ -1458,10 +1458,25 @@ function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
 	}
 	const commaIdx = rawTrimmed.indexOf(',');
 	if (commaIdx < 0) return false;
-	const header = rawTrimmed.slice(0, commaIdx).toLowerCase();
 	const payload = rawTrimmed.slice(commaIdx + 1);
+	let hasBase64 = false;
+	let semi = rawTrimmed.indexOf(';');
+	while (semi !== -1 && semi + 7 <= commaIdx) {
+		if (
+			(rawTrimmed.charCodeAt(semi + 1) | 32) === 98 &&
+			(rawTrimmed.charCodeAt(semi + 2) | 32) === 97 &&
+			(rawTrimmed.charCodeAt(semi + 3) | 32) === 115 &&
+			(rawTrimmed.charCodeAt(semi + 4) | 32) === 101 &&
+			rawTrimmed.charCodeAt(semi + 5) === 54 &&
+			rawTrimmed.charCodeAt(semi + 6) === 52
+		) {
+			hasBase64 = true;
+			break;
+		}
+		semi = rawTrimmed.indexOf(';', semi + 1);
+	}
 	let decoded: string;
-	if (header.includes(';base64')) {
+	if (hasBase64) {
 		const b64 = stripAsciiControlAndSpace(payload);
 		try {
 			const globalBuf = (

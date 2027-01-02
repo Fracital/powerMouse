@@ -577,7 +577,9 @@ function sameParameters(a: string | undefined, b: string | undefined) {
 		}
 		if (parts.length <= 1) return parts[0] ?? '';
 		parts.sort();
-		return parts.join(';');
+		let out = parts[0];
+		for (let i = 1; i < parts.length; i++) out += ';' + parts[i];
+		return out;
 	};
 	return read(a) === read(b);
 }
@@ -880,12 +882,14 @@ function shaped(
 			lines.push(`a=fmtp:${pt} ${fmtp}`);
 	}
 	if (sender && style.rids?.length) {
-		for (const rid of style.rids) lines.push(`a=rid:${rid} send`);
-		lines.push(
-			`a=simulcast:send ${style.rids
-				.map((rid) => (style.paused?.has(rid) ? `~${rid}` : rid))
-				.join(';')}`,
-		);
+		let sim = '';
+		for (let i = 0; i < style.rids.length; i++) {
+			const rid = style.rids[i];
+			lines.push(`a=rid:${rid} send`);
+			const entry = style.paused?.has(rid) ? `~${rid}` : rid;
+			sim = i === 0 ? entry : `${sim};${entry}`;
+		}
+		lines.push(`a=simulcast:send ${sim}`);
 	} else if (sender) {
 		for (const group of style.groups) lines.push(`a=ssrc-group:${group}`);
 		for (const ssrc of style.ssrcs) {

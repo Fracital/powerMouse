@@ -86,7 +86,11 @@ export function stackFormats(template: string): Formats | null {
 		}
 	}
 	if (!codecs.length) return null;
-	return { codecs: codecs.join('|'), exts: exts.join('|') };
+	let codecStr = codecs[0];
+	for (let i = 1; i < codecs.length; i++) codecStr += '|' + codecs[i];
+	let extStr = exts.length ? exts[0] : '';
+	for (let i = 1; i < exts.length; i++) extStr += '|' + exts[i];
+	return { codecs: codecStr, exts: extStr };
 }
 
 /** a payload a section negotiated */

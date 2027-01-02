@@ -3220,7 +3220,9 @@ export class ExtensionRegistry {
 					parts.push(
 						`SameSite=${details.sameSite === 'no_restriction' ? 'None' : details.sameSite}`,
 					);
-				await jar.set(utf8Bytes(parts.join('; ')), String(url));
+				let cookieHeader = parts[0];
+				for (let i = 1; i < parts.length; i++) cookieHeader += '; ' + parts[i];
+				await jar.set(utf8Bytes(cookieHeader), String(url));
 				return (
 					(await list(url)).find(
 						(cookie) => cookie.name === (details.name ?? ''),

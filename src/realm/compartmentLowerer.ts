@@ -144,13 +144,16 @@ export function hydratePersistentLowerCache(): Promise<void> {
 				const batch = await Promise.all(
 					recentKeys.slice(start, end).map(async (req) => {
 						if (!req.url.startsWith(LOWER_CACHE_ORIGIN)) return null;
+						const raw = req.url.slice(LOWER_CACHE_ORIGIN.length);
 						let cacheKey: string;
-						try {
-							cacheKey = decodeURIComponent(
-								req.url.slice(LOWER_CACHE_ORIGIN.length),
-							);
-						} catch {
-							return null;
+						if (!raw.includes('%')) {
+							cacheKey = raw;
+						} else {
+							try {
+								cacheKey = decodeURIComponent(raw);
+							} catch {
+								return null;
+							}
 						}
 						if (!cacheKey || lowerCache.has(cacheKey)) return null;
 						const res = await cache.match(req);

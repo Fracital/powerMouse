@@ -414,7 +414,10 @@ export function scriptletKey(script: string): string {
 	const lines = script.split('\n');
 	for (let i = 1; i < lines.length; i++) {
 		if (lines[i] < lines[i - 1]) {
-			return lines.sort().join('\n');
+			lines.sort();
+			let out = lines[0];
+			for (let j = 1; j < lines.length; j++) out += '\n' + lines[j];
+			return out;
 		}
 	}
 	return script;
