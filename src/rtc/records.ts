@@ -66,6 +66,18 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 /** a text record from fields; a value may hold anything but the separator */
+export function encodeAsciiOrUtf8(value: string): Uint8Array {
+	const len = value.length;
+	if (len > 128) return encoder.encode(value);
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c > 127) return encoder.encode(value);
+		out[i] = c;
+	}
+	return out;
+}
+
 export function encodeText(
 	fields: Record<string, string | number>,
 ): Uint8Array {
@@ -78,7 +90,7 @@ export function encodeText(
 					: `${text}${SEP}${key}=${fields[key]}`;
 		}
 	}
-	return encoder.encode(text);
+	return encodeAsciiOrUtf8(text);
 }
 
 export function decodeText(bytes: Uint8Array): Record<string, string> {
@@ -129,8 +141,8 @@ export function encodeDatagram(
 		out.set(payload, dstStart + dstLen);
 		return out;
 	}
-	const src = encoder.encode(source);
-	const dst = encoder.encode(destination);
+	const src = encodeAsciiOrUtf8(source);
+	const dst = encodeAsciiOrUtf8(destination);
 	const out = new Uint8Array(5 + src.length + dst.length + payload.length);
 	out[0] = proto === 'udp' ? 1 : 2;
 	out[1] = (src.length >>> 8) & 0xff;
@@ -281,7 +293,7 @@ const readU64 = (bytes: Uint8Array, at: number): bigint =>
 	(BigInt(readU32(bytes, at)) << 32n) | BigInt(readU32(bytes, at + 4));
 
 export function encodeFrame(frame: Frame, age: number): Uint8Array {
-	const rid = frame.rid ? encoder.encode(frame.rid) : EMPTY_RID;
+	const rid = frame.rid ? encodeAsciiOrUtf8(frame.rid) : EMPTY_RID;
 	const svc = frame.flags & FLAG_DESCRIBED ? frame.svc : undefined;
 	const deps = svc ? svc.deps : [];
 	const head = 20 + rid.length + (svc ? 10 + deps.length : 0);
@@ -364,6 +376,6 @@ export function decodeMediaData(bytes: Uint8Array): Frame & { codec: string } {
 }
 
 export const text = {
-	encode: (value: string) => encoder.encode(value),
+	encode: (value: string) => encodeAsciiOrUtf8(value),
 	decode: (bytes: Uint8Array) => decoder.decode(bytes),
 };

@@ -63,6 +63,17 @@ const BINDING_QUEUE = 16;
 const DEFAULT_LIFETIME_S = 600;
 
 const encoder = new TextEncoder();
+function encodeAsciiOrUtf8(value: string): Uint8Array {
+	const len = value.length;
+	if (len > 128) return encoder.encode(value);
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c > 127) return encoder.encode(value);
+		out[i] = c;
+	}
+	return out;
+}
 const decoder = new TextDecoder();
 const ZERO_TX_ID = new Uint8Array(12);
 
@@ -220,7 +231,7 @@ export class TurnAllocation {
 		this.#key ??= crypto.subtle.importKey(
 			'raw',
 			md5(
-				encoder.encode(`${username}:${decoder.decode(realm)}:${credential}`),
+				encodeAsciiOrUtf8(`${username}:${decoder.decode(realm)}:${credential}`),
 			) as BufferSource,
 			{ name: 'HMAC', hash: 'SHA-1' },
 			false,
@@ -228,7 +239,7 @@ export class TurnAllocation {
 		);
 		const all: Attribute[] = [
 			...attributes,
-			[ATTR_USERNAME, encoder.encode(username)],
+			[ATTR_USERNAME, encodeAsciiOrUtf8(username)],
 			[ATTR_REALM, realm],
 			[ATTR_NONCE, this.#nonce],
 			[ATTR_MESSAGE_INTEGRITY, new Uint8Array(20)],

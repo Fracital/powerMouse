@@ -79,9 +79,30 @@ let inflight = 0;
 
 function byteLength(text: string, over: number) {
 	// UTF-8 takes at least one byte and at most three per code unit
-	if (text.length > over) return text.length;
-	if (text.length * 3 <= over) return text.length;
-	return encoder.encode(text).length;
+	const len = text.length;
+	if (len > over) return len;
+	if (len * 3 <= over) return len;
+	let bytes = 0;
+	for (let i = 0; i < len; i++) {
+		const code = text.charCodeAt(i);
+		if (code < 0x80) {
+			bytes += 1;
+		} else if (code < 0x800) {
+			bytes += 2;
+		} else if (
+			code >= 0xd800 &&
+			code <= 0xdbff &&
+			i + 1 < len &&
+			text.charCodeAt(i + 1) >= 0xdc00 &&
+			text.charCodeAt(i + 1) <= 0xdfff
+		) {
+			bytes += 4;
+			i++;
+		} else {
+			bytes += 3;
+		}
+	}
+	return bytes;
 }
 
 interface SyncResponse extends Response {

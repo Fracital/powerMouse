@@ -483,8 +483,23 @@ const stripLeadingSlashes = (path: string): string => {
 const UTF8_ENCODER = new TextEncoder();
 const HEX = '0123456789abcdef';
 
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len > 128) return UTF8_ENCODER.encode(text);
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (c > 127) return UTF8_ENCODER.encode(text);
+		out[i] = c;
+	}
+	return out;
+}
+
 async function digest(text: string): Promise<string> {
-	const hash = await crypto.subtle.digest('SHA-256', UTF8_ENCODER.encode(text));
+	const hash = await crypto.subtle.digest(
+		'SHA-256',
+		encodeAsciiOrUtf8(text) as BufferSource,
+	);
 	const bytes = new Uint8Array(hash);
 	let out = '';
 	for (let i = 0; i < 16; i++) {

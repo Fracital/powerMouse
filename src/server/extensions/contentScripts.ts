@@ -123,11 +123,23 @@ function key(): Promise<CryptoKey> {
  * document of another site never has one (it is written into the shell of a
  * matching document only)
  */
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len > 128) return UTF8_ENCODER.encode(text);
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (c > 127) return UTF8_ENCODER.encode(text);
+		out[i] = c;
+	}
+	return out;
+}
+
 export async function documentToken(id: string, client: string) {
 	const signed = await crypto.subtle.sign(
 		'HMAC',
 		await key(),
-		UTF8_ENCODER.encode(`${id}|${client}`),
+		encodeAsciiOrUtf8(`${id}|${client}`) as BufferSource,
 	);
 	const bytes = new Uint8Array(signed);
 	let out = '';

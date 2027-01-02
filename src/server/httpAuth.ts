@@ -145,7 +145,17 @@ export function requestIdentity(
 }
 
 const encoder = new TextEncoder();
-const utf8 = (text: string) => encoder.encode(text);
+const utf8 = (text: string): Uint8Array => {
+	const len = text.length;
+	if (len > 128) return encoder.encode(text);
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (c > 127) return encoder.encode(text);
+		out[i] = c;
+	}
+	return out;
+};
 
 /** the Basic Authorization value for `identity`, as UTF-8 */
 function basic({ user, password }: Identity): string {
