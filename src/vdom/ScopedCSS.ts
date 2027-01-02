@@ -410,7 +410,29 @@ function rootFontSizeKeywordPx(lower: string): string | undefined {
 }
 const IMPORT_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/i;
 const IMPORT_STR_RE = /^(?:"([^"]*)"|'([^']*)')/;
-const CLOSING_STYLE_RE = /<\/style/gi;
+function escapeClosingStyle(css: string): string {
+	let idx = css.indexOf('</');
+	if (idx === -1) return css;
+	const len = css.length;
+	let out = '';
+	let last = 0;
+	while (idx !== -1 && idx + 7 <= len) {
+		if (
+			(css.charCodeAt(idx + 2) | 32) === 115 &&
+			(css.charCodeAt(idx + 3) | 32) === 116 &&
+			(css.charCodeAt(idx + 4) | 32) === 121 &&
+			(css.charCodeAt(idx + 5) | 32) === 108 &&
+			(css.charCodeAt(idx + 6) | 32) === 101
+		) {
+			out += css.slice(last, idx) + '<\\/style';
+			last = idx + 7;
+			idx = css.indexOf('</', last);
+		} else {
+			idx = css.indexOf('</', idx + 2);
+		}
+	}
+	return last === 0 ? css : out + css.slice(last);
+}
 
 function isCssSpaceCode(c: number): boolean {
 	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
@@ -1423,7 +1445,6 @@ function matchImageSetOpen(input: string, i: number): number {
 }
 
 const IMPORTANT_TAIL_RE = /!\s*important$/i;
-const DOUBLE_QUOTE_GLOBAL_RE = /"/g;
 
 const CSS_WS_CHAR_RE = /\s/;
 
@@ -1462,9 +1483,16 @@ function resolveCssUrlToken(
 ): string {
 	const resolved = isUnsafeCssUrl(raw) ? 'data:,' : resolver(raw, baseUrl);
 	const safeResolved = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
-	return safeResolved.includes('"')
-		? safeResolved.replace(DOUBLE_QUOTE_GLOBAL_RE, '\\"')
-		: safeResolved;
+	let dq = safeResolved.indexOf('"');
+	if (dq === -1) return safeResolved;
+	let out = '';
+	let last = 0;
+	while (dq !== -1) {
+		out += safeResolved.slice(last, dq) + '\\"';
+		last = dq + 1;
+		dq = safeResolved.indexOf('"', last);
+	}
+	return out + safeResolved.slice(last);
 }
 
 function rewriteImageSetBody(
@@ -2879,8 +2907,53 @@ const LIGHT_DARK_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])light-dark\(/i;
 
 const VAR_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])var\(/i;
 
-const SCOPE_PSEUDO_RE = /:scope(?![a-zA-Z0-9_-])/gi;
-const CSS_COMMENT_STRIP_RE = /\/\*[\s\S]*?\*\//g;
+function replaceScopePseudo(sel: string, replacement: string): string {
+	let idx = sel.indexOf(':');
+	if (idx === -1) return sel;
+	const len = sel.length;
+	let out = '';
+	let last = 0;
+	while (idx !== -1 && idx + 6 <= len) {
+		if (
+			(sel.charCodeAt(idx + 1) | 32) === 115 &&
+			(sel.charCodeAt(idx + 2) | 32) === 99 &&
+			(sel.charCodeAt(idx + 3) | 32) === 111 &&
+			(sel.charCodeAt(idx + 4) | 32) === 112 &&
+			(sel.charCodeAt(idx + 5) | 32) === 101
+		) {
+			const next = idx + 6 < len ? sel.charCodeAt(idx + 6) : -1;
+			const isIdent =
+				(next >= 97 && next <= 122) ||
+				(next >= 65 && next <= 90) ||
+				(next >= 48 && next <= 57) ||
+				next === 95 ||
+				next === 45;
+			if (!isIdent) {
+				out += sel.slice(last, idx) + replacement;
+				last = idx + 6;
+				idx = sel.indexOf(':', last);
+				continue;
+			}
+		}
+		idx = sel.indexOf(':', idx + 1);
+	}
+	return last === 0 ? sel : out + sel.slice(last);
+}
+
+function stripCssComments(raw: string): string {
+	let open = raw.indexOf('/*');
+	if (open === -1) return raw;
+	let out = '';
+	let last = 0;
+	while (open !== -1) {
+		const close = raw.indexOf('*/', open + 2);
+		if (close === -1) break;
+		out += raw.slice(last, open);
+		last = close + 2;
+		open = raw.indexOf('/*', last);
+	}
+	return last === 0 ? raw : out + raw.slice(last);
+}
 
 function hasCssWsToken(lower: string, token: string): boolean {
 	const tlen = token.length;
@@ -4906,10 +4979,7 @@ export function scopeCSS(
 	}
 
 	const rawCss = emitRules(rules);
-	const escapedCss =
-		rawCss.indexOf('</') >= 0
-			? rawCss.replace(CLOSING_STYLE_RE, '<\\/style')
-			: rawCss;
+	const escapedCss = escapeClosingStyle(rawCss);
 	let rawFontFacesCss = '';
 	const ffLen = fontFaceChunks.length;
 	if (ffLen > 0) {
@@ -4918,10 +4988,7 @@ export function scopeCSS(
 			rawFontFacesCss += '\n' + fontFaceChunks[i];
 		}
 	}
-	const escapedFontFacesCss =
-		rawFontFacesCss.indexOf('</') >= 0
-			? rawFontFacesCss.replace(CLOSING_STYLE_RE, '<\\/style')
-			: rawFontFacesCss;
+	const escapedFontFacesCss = escapeClosingStyle(rawFontFacesCss);
 	let rawPropertiesCss = '';
 	const prLen = propertyChunks.length;
 	if (prLen > 0) {
@@ -4930,10 +4997,7 @@ export function scopeCSS(
 			rawPropertiesCss += '\n' + propertyChunks[i];
 		}
 	}
-	const escapedPropertiesCss =
-		rawPropertiesCss.indexOf('</') >= 0
-			? rawPropertiesCss.replace(CLOSING_STYLE_RE, '<\\/style')
-			: rawPropertiesCss;
+	const escapedPropertiesCss = escapeClosingStyle(rawPropertiesCss);
 
 	const result: ScopedCSSResult = {
 		css: escapedCss,
@@ -6391,8 +6455,8 @@ function resolveNestedSelector(
 	if (childSelector.indexOf(',') === -1) {
 		const rawChild = childSelector.trim();
 		if (!rawChild) return '';
-		if (isScope && rawChild.includes(':')) {
-			const child = rawChild.replace(SCOPE_PSEUDO_RE, wrappedParent);
+		if (isScope) {
+			const child = replaceScopePseudo(rawChild, wrappedParent);
 			if (child !== rawChild) return child;
 		}
 		const amp = replaceAmpersand(rawChild, wrappedParent);
@@ -6403,8 +6467,8 @@ function resolveNestedSelector(
 	for (let i = 0; i < rawChildren.length; i++) {
 		const rawChild = rawChildren[i].trim();
 		if (!rawChild) continue;
-		if (isScope && rawChild.includes(':')) {
-			const child = rawChild.replace(SCOPE_PSEUDO_RE, wrappedParent);
+		if (isScope) {
+			const child = replaceScopePseudo(rawChild, wrappedParent);
 			if (child !== rawChild) {
 				out = out ? `${out}, ${child}` : child;
 				continue;
@@ -8088,11 +8152,7 @@ export class ScopedStyleEngine {
 					if (j === 0) selStart = 0;
 				}
 				const rawSelector = css.slice(selStart, openBrace);
-				const selectorText = (
-					rawSelector.includes('/*')
-						? rawSelector.replace(CSS_COMMENT_STRIP_RE, '')
-						: rawSelector
-				).trim();
+				const selectorText = stripCssComments(rawSelector).trim();
 				if (!selectorText || selectorText.startsWith('@')) continue;
 				let parsedSelectors: ComplexSelector[];
 				try {

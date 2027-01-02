@@ -434,7 +434,6 @@ const documentViewGetter = Reflect.getOwnPropertyDescriptor(
  */
 /** a script that names itself (`//# sourceURL=`) */
 const NAMED = /^\/\/[#@]\s*sourceURL=/m;
-const CLOSE_SCRIPT_RE = /<\/script/gi;
 const JS_SCHEME = 'javascript:';
 
 function isJavascriptURL(url: string): boolean {
@@ -4450,9 +4449,30 @@ export default class DocumentClient extends Client {
 				named.length <= 2 * 1024 * 1024
 			)
 				void hashWritten(code, named);
-			const text = named.includes('</')
-				? named.replace(CLOSE_SCRIPT_RE, '<\\/script')
-				: named;
+			let text = named;
+			let close = named.indexOf('</');
+			if (close !== -1) {
+				const nLen = named.length;
+				let buf = '';
+				let last = 0;
+				while (close !== -1 && close + 8 <= nLen) {
+					if (
+						(named.charCodeAt(close + 2) | 32) === 115 &&
+						(named.charCodeAt(close + 3) | 32) === 99 &&
+						(named.charCodeAt(close + 4) | 32) === 114 &&
+						(named.charCodeAt(close + 5) | 32) === 105 &&
+						(named.charCodeAt(close + 6) | 32) === 112 &&
+						(named.charCodeAt(close + 7) | 32) === 116
+					) {
+						buf += named.slice(last, close) + '<\\/script';
+						last = close + 8;
+						close = named.indexOf('</', last);
+					} else {
+						close = named.indexOf('</', close + 2);
+					}
+				}
+				if (last !== 0) text = buf + named.slice(last);
+			}
 			write(text);
 			let norm = text;
 			let cr = text.indexOf('\r');

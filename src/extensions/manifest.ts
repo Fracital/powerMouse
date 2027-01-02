@@ -2,7 +2,6 @@
 // chrome.i18n's message substitution. Ported from STicks (src/manifest.ts).
 import type { Manifest } from './types';
 
-const PLACEHOLDER_TOKEN_RE = /\$\$|\$(\d)/g;
 const MESSAGE_TOKEN_RE = /\$\$|\$([a-zA-Z0-9_@]+)\$|\$(\d)/g;
 const MSG_RE = /__MSG_([A-Za-z0-9_@]+)__/g;
 
@@ -189,10 +188,28 @@ export function getMessage(
 		: substitutions === undefined
 			? []
 			: [String(substitutions)];
-	const fill = (text: string) =>
-		text.replace(PLACEHOLDER_TOKEN_RE, (_whole, digit?: string) =>
-			digit ? (subs[Number(digit) - 1] ?? '') : '$',
-		);
+	const fill = (text: string): string => {
+		let dollar = text.indexOf('$');
+		if (dollar === -1) return text;
+		const tLen = text.length;
+		let out = '';
+		let last = 0;
+		while (dollar !== -1 && dollar + 1 < tLen) {
+			const next = text.charCodeAt(dollar + 1);
+			if (next === 36) {
+				out += text.slice(last, dollar) + '$';
+				last = dollar + 2;
+				dollar = text.indexOf('$', last);
+			} else if (next >= 48 && next <= 57) {
+				out += text.slice(last, dollar) + (subs[next - 49] ?? '');
+				last = dollar + 2;
+				dollar = text.indexOf('$', last);
+			} else {
+				dollar = text.indexOf('$', dollar + 1);
+			}
+		}
+		return last === 0 ? text : out + text.slice(last);
+	};
 	const placeholders: Record<string, string> = Object.create(null);
 	if (entry.placeholders) {
 		const rawPlaceholders = entry.placeholders;
@@ -203,7 +220,6 @@ export function getMessage(
 			);
 		}
 	}
-	if (msg.indexOf('$') === -1) return msg;
 	return msg.replace(
 		MESSAGE_TOKEN_RE,
 		(whole, placeholder?: string, digit?: string) => {

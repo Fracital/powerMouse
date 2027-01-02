@@ -4488,7 +4488,6 @@ function isStylesheetLink(el: VirtualElement): boolean {
 const SPEC_ESC_SQ_RE = /\\'/g;
 const SPEC_ESC_DQ_RE = /"/g;
 const CSS_WS_CHAR_RE = /\s/;
-const CSS_CLOSE_COMMENT_RE = /\*\//g;
 
 function hasRelToken(lower: string, token: string): boolean {
 	const tlen = token.length;
@@ -4512,7 +4511,16 @@ function hasRelToken(lower: string, token: string): boolean {
 }
 
 function safeCssBaseCommentUrl(url: string): string {
-	return url.includes('*/') ? url.replace(CSS_CLOSE_COMMENT_RE, '%2A/') : url;
+	let idx = url.indexOf('*/');
+	if (idx === -1) return url;
+	let out = '';
+	let last = 0;
+	while (idx !== -1) {
+		out += url.slice(last, idx) + '%2A/';
+		last = idx + 2;
+		idx = url.indexOf('*/', last);
+	}
+	return out + url.slice(last);
 }
 
 function getPreloadLinkKind(

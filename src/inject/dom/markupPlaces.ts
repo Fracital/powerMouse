@@ -269,15 +269,97 @@ function rawCloseOf(tag: string): RegExp | undefined {
 /** an attribute and its value, quoted or not */
 const ATTRIBUTE = /[\s/]([^\s"'>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
 /** the character references a handler is likely written with */
-const REFERENCE = /&(?:#(\d+)|#x([\da-f]+)|(amp|lt|gt|quot|apos|nbsp));?/gi;
-const NAMED_REFERENCES: Record<string, string> = {
-	amp: '&',
-	lt: '<',
-	gt: '>',
-	quot: '"',
-	apos: "'",
-	nbsp: '\u00a0',
-};
+function decodeMarkupReferences(value: string): string {
+	let amp = value.indexOf('&');
+	if (amp === -1) return value;
+	const len = value.length;
+	let out = '';
+	let last = 0;
+	while (amp !== -1) {
+		const start = amp + 1;
+		if (start >= len) break;
+		let end = -1;
+		let rep: string | null = null;
+		const c0 = value.charCodeAt(start);
+		if (c0 === 35) {
+			if (start + 1 < len) {
+				const c1 = value.charCodeAt(start + 1);
+				if (c1 === 120 || c1 === 88) {
+					let i = start + 2;
+					let cp = 0;
+					while (i < len) {
+						const c = value.charCodeAt(i);
+						let d: number;
+						if (c >= 48 && c <= 57) d = c - 48;
+						else if ((c | 32) >= 97 && (c | 32) <= 102) d = (c | 32) - 87;
+						else break;
+						if (cp <= 0x10ffff) cp = cp * 16 + d;
+						i++;
+					}
+					if (i > start + 2) {
+						end = i < len && value.charCodeAt(i) === 59 ? i + 1 : i;
+						rep = String.fromCodePoint(Math.min(cp, 0x10ffff));
+					}
+				} else if (c1 >= 48 && c1 <= 57) {
+					let i = start + 1;
+					let cp = 0;
+					while (i < len) {
+						const c = value.charCodeAt(i);
+						if (c < 48 || c > 57) break;
+						if (cp <= 0x10ffff) cp = cp * 10 + (c - 48);
+						i++;
+					}
+					end = i < len && value.charCodeAt(i) === 59 ? i + 1 : i;
+					rep = String.fromCodePoint(Math.min(cp, 0x10ffff));
+				}
+			}
+		} else {
+			const l0 = c0 | 32;
+			if (l0 === 108 && start + 1 < len && (value.charCodeAt(start + 1) | 32) === 116) {
+				end = start + 2;
+				rep = '<';
+			} else if (
+				l0 === 103 &&
+				start + 1 < len &&
+				(value.charCodeAt(start + 1) | 32) === 116
+			) {
+				end = start + 2;
+				rep = '>';
+			} else if (
+				l0 === 97 &&
+				start + 2 < len &&
+				(value.charCodeAt(start + 1) | 32) === 109 &&
+				(value.charCodeAt(start + 2) | 32) === 112
+			) {
+				end = start + 3;
+				rep = '&';
+			} else if (start + 3 < len) {
+				const l1 = value.charCodeAt(start + 1) | 32;
+				const l2 = value.charCodeAt(start + 2) | 32;
+				const l3 = value.charCodeAt(start + 3) | 32;
+				if (l0 === 113 && l1 === 117 && l2 === 111 && l3 === 116) {
+					end = start + 4;
+					rep = '"';
+				} else if (l0 === 97 && l1 === 112 && l2 === 111 && l3 === 115) {
+					end = start + 4;
+					rep = "'";
+				} else if (l0 === 110 && l1 === 98 && l2 === 115 && l3 === 112) {
+					end = start + 4;
+					rep = '\u00a0';
+				}
+			}
+			if (rep !== null && end < len && value.charCodeAt(end) === 59) end++;
+		}
+		if (rep !== null) {
+			out += value.slice(last, amp) + rep;
+			last = end;
+			amp = value.indexOf('&', last);
+		} else {
+			amp = value.indexOf('&', start);
+		}
+	}
+	return last === 0 ? value : out + value.slice(last);
+}
 
 /**
  * Where V8 counts a handler of the page's markup from (the next attribute
@@ -317,15 +399,7 @@ export function handlerPlace(
 			// (the first of a name is the element's)
 			let value = attr[2] ?? attr[3] ?? attr[4]!;
 			value = normalizeCR(value);
-			if (value.includes('&')) {
-				value = value.replace(REFERENCE, (whole, decimal, hex, named) =>
-					named
-						? NAMED_REFERENCES[named.toLowerCase()]!
-						: String.fromCodePoint(
-								Math.min(parseInt(decimal ?? hex, decimal ? 10 : 16), 0x10ffff),
-							),
-				);
-			}
+			value = decodeMarkupReferences(value);
 			if (value !== text) break;
 			const [line, start] = lineOf(client, which, end, TAGS.lastIndex);
 			return [line - 1, end - start];

@@ -15577,7 +15577,6 @@ function escapeAttr(value: string): string {
 
 const CLOSING_SCRIPT_RE = /<\/script/gi;
 const CLOSING_STYLE_RE = /<\/style/gi;
-const COMMENT_CLOSE_RE = /--!?>/g;
 
 function serializeNodeTo(
 	node: VirtualNode,
@@ -15617,9 +15616,31 @@ function serializeNodeTo(
 	}
 	if (nt === NODE_TYPE.COMMENT_NODE) {
 		const data = (node as VirtualComment).data;
-		const safe = data.includes('--')
-			? data.replace(COMMENT_CLOSE_RE, '--&gt;')
-			: data;
+		let safe = data;
+		let close = data.indexOf('--');
+		if (close !== -1) {
+			const dLen = data.length;
+			let buf = '';
+			let last = 0;
+			while (close !== -1) {
+				if (close + 2 < dLen && data.charCodeAt(close + 2) === 62) {
+					buf += data.slice(last, close) + '--&gt;';
+					last = close + 3;
+					close = data.indexOf('--', last);
+				} else if (
+					close + 3 < dLen &&
+					data.charCodeAt(close + 2) === 33 &&
+					data.charCodeAt(close + 3) === 62
+				) {
+					buf += data.slice(last, close) + '--&gt;';
+					last = close + 4;
+					close = data.indexOf('--', last);
+				} else {
+					close = data.indexOf('--', close + 1);
+				}
+			}
+			if (last !== 0) safe = buf + data.slice(last);
+		}
 		return '<!--' + safe + '-->';
 	}
 	if (nt === NODE_TYPE.ELEMENT_NODE) {
