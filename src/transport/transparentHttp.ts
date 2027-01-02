@@ -691,10 +691,10 @@ function buildTransparentHeaders(
 function httpVersionFromProto(proto: string): string {
 	if (proto === 'h2') return '2';
 	if (proto === 'h3') return '3';
-	if (proto.length === 2) {
-		const p = proto.toLowerCase();
-		if (p === 'h3') return '3';
-		if (p === 'h2') return '2';
+	if (proto.length === 2 && (proto.charCodeAt(0) | 32) === 104) {
+		const c1 = proto.charCodeAt(1);
+		if (c1 === 51) return '3';
+		if (c1 === 50) return '2';
 	}
 	return '1.1';
 }

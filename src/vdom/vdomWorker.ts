@@ -4329,7 +4329,7 @@ function createObservableAdoptedStyleSheets(
 	initial: unknown[],
 	onMutate: () => void,
 ): unknown[] {
-	const backing = [...initial];
+	const backing = initial.slice();
 	return new Proxy(backing, {
 		get(target, prop, receiver) {
 			if (typeof prop === 'string' && isMutatingArrayMethod(prop)) {
