@@ -230,6 +230,7 @@ export class WebRequests {
 			url.includes('chromewebstore.google.com') ||
 			url.includes('chrome.google.com');
 		if (maybeStore || fastCanonicalOrigin(url) === null) {
+			if (!url.includes(':')) return null;
 			try {
 				if (webStoreRequest(new URL(url))) return null;
 			} catch (error) {

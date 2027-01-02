@@ -214,6 +214,7 @@ export default class CSSOMModule extends Module<DocumentClient> {
 			if (matched !== null) {
 				cross = !matched;
 			} else {
+				if (!real.includes(':')) return false;
 				try {
 					cross = new URL(real).origin !== docOrigin;
 				} catch (error) {

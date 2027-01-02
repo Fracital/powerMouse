@@ -176,6 +176,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 			if (real === undefined || real.startsWith('blob:')) return false;
 			const fast = fastCanonicalOrigin(real);
 			if (fast !== null) return fast !== own();
+			if (!real.includes(':')) return false;
 			try {
 				const origin = new URL(real).origin;
 				return origin !== own();

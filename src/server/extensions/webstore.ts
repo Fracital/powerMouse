@@ -52,6 +52,7 @@ export function isStoreURL(url: string): boolean {
 	}
 	const fast = fastCanonicalOrigin(url);
 	if (fast !== null) return fast === STORE_ORIGIN;
+	if (!url.includes(':')) return false;
 	try {
 		return new URL(url).origin === STORE_ORIGIN;
 	} catch (error) {

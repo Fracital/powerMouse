@@ -3050,6 +3050,7 @@ export class ExtensionRegistry {
 		const list = async (url?: string) => {
 			let parsed: URL | undefined;
 			if (url) {
+				if (!url.includes(':')) return [];
 				try {
 					parsed = new URL(url);
 				} catch {

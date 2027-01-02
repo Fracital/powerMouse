@@ -806,6 +806,9 @@ export default class ContextModule extends Module<DocumentClient> {
 		if (target !== '/') {
 			wanted = fastCanonicalOrigin(target);
 			if (wanted === null) {
+				if (!target.includes(':')) {
+					throw withStack(invalidTargetOrigin(moduleClient.global, target));
+				}
 				try {
 					wanted = new URL(target).origin;
 				} catch (error) {
