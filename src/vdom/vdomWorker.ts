@@ -5942,13 +5942,13 @@ export class VdomWorkerRuntime {
 			},
 			cookies,
 			pendingTimers: [],
-			...(heapSnapshot ? { heap: heapSnapshot } : {}),
 			stats: {
 				ssrMs: 0,
 				scriptsExecuted: executedScripts.length,
 				domMutations: this.ssrMutationCount,
 			},
 		};
+		if (heapSnapshot) state.heap = heapSnapshot;
 		return { html, state };
 	}
 

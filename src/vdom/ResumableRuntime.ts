@@ -1130,13 +1130,13 @@ export async function renderPageServerSide(
 			},
 			cookies: cookieWrites,
 			pendingTimers: pendingTimersMeta,
-			...(heapSnapshot ? { heap: heapSnapshot } : {}),
 			stats: {
 				ssrMs: elapsedMs,
 				scriptsExecuted: executedScripts.length,
 				domMutations: runtime.getDomMutationCount(),
 			},
 		};
+		if (heapSnapshot) state.heap = heapSnapshot;
 
 		const urlHash = fnv1a64UrlHash(options.url);
 		const snapshotEntry: PageBundleEntry = {

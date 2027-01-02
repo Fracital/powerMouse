@@ -135,55 +135,57 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 		offline_enabled?: boolean;
 	};
 	// in Chrome's order: the dictionary the bindings convert is sorted
-	return {
+	const info: Record<string, unknown> = {
 		description: manifest.description ?? '',
-		...(enabled ? {} : { disabledReason: 'unknown' }),
-		enabled,
-		homepageUrl:
-			typeof raw.homepage_url === 'string'
-				? raw.homepage_url
-				: store
-					? `${STORE_ORIGIN}/detail/${record.id}`
-					: '',
-		hostPermissions: hosts,
-		...(iconKeys.length
-			? {
-					icons: iconKeys
-						.map(Number)
-						.sort((a, b) => a - b)
-						.map((size) => ({
-							size,
-							url: `chrome://extension-icon/${record.id}/${size}/0`,
-						})),
-				}
-			: {}),
-		id: record.id,
-		installType: record.policy
-			? 'admin'
-			: record.source === 'unpacked'
-				? 'development'
-				: 'normal',
-		isApp: false,
-		mayDisable: !record.policy,
-		...(enabled ? {} : { mayEnable: !record.policy }),
-		name: manifest.name,
-		offlineEnabled: raw.offline_enabled === true,
-		optionsUrl: options
-			? `chrome-extension://${record.id}/${cleanPath(options)}`
-			: '',
-		permissions: apis,
-		shortName: manifest.short_name ?? manifest.name,
-		type: loaded.theme ? 'theme' : 'extension',
-		// the manifest's (ManifestURL::GetUpdateURL: a store package's may be http:)
-		...(typeof raw.update_url === 'string'
-			? { updateUrl: raw.update_url }
-			: store
-				? { updateUrl: UPDATE_URL }
-				: {}),
-		version: manifest.version ?? '',
-		// (always there, '' without version_name: measured on Chrome 157)
-		versionName: typeof raw.version_name === 'string' ? raw.version_name : '',
 	};
+	if (!enabled) info.disabledReason = 'unknown';
+	info.enabled = enabled;
+	info.homepageUrl =
+		typeof raw.homepage_url === 'string'
+			? raw.homepage_url
+			: store
+				? `${STORE_ORIGIN}/detail/${record.id}`
+				: '';
+	info.hostPermissions = hosts;
+	if (iconKeys.length) {
+		const sizes = new Array<number>(iconKeys.length);
+		for (let i = 0; i < iconKeys.length; i++) sizes[i] = Number(iconKeys[i]);
+		sizes.sort((a, b) => a - b);
+		const icons = new Array<{ size: number; url: string }>(sizes.length);
+		for (let i = 0; i < sizes.length; i++) {
+			const size = sizes[i];
+			icons[i] = {
+				size,
+				url: `chrome://extension-icon/${record.id}/${size}/0`,
+			};
+		}
+		info.icons = icons;
+	}
+	info.id = record.id;
+	info.installType = record.policy
+		? 'admin'
+		: record.source === 'unpacked'
+			? 'development'
+			: 'normal';
+	info.isApp = false;
+	info.mayDisable = !record.policy;
+	if (!enabled) info.mayEnable = !record.policy;
+	info.name = manifest.name;
+	info.offlineEnabled = raw.offline_enabled === true;
+	info.optionsUrl = options
+		? `chrome-extension://${record.id}/${cleanPath(options)}`
+		: '';
+	info.permissions = apis;
+	info.shortName = manifest.short_name ?? manifest.name;
+	info.type = loaded.theme ? 'theme' : 'extension';
+	// the manifest's (ManifestURL::GetUpdateURL: a store package's may be http:)
+	if (typeof raw.update_url === 'string') info.updateUrl = raw.update_url;
+	else if (store) info.updateUrl = UPDATE_URL;
+	info.version = manifest.version ?? '';
+	// (always there, '' without version_name: measured on Chrome 157)
+	info.versionName =
+		typeof raw.version_name === 'string' ? raw.version_name : '';
+	return info;
 }
 
 /** every extension, enabled ones first (getAll's order) */
