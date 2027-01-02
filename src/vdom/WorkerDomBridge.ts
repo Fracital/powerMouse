@@ -4784,11 +4784,16 @@ function deriveBridgeLegacyKeyCode(key?: string, code?: string): number {
 	}
 	if (key) {
 		if (key.length === 1) {
-			const upper = key.toUpperCase().charCodeAt(0);
-			if ((upper >= 65 && upper <= 90) || (upper >= 48 && upper <= 57)) {
-				return upper;
+			const c = key.charCodeAt(0);
+			if (c === 32) return 32;
+			if ((c >= 65 && c <= 90) || (c >= 48 && c <= 57)) return c;
+			if (c >= 97 && c <= 122) return c - 32;
+			if (c > 127) {
+				const upper = key.toUpperCase().charCodeAt(0);
+				if ((upper >= 65 && upper <= 90) || (upper >= 48 && upper <= 57)) {
+					return upper;
+				}
 			}
-			if (key === ' ') return 32;
 		}
 		switch (key) {
 			case 'Enter':
@@ -9540,12 +9545,21 @@ export function installWorkerDomGlobals(
 			return perfEntries.slice();
 		},
 		getEntriesByType(type: string): BridgePerformanceEntry[] {
-			return perfEntries.filter((e) => e.entryType === type);
+			const out: BridgePerformanceEntry[] = [];
+			for (let i = 0; i < perfEntries.length; i++) {
+				const e = perfEntries[i];
+				if (e.entryType === type) out.push(e);
+			}
+			return out;
 		},
 		getEntriesByName(name: string, type?: string): BridgePerformanceEntry[] {
-			return perfEntries.filter(
-				(e) => e.name === name && (type === undefined || e.entryType === type),
-			);
+			const out: BridgePerformanceEntry[] = [];
+			for (let i = 0; i < perfEntries.length; i++) {
+				const e = perfEntries[i];
+				if (e.name === name && (type === undefined || e.entryType === type))
+					out.push(e);
+			}
+			return out;
 		},
 		clearMarks(name?: string): void {
 			let write = 0;
