@@ -323,7 +323,7 @@ export function mayKeep(
 	const control = parseCacheControl(responseHeaders.get('cache-control'));
 	if (control.has('no-store') || control.has('private')) return false;
 	const vary = responseHeaders.get('vary') || '';
-	if (VARY_STAR_RE.test(vary)) return false;
+	if (hasVaryStar(vary)) return false;
 	// a page fetched with cookies is personalised unless the server says not.
 	// External scripts (allowCookies) are keyed by SHA-256(body) in
 	// RewriteCache, so cacheable versioned bundles that do not Vary on Cookie
@@ -372,6 +372,49 @@ export interface Part {
 /** the bytes a 206's Content-Range says it holds, null when it says no size */
 export function contentRange(value: string | null): Part | null {
 	if (!value) return null;
+	const len = value.length;
+	if (len >= 11 && value.startsWith('bytes ')) {
+		let p = 6;
+		let from = 0;
+		let d = 0;
+		while (p < len) {
+			const c = value.charCodeAt(p);
+			if (c < 48 || c > 57) break;
+			if (d >= 15) break;
+			from = from * 10 + (c - 48);
+			d++;
+			p++;
+		}
+		if (d > 0 && d < 15 && p < len && value.charCodeAt(p) === 45) {
+			p++;
+			let to = 0;
+			let d2 = 0;
+			while (p < len) {
+				const c = value.charCodeAt(p);
+				if (c < 48 || c > 57) break;
+				if (d2 >= 15) break;
+				to = to * 10 + (c - 48);
+				d2++;
+				p++;
+			}
+			if (d2 > 0 && d2 < 15 && p < len && value.charCodeAt(p) === 47) {
+				p++;
+				let size = 0;
+				let d3 = 0;
+				while (p < len) {
+					const c = value.charCodeAt(p);
+					if (c < 48 || c > 57) break;
+					if (d3 >= 15) break;
+					size = size * 10 + (c - 48);
+					d3++;
+					p++;
+				}
+				if (d3 > 0 && d3 < 15 && p === len) {
+					return from <= to && to < size ? { from, to, size } : null;
+				}
+			}
+		}
+	}
 	const said = CONTENT_RANGE_RE.exec(value);
 	if (!said) return null;
 	const from = Number(said[1]);
@@ -397,6 +440,46 @@ export function askedRange(
 	size: number,
 ): Part | null | undefined {
 	if (value === null) return null;
+	const len = value.length;
+	if (len >= 8 && value.startsWith('bytes=')) {
+		let p = 6;
+		let a = 0;
+		let d1 = 0;
+		while (p < len) {
+			const c = value.charCodeAt(p);
+			if (c < 48 || c > 57) break;
+			if (d1 >= 15) break;
+			a = a * 10 + (c - 48);
+			d1++;
+			p++;
+		}
+		if (d1 < 15 && p < len && value.charCodeAt(p) === 45) {
+			p++;
+			let b = 0;
+			let d2 = 0;
+			while (p < len) {
+				const c = value.charCodeAt(p);
+				if (c < 48 || c > 57) break;
+				if (d2 >= 15) break;
+				b = b * 10 + (c - 48);
+				d2++;
+				p++;
+			}
+			if (d2 < 15 && p === len) {
+				if (d1 === 0 && d2 === 0) return undefined;
+				let from: number;
+				let to: number;
+				if (d1 === 0) {
+					from = Math.max(0, size - b);
+					to = size - 1;
+				} else {
+					from = a;
+					to = d2 > 0 ? Math.min(b, size - 1) : size - 1;
+				}
+				return from <= to && from < size ? { from, to, size } : undefined;
+			}
+		}
+	}
 	const asked = ASKED_RANGE_RE.exec(value);
 	if (!asked || (!asked[1] && !asked[2])) return undefined;
 	let from: number;
@@ -427,7 +510,7 @@ export function isPartCacheable({
 		return false;
 	const part = contentRange(responseHeaders.get('content-range'));
 	if (!part || part.size > ENTRY_LIMIT) return false;
-	if (VARY_STAR_RE.test(responseHeaders.get('vary') || '')) return false;
+	if (hasVaryStar(responseHeaders.get('vary') || '')) return false;
 	const etag = responseHeaders.get('etag');
 	return (
 		(etag !== null && !etag.startsWith('W/')) ||

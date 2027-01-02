@@ -7408,13 +7408,11 @@ export function installWorkerDomGlobals(
 		if (disposed) return;
 		if (options.mediaBridge) {
 			options.onFlushMutations?.();
-			options.mediaBridge.sendMediaCommand({
-				op: 'scroll_to',
-				nodeId,
-				...(left !== undefined ? { left } : {}),
-				...(top !== undefined ? { top } : {}),
-				...(behavior !== undefined ? { behavior } : {}),
-			});
+			const cmd: Record<string, unknown> = { op: 'scroll_to', nodeId };
+			if (left !== undefined) cmd.left = left;
+			if (top !== undefined) cmd.top = top;
+			if (behavior !== undefined) cmd.behavior = behavior;
+			options.mediaBridge.sendMediaCommand(cmd);
 		}
 	};
 	doc._onScrollIntoView = (nodeId, arg) => {

@@ -7595,23 +7595,17 @@ export class VdomWorkerRuntime {
 			return;
 		}
 		const method = info?.method ?? 'GET';
-		this.send(
-			WIRE_OP.NAVIGATE,
-			{
-				tabId: this.tabId,
-				url,
-				method,
-				...(info?.body !== undefined ? { body: info.body } : {}),
-				...(info?.contentType !== undefined
-					? { contentType: info.contentType }
-					: {}),
-				...(info?.target !== undefined ? { target: info.target } : {}),
-				...(info?.targetNodeId !== undefined
-					? { targetNodeId: info.targetNodeId }
-					: {}),
-			},
-			'STOMP_NAVIGATE',
-		);
+		const navMsg: Record<string, unknown> = {
+			tabId: this.tabId,
+			url,
+			method,
+		};
+		if (info?.body !== undefined) navMsg.body = info.body;
+		if (info?.contentType !== undefined) navMsg.contentType = info.contentType;
+		if (info?.target !== undefined) navMsg.target = info.target;
+		if (info?.targetNodeId !== undefined)
+			navMsg.targetNodeId = info.targetNodeId;
+		this.send(WIRE_OP.NAVIGATE, navMsg, 'STOMP_NAVIGATE');
 	}
 
 	private findZeroDelayMetaRefresh(): string | null {
@@ -9757,30 +9751,27 @@ export class VdomWorkerRuntime {
 			msg.anyPointer === 'none'
 				? msg.anyPointer
 				: 'fine';
-		this.hostMeta = {
-			...(msg.userAgent !== undefined ? { userAgent: msg.userAgent } : {}),
-			...(msg.language !== undefined ? { language: msg.language } : {}),
-			...(msg.languages !== undefined ? { languages: msg.languages } : {}),
-			...(msg.platform !== undefined ? { platform: msg.platform } : {}),
-			...(msg.hardwareConcurrency !== undefined
-				? { hardwareConcurrency: msg.hardwareConcurrency }
-				: {}),
-			...(msg.deviceMemory !== undefined
-				? { deviceMemory: msg.deviceMemory }
-				: {}),
-			...(msg.maxTouchPoints !== undefined
-				? { maxTouchPoints: msg.maxTouchPoints }
-				: {}),
-			...(msg.devicePixelRatio !== undefined
-				? { devicePixelRatio: msg.devicePixelRatio }
-				: {}),
-			...(msg.screen !== undefined ? { screen: msg.screen } : {}),
-			...(msg.hostMseCodecs !== undefined &&
+		const hostMeta: typeof this.hostMeta = {};
+		if (msg.userAgent !== undefined) hostMeta.userAgent = msg.userAgent;
+		if (msg.language !== undefined) hostMeta.language = msg.language;
+		if (msg.languages !== undefined) hostMeta.languages = msg.languages;
+		if (msg.platform !== undefined) hostMeta.platform = msg.platform;
+		if (msg.hardwareConcurrency !== undefined)
+			hostMeta.hardwareConcurrency = msg.hardwareConcurrency;
+		if (msg.deviceMemory !== undefined)
+			hostMeta.deviceMemory = msg.deviceMemory;
+		if (msg.maxTouchPoints !== undefined)
+			hostMeta.maxTouchPoints = msg.maxTouchPoints;
+		if (msg.devicePixelRatio !== undefined)
+			hostMeta.devicePixelRatio = msg.devicePixelRatio;
+		if (msg.screen !== undefined) hostMeta.screen = msg.screen;
+		if (
+			msg.hostMseCodecs !== undefined &&
 			typeof msg.hostMseCodecs === 'object' &&
 			msg.hostMseCodecs !== null
-				? { hostMseCodecs: msg.hostMseCodecs }
-				: {}),
-		};
+		)
+			hostMeta.hostMseCodecs = msg.hostMseCodecs;
+		this.hostMeta = hostMeta;
 		if (isSharedArrayBuffer(msg.dialogBuffer)) {
 			this.dialogBuffer = msg.dialogBuffer;
 		}
@@ -12578,12 +12569,13 @@ export class VdomWorkerRuntime {
 			}
 		}
 
-		this.emitNavigate(targetUrl, {
+		const navInfo: Parameters<VdomWorkerRuntime['emitNavigate']>[1] = {
 			method,
-			...(body !== undefined ? { body } : {}),
-			...(contentType !== undefined ? { contentType } : {}),
-			...(targetAttr ? { target: targetAttr } : {}),
-		});
+		};
+		if (body !== undefined) navInfo.body = body;
+		if (contentType !== undefined) navInfo.contentType = contentType;
+		if (targetAttr) navInfo.target = targetAttr;
+		this.emitNavigate(targetUrl, navInfo);
 	}
 
 	private wireDocumentHostHooks(doc: VirtualDocument): void {
