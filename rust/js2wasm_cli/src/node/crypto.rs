@@ -909,12 +909,12 @@ pub fn aes_cbc_encrypt(alg: &str, key: &[u8], iv: &[u8], plaintext: &[u8]) -> Re
 	}
 	let (nr, rk) = aes_key_expansion(key);
 	let pad_len = 16 - (plaintext.len() % 16);
-	let mut data = plaintext.to_vec();
-	data.resize(plaintext.len() + pad_len, pad_len as u8);
 	let mut prev = [0u8; 16];
 	prev.copy_from_slice(iv);
-	let mut out = Vec::with_capacity(data.len());
-	for chunk in data.chunks_exact(16) {
+	let mut out = Vec::with_capacity(plaintext.len() + pad_len);
+	let chunks = plaintext.chunks_exact(16);
+	let rem = chunks.remainder();
+	for chunk in chunks {
 		let mut block = [0u8; 16];
 		for i in 0..16 {
 			block[i] = chunk[i] ^ prev[i];
@@ -923,6 +923,13 @@ pub fn aes_cbc_encrypt(alg: &str, key: &[u8], iv: &[u8], plaintext: &[u8]) -> Re
 		out.extend_from_slice(&enc);
 		prev = enc;
 	}
+	let mut tail = [pad_len as u8; 16];
+	tail[..rem.len()].copy_from_slice(rem);
+	for i in 0..16 {
+		tail[i] ^= prev[i];
+	}
+	let enc = aes_encrypt_block(&tail, nr, &rk);
+	out.extend_from_slice(&enc);
 	Ok(out)
 }
 
@@ -968,25 +975,17 @@ pub fn aes_cbc_decrypt(alg: &str, key: &[u8], iv: &[u8], ciphertext: &[u8]) -> R
 // ---------------------------------------------------------------------------
 
 fn ghash_mul(x: &[u8; 16], y: &[u8; 16]) -> [u8; 16] {
-	let mut z = [0u8; 16];
-	let mut v = *y;
-	for i in 0..128 {
-		let xi = (x[i / 8] >> (7 - (i % 8))) & 1;
-		if xi == 1 {
-			for j in 0..16 {
-				z[j] ^= v[j];
-			}
-		}
-		let lsb = v[15] & 1;
-		for j in (1..16).rev() {
-			v[j] = (v[j] >> 1) | ((v[j - 1] & 1) << 7);
-		}
-		v[0] >>= 1;
-		if lsb == 1 {
-			v[0] ^= 0xe1;
-		}
+	let xv = u128::from_be_bytes(*x);
+	let mut v = u128::from_be_bytes(*y);
+	let mut z: u128 = 0;
+	const R: u128 = 0xe100_0000_0000_0000_0000_0000_0000_0000;
+	for i in (0..128).rev() {
+		let xi = ((xv >> i) & 1).wrapping_neg();
+		z ^= v & xi;
+		let lsb = (v & 1).wrapping_neg();
+		v = (v >> 1) ^ (R & lsb);
 	}
-	z
+	z.to_be_bytes()
 }
 
 fn ghash_update(acc: &mut [u8; 16], h: &[u8; 16], data: &[u8]) {
