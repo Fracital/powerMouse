@@ -826,6 +826,25 @@ const LISTENER_DEDUP_INDEX = new WeakMap<
 	{ cap: Set<VirtualEventListener>; bub: Set<VirtualEventListener> }
 >();
 
+function normalizeEventKey(type: string): string {
+	if (typeof type === 'string') {
+		if (
+			type === 'click' ||
+			type === 'input' ||
+			type === 'change' ||
+			type === 'keydown' ||
+			type === 'keyup' ||
+			type === 'mousemove' ||
+			type === 'scroll' ||
+			type === 'load'
+		) {
+			return type;
+		}
+		return type.toLowerCase();
+	}
+	return String(type).toLowerCase();
+}
+
 function resolveEventTarget(raw: unknown): VirtualEventTarget | null {
 	if (
 		raw instanceof VirtualEventTarget &&
@@ -1035,7 +1054,7 @@ export class VirtualEventTarget {
 	_setEventHandler(type: string, handler: unknown): void {
 		const self = resolveEventTarget(this);
 		if (!self) return;
-		const key = String(type).toLowerCase();
+		const key = normalizeEventKey(type);
 		if (!self._eventHandlers) self._eventHandlers = new Map();
 		const fn =
 			typeof handler === 'function'
@@ -1099,7 +1118,7 @@ export class VirtualEventTarget {
 		const canHaveInlineAttr =
 			self instanceof VirtualElement && self._hasOnAttr;
 		if (!handlers && !canHaveInlineAttr) return null;
-		const key = String(type).toLowerCase();
+		const key = normalizeEventKey(type);
 		if (handlers) {
 			const existing = handlers.get(key);
 			if (existing !== undefined) {

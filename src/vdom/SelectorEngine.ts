@@ -2065,8 +2065,15 @@ function isReadWriteElement(el: SelectorElement): boolean {
 		if (ce !== null) {
 			if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
 			if (ce === 'false') return false;
-			const lower = ce.toLowerCase();
-			return lower === '' || lower === 'true' || lower === 'plaintext-only';
+			if (ce.length === 4) {
+				return (
+					(ce.charCodeAt(0) | 32) === 116 &&
+					(ce.charCodeAt(1) | 32) === 114 &&
+					(ce.charCodeAt(2) | 32) === 117 &&
+					(ce.charCodeAt(3) | 32) === 101
+				);
+			}
+			return ce.length === 14 && ce.toLowerCase() === 'plaintext-only';
 		}
 		cur = cur.parentElement;
 	}
@@ -2643,17 +2650,28 @@ function matchPseudo(
 			const tag = el.localName;
 			if (tag !== 'input' && tag !== 'textarea') return false;
 			if (tag === 'input') {
-				const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+				const rawType = el.getAttribute('type') ?? 'text';
 				if (
-					type !== 'text' &&
-					type !== 'search' &&
-					type !== 'url' &&
-					type !== 'tel' &&
-					type !== 'email' &&
-					type !== 'password' &&
-					type !== 'number'
+					rawType !== 'text' &&
+					rawType !== 'search' &&
+					rawType !== 'url' &&
+					rawType !== 'tel' &&
+					rawType !== 'email' &&
+					rawType !== 'password' &&
+					rawType !== 'number'
 				) {
-					return false;
+					const type = rawType.toLowerCase();
+					if (
+						type !== 'text' &&
+						type !== 'search' &&
+						type !== 'url' &&
+						type !== 'tel' &&
+						type !== 'email' &&
+						type !== 'password' &&
+						type !== 'number'
+					) {
+						return false;
+					}
 				}
 			}
 			const placeholder = el.getAttribute('placeholder');
@@ -2707,8 +2725,17 @@ function matchPseudo(
 			}
 			const ce = el.getAttribute('contenteditable');
 			if (ce !== null) {
-				const v = ce.toLowerCase();
-				if (v === '' || v === 'true' || v === 'plaintext-only') return true;
+				if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+				if (ce.length === 4) {
+					return (
+						(ce.charCodeAt(0) | 32) === 116 &&
+						(ce.charCodeAt(1) | 32) === 114 &&
+						(ce.charCodeAt(2) | 32) === 117 &&
+						(ce.charCodeAt(3) | 32) === 101
+					);
+				}
+				if (ce.length === 14 && ce.toLowerCase() === 'plaintext-only')
+					return true;
 			}
 			return false;
 		}

@@ -86,7 +86,18 @@ const clonePlain = (value: unknown, depth: number): unknown => {
 		const k = keys[i];
 		const c = clonePlain((value as Record<string, unknown>)[k], depth + 1);
 		if (c === NOT_PLAIN) return NOT_PLAIN;
-		if (c !== undefined) out[k] = c;
+		if (c !== undefined) {
+			if (k === '__proto__') {
+				Object.defineProperty(out, k, {
+					value: c,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				});
+			} else {
+				out[k] = c;
+			}
+		}
 	}
 	return out;
 };
