@@ -406,6 +406,56 @@ fn parse_hms(s: &str) -> Option<(i64, i64, i64)> {
 
 fn parse_http_date_unix_secs(raw: &str) -> Option<i64> {
     let s = raw.trim();
+    let b = s.as_bytes();
+    if b.len() == 29
+        && b[3] == b','
+        && b[4] == b' '
+        && b[7] == b' '
+        && b[11] == b' '
+        && b[16] == b' '
+        && b[19] == b':'
+        && b[22] == b':'
+        && b[25] == b' '
+        && b[26..29].eq_ignore_ascii_case(b"GMT")
+    {
+        let d0 = b[5].wrapping_sub(b'0');
+        let d1 = b[6].wrapping_sub(b'0');
+        let y0 = b[12].wrapping_sub(b'0');
+        let y1 = b[13].wrapping_sub(b'0');
+        let y2 = b[14].wrapping_sub(b'0');
+        let y3 = b[15].wrapping_sub(b'0');
+        let h0 = b[17].wrapping_sub(b'0');
+        let h1 = b[18].wrapping_sub(b'0');
+        let m0 = b[20].wrapping_sub(b'0');
+        let m1 = b[21].wrapping_sub(b'0');
+        let s0 = b[23].wrapping_sub(b'0');
+        let s1 = b[24].wrapping_sub(b'0');
+        if d0 < 10
+            && d1 < 10
+            && y0 < 10
+            && y1 < 10
+            && y2 < 10
+            && y3 < 10
+            && h0 < 10
+            && h1 < 10
+            && m0 < 10
+            && m1 < 10
+            && s0 < 10
+            && s1 < 10
+        {
+            let day = (d0 * 10 + d1) as u32;
+            let month = parse_http_month(&s[8..11])?;
+            let year = (y0 as i64) * 1000 + (y1 as i64) * 100 + (y2 as i64) * 10 + (y3 as i64);
+            let hh = (h0 * 10 + h1) as i64;
+            let mm = (m0 * 10 + m1) as i64;
+            let ss = (s0 * 10 + s1) as i64;
+            if (1..=31).contains(&day) && hh <= 23 && mm <= 59 && ss <= 60 {
+                let days = days_from_civil(year, month, day);
+                return Some(days * 86_400 + hh * 3_600 + mm * 60 + ss);
+            }
+            return None;
+        }
+    }
     let mut tokens = [""; 5];
     let mut n = 0usize;
     for tok in s.split_whitespace() {
@@ -440,7 +490,7 @@ fn parse_http_date_unix_secs(raw: &str) -> Option<i64> {
             let y = tokens[4].parse::<i64>().ok()?;
             (d, m, y, tokens[3])
         }
-    } else if tokens.len() == 4 {
+    } else if n == 4 {
         // IMF-fixdate without weekday or compact variant: 06 Nov 1994 08:49:37
         if let Ok(d) = tokens[0].parse::<u32>() {
             let m = parse_http_month(tokens[1])?;
@@ -1181,7 +1231,18 @@ fn read_http1_response_inner<R: Read>(
         let http_is_11 = http_ver.eq_ignore_ascii_case("HTTP/1.1");
         let status: u16 = status_parts
             .next()
-            .and_then(|s| s.parse().ok())
+            .and_then(|s| {
+                let sb = s.as_bytes();
+                if sb.len() == 3 {
+                    let c0 = sb[0].wrapping_sub(b'0');
+                    let c1 = sb[1].wrapping_sub(b'0');
+                    let c2 = sb[2].wrapping_sub(b'0');
+                    if c0 < 10 && c1 < 10 && c2 < 10 {
+                        return Some((c0 as u16) * 100 + (c1 as u16) * 10 + (c2 as u16));
+                    }
+                }
+                s.parse().ok()
+            })
             .ok_or_else(|| {
                 let mut msg = String::with_capacity(17 + status_line.len());
                 msg.push_str("bad status line: ");
@@ -1217,17 +1278,18 @@ fn read_http1_response_inner<R: Read>(
                         content_type = v.clone();
                     }
                     14 if k.eq_ignore_ascii_case("content-length") => {
-                        if let Ok(cl) = v.trim().parse::<usize>() {
+                        if let Ok(cl) = v.parse::<usize>() {
                             content_length = Some(cl);
                         }
                     }
                     17 if k.eq_ignore_ascii_case("transfer-encoding") => {
                         let vb = v.as_bytes();
-                        if vb.len() >= 7
-                            && (0..=vb.len() - 7).any(|i| {
-                                (vb[i] | 32) == b'c'
-                                    && vb[i..i + 7].eq_ignore_ascii_case(b"chunked")
-                            })
+                        if (vb.len() == 7 && vb.eq_ignore_ascii_case(b"chunked"))
+                            || (vb.len() > 7
+                                && (0..=vb.len() - 7).any(|i| {
+                                    (vb[i] | 32) == b'c'
+                                        && vb[i..i + 7].eq_ignore_ascii_case(b"chunked")
+                                }))
                         {
                             is_chunked = true;
                         }
@@ -1246,20 +1308,26 @@ fn read_http1_response_inner<R: Read>(
                     }
                     10 if k.eq_ignore_ascii_case("connection") => {
                         let vb = v.as_bytes();
-                        for i in 0..vb.len() {
-                            let rem = &vb[i..];
-                            match vb[i] | 32 {
-                                b'c' if rem.len() >= 5
-                                    && rem[..5].eq_ignore_ascii_case(b"close") =>
-                                {
-                                    conn_close = true;
+                        if vb.len() == 10 && vb.eq_ignore_ascii_case(b"keep-alive") {
+                            conn_keep_alive = true;
+                        } else if vb.len() == 5 && vb.eq_ignore_ascii_case(b"close") {
+                            conn_close = true;
+                        } else {
+                            for i in 0..vb.len() {
+                                let rem = &vb[i..];
+                                match vb[i] | 32 {
+                                    b'c' if rem.len() >= 5
+                                        && rem[..5].eq_ignore_ascii_case(b"close") =>
+                                    {
+                                        conn_close = true;
+                                    }
+                                    b'k' if rem.len() >= 10
+                                        && rem[..10].eq_ignore_ascii_case(b"keep-alive") =>
+                                    {
+                                        conn_keep_alive = true;
+                                    }
+                                    _ => {}
                                 }
-                                b'k' if rem.len() >= 10
-                                    && rem[..10].eq_ignore_ascii_case(b"keep-alive") =>
-                                {
-                                    conn_keep_alive = true;
-                                }
-                                _ => {}
                             }
                         }
                     }

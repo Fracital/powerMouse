@@ -1209,7 +1209,9 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
             continue;
         }
         if i + 4 <= bytes.len()
-            && bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
+            && (u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
+                | 0x0020_2020)
+                == u32::from_le_bytes(*b"url(")
             && is_css_fn_boundary(bytes, i)
         {
             if let Some((raw_arg, end_idx)) = parse_css_url_call(css, i + 4) {
