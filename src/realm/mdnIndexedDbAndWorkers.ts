@@ -609,7 +609,7 @@ function assignKeyToPath(value: unknown, keyPath: string, key: unknown): void {
 		const next = Object.prototype.hasOwnProperty.call(current, seg)
 			? current[seg]
 			: undefined;
-		if (next === null || next === undefined || typeof next !== 'object') {
+		if (next === undefined) {
 			if (seg === '__proto__') {
 				Object.defineProperty(current, seg, {
 					value: {},
@@ -620,6 +620,11 @@ function assignKeyToPath(value: unknown, keyPath: string, key: unknown): void {
 			} else {
 				current[seg] = {};
 			}
+		} else if (next === null || typeof next !== 'object') {
+			throw createDOMException(
+				'The key path could not be evaluated.',
+				'DataError',
+			);
 		}
 		current = current[seg] as Record<string, unknown>;
 		pos = dot + 1;
