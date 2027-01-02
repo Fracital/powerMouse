@@ -462,7 +462,12 @@ export class VirtualTextDecoder {
 					}
 					const end = splitTrailingUtf8(combined, start);
 					if (end < len) {
-						this.#pending = Array.from(combined.subarray(end, len));
+						const rem = len - end;
+						const pending = new Array<number>(rem);
+						for (let i = 0; i < rem; i++) {
+							pending[i] = combined[end + i];
+						}
+						this.#pending = pending;
 					}
 					if (end === start) return '';
 					return HOST_TEXT_DECODER_UTF8_KEEP_BOM.decode(

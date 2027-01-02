@@ -456,7 +456,12 @@ export class TabManager implements KernelSubsystem {
 
 	/** Lists all open tabs in creation order. */
 	listTabs(): TabRecord[] {
-		return Array.from(this.#tabs.values(), toPublicTab);
+		const out = new Array<TabRecord>(this.#tabs.size);
+		let i = 0;
+		for (const tab of this.#tabs.values()) {
+			out[i++] = toPublicTab(tab);
+		}
+		return out;
 	}
 
 	/** Deterministically disposes every tab and its VirtualPage. */

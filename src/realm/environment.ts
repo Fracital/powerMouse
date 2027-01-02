@@ -491,7 +491,12 @@ export class VirtualCookieJar {
 
 	list(): StoredCookie[] {
 		this.#pruneExpired();
-		return Array.from(this.#cookies.values(), (c) => ({ ...c }));
+		const out = new Array<StoredCookie>(this.#cookies.size);
+		let i = 0;
+		for (const c of this.#cookies.values()) {
+			out[i++] = { ...c };
+		}
+		return out;
 	}
 
 	get size(): number {
