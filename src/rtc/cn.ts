@@ -19,6 +19,18 @@ const KEEP_NEW = 0.6;
  * -52.7 for 50, -63.0 for 60)
  */
 const PLAYED_BELOW = 2.6;
+let powerLut: Float64Array | null = null;
+function levelToPower(level: number): number {
+	if (level >= 0 && level < 128 && (level | 0) === level) {
+		if (!powerLut) {
+			powerLut = new Float64Array(128);
+			for (let i = 0; i < 128; i++)
+				powerLut[i] = 10 ** (-(i + PLAYED_BELOW) / 10);
+		}
+		return powerLut[level];
+	}
+	return 10 ** (-(level + PLAYED_BELOW) / 10);
+}
 
 /** what a comfort noise packet says */
 export interface NoiseDescription {
@@ -132,7 +144,7 @@ export class ComfortNoise {
 		const out = new Float32Array(frames);
 		const target = this.#target;
 		if (!target) return out;
-		const power = 10 ** (-(target.level + PLAYED_BELOW) / 10);
+		const power = levelToPower(target.level);
 		const targetRef = this.#targetRef;
 		const srcRef = target.reflections;
 		const srcLen = srcRef.length < MAX_ORDER ? srcRef.length : MAX_ORDER;

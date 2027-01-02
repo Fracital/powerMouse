@@ -5,6 +5,11 @@
 // 1. Internal DOMException, Event, EventTarget, and ID helpers
 // ---------------------------------------------------------------------------
 
+const DETUNE_SCALE = Math.LN2 / 1200;
+function detuneToRatio(detune: number): number {
+	return detune === 0 ? 1 : Math.exp(detune * DETUNE_SCALE);
+}
+
 const DOM_EXCEPTION_CODES: Readonly<Record<string, number>> = {
 	IndexSizeError: 1,
 	NotFoundError: 8,
@@ -1770,7 +1775,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					detuneVal === 0
 						? this.frequency._getValueAtTime(startTime)
 						: this.frequency._getValueAtTime(startTime) *
-							Math.pow(2, detuneVal / 1200);
+							detuneToRatio(detuneVal);
 				const inc = freq * twoPiInvSr;
 				const stepCos = Math.cos(inc);
 				const stepSin = Math.sin(inc);
@@ -1817,7 +1822,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
 							: this.frequency._getValueAtTime(t) *
-								Math.pow(2, detuneVal / 1200);
+								detuneToRatio(detuneVal);
 					if (freq !== prevFreq) {
 						prevFreq = freq;
 						phasorReady = false;
@@ -1856,7 +1861,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					detuneVal === 0
 						? this.frequency._getValueAtTime(startTime)
 						: this.frequency._getValueAtTime(startTime) *
-							Math.pow(2, detuneVal / 1200);
+							detuneToRatio(detuneVal);
 				const inc = freq * twoPiInvSr;
 				for (let i = 0; i < length; i++) {
 					const t = startTime + i * invSr;
@@ -1879,7 +1884,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
 							: this.frequency._getValueAtTime(t) *
-								Math.pow(2, detuneVal / 1200);
+								detuneToRatio(detuneVal);
 					let p = phase % twoPi;
 					if (p < 0) p += twoPi;
 					mono[i] = p <= halfTwoPi ? 1 : -1;
@@ -1893,7 +1898,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					detuneVal === 0
 						? this.frequency._getValueAtTime(startTime)
 						: this.frequency._getValueAtTime(startTime) *
-							Math.pow(2, detuneVal / 1200);
+							detuneToRatio(detuneVal);
 				const inc = freq * twoPiInvSr;
 				for (let i = 0; i < length; i++) {
 					const t = startTime + i * invSr;
@@ -1916,7 +1921,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
 							: this.frequency._getValueAtTime(t) *
-								Math.pow(2, detuneVal / 1200);
+								detuneToRatio(detuneVal);
 					const cyc = (phase * invTwoPi) % 1;
 					const norm = cyc < 0 ? cyc + 1 : cyc;
 					mono[i] = 2 * norm - 1;
@@ -1930,7 +1935,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					detuneVal === 0
 						? this.frequency._getValueAtTime(startTime)
 						: this.frequency._getValueAtTime(startTime) *
-							Math.pow(2, detuneVal / 1200);
+							detuneToRatio(detuneVal);
 				const inc = freq * twoPiInvSr;
 				for (let i = 0; i < length; i++) {
 					const t = startTime + i * invSr;
@@ -1954,7 +1959,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
 							: this.frequency._getValueAtTime(t) *
-								Math.pow(2, detuneVal / 1200);
+								detuneToRatio(detuneVal);
 					const cyc = (phase * invTwoPi) % 1;
 					const norm = cyc < 0 ? cyc + 1 : cyc;
 					mono[i] =
@@ -1972,7 +1977,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					detuneVal === 0
 						? this.frequency._getValueAtTime(startTime)
 						: this.frequency._getValueAtTime(startTime) *
-							Math.pow(2, detuneVal / 1200);
+							detuneToRatio(detuneVal);
 				const inc = freq * twoPiInvSr;
 				const stepCos = Math.cos(inc);
 				const stepSin = Math.sin(inc);
@@ -2018,7 +2023,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
 							: this.frequency._getValueAtTime(t) *
-								Math.pow(2, detuneVal / 1200);
+								detuneToRatio(detuneVal);
 					let sum = 0;
 					if (len > 1) {
 						const c1 = Math.cos(phase);
@@ -2189,7 +2194,7 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 			const detuneVal = this.detune._getValueAtTime(startTime);
 			const constStep =
 				this.playbackRate._getValueAtTime(startTime) *
-				(detuneVal === 0 ? 1 : Math.pow(2, detuneVal / 1200)) *
+				detuneToRatio(detuneVal) *
 				rateScale;
 			if (
 				!this.loop &&
@@ -2291,7 +2296,7 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 
 			const step =
 				this.playbackRate._getValueAtTime(t) *
-				Math.pow(2, this.detune._getValueAtTime(t) / 1200) *
+				detuneToRatio(this.detune._getValueAtTime(t)) *
 				rateScale;
 			readPos += step;
 			if (this.loop && loopSpan > 0 && readPos >= loopEndIdx) {
@@ -3063,7 +3068,7 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 			);
 		}
 		const effectiveFreq =
-			this.frequency.value * Math.pow(2, this.detune.value / 1200);
+			this.frequency.value * detuneToRatio(this.detune.value);
 		const coeffs = computeBiquadCoeffs(
 			this.#type,
 			effectiveFreq,
@@ -3128,7 +3133,7 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 				detuneVal === 0
 					? this.frequency._getValueAtTime(startTime)
 					: this.frequency._getValueAtTime(startTime) *
-						Math.pow(2, detuneVal / 1200);
+						detuneToRatio(detuneVal);
 			const q = this.Q._getValueAtTime(startTime);
 			const g = this.gain._getValueAtTime(startTime);
 			const { b0, b1, b2, a1, a2 } = computeBiquadCoeffs(
@@ -3179,7 +3184,7 @@ export class VirtualBiquadFilterNode extends VirtualAudioNode {
 				const f =
 					detuneVal === 0
 						? this.frequency._getValueAtTime(t)
-						: this.frequency._getValueAtTime(t) * Math.pow(2, detuneVal / 1200);
+						: this.frequency._getValueAtTime(t) * detuneToRatio(detuneVal);
 				const q = this.Q._getValueAtTime(t);
 				const g = this.gain._getValueAtTime(t);
 				if (f !== prevF || q !== prevQ || g !== prevG) {
