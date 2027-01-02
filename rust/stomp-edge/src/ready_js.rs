@@ -98,18 +98,17 @@ fn is_classic_executable_script(script: &Handle) -> bool {
     let Some(raw_type) = attr_of(script, "type") else {
         return true;
     };
-    let t = raw_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    t.is_empty()
-        || t == "text/javascript"
-        || t == "application/javascript"
-        || t == "application/ecmascript"
-        || t == "text/ecmascript"
-        || t == "text/jscript"
+    let t = raw_type.split(';').next().unwrap_or("").trim();
+    match t.len() {
+        0 => true,
+        12 => t.eq_ignore_ascii_case("text/jscript"),
+        15 => t.eq_ignore_ascii_case("text/javascript") || t.eq_ignore_ascii_case("text/ecmascript"),
+        22 => {
+            t.eq_ignore_ascii_case("application/javascript")
+                || t.eq_ignore_ascii_case("application/ecmascript")
+        }
+        _ => false,
+    }
 }
 
 fn compute_script_key(src_attr: &str, inline_code: &str, page: &Url) -> String {

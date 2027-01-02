@@ -12,7 +12,11 @@ import {
 const NOT_PLAIN = Symbol('notPlain');
 const MAX_CLONE_DEPTH = 16;
 
-function clonePlainJson(value: unknown, depth: number): unknown {
+function clonePlainJson(
+	value: unknown,
+	depth: number,
+	seen: Set<object> | null = null,
+): unknown {
 	if (depth > MAX_CLONE_DEPTH) return NOT_PLAIN;
 	if (
 		value === null ||
@@ -25,57 +29,78 @@ function clonePlainJson(value: unknown, depth: number): unknown {
 		return Number.isFinite(value) ? value : null;
 	}
 	if (typeof value !== 'object') return NOT_PLAIN;
+	if (seen?.has(value)) return NOT_PLAIN;
 	if (Array.isArray(value)) {
 		if (Object.getPrototypeOf(value) !== Array.prototype || 'toJSON' in value) {
 			return NOT_PLAIN;
 		}
-		const len = value.length;
-		const out = new Array(len);
-		for (let i = 0; i < len; i++) {
-			const item = value[i];
-			if (
-				item === undefined ||
-				typeof item === 'function' ||
-				typeof item === 'symbol'
-			) {
-				out[i] = null;
-			} else if (typeof item === 'bigint') {
-				return NOT_PLAIN;
-			} else {
-				const cloned = clonePlainJson(item, depth + 1);
-				if (cloned === NOT_PLAIN) return NOT_PLAIN;
-				out[i] = cloned;
+		const nextSeen = seen ?? new Set<object>();
+		nextSeen.add(value);
+		try {
+			const len = value.length;
+			const out = new Array(len);
+			for (let i = 0; i < len; i++) {
+				const desc = Object.getOwnPropertyDescriptor(value, i);
+				if (!desc) {
+					out[i] = null;
+					continue;
+				}
+				if (desc.get || desc.set) return NOT_PLAIN;
+				const item = desc.value;
+				if (
+					item === undefined ||
+					typeof item === 'function' ||
+					typeof item === 'symbol'
+				) {
+					out[i] = null;
+				} else if (typeof item === 'bigint') {
+					return NOT_PLAIN;
+				} else {
+					const cloned = clonePlainJson(item, depth + 1, nextSeen);
+					if (cloned === NOT_PLAIN) return NOT_PLAIN;
+					out[i] = cloned;
+				}
 			}
+			return out;
+		} finally {
+			nextSeen.delete(value);
 		}
-		return out;
 	}
 	const proto = Object.getPrototypeOf(value);
 	if ((proto !== Object.prototype && proto !== null) || 'toJSON' in value) {
 		return NOT_PLAIN;
 	}
-	const rec = value as Record<string, unknown>;
-	const out: Record<string, unknown> = {};
-	for (const k in rec) {
-		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
-		const v = rec[k];
-		if (v === undefined || typeof v === 'function' || typeof v === 'symbol') {
-			continue;
+	const nextSeen = seen ?? new Set<object>();
+	nextSeen.add(value);
+	try {
+		const rec = value as Record<string, unknown>;
+		const out: Record<string, unknown> = {};
+		for (const k in rec) {
+			if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+			const desc = Object.getOwnPropertyDescriptor(rec, k);
+			if (!desc || desc.get || desc.set) return NOT_PLAIN;
+			const v = desc.value;
+			if (v === undefined || typeof v === 'function' || typeof v === 'symbol') {
+				continue;
+			}
+			if (typeof v === 'bigint') return NOT_PLAIN;
+			const cloned = clonePlainJson(v, depth + 1, nextSeen);
+			if (cloned === NOT_PLAIN) return NOT_PLAIN;
+			if (k === '__proto__') {
+				Object.defineProperty(out, k, {
+					value: cloned,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				});
+			} else {
+				out[k] = cloned;
+			}
 		}
-		if (typeof v === 'bigint') return NOT_PLAIN;
-		const cloned = clonePlainJson(v, depth + 1);
-		if (cloned === NOT_PLAIN) return NOT_PLAIN;
-		if (k === '__proto__') {
-			Object.defineProperty(out, k, {
-				value: cloned,
-				enumerable: true,
-				configurable: true,
-				writable: true,
-			});
-		} else {
-			out[k] = cloned;
-		}
+		return out;
+	} finally {
+		nextSeen.delete(value);
 	}
-	return out;
 }
 
 export interface ExtensionSummaryAdapter {

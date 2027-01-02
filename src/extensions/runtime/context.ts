@@ -59,7 +59,11 @@ export const messageOf = (error: unknown) =>
 		? String((error as Error).message)
 		: String(error);
 
-const clonePlain = (value: unknown, depth: number): unknown => {
+const clonePlain = (
+	value: unknown,
+	depth: number,
+	seen: Set<object> | null = null,
+): unknown => {
 	if (value === null || value === undefined) return value;
 	const t = typeof value;
 	if (t === 'boolean' || t === 'string') return value;
@@ -68,38 +72,60 @@ const clonePlain = (value: unknown, depth: number): unknown => {
 	if (t === 'bigint') return NOT_PLAIN;
 	if (t !== 'object') return undefined;
 	if (depth >= 16 || 'toJSON' in (value as object)) return NOT_PLAIN;
+	if (seen?.has(value as object)) return NOT_PLAIN;
 	if (Array.isArray(value)) {
 		if (Object.getPrototypeOf(value) !== Array.prototype) return NOT_PLAIN;
-		const out = new Array(value.length);
-		for (let i = 0; i < value.length; i++) {
-			const c = clonePlain(value[i], depth + 1);
-			if (c === NOT_PLAIN) return NOT_PLAIN;
-			out[i] = c === undefined ? null : c;
+		const nextSeen = seen ?? new Set<object>();
+		nextSeen.add(value);
+		try {
+			const out = new Array(value.length);
+			for (let i = 0; i < value.length; i++) {
+				const desc = Object.getOwnPropertyDescriptor(value, i);
+				if (!desc) {
+					out[i] = null;
+					continue;
+				}
+				if (desc.get || desc.set) return NOT_PLAIN;
+				const c = clonePlain(desc.value, depth + 1, nextSeen);
+				if (c === NOT_PLAIN) return NOT_PLAIN;
+				out[i] = c === undefined ? null : c;
+			}
+			return out;
+		} finally {
+			nextSeen.delete(value);
 		}
-		return out;
 	}
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return NOT_PLAIN;
-	const out: Record<string, unknown> = {};
-	const keys = Object.keys(value);
-	for (let i = 0; i < keys.length; i++) {
-		const k = keys[i];
-		const c = clonePlain((value as Record<string, unknown>)[k], depth + 1);
-		if (c === NOT_PLAIN) return NOT_PLAIN;
-		if (c !== undefined) {
-			if (k === '__proto__') {
-				Object.defineProperty(out, k, {
-					value: c,
-					enumerable: true,
-					configurable: true,
-					writable: true,
-				});
-			} else {
-				out[k] = c;
+	const nextSeen = seen ?? new Set<object>();
+	nextSeen.add(value as object);
+	try {
+		const rec = value as Record<string, unknown>;
+		const out: Record<string, unknown> = {};
+		const keys = Object.keys(rec);
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i];
+			const desc = Object.getOwnPropertyDescriptor(rec, k);
+			if (!desc || desc.get || desc.set) return NOT_PLAIN;
+			const c = clonePlain(desc.value, depth + 1, nextSeen);
+			if (c === NOT_PLAIN) return NOT_PLAIN;
+			if (c !== undefined) {
+				if (k === '__proto__') {
+					Object.defineProperty(out, k, {
+						value: c,
+						enumerable: true,
+						configurable: true,
+						writable: true,
+					});
+				} else {
+					out[k] = c;
+				}
 			}
 		}
+		return out;
+	} finally {
+		nextSeen.delete(value as object);
 	}
-	return out;
 };
 const NOT_PLAIN = Symbol('not-plain');
 

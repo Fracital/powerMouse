@@ -78,7 +78,11 @@ import type { Frame, StompController } from './index';
 /** the sessionStorage name a tab's history is kept under */
 const KEPT_PREFIX = 'just-call:';
 const NOT_PLAIN_STATE = Symbol('not-plain-state');
-function clonePlainState(value: unknown, depth: number): unknown {
+function clonePlainState(
+	value: unknown,
+	depth: number,
+	seen: Set<object> | null = null,
+): unknown {
 	if (value === null || value === undefined) return value;
 	const t = typeof value;
 	if (t === 'boolean' || t === 'string') return value;
@@ -87,41 +91,60 @@ function clonePlainState(value: unknown, depth: number): unknown {
 	if (t === 'bigint') return NOT_PLAIN_STATE;
 	if (t !== 'object') return undefined;
 	if (depth >= 16 || 'toJSON' in (value as object)) return NOT_PLAIN_STATE;
+	if (seen?.has(value as object)) return NOT_PLAIN_STATE;
 	if (Array.isArray(value)) {
 		if (Object.getPrototypeOf(value) !== Array.prototype)
 			return NOT_PLAIN_STATE;
-		const out = new Array(value.length);
-		for (let i = 0; i < value.length; i++) {
-			const c = clonePlainState(value[i], depth + 1);
-			if (c === NOT_PLAIN_STATE) return NOT_PLAIN_STATE;
-			out[i] = c === undefined ? null : c;
+		const nextSeen = seen ?? new Set<object>();
+		nextSeen.add(value);
+		try {
+			const out = new Array(value.length);
+			for (let i = 0; i < value.length; i++) {
+				const desc = Object.getOwnPropertyDescriptor(value, i);
+				if (!desc) {
+					out[i] = null;
+					continue;
+				}
+				if (desc.get || desc.set) return NOT_PLAIN_STATE;
+				const c = clonePlainState(desc.value, depth + 1, nextSeen);
+				if (c === NOT_PLAIN_STATE) return NOT_PLAIN_STATE;
+				out[i] = c === undefined ? null : c;
+			}
+			return out;
+		} finally {
+			nextSeen.delete(value);
 		}
-		return out;
 	}
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return NOT_PLAIN_STATE;
-	const out: Record<string, unknown> = {};
-	for (const k in value as Record<string, unknown>) {
-		if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
-		const c = clonePlainState(
-			(value as Record<string, unknown>)[k],
-			depth + 1,
-		);
-		if (c === NOT_PLAIN_STATE) return NOT_PLAIN_STATE;
-		if (c !== undefined) {
-			if (k === '__proto__') {
-				Object.defineProperty(out, k, {
-					value: c,
-					enumerable: true,
-					configurable: true,
-					writable: true,
-				});
-			} else {
-				out[k] = c;
+	const nextSeen = seen ?? new Set<object>();
+	nextSeen.add(value as object);
+	try {
+		const rec = value as Record<string, unknown>;
+		const out: Record<string, unknown> = {};
+		for (const k in rec) {
+			if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+			const desc = Object.getOwnPropertyDescriptor(rec, k);
+			if (!desc || desc.get || desc.set) return NOT_PLAIN_STATE;
+			const c = clonePlainState(desc.value, depth + 1, nextSeen);
+			if (c === NOT_PLAIN_STATE) return NOT_PLAIN_STATE;
+			if (c !== undefined) {
+				if (k === '__proto__') {
+					Object.defineProperty(out, k, {
+						value: c,
+						enumerable: true,
+						configurable: true,
+						writable: true,
+					});
+				} else {
+					out[k] = c;
+				}
 			}
 		}
+		return out;
+	} finally {
+		nextSeen.delete(value as object);
 	}
-	return out;
 }
 /** how long a frame may take to show the call page */
 const PAGE_WAIT_MS = 10_000;

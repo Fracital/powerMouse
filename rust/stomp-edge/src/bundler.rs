@@ -1272,9 +1272,11 @@ where
                 let mime = mime_raw.to_ascii_lowercase();
                 let mut g = ready_imgs.lock().unwrap_or_else(|e| e.into_inner());
                 if g.len() < 48 {
-                    g.push((entry.final_url.clone(), mime.clone(), entry.payload.clone()));
-                    if req_url != entry.final_url && g.len() < 48 {
+                    if req_url != entry.final_url && g.len() < 47 {
+                        g.push((entry.final_url.clone(), mime.clone(), entry.payload.clone()));
                         g.push((req_url.to_owned(), mime, entry.payload.clone()));
+                    } else {
+                        g.push((entry.final_url.clone(), mime, entry.payload.clone()));
                     }
                 }
             }

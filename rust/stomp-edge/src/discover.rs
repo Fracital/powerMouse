@@ -29,13 +29,20 @@ impl Default for ViewportHints {
 /// Parse requester viewport dimensions, screen resolution & DPR from encrypted Page Bundle
 /// request headers (`x-stomp-viewport: <w>x<h>;dpr=<dpr>;sw=<sw>;sh=<sh>`, `x-stomp-screen`,
 /// `Sec-CH-Viewport-Width`, `Sec-CH-Viewport-Height`, `Sec-CH-DPR`).
+fn ascii_lower_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
 pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
     let mut hints = ViewportHints::default();
     let mut explicit_sw = false;
     let mut explicit_sh = false;
     for (k, v) in headers {
-        let lower = k.to_ascii_lowercase();
-        if lower == "x-stomp-viewport" {
+        if k.len() == 16 && k.eq_ignore_ascii_case("x-stomp-viewport") {
             let trimmed = v.trim();
             for part in trimmed.split(';') {
                 let p = part.trim();
@@ -83,7 +90,7 @@ pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
                     }
                 }
             }
-        } else if lower == "x-stomp-screen" {
+        } else if k.len() == 14 && k.eq_ignore_ascii_case("x-stomp-screen") {
             if let Some((w_str, h_str)) = v.trim().split_once('x').or_else(|| v.trim().split_once('X')) {
                 if let (Ok(sw), Ok(sh)) = (w_str.trim().parse::<u32>(), h_str.trim().parse::<u32>()) {
                     if (100..=16384).contains(&sw) && (100..=16384).contains(&sh) {
@@ -94,7 +101,7 @@ pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
                     }
                 }
             }
-        } else if lower == "sec-ch-viewport-width" {
+        } else if k.len() == 21 && k.eq_ignore_ascii_case("sec-ch-viewport-width") {
             if let Ok(w) = v.trim().parse::<u32>() {
                 if (100..=16384).contains(&w) {
                     hints.width = w;
@@ -103,7 +110,7 @@ pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
                     }
                 }
             }
-        } else if lower == "sec-ch-viewport-height" {
+        } else if k.len() == 22 && k.eq_ignore_ascii_case("sec-ch-viewport-height") {
             if let Ok(h) = v.trim().parse::<u32>() {
                 if (100..=16384).contains(&h) {
                     hints.height = h;
@@ -112,7 +119,9 @@ pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
                     }
                 }
             }
-        } else if lower == "sec-ch-dpr" || lower == "dpr" {
+        } else if (k.len() == 10 && k.eq_ignore_ascii_case("sec-ch-dpr"))
+            || (k.len() == 3 && k.eq_ignore_ascii_case("dpr"))
+        {
             if let Ok(d) = v.trim().parse::<f32>() {
                 if d.is_finite() && d > 0.0 && d <= 8.0 {
                     hints.dpr = d;
@@ -219,7 +228,7 @@ fn parse_srcset_candidates(srcset: &str) -> Vec<(String, Option<f32>, Option<f32
 }
 
 fn parse_css_length_px(raw: &str, viewport: ViewportHints) -> Option<f32> {
-    let s = raw.trim().to_ascii_lowercase();
+    let s = ascii_lower_cow(raw.trim());
     if s.is_empty() {
         return None;
     }
@@ -382,13 +391,17 @@ fn matches_picture_media_with_scheme(
     viewport: ViewportHints,
     color_scheme: &str,
 ) -> bool {
-    let lower = media.trim().to_ascii_lowercase();
-    if lower.is_empty() || lower == "all" || lower == "screen" {
-        return true;
+    let m = media.trim();
+    match m.len() {
+        0 => return true,
+        3 if m.eq_ignore_ascii_case("all") => return true,
+        5 if m.eq_ignore_ascii_case("print") => return false,
+        6 if m.eq_ignore_ascii_case("screen") => return true,
+        7 if m.eq_ignore_ascii_case("not all") => return false,
+        10 if m.eq_ignore_ascii_case("only print") => return false,
+        _ => {}
     }
-    if lower == "print" || lower == "not all" || lower == "only print" {
-        return false;
-    }
+    let lower = ascii_lower_cow(m);
     if !color_scheme.is_empty() {
         if let Some(idx) = lower.find("prefers-color-scheme:") {
             let rest = lower[idx + 21..].trim_start();
@@ -895,8 +908,8 @@ pub fn discover_link_header_subresources(
             let raw_url = after_lt[..gt_idx].trim();
             let params_str = &after_lt[gt_idx + 1..];
 
-            let mut rel = String::new();
-            let mut as_attr = String::new();
+            let mut rel = "";
+            let mut as_attr = "";
             let mut crossorigin = CrossOriginMode::None;
             for p in params_str.split(';') {
                 let pt = p.trim();
@@ -907,9 +920,9 @@ pub fn discover_link_header_subresources(
                     let pk = pk.trim();
                     let pv = pv.trim().trim_matches('"');
                     if pk.eq_ignore_ascii_case("rel") {
-                        rel = pv.to_ascii_lowercase();
+                        rel = pv;
                     } else if pk.eq_ignore_ascii_case("as") {
-                        as_attr = pv.to_ascii_lowercase();
+                        as_attr = pv;
                     } else if pk.eq_ignore_ascii_case("crossorigin") {
                         crossorigin = if pv.eq_ignore_ascii_case("use-credentials") {
                             CrossOriginMode::UseCredentials
@@ -922,18 +935,25 @@ pub fn discover_link_header_subresources(
                 }
             }
 
-            let rel_tokens: Vec<&str> = rel.split_whitespace().collect();
-            let is_module = rel_tokens.contains(&"modulepreload");
-            if !is_module && !rel_tokens.contains(&"preload") {
+            let mut is_module = false;
+            let mut is_preload = false;
+            for tok in rel.split_whitespace() {
+                if tok.len() == 13 && tok.eq_ignore_ascii_case("modulepreload") {
+                    is_module = true;
+                } else if tok.len() == 7 && tok.eq_ignore_ascii_case("preload") {
+                    is_preload = true;
+                }
+            }
+            if !is_module && !is_preload {
                 continue;
             }
-            let entry_type = if is_module || as_attr == "script" {
+            let entry_type = if is_module || (as_attr.len() == 6 && as_attr.eq_ignore_ascii_case("script")) {
                 ((flags & FLAG_JS) != 0).then_some(ENTRY_JS)
-            } else if as_attr == "style" {
+            } else if as_attr.len() == 5 && as_attr.eq_ignore_ascii_case("style") {
                 ((flags & FLAG_CSS) != 0).then_some(ENTRY_CSS)
-            } else if as_attr == "font" {
+            } else if as_attr.len() == 4 && as_attr.eq_ignore_ascii_case("font") {
                 ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT)
-            } else if as_attr == "image" {
+            } else if as_attr.len() == 5 && as_attr.eq_ignore_ascii_case("image") {
                 ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON)
             } else {
                 None
@@ -1721,7 +1741,7 @@ fn classify_css_url_asset(resolved_url: &str, flags: u8) -> Option<u8> {
     classify_css_url_asset_with_context(resolved_url, flags, false)
 }
 
-fn current_css_prop(clean: &str, decl_start: usize, pos: usize) -> Option<String> {
+fn current_css_prop(clean: &str, decl_start: usize, pos: usize) -> Option<std::borrow::Cow<'_, str>> {
     if decl_start >= pos || pos > clean.len() {
         return None;
     }
@@ -1735,7 +1755,7 @@ fn current_css_prop(clean: &str, decl_start: usize, pos: usize) -> Option<String
     {
         return None;
     }
-    Some(prop.to_ascii_lowercase())
+    Some(ascii_lower_cow(prop))
 }
 
 fn is_image_css_property(prop: &str) -> bool {
