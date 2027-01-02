@@ -51810,4 +51810,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave7449_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x7449_7449;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".w7449-a:is(.vv, .ww):where(:not([required])) { margin: calc(100svi - var(--g7449, 1rem)); }",
+            "@media (width <= 1536px) { .w7449-b { background: url(\"https://example.test/7449.svg\"); } }",
+            "@keyframes k7449 { from { stroke: red; } to { stroke: blue; } }",
+            "@supports (text-align: left) { .w7449-c::before { content: \"\\0123 \\2633\"; } }",
+            ".bad\\:y[title=\"</style>\" i][data-w= { padding: var(--x, calc(349vw + 1rem)); }",
+            "/* unclosed </style> .skip { display: none; }",
+            ".eof[data-y=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w7449-{i} {{ padding: calc(var(--x, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w7449-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
