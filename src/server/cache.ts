@@ -1266,7 +1266,6 @@ export class HttpCache {
 		const credentials = credentialsKey(requestHeaders);
 		if (credentials) headers.set(CREDENTIALS, credentials);
 		else headers.delete(CREDENTIALS);
-		const vary = headers.get('vary');
 		HttpCache.hideVaryAll(headers);
 		const nullBody =
 			stored.status === 204 || stored.status === 205 || stored.status === 304;
@@ -1283,7 +1282,7 @@ export class HttpCache {
 			.catch(() => {});
 		listed(url, { at, size: Number(headers.get(SIZE)) || 0 });
 		for (const name of OWN) headers.delete(name);
-		if (vary !== null) headers.set('vary', vary);
+		if (updatedVary !== null) headers.set('vary', updatedVary);
 		return new Response(body, {
 			status: stored.status,
 			statusText: stored.statusText,
