@@ -5,8 +5,6 @@
 // 39.5 s), which is the timing Chrome's 701 "STUN binding request timed
 // out" shows.
 
-const MAGIC = 0x2112a442;
-
 export const BINDING_REQUEST = 0x0001;
 export const BINDING_SUCCESS = 0x0101;
 export const BINDING_ERROR = 0x0111;
@@ -70,19 +68,25 @@ export function stunMessage(
 	attributes: Attribute[] = [],
 ): Uint8Array {
 	let size = 0;
-	for (const [, value] of attributes) size += 4 + ((value.length + 3) & ~3);
+	const attrLen = attributes.length;
+	for (let i = 0; i < attrLen; i++) {
+		size += 4 + ((attributes[i][1].length + 3) & ~3);
+	}
 	const bytes = new Uint8Array(20 + size);
 	bytes[0] = (type >>> 8) & 0xff;
 	bytes[1] = type & 0xff;
 	bytes[2] = (size >>> 8) & 0xff;
 	bytes[3] = size & 0xff;
-	bytes[4] = (MAGIC >>> 24) & 0xff;
-	bytes[5] = (MAGIC >>> 16) & 0xff;
-	bytes[6] = (MAGIC >>> 8) & 0xff;
-	bytes[7] = MAGIC & 0xff;
-	bytes.set(id, 8);
+	bytes[4] = 0x21;
+	bytes[5] = 0x12;
+	bytes[6] = 0xa4;
+	bytes[7] = 0x42;
+	for (let i = 0; i < 12; i++) bytes[8 + i] = id[i];
 	let at = 20;
-	for (const [attribute, value] of attributes) {
+	for (let i = 0; i < attrLen; i++) {
+		const attr = attributes[i];
+		const attribute = attr[0];
+		const value = attr[1];
 		const len = value.length;
 		bytes[at] = (attribute >>> 8) & 0xff;
 		bytes[at + 1] = attribute & 0xff;

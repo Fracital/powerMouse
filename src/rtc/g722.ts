@@ -184,9 +184,12 @@ class Band {
 		a[1] = a1;
 
 		// filtez: each partial sum saturates, as the reference's add does
-		let sz = 0;
-		for (let at = 6; at > 0; at--)
-			sz = sat(sz + mult(sat(d[at] + d[at]), b[at]));
+		let sz = mult(sat(d[6] + d[6]), b[6]);
+		sz = sat(sz + mult(sat(d[5] + d[5]), b[5]));
+		sz = sat(sz + mult(sat(d[4] + d[4]), b[4]));
+		sz = sat(sz + mult(sat(d[3] + d[3]), b[3]));
+		sz = sat(sz + mult(sat(d[2] + d[2]), b[2]));
+		sz = sat(sz + mult(sat(d[1] + d[1]), b[1]));
 		this.sz = sz;
 
 		// filtep
