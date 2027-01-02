@@ -521,11 +521,9 @@ export function cacheableResponse(response: unknown): unknown {
 	if (!(response instanceof Response)) return response;
 	const type = responseTypes.get(response);
 	if (type === undefined) return response;
-	const headers = new Headers();
-	for (const [name, value] of entriesOf(
+	const headers = new Headers(
 		Reflect.apply(nativeResponseHeaders, response, []) as Headers,
-	))
-		if (name !== RESPONSE_TYPE_HEADER) headers.append(name, value);
+	);
 	headers.set(
 		RESPONSE_TYPE_HEADER,
 		`${type} ${responseURLs.get(response) ?? ''}`,
