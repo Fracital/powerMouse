@@ -154,6 +154,15 @@ const isHttpLoopbackOrigin = (origin: string): boolean => {
  */
 export function openerPolicy(value: string | null, origin: string): string {
 	if (value === null) return '';
+	switch (value) {
+		case 'same-origin':
+		case 'same-origin-allow-popups':
+		case 'noopener-allow-popups':
+			return trustworthy(origin) ? value : '';
+		case 'unsafe-none':
+		case '':
+			return '';
+	}
 	const semi = value.indexOf(';');
 	const token = (semi === -1 ? value : value.slice(0, semi)).trim();
 	if (
