@@ -63,9 +63,33 @@ const noted = new WeakMap<object, ResponseFacts>();
  */
 export function chromeProtocol(version: unknown): string | null {
 	if (typeof version !== 'string') return null;
-	if (version === '2' || version === 'h2') return 'h2';
-	if (version === '1.1') return 'http/1.1';
-	if (version === '3' || version === 'h3') return 'h3';
+	switch (version) {
+		case '2':
+		case '2.0':
+		case 'h2':
+		case 'HTTP/2':
+		case 'HTTP/2.0':
+		case 'http/2':
+		case 'http/2.0':
+			return 'h2';
+		case '1.1':
+		case 'HTTP/1.1':
+		case 'http/1.1':
+			return 'http/1.1';
+		case '3':
+		case 'h3':
+		case 'HTTP/3':
+		case 'http/3':
+			return 'h3';
+		case '1.0':
+		case 'HTTP/1.0':
+		case 'http/1.0':
+			return 'http/1.0';
+		case '0.9':
+		case 'HTTP/0.9':
+		case 'http/0.9':
+			return 'http/0.9';
+	}
 	const norm = version.trim().toLowerCase();
 	switch (norm.startsWith('http/') ? norm.slice(5) : norm) {
 		case '3':

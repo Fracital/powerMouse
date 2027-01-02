@@ -174,11 +174,11 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 			if (dotted === null) dotted = `.${host}`;
 			if (!dotted.includes(filter.hostContains)) continue;
 		}
-		if (
-			typeof filter.hostEquals === 'string' &&
-			host !== filter.hostEquals.toLowerCase()
-		)
-			continue;
+		if (typeof filter.hostEquals === 'string') {
+			const eq = filter.hostEquals;
+			if (eq.length !== host.length) continue;
+			if (eq !== host && host !== eq.toLowerCase()) continue;
+		}
 		if (
 			typeof filter.hostPrefix === 'string' &&
 			!host.startsWith(filter.hostPrefix)

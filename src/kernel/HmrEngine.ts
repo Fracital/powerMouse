@@ -134,6 +134,70 @@ const IMPORT_DEP_RE =
 	/\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
 const DYNAMIC_IMPORT_DEP_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*(?:,|\))/g;
 
+function canStartRegex(source: string, slashIndex: number): boolean {
+	let j = slashIndex - 1;
+	while (j >= 0 && source.charCodeAt(j) <= 32) j--;
+	if (j < 0) return true;
+	const ch = source.charCodeAt(j);
+	if (
+		ch === 40 || // (
+		ch === 91 || // [
+		ch === 123 || // {
+		ch === 44 || // ,
+		ch === 59 || // ;
+		ch === 58 || // :
+		ch === 61 || // =
+		ch === 63 || // ?
+		ch === 33 || // !
+		ch === 38 || // &
+		ch === 124 || // |
+		ch === 94 || // ^
+		ch === 126 || // ~
+		ch === 43 || // +
+		ch === 45 || // -
+		ch === 42 || // *
+		ch === 47 || // /
+		ch === 37 || // %
+		ch === 60 || // <
+		ch === 62 // >
+	) {
+		return true;
+	}
+	// Check trailing identifier keyword that allows a following regex literal.
+	const end = j + 1;
+	while (j >= 0) {
+		const kc = source.charCodeAt(j);
+		if (
+			(kc >= 97 && kc <= 122) ||
+			(kc >= 65 && kc <= 90) ||
+			(kc >= 48 && kc <= 57) ||
+			kc === 95 ||
+			kc === 36
+		) {
+			j--;
+			continue;
+		}
+		break;
+	}
+	const word = source.slice(j + 1, end);
+	return (
+		word === 'return' ||
+		word === 'case' ||
+		word === 'throw' ||
+		word === 'typeof' ||
+		word === 'void' ||
+		word === 'delete' ||
+		word === 'in' ||
+		word === 'of' ||
+		word === 'new' ||
+		word === 'yield' ||
+		word === 'await' ||
+		word === 'else' ||
+		word === 'do' ||
+		word === 'instanceof'
+	);
+}
+
 function stripCommentsPreservingStrings(source: string): string {
 	if (source.indexOf('//') < 0 && source.indexOf('/*') < 0) {
 		return source;
@@ -182,6 +246,37 @@ function stripCommentsPreservingStrings(source: string): string {
 				}
 				i = i + 1 < len ? i + 2 : len;
 				lastCopy = i;
+				continue;
+			}
+			// Regex literal: keep intact so quotes like /"/ do not enter string scanning.
+			if (canStartRegex(source, i)) {
+				i++;
+				let inClass = false;
+				while (i < len) {
+					const rc = source.charCodeAt(i);
+					if (rc === 92 && i + 1 < len) {
+						i += 2;
+						continue;
+					}
+					if (rc === 91) {
+						inClass = true;
+						i++;
+						continue;
+					}
+					if (rc === 93 && inClass) {
+						inClass = false;
+						i++;
+						continue;
+					}
+					if (rc === 10 || rc === 13) {
+						break;
+					}
+					if (rc === 47 && !inClass) {
+						i++;
+						break;
+					}
+					i++;
+				}
 				continue;
 			}
 		}

@@ -589,8 +589,15 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 
 	/** what Trusted Types call an attribute of an element */
 	function attributeSink(element: object, name: unknown): 0 | 1 | 2 | -1 {
-		const attribute = String(name).toLowerCase();
-		if (attribute.startsWith('on')) return 1;
+		const raw = String(name);
+		if (
+			raw.length >= 2 &&
+			(raw.charCodeAt(0) | 32) === 111 &&
+			(raw.charCodeAt(1) | 32) === 110
+		) {
+			return 1;
+		}
+		const attribute = raw.toLowerCase();
 		let local: string;
 		try {
 			local = page.localName(element);

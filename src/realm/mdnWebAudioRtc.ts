@@ -154,8 +154,11 @@ export class VirtualAudioRtcEventTarget {
 			if (!event._stopImmediatePropagation) {
 				const list = this.#listeners.get(event.type);
 				if (list && list.length > 0) {
-					const snapshot = [...list];
-					for (const entry of snapshot) {
+					const single = list.length === 1;
+					const snapshot = single ? list : list.slice();
+					const snapLen = single ? 1 : snapshot.length;
+					for (let i = 0; i < snapLen; i++) {
+						const entry = snapshot[i];
 						if (entry.once) {
 							this.removeEventListener(event.type, entry.callback);
 						}

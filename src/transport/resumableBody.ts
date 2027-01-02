@@ -258,8 +258,32 @@ function resumable(
 				) {
 					seenEncoding = true;
 					const value = entry[1];
-					if (value !== 'identity' && value.trim().toLowerCase() !== 'identity')
-						return null;
+					if (value !== 'identity') {
+						let start = 0;
+						let end = value.length;
+						while (start < end && value.charCodeAt(start) <= 32) start++;
+						while (end > start && value.charCodeAt(end - 1) <= 32) end--;
+						const vLen = end - start;
+						if (
+							(start > 0 && value.charCodeAt(start - 1) > 127) ||
+							(start < end && value.charCodeAt(start) > 127) ||
+							(end > start && value.charCodeAt(end - 1) > 127)
+						) {
+							if (value.trim().toLowerCase() !== 'identity') return null;
+						} else if (
+							vLen !== 8 ||
+							(value.charCodeAt(start) | 32) !== 105 ||
+							(value.charCodeAt(start + 1) | 32) !== 100 ||
+							(value.charCodeAt(start + 2) | 32) !== 101 ||
+							(value.charCodeAt(start + 3) | 32) !== 110 ||
+							(value.charCodeAt(start + 4) | 32) !== 116 ||
+							(value.charCodeAt(start + 5) | 32) !== 105 ||
+							(value.charCodeAt(start + 6) | 32) !== 116 ||
+							(value.charCodeAt(start + 7) | 32) !== 121
+						) {
+							return null;
+						}
+					}
 				}
 			}
 		}
