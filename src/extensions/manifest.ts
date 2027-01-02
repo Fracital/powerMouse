@@ -184,13 +184,11 @@ export function getMessage(
 	if (!entry) return '';
 	const msg = entry.message;
 	if (!msg.includes('$')) return msg;
-	const subs = (
-		Array.isArray(substitutions)
-			? substitutions
-			: substitutions === undefined
-				? []
-				: [substitutions]
-	).map(String);
+	const subs = Array.isArray(substitutions)
+		? substitutions.map(String)
+		: substitutions === undefined
+			? []
+			: [String(substitutions)];
 	const fill = (text: string) =>
 		text.replace(PLACEHOLDER_TOKEN_RE, (_whole, digit?: string) =>
 			digit ? (subs[Number(digit) - 1] ?? '') : '$',

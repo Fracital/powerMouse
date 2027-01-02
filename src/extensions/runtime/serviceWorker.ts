@@ -412,8 +412,12 @@ export function workerGlobal(ctx: Context, script: string) {
 	const clients = {};
 	ownMethod(clients, 'get', 1, async ([id]) => {
 		await announced();
-		const found = pages().find((presence) => presence.ctx === String(id));
-		return found ? asClient(found) : undefined;
+		const target = String(id);
+		const list = pages();
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].ctx === target) return asClient(list[i]);
+		}
+		return undefined;
 	});
 	ownMethod(clients, 'matchAll', 0, async ([options]) => {
 		const type = (options as { type?: string } | undefined)?.type ?? 'window';

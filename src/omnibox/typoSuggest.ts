@@ -337,7 +337,9 @@ function cleanHostname(rawHost: string): {
 	const dot = h.lastIndexOf('.');
 	if (dot !== -1) {
 		const last = h.slice(dot + 1);
-		const replacement = TLD_TYPOS[last];
+		const replacement = Object.hasOwn(TLD_TYPOS, last)
+			? TLD_TYPOS[last]
+			: undefined;
 		if (replacement) {
 			h = `${h.slice(0, dot + 1)}${replacement}`;
 			fixedTld = true;
