@@ -150,6 +150,18 @@ fn enoent_err(op: &str, path: &str) -> String {
 	msg
 }
 
+fn path_err(op: &str, path: &str, e: &std::io::Error) -> String {
+	let es = e.to_string();
+	let mut msg = String::with_capacity(12 + op.len() + path.len() + es.len());
+	msg.push_str("Error: ");
+	msg.push_str(op);
+	msg.push_str(" '");
+	msg.push_str(path);
+	msg.push_str("': ");
+	msg.push_str(&es);
+	msg
+}
+
 pub fn rm_sync(path: &str, recursive: bool, force: bool) -> Result<(), String> {
 	let p = std::path::Path::new(path);
 	if !p.exists() {
@@ -160,12 +172,12 @@ pub fn rm_sync(path: &str, recursive: bool, force: bool) -> Result<(), String> {
 	}
 	if p.is_dir() {
 		if recursive {
-			fs::remove_dir_all(p).map_err(|e| format!("Error: rm '{path}': {e}"))
+			fs::remove_dir_all(p).map_err(|e| path_err("rm", path, &e))
 		} else {
-			fs::remove_dir(p).map_err(|e| format!("Error: rm '{path}': {e}"))
+			fs::remove_dir(p).map_err(|e| path_err("rm", path, &e))
 		}
 	} else {
-		fs::remove_file(p).map_err(|e| format!("Error: rm '{path}': {e}"))
+		fs::remove_file(p).map_err(|e| path_err("rm", path, &e))
 	}
 }
 

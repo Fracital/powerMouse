@@ -987,8 +987,17 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	>();
 	const flush = (document: object) => {
 		const queue = inOrder.get(document)!;
-		while (queue.length && queue[0].value !== undefined) {
+		let ready = 0;
+		while (ready < queue.length && queue[ready].value !== undefined) ready++;
+		if (ready === 0) return;
+		if (ready === 1) {
 			const entry = queue.shift()!;
+			entry.apply(entry.value!);
+			return;
+		}
+		const entries = queue.splice(0, ready);
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
 			entry.apply(entry.value!);
 		}
 	};

@@ -1571,7 +1571,12 @@ export class ServiceWorkers {
 			}
 		if (ok || attempt >= 2) {
 			this.#syncing.delete(key);
-			record.syncTags = (record.syncTags ?? []).filter((kept) => kept !== tag);
+			const tags = record.syncTags;
+			if (tags && tags.length > 0 && tags.indexOf(tag) !== -1) {
+				record.syncTags = tags.filter((kept) => kept !== tag);
+			} else if (!tags) {
+				record.syncTags = [];
+			}
 			if (this.#registrations.get(recordKey(record)) === record)
 				await (
 					await this.#open()

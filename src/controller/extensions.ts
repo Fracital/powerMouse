@@ -426,8 +426,15 @@ export function framesAsTabs<F extends TabFrame>(
 				const tabId = host.tabIdOf(frame);
 				// a page asked for a tab lately: this is it
 				const now = performance.now();
-				while (opening.length && now - opening[0].at > 10000) opening.shift();
-				const asked = opening.shift();
+				let drop = 0;
+				while (drop < opening.length && now - opening[drop].at > 10000) drop++;
+				let asked: (typeof opening)[number] | undefined;
+				if (drop >= opening.length) {
+					opening.length = 0;
+				} else {
+					asked = opening[drop];
+					opening.splice(0, drop + 1);
+				}
 				if (asked && asked.tabId !== tabId) openers.set(frame, asked.tabId);
 				const onLoad = () => loaded(frame);
 				seen.set(frame, {

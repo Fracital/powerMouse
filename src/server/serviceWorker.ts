@@ -1468,19 +1468,28 @@ function orphanOf(pathname: string, except?: ControllerRef): Orphan | null {
 		const match = splitSegment(pathname, scope.length);
 		if (!match) continue;
 		const [id, rest] = match;
-		const live = scopeControllers(scope).filter((ref) => ref !== except);
+		const all = scopeControllers(scope);
 		const routes = (ref: ControllerRef, path: string) =>
 			ref.ready!.router.willRoute(`${location.origin}${ref.directory}${path}`);
 		if (isControllerId(id)) {
-			const candidates = live.filter((ref) => routes(ref, rest));
+			const candidates: ControllerRef[] = [];
+			for (let i = 0; i < all.length; i++) {
+				const ref = all[i];
+				if (ref !== except && routes(ref, rest)) candidates.push(ref);
+			}
 			if (candidates.length)
 				return { directory: `${scope}${id}/`, rest, candidates };
 		}
-		const legacy = live.filter((ref) => routes(ref, `${id}/${rest}`));
+		const legacyRest = `${id}/${rest}`;
+		const legacy: ControllerRef[] = [];
+		for (let i = 0; i < all.length; i++) {
+			const ref = all[i];
+			if (ref !== except && routes(ref, legacyRest)) legacy.push(ref);
+		}
 		if (legacy.length)
 			return {
 				directory: scope,
-				rest: `${id}/${rest}`,
+				rest: legacyRest,
 				candidates: legacy,
 				legacy: true,
 			};

@@ -743,15 +743,26 @@ export function embeddingVerdict(
 	const none = (sources: string[]) =>
 		sources.every((source) => sourceToken(source) === "'none'");
 	for (const [directive, sources] of wanted.directives) {
-		const allowed = new Set(sources.map(sourceToken));
+		const len = sources.length;
+		const s0 = len >= 1 ? sourceToken(sources[0]) : '';
+		const s1 = len >= 2 ? sourceToken(sources[1]) : '';
+		const allowed = len >= 3 ? new Set(sources.map(sourceToken)) : null;
 		const strict = own.some((policy) => {
 			const governed = governing(policy, directive);
 			if (!governed) return false;
 			if (none(governed.sources)) return true;
 			if (none(sources)) return false;
-			return governed.sources.every((source) =>
-				allowed.has(sourceToken(source)),
-			);
+			if (allowed)
+				return governed.sources.every((source) =>
+					allowed.has(sourceToken(source)),
+				);
+			if (len === 0) return false;
+			if (len === 1)
+				return governed.sources.every((source) => sourceToken(source) === s0);
+			return governed.sources.every((source) => {
+				const t = sourceToken(source);
+				return t === s0 || t === s1;
+			});
 		});
 		if (!strict) return 'refuse';
 	}
