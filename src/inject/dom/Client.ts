@@ -2290,7 +2290,10 @@ export default class DocumentClient extends Client {
 						parentName === 'HEAD' ||
 						(parentName &&
 							parentName.length === 4 &&
-							parentName.toLowerCase() === 'head'))
+							(parentName.charCodeAt(0) | 32) === 104 &&
+							(parentName.charCodeAt(1) | 32) === 101 &&
+							(parentName.charCodeAt(2) | 32) === 97 &&
+							(parentName.charCodeAt(3) | 32) === 100))
 			)
 				continue;
 			Reflect.apply(nativeSetAttribute, meta, [PARSED_MARK(), '']);
@@ -2346,7 +2349,10 @@ export default class DocumentClient extends Client {
 						parentName === 'HEAD' ||
 						(parentName &&
 							parentName.length === 4 &&
-							parentName.toLowerCase() === 'head'))
+							(parentName.charCodeAt(0) | 32) === 104 &&
+							(parentName.charCodeAt(1) | 32) === 101 &&
+							(parentName.charCodeAt(2) | 32) === 97 &&
+							(parentName.charCodeAt(3) | 32) === 100))
 			)
 				continue;
 			Reflect.apply(nativeRemoveAttribute, meta, ['content']);
@@ -2404,7 +2410,10 @@ export default class DocumentClient extends Client {
 						nodeName === 'META' ||
 						(nodeName &&
 							nodeName.length === 4 &&
-							nodeName.toLowerCase() === 'meta')
+							(nodeName.charCodeAt(0) | 32) === 109 &&
+							(nodeName.charCodeAt(1) | 32) === 101 &&
+							(nodeName.charCodeAt(2) | 32) === 116 &&
+							(nodeName.charCodeAt(3) | 32) === 97)
 					) {
 						this.#metasParsed++;
 						hiddenMutation(() =>

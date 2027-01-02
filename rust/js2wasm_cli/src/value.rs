@@ -317,23 +317,41 @@ impl JsVal {
 					out.push_str("<Buffer >");
 					return;
 				}
-				const HEX: &[u8; 16] = b"0123456789abcdef";
+				const HEX_BYTES: [[u8; 2]; 256] = {
+					const HEX: &[u8; 16] = b"0123456789abcdef";
+					let mut t = [[0u8; 2]; 256];
+					let mut i = 0usize;
+					while i < 256 {
+						t[i] = [HEX[i >> 4], HEX[i & 0x0f]];
+						i += 1;
+					}
+					t
+				};
 				let shown = b.len().min(50);
-				out.reserve(9 + shown * 3 + 24);
-				out.push_str("<Buffer ");
+				let mut buf = [0u8; 158];
+				buf[..8].copy_from_slice(b"<Buffer ");
+				let mut p = 8usize;
 				for (i, &byte) in b[..shown].iter().enumerate() {
 					if i > 0 {
-						out.push(' ');
+						buf[p] = b' ';
+						p += 1;
 					}
-					out.push(HEX[(byte >> 4) as usize] as char);
-					out.push(HEX[(byte & 0x0f) as usize] as char);
+					let pair = HEX_BYTES[byte as usize];
+					buf[p] = pair[0];
+					buf[p + 1] = pair[1];
+					p += 2;
 				}
 				if b.len() > 50 {
+					// SAFETY: buf[..p] contains only ASCII bytes.
+					out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[..p]) });
 					out.push_str(" ... ");
 					push_usize_dec(out, b.len() - 50);
 					out.push_str(" more bytes>");
 				} else {
-					out.push('>');
+					buf[p] = b'>';
+					p += 1;
+					// SAFETY: buf[..p] contains only ASCII bytes.
+					out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[..p]) });
 				}
 			}
 			Self::Array(items) => {
@@ -548,26 +566,46 @@ fn push_usize_dec(out: &mut String, mut v: usize) {
 	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
 }
 
+const JS_ESC_LUT: [bool; 256] = {
+	let mut t = [false; 256];
+	t[b'\\' as usize] = true;
+	t[b'\'' as usize] = true;
+	t[b'\n' as usize] = true;
+	t[b'\r' as usize] = true;
+	t[b'\t' as usize] = true;
+	t[0] = true;
+	t
+};
+
 fn push_js_string_literal(out: &mut String, s: &str) {
 	let bytes = s.as_bytes();
 	out.reserve(bytes.len() + 2);
 	out.push('\'');
+	let Some(first) = bytes.iter().position(|&b| JS_ESC_LUT[b as usize]) else {
+		out.push_str(s);
+		out.push('\'');
+		return;
+	};
 	let mut start = 0usize;
-	for (i, &b) in bytes.iter().enumerate() {
-		let esc = match b {
-			b'\\' => "\\\\",
-			b'\'' => "\\'",
-			b'\n' => "\\n",
-			b'\r' => "\\r",
-			b'\t' => "\\t",
-			0 => "\\0",
-			_ => continue,
-		};
-		if i > start {
-			out.push_str(&s[start..i]);
+	let mut i = first;
+	while i < bytes.len() {
+		let b = bytes[i];
+		if JS_ESC_LUT[b as usize] {
+			let esc = match b {
+				b'\\' => "\\\\",
+				b'\'' => "\\'",
+				b'\n' => "\\n",
+				b'\r' => "\\r",
+				b'\t' => "\\t",
+				_ => "\\0",
+			};
+			if i > start {
+				out.push_str(&s[start..i]);
+			}
+			out.push_str(esc);
+			start = i + 1;
 		}
-		out.push_str(esc);
-		start = i + 1;
+		i += 1;
 	}
 	if start < bytes.len() {
 		out.push_str(&s[start..]);

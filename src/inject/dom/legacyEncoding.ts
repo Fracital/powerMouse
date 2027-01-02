@@ -25,13 +25,34 @@ function isUnicodeEncoding(name: string): boolean {
 	const len = name.length;
 	if (len === 5) {
 		return (
-			name === 'utf-8' || name === 'UTF-8' || name.toLowerCase() === 'utf-8'
+			name === 'utf-8' ||
+			name === 'UTF-8' ||
+			((name.charCodeAt(0) | 32) === 117 &&
+				(name.charCodeAt(1) | 32) === 116 &&
+				(name.charCodeAt(2) | 32) === 102 &&
+				name.charCodeAt(3) === 45 &&
+				name.charCodeAt(4) === 56)
 		);
 	}
 	if (len === 8) {
-		if (name === 'utf-16le' || name === 'utf-16be') return true;
-		const lower = name.toLowerCase();
-		return lower === 'utf-16le' || lower === 'utf-16be';
+		if (
+			name === 'utf-16le' ||
+			name === 'utf-16be' ||
+			name === 'UTF-16LE' ||
+			name === 'UTF-16BE'
+		)
+			return true;
+		const c6 = name.charCodeAt(6) | 32;
+		return (
+			(name.charCodeAt(0) | 32) === 117 &&
+			(name.charCodeAt(1) | 32) === 116 &&
+			(name.charCodeAt(2) | 32) === 102 &&
+			name.charCodeAt(3) === 45 &&
+			name.charCodeAt(4) === 49 &&
+			name.charCodeAt(5) === 54 &&
+			(c6 === 108 || c6 === 98) &&
+			(name.charCodeAt(7) | 32) === 101
+		);
 	}
 	return false;
 }

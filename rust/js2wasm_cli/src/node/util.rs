@@ -82,83 +82,87 @@ pub fn format(args: &[JsVal]) -> String {
 	let mut out = String::with_capacity(fmt.len() + args.len() * 8);
 	let mut idx = 1usize;
 	let bytes = fmt.as_bytes();
-	let mut i = 0usize;
-	let mut lit_start = 0usize;
-	while i < bytes.len() {
-		if bytes[i] == b'%' && i + 1 < bytes.len() {
-			let spec = bytes[i + 1];
-			let handled = match spec {
-				b'%' => {
-					if lit_start < i {
-						out.push_str(&fmt[lit_start..i]);
+	if !bytes.contains(&b'%') {
+		out.push_str(fmt);
+	} else {
+		let mut i = 0usize;
+		let mut lit_start = 0usize;
+		while i < bytes.len() {
+			if bytes[i] == b'%' && i + 1 < bytes.len() {
+				let spec = bytes[i + 1];
+				let handled = match spec {
+					b'%' => {
+						if lit_start < i {
+							out.push_str(&fmt[lit_start..i]);
+						}
+						out.push('%');
+						true
 					}
-					out.push('%');
-					true
+					b's' if idx < args.len() => {
+						if lit_start < i {
+							out.push_str(&fmt[lit_start..i]);
+						}
+						match &args[idx] {
+							JsVal::Str(s) => out.push_str(s),
+							other => out.push_str(&other.as_str_lossy()),
+						}
+						idx += 1;
+						true
+					}
+					b'd' | b'i' if idx < args.len() => {
+						if lit_start < i {
+							out.push_str(&fmt[lit_start..i]);
+						}
+						push_i64_dec(&mut out, args[idx].as_i64());
+						idx += 1;
+						true
+					}
+					b'f' if idx < args.len() => {
+						if lit_start < i {
+							out.push_str(&fmt[lit_start..i]);
+						}
+						use std::fmt::Write as _;
+						let _ = write!(out, "{}", args[idx].as_f64());
+						idx += 1;
+						true
+					}
+					b'j' if idx < args.len() => {
+						if lit_start < i {
+							out.push_str(&fmt[lit_start..i]);
+						}
+						let json = serde_json::to_string(&args[idx].to_json())
+							.unwrap_or_else(|_| "undefined".to_owned());
+						out.push_str(&json);
+						idx += 1;
+						true
+					}
+					b'o' | b'O' if idx < args.len() => {
+						if lit_start < i {
+							out.push_str(&fmt[lit_start..i]);
+						}
+						args[idx].inspect_into(&mut out, 2, 0);
+						idx += 1;
+						true
+					}
+					_ => false,
+				};
+				if handled {
+					i += 2;
+					lit_start = i;
+					continue;
 				}
-				b's' if idx < args.len() => {
-					if lit_start < i {
-						out.push_str(&fmt[lit_start..i]);
-					}
-					match &args[idx] {
-						JsVal::Str(s) => out.push_str(s),
-						other => out.push_str(&other.as_str_lossy()),
-					}
-					idx += 1;
-					true
-				}
-				b'd' | b'i' if idx < args.len() => {
-					if lit_start < i {
-						out.push_str(&fmt[lit_start..i]);
-					}
-					push_i64_dec(&mut out, args[idx].as_i64());
-					idx += 1;
-					true
-				}
-				b'f' if idx < args.len() => {
-					if lit_start < i {
-						out.push_str(&fmt[lit_start..i]);
-					}
-					use std::fmt::Write as _;
-					let _ = write!(out, "{}", args[idx].as_f64());
-					idx += 1;
-					true
-				}
-				b'j' if idx < args.len() => {
-					if lit_start < i {
-						out.push_str(&fmt[lit_start..i]);
-					}
-					let json = serde_json::to_string(&args[idx].to_json())
-						.unwrap_or_else(|_| "undefined".to_owned());
-					out.push_str(&json);
-					idx += 1;
-					true
-				}
-				b'o' | b'O' if idx < args.len() => {
-					if lit_start < i {
-						out.push_str(&fmt[lit_start..i]);
-					}
-					out.push_str(&args[idx].inspect(2, 0));
-					idx += 1;
-					true
-				}
-				_ => false,
-			};
-			if handled {
-				i += 2;
-				lit_start = i;
-				continue;
 			}
+			i += 1;
 		}
-		i += 1;
-	}
-	if lit_start < bytes.len() {
-		out.push_str(&fmt[lit_start..]);
+		if lit_start < bytes.len() {
+			out.push_str(&fmt[lit_start..]);
+		}
 	}
 	while idx < args.len() {
 		out.push(' ');
 		match &args[idx] {
 			JsVal::Str(s) => out.push_str(s),
-			other => out.push_str(&other.inspect(2, 0)),
+			other => other.inspect_into(&mut out, 2, 0),
 		}
 		idx += 1;
 	}
