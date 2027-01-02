@@ -15340,11 +15340,16 @@ function decodeEntities(text: string, isAttr = false): string {
 	return lastCopy < len ? out + text.slice(lastCopy) : out;
 }
 
-const ESCAPE_TEXT_NEEDS_RE = /[&<>\u00a0]/;
 const ESCAPE_ATTR_NEEDS_RE = /[&"<>\u00a0]/;
 
 function escapeText(text: string): string {
-	if (!ESCAPE_TEXT_NEEDS_RE.test(text)) return text;
+	if (
+		!text.includes('&') &&
+		!text.includes('<') &&
+		!text.includes('>') &&
+		!text.includes('\u00a0')
+	)
+		return text;
 	const len = text.length;
 	let out = '';
 	let last = 0;
