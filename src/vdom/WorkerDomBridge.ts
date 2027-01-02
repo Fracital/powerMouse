@@ -2540,11 +2540,12 @@ function parseCookieAssignment(
 }
 
 function serializeCookieMap(cookieMap: Map<string, string>): string {
-	const entries: string[] = [];
+	if (cookieMap.size === 0) return '';
+	let out = '';
 	for (const [k, v] of cookieMap) {
-		entries.push(`${k}=${v}`);
+		out = out ? `${out}; ${k}=${v}` : `${k}=${v}`;
 	}
-	return entries.join('; ');
+	return out;
 }
 
 const UUID_HEX_LUT: readonly string[] = Array.from({ length: 256 }, (_, i) =>

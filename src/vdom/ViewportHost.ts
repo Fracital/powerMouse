@@ -1241,7 +1241,12 @@ function sanitizeFontFaceSrcValue(rawValue: string): string | null {
 			start = i + 1;
 		}
 	}
-	return kept.length > 0 ? kept.join(', ') : null;
+	const n = kept.length;
+	if (n === 0) return null;
+	if (n === 1) return kept[0];
+	let out = kept[0];
+	for (let i = 1; i < n; i++) out += `, ${kept[i]}`;
+	return out;
 }
 
 const UNRESOLVED_FONT_HTTP_URL_RE = /url\(\s*['"]?\s*https?:\/\//i;

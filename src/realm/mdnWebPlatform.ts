@@ -2004,7 +2004,12 @@ export class VirtualHeaders {
 	get(name: string): string | null {
 		const key = normalizeHeaderName(name);
 		if (key === 'set-cookie') {
-			return this.#setCookies.length > 0 ? this.#setCookies.join(', ') : null;
+			const n = this.#setCookies.length;
+			if (n === 0) return null;
+			if (n === 1) return this.#setCookies[0];
+			let out = this.#setCookies[0];
+			for (let i = 1; i < n; i++) out += `, ${this.#setCookies[i]}`;
+			return out;
 		}
 		const val = this.#map.get(key);
 		return val === undefined ? null : val;
