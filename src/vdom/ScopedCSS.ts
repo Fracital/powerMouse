@@ -202,40 +202,45 @@ const CSS_INITIAL_VALUES: Readonly<Record<string, string>> = {
 	'pointer-events': 'auto',
 };
 
-const BLOCK_TAGS = new Set([
-	'address',
-	'article',
-	'aside',
-	'blockquote',
-	'body',
-	'div',
-	'dl',
-	'dt',
-	'dd',
-	'fieldset',
-	'figcaption',
-	'figure',
-	'footer',
-	'form',
-	'h1',
-	'h2',
-	'h3',
-	'h4',
-	'h5',
-	'h6',
-	'header',
-	'hr',
-	'html',
-	'li',
-	'main',
-	'nav',
-	'ol',
-	'p',
-	'pre',
-	'section',
-	'table',
-	'ul',
-]);
+function isBlockTag(tag: string): boolean {
+	switch (tag) {
+		case 'address':
+		case 'article':
+		case 'aside':
+		case 'blockquote':
+		case 'body':
+		case 'div':
+		case 'dl':
+		case 'dt':
+		case 'dd':
+		case 'fieldset':
+		case 'figcaption':
+		case 'figure':
+		case 'footer':
+		case 'form':
+		case 'h1':
+		case 'h2':
+		case 'h3':
+		case 'h4':
+		case 'h5':
+		case 'h6':
+		case 'header':
+		case 'hr':
+		case 'html':
+		case 'li':
+		case 'main':
+		case 'nav':
+		case 'ol':
+		case 'p':
+		case 'pre':
+		case 'section':
+		case 'table':
+		case 'ul':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isHiddenTag(tag: string): boolean {
 	return (
@@ -260,16 +265,6 @@ function isInlineBlockTag(tag: string): boolean {
 	);
 }
 
-const TABLE_DISPLAY_MAP: Readonly<Record<string, string>> = Object.assign(
-	Object.create(null),
-	{
-		table: 'table',
-		tr: 'table-row',
-		td: 'table-cell',
-		th: 'table-cell',
-	},
-);
-
 function getDefaultDisplay(localName: string): string {
 	const tag =
 		localName === 'div' ||
@@ -280,10 +275,11 @@ function getDefaultDisplay(localName: string): string {
 			? localName
 			: localName.toLowerCase();
 	if (isHiddenTag(tag)) return 'none';
-	const tableDisplay = TABLE_DISPLAY_MAP[tag];
-	if (tableDisplay) return tableDisplay;
+	if (tag === 'table') return 'table';
+	if (tag === 'tr') return 'table-row';
+	if (tag === 'td' || tag === 'th') return 'table-cell';
 	if (isInlineBlockTag(tag)) return 'inline-block';
-	if (BLOCK_TAGS.has(tag)) return 'block';
+	if (isBlockTag(tag)) return 'block';
 	return 'inline';
 }
 
@@ -318,23 +314,32 @@ const REMAP_HINT_RE = /:(?:root|defined|host-context\()|html|body/i;
 const DEFINED_PSEUDO_HINT_RE = /:defined(?![a-z0-9_-])/i;
 const VIEWPORT_UNIT_HINT_RE = /v[whmib]/i;
 const REM_UNIT_HINT_RE = /rem/i;
-const ROOT_FONT_SIZE_KEYWORDS: Record<string, string> = Object.assign(
-	Object.create(null),
-	{
-		'xx-small': '9px',
-		'x-small': '10px',
-		small: '13px',
-		medium: '16px',
-		large: '18px',
-		'x-large': '24px',
-		'xx-large': '32px',
-		'xxx-large': '48px',
-		initial: '16px',
-		unset: '16px',
-		revert: '16px',
-		'revert-layer': '16px',
-	},
-);
+function rootFontSizeKeywordPx(lower: string): string | undefined {
+	switch (lower) {
+		case 'xx-small':
+			return '9px';
+		case 'x-small':
+			return '10px';
+		case 'small':
+			return '13px';
+		case 'medium':
+		case 'initial':
+		case 'unset':
+		case 'revert':
+		case 'revert-layer':
+			return '16px';
+		case 'large':
+			return '18px';
+		case 'x-large':
+			return '24px';
+		case 'xx-large':
+			return '32px';
+		case 'xxx-large':
+			return '48px';
+		default:
+			return undefined;
+	}
+}
 const IMPORT_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/i;
 const IMPORT_STR_RE = /^(?:"([^"]*)"|'([^']*)')/;
 const CLOSING_STYLE_RE = /<\/style/gi;
@@ -2059,18 +2064,23 @@ function unquoteFontFamily(name: string): string {
 	return t;
 }
 
-const FONT_SIZE_KEYWORDS = new Set([
-	'xx-small',
-	'x-small',
-	'small',
-	'medium',
-	'large',
-	'x-large',
-	'xx-large',
-	'xxx-large',
-	'smaller',
-	'larger',
-]);
+function isFontSizeKeyword(lower: string): boolean {
+	switch (lower) {
+		case 'xx-small':
+		case 'x-small':
+		case 'small':
+		case 'medium':
+		case 'large':
+		case 'x-large':
+		case 'xx-large':
+		case 'xxx-large':
+		case 'smaller':
+		case 'larger':
+			return true;
+		default:
+			return false;
+	}
+}
 
 export function rewriteFontShorthandValue(
 	value: string,
@@ -2134,7 +2144,7 @@ export function rewriteFontShorthandValue(
 					token.charCodeAt(1) >= 48 &&
 					token.charCodeAt(1) <= 57)) &&
 				!isAsciiDigits(token)) ||
-			FONT_SIZE_KEYWORDS.has(lower) ||
+			isFontSizeKeyword(lower) ||
 			lower.startsWith('calc(') ||
 			lower.startsWith('clamp(') ||
 			lower.startsWith('min(') ||
@@ -3295,8 +3305,9 @@ export function resolveRootFontSizeForRem(rawValue: string): string | null {
 	const trimmed = rawValue.trim();
 	if (!trimmed) return null;
 	const lower = trimmed.toLowerCase();
-	if (lower in ROOT_FONT_SIZE_KEYWORDS) {
-		return ROOT_FONT_SIZE_KEYWORDS[lower];
+	const kwPx = rootFontSizeKeywordPx(lower);
+	if (kwPx !== undefined) {
+		return kwPx;
 	}
 	if (
 		lower === 'inherit' ||
@@ -3370,7 +3381,10 @@ function extractFontSizeFromShorthand(shorthand: string): string | null {
 				? shorthand.slice(start, slashIdx)
 				: shorthand.slice(start, i);
 		const lower = candidate.toLowerCase();
-		if (lower in ROOT_FONT_SIZE_KEYWORDS || isFontSizeLengthToken(lower)) {
+		if (
+			rootFontSizeKeywordPx(lower) !== undefined ||
+			isFontSizeLengthToken(lower)
+		) {
 			return candidate;
 		}
 	}
@@ -6414,18 +6428,23 @@ function parseInlineStyleDecls(element: VirtualElement): {
 	return { inlineNormal, inlineImportant };
 }
 
-const BORDER_STYLE_KEYWORDS = new Set([
-	'none',
-	'hidden',
-	'dotted',
-	'dashed',
-	'solid',
-	'double',
-	'groove',
-	'ridge',
-	'inset',
-	'outset',
-]);
+function isBorderStyleKeyword(lower: string): boolean {
+	switch (lower) {
+		case 'none':
+		case 'hidden':
+		case 'dotted':
+		case 'dashed':
+		case 'solid':
+		case 'double':
+		case 'groove':
+		case 'ridge':
+		case 'inset':
+		case 'outset':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function splitCssValueTokens(value: string): string[] {
 	const tokens: string[] = [];
@@ -6511,7 +6530,7 @@ function setExpandedOwn(
 				style = part;
 			} else {
 				const lower = part.toLowerCase();
-				if (style === null && BORDER_STYLE_KEYWORDS.has(lower)) {
+				if (style === null && isBorderStyleKeyword(lower)) {
 					style = part;
 				} else if (
 					width === null &&
@@ -7441,7 +7460,7 @@ function resolveFontSizePxAtNode(
 	if (lower === 'initial') return 16;
 	if (lower === 'smaller') return parentPx / 1.2;
 	if (lower === 'larger') return parentPx * 1.2;
-	const kw = ROOT_FONT_SIZE_KEYWORDS[lower];
+	const kw = rootFontSizeKeywordPx(lower);
 	if (kw) {
 		const n = Number.parseFloat(kw);
 		return Number.isFinite(n) ? n : null;
