@@ -3053,40 +3053,45 @@ export class VirtualPermissionStatus extends VirtualEventTarget {
 	}
 }
 
-const KNOWN_PERMISSION_NAMES = new Set([
-	'geolocation',
-	'notifications',
-	'push',
-	'midi',
-	'camera',
-	'microphone',
-	'speaker-selection',
-	'device-info',
-	'background-fetch',
-	'background-sync',
-	'bluetooth',
-	'persistent-storage',
-	'ambient-light-sensor',
-	'accelerometer',
-	'gyroscope',
-	'magnetometer',
-	'clipboard-read',
-	'clipboard-write',
-	'display-capture',
-	'nfc',
-	'screen-wake-lock',
-	'window-management',
-	'window-placement',
-	'local-fonts',
-	'storage-access',
-	'top-level-storage-access',
-	'captured-surface-control',
-	'keyboard-lock',
-	'pointer-lock',
-	'idle-detection',
-	'periodic-background-sync',
-	'payment-handler',
-]);
+function isKnownPermissionName(name: string): boolean {
+	switch (name) {
+		case 'geolocation':
+		case 'notifications':
+		case 'push':
+		case 'midi':
+		case 'camera':
+		case 'microphone':
+		case 'speaker-selection':
+		case 'device-info':
+		case 'background-fetch':
+		case 'background-sync':
+		case 'bluetooth':
+		case 'persistent-storage':
+		case 'ambient-light-sensor':
+		case 'accelerometer':
+		case 'gyroscope':
+		case 'magnetometer':
+		case 'clipboard-read':
+		case 'clipboard-write':
+		case 'display-capture':
+		case 'nfc':
+		case 'screen-wake-lock':
+		case 'window-management':
+		case 'window-placement':
+		case 'local-fonts':
+		case 'storage-access':
+		case 'top-level-storage-access':
+		case 'captured-surface-control':
+		case 'keyboard-lock':
+		case 'pointer-lock':
+		case 'idle-detection':
+		case 'periodic-background-sync':
+		case 'payment-handler':
+			return true;
+		default:
+			return false;
+	}
+}
 
 export class VirtualPermissions {
 	readonly origin: string;
@@ -3120,7 +3125,7 @@ export class VirtualPermissions {
 		if (typeof name !== 'string' || !name) {
 			throw new TypeError('PermissionDescriptor.name is required.');
 		}
-		if (!KNOWN_PERMISSION_NAMES.has(name) && !this.#states.has(name)) {
+		if (!isKnownPermissionName(name) && !this.#states.has(name)) {
 			throw new TypeError(
 				`The provided value '${name}' is not a valid enum value of type PermissionName.`,
 			);
