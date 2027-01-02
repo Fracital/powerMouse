@@ -6578,10 +6578,10 @@ export class VirtualAnimation extends VirtualEventTarget {
 	id = '';
 	effect: VirtualKeyframeEffect | null;
 	timeline: VirtualDocumentTimeline | null;
-	startTime: number | null = 0;
-	currentTime: number | null = 0;
+	startTime: number | null = null;
+	currentTime: number | null = null;
 	playbackRate = 1;
-	playState: 'idle' | 'running' | 'paused' | 'finished' = 'finished';
+	playState: 'idle' | 'running' | 'paused' | 'finished' = 'idle';
 	replaceState: 'active' | 'removed' | 'persisted' = 'active';
 	onfinish: ((ev: VirtualEvent) => void) | null = null;
 	oncancel: ((ev: VirtualEvent) => void) | null = null;
@@ -6601,7 +6601,6 @@ export class VirtualAnimation extends VirtualEventTarget {
 		super();
 		this.effect = effect;
 		this.timeline = timeline;
-		this._scheduleAutoFinish();
 	}
 
 	private _shouldFillForwards(): boolean {
@@ -6717,6 +6716,8 @@ export class VirtualAnimation extends VirtualEventTarget {
 			this._resolveFinished = null;
 			this._rejectFinished = null;
 		}
+		if (this.startTime === null) this.startTime = 0;
+		if (this.currentTime === null) this.currentTime = 0;
 		this._scheduleAutoFinish();
 	}
 
@@ -9893,6 +9894,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		if (!this._animations) this._animations = [];
 		this._animations.push(anim);
+		anim.play();
 		return anim;
 	}
 

@@ -1244,15 +1244,16 @@ export class ServiceWorkers {
 	 */
 	async unregisterAll(key: string): Promise<void> {
 		await this.#load();
-		await Promise.all(
-			[...this.#registrations.values()]
-				.filter((record) => ownerOf(record) === key)
-				.map((record) =>
-					this.#enqueue(recordKey(record), async () => ({
-						value: await this.#unregister(record),
-					})),
-				),
-		);
+		const tasks: Promise<unknown>[] = [];
+		for (const record of this.#registrations.values()) {
+			if (ownerOf(record) !== key) continue;
+			tasks.push(
+				this.#enqueue(recordKey(record), async () => ({
+					value: await this.#unregister(record),
+				})),
+			);
+		}
+		await Promise.all(tasks);
 	}
 
 	async #unregister(record: RegistrationRecord): Promise<boolean> {
