@@ -7541,6 +7541,18 @@ export function getMime(contentType: string): string {
  * thing after its doctype (before it, the page would lose standards mode).
  */
 const REFRESH_DOCTYPE_RE = /^(\uFEFF?(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>)/i;
+const ATTACH_RE = /^\s*attachment\s*(?:;|$)/i;
+const ATTACH_PREFIX_RE = /^\s*attachment/i;
+const isAttachmentDisposition = (v: string | null): boolean =>
+	v !== null &&
+	v.length >= 10 &&
+	(v === 'attachment' || v.startsWith('attachment;') || ATTACH_RE.test(v));
+const hasAttachmentPrefix = (v: string | null): boolean =>
+	v !== null &&
+	v.length >= 10 &&
+	(v === 'attachment' ||
+		v.startsWith('attachment;') ||
+		ATTACH_PREFIX_RE.test(v));
 
 export function withRefreshMeta(markup: string, value: string): string {
 	let escaped = value;
@@ -9878,8 +9890,8 @@ export function registerRewrites(
 					mime === 'image/svg+xml' &&
 					request.mode === 'navigate' &&
 					callingClient(request.clientId) &&
-					!/^\s*attachment\s*(?:;|$)/i.test(
-						response.headers.get('content-disposition') ?? '',
+					!isAttachmentDisposition(
+						response.headers.get('content-disposition'),
 					)
 				)
 					return false;
@@ -9937,9 +9949,7 @@ export function registerRewrites(
 					(remote?.any || rewriter.extensions?.any) &&
 					(request.mode === 'navigate' || request.navigation) &&
 					(url.url.protocol === 'http:' || url.url.protocol === 'https:') &&
-					!/^\s*attachment/i.test(
-						response.headers.get('content-disposition') ?? '',
-					)
+					!hasAttachmentPrefix(response.headers.get('content-disposition'))
 						? textDocumentKind(mime)
 						: null;
 				const textShell = textKind ? await extensionShellOf(mime) : null;
