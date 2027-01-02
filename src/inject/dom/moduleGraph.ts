@@ -273,14 +273,20 @@ function graph(client: DocumentClient) {
 		if (parts.length !== members.length + 1) return false;
 		const merged = mint(parts[0], 'text/javascript');
 		for (let at = 0; at < members.length; at++) {
-			copies.set(
-				members[at],
-				mint(
-					// eslint-disable-next-line no-control-regex
-					parts[at + 1].replace(/\x01/g, merged),
-					'text/javascript',
-				),
-			);
+			const part = parts[at + 1];
+			let idx = part.indexOf('\x01');
+			let replaced = part;
+			if (idx !== -1) {
+				let out = '';
+				let last = 0;
+				while (idx !== -1) {
+					out += part.slice(last, idx) + merged;
+					last = idx + 1;
+					idx = part.indexOf('\x01', last);
+				}
+				replaced = out + part.slice(last);
+			}
+			copies.set(members[at], mint(replaced, 'text/javascript'));
 		}
 		return true;
 	};

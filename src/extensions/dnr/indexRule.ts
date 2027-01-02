@@ -535,7 +535,18 @@ export function parseUrl(text: string): URL | null {
 	}
 }
 
-const PERCENT_20_RE = /%20/g;
+function replacePercent20(enc: string): string {
+	let idx = enc.indexOf('%20');
+	if (idx === -1) return enc;
+	let out = '';
+	let last = 0;
+	while (idx !== -1) {
+		out += enc.slice(last, idx) + '+';
+		last = idx + 3;
+		idx = enc.indexOf('%20', last);
+	}
+	return out + enc.slice(last);
+}
 const LONE_SURROGATE_RE =
 	/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
@@ -543,13 +554,11 @@ const LONE_SURROGATE_RE =
 export function escapeQueryParam(text: string): string {
 	let safe = text;
 	try {
-		const enc = encodeURIComponent(safe);
-		return enc.includes('%20') ? enc.replace(PERCENT_20_RE, '+') : enc;
+		return replacePercent20(encodeURIComponent(safe));
 	} catch {
 		// a lone surrogate: Chrome's string came through UTF-8 as U+FFFD
 		safe = safe.replace(LONE_SURROGATE_RE, '\uFFFD');
-		const enc = encodeURIComponent(safe);
-		return enc.includes('%20') ? enc.replace(PERCENT_20_RE, '+') : enc;
+		return replacePercent20(encodeURIComponent(safe));
 	}
 }
 

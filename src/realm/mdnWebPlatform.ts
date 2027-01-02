@@ -1130,7 +1130,17 @@ function decodeFormUrlEncodedComponent(raw: string): string {
 		}
 	}
 	if (!needsSlow) {
-		return hasPlus ? raw.replace(/\+/g, ' ') : raw;
+		if (!hasPlus) return raw;
+		let idx = raw.indexOf('+');
+		if (idx === -1) return raw;
+		let out = '';
+		let last = 0;
+		while (idx !== -1) {
+			out += raw.slice(last, idx) + ' ';
+			last = idx + 1;
+			idx = raw.indexOf('+', last);
+		}
+		return out + raw.slice(last);
 	}
 	if (!hasNonAscii) {
 		const bytes =

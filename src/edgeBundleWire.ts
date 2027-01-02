@@ -2298,15 +2298,25 @@ export function buildBrowserIdentityHeaders(
 	const derived = deriveClientHintsFromUa(userAgent);
 	const uad = nav?.userAgentData;
 	let secChUa = opts.secChUa?.trim() || '';
+	const stripQuotes = (s: string): string => {
+		let idx = s.indexOf('"');
+		if (idx === -1) return s;
+		let out = '';
+		let last = 0;
+		while (idx !== -1) {
+			out += s.slice(last, idx);
+			last = idx + 1;
+			idx = s.indexOf('"', last);
+		}
+		return out + s.slice(last);
+	};
 	if (!secChUa && Array.isArray(uad?.brands) && uad.brands.length > 0) {
 		const brands = uad.brands;
 		let out = '';
 		for (let i = 0; i < brands.length; i++) {
 			const b = brands[i];
-			const brand = b.brand.includes('"') ? b.brand.replace(/"/g, '') : b.brand;
-			const version = b.version.includes('"')
-				? b.version.replace(/"/g, '')
-				: b.version;
+			const brand = stripQuotes(b.brand);
+			const version = stripQuotes(b.version);
 			const part = `"${brand}";v="${version}"`;
 			out = i === 0 ? part : `${out}, ${part}`;
 		}
@@ -2326,7 +2336,7 @@ export function buildBrowserIdentityHeaders(
 	const secChUaPlatform =
 		opts.secChUaPlatform?.trim() ||
 		(typeof uad?.platform === 'string' && uad.platform
-			? `"${uad.platform.indexOf('"') === -1 ? uad.platform : uad.platform.replace(/"/g, '')}"`
+			? `"${stripQuotes(uad.platform)}"`
 			: undefined) ||
 		derived.secChUaPlatform;
 

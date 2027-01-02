@@ -135,8 +135,18 @@ export function localeChain(
 	defaultLocale: string | undefined,
 	language: string,
 ): string[] {
-	const ui =
-		language.indexOf('-') === -1 ? language : language.replace(/-/g, '_');
+	let ui = language;
+	let dash = language.indexOf('-');
+	if (dash !== -1) {
+		let out = '';
+		let last = 0;
+		while (dash !== -1) {
+			out += language.slice(last, dash) + '_';
+			last = dash + 1;
+			dash = language.indexOf('-', last);
+		}
+		ui = out + language.slice(last);
+	}
 	const sep = ui.indexOf('_');
 	if (sep === -1) {
 		return defaultLocale && defaultLocale !== ui ? [ui, defaultLocale] : [ui];

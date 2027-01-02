@@ -107,7 +107,19 @@ const enumOf = (values: string[]) => {
 		a.toUpperCase() < b.toUpperCase() ? -1 : 1,
 	)) {
 		const upper = value.toUpperCase();
-		made[upper.indexOf('-') === -1 ? upper : upper.replace(/-/g, '_')] = value;
+		let key = upper;
+		let dash = upper.indexOf('-');
+		if (dash !== -1) {
+			let out = '';
+			let last = 0;
+			while (dash !== -1) {
+				out += upper.slice(last, dash) + '_';
+				last = dash + 1;
+				dash = upper.indexOf('-', last);
+			}
+			key = out + upper.slice(last);
+		}
+		made[key] = value;
 	}
 	return made;
 };
