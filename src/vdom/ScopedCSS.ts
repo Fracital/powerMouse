@@ -6473,21 +6473,27 @@ function setExpandedOwn(
 		const parts = splitCssValueTokens(value);
 		if (parts.length === 0) return;
 		if (parts.length === 1) {
-			const kw = parts[0].toLowerCase();
-			if (kw === 'inherit' || kw === 'initial' || kw === 'unset') {
-				own.set('border-top-width', kw);
-				own.set('border-right-width', kw);
-				own.set('border-bottom-width', kw);
-				own.set('border-left-width', kw);
-				own.set('border-top-style', kw);
-				own.set('border-right-style', kw);
-				own.set('border-bottom-style', kw);
-				own.set('border-left-style', kw);
-				own.set('border-top-color', kw);
-				own.set('border-right-color', kw);
-				own.set('border-bottom-color', kw);
-				own.set('border-left-color', kw);
-				return;
+			const p0 = parts[0];
+			if (p0.length === 7 || p0.length === 5) {
+				const kw =
+					p0 === 'inherit' || p0 === 'initial' || p0 === 'unset'
+						? p0
+						: p0.toLowerCase();
+				if (kw === 'inherit' || kw === 'initial' || kw === 'unset') {
+					own.set('border-top-width', kw);
+					own.set('border-right-width', kw);
+					own.set('border-bottom-width', kw);
+					own.set('border-left-width', kw);
+					own.set('border-top-style', kw);
+					own.set('border-right-style', kw);
+					own.set('border-bottom-style', kw);
+					own.set('border-left-style', kw);
+					own.set('border-top-color', kw);
+					own.set('border-right-color', kw);
+					own.set('border-bottom-color', kw);
+					own.set('border-left-color', kw);
+					return;
+				}
 			}
 		}
 		let width: string | null = null;
@@ -6495,20 +6501,23 @@ function setExpandedOwn(
 		let color: string | null = null;
 		for (let i = 0; i < parts.length; i++) {
 			const part = parts[i];
-			const lower = part.toLowerCase();
-			if (style === null && BORDER_STYLE_KEYWORDS.has(lower)) {
-				style = part;
-			} else if (
-				width === null &&
-				(lower === 'thin' ||
-					lower === 'medium' ||
-					lower === 'thick' ||
-					(part.charCodeAt(0) >= 48 && part.charCodeAt(0) <= 57) ||
-					part.charCodeAt(0) === 46)
-			) {
+			const c0 = part.charCodeAt(0);
+			if (width === null && ((c0 >= 48 && c0 <= 57) || c0 === 46)) {
 				width = part;
-			} else if (color === null) {
-				color = part;
+			} else if (style === null && (part === 'solid' || part === 'none')) {
+				style = part;
+			} else {
+				const lower = part.toLowerCase();
+				if (style === null && BORDER_STYLE_KEYWORDS.has(lower)) {
+					style = part;
+				} else if (
+					width === null &&
+					(lower === 'thin' || lower === 'medium' || lower === 'thick')
+				) {
+					width = part;
+				} else if (color === null) {
+					color = part;
+				}
 			}
 		}
 		if (width === null && (style === 'none' || style === 'hidden')) {
@@ -7041,7 +7050,42 @@ function parseComputedCalcPx(
 		const fnStart = pos;
 		while (pos < len && isAsciiAlphaCode(input.charCodeAt(pos))) pos++;
 		if (pos > fnStart) {
-			const fnName = input.slice(fnStart, pos).toLowerCase();
+			const fnLen = pos - fnStart;
+			let fnName: string;
+			if (
+				fnLen === 4 &&
+				(input.charCodeAt(fnStart) | 32) === 99 &&
+				(input.charCodeAt(fnStart + 1) | 32) === 97 &&
+				(input.charCodeAt(fnStart + 2) | 32) === 108 &&
+				(input.charCodeAt(fnStart + 3) | 32) === 99
+			) {
+				fnName = 'calc';
+			} else if (
+				fnLen === 3 &&
+				(input.charCodeAt(fnStart) | 32) === 109 &&
+				(input.charCodeAt(fnStart + 1) | 32) === 105 &&
+				(input.charCodeAt(fnStart + 2) | 32) === 110
+			) {
+				fnName = 'min';
+			} else if (
+				fnLen === 3 &&
+				(input.charCodeAt(fnStart) | 32) === 109 &&
+				(input.charCodeAt(fnStart + 1) | 32) === 97 &&
+				(input.charCodeAt(fnStart + 2) | 32) === 120
+			) {
+				fnName = 'max';
+			} else if (
+				fnLen === 5 &&
+				(input.charCodeAt(fnStart) | 32) === 99 &&
+				(input.charCodeAt(fnStart + 1) | 32) === 108 &&
+				(input.charCodeAt(fnStart + 2) | 32) === 97 &&
+				(input.charCodeAt(fnStart + 3) | 32) === 109 &&
+				(input.charCodeAt(fnStart + 4) | 32) === 112
+			) {
+				fnName = 'clamp';
+			} else {
+				fnName = input.slice(fnStart, pos).toLowerCase();
+			}
 			if (pos < len && input.charCodeAt(pos) === 40) {
 				pos++;
 				const args: number[] = [];
@@ -7268,6 +7312,11 @@ function parseComputedLengthPx(
 			: sign * (intVal + fracVal / fracScale);
 	if (!Number.isFinite(num)) return null;
 	const uLen = end - i;
+	if (uLen === 1 && raw.charCodeAt(i) === 37) {
+		if (ctx.pctBasePx === null) return null;
+		const val = num * (ctx.pctBasePx / 100);
+		return Number.isFinite(val) ? val : null;
+	}
 	if (uLen === 2) {
 		const u0 = raw.charCodeAt(i) | 32;
 		const u1 = raw.charCodeAt(i + 1) | 32;
@@ -7535,11 +7584,41 @@ function parseCustomPropDeclaration(raw: string, out: CSSDeclaration[]): void {
 		} else {
 			const bang = value.lastIndexOf('!');
 			if (bang >= 0) {
-				const afterBang = value
-					.slice(bang + 1)
-					.trim()
-					.toLowerCase();
-				if (afterBang === 'important') {
+				let s = bang + 1;
+				let e = value.length;
+				let nonAscii = false;
+				while (s < e) {
+					const c = value.charCodeAt(s);
+					if (c === 32 || (c >= 9 && c <= 13)) s++;
+					else {
+						if (c >= 128) nonAscii = true;
+						break;
+					}
+				}
+				while (e > s) {
+					const c = value.charCodeAt(e - 1);
+					if (c === 32 || (c >= 9 && c <= 13)) e--;
+					else {
+						if (c >= 128) nonAscii = true;
+						break;
+					}
+				}
+				let isImp = false;
+				if (nonAscii) {
+					isImp = value.slice(bang + 1).trim().toLowerCase() === 'important';
+				} else if (e - s === 9) {
+					isImp =
+						(value.charCodeAt(s) | 32) === 105 &&
+						(value.charCodeAt(s + 1) | 32) === 109 &&
+						(value.charCodeAt(s + 2) | 32) === 112 &&
+						(value.charCodeAt(s + 3) | 32) === 111 &&
+						(value.charCodeAt(s + 4) | 32) === 114 &&
+						(value.charCodeAt(s + 5) | 32) === 116 &&
+						(value.charCodeAt(s + 6) | 32) === 97 &&
+						(value.charCodeAt(s + 7) | 32) === 110 &&
+						(value.charCodeAt(s + 8) | 32) === 116;
+				}
+				if (isImp) {
 					important = true;
 					value = value.slice(0, bang).trim();
 				}
