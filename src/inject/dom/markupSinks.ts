@@ -189,14 +189,12 @@ export function markupSinks(context: SinkContext) {
 				foldMarkers(copy);
 				return copy;
 			}
-			const originals: Node[] = [
-				...(native.nodeType === 1 ? [native] : []),
-				...querySelectorAllOf(native),
-			];
-			const copies: Node[] = [
-				...(copy.nodeType === 1 ? [copy] : []),
-				...querySelectorAllOf(copy),
-			];
+			const origList = querySelectorAllOf(native);
+			const originals: Node[] = native.nodeType === 1 ? [native] : [];
+			for (let i = 0; i < origList.length; i++) originals.push(origList[i]!);
+			const copyList = querySelectorAllOf(copy);
+			const copies: Node[] = copy.nodeType === 1 ? [copy] : [];
+			for (let i = 0; i < copyList.length; i++) copies.push(copyList[i]!);
 			for (let index = 0; index < originals.length; index++) {
 				const host = originals[index] as Element;
 				const root =
