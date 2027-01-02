@@ -1423,10 +1423,10 @@ export class VirtualIDBObjectStore {
 		noOverwrite: boolean,
 	): VirtualIDBRequest {
 		this.#assertWritable();
+		const cloned = cloneValue(value);
+		const recordKey = this.#resolveRecordKey(cloned, key);
 		const req = new VirtualIDBRequest(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
-			const cloned = cloneValue(value);
-			const recordKey = this.#resolveRecordKey(cloned, key);
 			const existingIdx = this.#data.records.findIndex(
 				(r) => compareIDBKeys(r.key, recordKey) === 0,
 			);
