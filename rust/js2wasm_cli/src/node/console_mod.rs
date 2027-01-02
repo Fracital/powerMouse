@@ -37,37 +37,52 @@ pub fn format_console_args(args: &[JsVal]) -> String {
 }
 
 pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<String>) -> Result<JsVal, String> {
-	let indent = {
-		let s = state().lock().unwrap();
-		"  ".repeat(s.group_depth)
+	let depth = state().lock().unwrap().group_depth;
+	let with_indent = |msg: String| -> String {
+		if depth == 0 {
+			return msg;
+		}
+		let mut s = String::with_capacity(depth * 2 + msg.len());
+		for _ in 0..depth {
+			s.push_str("  ");
+		}
+		s.push_str(&msg);
+		s
 	};
 	match method {
 		"log" | "info" | "debug" => {
-			out.push(format!("{indent}{}", format_console_args(args)));
+			out.push(with_indent(format_console_args(args)));
 			Ok(JsVal::Undefined)
 		}
 		"warn" | "error" => {
-			err.push(format!("{indent}{}", format_console_args(args)));
+			err.push(with_indent(format_console_args(args)));
 			Ok(JsVal::Undefined)
 		}
 		"trace" => {
 			let msg = format_console_args(args);
-			err.push(format!("{indent}Trace: {msg}\n    at <js2wasm>"));
+			let mut line = String::with_capacity(depth * 2 + msg.len() + 24);
+			for _ in 0..depth {
+				line.push_str("  ");
+			}
+			line.push_str("Trace: ");
+			line.push_str(&msg);
+			line.push_str("\n    at <js2wasm>");
+			err.push(line);
 			Ok(JsVal::Undefined)
 		}
 		"dir" => {
 			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
-			out.push(format!("{indent}{}", v.inspect(4, 0)));
+			out.push(with_indent(v.inspect(4, 0)));
 			Ok(JsVal::Undefined)
 		}
 		"table" => {
 			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
-			out.push(format!("{indent}{}", v.inspect(3, 0)));
+			out.push(with_indent(v.inspect(3, 0)));
 			Ok(JsVal::Undefined)
 		}
 		"group" | "groupCollapsed" => {
 			if !args.is_empty() {
-				out.push(format!("{indent}{}", format_console_args(args)));
+				out.push(with_indent(format_console_args(args)));
 			}
 			state().lock().unwrap().group_depth += 1;
 			Ok(JsVal::Undefined)

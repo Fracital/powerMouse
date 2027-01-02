@@ -173,14 +173,22 @@ pub fn relative(from: &str, to: &str) -> String {
 	while common < fp.len() && common < tp.len() && fp[common] == tp[common] {
 		common += 1;
 	}
-	let mut out = Vec::new();
-	for _ in common..fp.len() {
-		out.push("..");
+	let up = fp.len() - common;
+	let cap = up * 3 + tp[common..].iter().map(|s| s.len() + 1).sum::<usize>();
+	let mut out = String::with_capacity(cap);
+	for _ in 0..up {
+		if !out.is_empty() {
+			out.push('/');
+		}
+		out.push_str("..");
 	}
 	for seg in &tp[common..] {
-		out.push(*seg);
+		if !out.is_empty() {
+			out.push('/');
+		}
+		out.push_str(seg);
 	}
-	out.join("/")
+	out
 }
 
 pub fn parse(p: &str) -> JsVal {

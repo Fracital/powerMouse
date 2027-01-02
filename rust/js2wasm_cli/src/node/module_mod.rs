@@ -83,7 +83,11 @@ pub fn resolve_paths(base_dir: &Path) -> Vec<String> {
 /// parent `node_modules`, and `NODE_PATH`.
 pub fn resolve_module(spec: &str, base_dir: &Path) -> Result<String, String> {
 	if is_builtin(spec) {
-		return Ok(format!("node:{}", normalize_specifier(spec)));
+		let norm = normalize_specifier(spec);
+		let mut out = String::with_capacity(5 + norm.len());
+		out.push_str("node:");
+		out.push_str(norm);
+		return Ok(out);
 	}
 	let candidate = if Path::new(spec).is_absolute() {
 		PathBuf::from(spec)

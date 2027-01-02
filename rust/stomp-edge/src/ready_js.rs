@@ -864,16 +864,50 @@ fn install_bridge<'js>(
                     unsafe { String::from_utf8_unchecked(out) }
                 }
                 NodeData::Text { .. } => {
-                    format!("{{\"nodeType\":3,\"nodeName\":\"#text\",\"tagName\":null,\"parentId\":{parent_id}}}")
+                    let mut out = String::with_capacity(72);
+                    out.push_str("{\"nodeType\":3,\"nodeName\":\"#text\",\"tagName\":null,\"parentId\":");
+                    push_i32_dec(&mut out, parent_id);
+                    out.push('}');
+                    out
                 }
                 NodeData::Comment { .. } => {
-                    format!("{{\"nodeType\":8,\"nodeName\":\"#comment\",\"tagName\":null,\"parentId\":{parent_id}}}")
+                    let mut out = String::with_capacity(76);
+                    out.push_str("{\"nodeType\":8,\"nodeName\":\"#comment\",\"tagName\":null,\"parentId\":");
+                    push_i32_dec(&mut out, parent_id);
+                    out.push('}');
+                    out
                 }
                 _ => {
-                    format!("{{\"nodeType\":11,\"nodeName\":\"#document-fragment\",\"tagName\":null,\"parentId\":{parent_id}}}")
+                    let mut out = String::with_capacity(88);
+                    out.push_str("{\"nodeType\":11,\"nodeName\":\"#document-fragment\",\"tagName\":null,\"parentId\":");
+                    push_i32_dec(&mut out, parent_id);
+                    out.push('}');
+                    out
                 }
             }
         });
+    }
+    #[inline]
+    fn push_i32_dec(out: &mut String, v: i32) {
+        if v == 0 {
+            out.push('0');
+            return;
+        }
+        let mut buf = [0u8; 11];
+        let mut pos = 11usize;
+        let neg = v < 0;
+        let mut n = v.unsigned_abs();
+        while n > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        if neg {
+            pos -= 1;
+            buf[pos] = b'-';
+        }
+        // SAFETY: buf[pos..11] contains only ASCII digits and optional '-'.
+        out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..11]) });
     }
     {
         let st = state.clone();

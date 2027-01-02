@@ -5,7 +5,7 @@ use std::net::ToSocketAddrs;
 use crate::value::JsVal;
 
 pub fn lookup(hostname: &str) -> Result<JsVal, String> {
-	let addrs: Vec<_> = format!("{hostname}:0")
+	let addrs: Vec<_> = (hostname, 0u16)
 		.to_socket_addrs()
 		.map_err(|e| format!("Error: getaddrinfo ENOTFOUND {hostname}: {e}"))?
 		.collect();
@@ -20,7 +20,7 @@ pub fn lookup(hostname: &str) -> Result<JsVal, String> {
 }
 
 pub fn resolve_all(hostname: &str, ipv4_only: bool, ipv6_only: bool) -> Result<JsVal, String> {
-	let addrs: Vec<_> = format!("{hostname}:0")
+	let addrs: Vec<_> = (hostname, 0u16)
 		.to_socket_addrs()
 		.map_err(|e| format!("Error: queryA ENOTFOUND {hostname}: {e}"))?
 		.filter(|a| (!ipv4_only || a.is_ipv4()) && (!ipv6_only || a.is_ipv6()))
