@@ -2497,6 +2497,51 @@ function toVirtualRequest(
 }
 
 function normalizeCacheUrl(url: string, ignoreSearch: boolean): string {
+	const prefixLen = url.startsWith('https://')
+		? 8
+		: url.startsWith('http://')
+			? 7
+			: 0;
+	if (prefixLen > 0 && url.indexOf('#') === -1) {
+		const pathStart = url.indexOf('/', prefixLen);
+		if (pathStart !== -1) {
+			let safe = true;
+			let qIdx = -1;
+			for (let i = prefixLen; i < url.length; i++) {
+				const c = url.charCodeAt(i);
+				if (c <= 32 || c >= 127 || c === 37 || c === 92) {
+					safe = false;
+					break;
+				}
+				if (i < pathStart) {
+					// Require lowercase hostname without port (avoids default port / IPv6 / userinfo edge cases).
+					if (
+						(c >= 65 && c <= 90) ||
+						c === 58 ||
+						c === 64 ||
+						c === 91 ||
+						c === 93
+					) {
+						safe = false;
+						break;
+					}
+				} else if (c === 63) {
+					if (qIdx === -1) qIdx = i;
+				} else if (
+					c === 46 &&
+					qIdx === -1 &&
+					(url.charCodeAt(i - 1) === 47 || url.charCodeAt(i - 1) === 46)
+				) {
+					safe = false;
+					break;
+				}
+			}
+			if (safe) {
+				if (ignoreSearch && qIdx !== -1) return url.slice(0, qIdx);
+				return url;
+			}
+		}
+	}
 	const parsed = new URL(url);
 	if (ignoreSearch) {
 		parsed.search = '';
@@ -2668,8 +2713,9 @@ export class VirtualCache {
 
 	async put(request: RequestInfo | URL, response: Response): Promise<void> {
 		const req = toVirtualRequest(request, this.#origin);
-		const parsedUrl = new URL(req.url);
-		if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+		const reqUrl = req.url;
+		if (!reqUrl.startsWith('https://') && !reqUrl.startsWith('http://')) {
+			const parsedUrl = new URL(reqUrl);
 			throw new TypeError(
 				`Cache.put does not support scheme: ${parsedUrl.protocol}`,
 			);
