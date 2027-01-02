@@ -274,13 +274,29 @@ function kindOf(attributes: string): 'c' | 'm' | null {
 		const language = attribute(attributes, 'language');
 		type = language ? `text/${language}` : '';
 	}
-	if (
-		type === '' ||
-		type === 'text/javascript' ||
-		type === 'application/javascript'
-	)
-		return 'c';
-	if (type === 'module') return 'm';
+	switch (type) {
+		case '':
+		case 'text/javascript':
+		case 'application/javascript':
+		case 'application/x-javascript':
+		case 'text/ecmascript':
+		case 'application/ecmascript':
+		case 'text/jscript':
+		case 'text/livescript':
+		case 'text/x-ecmascript':
+		case 'text/x-javascript':
+			return 'c';
+		case 'module':
+			return 'm';
+		case 'application/json':
+		case 'application/ld+json':
+		case 'importmap':
+		case 'text/plain':
+		case 'text/template':
+		case 'text/html':
+		case 'text/css':
+			return null;
+	}
 	if (type.length === 6 && type.toLowerCase() === 'module') return 'm';
 	type = type.trim().toLowerCase();
 	if (type === '') return 'c';

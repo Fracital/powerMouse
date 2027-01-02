@@ -421,7 +421,7 @@ function isBlockedHttpEquiv(raw: string): boolean {
 	let start = 0;
 	while (start < len) {
 		const c = raw.charCodeAt(start);
-		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) start++;
+		if (c === 32 || (c >= 9 && c <= 13)) start++;
 		else if (c > 127) {
 			const eq = raw.trim().toLowerCase();
 			return (
@@ -434,7 +434,7 @@ function isBlockedHttpEquiv(raw: string): boolean {
 	let end = len;
 	while (end > start) {
 		const c = raw.charCodeAt(end - 1);
-		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) end--;
+		if (c === 32 || (c >= 9 && c <= 13)) end--;
 		else if (c > 127) {
 			const eq = raw.trim().toLowerCase();
 			return (

@@ -11,6 +11,23 @@ import { base64Standard } from './sri';
 
 const NONCE_OR_HASH = /^'(nonce-|sha(256|384|512)-)/i;
 const HASH_SOURCE_RE = /^'(sha256|sha384|sha512)-([^']+)'$/i;
+
+function isNonceOrHash(s: string): boolean {
+	if (s.length < 8) return false;
+	const c1 = s.charCodeAt(1) | 32;
+	if (c1 === 110) {
+		return NONCE_OR_HASH.test(s);
+	}
+	if (
+		c1 === 115 &&
+		(s.charCodeAt(2) | 32) === 104 &&
+		(s.charCodeAt(3) | 32) === 97 &&
+		s.charCodeAt(7) === 45
+	) {
+		return NONCE_OR_HASH.test(s);
+	}
+	return false;
+}
 const INTEGRITY_PART_RE =
 	/^(sha256|sha384|sha512)-([A-Za-z0-9+/_=-]+)(?:\?.*)?$/i;
 const WS_RE = /\s+/;
@@ -58,7 +75,7 @@ export function inlineAllowed(sources: string[], directive: string): boolean {
 	for (let i = 0; i < sources.length; i++) {
 		const s = sources[i];
 		if (s.charCodeAt(0) !== 39) continue;
-		if (NONCE_OR_HASH.test(s)) return false;
+		if (isNonceOrHash(s)) return false;
 		if (
 			s.length === 15 &&
 			(s === "'unsafe-inline'" || s.toLowerCase() === "'unsafe-inline'")
@@ -87,7 +104,7 @@ export function hostsApply(sources: string[]): boolean {
 		const s = sources[i];
 		if (
 			s.charCodeAt(0) === 39 &&
-			(NONCE_OR_HASH.test(s) ||
+			(isNonceOrHash(s) ||
 				(s.length === 16 &&
 					(s === "'strict-dynamic'" || s.toLowerCase() === "'strict-dynamic'")))
 		)
@@ -176,7 +193,14 @@ export function hashMatches(sources: string[], text: string): boolean {
 	if (!sources.length) return false;
 	let made: Map<string, string> | null = null;
 	for (let i = 0; i < sources.length; i++) {
-		const match = HASH_SOURCE_RE.exec(sources[i]);
+		const s = sources[i];
+		if (
+			s.length < 10 ||
+			s.charCodeAt(0) !== 39 ||
+			(s.charCodeAt(1) | 32) !== 115
+		)
+			continue;
+		const match = HASH_SOURCE_RE.exec(s);
 		if (!match) continue;
 		const name = match[1].toLowerCase() as 'sha256' | 'sha384' | 'sha512';
 		let expected = made?.get(name);
@@ -198,7 +222,14 @@ export function integrityMatches(
 	if (!integrity || !sources.length) return false;
 	let wanted: Set<string> | null = null;
 	for (let i = 0; i < sources.length; i++) {
-		const match = HASH_SOURCE_RE.exec(sources[i]);
+		const s = sources[i];
+		if (
+			s.length < 10 ||
+			s.charCodeAt(0) !== 39 ||
+			(s.charCodeAt(1) | 32) !== 115
+		)
+			continue;
+		const match = HASH_SOURCE_RE.exec(s);
 		if (!match) continue;
 		if (!wanted) wanted = new Set();
 		wanted.add(`${match[1].toLowerCase()}-${base64Standard(match[2])}`);

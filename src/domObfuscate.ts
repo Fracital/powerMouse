@@ -438,22 +438,30 @@ function isAsciiLetter(code: number): boolean {
 
 /** True when `name` is a valid HTML custom element tag name (contains `-`, starts with ASCII letter, not reserved). */
 export function isCustomElementTag(name: string): boolean {
-	if (name.length < 2 || !name.includes('-')) return false;
-	if (!isAsciiLetter(name.charCodeAt(0))) return false;
-	const lower = name.toLowerCase();
-	if (isReservedHyphenTag(lower)) return false;
-	for (let i = 1; i < lower.length; i++) {
-		const c = lower.charCodeAt(i);
-		if (!(
-			(c >= 97 && c <= 122) ||
-			(c >= 48 && c <= 57) ||
-			c === 45 ||
-			c === 46 ||
-			c === 95 ||
-			c >= 0xb7
-		)) {
-			return false;
+	const len = name.length;
+	if (len < 2) return false;
+	const c0 = name.charCodeAt(0);
+	if (!isAsciiLetter(c0)) return false;
+	let hasDash = false;
+	let hasUpper = c0 >= 65 && c0 <= 90;
+	for (let i = 1; i < len; i++) {
+		const c = name.charCodeAt(i);
+		if (c >= 97 && c <= 122) continue;
+		if (c >= 65 && c <= 90) {
+			hasUpper = true;
+			continue;
 		}
+		if (c === 45) {
+			hasDash = true;
+			continue;
+		}
+		if ((c >= 48 && c <= 57) || c === 46 || c === 95 || c >= 0xb7) continue;
+		return false;
+	}
+	if (!hasDash) return false;
+	if (len >= 9 && len <= 16) {
+		const lower = hasUpper ? name.toLowerCase() : name;
+		if (isReservedHyphenTag(lower)) return false;
 	}
 	return true;
 }
@@ -522,14 +530,68 @@ export function deobfuscateTagName(tag: string, key: string): string {
 	return out;
 }
 
-function isRawHtmlTag(name: string): boolean {
-	return (
-		name === 'script' ||
-		name === 'style' ||
-		name === 'textarea' ||
-		name === 'title' ||
-		name === 'xmp'
-	);
+function rawHtmlTagAt(html: string, start: number, len: number): string | null {
+	switch (len) {
+		case 3:
+			if (
+				(html.charCodeAt(start) | 32) === 120 &&
+				(html.charCodeAt(start + 1) | 32) === 109 &&
+				(html.charCodeAt(start + 2) | 32) === 112
+			) {
+				return 'xmp';
+			}
+			return null;
+		case 5: {
+			const c0 = html.charCodeAt(start) | 32;
+			if (
+				c0 === 115 &&
+				(html.charCodeAt(start + 1) | 32) === 116 &&
+				(html.charCodeAt(start + 2) | 32) === 121 &&
+				(html.charCodeAt(start + 3) | 32) === 108 &&
+				(html.charCodeAt(start + 4) | 32) === 101
+			) {
+				return 'style';
+			}
+			if (
+				c0 === 116 &&
+				(html.charCodeAt(start + 1) | 32) === 105 &&
+				(html.charCodeAt(start + 2) | 32) === 116 &&
+				(html.charCodeAt(start + 3) | 32) === 108 &&
+				(html.charCodeAt(start + 4) | 32) === 101
+			) {
+				return 'title';
+			}
+			return null;
+		}
+		case 6:
+			if (
+				(html.charCodeAt(start) | 32) === 115 &&
+				(html.charCodeAt(start + 1) | 32) === 99 &&
+				(html.charCodeAt(start + 2) | 32) === 114 &&
+				(html.charCodeAt(start + 3) | 32) === 105 &&
+				(html.charCodeAt(start + 4) | 32) === 112 &&
+				(html.charCodeAt(start + 5) | 32) === 116
+			) {
+				return 'script';
+			}
+			return null;
+		case 8:
+			if (
+				(html.charCodeAt(start) | 32) === 116 &&
+				(html.charCodeAt(start + 1) | 32) === 101 &&
+				(html.charCodeAt(start + 2) | 32) === 120 &&
+				(html.charCodeAt(start + 3) | 32) === 116 &&
+				(html.charCodeAt(start + 4) | 32) === 97 &&
+				(html.charCodeAt(start + 5) | 32) === 114 &&
+				(html.charCodeAt(start + 6) | 32) === 101 &&
+				(html.charCodeAt(start + 7) | 32) === 97
+			) {
+				return 'textarea';
+			}
+			return null;
+		default:
+			return null;
+	}
 }
 
 function isTagNameChar(code: number): boolean {
@@ -649,9 +711,13 @@ function rewriteHTMLCustomTags(
 			continue;
 		}
 		let nameEnd = nameStart + 1;
-		while (nameEnd < n && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd++;
-		const rawName = html.slice(nameStart, nameEnd);
-		const lowerName = rawName.toLowerCase();
+		let hasDash = false;
+		while (nameEnd < n) {
+			const c = html.charCodeAt(nameEnd);
+			if (!isTagNameChar(c)) break;
+			if (c === 45) hasDash = true;
+			nameEnd++;
+		}
 
 		// Scan to the end of the tag, skipping quoted attribute values
 		let j = nameEnd;
@@ -670,7 +736,8 @@ function rewriteHTMLCustomTags(
 		}
 		const tagEnd = j < n ? j + 1 : n;
 
-		if (rawName.includes('-')) {
+		if (hasDash) {
+			const rawName = html.slice(nameStart, nameEnd);
 			const nextName = obfuscate
 				? obfuscateTagName(rawName, key)
 				: deobfuscateTagName(rawName, key);
@@ -678,10 +745,11 @@ function rewriteHTMLCustomTags(
 				out += html.slice(last, nameStart) + nextName;
 				last = nameEnd;
 			}
-		} else if (!isClose && isRawHtmlTag(lowerName)) {
+		} else if (!isClose) {
 			// Self-closing <script/> in HTML still opens script, but only enter
 			// rawTag if there is a closing '>'
-			if (j < n) rawTag = lowerName;
+			const matchedRaw = rawHtmlTagAt(html, nameStart, nameEnd - nameStart);
+			if (matchedRaw && j < n) rawTag = matchedRaw;
 		}
 
 		// Also rewrite `is="custom-el"` attribute on opening built-in tags
@@ -751,10 +819,7 @@ function mapClassTokens(
 	if (NON_ASCII_RE.test(value)) {
 		return obfuscate
 			? value.replace(/\S+/g, (token) => obfuscateToken(token, key))
-			: value.replace(
-					/\S+/g,
-					(token) => deobfuscateToken(token, key) ?? token,
-				);
+			: value.replace(/\S+/g, (token) => deobfuscateToken(token, key) ?? token);
 	}
 	let out = '';
 	let i = 0;
@@ -832,16 +897,12 @@ function isFrameworkAttr(lower: string): boolean {
 			return lower.startsWith('yt-') || lower.startsWith('ytd-');
 		case 116: // t
 			return (
-				lower === 'testid' ||
-				lower === 'test-id' ||
-				lower.startsWith('tp-yt-')
+				lower === 'testid' || lower === 'test-id' || lower.startsWith('tp-yt-')
 			);
 		case 110: // n
 			return lower.startsWith('ng-');
 		case 95: // _
-			return (
-				lower.startsWith('_ngcontent-') || lower.startsWith('_nghost-')
-			);
+			return lower.startsWith('_ngcontent-') || lower.startsWith('_nghost-');
 		case 115: // s
 			return lower.startsWith('svelte-');
 		case 97: // a
@@ -877,7 +938,11 @@ export function isDataAttr(name: string, markerPrefix = ''): boolean {
 				const b = markerPrefix.charCodeAt(i);
 				if (
 					a !== b &&
-					!(a >= 65 && a <= 90 && a + 32 === (b >= 65 && b <= 90 ? b + 32 : b)) &&
+					!(
+						a >= 65 &&
+						a <= 90 &&
+						a + 32 === (b >= 65 && b <= 90 ? b + 32 : b)
+					) &&
 					!(b >= 65 && b <= 90 && b + 32 === (a >= 65 && a <= 90 ? a + 32 : a))
 				) {
 					match = false;
@@ -1024,10 +1089,7 @@ export function deobfuscateExportParts(value: string, key: string): string {
 	return out;
 }
 
-function readCssHexEscape(
-	s: string,
-	pos: number,
-): [number, number] | null {
+function readCssHexEscape(s: string, pos: number): [number, number] | null {
 	const len = s.length;
 	let i = pos;
 	let cp = 0;

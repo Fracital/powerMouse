@@ -518,7 +518,10 @@ impl<'a> Reader<'a> {
 	fn read_string_body(&mut self) -> Result<String, String> {
 		let n = self.read_varuint()? as usize;
 		let slice = self.read_bytes_slice(n)?;
-		let s = String::from_utf8_lossy(slice).into_owned();
+		let s = match std::str::from_utf8(slice) {
+			Ok(valid) => valid.to_owned(),
+			Err(_) => String::from_utf8_lossy(slice).into_owned(),
+		};
 		// UTF-16 code unit count is always <= UTF-8 byte length (1->1, 2->1, 3->1, 4->2).
 		if s.len() <= 256 || s.encode_utf16().count() <= 256 {
 			self.strings.push(s.clone());
