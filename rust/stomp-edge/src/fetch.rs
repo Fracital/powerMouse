@@ -1655,10 +1655,15 @@ fn decompress_single_layer(
     layer: &str,
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, FetchError> {
+    let cap = raw
+        .len()
+        .saturating_mul(3)
+        .min(max_body_bytes.saturating_add(1))
+        .min(4 * 1024 * 1024);
     if layer == "br" {
         let mut dec =
             brotli::Decompressor::new(&raw[..], 32 * 1024).take((max_body_bytes + 1) as u64);
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(cap);
         dec.read_to_end(&mut out)
             .map_err(|e| FetchError::ProtocolError(proto_err("brotli decode", &e)))?;
         if out.len() > max_body_bytes {
@@ -1667,7 +1672,7 @@ fn decompress_single_layer(
         Ok(out)
     } else if layer == "gzip" || layer == "x-gzip" {
         let mut dec = MultiGzDecoder::new(&raw[..]).take((max_body_bytes + 1) as u64);
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(cap);
         dec.read_to_end(&mut out)
             .map_err(|e| FetchError::ProtocolError(proto_err("gzip decode", &e)))?;
         if out.len() > max_body_bytes {
@@ -1677,7 +1682,7 @@ fn decompress_single_layer(
     } else if layer == "deflate" {
         // RFC 9110 §8.4.2 specifies zlib-wrapped deflate; fall back to raw RFC 1951 deflate
         // for legacy servers that omit the zlib header.
-        let mut zlib_out = Vec::new();
+        let mut zlib_out = Vec::with_capacity(cap);
         let zlib_res = ZlibDecoder::new(&raw[..])
             .take((max_body_bytes + 1) as u64)
             .read_to_end(&mut zlib_out);
@@ -1690,7 +1695,7 @@ fn decompress_single_layer(
             }
             Err(_) => {
                 let mut dec = DeflateDecoder::new(&raw[..]).take((max_body_bytes + 1) as u64);
-                let mut out = Vec::new();
+                let mut out = Vec::with_capacity(cap);
                 dec.read_to_end(&mut out)
                     .map_err(|e| FetchError::ProtocolError(format!("deflate decode: {e}")))?;
                 if out.len() > max_body_bytes {

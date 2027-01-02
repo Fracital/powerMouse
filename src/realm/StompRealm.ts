@@ -3851,6 +3851,7 @@ export function createRealmBackend(
 		}
 	}
 
+	const intrinsicKeys = useDirectGlobal ? [] : Object.keys(intrinsics);
 	const compartmentGlobal: Record<string, unknown> = useDirectGlobal
 		? backing
 		: new Proxy(backing, {
@@ -3919,7 +3920,8 @@ export function createRealmBackend(
 					keys.add('globalThis');
 					keys.add('self');
 					keys.add('window');
-					for (const k of Object.keys(intrinsics)) {
+					for (let i = 0; i < intrinsicKeys.length; i++) {
+						const k = intrinsicKeys[i];
 						if (!deletedIntrinsics.has(k)) {
 							keys.add(k);
 						}
