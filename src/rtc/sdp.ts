@@ -536,11 +536,16 @@ function twinOf(own: Payloads, browser: Payloads) {
 		if (twins.has(pt)) return twins.get(pt);
 		const map = own.map.get(pt)?.toLowerCase();
 		const mlen = map?.length ?? -1;
+		const m0 = mlen > 0 ? map!.charCodeAt(0) : -1;
 		let found: string | undefined;
 		if (map !== undefined) {
 			for (const [candidate, value] of browser.map) {
 				if (value.length !== mlen) continue;
-				if (value !== map && value.toLowerCase() !== map) continue;
+				if (
+					value !== map &&
+					((value.charCodeAt(0) | 32) !== m0 || value.toLowerCase() !== map)
+				)
+					continue;
 				if (candidate === pt) {
 					found = candidate;
 					break;
@@ -613,7 +618,12 @@ function preferredFormats(
 		const s1 = mapped.indexOf('/');
 		if ((s1 === -1 ? mapped.length : s1) !== sub.length) return false;
 		const name = s1 === -1 ? mapped : mapped.slice(0, s1);
-		if (name !== sub && name.toLowerCase() !== sub) return false;
+		if (
+			name !== sub &&
+			((name.charCodeAt(0) | 32) !== sub.charCodeAt(0) ||
+				name.toLowerCase() !== sub)
+		)
+			return false;
 		const s2 = s1 === -1 ? -1 : mapped.indexOf('/', s1 + 1);
 		const clock =
 			s1 === -1

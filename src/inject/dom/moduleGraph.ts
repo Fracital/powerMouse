@@ -99,11 +99,17 @@ function graph(client: DocumentClient) {
 	/** the routes `text`'s static imports name, in the text's order (the order the browser runs them in) */
 	const importsOf = async (text: string): Promise<Map<string, string>> => {
 		const found: [number, string, string | Promise<string | null>][] = [];
-		for (const { index, 2: route } of text.matchAll(ROUTED))
-			found.push([index, route, new URL(route, base).href]);
-		for (const { index, 3: specifier } of text.matchAll(BARE))
-			if (BARE_SPECIFIER.test(specifier))
-				found.push([index, specifier, resolve(specifier)]);
+		ROUTED.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = ROUTED.exec(text)) !== null) {
+			found.push([match.index, match[2], new URL(match[2], base).href]);
+		}
+		BARE.lastIndex = 0;
+		while ((match = BARE.exec(text)) !== null) {
+			if (BARE_SPECIFIER.test(match[3])) {
+				found.push([match.index, match[3], resolve(match[3])]);
+			}
+		}
 		if (found.length > 1) found.sort((a, b) => a[0] - b[0]);
 		const imports = new Map<string, string>();
 		for (const [, literal, route] of found) {

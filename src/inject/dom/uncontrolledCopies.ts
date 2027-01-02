@@ -417,7 +417,10 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		const kinds = new Map<string, string>();
 		const fragments = new Map<string, Set<string>>();
 		const targets: string[] = [];
-		for (const match of text.matchAll(routePattern())) {
+		const routeRe = routePattern();
+		routeRe.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = routeRe.exec(text)) !== null) {
 			const target = match[2];
 			if (!kinds.has(target)) {
 				kinds.set(target, cssLoadKind(text, match.index ?? 0, target));

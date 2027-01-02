@@ -165,7 +165,9 @@ export function markupBaseSite(
 	markup: string,
 	base: Element,
 ) {
-	for (const match of markup.matchAll(MARKUP_BASES)) {
+	MARKUP_BASES.lastIndex = 0;
+	let match: RegExpExecArray | null;
+	while ((match = MARKUP_BASES.exec(markup)) !== null) {
 		if (match[2] === undefined || !HREF_ATTR_RE.test(match[2])) continue;
 		const end = match.index + match[0].length;
 		let lines = 1;
