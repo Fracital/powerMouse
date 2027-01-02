@@ -186,38 +186,24 @@ export class VirtualAudioRtcEventTarget {
 }
 
 let virtualIdCounter = 0;
-const UUID_HEX = '0123456789abcdef';
+const HEX2 = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 function hex4(v: number): string {
-	return (
-		UUID_HEX[(v >>> 12) & 0xf] +
-		UUID_HEX[(v >>> 8) & 0xf] +
-		UUID_HEX[(v >>> 4) & 0xf] +
-		UUID_HEX[v & 0xf]
-	);
+	return HEX2[(v >>> 8) & 0xff] + HEX2[v & 0xff];
 }
 
 function hex6(v: number): string {
-	return (
-		UUID_HEX[(v >>> 20) & 0xf] +
-		UUID_HEX[(v >>> 16) & 0xf] +
-		UUID_HEX[(v >>> 12) & 0xf] +
-		UUID_HEX[(v >>> 8) & 0xf] +
-		UUID_HEX[(v >>> 4) & 0xf] +
-		UUID_HEX[v & 0xf]
-	);
+	return HEX2[(v >>> 16) & 0xff] + HEX2[(v >>> 8) & 0xff] + HEX2[v & 0xff];
 }
 
 function hex8(v: number): string {
 	return (
-		UUID_HEX[(v >>> 28) & 0xf] +
-		UUID_HEX[(v >>> 24) & 0xf] +
-		UUID_HEX[(v >>> 20) & 0xf] +
-		UUID_HEX[(v >>> 16) & 0xf] +
-		UUID_HEX[(v >>> 12) & 0xf] +
-		UUID_HEX[(v >>> 8) & 0xf] +
-		UUID_HEX[(v >>> 4) & 0xf] +
-		UUID_HEX[v & 0xf]
+		HEX2[(v >>> 24) & 0xff] +
+		HEX2[(v >>> 16) & 0xff] +
+		HEX2[(v >>> 8) & 0xff] +
+		HEX2[v & 0xff]
 	);
 }
 

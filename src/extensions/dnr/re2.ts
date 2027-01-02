@@ -1972,11 +1972,12 @@ function flattenedSize(prog: Prog): number {
 }
 
 // ---- the JS translation
-const HEX_CHARS = '0123456789abcdef';
+const ESC_X = Array.from(
+	{ length: 256 },
+	(_, i) => `\\x${i.toString(16).padStart(2, '0')}`,
+);
 const hex2 = (r: number) =>
-	r < 256
-		? `\\x${HEX_CHARS[r >> 4]}${HEX_CHARS[r & 15]}`
-		: `\\x${r.toString(16).padStart(2, '0')}`;
+	r >= 0 && r < 256 ? ESC_X[r]! : `\\x${r.toString(16).padStart(2, '0')}`;
 function litChar(r: number) {
 	if (isAlnum(r)) return String.fromCharCode(r);
 	if (r >= 0x20 && r < 0x7f) {

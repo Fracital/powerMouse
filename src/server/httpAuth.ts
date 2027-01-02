@@ -170,12 +170,13 @@ const ALGORITHMS = Object.assign(Object.create(null), {
 	'sha-256-sess': ['SHA-256-sess', sha256Hex],
 }) as Record<string, [string, (text: string) => string]>;
 
-const HEX = '0123456789abcdef';
+const HEX2 = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 const hex = (bytes: Uint8Array) => {
 	let text = '';
 	for (let i = 0; i < bytes.length; i++) {
-		const byte = bytes[i];
-		text += HEX[byte >> 4] + HEX[byte & 0xf];
+		text += HEX2[bytes[i]];
 	}
 	return text;
 };
@@ -194,7 +195,6 @@ function quote(text: string): string {
 	}
 	return last === 0 ? `"${text}"` : `${out}${text.slice(last)}"`;
 }
-const HEX_CHARS = '0123456789abcdef';
 const CNONCE_BYTES = new Uint8Array(8);
 
 /** a Digest Authorization value for `identity`, as Chrome writes one */
@@ -216,14 +216,10 @@ function digest(
 	const cnonce = hex(crypto.getRandomValues(CNONCE_BYTES));
 	const nc =
 		nonceCount >>> 0 === nonceCount
-			? HEX_CHARS[(nonceCount >>> 28) & 15] +
-				HEX_CHARS[(nonceCount >>> 24) & 15] +
-				HEX_CHARS[(nonceCount >>> 20) & 15] +
-				HEX_CHARS[(nonceCount >>> 16) & 15] +
-				HEX_CHARS[(nonceCount >>> 12) & 15] +
-				HEX_CHARS[(nonceCount >>> 8) & 15] +
-				HEX_CHARS[(nonceCount >>> 4) & 15] +
-				HEX_CHARS[nonceCount & 15]
+			? HEX2[(nonceCount >>> 24) & 0xff] +
+				HEX2[(nonceCount >>> 16) & 0xff] +
+				HEX2[(nonceCount >>> 8) & 0xff] +
+				HEX2[nonceCount & 0xff]
 			: nonceCount.toString(16).padStart(8, '0');
 	let ha1 = cachedHa1 ?? hash(`${user}:${realm}:${password}`);
 	if (algorithm.endsWith('-sess')) ha1 = hash(`${ha1}:${nonce}:${cnonce}`);

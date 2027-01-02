@@ -152,7 +152,9 @@ export function tryGetNodeVM(): NodeVMLike | null {
 }
 
 /** Fast deterministic 64-bit FNV-1a hex content hash (zero crypto/WASM overhead). */
-const HASH_HEX = '0123456789abcdef';
+const HEX2 = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 function quoteJsonStr(s: string): string {
 	for (let i = 0; i < s.length; i++) {
@@ -168,22 +170,14 @@ function hex32Pair(h1: number, h2: number): string {
 	const a = h1 >>> 0;
 	const b = h2 >>> 0;
 	return (
-		HASH_HEX[(a >>> 28) & 0xf] +
-		HASH_HEX[(a >>> 24) & 0xf] +
-		HASH_HEX[(a >>> 20) & 0xf] +
-		HASH_HEX[(a >>> 16) & 0xf] +
-		HASH_HEX[(a >>> 12) & 0xf] +
-		HASH_HEX[(a >>> 8) & 0xf] +
-		HASH_HEX[(a >>> 4) & 0xf] +
-		HASH_HEX[a & 0xf] +
-		HASH_HEX[(b >>> 28) & 0xf] +
-		HASH_HEX[(b >>> 24) & 0xf] +
-		HASH_HEX[(b >>> 20) & 0xf] +
-		HASH_HEX[(b >>> 16) & 0xf] +
-		HASH_HEX[(b >>> 12) & 0xf] +
-		HASH_HEX[(b >>> 8) & 0xf] +
-		HASH_HEX[(b >>> 4) & 0xf] +
-		HASH_HEX[b & 0xf]
+		HEX2[(a >>> 24) & 0xff] +
+		HEX2[(a >>> 16) & 0xff] +
+		HEX2[(a >>> 8) & 0xff] +
+		HEX2[a & 0xff] +
+		HEX2[(b >>> 24) & 0xff] +
+		HEX2[(b >>> 16) & 0xff] +
+		HEX2[(b >>> 8) & 0xff] +
+		HEX2[b & 0xff]
 	);
 }
 
