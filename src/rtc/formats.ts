@@ -184,16 +184,38 @@ export function parsePayloads(list: string): Payload[] {
 	const out: Payload[] = [];
 	for (const entry of list.split('|')) {
 		if (!entry) continue;
-		const parts = entry.split(',');
-		const rawClock = Number(parts[2]);
-		const rawChannels = Number(parts[3]);
+		const c1 = entry.indexOf(',');
+		if (c1 === -1) {
+			out.push({
+				pt: Number(entry),
+				name: '',
+				clock: 0,
+				channels: 1,
+				parameters: parseParameters(''),
+			});
+			continue;
+		}
+		const c2 = entry.indexOf(',', c1 + 1);
+		const c3 = c2 === -1 ? -1 : entry.indexOf(',', c2 + 1);
+		const c4 = c3 === -1 ? -1 : entry.indexOf(',', c3 + 1);
+		const pt = Number(entry.slice(0, c1));
+		const name = entry.slice(c1 + 1, c2 === -1 ? entry.length : c2);
+		const rawClock =
+			c2 === -1
+				? Number.NaN
+				: Number(entry.slice(c2 + 1, c3 === -1 ? entry.length : c3));
+		const rawChannels =
+			c3 === -1
+				? Number.NaN
+				: Number(entry.slice(c3 + 1, c4 === -1 ? entry.length : c4));
+		const fmtp = c4 === -1 ? '' : entry.slice(c4 + 1);
 		out.push({
-			pt: Number(parts[0]),
-			name: parts[1] ?? '',
+			pt,
+			name,
 			clock: Number.isFinite(rawClock) && rawClock >= 0 ? rawClock : 0,
 			channels:
 				Number.isFinite(rawChannels) && rawChannels > 0 ? rawChannels : 1,
-			parameters: parseParameters(parts.slice(4).join(',')),
+			parameters: parseParameters(fmtp),
 		});
 	}
 	return out;

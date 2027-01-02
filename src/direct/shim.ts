@@ -1929,9 +1929,12 @@ export function installDirectShim(
 			}),
 		).then((resolved) => {
 			if (state.signal.aborted) return;
-			const built = resolved
-				.map((c) => (c.descriptor ? `${c.url} ${c.descriptor}` : c.url))
-				.join(', ');
+			let built = '';
+			for (let i = 0; i < resolved.length; i++) {
+				const c = resolved[i]!;
+				const part = c.descriptor ? `${c.url} ${c.descriptor}` : c.url;
+				built = i === 0 ? part : `${built}, ${part}`;
+			}
 			if (setter) Reflect.apply(setter, el, [built]);
 			else Reflect.apply(nativeSetAttr, el, ['srcset', built]);
 		});
@@ -3055,14 +3058,35 @@ export function installDirectShim(
 	} as typeof document.open;
 
 	docProto.write = function (...args: string[]) {
-		const combined = state.writeBuf + args.join('');
+		const n = args.length;
+		let combined = state.writeBuf;
+		if (n === 1) {
+			const a0 = args[0];
+			if (a0 !== null && a0 !== undefined) combined += a0;
+		} else if (n > 1) {
+			for (let i = 0; i < n; i++) {
+				const a = args[i];
+				if (a !== null && a !== undefined) combined += a;
+			}
+		}
 		const [ready, hold] = splitIncompleteWrite(combined);
 		state.writeBuf = hold;
 		if (ready) flushWrite(this as Document, ready, false);
 	};
 
 	docProto.writeln = function (...args: string[]) {
-		const combined = state.writeBuf + args.join('') + '\n';
+		const n = args.length;
+		let combined = state.writeBuf;
+		if (n === 1) {
+			const a0 = args[0];
+			if (a0 !== null && a0 !== undefined) combined += a0;
+		} else if (n > 1) {
+			for (let i = 0; i < n; i++) {
+				const a = args[i];
+				if (a !== null && a !== undefined) combined += a;
+			}
+		}
+		combined += '\n';
 		const [ready, hold] = splitIncompleteWrite(combined);
 		state.writeBuf = hold;
 		if (ready) flushWrite(this as Document, ready, false);

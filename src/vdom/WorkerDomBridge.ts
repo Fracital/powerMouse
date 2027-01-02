@@ -3244,7 +3244,10 @@ class BridgeStorage {
 				return true;
 			},
 			ownKeys(target) {
-				return Array.from(target._map.keys());
+				const out = new Array<string>(target._map.size);
+				let i = 0;
+				for (const k of target._map.keys()) out[i++] = k;
+				return out;
 			},
 			getOwnPropertyDescriptor(target, prop) {
 				if (typeof prop === 'symbol' || prop in target) {
@@ -6218,8 +6221,12 @@ export function installWorkerDomGlobals(
 		// upgradedElements until construction finishes so attributeChangedCallback
 		// does not double-fire during _autoReflect/constructor execution (§4.13.4).
 		const observed = customElementObserved.get(el.localName);
-		const initialAttrs =
-			observed && observed.size > 0 ? Array.from(el._attrMap) : null;
+		let initialAttrs: [string, string][] | null = null;
+		if (observed && observed.size > 0) {
+			initialAttrs = new Array<[string, string]>(el._attrMap.size);
+			let i = 0;
+			for (const entry of el._attrMap) initialAttrs[i++] = entry;
+		}
 		upgradingElements.add(el);
 		try {
 			Object.setPrototypeOf(el, ctor.prototype);
@@ -14513,7 +14520,11 @@ export function installWorkerDomGlobals(
 						? frameTs
 						: perfNow();
 				nextFrameTargetMs = perfNow() + FRAME_MS;
-				const batch = Array.from(pendingRafCallbacks.values());
+				const batch = new Array<(typeof pendingRafCallbacks extends Map<number, infer V> ? V : never)>(
+					pendingRafCallbacks.size,
+				);
+				let bi = 0;
+				for (const fn of pendingRafCallbacks.values()) batch[bi++] = fn;
 				pendingRafCallbacks.clear();
 				for (let i = 0; i < batch.length; i++) {
 					if (disposed) break;

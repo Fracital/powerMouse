@@ -9721,9 +9721,12 @@ export class StompController extends EventTarget {
 	#saveDirectExtensions(): void {
 		try {
 			if (typeof localStorage === 'undefined') return;
+			const list = new Array<ExtensionInfo>(this.#directExtensions.size);
+			let li = 0;
+			for (const info of this.#directExtensions.values()) list[li++] = info;
 			localStorage.setItem(
 				storeName('direct-extensions'),
-				JSON.stringify(Array.from(this.#directExtensions.values())),
+				JSON.stringify(list),
 			);
 		} catch {
 			// Ignore storage errors in private/restricted contexts.
@@ -9793,7 +9796,10 @@ export class StompController extends EventTarget {
 		this.#loadDirectExtensions();
 		const op = (command as { op?: string }).op;
 		if (op === 'list') {
-			return Array.from(this.#directExtensions.values()) as T;
+			const list = new Array<ExtensionInfo>(this.#directExtensions.size);
+			let li = 0;
+			for (const info of this.#directExtensions.values()) list[li++] = info;
+			return list as T;
 		}
 		if (op === 'get') {
 			const id = String((command as { id?: string }).id ?? '');

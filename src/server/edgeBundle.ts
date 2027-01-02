@@ -2184,7 +2184,11 @@ export class SwEdgeBundleManager {
 
 	private flushAllWaiters(): void {
 		if (this.waiters.size === 0) return;
-		const all = Array.from(this.waiters.values());
+		const all = new Array<(typeof this.waiters extends Map<string, infer V> ? V : never)>(
+			this.waiters.size,
+		);
+		let ai = 0;
+		for (const list of this.waiters.values()) all[ai++] = list;
 		this.waiters.clear();
 		for (const list of all) {
 			for (const resolve of list) {
