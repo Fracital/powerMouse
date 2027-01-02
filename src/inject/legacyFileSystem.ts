@@ -32,7 +32,9 @@ const SANDBOXED = /:(Temporary|Persistent)$/;
 /** a toURL() of an entry under a site's directory */
 const ROUTED = /^filesystem:[^/]*\/\/[^/]*\/([^/]+)\/site-[0-9a-z]+(\/.*)?$/i;
 const EMPTY: [] = [];
-const HEX = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 type Native = (...args: any[]) => any;
 type Hook = (target: Native, that: unknown, args: unknown[]) => unknown;
@@ -69,7 +71,7 @@ function siteName(key: string): string {
 	let name = '';
 	for (let i = 0; i < key.length; i++) {
 		const code = key.charCodeAt(i);
-		name += code < 256 ? HEX[code >> 4] + HEX[code & 15] : `u${code}`;
+		name += code < 256 ? HEX_LUT[code] : `u${code}`;
 	}
 	if (name.length <= 200) return `site-${name}`;
 	// (a name has 255 bytes at most): the rest by two hashes of the key

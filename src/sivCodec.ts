@@ -60,7 +60,9 @@ function wordsOf(bytes: Uint8Array): CryptoJS.lib.WordArray {
 /** the bytes of the synthetic IV, which leads a seal, and of a block */
 const SIV_BYTES = 16;
 
-const HEX = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 const VALID_KEY_RE = /^[0-9a-f]{128}$/;
 
 /** crypto-js's AES as its modes use it: one block of four words encrypted where it stands */
@@ -80,8 +82,7 @@ export class SIVCodec extends GenericCodec {
 		crypto.getRandomValues(bytes);
 		let key = '';
 		for (let i = 0; i < 64; i++) {
-			const b = bytes[i];
-			key += HEX[b >> 4] + HEX[b & 15];
+			key += HEX_LUT[bytes[i]];
 		}
 		return key;
 	}

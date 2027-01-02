@@ -566,7 +566,9 @@ FORM_URLENCODED_SAFE[0x2d] = 1; // -
 FORM_URLENCODED_SAFE[0x2e] = 1; // .
 FORM_URLENCODED_SAFE[0x5f] = 1; // _
 
-const FORM_URLENCODED_HEX = '0123456789ABCDEF';
+const FORM_URLENCODED_PCT = new Array<string>(256);
+for (let i = 0; i < 256; i++)
+	FORM_URLENCODED_PCT[i] = `%${i.toString(16).toUpperCase().padStart(2, '0')}`;
 const formUrlEncodedEncoder = new TextEncoder();
 
 function encodeFormComponent(str: string): string {
@@ -583,7 +585,7 @@ function encodeFormComponent(str: string): string {
 			continue;
 		}
 		if (code < 128) {
-			out += `%${FORM_URLENCODED_HEX[code >> 4]}${FORM_URLENCODED_HEX[code & 0x0f]}`;
+			out += FORM_URLENCODED_PCT[code]!;
 			start = i + 1;
 			continue;
 		}
@@ -596,8 +598,7 @@ function encodeFormComponent(str: string): string {
 		}
 		const bytes = formUrlEncodedEncoder.encode(str.slice(i, end));
 		for (let j = 0; j < bytes.length; j++) {
-			const b = bytes[j]!;
-			out += `%${FORM_URLENCODED_HEX[b >> 4]}${FORM_URLENCODED_HEX[b & 0x0f]}`;
+			out += FORM_URLENCODED_PCT[bytes[j]!]!;
 		}
 		start = end;
 		i = end - 1;
