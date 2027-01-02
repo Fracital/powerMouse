@@ -2352,9 +2352,10 @@ function genericForward(
 			// answers, messages.ts Delivery: natively the document's own second
 			// use of what it has, which is no load at all)
 			const headers = new Headers(recent.headers);
-			if (!hasMark(headers.get('server-timing'), CACHED_MARKER))
+			const timing = headers.get('server-timing');
+			if (!hasMark(timing, CACHED_MARKER))
 				headers.append('server-timing', CACHED_MARKER);
-			if (!hasMark(headers.get('server-timing'), MEMORY_MARKER))
+			if (!hasMark(timing, MEMORY_MARKER))
 				headers.append('server-timing', MEMORY_MARKER);
 			return new Response(recent.body, {
 				status: recent.status,
@@ -5922,17 +5923,17 @@ function genericForward(
 		// the type an emulated service worker's answer has is the worker's to
 		// say (serviceWorkers.dispatch); a site never says it
 		if (fromNetwork) responseHeaders.delete(RESPONSE_TYPE_HEADER);
-		// a load the page's emulated service worker answered with another
-		// origin's opaque response taints a canvas that draws it
-		else if (
-			serverRequest.destination !== '' &&
-			responseHeaders.get(RESPONSE_TYPE_HEADER)?.startsWith('opaque')
-		)
-			responseHeaders.append('server-timing', OPAQUE_MARKER);
-		// (and a cors response of its own has a status the page's resource
-		// timing shows, as a cors answer from the network has: CORS_MARKER)
-		else if (responseHeaders.get(RESPONSE_TYPE_HEADER)?.startsWith('cors'))
-			responseHeaders.append('server-timing', CORS_MARKER);
+		else {
+			const resType = responseHeaders.get(RESPONSE_TYPE_HEADER);
+			// a load the page's emulated service worker answered with another
+			// origin's opaque response taints a canvas that draws it
+			if (serverRequest.destination !== '' && resType?.startsWith('opaque'))
+				responseHeaders.append('server-timing', OPAQUE_MARKER);
+			// (and a cors response of its own has a status the page's resource
+			// timing shows, as a cors answer from the network has: CORS_MARKER)
+			else if (resType?.startsWith('cors'))
+				responseHeaders.append('server-timing', CORS_MARKER);
+		}
 		const redirect =
 			isRedirectStatus(response.status) && responseHeaders.has('location');
 		// a cors response of another origin shows the page only the headers
@@ -6126,6 +6127,8 @@ function genericForward(
 		// the browser follows the redirect in proxy URL space, where every hop
 		// is same-origin and the referrer never narrows: remember what this hop
 		// sent and its site, so a chain through another origin keeps both
+		const redirectCrossOrigin =
+			redirect && crossOriginLocation(response.headers.get('location'), url);
 		if (redirect)
 			rememberRedirect(
 				hopClient,
@@ -6138,14 +6141,11 @@ function genericForward(
 					user: activated,
 					// a chain only a hint named the initiator of keeps it
 					...(!known && initiator ? { initiator: initiator.origin } : {}),
-					...(crossOrigin &&
-					(previousHop?.tainted ||
-						crossOriginLocation(response.headers.get('location'), url))
+					...(crossOrigin && (previousHop?.tainted || redirectCrossOrigin)
 						? { tainted: true }
 						: {}),
 					...(chainCrossed ? { crossed: true } : {}),
-					...(unauthorized ||
-					crossOriginLocation(response.headers.get('location'), url)
+					...(unauthorized || redirectCrossOrigin
 						? { unauthorized: true }
 						: {}),
 					...(timingDenied ? { timingDenied: true } : {}),
@@ -6283,20 +6283,21 @@ function genericForward(
 			navigation &&
 			!topLevel &&
 			(destination === 'iframe' || destination === 'frame') &&
-			crossOriginLocation(response.headers.get('location'), url)
+			redirectCrossOrigin
 		) {
 			await response.body?.cancel().catch(() => {});
+			const rawLocation = response.headers.get('location');
 			// A hop the page's policies refuse (a form's form-action, the
 			// parent's frame-src) is refused where the navigation is: the
 			// browser judges a form's submission by its document's policy in
 			// the context that submitted it, and reports it there, and the
 			// frame keeps its context, as natively
-			if (chain) {
+			if (chain && rawLocation) {
 				let refusal: string | null = null;
 				try {
 					refusal = hopRefusal(
 						chain,
-						new URL(response.headers.get('location')!, url.url),
+						new URL(rawLocation, url.url),
 						true,
 						chainStart,
 						false,
@@ -6307,10 +6308,13 @@ function genericForward(
 				if (refusal !== null) return Response.redirect(refusal, 302);
 			}
 			let to: string | null = null;
-			try {
-				to = new URL(responseHeaders.get('location')!, serverRequest.url).href;
-			} catch (error) {
-				// no URL: the redirect goes nowhere either way
+			const resolvedLoc = responseHeaders.get('location');
+			if (resolvedLoc) {
+				try {
+					to = new URL(resolvedLoc, serverRequest.url).href;
+				} catch (error) {
+					// no URL: the redirect goes nowhere either way
+				}
 			}
 			if (to !== null) {
 				rememberReturn(to, {

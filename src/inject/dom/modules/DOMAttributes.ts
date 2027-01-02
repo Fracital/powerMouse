@@ -1178,14 +1178,11 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				}
 				element.restoreAttributesOG('src');
 
-				if (
-					element.hasAttribute('src') &&
-					element.getAttribute('src') !== '' &&
-					shouldRewriteScript(element)
-				) {
-					element.setAttributeOG('src', element.getAttribute('src')!);
+				const rawSrc = element.getAttribute('src');
+				if (rawSrc !== null && rawSrc !== '' && shouldRewriteScript(element)) {
+					element.setAttributeOG('src', rawSrc);
 					const url = moduleClient.encodingParse(
-						element.getAttribute('src')!,
+						rawSrc,
 						moduleClient.baseHref,
 					);
 					// the page's own script-src refuses this external script: it
@@ -1589,9 +1586,10 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				if (attribute === 'credentialless' && element.isConnected) return;
 				element.restoreAttributesOG('src');
 
-				if (element.hasAttribute('src') && element.getAttribute('src') !== '') {
-					element.setAttributeOG('src', element.getAttribute('src')!);
-					const resource = pageURL(element.getAttribute('src')!);
+				const rawSrc = element.getAttribute('src');
+				if (rawSrc !== null && rawSrc !== '') {
+					element.setAttributeOG('src', rawSrc);
+					const resource = pageURL(rawSrc);
 					// a javascript: URL runs in the frame, which a sandbox without
 					// allow-scripts forbids: natively nothing happens, so the frame
 					// is not navigated at all
@@ -1887,20 +1885,22 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				[
 					realm.HTMLImageElement,
 					'srcset',
-					(element) =>
-						element.hasAttribute('srcset') &&
-						element.getAttribute('srcset') !== '' &&
-						(element.getAttributeOG('srcset') ??
-							element.getAttribute('srcset'))!,
+					(element) => {
+						const raw = element.getAttribute('srcset');
+						return raw !== null && raw !== ''
+							? (element.getAttributeOG('srcset') ?? raw)
+							: false;
+					},
 				],
 				[
 					realm.HTMLSourceElement,
 					'srcset',
-					(element) =>
-						element.hasAttribute('srcset') &&
-						element.getAttribute('srcset') !== '' &&
-						(element.getAttributeOG('srcset') ??
-							element.getAttribute('srcset'))!,
+					(element) => {
+						const raw = element.getAttribute('srcset');
+						return raw !== null && raw !== ''
+							? (element.getAttributeOG('srcset') ?? raw)
+							: false;
+					},
 				],
 			],
 		);
@@ -3002,15 +3002,13 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				}
 				element.restoreAttributesOG('href');
 
-				if (
-					element.hasAttribute('href') &&
-					element.getAttribute('href') !== ''
-				) {
+				const rawHref = element.getAttribute('href');
+				if (rawHref !== null && rawHref !== '') {
 					const document = documentURL();
-					element.setAttributeOG('href', element.getAttribute('href')!);
+					element.setAttributeOG('href', rawHref);
 					let url: URL;
 					try {
-						url = new URL(element.getAttribute('href')!, document.toString());
+						url = new URL(rawHref, document.toString());
 					} catch {
 						return;
 					}

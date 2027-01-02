@@ -9408,13 +9408,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			// Fallback for newly inserted block containers (e.g. Slick carousel
 			// .slick-list on nasa.gov) measured synchronously before host layout
 			// sync when syncLayout is null.
-			if (
+			const selfDisp =
 				this.isConnected &&
 				this._ownerDocument?._hasGeometryReader &&
-				BLOCK_GEOM_FALLBACK_TAGS.has(this.localName) &&
-				this.style.getPropertyValue('display') !== 'none' &&
-				this.style.getPropertyValue('display') !== 'inline'
-			) {
+				BLOCK_GEOM_FALLBACK_TAGS.has(this.localName)
+					? this.style.getPropertyValue('display')
+					: null;
+			if (selfDisp !== null && selfDisp !== 'none' && selfDisp !== 'inline') {
 				let anc: VirtualElement | null = this.parentElement;
 				let depth = 0;
 				let fallbackW = 0;
