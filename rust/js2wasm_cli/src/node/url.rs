@@ -194,17 +194,37 @@ pub fn parse_url(raw: &str, base: Option<&str>) -> Result<JsVal, String> {
 	let host = if port.is_empty() {
 		hostname.clone()
 	} else {
-		format!("{hostname}:{port}")
+		let mut out = String::with_capacity(hostname.len() + 1 + port.len());
+		out.push_str(&hostname);
+		out.push(':');
+		out.push_str(&port);
+		out
 	};
 	let origin = if protocol == "file:" || protocol == "data:" || host.is_empty() {
 		"null".to_owned()
 	} else {
-		format!("{protocol}//{host}")
+		let mut out = String::with_capacity(protocol.len() + 2 + host.len());
+		out.push_str(&protocol);
+		out.push_str("//");
+		out.push_str(&host);
+		out
 	};
 	let href = if authority.is_empty() && !rest.starts_with("//") {
-		format!("{protocol}{pathname}{search}{hash}")
+		let mut out = String::with_capacity(protocol.len() + pathname.len() + search.len() + hash.len());
+		out.push_str(&protocol);
+		out.push_str(&pathname);
+		out.push_str(&search);
+		out.push_str(&hash);
+		out
 	} else {
-		format!("{protocol}//{authority}{pathname}{search}{hash}")
+		let mut out = String::with_capacity(protocol.len() + 2 + authority.len() + pathname.len() + search.len() + hash.len());
+		out.push_str(&protocol);
+		out.push_str("//");
+		out.push_str(authority);
+		out.push_str(&pathname);
+		out.push_str(&search);
+		out.push_str(&hash);
+		out
 	};
 
 	let mut m = BTreeMap::new();

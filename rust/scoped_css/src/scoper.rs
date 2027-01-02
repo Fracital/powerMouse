@@ -1253,10 +1253,24 @@ pub fn scope_css_core(raw_css: &str, config: ScopeConfig) -> ScopeOutput {
     let clean = decode_css_escapes(&stripped, false);
     let rules = parse_stylesheet_clean(&clean);
 
-    let full_custom_prefix = format!("--{}-", config.prefix);
-    let html_sel = format!(".{}", config.html_class);
-    let html_type_sel = format!("div:where(.{})", config.html_class);
-    let body_type_sel = format!("div:where(.{})", config.body_class);
+    let mut full_custom_prefix = String::with_capacity(config.prefix.len() + 3);
+    full_custom_prefix.push_str("--");
+    full_custom_prefix.push_str(&config.prefix);
+    full_custom_prefix.push('-');
+
+    let mut html_sel = String::with_capacity(config.html_class.len() + 1);
+    html_sel.push('.');
+    html_sel.push_str(&config.html_class);
+
+    let mut html_type_sel = String::with_capacity(config.html_class.len() + 13);
+    html_type_sel.push_str("div:where(.");
+    html_type_sel.push_str(&config.html_class);
+    html_type_sel.push(')');
+
+    let mut body_type_sel = String::with_capacity(config.body_class.len() + 13);
+    body_type_sel.push_str("div:where(.");
+    body_type_sel.push_str(&config.body_class);
+    body_type_sel.push(')');
 
     let mut state = ScoperState {
         prefix: config.prefix,

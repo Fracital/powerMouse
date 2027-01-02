@@ -79,15 +79,19 @@ pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 	let host = parsed.get("hostname").as_str_lossy();
 	let port = parsed.get("port").as_str_lossy();
 	let port_num: u16 = if port.is_empty() { 80 } else { port.parse().unwrap_or(80) };
-	let path = format!(
-		"{}{}",
-		parsed.get("pathname").as_str_lossy(),
-		parsed.get("search").as_str_lossy()
-	);
+	let pathname = parsed.get("pathname").as_str_lossy();
+	let search = parsed.get("search").as_str_lossy();
 	let mut stream = TcpStream::connect((host.as_str(), port_num))
 		.map_err(|e| format!("Error: connect {host}:{port_num}: {e}"))?;
 	let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-	let req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: js2wasm\r\n\r\n");
+	let mut req = String::with_capacity(64 + method.len() + pathname.len() + search.len() + host.len());
+	req.push_str(method);
+	req.push(' ');
+	req.push_str(&pathname);
+	req.push_str(&search);
+	req.push_str(" HTTP/1.1\r\nHost: ");
+	req.push_str(&host);
+	req.push_str("\r\nConnection: close\r\nUser-Agent: js2wasm\r\n\r\n");
 	stream
 		.write_all(req.as_bytes())
 		.map_err(|e| format!("Error: write request: {e}"))?;

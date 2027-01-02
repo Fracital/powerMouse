@@ -115,11 +115,20 @@ pub fn random_uuid() -> JsVal {
 	// RFC 4122 version 4 and variant 1 bits
 	b[6] = (b[6] & 0x0f) | 0x40;
 	b[8] = (b[8] & 0x3f) | 0x80;
-	JsVal::Str(format!(
-		"{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-		b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-		b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
-	))
+	const HEX: &[u8; 16] = b"0123456789abcdef";
+	let mut buf = [0u8; 36];
+	let mut o = 0usize;
+	for (i, &byte) in b.iter().enumerate() {
+		if matches!(i, 4 | 6 | 8 | 10) {
+			buf[o] = b'-';
+			o += 1;
+		}
+		buf[o] = HEX[(byte >> 4) as usize];
+		buf[o + 1] = HEX[(byte & 0x0f) as usize];
+		o += 2;
+	}
+	// SAFETY: buf contains only ASCII hex digits and '-'.
+	JsVal::Str(unsafe { String::from_utf8_unchecked(buf.to_vec()) })
 }
 
 pub fn random_bytes(size: usize) -> Result<JsVal, String> {
