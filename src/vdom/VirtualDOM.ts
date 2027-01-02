@@ -1651,6 +1651,14 @@ export class VirtualMutationObserver {
 				'MutationObserver.observe: characterData cannot be false when characterDataOldValue is true',
 			);
 		}
+		let attributeFilter: string[] | undefined;
+		if (rawAttributeFilter) {
+			const len = rawAttributeFilter.length;
+			attributeFilter = new Array<string>(len);
+			for (let i = 0; i < len; i++) {
+				attributeFilter[i] = rawAttributeFilter[i].toLowerCase();
+			}
+		}
 		const normalized: VirtualMutationObserverInit = {
 			childList: Boolean(opts.childList),
 			attributes,
@@ -1658,9 +1666,7 @@ export class VirtualMutationObserver {
 			subtree: Boolean(opts.subtree),
 			attributeOldValue,
 			characterDataOldValue,
-			attributeFilter: rawAttributeFilter
-				? rawAttributeFilter.map((a) => a.toLowerCase())
-				: undefined,
+			attributeFilter,
 		};
 
 		if (
@@ -6465,7 +6471,13 @@ export class VirtualKeyframeEffect {
 	}
 
 	getKeyframes(): Record<string, unknown>[] {
-		return this._keyframes.map((k) => ({ ...k }));
+		const frames = this._keyframes;
+		const len = frames.length;
+		const out = new Array<Record<string, unknown>>(len);
+		for (let i = 0; i < len; i++) {
+			out[i] = { ...frames[i] };
+		}
+		return out;
 	}
 
 	setKeyframes(

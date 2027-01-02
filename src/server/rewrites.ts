@@ -9882,7 +9882,9 @@ export function registerRewrites(
 					isolated: true,
 					topLevel: request.destination === 'document',
 				});
-				isolation.forEach((value, name) => (headers[name] = value));
+				for (const [name, value] of isolation) {
+					headers[name] = value;
+				}
 			}
 			let markup = entry.markup;
 			if (entry.blob) {
