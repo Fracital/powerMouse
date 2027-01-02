@@ -217,7 +217,20 @@ function normalizeCrossOrigin(raw: string | null): string | null {
 	while (s < e && isCrossOriginWs(raw.charCodeAt(s))) s++;
 	while (e > s && isCrossOriginWs(raw.charCodeAt(e - 1))) e--;
 	if (e - s !== 15 || (raw.charCodeAt(s) | 32) !== 117) return 'anonymous';
-	return raw.slice(s, e).toLowerCase() === 'use-credentials'
+	return (raw.charCodeAt(s + 1) | 32) === 115 &&
+		(raw.charCodeAt(s + 2) | 32) === 101 &&
+		raw.charCodeAt(s + 3) === 45 &&
+		(raw.charCodeAt(s + 4) | 32) === 99 &&
+		(raw.charCodeAt(s + 5) | 32) === 114 &&
+		(raw.charCodeAt(s + 6) | 32) === 101 &&
+		(raw.charCodeAt(s + 7) | 32) === 100 &&
+		(raw.charCodeAt(s + 8) | 32) === 101 &&
+		(raw.charCodeAt(s + 9) | 32) === 110 &&
+		(raw.charCodeAt(s + 10) | 32) === 116 &&
+		(raw.charCodeAt(s + 11) | 32) === 105 &&
+		(raw.charCodeAt(s + 12) | 32) === 97 &&
+		(raw.charCodeAt(s + 13) | 32) === 108 &&
+		(raw.charCodeAt(s + 14) | 32) === 115
 		? 'use-credentials'
 		: 'anonymous';
 }

@@ -190,26 +190,31 @@ pub fn relative(from: &str, to: &str) -> String {
 	if f == t {
 		return String::new();
 	}
-	let fp: Vec<&str> = f.split('/').filter(|s| !s.is_empty()).collect();
-	let tp: Vec<&str> = t.split('/').filter(|s| !s.is_empty()).collect();
-	let mut common = 0;
-	while common < fp.len() && common < tp.len() && fp[common] == tp[common] {
-		common += 1;
-	}
-	let up = fp.len() - common;
-	let cap = up * 3 + tp[common..].iter().map(|s| s.len() + 1).sum::<usize>();
-	let mut out = String::with_capacity(cap);
+	let mut f_it = f.split('/').filter(|s| !s.is_empty());
+	let mut t_it = t.split('/').filter(|s| !s.is_empty());
+	let (up, t_first_diff) = loop {
+		match (f_it.next(), t_it.next()) {
+			(Some(a), Some(b)) if a == b => continue,
+			(Some(_), b) => break (1 + f_it.count(), b),
+			(None, b) => break (0, b),
+		}
+	};
+	let mut out = String::with_capacity(up * 3 + t.len());
 	for _ in 0..up {
 		if !out.is_empty() {
 			out.push('/');
 		}
 		out.push_str("..");
 	}
-	for seg in &tp[common..] {
+	if let Some(seg) = t_first_diff {
 		if !out.is_empty() {
 			out.push('/');
 		}
 		out.push_str(seg);
+		for seg in t_it {
+			out.push('/');
+			out.push_str(seg);
+		}
 	}
 	out
 }

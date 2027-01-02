@@ -578,18 +578,15 @@ fn registrable_site(host: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed(trimmed);
     }
     if trimmed.starts_with('.') || trimmed.contains("..") {
-        let parts: Vec<&str> = trimmed.split('.').filter(|p| !p.is_empty()).collect();
-        if parts.len() <= 2 {
+        let mut rev = trimmed.rsplit('.').filter(|p| !p.is_empty());
+        let (Some(p2), Some(p1), Some(p0)) = (rev.next(), rev.next(), rev.next()) else {
             return std::borrow::Cow::Borrowed(trimmed);
-        }
-        let p1 = parts[parts.len() - 2];
-        let p2 = parts[parts.len() - 1];
+        };
         let mut last_two = String::with_capacity(p1.len() + 1 + p2.len());
         last_two.push_str(p1);
         last_two.push('.');
         last_two.push_str(p2);
         return if is_two_label_public_suffix(&last_two) {
-            let p0 = parts[parts.len() - 3];
             let mut site = String::with_capacity(p0.len() + 1 + last_two.len());
             site.push_str(p0);
             site.push('.');

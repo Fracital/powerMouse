@@ -32,6 +32,25 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicPtr, AtomicU32};
 use std::sync::{Arc, Mutex};
 
+fn fmt_wasm_fn_sym(buf: &mut [u8; 28], mut n: usize) -> &str {
+	buf[..8].copy_from_slice(b"wasm_fn_");
+	if n == 0 {
+		buf[8] = b'0';
+		// SAFETY: buf[..9] is ASCII "wasm_fn_0".
+		return unsafe { std::str::from_utf8_unchecked(&buf[..9]) };
+	}
+	let mut pos = 28usize;
+	while n > 0 {
+		pos -= 1;
+		buf[pos] = b'0' + (n % 10) as u8;
+		n /= 10;
+	}
+	let len = 28 - pos;
+	buf.copy_within(pos..28, 8);
+	// SAFETY: buf[..8 + len] contains ASCII "wasm_fn_" followed by ASCII digits.
+	unsafe { std::str::from_utf8_unchecked(&buf[..8 + len]) }
+}
+
 pub struct ExecOutput {
 	pub exit_code: i32,
 	pub logs: Vec<String>,
@@ -574,26 +593,10 @@ pub fn compile_into_jit_with_opts(
 			.get(type_idx as usize)
 			.ok_or_else(|| format!("func {i} bad type idx {type_idx}"))?;
 		let sig = build_signature(&jit, ft);
-		let mut sym = String::with_capacity(16);
-		sym.push_str("wasm_fn_");
-		{
-			let mut n = i;
-			if n == 0 {
-				sym.push('0');
-			} else {
-				let mut buf = [0u8; 20];
-				let mut pos = 20usize;
-				while n > 0 {
-					pos -= 1;
-					buf[pos] = b'0' + (n % 10) as u8;
-					n /= 10;
-				}
-				// SAFETY: buf[pos..20] contains only ASCII digits.
-				sym.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
-			}
-		}
+		let mut sym_buf = [0u8; 28];
+		let sym = fmt_wasm_fn_sym(&mut sym_buf, i);
 		let id = jit
-			.declare_function(&sym, Linkage::Local, &sig)
+			.declare_function(sym, Linkage::Local, &sig)
 			.map_err(|e| format!("declare {sym}: {e}"))?;
 		func_ids[n_imports + i] = Some(id);
 		eager_locals.push(i);
@@ -930,14 +933,15 @@ pub fn compile_single_lazy_func_bounded(
 
 	let mut builder = build_opt_none_jit_builder()?;
 	register_common_symbols(&mut builder);
+	let mut sym_buf = [0u8; 28];
 	for &ei in &needed_eager {
-		let sym = format!("wasm_fn_{ei}");
+		let sym = fmt_wasm_fn_sym(&mut sym_buf, ei);
 		let ptr = if !lazy.eager_ptrs[ei].is_null() {
 			lazy.eager_ptrs[ei]
 		} else {
 			cached_snapshot[&ei]
 		};
-		builder.symbol(&sym, ptr);
+		builder.symbol(sym, ptr);
 	}
 	let shared_mem = SharedJitMemory::new();
 	builder.memory_provider(shared_mem.handle());
@@ -966,9 +970,9 @@ pub fn compile_single_lazy_func_bounded(
 		let type_idx = wasm.func_type_indices[ei];
 		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| format!("eager func {ei} bad type"))?;
 		let sig = build_signature(&jit, ft);
-		let sym = format!("wasm_fn_{ei}");
+		let sym = fmt_wasm_fn_sym(&mut sym_buf, ei);
 		let id = jit
-			.declare_function(&sym, Linkage::Import, &sig)
+			.declare_function(sym, Linkage::Import, &sig)
 			.map_err(|e| format!("declare eager {sym}: {e}"))?;
 		func_ids[n_imports + ei] = Some(id);
 	}
@@ -976,9 +980,9 @@ pub fn compile_single_lazy_func_bounded(
 		let type_idx = wasm.func_type_indices[l];
 		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| format!("lazy func {l} bad type"))?;
 		let sig = build_signature(&jit, ft);
-		let sym = format!("wasm_fn_{l}");
+		let sym = fmt_wasm_fn_sym(&mut sym_buf, l);
 		let id = jit
-			.declare_function(&sym, Linkage::Local, &sig)
+			.declare_function(sym, Linkage::Local, &sig)
 			.map_err(|e| format!("declare lazy {sym}: {e}"))?;
 		func_ids[n_imports + l] = Some(id);
 	}

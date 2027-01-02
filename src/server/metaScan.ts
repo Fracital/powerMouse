@@ -244,7 +244,18 @@ export function metaAttr(tag: string, name: string): string | null {
 			if (isMetaWs(c) || c === 61 || c === 62 || c === 47) break;
 			i++;
 		}
-		const attrName = tag.slice(nameStart, i).toLowerCase();
+		const nameLen = i - nameStart;
+		let isMatch = nameLen === name.length;
+		if (isMatch) {
+			for (let k = 0; k < nameLen; k++) {
+				const c = tag.charCodeAt(nameStart + k);
+				const lower = c >= 65 && c <= 90 ? c + 32 : c;
+				if (lower !== name.charCodeAt(k)) {
+					isMatch = false;
+					break;
+				}
+			}
+		}
 		while (i < len && isMetaWs(tag.charCodeAt(i))) i++;
 		let value = '';
 		if (i < len && tag.charCodeAt(i) === 61) {
@@ -256,7 +267,7 @@ export function metaAttr(tag: string, name: string): string | null {
 					i++;
 					const valStart = i;
 					while (i < len && tag.charCodeAt(i) !== q) i++;
-					value = tag.slice(valStart, i);
+					if (isMatch) value = tag.slice(valStart, i);
 					if (i < len) i++;
 				} else {
 					const valStart = i;
@@ -267,11 +278,11 @@ export function metaAttr(tag: string, name: string): string | null {
 					) {
 						i++;
 					}
-					value = tag.slice(valStart, i);
+					if (isMatch) value = tag.slice(valStart, i);
 				}
 			}
 		}
-		if (attrName === name) return value;
+		if (isMatch) return value;
 	}
 	return null;
 }

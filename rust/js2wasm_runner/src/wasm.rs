@@ -92,11 +92,21 @@ impl WasmModule {
 			*self
 				.func_type_indices
 				.get(local_idx)
-				.ok_or_else(|| format!("invalid func index {func_idx}"))?
+				.ok_or_else(|| {
+					let mut msg = String::with_capacity(29);
+					msg.push_str("invalid func index ");
+					crate::push_u64_dec(&mut msg, func_idx as u64);
+					msg
+				})?
 		};
 		self.types
 			.get(type_idx as usize)
-			.ok_or_else(|| format!("invalid type index {type_idx}"))
+			.ok_or_else(|| {
+				let mut msg = String::with_capacity(29);
+				msg.push_str("invalid type index ");
+				crate::push_u64_dec(&mut msg, type_idx as u64);
+				msg
+			})
 	}
 
 	pub fn export_func(&self, name: &str) -> Option<u32> {
@@ -140,10 +150,12 @@ impl<'a> Cursor<'a> {
 			.checked_add(len)
 			.ok_or_else(|| "cursor length overflow".to_owned())?;
 		if end > self.data.len() {
-			return Err(format!(
-				"unexpected EOF reading {len} bytes at offset {}",
-				self.pos
-			));
+			let mut msg = String::with_capacity(80);
+			msg.push_str("unexpected EOF reading ");
+			crate::push_u64_dec(&mut msg, len as u64);
+			msg.push_str(" bytes at offset ");
+			crate::push_u64_dec(&mut msg, self.pos as u64);
+			return Err(msg);
 		}
 		let slice = &self.data[self.pos..end];
 		self.pos = end;
@@ -353,7 +365,10 @@ pub fn parse_module(bytes: &[u8]) -> Result<WasmModule, String> {
 				for _ in 0..count {
 					let table_idx = sc.read_uleb128_u32()?;
 					if table_idx != 0 {
-						return Err(format!("unsupported element table index {table_idx}"));
+						let mut msg = String::with_capacity(42);
+						msg.push_str("unsupported element table index ");
+						crate::push_u64_dec(&mut msg, table_idx as u64);
+						return Err(msg);
 					}
 					let offset = sc.read_const_i32_expr()?;
 					let fn_count = sc.read_uleb128_u32()?;
@@ -393,7 +408,10 @@ pub fn parse_module(bytes: &[u8]) -> Result<WasmModule, String> {
 				for _ in 0..count {
 					let mem_idx = sc.read_uleb128_u32()?;
 					if mem_idx != 0 {
-						return Err(format!("unsupported data memory index {mem_idx}"));
+						let mut msg = String::with_capacity(40);
+						msg.push_str("unsupported data memory index ");
+						crate::push_u64_dec(&mut msg, mem_idx as u64);
+						return Err(msg);
 					}
 					let offset = sc.read_const_i32_expr()?;
 					let byte_len = sc.read_uleb128_u32()? as usize;
@@ -402,17 +420,21 @@ pub fn parse_module(bytes: &[u8]) -> Result<WasmModule, String> {
 				}
 			}
 			other => {
-				return Err(format!("unsupported wasm section id {other}"));
+				let mut msg = String::with_capacity(31);
+				msg.push_str("unsupported wasm section id ");
+				crate::push_u64_dec(&mut msg, other as u64);
+				return Err(msg);
 			}
 		}
 	}
 
 	if module.func_type_indices.len() != module.bodies.len() {
-		return Err(format!(
-			"wasm function/code count mismatch: {} vs {}",
-			module.func_type_indices.len(),
-			module.bodies.len()
-		));
+		let mut msg = String::with_capacity(79);
+		msg.push_str("wasm function/code count mismatch: ");
+		crate::push_u64_dec(&mut msg, module.func_type_indices.len() as u64);
+		msg.push_str(" vs ");
+		crate::push_u64_dec(&mut msg, module.bodies.len() as u64);
+		return Err(msg);
 	}
 
 	Ok(module)
