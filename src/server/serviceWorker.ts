@@ -3800,7 +3800,16 @@ let cachedBundleMap: Map<string, string> | null = null;
 function bundleMap(): Map<string, string> {
 	const scopePath = scopePathname();
 	let key = scopePath;
-	for (const ref of controllers.values()) key += `\0${ref.config.scope}`;
+	for (const ref of controllers.values()) {
+		key += `\0${ref.config.scope}`;
+		const assets = ref.config.assets;
+		if (assets) {
+			for (const [k] of OWN_BUNDLES) {
+				const custom = assets[k];
+				if (custom) key += `\x01${k}=${custom}`;
+			}
+		}
+	}
 	if (cachedBundleMap && key === cachedBundleKey) return cachedBundleMap;
 	const scopes = new Set([scopePath]);
 	const names = new Map<string, string>();

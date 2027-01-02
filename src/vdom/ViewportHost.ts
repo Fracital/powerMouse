@@ -3351,14 +3351,20 @@ export class ViewportHost {
 			) {
 				return;
 			}
+			const classCount = this.cosmeticPendingClasses.size;
 			const classes =
-				this.cosmeticPendingClasses.size > 0
-					? Array.from(this.cosmeticPendingClasses)
-					: [];
+				classCount === 0
+					? []
+					: classCount === 1
+						? [this.cosmeticPendingClasses.values().next().value!]
+						: Array.from(this.cosmeticPendingClasses);
+			const idCount = this.cosmeticPendingIds.size;
 			const ids =
-				this.cosmeticPendingIds.size > 0
-					? Array.from(this.cosmeticPendingIds)
-					: [];
+				idCount === 0
+					? []
+					: idCount === 1
+						? [this.cosmeticPendingIds.values().next().value!]
+						: Array.from(this.cosmeticPendingIds);
 			this.cosmeticPendingClasses.clear();
 			this.cosmeticPendingIds.clear();
 			this.onCosmeticClassIds(classes, ids);
@@ -8156,13 +8162,15 @@ export class ViewportHost {
 									// Ignore incompatible child moves.
 								}
 							} else if (cn && cn.length > 1) {
-								const existingChildren = Array.from(cn);
-								for (let i = 0; i < existingChildren.length; i++) {
+								let idx = 0;
+								while (idx < cn.length) {
+									const prevLen = cn.length;
 									try {
-										nativeSr.appendChild(existingChildren[i]);
+										nativeSr.appendChild(cn[idx]);
 									} catch {
 										// Ignore incompatible child moves.
 									}
+									if (cn.length === prevLen) idx++;
 								}
 							}
 							this.nativeShadowRoots.set(cmd.childId, nativeSr);

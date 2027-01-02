@@ -225,6 +225,14 @@ export default class FramingModule extends Module<DocumentClient> {
 							return '';
 						}
 						if (referrer.indexOf(':') === -1) return '';
+						const htmlPrefix = `${prefix}html`;
+						if (referrer.startsWith(htmlPrefix)) {
+							return parseRoutedURL(
+								referrer,
+								moduleClient.codec,
+								prefix,
+							).url.toString();
+						}
 						const url = new URL(referrer);
 						const p = url.protocol;
 						if (

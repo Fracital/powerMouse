@@ -54,6 +54,49 @@ fn rd32(mem: &[u8], at: usize) -> Option<u32> {
 	Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
+fn push_usize(out: &mut String, mut v: usize) {
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut i = 20usize;
+	while v > 0 {
+		i -= 1;
+		buf[i] = b'0' + (v % 10) as u8;
+		v /= 10;
+	}
+	// SAFETY: buf[i..20] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..20]) });
+}
+
+fn push_hex(out: &mut String, mut v: u32) {
+	const HEX: &[u8; 16] = b"0123456789abcdef";
+	out.push_str("0x");
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 8];
+	let mut i = 8usize;
+	while v > 0 {
+		i -= 1;
+		buf[i] = HEX[(v & 0xf) as usize];
+		v >>= 4;
+	}
+	// SAFETY: buf[i..8] contains only lowercase ASCII hex digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..8]) });
+}
+
+fn block_err(p: usize, msg: &str) -> String {
+	let mut s = String::with_capacity(8 + 20 + msg.len());
+	s.push_str("block ");
+	push_usize(&mut s, p);
+	s.push_str(": ");
+	s.push_str(msg);
+	s
+}
+
 pub fn heap_bounds(mem: &[u8]) -> Result<(usize, usize), String> {
 	let end = rd32(mem, HDR_HEAP_PTR).ok_or("memory too small for header")? as usize;
 	let base = match rd32(mem, HDR_HEAP_BASE) {
@@ -61,10 +104,21 @@ pub fn heap_bounds(mem: &[u8]) -> Result<(usize, usize), String> {
 		Some(b) => b as usize,
 	};
 	if base % 8 != 0 || base < STATIC_DATA_START as usize {
-		return Err(format!("bad HDR_HEAP_BASE {base}"));
+		let mut s = String::with_capacity(38);
+		s.push_str("bad HDR_HEAP_BASE ");
+		push_usize(&mut s, base);
+		return Err(s);
 	}
 	if end < base || end > mem.len() {
-		return Err(format!("HDR_HEAP_PTR {end} outside [{base}, {}]", mem.len()));
+		let mut s = String::with_capacity(86);
+		s.push_str("HDR_HEAP_PTR ");
+		push_usize(&mut s, end);
+		s.push_str(" outside [");
+		push_usize(&mut s, base);
+		s.push_str(", ");
+		push_usize(&mut s, mem.len());
+		s.push(']');
+		return Err(s);
 	}
 	Ok((base, end))
 }
@@ -83,20 +137,42 @@ pub fn walk_heap(
 	};
 	let mut p = base;
 	while p < end {
-		let word = rd32(mem, p).ok_or_else(|| format!("block {p}: header unreadable"))?;
-		let magic = rd32(mem, p + 4).ok_or_else(|| format!("block {p}: magic unreadable"))?;
+		let word = rd32(mem, p).ok_or_else(|| block_err(p, "header unreadable"))?;
+		let magic = rd32(mem, p + 4).ok_or_else(|| block_err(p, "magic unreadable"))?;
 		if magic != ALLOC_MAGIC {
-			return Err(format!("block {p}: bad magic {magic:#x}"));
+			let mut s = String::with_capacity(48);
+			s.push_str("block ");
+			push_usize(&mut s, p);
+			s.push_str(": bad magic ");
+			push_hex(&mut s, magic);
+			return Err(s);
 		}
 		let size = (word & !BLK_FLAG_MASK) as usize;
 		if size < MIN_BLOCK || size % 8 != 0 {
-			return Err(format!("block {p}: bad size {size} (word {word:#x})"));
+			let mut s = String::with_capacity(76);
+			s.push_str("block ");
+			push_usize(&mut s, p);
+			s.push_str(": bad size ");
+			push_usize(&mut s, size);
+			s.push_str(" (word ");
+			push_hex(&mut s, word);
+			s.push(')');
+			return Err(s);
 		}
 		let next = p
 			.checked_add(size)
 			.filter(|&n| n <= end)
-			.ok_or_else(|| format!("block {p}: size {size} overruns heap end {end}"))?;
-		let foot = rd32(mem, next - 8).ok_or_else(|| format!("block {p}: footer unreadable"))?;
+			.ok_or_else(|| {
+				let mut s = String::with_capacity(96);
+				s.push_str("block ");
+				push_usize(&mut s, p);
+				s.push_str(": size ");
+				push_usize(&mut s, size);
+				s.push_str(" overruns heap end ");
+				push_usize(&mut s, end);
+				s
+			})?;
+		let foot = rd32(mem, next - 8).ok_or_else(|| block_err(p, "footer unreadable"))?;
 		if (foot & !BLK_FLAG_MASK) as usize != size {
 			use std::fmt::Write as _;
 			let n = ((size.saturating_sub(8)) / 4).min(12);

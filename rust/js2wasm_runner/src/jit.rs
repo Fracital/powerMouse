@@ -309,21 +309,30 @@ const PARALLEL_JIT_MAX_THREADS: usize = 4;
 // body larger than this so transient scratch buffers do not stay pinned in RSS.
 const RESET_CTX_BODY_BYTES: usize = 32 * 1024;
 
+fn prefix_err(prefix: &str, e: impl std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(prefix.len() + 2 + 48);
+	msg.push_str(prefix);
+	msg.push_str(": ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
 fn build_opt_none_jit_builder() -> Result<JITBuilder, String> {
 	let mut flag_builder = settings::builder();
 	flag_builder
 		.set("opt_level", "none")
-		.map_err(|e| format!("set opt_level=none failed: {e}"))?;
+		.map_err(|e| prefix_err("set opt_level=none failed", e))?;
 	if !cfg!(debug_assertions) {
 		flag_builder
 			.set("enable_verifier", "false")
-			.map_err(|e| format!("set enable_verifier=false failed: {e}"))?;
+			.map_err(|e| prefix_err("set enable_verifier=false failed", e))?;
 	}
 	let isa_builder = cranelift_native::builder()
-		.map_err(|e| format!("cranelift_native::builder failed: {e}"))?;
+		.map_err(|e| prefix_err("cranelift_native::builder failed", e))?;
 	let isa = isa_builder
 		.finish(settings::Flags::new(flag_builder))
-		.map_err(|e| format!("isa finish failed: {e}"))?;
+		.map_err(|e| prefix_err("isa finish failed", e))?;
 	Ok(JITBuilder::with_isa(
 		isa,
 		cranelift_module::default_libcall_names(),
@@ -336,10 +345,10 @@ fn build_speed_jit_builder() -> Result<JITBuilder, String> {
 			&[("enable_verifier", "false")],
 			cranelift_module::default_libcall_names(),
 		)
-		.map_err(|e| format!("JITBuilder::with_flags failed: {e}"))
+		.map_err(|e| prefix_err("JITBuilder::with_flags failed", e))
 	} else {
 		JITBuilder::new(cranelift_module::default_libcall_names())
-			.map_err(|e| format!("JITBuilder::new failed: {e}"))
+			.map_err(|e| prefix_err("JITBuilder::new failed", e))
 	}
 }
 

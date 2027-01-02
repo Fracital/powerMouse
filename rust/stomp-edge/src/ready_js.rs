@@ -1650,7 +1650,23 @@ const DOM_SHIM_JS: &str = r##"(function() {
     set className(v) { B.setAttr(this.__stompNodeId, 'class', String(v)); },
     get classList() {
       const id = this.__stompNodeId;
-      const tokens = () => (B.getAttr(id, 'class') ?? '').split(/\s+/).filter(Boolean);
+      const tokens = () => {
+        const raw = B.getAttr(id, 'class');
+        if (!raw) return [];
+        const out = [];
+        let i = 0;
+        const n = raw.length;
+        while (i < n) {
+          let c = raw.charCodeAt(i);
+          if (c > 127) return raw.split(/\s+/).filter(Boolean);
+          while (i < n && c <= 32) { i++; if (i < n) { c = raw.charCodeAt(i); if (c > 127) return raw.split(/\s+/).filter(Boolean); } }
+          if (i >= n) break;
+          const start = i;
+          while (i < n && c > 32) { i++; if (i < n) { c = raw.charCodeAt(i); if (c > 127) return raw.split(/\s+/).filter(Boolean); } }
+          out.push(raw.slice(start, i));
+        }
+        return out;
+      };
       const write = (arr) => B.setAttr(id, 'class', arr.join(' '));
       return {
         add(...cs) {
@@ -2132,11 +2148,13 @@ const DOM_SHIM_JS: &str = r##"(function() {
       const snap = snapshotOwnDescriptors(obj, skip);
       prevObjSnapshots.set(obj, snap);
       if (obj instanceof NativeMap) {
-        prevMapSnapshots.set(obj, [...obj.entries()]);
+        const entries = [];
         for (const [mk, mv] of obj.entries()) {
+          entries.push([mk, mv]);
           if (mk && typeof mk === 'object') enqueue(mk);
           if (mv && typeof mv === 'object') enqueue(mv);
         }
+        prevMapSnapshots.set(obj, entries);
       } else if (obj instanceof NativeSet) {
         prevSetSnapshots.set(obj, [...obj.values()]);
         for (const sv of obj.values()) {
