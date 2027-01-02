@@ -155,7 +155,7 @@ fn parse_srcset_candidates(srcset: &str) -> Vec<(&str, Option<f32>, Option<f32>)
     let bytes = srcset.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(4);
 
     while i < len {
         while i < len && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
@@ -531,7 +531,7 @@ pub struct DiscoveredResource {
     pub is_module: bool,
 }
 
-fn parse_crossorigin_attr(attrs: &[(Cow<'_, str>, String)]) -> CrossOriginMode {
+fn parse_crossorigin_attr(attrs: &[(Cow<'_, str>, Cow<'_, str>)]) -> CrossOriginMode {
     let Some(val) = find_attr(attrs, "crossorigin") else {
         return CrossOriginMode::None;
     };
@@ -635,7 +635,7 @@ fn find_ascii_case_insensitive(haystack: &[u8], start: usize, needle: &[u8]) -> 
 }
 
 /// Parse HTML tag attributes from the slice between `<tagname` and `>`.
-fn parse_attributes<'a>(slice: &'a [u8]) -> Vec<(Cow<'a, str>, String)> {
+fn parse_attributes<'a>(slice: &'a [u8]) -> Vec<(Cow<'a, str>, Cow<'a, str>)> {
     let mut attrs = Vec::with_capacity(6);
     let mut i = 0;
     let len = slice.len();
@@ -665,7 +665,7 @@ fn parse_attributes<'a>(slice: &'a [u8]) -> Vec<(Cow<'a, str>, String)> {
         while i < len && slice[i].is_ascii_whitespace() {
             i += 1;
         }
-        let value = if i < len && slice[i] == b'=' {
+        let value: Cow<'a, str> = if i < len && slice[i] == b'=' {
             i += 1;
             while i < len && slice[i].is_ascii_whitespace() {
                 i += 1;
@@ -677,43 +677,55 @@ fn parse_attributes<'a>(slice: &'a [u8]) -> Vec<(Cow<'a, str>, String)> {
                 while i < len && slice[i] != quote {
                     i += 1;
                 }
-                let val = String::from_utf8_lossy(&slice[val_start..i]).into_owned();
+                let raw_val = &slice[val_start..i];
                 if i < len {
                     i += 1;
                 }
-                unescape_html_attr(&val).into_owned()
+                match std::str::from_utf8(raw_val) {
+                    Ok(s) => unescape_html_attr(s),
+                    Err(_) => {
+                        let val = String::from_utf8_lossy(raw_val);
+                        Cow::Owned(unescape_html_attr(&val).into_owned())
+                    }
+                }
             } else {
                 let val_start = i;
                 while i < len && !slice[i].is_ascii_whitespace() {
                     i += 1;
                 }
-                let val = String::from_utf8_lossy(&slice[val_start..i]).into_owned();
-                unescape_html_attr(&val).into_owned()
+                let raw_val = &slice[val_start..i];
+                match std::str::from_utf8(raw_val) {
+                    Ok(s) => unescape_html_attr(s),
+                    Err(_) => {
+                        let val = String::from_utf8_lossy(raw_val);
+                        Cow::Owned(unescape_html_attr(&val).into_owned())
+                    }
+                }
             }
         } else {
-            String::new()
+            Cow::Borrowed("")
         };
         attrs.push((name, value));
     }
     attrs
 }
 
-fn find_attr<'a>(attrs: &'a [(Cow<'_, str>, String)], key: &str) -> Option<&'a str> {
-    attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+fn find_attr<'a>(attrs: &'a [(Cow<'_, str>, Cow<'_, str>)], key: &str) -> Option<&'a str> {
+    attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_ref())
 }
 
 fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut i = start;
-    let mut quote: u8 = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if quote != 0 {
-            if b == quote {
-                quote = 0;
-            }
-        } else if b == b'"' || b == b'\'' {
-            quote = b;
-        } else if b == b'>' {
+        if b == b'"' || b == b'\'' {
+            let Some(off) = bytes[i + 1..].iter().position(|&c| c == b) else {
+                return None;
+            };
+            i += 1 + off + 1;
+            continue;
+        }
+        if b == b'>' {
             return Some(i);
         }
         i += 1;
@@ -807,7 +819,7 @@ pub fn discover_embedded_media_urls(html: &[u8], doc_url: &str, max_urls: usize)
         "https://www.redditstatic.com/",
         "https:\\/\\/www.redditstatic.com\\/",
     ];
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(4);
     let mut seen = HashSet::new();
     let mut pos = 0usize;
     let bytes = text.as_bytes();
@@ -864,7 +876,7 @@ pub fn discover_link_header_subresources(
     let Ok(base) = Url::parse(doc_url) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(4);
     let mut seen = HashSet::new();
 
     for (k, v) in headers {
@@ -1135,11 +1147,11 @@ pub fn discover_html_subresources_with_options(
         let attr_slice = &html[name_end..tag_end];
         i = tag_end + 1;
 
-        let mut parsed_attrs: Option<Vec<(Cow<'_, str>, String)>> = None;
+        let mut parsed_attrs: Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> = None;
         fn get_attrs<'a, 's>(
-            parsed_attrs: &'a mut Option<Vec<(Cow<'s, str>, String)>>,
+            parsed_attrs: &'a mut Option<Vec<(Cow<'s, str>, Cow<'s, str>)>>,
             attr_slice: &'s [u8],
-        ) -> &'a [(Cow<'s, str>, String)] {
+        ) -> &'a [(Cow<'s, str>, Cow<'s, str>)] {
             parsed_attrs.get_or_insert_with(|| parse_attributes(attr_slice))
         }
 
@@ -1936,7 +1948,7 @@ pub fn discover_css_subresources(
     let text = String::from_utf8_lossy(css_bytes);
     let clean = strip_css_comments(&text);
     let bytes = clean.as_bytes();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(4);
     let mut latin_fonts: Vec<DiscoveredResource> = Vec::new();
     let mut other_fonts: Vec<DiscoveredResource> = Vec::new();
     let mut seen = HashSet::new();

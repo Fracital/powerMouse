@@ -342,45 +342,43 @@ pub fn encode_request(req: &PageBundleRequest) -> Result<Vec<u8>, WireError> {
         return Err(WireError::InvalidField("cache_hash_count"));
     }
 
-    let mut payload = Vec::with_capacity(
-        64 + req.url.len() + req.method.len() + req.cache_hashes.len() * 8 + req.body.len(),
+    if req.body.len() > MAX_REQ_BYTES {
+        return Err(WireError::Oversized);
+    }
+    let mut out = Vec::with_capacity(
+        KEY_LEN + 64 + req.url.len() + req.method.len() + req.cache_hashes.len() * 8 + req.body.len(),
     );
-    payload.push(req.version);
-    payload.push(req.flags);
-    payload.extend_from_slice(&(req.url.len() as u16).to_le_bytes());
-    payload.extend_from_slice(req.url.as_bytes());
-    payload.extend_from_slice(&(req.method.len() as u16).to_le_bytes());
-    payload.extend_from_slice(req.method.as_bytes());
-    payload.extend_from_slice(&(req.headers.len() as u16).to_le_bytes());
+    out.extend_from_slice(&req.key);
+    out.push(req.version);
+    out.push(req.flags);
+    out.extend_from_slice(&(req.url.len() as u16).to_le_bytes());
+    out.extend_from_slice(req.url.as_bytes());
+    out.extend_from_slice(&(req.method.len() as u16).to_le_bytes());
+    out.extend_from_slice(req.method.as_bytes());
+    out.extend_from_slice(&(req.headers.len() as u16).to_le_bytes());
     for (k, v) in &req.headers {
         let kb = k.as_bytes();
         let vb = v.as_bytes();
         if kb.len() > u16::MAX as usize || vb.len() > u16::MAX as usize {
             return Err(WireError::InvalidField("header_len"));
         }
-        payload.extend_from_slice(&(kb.len() as u16).to_le_bytes());
-        payload.extend_from_slice(kb);
-        payload.extend_from_slice(&(vb.len() as u16).to_le_bytes());
-        payload.extend_from_slice(vb);
+        out.extend_from_slice(&(kb.len() as u16).to_le_bytes());
+        out.extend_from_slice(kb);
+        out.extend_from_slice(&(vb.len() as u16).to_le_bytes());
+        out.extend_from_slice(vb);
     }
-    payload.extend_from_slice(&(req.cache_hashes.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(req.cache_hashes.len() as u16).to_le_bytes());
     for &h in &req.cache_hashes {
-        payload.extend_from_slice(&h.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
     }
-    if req.body.len() > MAX_REQ_BYTES {
-        return Err(WireError::Oversized);
-    }
-    payload.extend_from_slice(&(req.body.len() as u32).to_le_bytes());
-    payload.extend_from_slice(&req.body);
+    out.extend_from_slice(&(req.body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&req.body);
 
-    if KEY_LEN + payload.len() > MAX_REQ_BYTES {
+    if out.len() > MAX_REQ_BYTES {
         return Err(WireError::Oversized);
     }
 
-    xor_mask_in_place(&mut payload, &req.key);
-    let mut out = Vec::with_capacity(KEY_LEN + payload.len());
-    out.extend_from_slice(&req.key);
-    out.extend_from_slice(&payload);
+    xor_mask_in_place(&mut out[KEY_LEN..], &req.key);
     Ok(out)
 }
 
