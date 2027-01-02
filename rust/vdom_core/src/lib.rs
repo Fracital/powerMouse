@@ -22708,6 +22708,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4202_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4202_4202;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4202\" data-m='n' readonly>",
+			"</div>",
+			"<script>var t='</scr'+'ipt>';while(0){break;}</script>",
+			"<style>.w4202>p::first-line{content:\"</style>\";z-index:2}</style>",
+			"<textarea>&lt;&quot;&#xD800;&#x10FFFF;&amp;&badent;</textarea>",
+			"<!-- c4202 --!> -- >",
+			"<svg><foreignObject><span>4202</span></foreignObject></svg>",
+			"<template shadowrootmode=closed><i>z</i></template>",
+			"<table cellspacing=0><tr><th>h</th></tr></table>",
+			"<p unquoted=p/q==r empty>",
+			"&#0;&#x0;&#xDC00;&#x110000;&trade;&undef;",
+			"<![CDATA[raw<4202>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"email\" value=\"&quot;x&apos;y&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
