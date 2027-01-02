@@ -27520,4 +27520,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4075_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4075_4075;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4075:modal { scrollbar-gutter: stable; text-align: start; }",
+            "@media (overflow-block: scroll) { .b4075 { background: url(\"https://cdn.example/4075.webp\"); } }",
+            "@keyframes kf4075 { 0% { mask-position: 0 0; } 100% { mask-position: 100% 100%; } }",
+            "@layer theme { .c4075::marker { content: \"\\04b0\\2a40\"; } }",
+            "/* unclosed comment 4075",
+            ".eof4075 { background: url('eof4075",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4075-{i} {{ place-items: center;")
+            } else {
+                format!("{r1} {r2} .w4075-{i} {{ resize: both; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
