@@ -751,11 +751,18 @@ export default class ServiceWorkerObjects {
 				},
 			},
 		);
-		method('paymentManager', 'enableDelegations', 1, (that, [list]) =>
-			run(that, 'enableDelegations', {
-				delegations: [...((list as Iterable<unknown>) ?? [])].map(String),
-			}),
-		);
+		method('paymentManager', 'enableDelegations', 1, (that, [list]) => {
+			let delegations: string[];
+			if (!list) {
+				delegations = [];
+			} else if (Array.isArray(list)) {
+				delegations = new Array<string>(list.length);
+				for (let i = 0; i < list.length; i++) delegations[i] = String(list[i]);
+			} else {
+				delegations = [...(list as Iterable<unknown>)].map(String);
+			}
+			return run(that, 'enableDelegations', { delegations });
+		});
 
 		const subscriptions = (list: unknown) => {
 			if (!list) return [];

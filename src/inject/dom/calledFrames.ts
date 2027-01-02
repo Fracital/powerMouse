@@ -146,6 +146,7 @@ const isText = (value: unknown, limit = MAX_URL): value is string =>
 
 /** whether two pages' URLs are of one origin (an opaque one is of none), as the host's (justCallStomp.ts) */
 function sameOrigin(a: string, b: string): boolean {
+	if (a.indexOf(':') === -1 || b.indexOf(':') === -1) return false;
 	const fastA = fastCanonicalOrigin(a);
 	if (fastA !== null) {
 		if (a === b) return true;
@@ -313,13 +314,16 @@ export function calledFrames(
 	};
 	/** the call page a navigation with `referrer` is called from: its document's origin */
 	const pageFor = (referrer: string) => {
-		const fast = fastCanonicalOrigin(referrer);
-		if (fast !== null) return origins.includes(fast) ? pageOn(fast) : kidPage;
-		try {
-			const at = new URL(referrer).origin;
-			if (origins.includes(at)) return pageOn(at);
-		} catch (error) {
-			// no referrer: this document's
+		if (referrer.indexOf(':') !== -1) {
+			const fast = fastCanonicalOrigin(referrer);
+			if (fast !== null)
+				return origins.includes(fast) ? pageOn(fast) : kidPage;
+			try {
+				const at = new URL(referrer).origin;
+				if (origins.includes(at)) return pageOn(at);
+			} catch (error) {
+				// no referrer: this document's
+			}
 		}
 		return kidPage;
 	};

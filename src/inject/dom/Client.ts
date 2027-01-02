@@ -2552,6 +2552,7 @@ export default class DocumentClient extends Client {
 		// named as Chrome names a refused navigation
 		const named = refusalNamed(host);
 		if (named !== null) {
+			if (named.indexOf(':') === -1) return null;
 			let url: URL;
 			try {
 				url = new URL(named);

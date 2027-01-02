@@ -201,13 +201,16 @@ export function xmlProlog(
 			'text/xml',
 		);
 		const XSL = 'http://www.w3.org/1999/XSL/Transform';
-		for (const name of XSL_TAGS)
-			for (const element of Array.from(
-				sheet.getElementsByTagNameNS(XSL, name),
-			)) {
+		for (const name of XSL_TAGS) {
+			const matched = sheet.getElementsByTagNameNS(XSL, name);
+			const elements = new Array<Element>(matched.length);
+			for (let i = 0; i < matched.length; i++) elements[i] = matched[i];
+			for (let i = 0; i < elements.length; i++) {
+				const element = elements[i];
 				const target = element.getAttribute('href');
 				if (target !== null) element.setAttribute('href', route(target));
 			}
+		}
 		const processor = new client.global.XSLTProcessor();
 		processor.importStylesheet(sheet);
 		const output = processor.transformToDocument(parsed)?.documentElement;
@@ -254,9 +257,11 @@ export function loadXML(client: DocumentClient, markup: string, mime: string) {
 		// document.title only follows an SVG <title> that is inserted under
 		// the connected root). Its attributes are set again, through the
 		// hooks, and the shell's scripts give way to the page's children.
-		for (const attribute of Array.from(
-			Reflect.apply(nativeAttributes, live, []) as NamedNodeMap,
-		))
+		const liveAttrs = Reflect.apply(nativeAttributes, live, []) as NamedNodeMap;
+		const attrsCopy = new Array<Attr>(liveAttrs.length);
+		for (let i = 0; i < liveAttrs.length; i++) attrsCopy[i] = liveAttrs[i];
+		for (let i = 0; i < attrsCopy.length; i++) {
+			const attribute = attrsCopy[i];
 			if (attribute.namespaceURI)
 				live.setAttributeNS(
 					attribute.namespaceURI,
@@ -264,6 +269,7 @@ export function loadXML(client: DocumentClient, markup: string, mime: string) {
 					attribute.value,
 				);
 			else live.setAttribute(attribute.name, attribute.value);
+		}
 		while (live.firstChild) live.removeChild(live.firstChild);
 		const clone = cloneRawNode(root, page, true);
 		setGlobalParsingState(global);

@@ -105,15 +105,15 @@ function attributesOf(element: Element): [string | null, string, string][] {
 			? (Reflect.apply(nativeGetAttributeNS, element, [null, name]) as
 					string | null)
 			: null;
-		if (value === null)
-			return Array.from(
-				Reflect.apply(nativeAttributes, element, []) as NamedNodeMap,
-				(attribute) => [
-					attribute.namespaceURI,
-					attribute.name,
-					attribute.value,
-				],
-			);
+		if (value === null) {
+			const attrs = Reflect.apply(nativeAttributes, element, []) as NamedNodeMap;
+			const copy = new Array<[string | null, string, string]>(attrs.length);
+			for (let k = 0; k < attrs.length; k++) {
+				const attribute = attrs[k];
+				copy[k] = [attribute.namespaceURI, attribute.name, attribute.value];
+			}
+			return copy;
+		}
 		out.push([null, name, value]);
 	}
 	return out;
@@ -378,7 +378,10 @@ export function parseHTMLFragmentIn(
 	const parent = isHTMLTemplate(holder)
 		? Reflect.apply(nativeTemplateContent, holder, [])
 		: holder;
-	return [...(Reflect.apply(nativeChildNodes, parent, []) as NodeList)];
+	const childNodes = Reflect.apply(nativeChildNodes, parent, []) as NodeList;
+	const copy = new Array<Node>(childNodes.length);
+	for (let i = 0; i < childNodes.length; i++) copy[i] = childNodes[i];
+	return copy;
 }
 
 const nativeParentNode = Reflect.getOwnPropertyDescriptor(
@@ -418,10 +421,14 @@ export function releaseMarkup(root: Node | null | undefined): void {
 		const type = Reflect.apply(nativeNodeType, root, []) as number;
 		const query = nativeQuerySelectorAll[type];
 		if (!query) return;
-		const nodes: Element[] = [
-			...(Reflect.apply(query, root, ['source, img, template']) as Element[]),
-		];
-		if (type === 1) nodes.push(root as Element);
+		const list = Reflect.apply(query, root, [
+			'source, img, template',
+		]) as NodeListOf<Element>;
+		const nodes = new Array<Element>(
+			type === 1 ? list.length + 1 : list.length,
+		);
+		for (let i = 0; i < list.length; i++) nodes[i] = list[i];
+		if (type === 1) nodes[list.length] = root as Element;
 		for (const node of nodes) {
 			const name = Reflect.apply(nativeLocalName, node, []);
 			// an HTML template's content only: one of another namespace has none

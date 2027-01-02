@@ -267,9 +267,14 @@ export function unwrapNoscript(root: Element) {
 	) as NodeListOf<Element>;
 	for (let i = 0; i < noscripts.length; i++) {
 		const element = noscripts[i];
-		Reflect.apply(nativeReplaceWith, element, [
-			...(Reflect.apply(nativeChildNodes, element, EMPTY) as NodeList),
-		]);
+		const children = Reflect.apply(
+			nativeChildNodes,
+			element,
+			EMPTY,
+		) as NodeList;
+		const copy = new Array<Node>(children.length);
+		for (let j = 0; j < children.length; j++) copy[j] = children[j];
+		Reflect.apply(nativeReplaceWith, element, copy);
 	}
 }
 
@@ -287,12 +292,12 @@ const nativeRemoveAttribute = Element.prototype.removeAttribute;
  * javascript: URL (a link's href, an animation's `to` or `values`).
  */
 export function stripScripts(root: Element) {
-	const elements = [
-		root,
-		...(Reflect.apply(nativeQuerySelectorAll, root, [
-			'*',
-		]) as Iterable<Element>),
-	];
+	const matched = Reflect.apply(nativeQuerySelectorAll, root, [
+		'*',
+	]) as NodeListOf<Element>;
+	const elements = new Array<Element>(matched.length + 1);
+	elements[0] = root;
+	for (let i = 0; i < matched.length; i++) elements[i + 1] = matched[i];
 	for (const element of elements) {
 		const tag = element.localName;
 		if (

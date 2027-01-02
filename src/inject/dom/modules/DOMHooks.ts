@@ -2461,7 +2461,10 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 							: null;
 			if (!native) return [];
 			try {
-				return [...(Reflect.apply(native, root, ['*']) as NodeListOf<Element>)];
+				const list = Reflect.apply(native, root, ['*']) as NodeListOf<Element>;
+				const out = new Array<Element>(list.length);
+				for (let i = 0; i < list.length; i++) out[i] = list[i];
+				return out;
 			} catch (error) {
 				return [];
 			}
