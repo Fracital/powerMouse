@@ -585,9 +585,10 @@ export default class ResourceTimingModule extends Module<Client> {
 				try {
 					const answer = this.askKeptLoads(urls);
 					if (Array.isArray(answer))
-						urls.forEach((url, index) => {
+						for (let index = 0; index < urls.length; index++) {
+							const url = urls[index];
 							const notes: unknown = answer[index];
-							if (!Array.isArray(notes)) return;
+							if (!Array.isArray(notes)) continue;
 							const existing = keptNotes.get(url);
 							let have: Set<number> | null = null;
 							if (existing?.length) {
@@ -598,7 +599,7 @@ export default class ResourceTimingModule extends Module<Client> {
 							for (const note of notes)
 								if (Array.isArray(note) && (!have || !have.has(note[0])))
 									noteKept(url, [Number(note[0]), note[1] as Delivery]);
-						});
+						}
 				} catch (error) {
 					// no answer in time
 				}

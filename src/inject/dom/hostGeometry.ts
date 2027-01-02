@@ -224,11 +224,12 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 		}
 		return native + value;
 	};
-	found.forEach((entry, member) => {
-		if (!entry?.[1].get) return;
+	for (let member = 0; member < found.length; member++) {
+		const entry = found[member];
+		if (!entry?.[1].get) continue;
 		Reflect.defineProperty(entry[0], MEMBERS[member], {
 			...entry[1],
 			get: proxyModule.wrapFunction(entry[1].get, body),
 		});
-	});
+	}
 }

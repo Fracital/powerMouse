@@ -2548,10 +2548,11 @@ export class Connection {
 						// flows; with a direction named for it, it numbers the
 						// section now.
 						const fields: Record<string, string> = { op: 'remote_offer', sdp };
-						described.medias.forEach((media, at) => {
+						for (let at = 0; at < described.medias.length; at++) {
+							const media = described.medias[at];
 							if (media.kind === 'audio' || media.kind === 'video')
 								fields[`dir${at}`] = 'sendrecv';
-						});
+						}
 						result = this.#control(fields);
 					} else result = this.#control({ op: 'answer', sdp });
 					if (result.error) {
@@ -2563,9 +2564,10 @@ export class Connection {
 						this.#pendingAnswer = parseSdp(result.sdp ?? '');
 						// the answer mirrors what the stack was not shown
 						this.#pendingAnswer.ungrouped = !shaped.grouped;
-						this.#pendingAnswer.medias.forEach((media, index) => {
+						for (let index = 0; index < this.#pendingAnswer.medias.length; index++) {
+							const media = this.#pendingAnswer.medias[index];
 							media.protocol = shaped.protocols[index] ?? media.protocol;
-						});
+						}
 						this.#takeMids(result.mids, described);
 						// what the next offer of this side states: the
 						// transceiver's own direction, not what was taken here

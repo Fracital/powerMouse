@@ -1495,13 +1495,14 @@ export default class WebRTCStack {
 					);
 				slot.transaction = null;
 				if (encodings) {
-					encodings.forEach((encoding, at) => {
+					for (let at = 0; at < encodings.length; at++) {
+						const encoding = encodings[at];
 						slot.encodings[slot.encodings.indexOf(shown[at])] = encodingOf(
 							encoding as Record<string, unknown>,
 							slot.kind === 'video',
 							shown[at].rid as string | undefined,
 						);
-					});
+					}
 					sendEncoding(slot);
 				}
 				return RealmPromise.resolve(undefined);

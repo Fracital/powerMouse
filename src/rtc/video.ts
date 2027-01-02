@@ -423,7 +423,8 @@ export class VideoSender {
 			this.#layers = named.map((limits) => new Layer(limits));
 			return;
 		}
-		named.forEach((limits, at) => {
+		for (let at = 0; at < named.length; at++) {
+			const limits = named[at];
 			const layer = this.#layers[at];
 			const old = layer.limits;
 			layer.limits = limits;
@@ -434,7 +435,7 @@ export class VideoSender {
 			)
 				layer.keyframe = true;
 			// (a new mode makes a new encoder: `made` names its layers)
-		});
+		}
 		this.#share();
 		for (const layer of this.#layers) this.#retune(layer, true);
 	}
@@ -588,10 +589,11 @@ export class VideoSender {
 			enabled++;
 		}
 		let left = budget - least;
-		layers.forEach((layer, at) => {
+		for (let at = 0; at < layers.length; at++) {
+			const layer = layers[at];
 			if (at >= enabled) {
 				layer.target = 0;
-				return;
+				continue;
 			}
 			const [, , most, target, floor] = formats[at];
 			const cap = layer.limits.maxBitrate
@@ -604,7 +606,7 @@ export class VideoSender {
 			const extra = Math.min(want, Math.max(0, left));
 			left -= extra;
 			layer.target = floor + extra;
-		});
+		}
 		for (const layer of this.#layers)
 			if (!layers.includes(layer)) layer.target = 0;
 	}

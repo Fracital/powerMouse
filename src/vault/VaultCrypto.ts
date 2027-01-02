@@ -1827,7 +1827,10 @@ export function generatePassphrase(
 		const idx = nextRandomInt(rngBuf, rngCursor, chosen.length);
 		chosen[idx] = `${chosen[idx]}${nextRandomInt(rngBuf, rngCursor, 10)}`;
 	}
-	return chosen.join(separator);
+	if (!chosen.length) return '';
+	let out = chosen[0];
+	for (let i = 1; i < chosen.length; i++) out += separator + chosen[i];
+	return out;
 }
 
 export function evaluatePasswordStrength(password: string): {
