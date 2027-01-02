@@ -271,8 +271,28 @@ export class VirtualCSSStyleDeclaration {
 						(raw.charCodeAt(rLen - 2) | 32) === 110 &&
 						(raw.charCodeAt(rLen - 1) | 32) === 116
 					) {
-						const val = raw.slice(0, -10).trim();
-						target.setProperty(kebab, val, 'important');
+						let end = rLen - 10;
+						while (end > 0) {
+							const c = raw.charCodeAt(end - 1);
+							if (
+								c === 32 ||
+								(c >= 9 && c <= 13) ||
+								c === 160 ||
+								c === 0xfeff ||
+								(c >= 0x2000 && c <= 0x200a) ||
+								c === 0x1680 ||
+								c === 0x2028 ||
+								c === 0x2029 ||
+								c === 0x202f ||
+								c === 0x205f ||
+								c === 0x3000
+							) {
+								end--;
+							} else {
+								break;
+							}
+						}
+						target.setProperty(kebab, raw.slice(0, end), 'important');
 					} else {
 						target.setProperty(kebab, raw);
 					}

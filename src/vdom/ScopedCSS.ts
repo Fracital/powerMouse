@@ -7700,7 +7700,28 @@ function parseCustomPropDeclaration(raw: string, out: CSSDeclaration[]): void {
 			(value.charCodeAt(vLen - 2) | 32) === 110
 		) {
 			important = true;
-			value = value.slice(0, -10).trim();
+			let end = vLen - 10;
+			while (end > 0) {
+				const c = value.charCodeAt(end - 1);
+				if (
+					c === 32 ||
+					(c >= 9 && c <= 13) ||
+					c === 160 ||
+					c === 0xfeff ||
+					(c >= 0x2000 && c <= 0x200a) ||
+					c === 0x1680 ||
+					c === 0x2028 ||
+					c === 0x2029 ||
+					c === 0x202f ||
+					c === 0x205f ||
+					c === 0x3000
+				) {
+					end--;
+				} else {
+					break;
+				}
+			}
+			value = value.slice(0, end);
 		} else {
 			const bang = value.lastIndexOf('!');
 			if (bang >= 0) {
