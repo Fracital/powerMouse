@@ -62,11 +62,24 @@ export function allowApartAgent(token: string, script: string) {
 		!isApartToken(token)
 	)
 		return;
-	try {
-		const url = new URL(script);
-		if (url.origin !== location.origin) return;
-	} catch (error) {
-		return;
+	const origin = location.origin;
+	const originLen = origin.length;
+	let sameOrigin = false;
+	if (origin !== 'null' && script.startsWith(origin)) {
+		if (script.length === originLen) {
+			sameOrigin = true;
+		} else {
+			const boundary = script.charCodeAt(originLen);
+			sameOrigin = boundary === 47 || boundary === 63 || boundary === 35;
+		}
+	}
+	if (!sameOrigin) {
+		if (!script.includes(':')) return;
+		try {
+			if (new URL(script).origin !== origin) return;
+		} catch (error) {
+			return;
+		}
 	}
 	tokens.delete(token);
 	if (tokens.size >= KEPT) tokens.delete(tokens.keys().next().value!);
