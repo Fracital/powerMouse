@@ -365,6 +365,7 @@ export function policyAllowsSelf(
 function sameOriginItem(item: string, origin: string): boolean {
 	const fast = fastCanonicalOrigin(item);
 	if (fast !== null) return fast === origin;
+	if (item.indexOf(':') === -1) return false;
 	try {
 		return new URL(item).origin === origin;
 	} catch (error) {
@@ -560,7 +561,7 @@ export function allowDelegates(
 				if (delegates === 'none') delegates = 'self';
 			} else if (item === "'src'") {
 				if (src !== null) origins.push(src);
-			} else if (item !== "'none'")
+			} else if (item !== "'none'" && item.indexOf(':') !== -1)
 				try {
 					origins.push(new URL(item).origin);
 				} catch (error) {

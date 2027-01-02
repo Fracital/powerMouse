@@ -349,6 +349,7 @@ export function parseNestedMark(mark: string): {
 			}
 		}
 	} else {
+		if (mark.indexOf(':') === -1) return null;
 		try {
 			const url = new URL(mark);
 			top = url.origin;
@@ -389,6 +390,7 @@ export function parseNestedMark(mark: string): {
 				text.indexOf('%') === -1 ? text : decodeURIComponent(text);
 			const fast = fastCanonicalOrigin(decoded);
 			if (fast !== null) return fast;
+			if (decoded.indexOf(':') === -1) return null;
 			const { origin } = new URL(decoded);
 			return origin === 'null' ? null : origin;
 		} catch (error) {

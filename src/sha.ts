@@ -214,23 +214,20 @@ export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 
 const INV32 = 1 / 0x100000000;
 
+const SHA384_IV = new Uint32Array([
+	0xcbbb9d5d, 0xc1059ed8, 0x629a292a, 0x367cd507, 0x9159015a, 0x3070dd17,
+	0x152fecd8, 0xf70e5939, 0x67332667, 0xffc00b31, 0x8eb44a87, 0x68581511,
+	0xdb0c2e0d, 0x64f98fa7, 0x47b5481d, 0xbefa4fa4,
+]);
+const SHA512_IV = new Uint32Array([
+	0x6a09e667, 0xf3bcc908, 0xbb67ae85, 0x84caa73b, 0x3c6ef372, 0xfe94f82b,
+	0xa54ff53a, 0x5f1d36f1, 0x510e527f, 0xade682d1, 0x9b05688c, 0x2b3e6c1f,
+	0x1f83d9ab, 0xfb41bd6b, 0x5be0cd19, 0x137e2179,
+]);
+
 /** SHA-512 (or SHA-384, `short`) over 32-bit scalar halves with branchless float64 carry */
 function sha512(bytes: Uint8Array, short: boolean): string {
-	const h = Uint32Array.from(
-		short
-			? [
-					0xcbbb9d5d, 0xc1059ed8, 0x629a292a, 0x367cd507, 0x9159015a,
-					0x3070dd17, 0x152fecd8, 0xf70e5939, 0x67332667, 0xffc00b31,
-					0x8eb44a87, 0x68581511, 0xdb0c2e0d, 0x64f98fa7, 0x47b5481d,
-					0xbefa4fa4,
-				]
-			: [
-					0x6a09e667, 0xf3bcc908, 0xbb67ae85, 0x84caa73b, 0x3c6ef372,
-					0xfe94f82b, 0xa54ff53a, 0x5f1d36f1, 0x510e527f, 0xade682d1,
-					0x9b05688c, 0x2b3e6c1f, 0x1f83d9ab, 0xfb41bd6b, 0x5be0cd19,
-					0x137e2179,
-				],
-	);
+	const h = new Uint32Array(short ? SHA384_IV : SHA512_IV);
 	const dataLen = bytes.length;
 	const fullBytes = dataLen & ~127;
 	const rem = dataLen - fullBytes;
