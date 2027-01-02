@@ -2803,7 +2803,17 @@ pub unsafe extern "C" fn host_vdom_get_attr(
 	let Some(cb) = cb else {
 		return 0;
 	};
-	let key = unsafe { read_mem_slice(vmctx, k_ptr, k_len) }.to_vec();
+	let raw_key = unsafe { read_mem_slice(vmctx, k_ptr, k_len) };
+	let mut stack_key = [0u8; 64];
+	let key_owned;
+	let key: &[u8] = if raw_key.len() <= stack_key.len() {
+		let n = raw_key.len();
+		stack_key[..n].copy_from_slice(raw_key);
+		&stack_key[..n]
+	} else {
+		key_owned = raw_key.to_vec();
+		&key_owned
+	};
 	let Some((dst, cap)) = (unsafe { writable_mem_slice(vmctx, out_ptr, max_len as usize) }) else {
 		return 0;
 	};

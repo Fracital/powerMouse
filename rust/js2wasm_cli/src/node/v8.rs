@@ -48,10 +48,12 @@ pub fn get_heap_space_statistics() -> JsVal {
 const MAGIC: &[u8; 4] = b"J2WS";
 
 pub fn serialize(val: &JsVal) -> Vec<u8> {
-	let json = serde_json::to_vec(&val.to_json()).unwrap_or_else(|_| b"null".to_vec());
-	let mut out = Vec::with_capacity(4 + json.len());
+	let mut out = Vec::with_capacity(64);
 	out.extend_from_slice(MAGIC);
-	out.extend_from_slice(&json);
+	if serde_json::to_writer(&mut out, &val.to_json()).is_err() {
+		out.truncate(4);
+		out.extend_from_slice(b"null");
+	}
 	out
 }
 
