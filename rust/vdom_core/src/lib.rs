@@ -22552,6 +22552,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4178_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4178_4178;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><nav><a>w4178</a></nav></header><template shadowrootmode=\"open\"><slot name=\"s4178\"></slot></template></article>",
+			"<code data-m4178=\"&#xD83D;&#xDE1C;&#xFF00;&amp;&lt;&gt;&quot;&apos;\" data-n4178=\"\u{05d0}\u{2b60}\u{1f63a}\">4178</code>",
+			"<search><form role=\"search\"><input type=\"search\" value=\"w4178\"/></form></search>",
+			"<svg><g opacity=\"0.5\"><ellipse cx=\"10\" cy=\"10\" rx=\"8\" ry=\"4\"/></g></svg>",
+			"<script>const r4178=\"</script><style></style>\";</script><style>code{content:\"</style>\"}</style>",
+			"<dialog open><button>close</button></dialog><title>t4178</title>",
+			"<input type=\"search\" value=\"open&#x4178",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
