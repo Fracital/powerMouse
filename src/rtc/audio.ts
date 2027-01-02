@@ -1008,12 +1008,23 @@ function toneSamples(
 	const high = COLUMNS[Number(key[1])];
 	const a = 10 ** ((-9.2 - volume) / 20);
 	const b = 10 ** ((-6.2 - volume) / 20);
+	const wLow = (2 * Math.PI * low) / 48000;
+	const wHigh = (2 * Math.PI * high) / 48000;
+	const kLow = 2 * Math.cos(wLow);
+	const kHigh = 2 * Math.cos(wHigh);
+	let s0Low = a * Math.sin(wLow * (from - 1));
+	let s1Low = a * Math.sin(wLow * from);
+	let s0High = b * Math.sin(wHigh * (from - 1));
+	let s1High = b * Math.sin(wHigh * from);
 	const out = new Float32Array(frames);
 	for (let at = 0; at < frames; at++) {
-		const t = (from + at) / 48000;
-		out[at] =
-			a * Math.sin(2 * Math.PI * low * t) +
-			b * Math.sin(2 * Math.PI * high * t);
+		out[at] = s1Low + s1High;
+		const nextLow = kLow * s1Low - s0Low;
+		s0Low = s1Low;
+		s1Low = nextLow;
+		const nextHigh = kHigh * s1High - s0High;
+		s0High = s1High;
+		s1High = nextHigh;
 	}
 	return out;
 }
@@ -1998,12 +2009,38 @@ export class AudioReceiver {
 			for (let channel = 0; channel < channels; channel++)
 				out[channel] = new Float32Array(frames);
 		}
-		for (let at = 0; at < frames; at++) {
-			const gain = Math.max(0, 1 - step * (expansion.made + at));
-			const from = (expansion.at + at) % lag;
-			for (let channel = 0; channel < channels; channel++)
-				out[channel][at] =
-					gain * expansion.period[Math.min(channel, 1)][skip + from];
+		let from = expansion.at % lag;
+		let gain = 1 - step * expansion.made;
+		if (channels === 2) {
+			const p0 = expansion.period[0];
+			const p1 = expansion.period[1];
+			const o0 = out[0];
+			const o1 = out[1];
+			for (let at = 0; at < frames; at++) {
+				const g = gain > 0 ? gain : 0;
+				const idx = skip + from;
+				o0[at] = g * p0[idx];
+				o1[at] = g * p1[idx];
+				gain -= step;
+				if (++from === lag) from = 0;
+			}
+		} else if (channels === 1) {
+			const p0 = expansion.period[0];
+			const o0 = out[0];
+			for (let at = 0; at < frames; at++) {
+				o0[at] = (gain > 0 ? gain : 0) * p0[skip + from];
+				gain -= step;
+				if (++from === lag) from = 0;
+			}
+		} else {
+			for (let at = 0; at < frames; at++) {
+				const g = gain > 0 ? gain : 0;
+				const idx = skip + from;
+				for (let channel = 0; channel < channels; channel++)
+					out[channel][at] = g * expansion.period[channel < 1 ? channel : 1][idx];
+				gain -= step;
+				if (++from === lag) from = 0;
+			}
 		}
 		expansion.at = (expansion.at + frames) % lag;
 		expansion.made += frames;

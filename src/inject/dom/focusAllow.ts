@@ -159,7 +159,11 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 	}
 	const directive = `${FOCUS_FEATURE} ${keptStr}`;
 	if (!base) return directive;
-	if (base.indexOf(FOCUS_FEATURE) === -1)
+	if (
+		base.length < FOCUS_FEATURE.length ||
+		(base.indexOf(FOCUS_FEATURE) === -1 &&
+			base.toLowerCase().indexOf(FOCUS_FEATURE) === -1)
+	)
 		return `${base.trim() ? `${base}; ` : ''}${directive}`;
 	const directives = base.split(';');
 	const featLen = FOCUS_FEATURE.length;
@@ -167,8 +171,10 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 	for (let i = 0; i < directives.length; i++) {
 		const trimmed = directives[i].trim();
 		if (
-			trimmed.startsWith(FOCUS_FEATURE) &&
-			(trimmed.length === featLen || SPACE.test(trimmed[featLen]))
+			trimmed.length >= featLen &&
+			(trimmed.length === featLen || SPACE.test(trimmed[featLen])) &&
+			(trimmed.startsWith(FOCUS_FEATURE) ||
+				trimmed.slice(0, featLen).toLowerCase() === FOCUS_FEATURE)
 		) {
 			at = i;
 			break;
