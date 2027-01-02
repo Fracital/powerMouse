@@ -629,9 +629,18 @@ export async function authenticate<R extends Answered>(
 			sent.realm === challenge.realm
 		) {
 			// a nonce that went stale: the same credentials, the new nonce
+			const stale =
+				challenge.scheme === 'digest'
+					? challenge.params.get('stale')
+					: undefined;
 			if (
-				challenge.scheme === 'digest' &&
-				challenge.params.get('stale')?.toLowerCase() === 'true'
+				stale !== undefined &&
+				stale.length === 4 &&
+				(stale === 'true' ||
+					((stale.charCodeAt(0) | 32) === 116 &&
+						(stale.charCodeAt(1) | 32) === 114 &&
+						(stale.charCodeAt(2) | 32) === 117 &&
+						(stale.charCodeAt(3) | 32) === 101))
 			) {
 				if (sent.ahead) {
 					const at = find(url.origin, challenge.realm, 'digest');

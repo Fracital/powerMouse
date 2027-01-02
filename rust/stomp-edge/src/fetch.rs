@@ -290,24 +290,53 @@ fn remaining_timeout(base: Duration, deadline: Option<Instant>) -> Result<Durati
     Ok(base.min(dl.saturating_duration_since(now)))
 }
 
+#[inline]
+fn contains_ci(haystack: &str, needle: &[u8]) -> bool {
+    let h = haystack.as_bytes();
+    let nlen = needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if nlen > h.len() {
+        return false;
+    }
+    let end = h.len() - nlen;
+    let n0 = needle[0];
+    let mut i = 0usize;
+    while i <= end {
+        if h[i].to_ascii_lowercase() == n0 {
+            let mut matched = true;
+            for j in 1..nlen {
+                if h[i + j].to_ascii_lowercase() != needle[j] {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn is_stale_conn_error(err: &FetchError) -> bool {
     match err {
         FetchError::ProtocolError(s) => {
-            let l = s.to_ascii_lowercase();
-            l.contains("empty response")
-                || l.contains("close_notify")
-                || l.contains("unexpectedeof")
-                || l.contains("unexpected eof")
-                || l.contains("connection reset")
-                || l.contains("broken pipe")
-                || l.contains("connection aborted")
+            contains_ci(s, b"empty response")
+                || contains_ci(s, b"close_notify")
+                || contains_ci(s, b"unexpectedeof")
+                || contains_ci(s, b"unexpected eof")
+                || contains_ci(s, b"connection reset")
+                || contains_ci(s, b"broken pipe")
+                || contains_ci(s, b"connection aborted")
         }
         FetchError::ConnectFailed(s) => {
-            let l = s.to_ascii_lowercase();
-            l.contains("broken pipe")
-                || l.contains("connection reset")
-                || l.contains("connection aborted")
-                || l.contains("eof")
+            contains_ci(s, b"broken pipe")
+                || contains_ci(s, b"connection reset")
+                || contains_ci(s, b"connection aborted")
+                || contains_ci(s, b"eof")
         }
         _ => false,
     }
@@ -347,6 +376,24 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 }
 
 fn parse_hms(s: &str) -> Option<(i64, i64, i64)> {
+    let b = s.as_bytes();
+    if b.len() == 8 && b[2] == b':' && b[5] == b':' {
+        let h0 = b[0].wrapping_sub(b'0');
+        let h1 = b[1].wrapping_sub(b'0');
+        let m0 = b[3].wrapping_sub(b'0');
+        let m1 = b[4].wrapping_sub(b'0');
+        let s0 = b[6].wrapping_sub(b'0');
+        let s1 = b[7].wrapping_sub(b'0');
+        if h0 < 10 && h1 < 10 && m0 < 10 && m1 < 10 && s0 < 10 && s1 < 10 {
+            let hh = (h0 * 10 + h1) as i64;
+            let mm = (m0 * 10 + m1) as i64;
+            let ss = (s0 * 10 + s1) as i64;
+            if hh <= 23 && mm <= 59 && ss <= 60 {
+                return Some((hh, mm, ss));
+            }
+            return None;
+        }
+    }
     let mut parts = s.split(':');
     let hh = parts.next()?.parse::<i64>().ok()?;
     let mm = parts.next()?.parse::<i64>().ok()?;
