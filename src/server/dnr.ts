@@ -700,15 +700,15 @@ export class DnrHost {
 					}
 				: { id, beforeRequest: 0, headersReceived: 0 };
 		}
+		let sum = 0;
+		for (let i = 0; i < count; i++) sum += sorted[i];
 		const out: DnrStats = {
 			extensions,
 			lastInstall: this.lastInstall,
 			requests: this.sampled,
 			p50: Math.round(at(0.5) * 100) / 100,
 			p99: Math.round(at(0.99) * 100) / 100,
-			mean: count
-				? Math.round((sorted.reduce((a, b) => a + b, 0) / count) * 100) / 100
-				: 0,
+			mean: count ? Math.round((sum / count) * 100) / 100 : 0,
 		};
 		if (reset) this.sampled = 0;
 		return out;

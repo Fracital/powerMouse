@@ -268,13 +268,23 @@ export async function carry(ctx: Context, session: Session): Promise<boolean> {
 		controllers[1]?.error(error);
 		for (const write of session.writes.splice(0)) write[2](error);
 		datagramPull?.();
-		const all = [...streams.values()];
-		streams.clear();
-		for (const state of all) state.readable?.error(error);
-		for (const state of all) {
+		const streamCount = streams.size;
+		if (streamCount === 1) {
+			const state = streams.values().next().value!;
+			streams.clear();
+			state.readable?.error(error);
 			state.writable?.error(error);
 			state.taken?.[1](error);
 			state.opened?.[1](error);
+		} else if (streamCount > 1) {
+			const all = [...streams.values()];
+			streams.clear();
+			for (const state of all) state.readable?.error(error);
+			for (const state of all) {
+				state.writable?.error(error);
+				state.taken?.[1](error);
+				state.opened?.[1](error);
+			}
 		}
 		if (close) {
 			ctx.settle(session.closed, true, close);

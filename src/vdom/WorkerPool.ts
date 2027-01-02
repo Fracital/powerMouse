@@ -1614,10 +1614,18 @@ export class WorkerPool {
 		if (!record) return;
 
 		// Recursively dispose all child frames spawned from this tab first.
-		for (const childId of Array.from(record.children)) {
+		const childCount = record.children.size;
+		if (childCount === 1) {
+			const childId = record.children.values().next().value!;
+			record.children.clear();
 			this.release(childId);
+		} else if (childCount > 1) {
+			const children = Array.from(record.children);
+			record.children.clear();
+			for (let i = 0; i < children.length; i++) {
+				this.release(children[i]);
+			}
 		}
-		record.children.clear();
 
 		// Detach from parent's child set if this tab is a child frame.
 		if (record.parentTabId !== null) {
@@ -1628,10 +1636,18 @@ export class WorkerPool {
 		}
 
 		// Automatically close and detach all channels connected to this tab.
-		for (const channelId of Array.from(record.channels)) {
+		const channelCount = record.channels.size;
+		if (channelCount === 1) {
+			const channelId = record.channels.values().next().value!;
+			record.channels.clear();
 			this.disconnectChannel(channelId);
+		} else if (channelCount > 1) {
+			const channels = Array.from(record.channels);
+			record.channels.clear();
+			for (let i = 0; i < channels.length; i++) {
+				this.disconnectChannel(channels[i]);
+			}
 		}
-		record.channels.clear();
 
 		this.clearFreezeTimer(record);
 		const prev = record.state;

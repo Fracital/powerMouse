@@ -172,14 +172,12 @@ export class RpcHelper<
 	abort(reason: string) {
 		this.aborted = reason;
 		if (this.pending.size) {
-			const waiting = [...this.pending.values()];
-			this.pending.clear();
 			const error = new Error(reason);
-			for (let i = 0; i < waiting.length; i++) {
-				const { reject, timer } = waiting[i];
+			for (const { reject, timer } of this.pending.values()) {
 				if (timer !== undefined) clearTimeout(timer);
 				reject(error);
 			}
+			this.pending.clear();
 		}
 		this.notifyIdle();
 	}

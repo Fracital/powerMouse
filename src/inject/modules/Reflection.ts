@@ -246,7 +246,14 @@ export default class ReflectionModule extends Module<Client> {
 			global.Object.getOwnPropertyDescriptors,
 			(target, that, args) => {
 				const lazy = lazyOf(args[0]);
-				if (lazy) for (const resolve of [...lazy.values()]) resolve();
+				if (lazy) {
+					const sz = lazy.size;
+					if (sz === 1) {
+						lazy.values().next().value!();
+					} else if (sz > 1) {
+						for (const resolve of [...lazy.values()]) resolve();
+					}
+				}
 				let descriptors = Reflect.apply(target, that, args) as Record<
 					PropertyKey,
 					PropertyDescriptor

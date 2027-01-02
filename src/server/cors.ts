@@ -119,10 +119,19 @@ function safelisted(name: string, value: string): boolean {
 				pos++;
 			}
 			if (startDigits > 15 || endDigits > 15) {
-				return (
-					Number(value.slice(6 + startDigits + 1)) >=
-					Number(value.slice(6, 6 + startDigits))
-				);
+				let s0 = 6;
+				const sEnd = 6 + startDigits;
+				while (s0 < sEnd && value.charCodeAt(s0) === 48) s0++;
+				let e0 = sEnd + 1;
+				while (e0 < len && value.charCodeAt(e0) === 48) e0++;
+				const sLen = sEnd - s0;
+				const eLen = len - e0;
+				if (eLen !== sLen) return eLen > sLen;
+				for (let k = 0; k < sLen; k++) {
+					const dc = value.charCodeAt(e0 + k) - value.charCodeAt(s0 + k);
+					if (dc !== 0) return dc > 0;
+				}
+				return true;
 			}
 			return endVal >= startVal;
 		}

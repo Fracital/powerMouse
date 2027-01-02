@@ -3750,7 +3750,8 @@ export async function installCommand(
 	const files: Record<string, ArrayBuffer> = Object.create(null);
 	let folder: string | undefined;
 	if (isFileList(source)) {
-		for (const file of Array.from(source)) {
+		for (let i = 0; i < source.length; i++) {
+			const file = source[i];
 			const rel = file.webkitRelativePath;
 			let name: string;
 			if (rel) {

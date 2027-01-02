@@ -4407,12 +4407,14 @@ export class ViewportHost {
 				this.rootEl.removeChild(rootAny.firstChild);
 			}
 		} else if (rootAny.childNodes) {
-			for (const ch of Array.from(rootAny.childNodes)) {
-				this.rootEl.removeChild(ch);
+			const list = rootAny.childNodes;
+			for (let i = list.length - 1; i >= 0; i--) {
+				this.rootEl.removeChild(list[i]);
 			}
 		} else if (rootAny.children) {
-			for (const ch of Array.from(rootAny.children)) {
-				this.rootEl.removeChild(ch);
+			const list = rootAny.children;
+			for (let i = list.length - 1; i >= 0; i--) {
+				this.rootEl.removeChild(list[i]);
 			}
 		}
 
