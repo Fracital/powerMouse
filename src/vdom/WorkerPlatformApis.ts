@@ -318,9 +318,12 @@ function skipJsWsAndComments(source: string, pos: number): number {
 	return i;
 }
 
-const HEX2_RE = /^[0-9a-fA-F]{2}$/;
-const HEX4_RE = /^[0-9a-fA-F]{4}$/;
-const HEX_PLUS_RE = /^[0-9a-fA-F]+$/;
+const hexNib = (code: number): number => {
+	if (code >= 48 && code <= 57) return code - 48;
+	const lower = code | 32;
+	if (lower >= 97 && lower <= 102) return lower - 87;
+	return -1;
+};
 
 function readJsStringLiteral(
 	source: string,
@@ -348,9 +351,10 @@ function readJsStringLiteral(
 				value += '\t';
 				i += 2;
 			} else if (esc === 'x' && i + 3 < source.length) {
-				const raw = source.slice(i + 2, i + 4);
-				if (HEX2_RE.test(raw)) {
-					value += String.fromCharCode(parseInt(raw, 16));
+				const h0 = hexNib(source.charCodeAt(i + 2));
+				const h1 = h0 >= 0 ? hexNib(source.charCodeAt(i + 3)) : -1;
+				if (h1 >= 0) {
+					value += String.fromCharCode((h0 << 4) | h1);
 					i += 4;
 				} else {
 					value += esc;
@@ -359,22 +363,37 @@ function readJsStringLiteral(
 			} else if (esc === 'u' && i + 2 < source.length) {
 				if (source[i + 2] === '{') {
 					const close = source.indexOf('}', i + 3);
-					if (close !== -1) {
-						const raw = source.slice(i + 3, close);
-						if (HEX_PLUS_RE.test(raw)) {
-							const cp = parseInt(raw, 16);
-							if (cp >= 0 && cp <= 0x10ffff) {
-								value += String.fromCodePoint(cp);
-								i = close + 1;
-								chunkStart = i;
-								continue;
+					if (close > i + 3) {
+						let cp = 0;
+						let ok = true;
+						for (let k = i + 3; k < close; k++) {
+							const d = hexNib(source.charCodeAt(k));
+							if (d < 0) {
+								ok = false;
+								break;
 							}
+							cp = cp * 16 + d;
+							if (cp > 0x10ffff) {
+								ok = false;
+								break;
+							}
+						}
+						if (ok) {
+							value += String.fromCodePoint(cp);
+							i = close + 1;
+							chunkStart = i;
+							continue;
 						}
 					}
 				} else if (i + 5 < source.length) {
-					const raw = source.slice(i + 2, i + 6);
-					if (HEX4_RE.test(raw)) {
-						value += String.fromCharCode(parseInt(raw, 16));
+					const h0 = hexNib(source.charCodeAt(i + 2));
+					const h1 = h0 >= 0 ? hexNib(source.charCodeAt(i + 3)) : -1;
+					const h2 = h1 >= 0 ? hexNib(source.charCodeAt(i + 4)) : -1;
+					const h3 = h2 >= 0 ? hexNib(source.charCodeAt(i + 5)) : -1;
+					if (h3 >= 0) {
+						value += String.fromCharCode(
+							(h0 << 12) | (h1 << 8) | (h2 << 4) | h3,
+						);
 						i += 6;
 						chunkStart = i;
 						continue;
