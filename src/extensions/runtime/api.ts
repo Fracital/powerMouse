@@ -1599,13 +1599,25 @@ const WEB_REQUEST_EVENTS = [
 ];
 
 /** an enum of Chrome's API schema: its values, keyed in upper snake case */
-const enumOf = (...values: string[]) =>
-	Object.fromEntries(
-		values.map((value) => [
-			value.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase(),
-			value,
-		]),
-	);
+const enumOf = (...values: string[]) => {
+	const out: Record<string, string> = {};
+	for (let vi = 0; vi < values.length; vi++) {
+		const value = values[vi];
+		let key = '';
+		let from = 0;
+		for (let i = 1; i < value.length; i++) {
+			const prev = value.charCodeAt(i - 1);
+			const curr = value.charCodeAt(i);
+			if (prev >= 97 && prev <= 122 && curr >= 65 && curr <= 90) {
+				key += `${value.slice(from, i)}_`;
+				from = i;
+			}
+		}
+		out[(from === 0 ? value : `${key}${value.slice(from)}`).toUpperCase()] =
+			value;
+	}
+	return out;
+};
 
 /** webRequest's enums, as Chrome's schema has them (Privacy Badger and Violentmonkey read them at startup) */
 const WEB_REQUEST_ENUMS = {

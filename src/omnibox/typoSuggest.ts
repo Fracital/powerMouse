@@ -324,10 +324,71 @@ function cleanHostname(rawHost: string): {
 		h = h.replace(/[,;:]+/g, '.');
 
 		// Strip other stray punctuation inside hostname (quotes, brackets, etc.)
-		h = h.replace(/['"`\\~!$%^&*()+=[\]{}|<>?]/g, '');
+		{
+			let out = '';
+			let from = 0;
+			for (let i = 0; i < h.length; i++) {
+				const c = h.charCodeAt(i);
+				if (
+					c === 33 ||
+					c === 34 ||
+					c === 36 ||
+					c === 37 ||
+					c === 38 ||
+					c === 39 ||
+					c === 40 ||
+					c === 41 ||
+					c === 42 ||
+					c === 43 ||
+					c === 60 ||
+					c === 61 ||
+					c === 62 ||
+					c === 63 ||
+					c === 91 ||
+					c === 92 ||
+					c === 93 ||
+					c === 94 ||
+					c === 96 ||
+					c === 123 ||
+					c === 124 ||
+					c === 125 ||
+					c === 126
+				) {
+					if (from < i) out += h.slice(from, i);
+					from = i + 1;
+				}
+			}
+			if (from > 0) h = `${out}${h.slice(from)}`;
+		}
 
 		// Collapse repeated dots and strip leading/trailing dots
-		h = h.replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '');
+		{
+			let start = 0;
+			let end = h.length;
+			while (start < end && h.charCodeAt(start) === 46) start++;
+			while (end > start && h.charCodeAt(end - 1) === 46) end--;
+			let collapsed = '';
+			let from = start;
+			let inDot = false;
+			for (let i = start; i < end; i++) {
+				if (h.charCodeAt(i) === 46) {
+					if (inDot) {
+						if (from < i) collapsed += h.slice(from, i);
+						from = i + 1;
+					} else {
+						inDot = true;
+					}
+				} else {
+					inDot = false;
+				}
+			}
+			h =
+				from === start
+					? start === 0 && end === h.length
+						? h
+						: h.slice(start, end)
+					: `${collapsed}${h.slice(from, end)}`;
+		}
 	}
 
 	const fixedPunctuation = h !== lower;

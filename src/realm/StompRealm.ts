@@ -1054,7 +1054,31 @@ const ES2024_POLYFILL_SOURCE = `(() => {
 		if (typeof str !== 'string') {
 			throw new TypeError('RegExp.escape requires a string');
 		}
-		return str.replace(/[.*+?^$\{}()|[\\]\\\\]/g, '\\\\$&');
+		let out = '';
+		let from = 0;
+		for (let i = 0; i < str.length; i++) {
+			const c = str.charCodeAt(i);
+			if (
+				c === 36 ||
+				c === 40 ||
+				c === 41 ||
+				c === 42 ||
+				c === 43 ||
+				c === 46 ||
+				c === 63 ||
+				c === 91 ||
+				c === 92 ||
+				c === 93 ||
+				c === 94 ||
+				c === 123 ||
+				c === 124 ||
+				c === 125
+			) {
+				out += str.slice(from, i) + '\\\\' + str[i];
+				from = i + 1;
+			}
+		}
+		return from === 0 ? str : out + str.slice(from);
 	});
 })();`;
 
