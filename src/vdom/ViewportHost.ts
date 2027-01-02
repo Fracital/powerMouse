@@ -8144,18 +8144,25 @@ export class ViewportHost {
 						}
 						if (nativeSr) {
 							// Move any children already appended to the placeholder into the native ShadowRoot.
-							const existingChildren = Array.from(
-								(
-									child as unknown as {
-										childNodes?: ArrayLike<HostDOMNodeLike>;
-									}
-								).childNodes ?? [],
-							);
-							for (let i = 0; i < existingChildren.length; i++) {
+							const cn = (
+								child as unknown as {
+									childNodes?: ArrayLike<HostDOMNodeLike>;
+								}
+							).childNodes;
+							if (cn && cn.length === 1) {
 								try {
-									nativeSr.appendChild(existingChildren[i]);
+									nativeSr.appendChild(cn[0]);
 								} catch {
 									// Ignore incompatible child moves.
+								}
+							} else if (cn && cn.length > 1) {
+								const existingChildren = Array.from(cn);
+								for (let i = 0; i < existingChildren.length; i++) {
+									try {
+										nativeSr.appendChild(existingChildren[i]);
+									} catch {
+										// Ignore incompatible child moves.
+									}
 								}
 							}
 							this.nativeShadowRoots.set(cmd.childId, nativeSr);

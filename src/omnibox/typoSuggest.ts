@@ -322,7 +322,16 @@ function splitInput(raw: string): {
 	let rest = trimmed;
 	let scheme = 'https:';
 	let hadScheme = false;
-	const schemeMatch = rest.match(/^(h?t?t?p?s?)[:;][/\\]{1,2}(.+)$/i);
+	const rl = rest.length;
+	const schemeMatch =
+		rl >= 5 &&
+		(rest.charCodeAt(3) === 58 ||
+			rest.charCodeAt(3) === 59 ||
+			rest.charCodeAt(4) === 58 ||
+			rest.charCodeAt(4) === 59 ||
+			(rl > 5 && (rest.charCodeAt(5) === 58 || rest.charCodeAt(5) === 59)))
+			? rest.match(/^(h?t?t?p?s?)[:;][/\\]{1,2}(.+)$/i)
+			: null;
 	if (
 		schemeMatch &&
 		/^h?t{1,2}ps?$/i.test(schemeMatch[1]) &&
@@ -360,12 +369,26 @@ function splitInput(raw: string): {
 
 	// Handle `reddit/com` or `reddit/com/r/all` where `/` was typed instead of `.`
 	if (!rawHost.includes('.') && suffix.startsWith('/')) {
-		const segMatch = suffix.match(/^\/([a-z]{2,6})($|[/?#].*)/i);
-		if (segMatch) {
-			const seg = segMatch[1].toLowerCase();
+		const sl = suffix.length;
+		let end = 1;
+		const maxEnd = sl < 7 ? sl : 7;
+		while (end < maxEnd) {
+			const c = suffix.charCodeAt(end);
+			if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) end++;
+			else break;
+		}
+		const segLen = end - 1;
+		if (
+			segLen >= 2 &&
+			(end === sl ||
+				suffix.charCodeAt(end) === 47 ||
+				suffix.charCodeAt(end) === 63 ||
+				suffix.charCodeAt(end) === 35)
+		) {
+			const seg = suffix.slice(1, end).toLowerCase();
 			if (KNOWN_TLDS.has(seg) || fixTldTypo(seg) !== undefined) {
 				rawHost = `${rawHost}.${seg}`;
-				suffix = segMatch[2] || '';
+				suffix = end === sl ? '' : suffix.slice(end);
 			}
 		}
 	}

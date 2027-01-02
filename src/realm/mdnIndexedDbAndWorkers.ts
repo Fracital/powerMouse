@@ -2346,7 +2346,11 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 			throw new TypeError(`Invalid transaction mode: ${modeStr}`);
 		}
 		const names =
-			typeof storeNames === 'string' ? [storeNames] : Array.from(storeNames);
+			typeof storeNames === 'string'
+				? [storeNames]
+				: Array.isArray(storeNames)
+					? storeNames.slice()
+					: Array.from(storeNames);
 		if (names.length === 0) {
 			throw createDOMException(
 				'Transaction storeNames must not be empty.',
