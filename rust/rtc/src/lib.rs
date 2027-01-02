@@ -1071,39 +1071,65 @@ impl Conn {
 			"rtcp" => {
 				let mid = self.media_mid(fields)?;
 				let now = now();
-				let micros = |time: Duration| (time.as_micros() as u64).to_string();
-				let age = |at: Instant| micros(now.saturating_duration_since(at));
-				let rtt = |rtt: Option<Duration>| rtt.map(micros).unwrap_or_default();
-				let mut out: Vec<(&str, String)> = Vec::new();
+				let mut buf = Vec::with_capacity(256);
+				buf.push(OUT_RESULT);
+				let mut first = true;
+				let mut num_buf = [0u8; 20];
+				fn push_key(buf: &mut Vec<u8>, first: &mut bool, key: &str) {
+					if !*first {
+						buf.push(SEP);
+					}
+					*first = false;
+					buf.extend_from_slice(key.as_bytes());
+					buf.push(b'=');
+				}
+				fn push_u64(buf: &mut Vec<u8>, first: &mut bool, num_buf: &mut [u8; 20], key: &str, v: u64) {
+					push_key(buf, first, key);
+					buf.extend_from_slice(Conn::fmt_u64(v, num_buf).as_bytes());
+				}
+				fn push_i64(buf: &mut Vec<u8>, first: &mut bool, num_buf: &mut [u8; 20], key: &str, v: i64) {
+					push_key(buf, first, key);
+					if v < 0 {
+						buf.push(b'-');
+						buf.extend_from_slice(Conn::fmt_u64(v.unsigned_abs(), num_buf).as_bytes());
+					} else {
+						buf.extend_from_slice(Conn::fmt_u64(v as u64, num_buf).as_bytes());
+					}
+				}
+				fn push_opt_us(buf: &mut Vec<u8>, first: &mut bool, num_buf: &mut [u8; 20], key: &str, rtt: Option<Duration>) {
+					push_key(buf, first, key);
+					if let Some(d) = rtt {
+						buf.extend_from_slice(Conn::fmt_u64(d.as_micros() as u64, num_buf).as_bytes());
+					}
+				}
 				let mut api = self.rtc.direct_api();
 				if let Some(stream) = api.stream_tx_by_mid(mid, None) {
-					out.push(("tx", stream.ssrc().to_string()));
+					push_u64(&mut buf, &mut first, &mut num_buf, "tx", u64::from(*stream.ssrc()));
 					if let Some(report) = stream.remote_report() {
-						out.push(("rr_age", age(report.received)));
-						out.push(("rr_fraction", report.fraction_lost.to_string()));
-						out.push(("rr_lost", report.packets_lost.to_string()));
-						out.push(("rr_jitter", report.jitter.to_string()));
-						out.push(("rr_rtt", rtt(report.rtt)));
-						out.push(("rr_rtts", report.rtt_measurements.to_string()));
-						out.push(("rr_rtt_total", micros(report.rtt_total)));
+						push_u64(&mut buf, &mut first, &mut num_buf, "rr_age", now.saturating_duration_since(report.received).as_micros() as u64);
+						push_u64(&mut buf, &mut first, &mut num_buf, "rr_fraction", u64::from(report.fraction_lost));
+						push_i64(&mut buf, &mut first, &mut num_buf, "rr_lost", i64::from(report.packets_lost));
+						push_u64(&mut buf, &mut first, &mut num_buf, "rr_jitter", u64::from(report.jitter));
+						push_opt_us(&mut buf, &mut first, &mut num_buf, "rr_rtt", report.rtt);
+						push_u64(&mut buf, &mut first, &mut num_buf, "rr_rtts", u64::from(report.rtt_measurements));
+						push_u64(&mut buf, &mut first, &mut num_buf, "rr_rtt_total", report.rtt_total.as_micros() as u64);
 					}
 				}
 				if let Some(stream) = api.stream_rx_by_mid(mid, None) {
-					out.push(("rx", stream.ssrc().to_string()));
+					push_u64(&mut buf, &mut first, &mut num_buf, "rx", u64::from(*stream.ssrc()));
 					if let Some(report) = stream.sender_report() {
 						let ntp = report.ntp_time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-						out.push(("sr_age", age(report.received)));
-						out.push(("sr_ntp", micros(ntp)));
-						out.push(("sr_packets", report.packets.to_string()));
-						out.push(("sr_octets", report.octets.to_string()));
-						out.push(("sr_count", report.reports.to_string()));
-						out.push(("sr_rtt", rtt(report.rtt)));
-						out.push(("sr_rtts", report.rtt_measurements.to_string()));
-						out.push(("sr_rtt_total", micros(report.rtt_total)));
+						push_u64(&mut buf, &mut first, &mut num_buf, "sr_age", now.saturating_duration_since(report.received).as_micros() as u64);
+						push_u64(&mut buf, &mut first, &mut num_buf, "sr_ntp", ntp.as_micros() as u64);
+						push_u64(&mut buf, &mut first, &mut num_buf, "sr_packets", u64::from(report.packets));
+						push_u64(&mut buf, &mut first, &mut num_buf, "sr_octets", u64::from(report.octets));
+						push_u64(&mut buf, &mut first, &mut num_buf, "sr_count", u64::from(report.reports));
+						push_opt_us(&mut buf, &mut first, &mut num_buf, "sr_rtt", report.rtt);
+						push_u64(&mut buf, &mut first, &mut num_buf, "sr_rtts", u64::from(report.rtt_measurements));
+						push_u64(&mut buf, &mut first, &mut num_buf, "sr_rtt_total", report.rtt_total.as_micros() as u64);
 					}
 				}
-				let pairs: Vec<(&str, &str)> = out.iter().map(|(key, value)| (*key, value.as_str())).collect();
-				self.result(&pairs);
+				self.push(buf);
 			}
 			// ask the peer for a keyframe: a decoder that lost a picture
 			"keyframe" => {

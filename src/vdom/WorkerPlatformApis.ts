@@ -4,7 +4,6 @@
 // until a page actually reads an API.
 
 import type { VirtualCookieJar } from '../realm/environment';
-import { fastCanonicalOrigin } from '../urlShape';
 import {
 	createVirtualMessageChannel,
 	SharedWorkerRegistry,
@@ -44,6 +43,7 @@ import {
 	type VirtualAudioContextOptions,
 	type VirtualRTCConfiguration,
 } from '../realm/mdnWebAudioRtc';
+import { fastCanonicalOrigin } from '../urlShape';
 import { markNative, markNativePrototype } from './nativeSpoof';
 
 export interface WorkerPlatformApisOptions {
@@ -1080,10 +1080,7 @@ function scanModuleWorkerSource(
 														end: match.closeIdx + 1,
 														replacement: `${dynamicImportHelper}(${rewrittenFirst.trim()}, ${metaUrlJson}${restPart})`,
 													});
-												} else if (
-													rewrittenFirst !== firstArg ||
-													restChanged
-												) {
+												} else if (rewrittenFirst !== firstArg || restChanged) {
 													const restPart = rewrittenRest
 														? `,${rewrittenRest}`
 														: '';
@@ -2199,7 +2196,7 @@ export function installWorkerPlatformApis(
 					`var queued=[];` +
 					`function isLocalUrl(u){return /^(?:data|blob):/i.test(String(u||'').trim());}` +
 					`function resolveGuestUrl(u){var s=String(u);try{return new URL(s,baseUrl).href;}catch(_){return s;}}` +
-					`function toHeaderPairs(h){var out=[];if(!h)return out;if(typeof h.forEach==='function'){h.forEach(function(v,k){out.push([String(k),String(v)]);});return out;}if(Array.isArray(h)){for(var i=0;i<h.length;i++){var p=h[i];if(p&&p.length>=2)out.push([String(p[0]),String(p[1])]);}return out;}if(typeof h==='object'){var keys=Object.keys(h);for(var j=0;j<keys.length;j++){out.push([keys[j],String(h[keys[j]])]);}}return out;}` +
+					`function toHeaderPairs(h){var out=[];if(!h)return out;if(typeof h.forEach==='function'){h.forEach(function(v,k){out.push([String(k),String(v)]);});return out;}if(Array.isArray(h)){for(var i=0;i<h.length;i++){var p=h[i];if(p&&p.length>=2)out.push([String(p[0]),String(p[1])]);}return out;}if(typeof h==='object'){var keys=Object.keys(h);out=new Array(keys.length);for(var j=0;j<keys.length;j++){var k=keys[j];out[j]=[k,String(h[k])];}}return out;}` +
 					`function mergeHeaders(base,extra){var h=new Headers();var bp=toHeaderPairs(base);for(var i=0;i<bp.length;i++)h.append(bp[i][0],bp[i][1]);var ep=toHeaderPairs(extra);if(ep.length>0){h=new Headers(h);var seen={};for(var j=0;j<ep.length;j++){var k=ep[j][0].toLowerCase();if(!seen[k]){seen[k]=1;h.delete(ep[j][0]);}h.append(ep[j][0],ep[j][1]);}}return toHeaderPairs(h);}` +
 					`function onProxyMessage(ev){var msg=ev&&ev.data;if(!msg||typeof msg.id!=='number')return;var entry=pending.get(msg.id);if(!entry)return;pending.delete(msg.id);if(entry.cleanup)entry.cleanup();if(msg.error){entry.reject(new TypeError(String(msg.error)));return;}if(entry.kind==='${DYN_IMPORT_OP}'){if(msg.blobMap&&typeof msg.blobMap==='object'){var bmKeys=Object.keys(msg.blobMap);for(var bi=0;bi<bmKeys.length;bi++){dynCache[bmKeys[bi]]=msg.blobMap[bmKeys[bi]];}}entry.resolve(String(msg.blobUrl||''));return;}var status=typeof msg.status==='number'&&Number.isInteger(msg.status)&&msg.status>=200&&msg.status<=599?msg.status:200;var isNull=status===204||status===205||status===304;var res=new Response(isNull?null:msg.body,{status:status,statusText:msg.statusText||'',headers:msg.headers||[]});if(msg.url){try{Object.defineProperty(res,'url',{value:String(msg.url),configurable:true});}catch(_){}}entry.resolve(res);}` +
 					`function sendMsg(msg,transfers){if(proxyPort){if(transfers&&transfers.length)proxyPort.postMessage(msg,transfers);else proxyPort.postMessage(msg);}else{queued.push([msg,transfers]);}}` +
@@ -2338,7 +2335,8 @@ export function installWorkerPlatformApis(
 						});
 						let end = rawShim.length;
 						while (end > 0 && rawShim.charCodeAt(end - 1) === 10) end--;
-						fetchShim = end === rawShim.length ? rawShim : rawShim.slice(0, end);
+						fetchShim =
+							end === rawShim.length ? rawShim : rawShim.slice(0, end);
 					}
 					const unhandledRejectionShim = `(function(){try{if(typeof self!=='undefined'&&typeof self.addEventListener==='function'){self.addEventListener('unhandledrejection',function(e){if(typeof console!=='undefined'&&typeof console.error==='function'){console.error('[NativeNestedWorker] unhandled rejection:',e&&e.reason);}});}}catch(_){}})();`;
 					// vdomWorker cannot forward a native MediaSourceHandle from a nested worker
@@ -3368,7 +3366,9 @@ export function installWorkerPlatformApis(
 			disposed = true;
 
 			if (activeWorkers) {
-				const workers = new Array<(typeof activeWorkers extends Set<infer T> ? T : never)>(activeWorkers.size);
+				const workers = new Array<
+					typeof activeWorkers extends Set<infer T> ? T : never
+				>(activeWorkers.size);
 				let idx = 0;
 				for (const worker of activeWorkers) workers[idx++] = worker;
 				for (let i = 0; i < workers.length; i++) {
@@ -3392,7 +3392,9 @@ export function installWorkerPlatformApis(
 			}
 
 			if (activeAudioContexts) {
-				const ctxs = new Array<(typeof activeAudioContexts extends Set<infer T> ? T : never)>(activeAudioContexts.size);
+				const ctxs = new Array<
+					typeof activeAudioContexts extends Set<infer T> ? T : never
+				>(activeAudioContexts.size);
 				let idx = 0;
 				for (const ctx of activeAudioContexts) ctxs[idx++] = ctx;
 				for (let i = 0; i < ctxs.length; i++) {
@@ -3410,7 +3412,9 @@ export function installWorkerPlatformApis(
 			}
 
 			if (activePeerConnections) {
-				const pcs = new Array<(typeof activePeerConnections extends Set<infer T> ? T : never)>(activePeerConnections.size);
+				const pcs = new Array<
+					typeof activePeerConnections extends Set<infer T> ? T : never
+				>(activePeerConnections.size);
 				let idx = 0;
 				for (const pc of activePeerConnections) pcs[idx++] = pc;
 				for (let i = 0; i < pcs.length; i++) {

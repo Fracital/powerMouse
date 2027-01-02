@@ -64,7 +64,7 @@ import {
 	type IsolationEngine,
 	type IsolationPolicy,
 } from '../isolation';
-import { MARK_DIRECTIVES, isMarkedKind, OPAQUE_MARK } from '../memoryMark';
+import { isMarkedKind, MARK_DIRECTIVES, OPAQUE_MARK } from '../memoryMark';
 import {
 	insecure,
 	metaUpgradesInsecureRequests,
@@ -126,10 +126,10 @@ import {
 import {
 	extensionsRuntimeJS,
 	formQuery,
+	isProxyOrigin,
 	linkRouteURL,
 	parseRoutedURL,
 	proxyBlobUUID,
-	isProxyOrigin,
 	REFUSED_ROUTE,
 	REFUSED_SOURCE_ROUTE,
 	routeBinary,
@@ -296,11 +296,11 @@ import {
 import { clearSiteData, siteDataTypes } from './clearSiteData';
 import {
 	acceptedHints,
-	EMPTY_HINT_SET,
 	applyClientHints,
 	applyMeta,
 	browserPolicy,
 	criticalRetry,
+	EMPTY_HINT_SET,
 	getCurrentViewportAndDisplay,
 	hintsDocument,
 	persistAcceptCH,
@@ -606,9 +606,7 @@ async function transportFetch(
 	);
 	const s = answer.status;
 	const response = new BareResponse(
-		s === 204 || s === 304 || s === 205 || s === 101
-			? undefined
-			: answer.body,
+		s === 204 || s === 304 || s === 205 || s === 101 ? undefined : answer.body,
 		{
 			headers: answer.headers,
 			status: answer.status,
@@ -3565,8 +3563,7 @@ function genericForward(
 		// browser does (WorkerClient.requestVerdict), report-only ones too.
 		if (!navigation && (!context?.internal || granted !== null)) {
 			const directive = directiveOf(destination);
-			const isWorkerDir =
-				directive !== null && isWorkerDirective(directive);
+			const isWorkerDir = directive !== null && isWorkerDirective(directive);
 			// (a blob: worker is known by its creator once one of its
 			// requests was looked up)
 			if (
@@ -3587,9 +3584,21 @@ function genericForward(
 						creatorOf,
 					)
 				: { policies: [], worker: false };
-			const refusing = refusals.length
-				? refusals.filter((policy) => policy.disposition === 'enforce')
-				: refusals;
+			let refusing = refusals;
+			if (refusals.length) {
+				let allEnforce = true;
+				for (let i = 0; i < refusals.length; i++) {
+					if (refusals[i].disposition !== 'enforce') {
+						allEnforce = false;
+						break;
+					}
+				}
+				if (!allEnforce) {
+					refusing = refusals.filter(
+						(policy) => policy.disposition === 'enforce',
+					);
+				}
+			}
 			// only a report-only policy refuses it: it goes out, and the
 			// document is told to report it (a request of its connect-src it
 			// reported itself, knowing which API made it, as a worker does
@@ -4515,8 +4524,7 @@ function genericForward(
 			const rest: [string, string][] = [];
 			if (preloaded.rawHeaders)
 				for (const [header, field] of preloaded.rawHeaders)
-					if (!isSetCookieHeader(header))
-						rest.push([header, field]);
+					if (!isSetCookieHeader(header)) rest.push([header, field]);
 					else if (credentials)
 						await rewriter.cookies.set(
 							field,
@@ -6364,19 +6372,19 @@ function genericForward(
 		const outcomes: [string, JarCookie | null][] = [];
 		if (response.rawHeaders)
 			for (const [header, value] of response.rawHeaders) {
-			if (isSetCookieHeader(header)) {
-				// a response to a request without credentials sets nothing
-				if (credentials)
-					await rewriter.cookies.set(
-						value,
-						url.url,
-						'http',
-						partitionKey,
-						crossSiteSet,
-						outcomes,
-					);
+				if (isSetCookieHeader(header)) {
+					// a response to a request without credentials sets nothing
+					if (credentials)
+						await rewriter.cookies.set(
+							value,
+							url.url,
+							'http',
+							partitionKey,
+							crossSiteSet,
+							outcomes,
+						);
+				}
 			}
-		}
 		// the page's inject tells the other documents of the site before the
 		// page sees the answer (JAR_MARKER)
 		if (outcomes.length && !jarHosts.includes(url.url.hostname))
@@ -9074,7 +9082,9 @@ export function registerRewrites(
 		// measured) and its column (rewriteJS.ts ScriptSource.place)
 		let [lines, lineStart] = [at[0], -at[1]];
 		let counted = 0;
-		const places = scripts.map(([, , start]): [number, number] => {
+		const places: [number, number][] = new Array(scripts.length);
+		for (let i = 0; i < scripts.length; i++) {
+			const start = scripts[i][2];
 			for (
 				let end = markup.indexOf('\n', counted);
 				end >= 0 && end < start;
@@ -9084,8 +9094,8 @@ export function registerRewrites(
 				lineStart = end + 1;
 			}
 			counted = Math.max(counted, start);
-			return [lines, start - lineStart];
-		});
+			places[i] = [lines, start - lineStart];
+		}
 		// where each handler's start tag ends, which V8 counts its positions
 		// from (the place handlerPlace finds in the page)
 		const ends: number[] = [];
@@ -9911,8 +9921,7 @@ export function registerRewrites(
 				}
 			}
 		}
-		if (page.url.protocol !== 'blob:' || !isUuid36)
-			return Response.error();
+		if (page.url.protocol !== 'blob:' || !isUuid36) return Response.error();
 		// (a page of the proxy's own origin names it in its form, whose UUID
 		// differs: routeURL.ts setBlobOrigins)
 		const blobURL = `blob:${location.origin}/${
@@ -10257,9 +10266,7 @@ export function registerRewrites(
 					mime === 'image/svg+xml' &&
 					request.mode === 'navigate' &&
 					callingClient(request.clientId) &&
-					!isAttachmentDisposition(
-						response.headers.get('content-disposition'),
-					)
+					!isAttachmentDisposition(response.headers.get('content-disposition'))
 				)
 					return false;
 				// a proxied top (not a document a page routed as nested): its
@@ -11300,8 +11307,7 @@ export function registerRewrites(
 					if (told.referrer.indexOf(':') === -1) return refused();
 					try {
 						const from = new URL(told.referrer);
-						if (!isProxyOrigin(rewriter.config, from.origin))
-							return refused();
+						if (!isProxyOrigin(rewriter.config, from.origin)) return refused();
 						initiator.referrer = `${fastCanonicalOrigin(serverRequest.url) ?? new URL(serverRequest.url).origin}${from.pathname}${from.search}`;
 						initiator.origin = parseRoutedURL(
 							initiator.referrer,
