@@ -168,11 +168,7 @@ export function workerURL(
 			(moduleClient.trustedTypesRequired() && trustedTypesUsed()
 				? trustedWorker(
 						JSON.stringify(CSP_FACTS),
-						JSON.stringify({
-							evaluates: moduleClient.scriptFacts.evaluates,
-							tt: useTrustedTypes(),
-							rtt: moduleClient.trustedTypesRequired(),
-						}),
+						`{"evaluates":${Boolean(moduleClient.scriptFacts.evaluates)},"tt":${Boolean(useTrustedTypes())},"rtt":${Boolean(moduleClient.trustedTypesRequired())}}`,
 					)
 				: moduleClient.scriptFacts.evaluates
 					? ''

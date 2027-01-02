@@ -87,7 +87,7 @@ const PRAGMA_NO_CACHE_RE = /(?:^|,)\s*no-cache\s*(?:,|$)/i;
 const COOKIE_WORD_RE = /\bcookie\b/i;
 const VARY_STAR_RE = /(?:^|,)\s*\*\s*(?:,|$)/;
 const hasVaryStar = (vary: string): boolean =>
-	vary.includes('*') && VARY_STAR_RE.test(vary);
+	vary === '*' || (vary.includes('*') && VARY_STAR_RE.test(vary));
 const CONTENT_RANGE_RE = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i;
 const ASKED_RANGE_RE = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i;
 const BACKGROUND_TASK = { priority: 'background' as const };

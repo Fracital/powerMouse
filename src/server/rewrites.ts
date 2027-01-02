@@ -597,8 +597,11 @@ async function transportFetch(
 		headers,
 		undefined,
 	);
+	const s = answer.status;
 	const response = new BareResponse(
-		statusEmpty.includes(answer.status) ? undefined : answer.body,
+		s === 204 || s === 304 || s === 205 || s === 101
+			? undefined
+			: answer.body,
 		{
 			headers: answer.headers,
 			status: answer.status,
@@ -3914,11 +3917,34 @@ function genericForward(
 			});
 			if (rewriter.isolated || calledClient(context?.clientId))
 				standHeaders.set('cross-origin-resource-policy', 'cross-origin');
-			const isTextRewrite =
-				resBody.length > 0 &&
-				(resType.includes('javascript') ||
-					resType.includes('ecmascript') ||
-					resType.includes('css'));
+			let isTextRewrite = false;
+			if (resBody.length > 0) {
+				switch (resType) {
+					case 'text/javascript':
+					case 'application/javascript':
+					case 'text/css':
+					case 'text/ecmascript':
+					case 'application/ecmascript':
+					case 'application/x-javascript':
+						isTextRewrite = true;
+						break;
+					case 'text/html':
+					case 'text/plain':
+					case 'application/json':
+					case 'image/png':
+					case 'image/jpeg':
+					case 'image/webp':
+					case 'image/svg+xml':
+					case 'font/woff2':
+						break;
+					default:
+						isTextRewrite =
+							resType.includes('javascript') ||
+							resType.includes('ecmascript') ||
+							resType.includes('css');
+						break;
+				}
+			}
 			const memoKey =
 				isTextRewrite && transformBody
 					? `${rewriter.config.directory}\0${serverRequest.destination || ''}\0${resType}\0${redirectBodySig(resBody)}`
@@ -6380,9 +6406,11 @@ function genericForward(
 			// (a hop that redirects is followed by the browser, with the token)
 			let text: string | null = null;
 			try {
-				const bytes = statusEmpty.includes(+response.status)
-					? new ArrayBuffer(0)
-					: await response.arrayBuffer();
+				const st = +response.status;
+				const bytes =
+					st === 204 || st === 304 || st === 205 || st === 101
+						? new ArrayBuffer(0)
+						: await response.arrayBuffer();
 				if (bytes.byteLength <= IDENTITY_READ_MAX) text = decodeText(bytes);
 			} catch (error) {
 				// a body that broke off: none
@@ -6396,7 +6424,12 @@ function genericForward(
 			});
 			body = undefined;
 			responseHeaders.delete('content-length');
-		} else if (statusEmpty.includes(+response.status)) {
+		} else if (
+			+response.status === 204 ||
+			+response.status === 304 ||
+			+response.status === 205 ||
+			+response.status === 101
+		) {
 			body = undefined;
 		} else if (opaqueFetch && !keepOpaqueBody) {
 			await response.body?.cancel().catch(() => {});
@@ -11004,16 +11037,19 @@ export function registerRewrites(
 			// navigate (src/inject/dom/siteAcross.ts) asks what would be
 			// recorded of it, which goes with the request; nothing is recorded
 			// here, where the navigation does not arrive
-			if (body.ask === true)
-				return new Response(
-					JSON.stringify({ referrer, policy: serverRequest.referrerPolicy }),
-					{
-						headers: {
-							'content-type': 'application/json',
-							'cache-control': 'no-store',
-						},
+			if (body.ask === true) {
+				const policy = serverRequest.referrerPolicy;
+				const payload =
+					isPlainJsonStr(referrer) && isPlainJsonStr(policy)
+						? `{"referrer":"${referrer}","policy":"${policy}"}`
+						: JSON.stringify({ referrer, policy });
+				return new Response(payload, {
+					headers: {
+						'content-type': 'application/json',
+						'cache-control': 'no-store',
 					},
-				);
+				});
+			}
 			const initiator: NavigationInitiator = {
 				referrer,
 				policy: serverRequest.referrerPolicy,
