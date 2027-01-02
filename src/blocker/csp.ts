@@ -74,15 +74,42 @@ function isRefusedDirective(name: string): boolean {
 function isConnectDirective(name: string): boolean {
 	return name === 'default-src' || name === 'connect-src';
 }
+const isSelf = (s: string): boolean =>
+	s.length === 6 &&
+	s.charCodeAt(0) === 39 &&
+	s.charCodeAt(5) === 39 &&
+	(s.charCodeAt(1) | 32) === 115 &&
+	(s.charCodeAt(2) | 32) === 101 &&
+	(s.charCodeAt(3) | 32) === 108 &&
+	(s.charCodeAt(4) | 32) === 102;
+
+const isNone = (s: string): boolean =>
+	s.length === 6 &&
+	s.charCodeAt(0) === 39 &&
+	s.charCodeAt(5) === 39 &&
+	(s.charCodeAt(1) | 32) === 110 &&
+	(s.charCodeAt(2) | 32) === 111 &&
+	(s.charCodeAt(3) | 32) === 110 &&
+	(s.charCodeAt(4) | 32) === 101;
+
+const splitSpaces = (s: string, first: number): string[] => {
+	const out: string[] = [s.slice(0, first)];
+	let start = first + 1;
+	for (;;) {
+		const next = s.indexOf(' ', start);
+		if (next === -1) {
+			out.push(s.slice(start));
+			return out;
+		}
+		out.push(s.slice(start, next));
+		start = next + 1;
+	}
+};
+
 function reachesSelf(parts: string[]): boolean {
 	for (let i = 1; i < parts.length; i++) {
 		const s = parts[i];
-		if (
-			s === '*' ||
-			s === "'self'" ||
-			(s.length === 6 && s.toLowerCase() === "'self'")
-		)
-			return true;
+		if (s === '*' || s === "'self'" || isSelf(s)) return true;
 	}
 	return false;
 }
@@ -180,7 +207,7 @@ export function carriedCsp(directives: string): string | null {
 					safe = safe ? `${safe}; ${trimmed}` : trimmed;
 					continue;
 				}
-				parts = sp === -1 ? [trimmed] : trimmed.split(' ');
+				parts = sp === -1 ? [trimmed] : splitSpaces(trimmed, sp);
 			} else {
 				parts = trimmed.split(WS);
 				name = parts[0].toLowerCase();
@@ -294,7 +321,7 @@ export function withWorkerSource(policies: string, source: string): string {
 				const rank = workerFallbackRank(name);
 				if (rank < bestRank) {
 					bestRank = rank;
-					named = sp === -1 ? [trimmed] : trimmed.split(' ');
+					named = sp === -1 ? [trimmed] : splitSpaces(trimmed, sp);
 				}
 				if (name !== 'worker-src') {
 					rest = rest ? `${rest}; ${trimmed}` : trimmed;
@@ -324,7 +351,7 @@ export function withWorkerSource(policies: string, source: string): string {
 			let worker = 'worker-src';
 			for (let i = 1; i < named.length; i++) {
 				const value = named[i];
-				if (value.toLowerCase() === "'none'" || value === source) continue;
+				if (isNone(value) || value === source) continue;
 				worker += ' ' + value;
 			}
 			worker += ' ' + source;

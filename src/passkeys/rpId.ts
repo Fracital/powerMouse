@@ -100,14 +100,51 @@ async function relatedOrigin(
 	let ignored = false;
 	for (const entry of listed) {
 		if (typeof entry !== 'string' || entry.indexOf(':') === -1) continue;
-		let url: URL;
-		try {
-			url = new URL(entry);
-		} catch (error) {
-			continue;
+		let host: string | null = null;
+		let entryOrigin: string | null = null;
+		if (entry.startsWith('https://')) {
+			const eLen = entry.length;
+			let i = 8;
+			let lastDot = -1;
+			let ok = true;
+			while (i < eLen) {
+				const c = entry.charCodeAt(i);
+				if (c === 47 || c === 63 || c === 35) break;
+				if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45) {
+					i++;
+				} else if (c === 46) {
+					if (i === 8 || lastDot === i - 1) {
+						ok = false;
+						break;
+					}
+					lastDot = i;
+					i++;
+				} else {
+					ok = false;
+					break;
+				}
+			}
+			if (ok && i > 8 && lastDot !== i - 1) {
+				const lastStart = lastDot === -1 ? 8 : lastDot + 1;
+				const lc = entry.charCodeAt(lastStart);
+				if (lc < 48 || lc > 57) {
+					host = entry.slice(8, i);
+					entryOrigin = entry.slice(0, i);
+				}
+			}
 		}
-		if (url.protocol !== 'https:') continue;
-		const label = labelOf(url.hostname, lookups);
+		if (host === null || entryOrigin === null) {
+			let url: URL;
+			try {
+				url = new URL(entry);
+			} catch (error) {
+				continue;
+			}
+			if (url.protocol !== 'https:') continue;
+			host = url.hostname;
+			entryOrigin = url.origin;
+		}
+		const label = labelOf(host, lookups);
 		if (label === null) continue;
 		if (!labels.has(label)) {
 			if (labels.size >= MAX_LABELS) {
@@ -116,7 +153,7 @@ async function relatedOrigin(
 			}
 			labels.add(label);
 		}
-		if (url.origin === origin.origin) return null;
+		if (entryOrigin === origin.origin) return null;
 	}
 	return ignored ? LABELS_FULL : NOT_LISTED;
 }

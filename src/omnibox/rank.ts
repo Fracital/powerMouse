@@ -151,11 +151,26 @@ function scoreFolded(
 	return total / words.length;
 }
 
+const splitSpaces = (s: string, first: number): string[] => {
+	const out: string[] = [s.slice(0, first)];
+	let start = first + 1;
+	for (;;) {
+		const next = s.indexOf(' ', start);
+		if (next === -1) {
+			out.push(s.slice(start));
+			return out;
+		}
+		out.push(s.slice(start, next));
+		start = next + 1;
+	}
+};
+
 /** How well `text` matches the typed `q`: exact 1, prefix 0.85, word prefix 0.7, substring 0.5, else 0. Every word of a multi-word query must hit. */
 export function matchScore(q: string, text: string): number {
 	const fq = fold(q);
 	if (!fq) return 0;
-	return scoreFolded(fq, fq.indexOf(' ') === -1 ? null : fq.split(' '), text);
+	const sp = fq.indexOf(' ');
+	return scoreFolded(fq, sp === -1 ? null : splitSpaces(fq, sp), text);
 }
 
 const stripWww = (host: string): string =>
@@ -346,7 +361,8 @@ export const urlMatch = (q: string, url: string, title?: string) => {
 		words = lastUrlMatchWords;
 	} else {
 		fq = fold(q);
-		words = fq.indexOf(' ') === -1 ? null : fq.split(' ');
+		const sp = fq.indexOf(' ');
+		words = sp === -1 ? null : splitSpaces(fq, sp);
 		lastUrlMatchQ = q;
 		lastUrlMatchFq = fq;
 		lastUrlMatchWords = words;
