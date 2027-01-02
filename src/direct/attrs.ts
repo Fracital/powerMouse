@@ -240,19 +240,57 @@ export function isExternalUrl(raw: string): boolean {
 		t0 === 116
 	) {
 		const colon = trimmed.indexOf(':');
-		if (colon >= 3 && colon <= 10) {
-			const scheme = trimmed.slice(0, colon).toLowerCase();
+		if (colon === 3) {
+			const c0 = trimmed.charCodeAt(0) | 32;
+			const c1 = trimmed.charCodeAt(1) | 32;
+			const c2 = trimmed.charCodeAt(2) | 32;
 			if (
-				scheme === 'blob' ||
-				scheme === 'data' ||
-				scheme === 'about' ||
-				scheme === 'javascript' ||
-				scheme === 'mailto' ||
-				scheme === 'tel' ||
-				scheme === 'sms'
-			) {
+				(c0 === 116 && c1 === 101 && c2 === 108) ||
+				(c0 === 115 && c1 === 109 && c2 === 115)
+			)
 				return false;
-			}
+		} else if (colon === 4) {
+			const c0 = trimmed.charCodeAt(0) | 32;
+			const c1 = trimmed.charCodeAt(1) | 32;
+			const c2 = trimmed.charCodeAt(2) | 32;
+			const c3 = trimmed.charCodeAt(3) | 32;
+			if (
+				(c0 === 98 && c1 === 108 && c2 === 111 && c3 === 98) ||
+				(c0 === 100 && c1 === 97 && c2 === 116 && c3 === 97)
+			)
+				return false;
+		} else if (colon === 5) {
+			const c0 = trimmed.charCodeAt(0) | 32;
+			const c1 = trimmed.charCodeAt(1) | 32;
+			const c2 = trimmed.charCodeAt(2) | 32;
+			const c3 = trimmed.charCodeAt(3) | 32;
+			const c4 = trimmed.charCodeAt(4) | 32;
+			if (c0 === 97 && c1 === 98 && c2 === 111 && c3 === 117 && c4 === 116)
+				return false;
+		} else if (colon === 6) {
+			if (
+				(trimmed.charCodeAt(0) | 32) === 109 &&
+				(trimmed.charCodeAt(1) | 32) === 97 &&
+				(trimmed.charCodeAt(2) | 32) === 105 &&
+				(trimmed.charCodeAt(3) | 32) === 108 &&
+				(trimmed.charCodeAt(4) | 32) === 116 &&
+				(trimmed.charCodeAt(5) | 32) === 111
+			)
+				return false;
+		} else if (colon === 10) {
+			if (
+				(trimmed.charCodeAt(0) | 32) === 106 &&
+				(trimmed.charCodeAt(1) | 32) === 97 &&
+				(trimmed.charCodeAt(2) | 32) === 118 &&
+				(trimmed.charCodeAt(3) | 32) === 97 &&
+				(trimmed.charCodeAt(4) | 32) === 115 &&
+				(trimmed.charCodeAt(5) | 32) === 99 &&
+				(trimmed.charCodeAt(6) | 32) === 114 &&
+				(trimmed.charCodeAt(7) | 32) === 105 &&
+				(trimmed.charCodeAt(8) | 32) === 112 &&
+				(trimmed.charCodeAt(9) | 32) === 116
+			)
+				return false;
 		}
 	}
 	return true;

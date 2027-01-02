@@ -272,8 +272,34 @@ interface MutableWinState {
 function isAboutBlank(trimmed: string): boolean {
 	return (
 		trimmed.length === 11 &&
+		trimmed.charCodeAt(5) === 58 &&
 		(trimmed.charCodeAt(0) | 32) === 97 &&
-		trimmed.toLowerCase() === 'about:blank'
+		(trimmed.charCodeAt(1) | 32) === 98 &&
+		(trimmed.charCodeAt(2) | 32) === 111 &&
+		(trimmed.charCodeAt(3) | 32) === 117 &&
+		(trimmed.charCodeAt(4) | 32) === 116 &&
+		(trimmed.charCodeAt(6) | 32) === 98 &&
+		(trimmed.charCodeAt(7) | 32) === 108 &&
+		(trimmed.charCodeAt(8) | 32) === 97 &&
+		(trimmed.charCodeAt(9) | 32) === 110 &&
+		(trimmed.charCodeAt(10) | 32) === 107
+	);
+}
+
+function isJavascriptScheme(s: string): boolean {
+	return (
+		s.length >= 11 &&
+		s.charCodeAt(10) === 58 &&
+		(s.charCodeAt(0) | 32) === 106 &&
+		(s.charCodeAt(1) | 32) === 97 &&
+		(s.charCodeAt(2) | 32) === 118 &&
+		(s.charCodeAt(3) | 32) === 97 &&
+		(s.charCodeAt(4) | 32) === 115 &&
+		(s.charCodeAt(5) | 32) === 99 &&
+		(s.charCodeAt(6) | 32) === 114 &&
+		(s.charCodeAt(7) | 32) === 105 &&
+		(s.charCodeAt(8) | 32) === 112 &&
+		(s.charCodeAt(9) | 32) === 116
 	);
 }
 
@@ -2283,11 +2309,7 @@ export function installDirectShim(
 				const raw = String(v);
 				const trimmed = raw.trim();
 				const el = this as HTMLIFrameElement;
-				if (
-					trimmed.length >= 11 &&
-					(trimmed.charCodeAt(0) | 32) === 106 &&
-					trimmed.slice(0, 11).toLowerCase() === 'javascript:'
-				) {
+				if (isJavascriptScheme(trimmed)) {
 					pendingFrameSrc.set(el, raw);
 					if (el.isConnected) mountJsIframeSrc(el, trimmed);
 					return;
@@ -3179,11 +3201,7 @@ export function installDirectShim(
 				if (tag === 'IFRAME') {
 					const f = el as HTMLIFrameElement;
 					const trimmed = valStr.trim();
-					if (
-						trimmed.length >= 11 &&
-						(trimmed.charCodeAt(0) | 32) === 106 &&
-						trimmed.slice(0, 11).toLowerCase() === 'javascript:'
-					) {
+					if (isJavascriptScheme(trimmed)) {
 						pendingFrameSrc.set(f, valStr);
 						if (f.isConnected) mountJsIframeSrc(f, trimmed);
 						return { handled: true, nextName: name, nextVal: valStr };

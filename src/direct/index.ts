@@ -430,6 +430,40 @@ function escapeAttrVal(v: string): string {
 	return last === 0 ? v : out + v.slice(last);
 }
 
+function isJavascriptScheme(s: string): boolean {
+	return (
+		s.length >= 11 &&
+		s.charCodeAt(10) === 58 &&
+		(s.charCodeAt(0) | 32) === 106 &&
+		(s.charCodeAt(1) | 32) === 97 &&
+		(s.charCodeAt(2) | 32) === 118 &&
+		(s.charCodeAt(3) | 32) === 97 &&
+		(s.charCodeAt(4) | 32) === 115 &&
+		(s.charCodeAt(5) | 32) === 99 &&
+		(s.charCodeAt(6) | 32) === 114 &&
+		(s.charCodeAt(7) | 32) === 105 &&
+		(s.charCodeAt(8) | 32) === 112 &&
+		(s.charCodeAt(9) | 32) === 116
+	);
+}
+
+function isAboutBlank(s: string): boolean {
+	return (
+		s.length === 11 &&
+		s.charCodeAt(5) === 58 &&
+		(s.charCodeAt(0) | 32) === 97 &&
+		(s.charCodeAt(1) | 32) === 98 &&
+		(s.charCodeAt(2) | 32) === 111 &&
+		(s.charCodeAt(3) | 32) === 117 &&
+		(s.charCodeAt(4) | 32) === 116 &&
+		(s.charCodeAt(6) | 32) === 98 &&
+		(s.charCodeAt(7) | 32) === 108 &&
+		(s.charCodeAt(8) | 32) === 97 &&
+		(s.charCodeAt(9) | 32) === 110 &&
+		(s.charCodeAt(10) | 32) === 107
+	);
+}
+
 function unescapeAttrVal(v: string): string {
 	let amp = v.indexOf('&');
 	if (amp === -1) return v;
@@ -1669,20 +1703,10 @@ class DirectLoaderImpl implements DirectLoader {
 								// navigation that wipes the child frame's shimmed realm.
 								return '';
 							}
-							const tLen = trimmed.length;
-							const t0 = trimmed.charCodeAt(0) | 32;
-							if (
-								tLen === 11 &&
-								t0 === 97 &&
-								trimmed.toLowerCase() === 'about:blank'
-							) {
+							if (isAboutBlank(trimmed)) {
 								return '';
 							}
-							if (
-								tLen >= 11 &&
-								t0 === 106 &&
-								trimmed.slice(0, 11).toLowerCase() === 'javascript:'
-							) {
+							if (isJavascriptScheme(trimmed)) {
 								return ` ${ATTR_FRAME_SRC}="${escapeAttrVal(trimmed)}"`;
 							}
 							const resolved = resolveMaybe(val, baseUrl);
@@ -2124,13 +2148,12 @@ class DirectLoaderImpl implements DirectLoader {
 		): void => {
 			if (!raw || count >= 24) return;
 			const r0 = raw.charCodeAt(0) | 32;
-			if (r0 === 100 || r0 === 98 || r0 === 106) {
-				const head = raw.length > 11 ? raw.slice(0, 11).toLowerCase() : raw.toLowerCase();
-				if (
-					head.startsWith('data:') ||
-					head.startsWith('blob:') ||
-					head.startsWith('javascript:')
-				) {
+			if (r0 === 106 && isJavascriptScheme(raw)) {
+				return;
+			}
+			if (r0 === 100 || r0 === 98) {
+				const head = raw.length > 5 ? raw.slice(0, 5).toLowerCase() : raw.toLowerCase();
+				if (head === 'data:' || head === 'blob:') {
 					return;
 				}
 			}

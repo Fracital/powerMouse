@@ -273,7 +273,7 @@ export function parseProxyConfig(
 	} catch {
 		throw new TypeError(`Invalid proxy URL: ${input}`);
 	}
-	const scheme = parsed.protocol.slice(0, -1).toLowerCase();
+	const scheme = parsed.protocol.slice(0, -1);
 	if (scheme === 'wireguard' || scheme === 'wg') {
 		const params = parsed.searchParams;
 		const host = stripBrackets(parsed.hostname);
