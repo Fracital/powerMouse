@@ -97,19 +97,44 @@ export class RewriteCache {
 	async key(parts: string[], body: Uint8Array<ArrayBuffer>): Promise<string> {
 		let joined = parts.length ? parts[0] : '';
 		for (let i = 1; i < parts.length; i++) joined += `\u0000${parts[i]}`;
-		const head = ENCODER.encode(`${joined}\u0000`);
+		const jLen = joined.length;
+		let ascii = jLen <= 512;
+		if (ascii) {
+			for (let i = 0; i < jLen; i++) {
+				if (joined.charCodeAt(i) >= 0x80) {
+					ascii = false;
+					break;
+				}
+			}
+		}
 		let bytes: Uint8Array<ArrayBuffer>;
 		if (body.byteLength <= INLINE_KEY_BODY_LIMIT) {
-			bytes = new Uint8Array(head.length + body.byteLength);
-			bytes.set(head);
-			bytes.set(body, head.length);
+			if (ascii) {
+				bytes = new Uint8Array(jLen + 1 + body.byteLength);
+				for (let i = 0; i < jLen; i++) bytes[i] = joined.charCodeAt(i);
+				bytes[jLen] = 0;
+				bytes.set(body, jLen + 1);
+			} else {
+				const head = ENCODER.encode(`${joined}\u0000`);
+				bytes = new Uint8Array(head.length + body.byteLength);
+				bytes.set(head);
+				bytes.set(body, head.length);
+			}
 		} else {
 			const bodyDigest = new Uint8Array(
 				await crypto.subtle.digest('SHA-256', body),
 			);
-			bytes = new Uint8Array(head.length + bodyDigest.length);
-			bytes.set(head);
-			bytes.set(bodyDigest, head.length);
+			if (ascii) {
+				bytes = new Uint8Array(jLen + 1 + bodyDigest.length);
+				for (let i = 0; i < jLen; i++) bytes[i] = joined.charCodeAt(i);
+				bytes[jLen] = 0;
+				bytes.set(bodyDigest, jLen + 1);
+			} else {
+				const head = ENCODER.encode(`${joined}\u0000`);
+				bytes = new Uint8Array(head.length + bodyDigest.length);
+				bytes.set(head);
+				bytes.set(bodyDigest, head.length);
+			}
 		}
 		const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 		let hex = '';

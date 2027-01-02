@@ -167,6 +167,22 @@ const BRIDGE_ID_NONCE = Math.random().toString(36).slice(2, 8);
 let bridgeIdSeq = 0;
 
 const sharedUtf8Encoder = new TextEncoder();
+const BRIDGE_EMPTY_BYTES = new Uint8Array(0);
+
+function encodeBridgeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len === 0) return BRIDGE_EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return sharedUtf8Encoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return sharedUtf8Encoder.encode(text);
+}
 const sharedUtf8Decoder = new TextDecoder();
 // eslint-disable-next-line no-control-regex
 const NON_ASCII_UTF8_RE = /[^\u0000-\u007f]/;
@@ -11601,7 +11617,7 @@ export function installWorkerDomGlobals(
 			const decoded = payload.includes('%')
 				? decodeURIComponent(payload)
 				: payload;
-			const bytes = sharedUtf8Encoder.encode(decoded);
+			const bytes = encodeBridgeAsciiOrUtf8(decoded);
 			return { bytes, contentType };
 		} catch {
 			return null;

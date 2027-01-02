@@ -81,6 +81,21 @@ function clonePureJson(value: unknown): unknown {
 }
 const EMPTY_BYTES = new Uint8Array(0);
 
+function encodeWorkerAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return getWorkerTextEncoder().encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return getWorkerTextEncoder().encode(text);
+}
+
 import {
 	buildSsrNodeMap,
 	installHeapSuspendRuntime,
@@ -7573,7 +7588,7 @@ export class VdomWorkerRuntime {
 				// Keep raw payload if percent-encoding is partial.
 			}
 		}
-		return { contentType, bytes: getWorkerTextEncoder().encode(decoded) };
+		return { contentType, bytes: encodeWorkerAsciiOrUtf8(decoded) };
 	}
 
 	private async loadBinaryResource(

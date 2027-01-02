@@ -800,6 +800,21 @@ const isOwnConditional = (name: string): boolean =>
 function isSeededFpSurface(s: string): boolean {
 	return s === 'canvas' || s === 'webgl' || s === 'audio';
 }
+
+function encodeAsciiOrUtf8(text: string): Uint8Array<ArrayBuffer> {
+	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return utf8Encoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return utf8Encoder.encode(text);
+}
 function evictMapBatch<K, V>(map: Map<K, V>, cap: number): void {
 	const count = Math.max(1, cap >> 3);
 	let evicted = 0;
@@ -3756,7 +3771,9 @@ function genericForward(
 				)
 					syntheticHeaders.set('cross-origin-resource-policy', 'cross-origin');
 				const isNullBody = status === 204 || status === 205 || status === 304;
-				const rawBytes = utf8Encoder.encode(rule.action.body);
+				const rawBytes = isNullBody
+					? EMPTY_BYTES
+					: encodeAsciiOrUtf8(rule.action.body);
 				const stand = new Response(isNullBody ? null : rawBytes, {
 					status,
 					headers: syntheticHeaders,

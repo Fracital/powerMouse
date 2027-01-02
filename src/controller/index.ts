@@ -6997,15 +6997,57 @@ export class StompController extends EventTarget {
 		while (start <= metaLen) {
 			const semi = meta.indexOf(';', start);
 			const end = semi === -1 ? metaLen : semi;
-			const part = meta.slice(start, end);
-			const trimmed = part.trim();
-			if (trimmed) {
+			let s = start;
+			let e = end;
+			while (s < e) {
+				const c = meta.charCodeAt(s);
 				if (
-					trimmed.length === 6 &&
-					(trimmed === 'base64' || trimmed.toLowerCase() === 'base64')
+					c === 32 ||
+					(c >= 9 && c <= 13) ||
+					c === 160 ||
+					c === 0xfeff ||
+					(c >= 0x2000 && c <= 0x200a) ||
+					c === 0x1680 ||
+					c === 0x2028 ||
+					c === 0x2029 ||
+					c === 0x202f ||
+					c === 0x205f ||
+					c === 0x3000
+				)
+					s++;
+				else break;
+			}
+			while (e > s) {
+				const c = meta.charCodeAt(e - 1);
+				if (
+					c === 32 ||
+					(c >= 9 && c <= 13) ||
+					c === 160 ||
+					c === 0xfeff ||
+					(c >= 0x2000 && c <= 0x200a) ||
+					c === 0x1680 ||
+					c === 0x2028 ||
+					c === 0x2029 ||
+					c === 0x202f ||
+					c === 0x205f ||
+					c === 0x3000
+				)
+					e--;
+				else break;
+			}
+			if (s < e) {
+				if (
+					e - s === 6 &&
+					(meta.charCodeAt(s) | 32) === 98 &&
+					(meta.charCodeAt(s + 1) | 32) === 97 &&
+					(meta.charCodeAt(s + 2) | 32) === 115 &&
+					(meta.charCodeAt(s + 3) | 32) === 101 &&
+					meta.charCodeAt(s + 4) === 54 &&
+					meta.charCodeAt(s + 5) === 52
 				) {
 					isBase64 = true;
 				} else {
+					const part = meta.slice(start, end);
 					contentType = contentType ? `${contentType};${part}` : part;
 				}
 			}
