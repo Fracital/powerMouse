@@ -4892,7 +4892,7 @@ function genericForward(
 				answered = await fetchUpstream(new Headers(requestHeaders));
 				return null;
 			}
-			const before = new Uint8Array();
+			const before = EMPTY_BYTES;
 			if (confirm) {
 				const upstream = await ask(
 					Math.max(from, part.from),
@@ -4913,17 +4913,17 @@ function genericForward(
 					)
 						headers.set(name, value);
 			}
-			const after =
-				to > part.to ? await lacking(part.to + 1, to) : new Uint8Array();
+			const after = to > part.to ? await lacking(part.to + 1, to) : EMPTY_BYTES;
 			if (!after) return null;
 			// the bytes from the first it now has to the last
 			const first = Math.min(from, part.from);
 			const bytes = new Uint8Array(
 				before.byteLength + keptBytes.byteLength + after.byteLength,
 			);
-			bytes.set(before);
+			if (before.byteLength > 0) bytes.set(before);
 			bytes.set(keptBytes, before.byteLength);
-			bytes.set(after, before.byteLength + keptBytes.byteLength);
+			if (after.byteLength > 0)
+				bytes.set(after, before.byteLength + keptBytes.byteLength);
 			if (asks) {
 				headers.delete('age');
 				if (!clears(headers))
@@ -7463,6 +7463,7 @@ function rewritePartitionKey(
 
 // eslint-disable-next-line no-control-regex
 const NON_ASCII_RE = /[^\u0000-\u007f]/;
+const EMPTY_BYTES = new Uint8Array(0);
 let utf8LenEncoder: TextEncoder | null = null;
 let utf8LenScratch: Uint8Array | null = null;
 

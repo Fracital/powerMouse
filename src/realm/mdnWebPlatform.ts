@@ -2506,6 +2506,9 @@ export class VirtualRequest extends VirtualBodyMixin {
 			url = baseReq.url;
 		} else {
 			const rawUrl = input instanceof VirtualURL ? input.href : String(input);
+			if (!rawUrl || rawUrl.indexOf(':') === -1) {
+				throw new TypeError(`Failed to parse URL from ${rawUrl}`);
+			}
 			let parsed: URL;
 			try {
 				parsed = new URL(rawUrl);
