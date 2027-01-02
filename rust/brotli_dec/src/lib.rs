@@ -54170,6 +54170,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wave7044_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u32 = 0x7044_7044;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let seeds: [&[u8]; 4] = [BROTLI_EMPTY, BROTLI_32_A, &[0x8b, 0x03, 0x80, 0x61], &[0x6b, 0x00, 0x03]];
+        for i in 0..200 {
+            let n = next();
+            let base = seeds[(n as usize) % seeds.len()];
+            let mut buf = base.to_vec();
+            let mode = i % 5;
+            if mode == 0 && !buf.is_empty() {
+                let idx = (n as usize) % buf.len();
+                buf[idx] ^= (1u8 << ((n >> 8) & 7)) | 0x01;
+            } else if mode == 1 && buf.len() > 1 {
+                let cut = 1 + ((n as usize) % (buf.len() - 1));
+                buf.truncate(cut);
+            } else if mode == 2 {
+                let extra = ((n >> 4) as usize) % 6;
+                for j in 0..extra {
+                    buf.push(((n >> (j * 3)) & 0xff) as u8);
+                }
+            } else if mode == 3 {
+                buf.push(0xfe);
+                buf.push((i & 0xff) as u8);
+            }
+            let cap = if (i % 7) == 0 {
+                (n as usize) % 16
+            } else {
+                128 + ((n as usize) % 2048)
+            };
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap {cap} on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
