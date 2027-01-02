@@ -43694,4 +43694,59 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave5528_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u64 = 0x5528_5528;
+		let mut next = || {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		};
+		let good_snips = [
+			"function f{i}(n) {{ let s = 1031; for (let k = 0; k < n; k++) s += k + {v}; return s; }}",
+			"function f{i}(x) {{ const arc = y => x - y + {v}; return arc(5528); }}",
+			"function f{i}(a, b) {{ const [p, q] = [a, b]; return (p * 1039 + q * 593) ^ {v}; }}",
+			"function f{i}(n) {{ let r = {v}; while (n > 0) {{ r ^= n; n--; }} return r; }}",
+			"function f{i}(x) {{ switch (x & 3) {{ case 0: return 55; case 1: return 28; default: return x + {v}; }} }}",
+			"function f{i}(x) {{ try {{ return x + {v}; }} catch (e) {{ return -552; }} }}",
+			"function f{i}(a, b) {{ return (a * 1061 + b * {v}) | 0; }}",
+		];
+		let bad_snips = [
+			"function f{i}( {{ return 1; }}",
+			"function f{i}(x) {{ return x ?? ; }}",
+			"function f{i}() {{ const [a, = {v}; }}",
+		];
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..200usize {
+			let v = (next() % 100) + 1;
+			let src = if i % 6 == 5 {
+				bad_snips[(next() as usize) % bad_snips.len()]
+					.replace("{i}", &i.to_string())
+					.replace("{v}", &v.to_string())
+			} else {
+				good_snips[(next() as usize) % good_snips.len()]
+					.replace("{i}", &i.to_string())
+					.replace("{v}", &v.to_string())
+			};
+			let name = format!("wave5528_{i}");
+			match compile_js_to_wasm(&src, &name) {
+				Ok(out) => {
+					assert!(
+						out.wasm_binary.len() >= 8
+							&& out.wasm_binary[0..8] == [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"bad wasm header on iter {i}"
+					);
+					compiled += 1;
+				}
+				Err(_) => {
+					errors += 1;
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
