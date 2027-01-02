@@ -1316,22 +1316,36 @@ export class HttpCache {
 		await this.flushDeferred();
 		const cache = await this.open();
 		if (!cache) return;
+		const encodedOrigin = encodeURIComponent(origin);
+		const encodedLen = encodedOrigin.length;
 		for (const request of await cache.keys().catch(() => [])) {
-			let kept: string;
-			try {
-				// (partitionedKey: the real URL is the last segment)
-				kept = new URL(
-					decodeURIComponent(
-						request.url.slice(request.url.lastIndexOf('/') + 1),
-					),
-				).origin;
-			} catch (error) {
-				continue;
+			const reqUrl = request.url;
+			const start = reqUrl.lastIndexOf('/') + 1;
+			let matched = false;
+			if (reqUrl.startsWith(encodedOrigin, start)) {
+				const next = start + encodedLen;
+				if (next === reqUrl.length) {
+					matched = true;
+				} else if (reqUrl.charCodeAt(next) === 37) {
+					const c1 = reqUrl.charCodeAt(next + 1);
+					const c2 = reqUrl.charCodeAt(next + 2) | 32;
+					if (c1 === 50 && (c2 === 102 || c2 === 51)) matched = true;
+					else if (c1 === 51 && c2 === 102) matched = true;
+				}
 			}
-			if (kept !== origin) continue;
-			await this.settled(request.url);
+			if (!matched) {
+				let kept: string;
+				try {
+					// (partitionedKey: the real URL is the last segment)
+					kept = new URL(decodeURIComponent(reqUrl.slice(start))).origin;
+				} catch (error) {
+					continue;
+				}
+				if (kept !== origin) continue;
+			}
+			await this.settled(reqUrl);
 			if (await cache.delete(request).catch(() => false)) {
-				listed(request.url, null);
+				listed(reqUrl, null);
 			}
 		}
 	}

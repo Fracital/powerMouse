@@ -204,6 +204,11 @@ export function isExternalUrl(raw: string): boolean {
 	const c0 = raw.charCodeAt(0);
 	if (c0 === 47) return true; // '/' root-relative or scheme-relative
 	if (c0 === 35) return false; // '#' fragment
+	if (raw.indexOf(':') === -1) {
+		if (c0 > 32) return true;
+		const trimmed = raw.trim();
+		return trimmed.length > 0 && trimmed.charCodeAt(0) !== 35;
+	}
 	if (
 		(c0 === 104 || c0 === 72) &&
 		raw.length > 7 &&
