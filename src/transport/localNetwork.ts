@@ -1222,7 +1222,12 @@ export class LoopbackRouter {
 		for (const k in headers) {
 			if (
 				k.length === 4 &&
-				(k === 'host' || k === 'Host' || k.toLowerCase() === 'host')
+				(k === 'host' ||
+					k === 'Host' ||
+					((k.charCodeAt(0) | 32) === 104 &&
+						(k.charCodeAt(1) | 32) === 111 &&
+						(k.charCodeAt(2) | 32) === 115 &&
+						(k.charCodeAt(3) | 32) === 116))
 			) {
 				hasHost = true;
 				break;

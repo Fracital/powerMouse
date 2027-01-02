@@ -133,7 +133,14 @@ export function fitHeaders(
 			if (
 				name === 'Priority' ||
 				name === 'priority' ||
-				name.toLowerCase() === 'priority'
+				((name.charCodeAt(0) | 32) === 112 &&
+					(name.charCodeAt(1) | 32) === 114 &&
+					(name.charCodeAt(2) | 32) === 105 &&
+					(name.charCodeAt(3) | 32) === 111 &&
+					(name.charCodeAt(4) | 32) === 114 &&
+					(name.charCodeAt(5) | 32) === 105 &&
+					(name.charCodeAt(6) | 32) === 116 &&
+					(name.charCodeAt(7) | 32) === 121)
 			) {
 				if (support?.priority) out.push(entry);
 				continue;

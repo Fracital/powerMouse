@@ -260,10 +260,18 @@ function qopAuth(qop: string | undefined): boolean {
 	let start = 0;
 	for (;;) {
 		const comma = qop.indexOf(',', start);
-		const part = (
-			comma < 0 ? qop.slice(start) : qop.slice(start, comma)
-		).trim();
-		if (part.length === 4 && part.toLowerCase() === 'auth') return true;
+		let s = start;
+		let e = comma < 0 ? qop.length : comma;
+		while (s < e && qop.charCodeAt(s) <= 32) s++;
+		while (e > s && qop.charCodeAt(e - 1) <= 32) e--;
+		if (
+			e - s === 4 &&
+			(qop.charCodeAt(s) | 32) === 97 &&
+			(qop.charCodeAt(s + 1) | 32) === 117 &&
+			(qop.charCodeAt(s + 2) | 32) === 116 &&
+			(qop.charCodeAt(s + 3) | 32) === 104
+		)
+			return true;
 		if (comma < 0) return false;
 		start = comma + 1;
 	}

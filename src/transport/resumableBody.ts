@@ -364,21 +364,28 @@ export function resumableBody(
 			const name = entry[0];
 			const len = name.length;
 			if (len === 5) {
-				const c = name.charCodeAt(0);
 				if (
-					(c === 114 || c === 82) &&
-					(name === 'range' ||
-						name === 'Range' ||
-						name.toLowerCase() === 'range')
+					name === 'range' ||
+					name === 'Range' ||
+					((name.charCodeAt(0) | 32) === 114 &&
+						(name.charCodeAt(1) | 32) === 97 &&
+						(name.charCodeAt(2) | 32) === 110 &&
+						(name.charCodeAt(3) | 32) === 103 &&
+						(name.charCodeAt(4) | 32) === 101)
 				)
 					continue;
 			} else if (len === 8) {
-				const c = name.charCodeAt(0);
 				if (
-					(c === 105 || c === 73) &&
-					(name === 'if-range' ||
-						name === 'If-Range' ||
-						name.toLowerCase() === 'if-range')
+					name === 'if-range' ||
+					name === 'If-Range' ||
+					((name.charCodeAt(0) | 32) === 105 &&
+						(name.charCodeAt(1) | 32) === 102 &&
+						name.charCodeAt(2) === 45 &&
+						(name.charCodeAt(3) | 32) === 114 &&
+						(name.charCodeAt(4) | 32) === 97 &&
+						(name.charCodeAt(5) | 32) === 110 &&
+						(name.charCodeAt(6) | 32) === 103 &&
+						(name.charCodeAt(7) | 32) === 101)
 				)
 					continue;
 			}

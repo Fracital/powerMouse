@@ -866,7 +866,15 @@ export default class Http3Transport implements ProxyTransport {
 			const name = entry[0];
 			if (
 				name.length === 7 &&
-				(name === 'alt-svc' || name.toLowerCase() === 'alt-svc')
+				(name === 'alt-svc' ||
+					name === 'Alt-Svc' ||
+					((name.charCodeAt(0) | 32) === 97 &&
+						(name.charCodeAt(1) | 32) === 108 &&
+						(name.charCodeAt(2) | 32) === 116 &&
+						name.charCodeAt(3) === 45 &&
+						(name.charCodeAt(4) | 32) === 115 &&
+						(name.charCodeAt(5) | 32) === 118 &&
+						(name.charCodeAt(6) | 32) === 99))
 			) {
 				if (!values) values = [];
 				values.push(entry[1]);
