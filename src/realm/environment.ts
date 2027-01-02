@@ -280,7 +280,7 @@ export class VirtualCookieJar {
 		const value = first.slice(eqIdx + 1).trim();
 		if (!name) return;
 
-		let domain = currentUrl.hostname.toLowerCase();
+		let domain = currentUrl.hostname;
 		let hasDomainAttr = false;
 		const reqPath = currentUrl.pathname;
 		const lastSlash = reqPath.lastIndexOf('/');
@@ -438,7 +438,7 @@ export class VirtualCookieJar {
 		const cookies = this.#cookies;
 		if (cookies.size === 0) return '';
 		const isSecure = targetUrl.protocol === 'https:';
-		const normHost = targetUrl.hostname.toLowerCase();
+		const normHost = targetUrl.hostname;
 		const pathname = targetUrl.pathname || '/';
 		let now = 0;
 		let matched: StoredCookie[] | null = null;

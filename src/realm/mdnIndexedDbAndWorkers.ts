@@ -2850,7 +2850,7 @@ function toCookieListItem(cookie: StoredCookie): VirtualCookieListItem {
 function cookieMatchesUrl(cookie: StoredCookie, url: URL): boolean {
 	if (cookie.httpOnly) return false;
 	if (cookie.secure && url.protocol !== 'https:') return false;
-	const host = url.hostname.toLowerCase();
+	const host = url.hostname;
 	const lowerDomain = cookie.domain.toLowerCase();
 	const domain =
 		lowerDomain.charCodeAt(0) === 46 ? lowerDomain.slice(1) : lowerDomain;

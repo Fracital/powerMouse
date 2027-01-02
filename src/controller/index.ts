@@ -1075,10 +1075,10 @@ export function navigateReport(data: unknown): NavigateInfo | null {
 		try {
 			const pageUrl = new URL(url);
 			const parsedOnion = new URL(onionLocation);
-			const onionHost = parsedOnion.hostname.toLowerCase();
+			const onionHost = parsedOnion.hostname;
 			if (
 				pageUrl.protocol === 'https:' &&
-				!pageUrl.hostname.toLowerCase().endsWith('.onion') &&
+				!pageUrl.hostname.endsWith('.onion') &&
 				(parsedOnion.protocol === 'http:' ||
 					parsedOnion.protocol === 'https:') &&
 				onionHost.endsWith('.onion') &&
@@ -6193,7 +6193,7 @@ export class StompController extends EventTarget {
 			} catch {
 				return undefined;
 			}
-			const host = parsed.hostname.toLowerCase();
+			const host = parsed.hostname;
 			const defaultPath = (() => {
 				const p = parsed.pathname || '/';
 				const slash = p.lastIndexOf('/');
@@ -6402,7 +6402,7 @@ export class StompController extends EventTarget {
 			} catch {
 				return '';
 			}
-			const host = parsed.hostname.toLowerCase();
+			const host = parsed.hostname;
 			const reqPath = parsed.pathname || '/';
 			const isSecure = parsed.protocol === 'https:';
 			const matched: CookieRecord[] = [];
@@ -11393,7 +11393,7 @@ export function fastLowerHost(raw: string): string | null {
 		}
 	}
 	try {
-		return new URL(raw).hostname.toLowerCase();
+		return new URL(raw).hostname;
 	} catch {
 		return null;
 	}

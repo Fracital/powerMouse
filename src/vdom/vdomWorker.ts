@@ -10413,7 +10413,7 @@ export class VdomWorkerRuntime {
 			if (href.length > 0 && href.charCodeAt(0) === 47 && href.charCodeAt(1) !== 47) {
 				if (cachedBaseHost === undefined) {
 					try {
-						cachedBaseHost = new URL(this.url).hostname.toLowerCase();
+						cachedBaseHost = new URL(this.url).hostname;
 					} catch {
 						cachedBaseHost = '';
 					}
@@ -10454,7 +10454,7 @@ export class VdomWorkerRuntime {
 				}
 			}
 			try {
-				return new URL(href, this.url).hostname.toLowerCase();
+				return new URL(href, this.url).hostname;
 			} catch {
 				return '';
 			}

@@ -486,17 +486,30 @@ const callPageHTML = (
 			const refHeader = body.headers.get('referrer-policy');
 			let metas = '';
 			if (cspHeader) {
-				const rawPolicies = cspHeader.split(',');
-				for (let pi = 0; pi < rawPolicies.length; pi++) {
-					const parts = rawPolicies[pi].split(';');
+				const dropRe = /^(sandbox|frame-ancestors|report-uri)(\\s|$)/i;
+				const len = cspHeader.length;
+				let pStart = 0;
+				while (pStart <= len) {
+					const comma = cspHeader.indexOf(',', pStart);
+					const pEnd = comma === -1 ? len : comma;
 					let kept = '';
-					for (let di = 0; di < parts.length; di++) {
-						const d = parts[di].trim();
-						if (d && !/^(sandbox|frame-ancestors|report-uri)(\\s|$)/i.test(d)) {
-							kept = kept ? kept + '; ' + d : d;
+					let dStart = pStart;
+					while (dStart <= pEnd) {
+						const semi = cspHeader.indexOf(';', dStart);
+						const dEnd = semi === -1 || semi > pEnd ? pEnd : semi;
+						const d = cspHeader.slice(dStart, dEnd).trim();
+						if (d) {
+							const c0 = d.charCodeAt(0) | 32;
+							if ((c0 !== 115 && c0 !== 102 && c0 !== 114) || !dropRe.test(d)) {
+								kept = kept ? kept + '; ' + d : d;
+							}
 						}
+						if (semi === -1 || semi >= pEnd) break;
+						dStart = semi + 1;
 					}
 					if (kept) metas += '<meta http-equiv="Content-Security-Policy" content="' + quote(kept) + '">';
+					if (comma === -1) break;
+					pStart = comma + 1;
 				}
 			}
 			let referrer = '';

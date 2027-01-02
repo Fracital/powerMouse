@@ -142,7 +142,7 @@ function makeUrlFacts(url: URL, self: URL, redirected: boolean): UrlFacts {
 	return {
 		protocol,
 		scheme,
-		hostname: url.hostname.toLowerCase(),
+		hostname: url.hostname,
 		port: url.port ? Number(url.port) : defaultPort(scheme),
 		selfProtocol,
 		selfScheme,

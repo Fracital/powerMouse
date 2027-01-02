@@ -437,7 +437,7 @@ export default class CredentialsModule extends Module<DocumentClient> {
 		// (why, and the guard itself: ../credentialFlows.ts relyingPartyGuard,
 		// made at a document's first WebAuthn call with options)
 		const documentHost: string = global.location.hostname;
-		const siteHost: string = client.url.url.hostname.toLowerCase();
+		const siteHost: string = client.url.url.hostname;
 		const firstCode = documentHost.charCodeAt(0);
 		const onDomain =
 			documentHost !== '' &&

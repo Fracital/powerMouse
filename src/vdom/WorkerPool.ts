@@ -322,8 +322,8 @@ export function extractSchemefulSite(url: string): string {
 		if (parsed.origin === 'null' || !parsed.hostname) {
 			return 'null';
 		}
-		scheme = parsed.protocol.toLowerCase();
-		rawHost = parsed.hostname.toLowerCase();
+		scheme = parsed.protocol;
+		rawHost = parsed.hostname;
 	}
 	let hostEnd = rawHost.length;
 	while (hostEnd > 0 && rawHost.charCodeAt(hostEnd - 1) === 46) hostEnd--;
