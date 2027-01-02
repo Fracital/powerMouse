@@ -31,7 +31,6 @@ const isAsciiDigits = (value: string): boolean => {
 };
 
 const LANG_VALUE_RE = /^[0-9A-Za-z *,\-.;=]*$/;
-const RANGE_VALUE_RE = /^bytes=(\d+)-(\d*)$/;
 
 // bytes no safelisted request header value may hold
 // (https://fetch.spec.whatwg.org/#cors-unsafe-request-header-byte)
@@ -69,10 +68,38 @@ function safelisted(name: string, value: string): boolean {
 			);
 		}
 		case 'range': {
-			const match = RANGE_VALUE_RE.exec(value);
-			if (!match) return false;
-			if (match[2] !== '' && Number(match[2]) < Number(match[1])) return false;
-			return true;
+			if (!value.startsWith('bytes=')) return false;
+			const len = value.length;
+			let pos = 6;
+			let startVal = 0;
+			let startDigits = 0;
+			while (pos < len) {
+				const c = value.charCodeAt(pos);
+				if (c < 48 || c > 57) break;
+				startVal = startVal * 10 + (c - 48);
+				startDigits++;
+				pos++;
+			}
+			if (startDigits === 0 || pos >= len || value.charCodeAt(pos) !== 45)
+				return false;
+			pos++;
+			if (pos === len) return true;
+			let endVal = 0;
+			let endDigits = 0;
+			while (pos < len) {
+				const c = value.charCodeAt(pos);
+				if (c < 48 || c > 57) return false;
+				endVal = endVal * 10 + (c - 48);
+				endDigits++;
+				pos++;
+			}
+			if (startDigits > 15 || endDigits > 15) {
+				return (
+					Number(value.slice(6 + startDigits + 1)) >=
+					Number(value.slice(6, 6 + startDigits))
+				);
+			}
+			return endVal >= startVal;
 		}
 		default:
 			return false;

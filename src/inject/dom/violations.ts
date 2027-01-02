@@ -45,7 +45,10 @@ const notedSites = new LazyWeakMap<object, LazyMap<string, [Site, boolean]>>();
 const EMPTY: [] = [];
 const BLANK_TARGET_RE = /^_blank$/i;
 const HREF_ATTR_RE = /(?:^|[\s/"'])href(?![^\s/=>])/i;
-const HTTP_PREFIX_RE = /^https?:/;
+const isHttpPrefix = (url: string): boolean =>
+	url.length >= 5 &&
+	url.charCodeAt(0) === 104 &&
+	(url.startsWith('https:') || url.startsWith('http:'));
 
 /** `url` with any `#...` fragment stripped */
 function stripFragment(url: string): string {
@@ -135,8 +138,9 @@ export function noteFormSite(
 	url: string,
 	target: string | null,
 ) {
+	const t = target ?? '';
 	note(client, 'form-action', url, [
-		BLANK_TARGET_RE.test(target ?? '')
+		t === '_blank' || (t.length === 6 && BLANK_TARGET_RE.test(t))
 			? ['', 0, 0]
 			: siteOf(client.getModule(UnrouteModule)!.callerSite()),
 		false,
@@ -519,7 +523,7 @@ function shows(
 	if (
 		directive === 'base-uri' &&
 		!refused &&
-		HTTP_PREFIX_RE.test(blocked) &&
+		isHttpPrefix(blocked) &&
 		unrouteURL(client, blocked) === blocked
 	)
 		return false;

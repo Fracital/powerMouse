@@ -1756,7 +1756,14 @@ export function webRequestApi(ctx: Context) {
 		}
 		const event = ctx.events.get(`webRequest.${String(message.event)}`);
 		const verdicts: Record<string, unknown>[] = [];
-		for (const listener of [...(event?.listeners ?? [])]) {
+		const rawListeners = event?.listeners;
+		if (!rawListeners || rawListeners.length === 0) {
+			return { verdicts };
+		}
+		const listeners =
+			rawListeners.length === 1 ? rawListeners : rawListeners.slice();
+		for (let i = 0; i < listeners.length; i++) {
+			const listener = listeners[i];
 			const [filter] = (listener.options ?? []) as [
 				{ tabId?: number; urls?: string[] }?,
 			];

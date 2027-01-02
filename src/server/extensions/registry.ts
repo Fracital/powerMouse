@@ -1210,26 +1210,25 @@ export class ExtensionRegistry {
 		const manifest: Manifest = {
 			...raw,
 			name: text(raw.name) ?? raw.name,
-			...(raw.short_name ? { short_name: text(raw.short_name) } : {}),
-			...(raw.description ? { description: text(raw.description) } : {}),
-			...(raw.default_locale ? { current_locale: uiLocale } : {}),
-			...(localizedCommands ? { commands: localizedCommands } : {}),
-			...(typeof omnibox?.keyword === 'string'
-				? { omnibox: { ...omnibox, keyword: text(omnibox.keyword) } }
-				: {}),
-			...(action?.default_title
-				? {
-						[raw.action
-							? 'action'
-							: raw.browser_action
-								? 'browser_action'
-								: 'page_action']: {
-							...action,
-							default_title: text(action.default_title),
-						},
-					}
-				: {}),
 		};
+		if (raw.short_name) manifest.short_name = text(raw.short_name);
+		if (raw.description) manifest.description = text(raw.description);
+		if (raw.default_locale) manifest.current_locale = uiLocale;
+		if (localizedCommands) manifest.commands = localizedCommands;
+		if (typeof omnibox?.keyword === 'string')
+			manifest.omnibox = { ...omnibox, keyword: text(omnibox.keyword) };
+		if (action?.default_title) {
+			manifest[
+				raw.action
+					? 'action'
+					: raw.browser_action
+						? 'browser_action'
+						: 'page_action'
+			] = {
+				...action,
+				default_title: text(action.default_title),
+			};
+		}
 		const granted = new Set(
 			theme
 				? []

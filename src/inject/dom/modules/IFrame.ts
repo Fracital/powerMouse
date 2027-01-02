@@ -30,6 +30,8 @@ import { hiddenMutation, markerPrefix } from './MutationObserver';
 import NavigationHintModule from './NavigationHint';
 
 const ABOUT_BLANK_RE = /^\s*about:blank\s*$/i;
+const isAboutBlank = (value: string): boolean =>
+	value === 'about:blank' || (value.length >= 11 && ABOUT_BLANK_RE.test(value));
 const INLINE_TOKEN_RE = /\/inline:([\w-]{22})\//;
 const isHttpProtocol = (protocol: string): boolean =>
 	protocol === 'http:' || protocol === 'https:';
@@ -338,7 +340,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 				element,
 				['src'],
 			) as string | null;
-			if (src !== null && src !== '' && !ABOUT_BLANK_RE.test(src)) return true;
+			if (src !== null && src !== '' && !isAboutBlank(src)) return true;
 			const srcdoc = Reflect.apply(
 				nativeElement.getAttribute,
 				element,
@@ -350,7 +352,7 @@ export default class IFrameModule extends Module<DocumentClient> {
 				element,
 				['data'],
 			) as string | null;
-			return data !== null && data !== '' && !ABOUT_BLANK_RE.test(data);
+			return data !== null && data !== '' && !isAboutBlank(data);
 		};
 		const sweepChild = (context: typeof globalThis) => {
 			try {

@@ -3477,6 +3477,7 @@ export class StompController extends EventTarget {
 				worker.removeEventListener('statechange', changed);
 			if (worker.state !== 'activating' && worker.state !== 'activated') return;
 			worker.removeEventListener('statechange', changed);
+			if (this.#handovers.size === 0) return;
 			for (const listener of [...this.#handovers]) listener();
 		};
 		worker.addEventListener('statechange', changed);
@@ -3808,6 +3809,7 @@ export class StompController extends EventTarget {
 	/** the handshake on its way was taken, or will not be (its port closed) */
 	#settleTaken() {
 		this.#awaiting = false;
+		if (this.#takenWaiters.size === 0) return;
 		for (const done of [...this.#takenWaiters]) done();
 	}
 	/** (re)register with the service worker once the transport is hosted */
@@ -4235,6 +4237,7 @@ export class StompController extends EventTarget {
 			standby.stopServing?.();
 			standby.port.close();
 		}
+		if (this.#takenWaiters.size === 0) return;
 		for (const done of [...this.#takenWaiters]) done();
 	}
 	/**

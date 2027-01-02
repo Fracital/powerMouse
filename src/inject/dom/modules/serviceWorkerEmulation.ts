@@ -350,7 +350,7 @@ export function emulateServiceWorker(
 		if (!ownEvent(event)) return;
 		if (pending) {
 			held.push([event, ports]);
-			for (const attempt of [...answers]) attempt();
+			if (answers.size > 0) for (const attempt of [...answers]) attempt();
 			return;
 		}
 		switch (event.kind) {
