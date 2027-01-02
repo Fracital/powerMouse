@@ -180,6 +180,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			}
 			Ok(JsVal::Undefined)
 		}
-		other => Err(format!("TypeError: assert.{other} is not a function")),
+		other => Err(super::method_not_a_function("assert", other)),
 	}
 }

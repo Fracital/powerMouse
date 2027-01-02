@@ -293,6 +293,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let raw = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
 			Ok(JsVal::Str(raw.to_ascii_lowercase()))
 		}
-		other => Err(format!("TypeError: url.{other} is not a function")),
+		other => Err(super::method_not_a_function("url", other)),
 	}
 }

@@ -180,6 +180,6 @@ pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<S
 			out.push("\x1b[2J\x1b[H".to_owned());
 			Ok(JsVal::Undefined)
 		}
-		other => Err(format!("TypeError: console.{other} is not a function")),
+		other => Err(super::method_not_a_function("console", other)),
 	}
 }

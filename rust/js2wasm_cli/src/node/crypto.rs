@@ -457,7 +457,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"generateKeyPairSync" => Err(format!(
 			"Error: crypto.{method} requires an asymmetric crypto crate not present in offline cache"
 		)),
-		other => Err(format!("TypeError: crypto.{other} is not a function")),
+		other => Err(super::method_not_a_function("crypto", other)),
 	}
 }
 

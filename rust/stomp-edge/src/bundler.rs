@@ -582,9 +582,19 @@ fn registrable_site(host: &str) -> std::borrow::Cow<'_, str> {
         if parts.len() <= 2 {
             return std::borrow::Cow::Borrowed(trimmed);
         }
-        let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        let p1 = parts[parts.len() - 2];
+        let p2 = parts[parts.len() - 1];
+        let mut last_two = String::with_capacity(p1.len() + 1 + p2.len());
+        last_two.push_str(p1);
+        last_two.push('.');
+        last_two.push_str(p2);
         return if is_two_label_public_suffix(&last_two) {
-            std::borrow::Cow::Owned(format!("{}.{}", parts[parts.len() - 3], last_two))
+            let p0 = parts[parts.len() - 3];
+            let mut site = String::with_capacity(p0.len() + 1 + last_two.len());
+            site.push_str(p0);
+            site.push('.');
+            site.push_str(&last_two);
+            std::borrow::Cow::Owned(site)
         } else {
             std::borrow::Cow::Owned(last_two)
         };

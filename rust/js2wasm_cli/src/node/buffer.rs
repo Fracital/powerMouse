@@ -290,6 +290,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let off = args.get(1).map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
 			Ok(JsVal::Number(read_float_be(&b, off)? as f64))
 		}
-		other => Err(format!("TypeError: Buffer.{other} is not a function")),
+		other => Err(super::method_not_a_function("Buffer", other)),
 	}
 }

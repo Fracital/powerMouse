@@ -295,6 +295,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			}
 			Ok(res.get("stdout"))
 		}
-		other => Err(format!("TypeError: child_process.{other} is not a function")),
+		other => Err(super::method_not_a_function("child_process", other)),
 	}
 }

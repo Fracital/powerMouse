@@ -309,6 +309,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"sep" => Ok(JsVal::Str(sep().to_owned())),
 		"delimiter" => Ok(JsVal::Str(delimiter().to_owned())),
-		other => Err(format!("TypeError: path.{other} is not a function")),
+		other => Err(super::method_not_a_function("path", other)),
 	}
 }

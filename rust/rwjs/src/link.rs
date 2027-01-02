@@ -1134,7 +1134,11 @@ pub fn link(input: &str) -> Option<String> {
 				match kind {
 					Fix::Function => fixes.push_str(&fix(given, was)),
 					Fix::Class(Some(end)) => {
-						edits.push(Edit::insert(*end, vec![Piece::Text(format!("\n{}", fix(given, was)))], 0))
+						let f = fix(given, was);
+						let mut s = String::with_capacity(1 + f.len());
+						s.push('\n');
+						s.push_str(&f);
+						edits.push(Edit::insert(*end, vec![Piece::Text(s)], 0))
 					}
 					Fix::Class(None) => {}
 				}
@@ -1170,7 +1174,11 @@ pub fn link(input: &str) -> Option<String> {
 					s.push_str(given);
 					edits.push(Edit::insert(*at, vec![Piece::Text(s)], 0));
 					if let Some(end) = end {
-						edits.push(Edit::insert(*end, vec![Piece::Text(format!("\n{}", fix(given, "default")))], 0));
+						let f = fix(given, "default");
+						let mut s = String::with_capacity(1 + f.len());
+						s.push('\n');
+						s.push_str(&f);
+						edits.push(Edit::insert(*end, vec![Piece::Text(s)], 0));
 					}
 				}
 			}

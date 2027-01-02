@@ -201,6 +201,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
 			Ok(JsVal::Str(String::from_utf8_lossy(&b).into_owned()))
 		}
-		other => Err(format!("TypeError: util.{other} is not a function")),
+		other => Err(super::method_not_a_function("util", other)),
 	}
 }

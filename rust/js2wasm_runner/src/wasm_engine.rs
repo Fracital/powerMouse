@@ -1047,7 +1047,13 @@ impl WasmRuntime {
 		let (ref_ty, init_val) = match element {
 			"externref" => (RefType::EXTERNREF, Ref::Extern(None)),
 			"anyfunc" | "funcref" => (RefType::FUNCREF, Ref::Func(None)),
-			other => return Err(format!("unsupported table element type '{other}'")),
+			other => {
+				let mut msg = String::with_capacity(33 + other.len());
+				msg.push_str("unsupported table element type '");
+				msg.push_str(other);
+				msg.push('\'');
+				return Err(msg);
+			}
 		};
 		let ty = TableType::new(ref_ty, initial, maximum).map_err(|e| format!("{e}"))?;
 		let tbl = Table::new(&mut self.store, ty, init_val).map_err(|e| format!("{e}"))?;
@@ -1095,7 +1101,13 @@ impl WasmRuntime {
 			Some(Ref::Extern(opt)) => Ok(extern_handle_from_ref(&scope, &opt)),
 			Some(Ref::Func(Some(_))) => Ok(1),
 			Some(_) => Ok(0),
-			None => Err(format!("table index {index} out of bounds")),
+			None => {
+				let mut msg = String::with_capacity(46);
+				msg.push_str("table index ");
+				crate::push_u64_dec(&mut msg, index);
+				msg.push_str(" out of bounds");
+				Err(msg)
+			}
 		}
 	}
 
@@ -1118,8 +1130,20 @@ impl WasmRuntime {
 				}
 				Ok(out)
 			}
-			Some(_) => Err(format!("table entry {index} is not a function")),
-			None => Err(format!("table index {index} out of bounds")),
+			Some(_) => {
+				let mut msg = String::with_capacity(52);
+				msg.push_str("table entry ");
+				crate::push_u64_dec(&mut msg, index);
+				msg.push_str(" is not a function");
+				Err(msg)
+			}
+			None => {
+				let mut msg = String::with_capacity(46);
+				msg.push_str("table index ");
+				crate::push_u64_dec(&mut msg, index);
+				msg.push_str(" out of bounds");
+				Err(msg)
+			}
 		}
 	}
 
@@ -1143,16 +1167,18 @@ impl WasmRuntime {
 			match tbl.get(&mut scope, index) {
 				Some(Ref::Func(Some(f))) => f,
 				Some(_) => {
-					return Err((
-						"TypeError".to_owned(),
-						format!("table entry {index} is not a function"),
-					));
+					let mut msg = String::with_capacity(52);
+					msg.push_str("table entry ");
+					crate::push_u64_dec(&mut msg, index);
+					msg.push_str(" is not a function");
+					return Err(("TypeError".to_owned(), msg));
 				}
 				None => {
-					return Err((
-						"RangeError".to_owned(),
-						format!("table index {index} out of bounds"),
-					));
+					let mut msg = String::with_capacity(46);
+					msg.push_str("table index ");
+					crate::push_u64_dec(&mut msg, index);
+					msg.push_str(" out of bounds");
+					return Err(("RangeError".to_owned(), msg));
 				}
 			}
 		};
@@ -1195,7 +1221,13 @@ impl WasmRuntime {
 			"i64" => (ValType::I64, Val::I64(init as i64)),
 			"f32" => (ValType::F32, Val::F32((init as f32).to_bits())),
 			"f64" => (ValType::F64, Val::F64(init.to_bits())),
-			other => return Err(format!("unsupported global value type '{other}'")),
+			other => {
+				let mut msg = String::with_capacity(32 + other.len());
+				msg.push_str("unsupported global value type '");
+				msg.push_str(other);
+				msg.push('\'');
+				return Err(msg);
+			}
 		};
 		let g = Global::new(&mut self.store, GlobalType::new(vt, mutability), val)
 			.map_err(|e| format!("{e}"))?;
@@ -1260,18 +1292,27 @@ impl WasmRuntime {
 			key_buf.push('\0');
 			key_buf.push_str(imp.name());
 			let Some((kind, id_or_val)) = import_map.get(&key_buf) else {
-				return Err((
-					"LinkError".to_owned(),
-					format!("missing import {}.{}", imp.module(), imp.name()),
-				));
+				let m = imp.module();
+				let n = imp.name();
+				let mut msg = String::with_capacity(16 + m.len() + n.len());
+				msg.push_str("missing import ");
+				msg.push_str(m);
+				msg.push('.');
+				msg.push_str(n);
+				return Err(("LinkError".to_owned(), msg));
 			};
 			match imp.ty() {
 				ExternType::Func(ft) => {
 					if kind != "function" {
-						return Err((
-							"LinkError".to_owned(),
-							format!("import {}.{} must be a function", imp.module(), imp.name()),
-						));
+						let m = imp.module();
+						let n = imp.name();
+						let mut msg = String::with_capacity(27 + m.len() + n.len());
+						msg.push_str("import ");
+						msg.push_str(m);
+						msg.push('.');
+						msg.push_str(n);
+						msg.push_str(" must be a function");
+						return Err(("LinkError".to_owned(), msg));
 					}
 					let cb_id = *id_or_val as u64;
 					let param_types_str: String = ft.params().map(|vt| val_type_code(&vt)).collect();
@@ -1382,10 +1423,14 @@ impl WasmRuntime {
 					}
 				}
 				ExternType::Tag(_) => {
-					return Err((
-						"LinkError".to_owned(),
-						format!("unsupported tag import {}.{}", imp.module(), imp.name()),
-					));
+					let m = imp.module();
+					let n = imp.name();
+					let mut msg = String::with_capacity(24 + m.len() + n.len());
+					msg.push_str("unsupported tag import ");
+					msg.push_str(m);
+					msg.push('.');
+					msg.push_str(n);
+					return Err(("LinkError".to_owned(), msg));
 				}
 			}
 		}

@@ -147,7 +147,7 @@ export function levelOf(squares: number, count: number): number {
 	if (!(count > 0) || !(squares > 0)) return 127;
 	const level = Math.round(-10 * Math.log10(squares / count));
 	if (Number.isNaN(level)) return 127;
-	return level < 0 ? 0 : level > 127 ? 127 : level;
+	return level <= 0 ? 0 : level > 127 ? 127 : level;
 }
 
 /**

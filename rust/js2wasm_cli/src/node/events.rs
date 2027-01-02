@@ -209,6 +209,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Number(get_max_listeners(id) as f64))
 		}
 		"defaultMaxListeners" => Ok(JsVal::Number(10.0)),
-		other => Err(format!("TypeError: events.{other} is not a function")),
+		other => Err(super::method_not_a_function("events", other)),
 	}
 }

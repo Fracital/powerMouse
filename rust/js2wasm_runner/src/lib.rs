@@ -431,7 +431,10 @@ fn compile_shared_module(
 				if fidx_usize >= n_imports && fidx_usize - n_imports < module.bodies.len() {
 					lazy_table_entries.push((slot, fidx_usize - n_imports));
 				} else {
-					return Err(format!("element references invalid or imported func {fidx}"));
+					let mut msg = String::with_capacity(54);
+					msg.push_str("element references invalid or imported func ");
+					push_u64_dec(&mut msg, u64::from(fidx));
+					return Err(msg);
 				}
 			}
 		}
@@ -500,7 +503,10 @@ fn compile_shared_module(
 			} else if compiled.lazy_module.is_some() && (fidx as usize) >= n_imports {
 				lazy_table_entries.push((slot, (fidx as usize) - n_imports));
 			} else {
-				return Err(format!("element references uncompiled func {fidx}"));
+				let mut msg = String::with_capacity(45);
+				msg.push_str("element references uncompiled func ");
+				push_u64_dec(&mut msg, u64::from(fidx));
+				return Err(msg);
 			}
 		}
 	}
