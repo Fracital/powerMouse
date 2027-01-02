@@ -563,9 +563,29 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 		const isImportMapType = (raw: string | null): boolean => {
 			if (raw === null || raw.length < 9) return false;
 			if (raw === 'importmap') return true;
-			const c0 = raw.charCodeAt(0);
-			if (c0 > 32 && c0 < 128 && c0 !== 105 && c0 !== 73) return false;
-			return raw.trim().toLowerCase() === 'importmap';
+			const len = raw.length;
+			let s = 0;
+			let e = len;
+			while (s < e && raw.charCodeAt(s) <= 32) s++;
+			while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+			if (
+				(s < len && raw.charCodeAt(s) > 127) ||
+				(e > 0 && raw.charCodeAt(e - 1) > 127)
+			) {
+				return raw.trim().toLowerCase() === 'importmap';
+			}
+			if (e - s !== 9) return false;
+			return (
+				(raw.charCodeAt(s) | 32) === 105 &&
+				(raw.charCodeAt(s + 1) | 32) === 109 &&
+				(raw.charCodeAt(s + 2) | 32) === 112 &&
+				(raw.charCodeAt(s + 3) | 32) === 111 &&
+				(raw.charCodeAt(s + 4) | 32) === 114 &&
+				(raw.charCodeAt(s + 5) | 32) === 116 &&
+				(raw.charCodeAt(s + 6) | 32) === 109 &&
+				(raw.charCodeAt(s + 7) | 32) === 97 &&
+				(raw.charCodeAt(s + 8) | 32) === 112
+			);
 		};
 		const rewriteScript = (script: HTMLScriptElement, willConnect = false) => {
 			// an import map's targets are routed once, before it connects

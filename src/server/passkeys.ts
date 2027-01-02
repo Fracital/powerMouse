@@ -15,6 +15,8 @@ import { getDomain, getPublicSuffix } from '../suffix';
 import type { HintsDocument } from './clientHints';
 import { CHROME_ACCEPT_ENCODING } from './headerOrder';
 
+const HAS_OWN = Object.prototype.hasOwnProperty;
+
 /**
  * A proxied document's WebAuthn ceremony on its way to the host's
  * authenticator (docs/passkeys.md). The worker is where a request stops
@@ -171,14 +173,17 @@ function getOptions(value: unknown): PasskeyGetOptions | null {
 			const map = asked.byCredential;
 			if (map === null || typeof map !== 'object' || Array.isArray(map))
 				return null;
-			const entries = Object.entries(map as Record<string, unknown>);
-			if (entries.length > MAX_LIST) return null;
-			prf.byCredential = Object.create(null) as Record<string, PrfValues>;
-			for (const [id, each] of entries) {
-				const values = prfValues(each);
-				if (!values || id.length > MAX_TEXT) return null;
-				prf.byCredential[id] = values;
+			const rec = map as Record<string, unknown>;
+			const outByCred = Object.create(null) as Record<string, PrfValues>;
+			let count = 0;
+			for (const id in rec) {
+				if (!HAS_OWN.call(rec, id)) continue;
+				if (++count > MAX_LIST || id.length > MAX_TEXT) return null;
+				const values = prfValues(rec[id]);
+				if (!values) return null;
+				outByCred[id] = values;
 			}
+			prf.byCredential = outByCred;
 		}
 	}
 	const appid = given.appid === undefined ? undefined : text(given.appid);

@@ -13766,10 +13766,19 @@ function collectSimpleIsWhereUnion(
 		}
 	}
 	if (out.length > 1) {
-		out.sort((a, b) => {
-			if (a === b) return 0;
-			return a.compareDocumentPosition(b) & 4 ? -1 : 1;
-		});
+		let sorted = true;
+		for (let i = 1; i < out.length; i++) {
+			if (!(out[i - 1].compareDocumentPosition(out[i]) & 4)) {
+				sorted = false;
+				break;
+			}
+		}
+		if (!sorted) {
+			out.sort((a, b) => {
+				if (a === b) return 0;
+				return a.compareDocumentPosition(b) & 4 ? -1 : 1;
+			});
+		}
 	}
 	return out;
 }

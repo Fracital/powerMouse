@@ -1369,11 +1369,11 @@ impl WasmRuntime {
 					}
 					let cb_id = *id_or_val as u64;
 					let param_types_str: String = ft.params().map(|vt| val_type_code(&vt)).collect();
-					let ret_type_str: String = ft
+					let ret_type_str: &'static str = ft
 						.results()
 						.next()
-						.map(|vt| val_type_code(&vt).to_string())
-						.unwrap_or_default();
+						.map(|vt| val_type_code(&vt))
+						.unwrap_or("");
 					let result_types: Vec<ValType> = ft.results().collect();
 					let func = Func::new(&mut self.store, ft, move |mut caller, params, results| {
 						let sess_ptr = ACTIVE_WASM_SESSION.get();

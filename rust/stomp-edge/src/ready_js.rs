@@ -167,6 +167,22 @@ fn js_escape_json_str(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
+fn push_u32(out: &mut String, mut n: u32) {
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 10];
+    let mut pos = 10usize;
+    while n > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    // SAFETY: buf[pos..10] contains only ASCII digits.
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..10]) });
+}
+
 fn encode_u32_vec_json(ids: &[u32]) -> String {
     let mut out = String::with_capacity(ids.len() * 4 + 2);
     out.push('[');
@@ -174,7 +190,7 @@ fn encode_u32_vec_json(ids: &[u32]) -> String {
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&id.to_string());
+        push_u32(&mut out, *id);
     }
     out.push(']');
     out

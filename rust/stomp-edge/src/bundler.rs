@@ -1266,14 +1266,23 @@ where
                 .unwrap_or("")
                 .trim();
             if mime_raw.len() >= 6 && mime_raw.as_bytes()[..6].eq_ignore_ascii_case(b"image/") {
-                let mime = mime_raw.to_ascii_lowercase();
+                let mime: std::borrow::Cow<'_, str> =
+                    if mime_raw.bytes().any(|b| b.is_ascii_uppercase()) {
+                        std::borrow::Cow::Owned(mime_raw.to_ascii_lowercase())
+                    } else {
+                        std::borrow::Cow::Borrowed(mime_raw)
+                    };
                 let mut g = ready_imgs.lock().unwrap_or_else(|e| e.into_inner());
                 if g.len() < 48 {
                     if req_url != entry.final_url && g.len() < 47 {
-                        g.push((entry.final_url.clone(), mime.clone(), entry.payload.clone()));
-                        g.push((req_url.to_owned(), mime, entry.payload.clone()));
+                        g.push((
+                            entry.final_url.clone(),
+                            mime.clone().into_owned(),
+                            entry.payload.clone(),
+                        ));
+                        g.push((req_url.to_owned(), mime.into_owned(), entry.payload.clone()));
                     } else {
-                        g.push((entry.final_url.clone(), mime, entry.payload.clone()));
+                        g.push((entry.final_url.clone(), mime.into_owned(), entry.payload.clone()));
                     }
                 }
             }
