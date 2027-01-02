@@ -555,7 +555,7 @@ class Relay {
 		client.riders.add(rider);
 		clearTimeout(this.#idle);
 		this.#greet(rider);
-		return {
+		const answer: CarrierGiven = {
 			port: channel.port2,
 			carrier: open.carrier,
 			url: open.url,
@@ -566,11 +566,12 @@ class Relay {
 			credit,
 			relay: this.id,
 			batches: true,
-			...(open.stats && {
-				lanes: open.stats.lanes,
-				serverStream: open.stats.server,
-			}),
 		};
+		if (open.stats) {
+			answer.lanes = open.stats.lanes;
+			answer.serverStream = open.stats.server;
+		}
+		return answer;
 	}
 
 	/** play a rider what the relay said of the connection so far */

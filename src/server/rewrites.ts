@@ -7349,8 +7349,34 @@ function isEncoded(headers: Headers): boolean {
 	if (raw === null || raw === '' || raw === 'identity') return false;
 	if (raw === 'gzip' || raw === 'br' || raw === 'deflate' || raw === 'zstd')
 		return true;
-	const encoding = raw.trim().toLowerCase();
-	return encoding !== '' && encoding !== 'identity';
+	let start = 0;
+	let end = raw.length;
+	while (start < end && raw.charCodeAt(start) <= 32) start++;
+	while (end > start && raw.charCodeAt(end - 1) <= 32) end--;
+	const len = end - start;
+	if (len === 0) return false;
+	if (
+		(start > 0 && raw.charCodeAt(start - 1) > 127) ||
+		raw.charCodeAt(start) > 127 ||
+		raw.charCodeAt(end - 1) > 127
+	) {
+		const encoding = raw.trim().toLowerCase();
+		return encoding !== '' && encoding !== 'identity';
+	}
+	if (
+		len === 8 &&
+		(raw.charCodeAt(start) | 32) === 105 &&
+		(raw.charCodeAt(start + 1) | 32) === 100 &&
+		(raw.charCodeAt(start + 2) | 32) === 101 &&
+		(raw.charCodeAt(start + 3) | 32) === 110 &&
+		(raw.charCodeAt(start + 4) | 32) === 116 &&
+		(raw.charCodeAt(start + 5) | 32) === 105 &&
+		(raw.charCodeAt(start + 6) | 32) === 116 &&
+		(raw.charCodeAt(start + 7) | 32) === 121
+	) {
+		return false;
+	}
+	return true;
 }
 
 /** how long an encoded body was by its Content-Length, or null when it came as it is or nothing says */

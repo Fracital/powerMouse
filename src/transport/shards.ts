@@ -387,23 +387,24 @@ export function rawOverPort(
 			post({ type: 'close' });
 		},
 	});
-	return {
+	const out: RawStream = {
 		read,
 		write,
-		...(facts.send && {
-			send: (datagram: Uint8Array) =>
-				new Promise<void>((resolve, reject) => {
-					if (ended) return reject(new Error('the stream ended'));
-					const id = sends++;
-					sending.set(id, { resolve, reject });
-					// in order with the stream's writes
-					flush();
-					const buffer = copy(datagram);
-					post({ type: 'send', id, datagram: buffer }, [buffer]);
-				}),
-		}),
-		...(facts.closeReason && { closeReason: () => reason }),
 	};
+	if (facts.send) {
+		out.send = (datagram: Uint8Array) =>
+			new Promise<void>((resolve, reject) => {
+				if (ended) return reject(new Error('the stream ended'));
+				const id = sends++;
+				sending.set(id, { resolve, reject });
+				// in order with the stream's writes
+				flush();
+				const buffer = copy(datagram);
+				post({ type: 'send', id, datagram: buffer }, [buffer]);
+			});
+	}
+	if (facts.closeReason) out.closeReason = () => reason;
+	return out;
 }
 
 /** a request's response as it crosses (its body, a stream, on a port: bodyPort.ts) */

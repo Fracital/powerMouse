@@ -2214,13 +2214,14 @@ export class CarrierTransport implements ProxyTransport {
 				this.carrier = 'websocket';
 				if (given?.upMs) this.#riding(given);
 				await this.#base.init();
-				this.#announce(key, {
+				const note: CarrierInfo = {
 					carrier: 'websocket',
 					url: this.#wisp,
 					ms,
 					why: 'off',
-					...(given && { shared: given.upMs }),
-				});
+				};
+				if (given) note.shared = given.upMs;
+				this.#announce(key, note);
 				return;
 			}
 		}
@@ -2298,15 +2299,16 @@ export class CarrierTransport implements ProxyTransport {
 			wisp_ws_protocols?: string[];
 		};
 		const ms = webTransport?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+		const firstOpt: { wisp_v2: boolean; wisp_ws_protocols?: string[] } = {
+			wisp_v2: Boolean(first.wisp_v2),
+		};
+		if (first.wisp_ws_protocols) {
+			firstOpt.wisp_ws_protocols = first.wisp_ws_protocols.slice();
+		}
 		return askCarrierHost(
 			{
 				wisp: this.#wisp,
-				first: {
-					wisp_v2: Boolean(first.wisp_v2),
-					...(first.wisp_ws_protocols && {
-						wisp_ws_protocols: [...first.wisp_ws_protocols],
-					}),
-				},
+				first: firstOpt,
 				webTransport,
 			},
 			// the host may choose as long as a transport would, the WebSocket's
@@ -2400,14 +2402,18 @@ export class CarrierTransport implements ProxyTransport {
 					`WebTransport session established in ${ms} ms: wisp transport ${LABEL.webtransport} to ${open!.url}${tell ? ` (${tell})` : ''}`,
 				);
 			} else this.#connecting();
-			this.#announce(plan.key, {
+			const note: CarrierInfo = {
 				carrier: this.carrier,
 				url: open?.url ?? this.#wisp,
 				ms,
-				...(this.carrier === 'websocket' && { why }),
-				...(open && shared && { shared: shared.upMs }),
-				...(session && { lanes, serverStream: Boolean(server) }),
-			});
+			};
+			if (this.carrier === 'websocket') note.why = why;
+			if (open && shared) note.shared = shared.upMs;
+			if (session) {
+				note.lanes = lanes;
+				note.serverStream = Boolean(server);
+			}
+			this.#announce(plan.key, note);
 		}
 		await this.#base!.init();
 	}

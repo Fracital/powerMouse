@@ -837,16 +837,19 @@ export class RealmEnvironment {
 		});
 
 		try {
-			const response = await transportFetch(resolved.href, {
-				...init,
-				...(init?.body === undefined &&
-					reqObj?.body !== undefined &&
-					reqObj?.body !== null && { body: reqObj.body }),
-				...(credentials !== undefined && { credentials }),
-				method,
-				headers,
-				signal: controller.signal,
-			});
+			const fetchInit: RequestInit = init ? { ...init } : {};
+			if (
+				init?.body === undefined &&
+				reqObj?.body !== undefined &&
+				reqObj?.body !== null
+			) {
+				fetchInit.body = reqObj.body;
+			}
+			if (credentials !== undefined) fetchInit.credentials = credentials;
+			fetchInit.method = method;
+			fetchInit.headers = headers;
+			fetchInit.signal = controller.signal;
+			const response = await transportFetch(resolved.href, fetchInit);
 
 			if (this.#disposed) {
 				throw new TypeError('StompRealm has been disposed');
