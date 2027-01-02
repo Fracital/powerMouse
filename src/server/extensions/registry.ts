@@ -2627,8 +2627,9 @@ export class ExtensionRegistry {
 			case 'getBytesInUse': {
 				const chosen = select(args[0] ?? null) as Record<string, unknown>;
 				let bytes = 0;
+				const hasOwn = Object.prototype.hasOwnProperty;
 				for (const key in chosen) {
-					if (!Object.hasOwn(chosen, key)) continue;
+					if (!hasOwn.call(chosen, key)) continue;
 					bytes += key.length + JSON.stringify(chosen[key]).length;
 				}
 				return bytes;

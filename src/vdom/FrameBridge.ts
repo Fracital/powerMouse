@@ -94,6 +94,7 @@ function normalizeOrigin(origin: string): string {
 	if (cached !== undefined) return cached;
 	const fast = fastCanonicalOrigin(origin);
 	if (fast !== null) return cacheOrigin(origin, fast);
+	if (!origin.includes(':')) return origin;
 	try {
 		const normalized = new URL(origin).origin;
 		if (normalized && normalized !== 'null') {
@@ -110,6 +111,11 @@ function resolveOriginTarget(targetOrigin: string): string {
 	if (cached !== undefined) return cached;
 	const fast = fastCanonicalOrigin(targetOrigin);
 	if (fast !== null) return cacheOrigin(targetOrigin, fast);
+	if (!targetOrigin.includes(':')) {
+		throw new SyntaxError(
+			`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
+		);
+	}
 	let parsed: URL;
 	try {
 		parsed = new URL(targetOrigin);

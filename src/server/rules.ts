@@ -75,6 +75,8 @@ export function compileRules(rules: RequestRule[]): CompiledRule[] {
 	return compiled;
 }
 
+const hasOwn = Object.prototype.hasOwnProperty;
+
 /** set and delete headers as an action says */
 export function applyHeaderRule(
 	headers: Headers,
@@ -82,7 +84,7 @@ export function applyHeaderRule(
 ) {
 	if (!changes) return;
 	for (const name in changes) {
-		if (!Object.hasOwn(changes, name)) continue;
+		if (!hasOwn.call(changes, name)) continue;
 		const value = changes[name];
 		try {
 			if (value === null) headers.delete(name);

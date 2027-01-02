@@ -2265,6 +2265,7 @@ function firstSrcsetCandidate(raw: string): string {
 }
 
 function parseUrlSafe(raw: string, base?: string): URL {
+	if (!base && !raw.includes(':')) return new URL('about:blank');
 	try {
 		return base ? new URL(raw, base) : new URL(raw);
 	} catch {

@@ -309,6 +309,7 @@ export function extractSchemefulSite(url: string): string {
 		scheme = isHttps ? 'https:' : 'http:';
 		rawHost = fastOrigin.slice(isHttps ? 8 : 7);
 	} else {
+		if (!target.includes(':')) return 'null';
 		let parsed: URL;
 		try {
 			parsed = new URL(target);

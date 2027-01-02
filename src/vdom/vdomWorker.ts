@@ -5882,8 +5882,9 @@ export class VdomWorkerRuntime {
 			if (typeof maybeThenable.then === 'function') {
 				return false;
 			}
+			const hasOwn = Object.prototype.hasOwnProperty;
 			for (const key in val) {
-				if (!Object.hasOwn(val, key)) continue;
+				if (!hasOwn.call(val, key)) continue;
 				let propVal: unknown;
 				try {
 					propVal = (val as Record<string, unknown>)[key];
