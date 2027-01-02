@@ -2219,17 +2219,21 @@ export class ServiceWorkers {
 		const stored = (await (await this.#open()).get('scripts', versionId)) as
 			ScriptRecord | undefined;
 		if (!stored) return null;
+		const info: {
+			version: WorkerSnapshot;
+			registration: RegistrationSnapshot;
+			type: VersionRecord['type'];
+			partition?: string;
+		} = {
+			version: this.#worker(pending.version)!,
+			registration: this.snapshot(pending.record),
+			type: pending.version.type,
+		};
+		if (pending.record.partition) info.partition = pending.record.partition;
 		return {
 			script: stored.script,
 			policies: stored.policies ?? null,
-			info: {
-				version: this.#worker(pending.version)!,
-				registration: this.snapshot(pending.record),
-				type: pending.version.type,
-				...(pending.record.partition
-					? { partition: pending.record.partition }
-					: {}),
-			},
+			info,
 		};
 	}
 	/** versions whose script runs for the first time (state `parsed`) */

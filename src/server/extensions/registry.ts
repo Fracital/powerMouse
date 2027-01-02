@@ -590,23 +590,23 @@ function resourceGlob(glob: string): RegExp {
 }
 
 function manifestEntries(manifest: Manifest): ScriptEntry[] {
-	return (manifest.content_scripts ?? []).map((entry, index) => ({
-		key: `m${index}`,
-		matches: entry.matches ?? [],
-		excludeMatches: entry.exclude_matches ?? [],
-		includeGlobs: entry.include_globs ?? [],
-		excludeGlobs: entry.exclude_globs ?? [],
-		js: (entry.js ?? []).map(cleanPath),
-		css: (entry.css ?? []).map(cleanPath),
-		runAt: entry.run_at ?? 'document_idle',
-		allFrames: !!entry.all_frames,
-		...(entry.match_origin_as_fallback
-			? { local: 'origin' as const }
-			: entry.match_about_blank
-				? { local: 'about' as const }
-				: {}),
-		world: entry.world === 'MAIN' ? 'MAIN' : 'ISOLATED',
-	}));
+	return (manifest.content_scripts ?? []).map((entry, index) => {
+		const out: ScriptEntry = {
+			key: `m${index}`,
+			matches: entry.matches ?? [],
+			excludeMatches: entry.exclude_matches ?? [],
+			includeGlobs: entry.include_globs ?? [],
+			excludeGlobs: entry.exclude_globs ?? [],
+			js: (entry.js ?? []).map(cleanPath),
+			css: (entry.css ?? []).map(cleanPath),
+			runAt: entry.run_at ?? 'document_idle',
+			allFrames: !!entry.all_frames,
+			world: entry.world === 'MAIN' ? 'MAIN' : 'ISOLATED',
+		};
+		if (entry.match_origin_as_fallback) out.local = 'origin';
+		else if (entry.match_about_blank) out.local = 'about';
+		return out;
+	});
 }
 
 const HEX_CHARS = '0123456789abcdef';
@@ -631,7 +631,7 @@ export function registrationEntry(
 			'bad-source',
 			`Invalid content script id ${JSON.stringify(id)}.`,
 		);
-	return {
+	const out: ScriptEntry = {
 		key: encodeHexId('r', id),
 		id,
 		matches: (script.matches as string[]) ?? [],
@@ -642,12 +642,11 @@ export function registrationEntry(
 		css: ((script.css as string[]) ?? []).map(cleanPath),
 		runAt: (script.runAt as RunAt) ?? 'document_idle',
 		allFrames: !!script.allFrames,
-		...(script.matchOriginAsFallback === true
-			? { local: 'origin' as const }
-			: {}),
 		world: script.world === 'MAIN' ? 'MAIN' : 'ISOLATED',
 		persistAcrossSessions: script.persistAcrossSessions !== false,
 	};
+	if (script.matchOriginAsFallback === true) out.local = 'origin';
+	return out;
 }
 
 /** a user script's code as an entry's js item carries it (registry.source) */
@@ -1578,7 +1577,7 @@ export class ExtensionRegistry {
 				}
 			}
 		}
-		return {
+		const out: ShippedExtension = {
 			id: loaded.record.id,
 			name: loaded.manifest.name,
 			version: loaded.manifest.version ?? '',
@@ -1590,14 +1589,15 @@ export class ExtensionRegistry {
 			permissions: [...loaded.granted],
 			blocking: loaded.blocking,
 			generation: loaded.record.generation,
-			...(loaded.worlds.some((world) => !world.worldId && world.messaging)
-				? { userScriptMessaging: true }
-				: {}),
 			shortcuts,
-			...(this.#developerMode && this.#collecting(loaded)
-				? { collect: true }
-				: {}),
 		};
+		if (loaded.worlds.some((world) => !world.worldId && world.messaging)) {
+			out.userScriptMessaging = true;
+		}
+		if (this.#developerMode && this.#collecting(loaded)) {
+			out.collect = true;
+		}
+		return out;
 	}
 
 	#found(id: string): Loaded {
@@ -2109,21 +2109,24 @@ export class ExtensionRegistry {
 			...loaded.installWarnings,
 			...loaded.warnings.map((message) => ({ message, manifestKey: '' })),
 		];
-		const made = warnings.map((warning): ExtensionErrorEntry => ({
-			id: this.#nextErrorId++,
-			type: 'manifest',
-			message: warning.message,
-			severity: 'warn',
-			source: 'manifest.json',
-			contextUrl: '',
-			stackTrace: [],
-			occurrences: 1,
-			timestamp: Date.now(),
-			manifestKey: warning.manifestKey,
-			...(warning.manifestSpecific
-				? { manifestSpecific: warning.manifestSpecific }
-				: {}),
-		}));
+		const made = warnings.map((warning): ExtensionErrorEntry => {
+			const entry: ExtensionErrorEntry = {
+				id: this.#nextErrorId++,
+				type: 'manifest',
+				message: warning.message,
+				severity: 'warn',
+				source: 'manifest.json',
+				contextUrl: '',
+				stackTrace: [],
+				occurrences: 1,
+				timestamp: Date.now(),
+				manifestKey: warning.manifestKey,
+			};
+			if (warning.manifestSpecific) {
+				entry.manifestSpecific = warning.manifestSpecific;
+			}
+			return entry;
+		});
 		const before = loaded.errors.length;
 		loaded.errors = [...made, ...kept].slice(-MAX_ERRORS);
 		if (made.length || before !== loaded.errors.length)
