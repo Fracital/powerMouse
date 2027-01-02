@@ -5668,14 +5668,22 @@ export class ShadowFrame {
 	}
 
 	private flushEdgeBundleWaiters(): void {
-		if (this.activeEdgeBundleWaiters.size === 0) return;
-		const all = Array.from(this.activeEdgeBundleWaiters.values());
-		this.activeEdgeBundleWaiters.clear();
-		for (const waiters of all) {
-			for (const resolve of waiters) {
-				resolve(null);
+		const sz = this.activeEdgeBundleWaiters.size;
+		if (sz === 0) return;
+		if (sz === 1) {
+			const waiters = this.activeEdgeBundleWaiters.values().next().value!;
+			this.activeEdgeBundleWaiters.clear();
+			for (let i = 0; i < waiters.length; i++) {
+				waiters[i](null);
+			}
+			return;
+		}
+		for (const waiters of this.activeEdgeBundleWaiters.values()) {
+			for (let i = 0; i < waiters.length; i++) {
+				waiters[i](null);
 			}
 		}
+		this.activeEdgeBundleWaiters.clear();
 	}
 
 	private getPreloadedEdgeResource(

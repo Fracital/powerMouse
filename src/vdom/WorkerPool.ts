@@ -1570,8 +1570,8 @@ export class WorkerPool {
 			const { slot } = idleSlots[i];
 			if (!this.slots.has(slot.id)) continue;
 			this.clearSlotIdleTimer(slot);
-			const tabIds = Array.from(slot.tabs);
-			if (tabIds.length === 0) {
+			const tabCount = slot.tabs.size;
+			if (tabCount === 0) {
 				try {
 					slot.worker.terminate();
 				} catch {
@@ -1586,9 +1586,13 @@ export class WorkerPool {
 				}
 				slot.siteKeys.clear();
 				evicted++;
+			} else if (tabCount === 1) {
+				const before = this.terminatedWorkerCount;
+				this.freeze(slot.tabs.values().next().value!);
+				if (this.terminatedWorkerCount > before) evicted++;
 			} else {
 				const before = this.terminatedWorkerCount;
-				for (const tabId of tabIds) {
+				for (const tabId of slot.tabs) {
 					this.freeze(tabId);
 				}
 				if (this.terminatedWorkerCount > before) evicted++;

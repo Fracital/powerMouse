@@ -9374,7 +9374,14 @@ export class ViewportHost {
 		const hasAnyMeasuredPid = (): boolean =>
 			singleMeasuredPid !== -1 ||
 			(measuredPriorityIds !== null && measuredPriorityIds.size > 0);
-		if (this.priorityLayoutNodeIds.size > 0) {
+		const prioritySize = this.priorityLayoutNodeIds.size;
+		if (prioritySize === 1) {
+			const pid = this.priorityLayoutNodeIds.values().next().value!;
+			this.priorityLayoutNodeIds.clear();
+			addMeasuredPid(pid);
+			this.dirtyLayoutNodeIds.delete(pid);
+			measureId(pid);
+		} else if (prioritySize > 1) {
 			const priorityBatch = Array.from(this.priorityLayoutNodeIds);
 			this.priorityLayoutNodeIds.clear();
 			for (let i = 0; i < priorityBatch.length; i++) {
@@ -11269,16 +11276,25 @@ export class ViewportHost {
 	private notifyAudioUserGesture(): void {
 		this.hasUserGesture = true;
 		if (this.disposed) return;
-		if (this.deferredUnmuteMediaNodeIds.size > 0) {
-			const toUnmute = Array.from(this.deferredUnmuteMediaNodeIds);
+		const unmuteSize = this.deferredUnmuteMediaNodeIds.size;
+		if (unmuteSize === 1) {
+			const nodeId = this.deferredUnmuteMediaNodeIds.values().next().value!;
 			this.deferredUnmuteMediaNodeIds.clear();
-			for (const nodeId of toUnmute) {
+			this.autoplayMutedMediaNodeIds.delete(nodeId);
+			const el = this.resolveMediaElement(nodeId);
+			if (el) {
+				const mediaEl = el as unknown as { muted?: boolean };
+				mediaEl.muted = false;
+			}
+		} else if (unmuteSize > 1) {
+			for (const nodeId of this.deferredUnmuteMediaNodeIds) {
 				this.autoplayMutedMediaNodeIds.delete(nodeId);
 				const el = this.resolveMediaElement(nodeId);
 				if (!el) continue;
 				const mediaEl = el as unknown as { muted?: boolean };
 				mediaEl.muted = false;
 			}
+			this.deferredUnmuteMediaNodeIds.clear();
 		}
 		if (this.audioContexts.size === 0) return;
 		for (const entry of this.audioContexts.values()) {

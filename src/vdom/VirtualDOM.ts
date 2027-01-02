@@ -1834,13 +1834,8 @@ export function scheduleSlotChangeEvent(slotEl: VirtualElement): void {
 			return;
 		}
 		slotChangeFlushCount++;
-		const batch =
-			pendingSlotChangeQueue.size === 1
-				? [pendingSlotChangeQueue.values().next().value!]
-				: Array.from(pendingSlotChangeQueue);
-		pendingSlotChangeQueue.clear();
-		for (const slot of batch) {
-			if (slot.ownerDocument?.isDisposed) continue;
+		const dispatchSlotChange = (slot: VirtualElement): void => {
+			if (slot.ownerDocument?.isDisposed) return;
 			try {
 				slot.dispatchEvent(
 					new VirtualEvent('slotchange', {
@@ -1851,6 +1846,17 @@ export function scheduleSlotChangeEvent(slotEl: VirtualElement): void {
 				);
 			} catch {
 				// Isolate guest slotchange errors so remaining slots and the worker survive.
+			}
+		};
+		if (pendingSlotChangeQueue.size === 1) {
+			const slot = pendingSlotChangeQueue.values().next().value!;
+			pendingSlotChangeQueue.clear();
+			dispatchSlotChange(slot);
+		} else {
+			const batch = Array.from(pendingSlotChangeQueue);
+			pendingSlotChangeQueue.clear();
+			for (let i = 0; i < batch.length; i++) {
+				dispatchSlotChange(batch[i]);
 			}
 		}
 		if (!slotChangeMicrotaskScheduled) {

@@ -60,7 +60,13 @@ pub fn deserialize(bytes: &[u8]) -> Result<JsVal, String> {
 		.strip_prefix(MAGIC)
 		.ok_or_else(|| "Error: Unable to deserialize cloned data (invalid header)".to_owned())?;
 	let json: serde_json::Value = serde_json::from_slice(payload)
-		.map_err(|e| format!("Error: Unable to deserialize cloned data: {e}"))?;
+		.map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(42 + es.len());
+			msg.push_str("Error: Unable to deserialize cloned data: ");
+			msg.push_str(&es);
+			msg
+		})?;
 	Ok(JsVal::from_json(json))
 }
 
@@ -100,7 +106,15 @@ pub fn write_heap_snapshot(path: Option<&str>) -> Result<String, String> {
 			name
 		});
 	std::fs::write(&out_path, serde_json::to_vec_pretty(&snapshot).unwrap_or_default())
-		.map_err(|e| format!("Error: writeHeapSnapshot '{out_path}': {e}"))?;
+		.map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(29 + out_path.len() + es.len());
+			msg.push_str("Error: writeHeapSnapshot '");
+			msg.push_str(&out_path);
+			msg.push_str("': ");
+			msg.push_str(&es);
+			msg
+		})?;
 	Ok(out_path)
 }
 

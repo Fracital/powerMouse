@@ -2633,7 +2633,7 @@ export class VirtualAbortSignal extends VirtualEventTarget {
 	}
 
 	static any(signals: Iterable<VirtualAbortSignal>): VirtualAbortSignal {
-		const list = Array.from(signals);
+		const list = Array.isArray(signals) ? signals : Array.from(signals);
 		const composite = new VirtualAbortSignal();
 
 		for (const sig of list) {
