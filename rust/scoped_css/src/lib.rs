@@ -31752,4 +31752,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4729_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x4729_4729;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let sels = [
+            ".gallery:is(.grid, .masonry) > figure:where(:hover, :focus)",
+            ":root, :host(.gallery)",
+            "figure > figcaption::before",
+            "#w4729 [loading=\"lazy\"]:not(.error)",
+            ".eof-unclosed",
+            "/* comment only */",
+        ];
+        let decls = [
+            "color: var(--gal-fg, #fff); gap: calc(0.5rem + 1vw);",
+            "background: url('/img/gal.avif?w=4729') center / cover;",
+            "content: '\\26a1 \\1f680'; font-family: system-ui;",
+            "display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));",
+            "transform: scale(calc(var(--gs, 1) * 1));",
+        ];
+        for i in 0..200usize {
+            let s = next_u64();
+            let d = next_u64();
+            let r1 = sels[(i + (s as usize)) % sels.len()];
+            let d1 = decls[(i + (d as usize)) % decls.len()];
+            let css = match i % 5 {
+                0 => format!("{r1} {{ {d1} }}"),
+                1 => format!("@media (min-width: {}px) {{ {r1} {{ {d1} }} }}", 320 + (i % 960)),
+                2 => format!("@keyframes o{i} {{ from {{ opacity: 0.2; }} to {{ opacity: 1; }} }}"),
+                3 => format!("@layer gallery {{ {r1} {{ {d1} }} }}"),
+                _ => {
+                    let full = format!("{r1} {{ {d1} }}");
+                    let cut = ((s as usize) % (full.len() + 1)).min(full.len());
+                    full[..cut].to_string()
+                }
+            };
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
