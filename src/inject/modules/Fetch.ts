@@ -1011,18 +1011,19 @@ export default class FetchModule extends Module<Client> {
 				if (client.opaqueRequests) add[OPAQUE_HEADER] = '1';
 				// what goes out: the page's headers without the proxy's markers
 				// (the worker trusts those), the proxy's own added
-				init = isRequest(init)
-					? pageRequest(init, add)
-					: {
-							...init,
-							...(init?.referrer !== undefined && String(init.referrer) === ''
-								? { referrerPolicy: 'no-referrer' as ReferrerPolicy }
-								: {}),
-							headers: pageHeaderRecord(
-								new Headers(init?.headers ?? undefined),
-								add,
-							),
-						};
+				if (isRequest(init)) {
+					init = pageRequest(init, add);
+				} else {
+					const nextInit: RequestInit = init ? { ...init } : {};
+					if (init?.referrer !== undefined && String(init.referrer) === '') {
+						nextInit.referrerPolicy = 'no-referrer';
+					}
+					nextInit.headers = pageHeaderRecord(
+						new Headers(init?.headers ?? undefined),
+						add,
+					);
+					init = nextInit;
+				}
 				// A Request handed on as the init gives the browser its body as
 				// a stream, which a no-cors or keepalive request may not have
 				// (natively its body keeps its bytes, and goes): such a body goes

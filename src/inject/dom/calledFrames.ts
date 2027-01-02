@@ -1003,13 +1003,18 @@ export function calledFrames(
 				const body = what.entries
 					? await encoded(what.entries, what.enctype ?? undefined)
 					: null;
-				load(element, kid, String(what.url), to, {
+				const how: Parameters<typeof load>[4] = {
 					type: 'navigate',
 					replace: what.replace,
 					referrer: kid.routed,
 					policy: what.policy,
-					...(body && { method: 'POST', ...body }),
-				});
+				};
+				if (body) {
+					how.method = 'POST';
+					how.body = body.body;
+					how.contentType = body.contentType;
+				}
+				load(element, kid, String(what.url), to, how);
 				break;
 			}
 		}

@@ -1658,12 +1658,13 @@ export default class Client {
 		// redefined them would be handed this context's transport
 		const [mine, theirs] = privateChannel();
 
+		const initMsg: { directory: string; worker?: string } = {
+			directory: this.directory,
+		};
+		if (worker) initMsg.worker = worker;
 		this.#post(
 			{
-				[INIT_REMOTE_TRANSPORT]: {
-					directory: this.directory,
-					...(worker ? { worker } : {}),
-				},
+				[INIT_REMOTE_TRANSPORT]: initMsg,
 			},
 			[theirs],
 		);
@@ -2034,13 +2035,14 @@ export default class Client {
 			console.error(
 				`Stomp: the host's ${phase} hook threw in ${context.url}: ${message}`,
 			);
-			this.reportHookError({
+			const hookErr: Parameters<typeof this.reportHookError>[0] = {
 				phase,
 				kind: context.kind,
 				url: context.url,
 				message,
-				...(stack ? { stack } : {}),
-			});
+			};
+			if (stack) hookErr.stack = stack;
+			this.reportHookError(hookErr);
 		};
 		try {
 			const hook =

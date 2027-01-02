@@ -1074,14 +1074,19 @@ export class CalledFrame {
 				const body = told.entries
 					? await encoded(told.entries, told.enctype ?? undefined)
 					: null;
-				void this.#load(String(told.url), {
+				const how: How = {
 					type: 'navigate',
 					replace: told.replace,
 					referrer: this.#routed,
 					policy: told.policy,
 					navState: told.navState,
-					...(body && { method: 'POST', ...body }),
-				});
+				};
+				if (body) {
+					how.method = 'POST';
+					how.body = body.body;
+					how.contentType = body.contentType;
+				}
+				void this.#load(String(told.url), how);
 				break;
 			}
 		}
