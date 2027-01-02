@@ -2898,11 +2898,17 @@ function genericForward(
 			const nestedTop =
 				nestedRoute ??
 				(referrer
-					? nestedTopOf(
-							fastPathnameOf(referrer) ?? new URL(referrer).pathname,
-							rewriter.directory,
-							rewriter.codec,
-						)
+					? (() => {
+							const fast = fastPathnameOf(referrer);
+							if (fast !== null)
+								return nestedTopOf(fast, rewriter.directory, rewriter.codec);
+							if (referrer.indexOf(':') === -1) return null;
+							return nestedTopOf(
+								new URL(referrer).pathname,
+								rewriter.directory,
+								rewriter.codec,
+							);
+						})()
 					: null);
 			// the partition of the request's Partitioned cookies (CHIPS): its
 			// top-level site, when that is not the target's own. A top-level

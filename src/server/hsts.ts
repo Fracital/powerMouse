@@ -146,8 +146,21 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 			) {
 				if (maxAge !== null || !hasEq) return null;
 				if (!hasEscape) {
-					if (!isDigitsRange(value, vStart, vEnd)) return null;
-					maxAge = Math.min(Number(value.slice(vStart, vEnd)), MAX_AGE_SECONDS);
+					if (vStart >= vEnd) return null;
+					let parsed = 0;
+					let overflow = false;
+					for (let k = vStart; k < vEnd; k++) {
+						const d = value.charCodeAt(k) - 48;
+						if (d < 0 || d > 9) return null;
+						if (!overflow) {
+							parsed = parsed * 10 + d;
+							if (parsed > MAX_AGE_SECONDS) {
+								parsed = MAX_AGE_SECONDS;
+								overflow = true;
+							}
+						}
+					}
+					maxAge = parsed;
 				} else {
 					const unesc = value.slice(vStart, vEnd).replace(UNESCAPE_RE, '$1');
 					if (!isAsciiDigits(unesc)) return null;
