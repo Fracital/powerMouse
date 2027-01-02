@@ -22136,6 +22136,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4100_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4100_4100;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><article><header><h1>w4100</h1></header><template shadowrootmode=\"open\" shadowrootclonable><slot name=\"s4100\"></slot></template></article></section></main>",
+			"<span data-m4100=\"&#xD83D;&#xDE80;&#xF200;&amp;&lt;&gt;&quot;&apos;\" data-n4100=\"\u{0500}\u{2a90}\u{1f4af}\">4100</span>",
+			"<form action=\"/w4100\" method=\"post\"><input type=\"password\" autocomplete=\"new-password\" required/><button type=\"submit\">ok</button></form>",
+			"<svg viewBox=\"0 0 100 100\"><g><circle cx=\"50\" cy=\"50\" r=\"40\" fill=\"none\" stroke=\"indigo\"/></g></svg>",
+			"<script>const r4100=\"</script><textarea></textarea>\";</script><style>main{content:\"</style>\"}</style>",
+			"<iframe srcdoc=\"<div>w4100</div>\" loading=\"lazy\"></iframe><title>t4100</title>",
+			"<form action=\"open&#x4100",
+			"</header",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
