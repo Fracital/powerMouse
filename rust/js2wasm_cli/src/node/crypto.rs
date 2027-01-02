@@ -151,63 +151,112 @@ pub fn timing_safe_equal(a: &[u8], b: &[u8]) -> Result<JsVal, String> {
 }
 
 pub fn encode_digest(bytes: &[u8], encoding: &str) -> JsVal {
-	match encoding.to_ascii_lowercase().as_str() {
-		"hex" => JsVal::Str(hex::encode(bytes)),
-		"base64" => JsVal::Str(base64::engine::general_purpose::STANDARD.encode(bytes)),
-		"base64url" => JsVal::Str(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)),
-		"latin1" | "binary" => JsVal::Str(bytes.iter().map(|&b| b as char).collect()),
-		"utf8" | "utf-8" => JsVal::Str(String::from_utf8_lossy(bytes).into_owned()),
-		"" | "buffer" => JsVal::Bytes(bytes.to_vec()),
+	match encoding.len() {
+		0 => JsVal::Bytes(bytes.to_vec()),
+		3 if encoding.eq_ignore_ascii_case("hex") => JsVal::Str(hex::encode(bytes)),
+		4 if encoding.eq_ignore_ascii_case("utf8") => {
+			JsVal::Str(String::from_utf8_lossy(bytes).into_owned())
+		}
+		5 if encoding.eq_ignore_ascii_case("utf-8") => {
+			JsVal::Str(String::from_utf8_lossy(bytes).into_owned())
+		}
+		6 if encoding.eq_ignore_ascii_case("base64") => {
+			JsVal::Str(base64::engine::general_purpose::STANDARD.encode(bytes))
+		}
+		6 if encoding.eq_ignore_ascii_case("latin1")
+			|| encoding.eq_ignore_ascii_case("binary") =>
+		{
+			JsVal::Str(bytes.iter().map(|&b| b as char).collect())
+		}
+		6 if encoding.eq_ignore_ascii_case("buffer") => JsVal::Bytes(bytes.to_vec()),
+		9 if encoding.eq_ignore_ascii_case("base64url") => {
+			JsVal::Str(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+		}
 		_ => JsVal::Str(hex::encode(bytes)),
 	}
 }
 
 pub fn hash_bytes(algorithm: &str, data: &[u8]) -> Result<Vec<u8>, String> {
-	match algorithm.to_ascii_lowercase().as_str() {
-		"sha256" | "sha-256" => {
+	match algorithm.len() {
+		3 if algorithm.eq_ignore_ascii_case("md5") => Ok(md5_digest(data).to_vec()),
+		4 if algorithm.eq_ignore_ascii_case("sha1") => Ok(sha1_digest(data).to_vec()),
+		5 if algorithm.eq_ignore_ascii_case("sha-1") => Ok(sha1_digest(data).to_vec()),
+		6 if algorithm.eq_ignore_ascii_case("sha256") => {
 			let mut h = Sha256::new();
 			h.update(data);
 			Ok(h.finalize().to_vec())
 		}
-		"sha384" | "sha-384" => {
+		6 if algorithm.eq_ignore_ascii_case("sha384") => {
 			let mut h = Sha384::new();
 			h.update(data);
 			Ok(h.finalize().to_vec())
 		}
-		"sha512" | "sha-512" => {
+		6 if algorithm.eq_ignore_ascii_case("sha512") => {
 			let mut h = Sha512::new();
 			h.update(data);
 			Ok(h.finalize().to_vec())
 		}
-		"sha1" | "sha-1" => Ok(sha1_digest(data).to_vec()),
-		"md5" => Ok(md5_digest(data).to_vec()),
-		other => Err(format!("Error: Digest method not supported: {other}")),
+		7 if algorithm.eq_ignore_ascii_case("sha-256") => {
+			let mut h = Sha256::new();
+			h.update(data);
+			Ok(h.finalize().to_vec())
+		}
+		7 if algorithm.eq_ignore_ascii_case("sha-384") => {
+			let mut h = Sha384::new();
+			h.update(data);
+			Ok(h.finalize().to_vec())
+		}
+		7 if algorithm.eq_ignore_ascii_case("sha-512") => {
+			let mut h = Sha512::new();
+			h.update(data);
+			Ok(h.finalize().to_vec())
+		}
+		_ => Err(format!("Error: Digest method not supported: {algorithm}")),
 	}
 }
 
 pub fn hmac_bytes(algorithm: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
-	match algorithm.to_ascii_lowercase().as_str() {
-		"sha256" | "sha-256" => {
+	match algorithm.len() {
+		3 if algorithm.eq_ignore_ascii_case("md5") => Ok(hmac_raw(key, data, 64, md5_vec)),
+		4 if algorithm.eq_ignore_ascii_case("sha1") => Ok(hmac_raw(key, data, 64, sha1_vec)),
+		5 if algorithm.eq_ignore_ascii_case("sha-1") => Ok(hmac_raw(key, data, 64, sha1_vec)),
+		6 if algorithm.eq_ignore_ascii_case("sha256") => {
 			let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
 				.map_err(|e| format!("HMAC error: {e}"))?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
-		"sha384" | "sha-384" => {
+		6 if algorithm.eq_ignore_ascii_case("sha384") => {
 			let mut mac = <Hmac<Sha384> as Mac>::new_from_slice(key)
 				.map_err(|e| format!("HMAC error: {e}"))?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
-		"sha512" | "sha-512" => {
+		6 if algorithm.eq_ignore_ascii_case("sha512") => {
 			let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(key)
 				.map_err(|e| format!("HMAC error: {e}"))?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
-		"sha1" | "sha-1" => Ok(hmac_raw(key, data, 64, sha1_vec)),
-		"md5" => Ok(hmac_raw(key, data, 64, md5_vec)),
-		other => Err(format!("Error: Digest method not supported: {other}")),
+		7 if algorithm.eq_ignore_ascii_case("sha-256") => {
+			let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
+				.map_err(|e| format!("HMAC error: {e}"))?;
+			mac.update(data);
+			Ok(mac.finalize().into_bytes().to_vec())
+		}
+		7 if algorithm.eq_ignore_ascii_case("sha-384") => {
+			let mut mac = <Hmac<Sha384> as Mac>::new_from_slice(key)
+				.map_err(|e| format!("HMAC error: {e}"))?;
+			mac.update(data);
+			Ok(mac.finalize().into_bytes().to_vec())
+		}
+		7 if algorithm.eq_ignore_ascii_case("sha-512") => {
+			let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(key)
+				.map_err(|e| format!("HMAC error: {e}"))?;
+			mac.update(data);
+			Ok(mac.finalize().into_bytes().to_vec())
+		}
+		_ => Err(format!("Error: Digest method not supported: {algorithm}")),
 	}
 }
 

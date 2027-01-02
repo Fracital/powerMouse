@@ -1536,17 +1536,31 @@ fn extract_css_url_arg(s: &str, start: usize) -> Option<(String, usize)> {
     }
 }
 
+fn ends_ci(hay: &str, suffix: &[u8]) -> bool {
+    let hb = hay.as_bytes();
+    let n = suffix.len();
+    hb.len() >= n && hb[hb.len() - n..].eq_ignore_ascii_case(suffix)
+}
+
+fn starts_ci(hay: &str, prefix: &[u8]) -> bool {
+    let hb = hay.as_bytes();
+    let n = prefix.len();
+    hb.len() >= n && hb[..n].eq_ignore_ascii_case(prefix)
+}
+
 fn is_extensionless_image_cdn(resolved_url: &str) -> bool {
     let Ok(u) = Url::parse(resolved_url) else {
         return false;
     };
-    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
-    let path = u.path().to_ascii_lowercase();
-    host == "yt3.ggpht.com"
-        || host.ends_with(".ggpht.com")
-        || host == "lh3.googleusercontent.com"
-        || (host.ends_with(".googleusercontent.com") && !path.ends_with(".js") && !path.ends_with(".css"))
-        || path.starts_with("/_next/image")
+    let host = u.host_str().unwrap_or("");
+    let path = u.path();
+    host.eq_ignore_ascii_case("yt3.ggpht.com")
+        || ends_ci(host, b".ggpht.com")
+        || host.eq_ignore_ascii_case("lh3.googleusercontent.com")
+        || (ends_ci(host, b".googleusercontent.com")
+            && !ends_ci(path, b".js")
+            && !ends_ci(path, b".css"))
+        || starts_ci(path, b"/_next/image")
 }
 
 fn classify_css_url_asset_with_context(
@@ -1557,36 +1571,51 @@ fn classify_css_url_asset_with_context(
     let path = resolved_url
         .split(['?', '#'])
         .next()
-        .unwrap_or(resolved_url)
-        .to_ascii_lowercase();
-    if path.ends_with(".woff2")
-        || path.ends_with(".woff")
-        || path.ends_with(".ttf")
-        || path.ends_with(".otf")
-    {
-        return ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT);
-    }
-    if path.ends_with(".eot")
-        || path.ends_with(".css")
-        || path.ends_with(".js")
-        || path.ends_with(".mjs")
-        || path.ends_with(".json")
-        || path.ends_with(".map")
-    {
-        return None;
-    }
-    if path.ends_with(".svg")
-        || path.ends_with(".png")
-        || path.ends_with(".webp")
-        || path.ends_with(".jpg")
-        || path.ends_with(".jpeg")
-        || path.ends_with(".gif")
-        || path.ends_with(".ico")
-        || path.ends_with(".avif")
-        || path.ends_with(".bmp")
-        || path.ends_with(".apng")
-    {
-        return ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON);
+        .unwrap_or(resolved_url);
+    if let Some((_, ext)) = path.rsplit_once('.') {
+        match ext.len() {
+            2 if ext.eq_ignore_ascii_case("js") => return None,
+            3 => {
+                if ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") {
+                    return ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT);
+                }
+                if ext.eq_ignore_ascii_case("eot")
+                    || ext.eq_ignore_ascii_case("css")
+                    || ext.eq_ignore_ascii_case("mjs")
+                    || ext.eq_ignore_ascii_case("map")
+                {
+                    return None;
+                }
+                if ext.eq_ignore_ascii_case("svg")
+                    || ext.eq_ignore_ascii_case("png")
+                    || ext.eq_ignore_ascii_case("jpg")
+                    || ext.eq_ignore_ascii_case("gif")
+                    || ext.eq_ignore_ascii_case("ico")
+                    || ext.eq_ignore_ascii_case("bmp")
+                {
+                    return ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON);
+                }
+            }
+            4 => {
+                if ext.eq_ignore_ascii_case("woff") {
+                    return ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT);
+                }
+                if ext.eq_ignore_ascii_case("json") {
+                    return None;
+                }
+                if ext.eq_ignore_ascii_case("webp")
+                    || ext.eq_ignore_ascii_case("jpeg")
+                    || ext.eq_ignore_ascii_case("avif")
+                    || ext.eq_ignore_ascii_case("apng")
+                {
+                    return ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON);
+                }
+            }
+            5 if ext.eq_ignore_ascii_case("woff2") => {
+                return ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT);
+            }
+            _ => {}
+        }
     }
     if in_image_context || is_extensionless_image_cdn(resolved_url) {
         return ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON);

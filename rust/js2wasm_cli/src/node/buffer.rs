@@ -9,26 +9,45 @@ use crate::value::JsVal;
 pub const POOL_SIZE: usize = 8192;
 
 pub fn encode_string(input: &str, encoding: &str) -> Vec<u8> {
-	match encoding.to_ascii_lowercase().as_str() {
-		"hex" => hex::decode(input.trim()).unwrap_or_default(),
-		"base64" => base64::engine::general_purpose::STANDARD
+	match encoding.len() {
+		3 if encoding.eq_ignore_ascii_case("hex") => hex::decode(input.trim()).unwrap_or_default(),
+		5 if encoding.eq_ignore_ascii_case("ascii") => {
+			input.chars().map(|c| (c as u32 & 0xff) as u8).collect()
+		}
+		6 if encoding.eq_ignore_ascii_case("base64") => base64::engine::general_purpose::STANDARD
 			.decode(input.trim())
 			.unwrap_or_default(),
-		"base64url" => base64::engine::general_purpose::URL_SAFE_NO_PAD
-			.decode(input.trim().trim_end_matches('='))
-			.unwrap_or_default(),
-		"latin1" | "binary" | "ascii" => input.chars().map(|c| (c as u32 & 0xff) as u8).collect(),
+		6 if encoding.eq_ignore_ascii_case("latin1")
+			|| encoding.eq_ignore_ascii_case("binary") =>
+		{
+			input.chars().map(|c| (c as u32 & 0xff) as u8).collect()
+		}
+		9 if encoding.eq_ignore_ascii_case("base64url") => {
+			base64::engine::general_purpose::URL_SAFE_NO_PAD
+				.decode(input.trim().trim_end_matches('='))
+				.unwrap_or_default()
+		}
 		_ => input.as_bytes().to_vec(),
 	}
 }
 
 pub fn decode_bytes(bytes: &[u8], encoding: &str) -> JsVal {
-	let s = match encoding.to_ascii_lowercase().as_str() {
-		"hex" => hex::encode(bytes),
-		"base64" => base64::engine::general_purpose::STANDARD.encode(bytes),
-		"base64url" => base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
-		"ascii" => bytes.iter().map(|&b| (b & 0x7f) as char).collect(),
-		"latin1" | "binary" => bytes.iter().map(|&b| b as char).collect(),
+	let s = match encoding.len() {
+		3 if encoding.eq_ignore_ascii_case("hex") => hex::encode(bytes),
+		5 if encoding.eq_ignore_ascii_case("ascii") => {
+			bytes.iter().map(|&b| (b & 0x7f) as char).collect()
+		}
+		6 if encoding.eq_ignore_ascii_case("base64") => {
+			base64::engine::general_purpose::STANDARD.encode(bytes)
+		}
+		6 if encoding.eq_ignore_ascii_case("latin1")
+			|| encoding.eq_ignore_ascii_case("binary") =>
+		{
+			bytes.iter().map(|&b| b as char).collect()
+		}
+		9 if encoding.eq_ignore_ascii_case("base64url") => {
+			base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+		}
 		_ => String::from_utf8_lossy(bytes).into_owned(),
 	};
 	JsVal::Str(s)
