@@ -4,9 +4,12 @@ import { idFromBytes } from '../../extensions/crx';
 
 const PUBLISHER =
 	'61f7f2a6bfcf74cd0bc1fe2497cc9b04254c658f79f2145392867ea8366367cf';
+const hexNib = (c: number): number => (c <= 57 ? c - 48 : (c | 32) - 87);
 const PUBLISHER_BYTES = new Uint8Array(32);
 for (let i = 0; i < 32; i++)
-	PUBLISHER_BYTES[i] = parseInt(PUBLISHER.slice(i * 2, i * 2 + 2), 16);
+	PUBLISHER_BYTES[i] =
+		(hexNib(PUBLISHER.charCodeAt(i * 2)) << 4) |
+		hexNib(PUBLISHER.charCodeAt(i * 2 + 1));
 const SIGNED_DATA_PREFIX = new TextEncoder().encode('CRX3 SignedData\0');
 const RSA_ALGO = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' } as const;
 const ECDSA_IMPORT = { name: 'ECDSA', namedCurve: 'P-256' } as const;
