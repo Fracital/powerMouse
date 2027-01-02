@@ -3418,39 +3418,106 @@ function pageUrlMatches(
 		return false;
 	}
 	const host = url.hostname;
+	if (
+		typeof filter.hostContains === 'string' &&
+		!`.${host}`.includes(filter.hostContains.toLowerCase())
+	)
+		return false;
+	if (
+		typeof filter.hostEquals === 'string' &&
+		host !== filter.hostEquals.toLowerCase()
+	)
+		return false;
+	if (
+		typeof filter.hostPrefix === 'string' &&
+		!host.startsWith(filter.hostPrefix.toLowerCase())
+	)
+		return false;
+	if (
+		typeof filter.hostSuffix === 'string' &&
+		!`.${host}`.endsWith(filter.hostSuffix.toLowerCase())
+	)
+		return false;
 	const path = url.pathname;
-	const query = url.search.startsWith('?') ? url.search.slice(1) : url.search;
-	const hashAt = href.indexOf('#');
-	const noRef = hashAt === -1 ? href : href.slice(0, hashAt);
-	const text = (key: string) =>
-		typeof filter[key] === 'string' ? String(filter[key]) : null;
-	const checks: [string, (value: string) => boolean][] = [
-		['hostContains', (value) => `.${host}`.includes(value.toLowerCase())],
-		['hostEquals', (value) => host === value.toLowerCase()],
-		['hostPrefix', (value) => host.startsWith(value.toLowerCase())],
-		['hostSuffix', (value) => `.${host}`.endsWith(value.toLowerCase())],
-		['pathContains', (value) => path.includes(value)],
-		['pathEquals', (value) => path === value],
-		['pathPrefix', (value) => path.startsWith(value)],
-		['pathSuffix', (value) => path.endsWith(value)],
-		['queryContains', (value) => query.includes(value)],
-		['queryEquals', (value) => query === value],
-		['queryPrefix', (value) => query.startsWith(value)],
-		['querySuffix', (value) => query.endsWith(value)],
-		['urlContains', (value) => noRef.includes(value)],
-		['urlEquals', (value) => noRef === value],
-		['urlPrefix', (value) => noRef.startsWith(value)],
-		['urlSuffix', (value) => noRef.endsWith(value)],
-		['urlMatches', (value) => matchesFilterRegex(value, noRef)],
-		[
-			'originAndPathMatches',
-			(value) => matchesFilterRegex(value, url.origin + path),
-		],
-	];
-	for (const [key, check] of checks) {
-		const value = text(key);
-		if (value !== null && !check(value)) return false;
+	if (
+		typeof filter.pathContains === 'string' &&
+		!path.includes(filter.pathContains)
+	)
+		return false;
+	if (typeof filter.pathEquals === 'string' && path !== filter.pathEquals)
+		return false;
+	if (
+		typeof filter.pathPrefix === 'string' &&
+		!path.startsWith(filter.pathPrefix)
+	)
+		return false;
+	if (
+		typeof filter.pathSuffix === 'string' &&
+		!path.endsWith(filter.pathSuffix)
+	)
+		return false;
+	if (
+		typeof filter.queryContains === 'string' ||
+		typeof filter.queryEquals === 'string' ||
+		typeof filter.queryPrefix === 'string' ||
+		typeof filter.querySuffix === 'string'
+	) {
+		const query = url.search.startsWith('?') ? url.search.slice(1) : url.search;
+		if (
+			typeof filter.queryContains === 'string' &&
+			!query.includes(filter.queryContains)
+		)
+			return false;
+		if (typeof filter.queryEquals === 'string' && query !== filter.queryEquals)
+			return false;
+		if (
+			typeof filter.queryPrefix === 'string' &&
+			!query.startsWith(filter.queryPrefix)
+		)
+			return false;
+		if (
+			typeof filter.querySuffix === 'string' &&
+			!query.endsWith(filter.querySuffix)
+		)
+			return false;
 	}
+	if (
+		typeof filter.urlContains === 'string' ||
+		typeof filter.urlEquals === 'string' ||
+		typeof filter.urlPrefix === 'string' ||
+		typeof filter.urlSuffix === 'string' ||
+		typeof filter.urlMatches === 'string'
+	) {
+		const hashAt = href.indexOf('#');
+		const noRef = hashAt === -1 ? href : href.slice(0, hashAt);
+		if (
+			typeof filter.urlContains === 'string' &&
+			!noRef.includes(filter.urlContains)
+		)
+			return false;
+		if (typeof filter.urlEquals === 'string' && noRef !== filter.urlEquals)
+			return false;
+		if (
+			typeof filter.urlPrefix === 'string' &&
+			!noRef.startsWith(filter.urlPrefix)
+		)
+			return false;
+		if (
+			typeof filter.urlSuffix === 'string' &&
+			!noRef.endsWith(filter.urlSuffix)
+		)
+			return false;
+		if (
+			typeof filter.urlMatches === 'string' &&
+			!matchesFilterRegex(filter.urlMatches, noRef)
+		)
+			return false;
+	}
+	if (
+		typeof filter.originAndPathMatches === 'string' &&
+		!matchesFilterRegex(filter.originAndPathMatches, url.origin + path)
+	)
+		return false;
 	if (Array.isArray(filter.schemes)) {
 		const proto = url.protocol;
 		let scheme: string;

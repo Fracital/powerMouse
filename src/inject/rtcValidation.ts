@@ -524,8 +524,39 @@ export function candidateLine(text: string): string | ParseFailure {
 	);
 }
 
-const DIGESTS = ['sha-1', 'sha-224', 'sha-256', 'sha-384', 'sha-512'];
-const ROLES = ['active', 'passive', 'actpass', 'holdconn'];
+function isDigest(s: string): boolean {
+	switch (s) {
+		case 'sha-1':
+		case 'sha-224':
+		case 'sha-256':
+		case 'sha-384':
+		case 'sha-512':
+			return true;
+		default:
+			return false;
+	}
+}
+function canonicalRole(value: string): string | null {
+	switch (value) {
+		case 'active':
+		case 'passive':
+		case 'actpass':
+		case 'holdconn':
+			return value;
+		default: {
+			const lower = value.toLowerCase();
+			switch (lower) {
+				case 'active':
+				case 'passive':
+				case 'actpass':
+				case 'holdconn':
+					return lower;
+				default:
+					return null;
+			}
+		}
+	}
+}
 const SPACES_RE = / +/;
 const FINGERPRINT_RE = /^[0-9a-f]{2}(?::[0-9a-f]{2}){0,63}$/i;
 const ALPHA_RE = /[A-Za-z]/;
@@ -598,16 +629,17 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 			const fields = line.slice(2).split(' ');
 			if (fields.length !== 2) return 'Expects 2 fields.';
 			const digest = fields[1];
+			const alg = valueOf(fields[0]) ?? '';
 			if (
-				!DIGESTS.includes((valueOf(fields[0]) ?? '').toLowerCase()) ||
+				(!isDigest(alg) && !isDigest(alg.toLowerCase())) ||
 				!FINGERPRINT_RE.test(digest)
 			)
 				return 'Failed to create fingerprint from the digest.';
 			into.fingerprint = true;
 		} else if (has(line, 'setup')) {
 			if (value === null) return missing('setup');
-			const role = value.toLowerCase();
-			if (!ROLES.includes(role)) return 'Invalid attribute value.';
+			const role = canonicalRole(value);
+			if (role === null) return 'Invalid attribute value.';
 			into.setup = role;
 		} else return undefined;
 		return null;
