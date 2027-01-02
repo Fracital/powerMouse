@@ -658,7 +658,10 @@ pub fn compile_into_jit_with_opts(
 								let func_idx = n_imports + local_idx;
 								let ft = wasm.func_type(func_idx as u32)?;
 								let fid = func_ids_ref[func_idx].ok_or_else(|| {
-									format!("missing FuncId for wasm_fn_{local_idx}")
+									let mut msg = String::with_capacity(47);
+									msg.push_str("missing FuncId for wasm_fn_");
+									crate::push_u64_dec(&mut msg, local_idx as u64);
+									msg
 								})?;
 								ctx.func.signature = build_signature_with_isa(isa, ft);
 
@@ -690,7 +693,10 @@ pub fn compile_into_jit_with_opts(
 									(res.buffer.min_alignment as u64).max(min_fn_align)
 								};
 								let compiled = ctx.compiled_code().ok_or_else(|| {
-									format!("missing compiled_code for wasm_fn_{local_idx}")
+									let mut msg = String::with_capacity(54);
+									msg.push_str("missing compiled_code for wasm_fn_");
+									crate::push_u64_dec(&mut msg, local_idx as u64);
+									msg
 								})?;
 								let relocs: Vec<ModuleReloc> = compiled
 									.buffer
@@ -981,7 +987,13 @@ pub fn compile_single_lazy_func_bounded(
 	}
 	for &ei in &needed_eager {
 		let type_idx = wasm.func_type_indices[ei];
-		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| format!("eager func {ei} bad type"))?;
+		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| {
+			let mut msg = String::with_capacity(40);
+			msg.push_str("eager func ");
+			crate::push_u64_dec(&mut msg, ei as u64);
+			msg.push_str(" bad type");
+			msg
+		})?;
 		let sig = build_signature(&jit, ft);
 		let sym = fmt_wasm_fn_sym(&mut sym_buf, ei);
 		let id = jit
@@ -991,7 +1003,13 @@ pub fn compile_single_lazy_func_bounded(
 	}
 	for &l in &to_compile {
 		let type_idx = wasm.func_type_indices[l];
-		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| format!("lazy func {l} bad type"))?;
+		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| {
+			let mut msg = String::with_capacity(39);
+			msg.push_str("lazy func ");
+			crate::push_u64_dec(&mut msg, l as u64);
+			msg.push_str(" bad type");
+			msg
+		})?;
 		let sig = build_signature(&jit, ft);
 		let sym = fmt_wasm_fn_sym(&mut sym_buf, l);
 		let id = jit

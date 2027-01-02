@@ -1524,7 +1524,13 @@ impl WasmRuntime {
 			.ok_or("invalid instance id")?;
 		let mem = inst
 			.get_memory(&mut self.store, name)
-			.ok_or_else(|| format!("memory export '{name}' not found"))?;
+			.ok_or_else(|| {
+				let mut msg = String::with_capacity(26 + name.len());
+				msg.push_str("memory export '");
+				msg.push_str(name);
+				msg.push_str("' not found");
+				msg
+			})?;
 		let ptr = mem.data_ptr(&self.store);
 		let len = mem.data_size(&self.store);
 		self.memories.push(mem);
@@ -1545,7 +1551,13 @@ impl WasmRuntime {
 			.ok_or("invalid instance id")?;
 		let tbl = inst
 			.get_table(&mut self.store, name)
-			.ok_or_else(|| format!("table export '{name}' not found"))?;
+			.ok_or_else(|| {
+				let mut msg = String::with_capacity(25 + name.len());
+				msg.push_str("table export '");
+				msg.push_str(name);
+				msg.push_str("' not found");
+				msg
+			})?;
 		self.tables.push(tbl);
 		let table_id = self.tables.len();
 		self.table_owners.insert(table_id, inst_id);
@@ -1560,7 +1572,13 @@ impl WasmRuntime {
 			.ok_or("invalid instance id")?;
 		let glb = inst
 			.get_global(&mut self.store, name)
-			.ok_or_else(|| format!("global export '{name}' not found"))?;
+			.ok_or_else(|| {
+				let mut msg = String::with_capacity(26 + name.len());
+				msg.push_str("global export '");
+				msg.push_str(name);
+				msg.push_str("' not found");
+				msg
+			})?;
 		self.globals.push(glb);
 		Ok(self.globals.len())
 	}
@@ -1619,9 +1637,13 @@ impl WasmRuntime {
 		let func = inst
 			.get_func(&mut self.store, export_name)
 			.ok_or_else(|| {
+				let mut msg = String::with_capacity(28 + export_name.len());
+				msg.push_str("export '");
+				msg.push_str(export_name);
+				msg.push_str("' is not a function");
 				(
 					"TypeError".to_owned(),
-					format!("export '{export_name}' is not a function"),
+					msg,
 				)
 			})?;
 		unsafe {
@@ -1844,8 +1866,16 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 				Ok(id) => Some(f64::to_bits(id as f64) as i64),
 				Err(e) => {
 					let msg = if bytes.is_empty() {
+						const HEX: &[u8; 16] = b"0123456789abcdef";
 						let tag = ((arg0 as u64) >> 32) as u32;
-						format!("{e} (input_len=0, tag=0x{tag:08x})")
+						let mut msg = String::with_capacity(e.len() + 30);
+						msg.push_str(&e);
+						msg.push_str(" (input_len=0, tag=0x");
+						for i in (0..8).rev() {
+							msg.push(HEX[((tag >> (i * 4)) & 0xf) as usize] as char);
+						}
+						msg.push(')');
+						msg
 					} else {
 						e
 					};
