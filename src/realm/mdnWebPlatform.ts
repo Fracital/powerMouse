@@ -2547,6 +2547,28 @@ function isStandardHttpMethod(method: string): boolean {
 }
 
 function normalizeHttpMethod(method: string): string {
+	switch (method) {
+		case 'GET':
+		case 'POST':
+		case 'HEAD':
+		case 'PUT':
+		case 'DELETE':
+		case 'OPTIONS':
+		case 'PATCH':
+			return method;
+		case 'get':
+			return 'GET';
+		case 'post':
+			return 'POST';
+		case 'head':
+			return 'HEAD';
+		case 'put':
+			return 'PUT';
+		case 'delete':
+			return 'DELETE';
+		case 'options':
+			return 'OPTIONS';
+	}
 	const str = String(method);
 	if (!HEADER_NAME_RE.test(str)) {
 		throw new TypeError(`Invalid HTTP method: '${str}'`);
@@ -3384,19 +3406,53 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 		user?: string | null,
 		password?: string | null,
 	): void {
-		const methodStr = String(method);
-		if (!HEADER_NAME_RE.test(methodStr)) {
-			throw new VirtualDOMException(
-				`Failed to execute 'open' on 'XMLHttpRequest': '${methodStr}' is not a valid HTTP method.`,
-				'SyntaxError',
-			);
-		}
-		const normalized = normalizeHttpMethod(methodStr);
-		if (isForbiddenXhrMethod(normalized.toUpperCase())) {
-			throw new VirtualDOMException(
-				`Failed to execute 'open' on 'XMLHttpRequest': '${normalized}' HTTP method is unsupported.`,
-				'SecurityError',
-			);
+		let normalized: string;
+		switch (method) {
+			case 'GET':
+			case 'POST':
+			case 'HEAD':
+			case 'PUT':
+			case 'DELETE':
+			case 'OPTIONS':
+			case 'PATCH':
+				normalized = method;
+				break;
+			case 'get':
+				normalized = 'GET';
+				break;
+			case 'post':
+				normalized = 'POST';
+				break;
+			case 'head':
+				normalized = 'HEAD';
+				break;
+			case 'put':
+				normalized = 'PUT';
+				break;
+			case 'delete':
+				normalized = 'DELETE';
+				break;
+			case 'options':
+				normalized = 'OPTIONS';
+				break;
+			default: {
+				const methodStr = String(method);
+				if (!HEADER_NAME_RE.test(methodStr)) {
+					throw new VirtualDOMException(
+						`Failed to execute 'open' on 'XMLHttpRequest': '${methodStr}' is not a valid HTTP method.`,
+						'SyntaxError',
+					);
+				}
+				const upper = methodStr.toUpperCase();
+				normalized = isStandardHttpMethod(upper) ? upper : methodStr;
+				if (isForbiddenXhrMethod(upper)) {
+					throw new VirtualDOMException(
+						`Failed to execute 'open' on 'XMLHttpRequest': '${normalized}' HTTP method is unsupported.`,
+						'SecurityError',
+					);
+				}
+				break;
+			}
 		}
 		this.#clearTimer();
 		this.#method = normalized;
