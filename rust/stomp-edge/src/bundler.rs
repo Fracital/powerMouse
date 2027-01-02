@@ -158,25 +158,31 @@ fn compute_redis_cache_ttl_ms(headers: &[(String, String)], default_ttl_ms: u64)
             }
         } else if k.eq_ignore_ascii_case("cache-control") {
             for raw_dir in v.split(',') {
-                let dir = raw_dir.trim().to_ascii_lowercase();
-                if dir == "no-store"
-                    || dir == "private"
-                    || dir == "no-cache"
-                    || dir == "must-revalidate"
+                let dir = raw_dir.trim();
+                let db = dir.as_bytes();
+                match db.len() {
+                    7 if db.eq_ignore_ascii_case(b"private") => return None,
+                    8 if db.eq_ignore_ascii_case(b"no-store")
+                        || db.eq_ignore_ascii_case(b"no-cache") =>
+                    {
+                        return None;
+                    }
+                    15 if db.eq_ignore_ascii_case(b"must-revalidate") => return None,
+                    _ => {}
+                }
+                if (db.len() >= 8 && db[..8].eq_ignore_ascii_case(b"private="))
+                    || (db.len() >= 9 && db[..9].eq_ignore_ascii_case(b"no-cache="))
                 {
                     return None;
                 }
-                if dir.starts_with("private=") || dir.starts_with("no-cache=") {
-                    return None;
-                }
-                if let Some(val) = dir.strip_prefix("s-maxage=") {
-                    let secs = val.trim().trim_matches('"').parse::<u64>().ok()?;
+                if db.len() >= 9 && db[..9].eq_ignore_ascii_case(b"s-maxage=") {
+                    let secs = dir[9..].trim().trim_matches('"').parse::<u64>().ok()?;
                     if secs == 0 {
                         return None;
                     }
                     s_maxage_secs = Some(s_maxage_secs.map_or(secs, |p| p.min(secs)));
-                } else if let Some(val) = dir.strip_prefix("max-age=") {
-                    let secs = val.trim().trim_matches('"').parse::<u64>().ok()?;
+                } else if db.len() >= 8 && db[..8].eq_ignore_ascii_case(b"max-age=") {
+                    let secs = dir[8..].trim().trim_matches('"').parse::<u64>().ok()?;
                     if secs == 0 {
                         return None;
                     }
@@ -301,17 +307,21 @@ fn decode_cached_subresource(
 }
 
 fn is_spoofable_ip_header(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "x-real-ip"
-            | "x-forwarded-for"
-            | "x-forwarded-proto"
-            | "x-forwarded-host"
-            | "x-forwarded-port"
-            | "forwarded"
-            | "cf-connecting-ip"
-            | "true-client-ip"
-    )
+    match name.len() {
+        9 => {
+            name.eq_ignore_ascii_case("x-real-ip")
+                || name.eq_ignore_ascii_case("forwarded")
+        }
+        14 => name.eq_ignore_ascii_case("true-client-ip"),
+        15 => name.eq_ignore_ascii_case("x-forwarded-for"),
+        16 => {
+            name.eq_ignore_ascii_case("x-forwarded-host")
+                || name.eq_ignore_ascii_case("x-forwarded-port")
+                || name.eq_ignore_ascii_case("cf-connecting-ip")
+        }
+        17 => name.eq_ignore_ascii_case("x-forwarded-proto"),
+        _ => false,
+    }
 }
 
 fn has_header(headers: &[(String, String)], lower_name: &str) -> bool {
@@ -328,6 +338,13 @@ fn header_value<'a>(headers: &'a [(String, String)], lower_name: &str) -> Option
 }
 
 #[cfg(feature = "ready")]
+fn starts_ci_word(s: &str, word: &[u8]) -> bool {
+    let b = s.as_bytes();
+    let n = word.len();
+    b.len() >= n && b[..n].eq_ignore_ascii_case(word) && (b.len() == n || b[n] == b' ')
+}
+
+#[cfg(feature = "ready")]
 fn has_strict_inline_style_csp(headers: &[(String, String)]) -> bool {
     for (k, v) in headers {
         if !k.eq_ignore_ascii_case("content-security-policy") {
@@ -338,12 +355,11 @@ fn has_strict_inline_style_csp(headers: &[(String, String)]) -> bool {
         let mut default_dir: Option<&str> = None;
         for dir in v.split(';') {
             let trimmed = dir.trim();
-            let lower = trimmed.to_ascii_lowercase();
-            if lower.starts_with("style-src-elem ") || lower == "style-src-elem" {
+            if starts_ci_word(trimmed, b"style-src-elem") {
                 style_elem_dir = Some(trimmed);
-            } else if lower.starts_with("style-src ") || lower == "style-src" {
+            } else if starts_ci_word(trimmed, b"style-src") {
                 style_dir = Some(trimmed);
-            } else if lower.starts_with("default-src ") || lower == "default-src" {
+            } else if starts_ci_word(trimmed, b"default-src") {
                 default_dir = Some(trimmed);
             }
         }
@@ -366,20 +382,18 @@ fn has_strict_img_data_csp(headers: &[(String, String)]) -> bool {
         let mut default_dir: Option<&str> = None;
         for dir in v.split(';') {
             let trimmed = dir.trim();
-            let lower = trimmed.to_ascii_lowercase();
-            if lower.starts_with("img-src ") || lower == "img-src" {
+            if starts_ci_word(trimmed, b"img-src") {
                 img_dir = Some(trimmed);
-            } else if lower.starts_with("default-src ") || lower == "default-src" {
+            } else if starts_ci_word(trimmed, b"default-src") {
                 default_dir = Some(trimmed);
             }
         }
         if let Some(active) = img_dir.or(default_dir) {
-            let tokens: Vec<String> = active
+            if !active
                 .split_whitespace()
                 .skip(1)
-                .map(|t| t.to_ascii_lowercase())
-                .collect();
-            if !tokens.iter().any(|t| t == "data:" || t == "*") {
+                .any(|t| (t.len() == 5 && t.eq_ignore_ascii_case("data:")) || t == "*")
+            {
                 return true;
             }
         }
@@ -652,21 +666,29 @@ fn subresource_request_headers_for(
     let mut existing_cookie: Option<String> = None;
 
     for (k, v) in doc_headers {
-        let lower = k.to_ascii_lowercase();
-        if lower == "user-agent"
-            || lower == "accept-language"
-            || lower == "sec-ch-ua"
-            || lower == "sec-ch-ua-mobile"
-            || lower == "sec-ch-ua-platform"
-            || lower == "sec-ch-viewport-width"
-            || lower == "sec-ch-viewport-height"
-            || lower == "sec-ch-dpr"
-            || lower == "sec-ch-prefers-color-scheme"
-        {
+        let forward = match k.len() {
+            6 if k.eq_ignore_ascii_case("cookie") => {
+                if site == "same-origin" {
+                    // Forward the document Cookie header ONLY to same-origin subresources.
+                    existing_cookie = Some(v.clone());
+                }
+                false
+            }
+            9 => k.eq_ignore_ascii_case("sec-ch-ua"),
+            10 => {
+                k.eq_ignore_ascii_case("user-agent")
+                    || k.eq_ignore_ascii_case("sec-ch-dpr")
+            }
+            15 => k.eq_ignore_ascii_case("accept-language"),
+            16 => k.eq_ignore_ascii_case("sec-ch-ua-mobile"),
+            18 => k.eq_ignore_ascii_case("sec-ch-ua-platform"),
+            21 => k.eq_ignore_ascii_case("sec-ch-viewport-width"),
+            22 => k.eq_ignore_ascii_case("sec-ch-viewport-height"),
+            27 => k.eq_ignore_ascii_case("sec-ch-prefers-color-scheme"),
+            _ => false,
+        };
+        if forward {
             out.push((k.clone(), v.clone()));
-        } else if lower == "cookie" && site == "same-origin" {
-            // Forward the document Cookie header ONLY to same-origin subresources.
-            existing_cookie = Some(v.clone());
         }
     }
 
@@ -726,17 +748,20 @@ fn clean_response_headers(
 ) -> Vec<(String, String)> {
     headers
         .iter()
-        .filter(|(k, _)| {
-            let l = k.to_ascii_lowercase();
-            if !allow_set_cookie && l == "set-cookie" {
-                return false;
+        .filter(|(k, _)| match k.len() {
+            10 => {
+                (!allow_set_cookie && k.eq_ignore_ascii_case("set-cookie"))
+                    .then_some(false)
+                    .unwrap_or_else(|| {
+                        !k.eq_ignore_ascii_case("connection")
+                            && !k.eq_ignore_ascii_case("keep-alive")
+                    })
             }
-            l != "content-encoding"
-                && l != "transfer-encoding"
-                && l != "connection"
-                && l != "keep-alive"
-                && l != "content-length"
-                && l != "x-stomp-request-url"
+            14 => !k.eq_ignore_ascii_case("content-length"),
+            16 => !k.eq_ignore_ascii_case("content-encoding"),
+            17 => !k.eq_ignore_ascii_case("transfer-encoding"),
+            19 => !k.eq_ignore_ascii_case("x-stomp-request-url"),
+            _ => true,
         })
         .cloned()
         .collect()
