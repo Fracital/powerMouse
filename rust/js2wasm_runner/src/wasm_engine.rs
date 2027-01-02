@@ -1263,20 +1263,34 @@ impl WasmRuntime {
 								&caller,
 							);
 						}
-						let mut param_strs = Vec::with_capacity(params.len());
-						for p in params {
+						let mut args_json = String::with_capacity(
+							param_types_str.len() + ret_type_str.len() + params.len() * 12 + 24,
+						);
+						let _ = write!(
+							args_json,
+							"[{cb_id},\"{param_types_str}\",\"{ret_type_str}\",\"["
+						);
+						for (i, p) in params.iter().enumerate() {
+							if i > 0 {
+								args_json.push(',');
+							}
 							match p {
 								Val::ExternRef(opt) => {
-									param_strs.push(extern_handle_from_ref(&caller, opt).to_string());
+									let _ = write!(args_json, "{}", extern_handle_from_ref(&caller, opt));
 								}
-								_ => param_strs.push(wasm_val_to_json(p)),
+								_ => {
+									let v = wasm_val_to_json(p);
+									for b in v.bytes() {
+										match b {
+											b'"' => args_json.push_str("\\\""),
+											b'\\' => args_json.push_str("\\\\"),
+											_ => args_json.push(b as char),
+										}
+									}
+								}
 							}
 						}
-						let params_json_str = format!("[{}]", param_strs.join(","));
-						let escaped_params = quote_json_string(&params_json_str);
-						let args_json = format!(
-							"[{cb_id},\"{param_types_str}\",\"{ret_type_str}\",{escaped_params}]"
-						);
+						args_json.push_str("]\"]");
 						let call_res = unsafe {
 							(*sess_ptr)
 								.invoke_global_closure_for_wasm("__wasm_dispatch_import", &args_json)

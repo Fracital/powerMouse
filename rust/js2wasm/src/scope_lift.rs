@@ -746,48 +746,78 @@ impl<'s> LiftCtx<'s> {
 				format!("{left} = {right}")
 			}
 			BindingPattern::ArrayPattern(arr) => {
-				let mut els: Vec<String> = Vec::with_capacity(arr.elements.len() + 1);
+				let mut out = String::with_capacity(arr.elements.len() * 8 + 2);
+				out.push('[');
+				let mut first = true;
 				for el in &arr.elements {
+					if !first {
+						out.push_str(", ");
+					}
+					first = false;
 					if let Some(p) = el {
-						els.push(self.emit_lifted_pattern(p, lexical_scope, active_lifted));
-					} else {
-						els.push(String::new());
+						out.push_str(&self.emit_lifted_pattern(p, lexical_scope, active_lifted));
 					}
 				}
 				if let Some(rest) = &arr.rest {
-					let arg =
-						self.emit_lifted_pattern(&rest.argument, lexical_scope, active_lifted);
-					els.push(format!("...{arg}"));
+					if !first {
+						out.push_str(", ");
+					}
+					out.push_str("...");
+					out.push_str(&self.emit_lifted_pattern(
+						&rest.argument,
+						lexical_scope,
+						active_lifted,
+					));
 				}
-				format!("[{}]", els.join(", "))
+				out.push(']');
+				out
 			}
 			BindingPattern::ObjectPattern(obj) => {
-				let mut props: Vec<String> = Vec::with_capacity(obj.properties.len() + 1);
+				let mut out = String::with_capacity(obj.properties.len() * 12 + 4);
+				out.push_str("{ ");
+				let mut first = true;
 				for prop in &obj.properties {
-					let key_text = if prop.computed {
+					if !first {
+						out.push_str(", ");
+					}
+					first = false;
+					if prop.computed {
+						out.push('[');
 						if let Some(expr) = prop.key.as_expression() {
-							format!(
-								"[{}]",
-								self.rewrite_expr_slice(expr, lexical_scope, active_lifted)
-							)
+							out.push_str(&self.rewrite_expr_slice(
+								expr,
+								lexical_scope,
+								active_lifted,
+							));
 						} else {
 							let s = prop.key.span();
-							format!("[{}]", &self.source[s.start as usize..s.end as usize])
+							out.push_str(&self.source[s.start as usize..s.end as usize]);
 						}
+						out.push(']');
 					} else {
 						let s = prop.key.span();
-						self.source[s.start as usize..s.end as usize].to_owned()
-					};
-					let val_text =
-						self.emit_lifted_pattern(&prop.value, lexical_scope, active_lifted);
-					props.push(format!("{key_text}: {val_text}"));
+						out.push_str(&self.source[s.start as usize..s.end as usize]);
+					}
+					out.push_str(": ");
+					out.push_str(&self.emit_lifted_pattern(
+						&prop.value,
+						lexical_scope,
+						active_lifted,
+					));
 				}
 				if let Some(rest) = &obj.rest {
-					let arg =
-						self.emit_lifted_pattern(&rest.argument, lexical_scope, active_lifted);
-					props.push(format!("...{arg}"));
+					if !first {
+						out.push_str(", ");
+					}
+					out.push_str("...");
+					out.push_str(&self.emit_lifted_pattern(
+						&rest.argument,
+						lexical_scope,
+						active_lifted,
+					));
 				}
-				format!("{{ {} }}", props.join(", "))
+				out.push_str(" }");
+				out
 			}
 		}
 	}
@@ -938,12 +968,6 @@ impl<'s> LiftCtx<'s> {
 			}
 		}
 
-		let param_init_text = if param_init_stmts.is_empty() {
-			String::new()
-		} else {
-			format!("{}\n", param_init_stmts.join("\n"))
-		};
-
 		let body_code = if let Some(expr) = body_expr {
 			let expr_text = self.rewrite_expr_slice(expr, fn_scope, body_active_lifted);
 			if fn_scope_lifted {
@@ -952,16 +976,32 @@ impl<'s> LiftCtx<'s> {
 				} else {
 					"null"
 				};
-				let extra = if param_names.is_empty() {
-					String::new()
-				} else {
-					format!(", {}", param_names.join(", "))
-				};
-				format!(
-					"{{ const {fn_scope_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}{extra} }};\n{param_init_text}return ({expr_text}); }}"
-				)
+				let mut out = String::with_capacity(expr_text.len() + 64);
+				out.push_str("{ const ");
+				out.push_str(&fn_scope_var);
+				out.push_str(" = { ");
+				out.push_str(STOMP_SCOPE_TAG_KEY);
+				out.push_str(": 1, $parent: ");
+				out.push_str(parent_expr);
+				for name in &param_names {
+					out.push_str(", ");
+					out.push_str(name);
+				}
+				out.push_str(" };\n");
+				for stmt in &param_init_stmts {
+					out.push_str(stmt);
+					out.push('\n');
+				}
+				out.push_str("return (");
+				out.push_str(&expr_text);
+				out.push_str("); }");
+				out
 			} else {
-				format!("{{ return ({expr_text}); }}")
+				let mut out = String::with_capacity(expr_text.len() + 14);
+				out.push_str("{ return (");
+				out.push_str(&expr_text);
+				out.push_str("); }");
+				out
 			}
 		} else if let Some(body) = body_block {
 			let inner_start = (body.span.start as usize).saturating_add(1);
@@ -973,40 +1013,58 @@ impl<'s> LiftCtx<'s> {
 				fn_scope,
 				body_active_lifted,
 			);
-			let scope_init = if fn_scope_lifted {
+			let mut out = String::with_capacity(inner_text.len() + 96);
+			out.push_str("{\n");
+			if fn_scope_lifted {
 				let parent_expr = if outer_param_scope.is_some() {
 					outer_param_name.as_str()
 				} else {
 					"null"
 				};
-				let extra = if param_names.is_empty() {
-					String::new()
-				} else {
-					format!(", {}", param_names.join(", "))
-				};
-				format!(
-					"const {fn_scope_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}{extra} }};\n"
-				)
-			} else {
-				String::new()
-			};
-			let hoist_text = if hoisted_decls.is_empty() {
-				String::new()
-			} else {
-				format!("{}\n", hoisted_decls.join("\n"))
-			};
-			format!("{{\n{scope_init}{param_init_text}{hoist_text}{inner_text}\n}}")
+				out.push_str("const ");
+				out.push_str(&fn_scope_var);
+				out.push_str(" = { ");
+				out.push_str(STOMP_SCOPE_TAG_KEY);
+				out.push_str(": 1, $parent: ");
+				out.push_str(parent_expr);
+				for name in &param_names {
+					out.push_str(", ");
+					out.push_str(name);
+				}
+				out.push_str(" };\n");
+			}
+			for stmt in &param_init_stmts {
+				out.push_str(stmt);
+				out.push('\n');
+			}
+			for decl in &hoisted_decls {
+				out.push_str(decl);
+				out.push('\n');
+			}
+			out.push_str(&inner_text);
+			out.push_str("\n}");
+			out
 		} else {
 			"{}".to_owned()
 		};
 
-		let factory_code = format!(
-			"{}function{}({}) {}",
-			if is_async { "async " } else { "" },
-			if is_generator { "*" } else { "" },
-			param_texts.join(", "),
-			body_code
-		);
+		let mut factory_code = String::with_capacity(body_code.len() + param_texts.len() * 8 + 20);
+		if is_async {
+			factory_code.push_str("async ");
+		}
+		factory_code.push_str("function");
+		if is_generator {
+			factory_code.push('*');
+		}
+		factory_code.push('(');
+		for (i, p) in param_texts.iter().enumerate() {
+			if i > 0 {
+				factory_code.push_str(", ");
+			}
+			factory_code.push_str(p);
+		}
+		factory_code.push_str(") ");
+		factory_code.push_str(&body_code);
 		self.registered_factories.push(format!(
 			"{STOMP_REGISTER_FN_KEY}({}, {}, {});",
 			json_string(&fn_id),
@@ -1578,17 +1636,24 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					b_scope,
 					Some(b_scope),
 				);
-				let hoist_text = if hoisted_decls.is_empty() {
-					String::new()
-				} else {
-					format!("{}\n", hoisted_decls.join("\n"))
-				};
+				let mut text = String::with_capacity(inner_text.len() + 64);
+				text.push_str("{\nconst ");
+				text.push_str(&b_var);
+				text.push_str(" = { ");
+				text.push_str(STOMP_SCOPE_TAG_KEY);
+				text.push_str(": 1, $parent: ");
+				text.push_str(&parent_expr);
+				text.push_str(" };\n");
+				for decl in &hoisted_decls {
+					text.push_str(decl);
+					text.push('\n');
+				}
+				text.push_str(&inner_text);
+				text.push_str("\n}");
 				self.patches.push(Patch {
 					start: block.span.start as usize,
 					end: block.span.end as usize,
-					text: format!(
-						"{{\nconst {b_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n{hoist_text}{inner_text}\n}}"
-					),
+					text,
 				});
 				return;
 			}
@@ -1652,15 +1717,20 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					c_scope,
 					Some(c_scope),
 				);
-				let hoist_text = if hoisted_decls.is_empty() {
-					String::new()
-				} else {
-					format!("{}\n", hoisted_decls.join("\n"))
-				};
+				let mut text = String::with_capacity(header.len() + init_stmt.len() + inner_text.len() + 16);
+				text.push_str(&header);
+				text.push_str(" {\n");
+				text.push_str(&init_stmt);
+				for decl in &hoisted_decls {
+					text.push_str(decl);
+					text.push('\n');
+				}
+				text.push_str(&inner_text);
+				text.push_str("\n}");
 				self.patches.push(Patch {
 					start: catch.span.start as usize,
 					end: catch.span.end as usize,
-					text: format!("{header} {{\n{init_stmt}{hoist_text}{inner_text}\n}}"),
+					text,
 				});
 				return;
 			}
@@ -1701,11 +1771,6 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						.to_owned();
 					let mut param_names = Vec::new();
 					collect_formal_params_names(&func.params, &mut param_names);
-					let extra = if param_names.is_empty() {
-						String::new()
-					} else {
-						format!(", {}", param_names.join(", "))
-					};
 					let inner_start = (body.span.start as usize).saturating_add(1);
 					let inner_end = (body.span.end as usize).saturating_sub(1);
 					let (hoisted_decls, inner_text) = self.ctx.rewrite_block_inner(
@@ -1715,17 +1780,28 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						f_scope,
 						Some(f_scope),
 					);
-					let hoist_text = if hoisted_decls.is_empty() {
-						String::new()
-					} else {
-						format!("{}\n", hoisted_decls.join("\n"))
-					};
+					let mut text = String::with_capacity(inner_text.len() + param_names.len() * 8 + 64);
+					text.push_str("{\nconst ");
+					text.push_str(&f_var);
+					text.push_str(" = { ");
+					text.push_str(STOMP_SCOPE_TAG_KEY);
+					text.push_str(": 1, $parent: ");
+					text.push_str(&parent_expr);
+					for name in &param_names {
+						text.push_str(", ");
+						text.push_str(name);
+					}
+					text.push_str(" };\n");
+					for decl in &hoisted_decls {
+						text.push_str(decl);
+						text.push('\n');
+					}
+					text.push_str(&inner_text);
+					text.push_str("\n}");
 					self.patches.push(Patch {
 						start: body.span.start as usize,
 						end: body.span.end as usize,
-						text: format!(
-							"{{\nconst {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}{extra} }};\n{hoist_text}{inner_text}\n}}"
-						),
+						text,
 					});
 				}
 			} else {

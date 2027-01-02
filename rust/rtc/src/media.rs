@@ -335,11 +335,47 @@ pub fn payload_entry(params: &PayloadParams, out: &mut String) {
 		&spec.format.to_string(),
 	);
 	if let Some(rtx) = params.resend() {
-		push(*rtx, "rtx", clock, None, &format!("apt={pt}"));
+		let mut buf = [0u8; 7];
+		let n = fmt_apt(&mut buf, pt);
+		push(*rtx, "rtx", clock, None, std::str::from_utf8(&buf[..n]).unwrap());
 	}
 	if let Some(red) = params.red() {
-		push(*red, "red", clock, spec.channels, &format!("{pt}/{pt}"));
+		let mut buf = [0u8; 7];
+		let n = fmt_pair(&mut buf, pt);
+		push(*red, "red", clock, spec.channels, std::str::from_utf8(&buf[..n]).unwrap());
 	}
+}
+
+#[inline]
+fn fmt_u8(buf: &mut [u8], mut v: u8) -> usize {
+	if v >= 100 {
+		buf[0] = b'0' + v / 100;
+		v %= 100;
+		buf[1] = b'0' + v / 10;
+		buf[2] = b'0' + v % 10;
+		3
+	} else if v >= 10 {
+		buf[0] = b'0' + v / 10;
+		buf[1] = b'0' + v % 10;
+		2
+	} else {
+		buf[0] = b'0' + v;
+		1
+	}
+}
+
+#[inline]
+fn fmt_apt(buf: &mut [u8; 7], pt: u8) -> usize {
+	buf[..4].copy_from_slice(b"apt=");
+	4 + fmt_u8(&mut buf[4..], pt)
+}
+
+#[inline]
+fn fmt_pair(buf: &mut [u8; 7], pt: u8) -> usize {
+	let n = fmt_u8(&mut buf[..3], pt);
+	buf[n] = b'/';
+	let m = fmt_u8(&mut buf[n + 1..], pt);
+	n + 1 + m
 }
 
 /// The header extensions of a connection from the host's list: entries

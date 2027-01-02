@@ -362,11 +362,20 @@ impl Session {
 
 	/// Evaluate a JS expression that calls a named global function with args.
 	pub fn call_global(&mut self, name: &str, args: &[JsVal]) -> EvalResult {
-		let arg_list: Vec<String> = args
-			.iter()
-			.map(|v| serde_json::to_string(&v.to_json()).unwrap_or_else(|_| "undefined".to_owned()))
-			.collect();
-		let expr = format!("{name}({})", arg_list.join(", "));
+		let mut expr = String::with_capacity(name.len() + args.len() * 12 + 2);
+		expr.push_str(name);
+		expr.push('(');
+		for (i, v) in args.iter().enumerate() {
+			if i > 0 {
+				expr.push_str(", ");
+			}
+			if let Ok(s) = serde_json::to_string(&v.to_json()) {
+				expr.push_str(&s);
+			} else {
+				expr.push_str("undefined");
+			}
+		}
+		expr.push(')');
 		self.eval(&expr, "<call_global>")
 	}
 
@@ -410,11 +419,21 @@ impl Session {
 				process_exit: None,
 			};
 		};
-		let arg_list: Vec<String> = args
-			.iter()
-			.map(|v| serde_json::to_string(&v.to_json()).unwrap_or_else(|_| "undefined".to_owned()))
-			.collect();
-		let call_src = format!("({src})({})", arg_list.join(", "));
+		let mut call_src = String::with_capacity(src.len() + args.len() * 12 + 4);
+		call_src.push('(');
+		call_src.push_str(&src);
+		call_src.push_str(")(");
+		for (i, v) in args.iter().enumerate() {
+			if i > 0 {
+				call_src.push_str(", ");
+			}
+			if let Ok(s) = serde_json::to_string(&v.to_json()) {
+				call_src.push_str(&s);
+			} else {
+				call_src.push_str("undefined");
+			}
+		}
+		call_src.push(')');
 		self.eval(&call_src, &format!("<callback:{slot}>"))
 	}
 
@@ -1506,26 +1525,31 @@ fn collect_node_call_edits<'a>(
 				) {
 					let start = call.span.start as usize;
 					let end = call.span.end as usize;
-					let args_src: Vec<String> = call
-						.arguments
-						.iter()
-						.map(|a| {
-							let sp = a.span();
-							let raw = &self.source[sp.start as usize..sp.end as usize];
-							match a {
-								Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_) => {
-									let escaped = serde_json::to_string(raw).unwrap_or_else(|_| "\"\"".to_owned());
-									format!("__node_reg_cb({escaped})")
+					let mut call_src = String::with_capacity(fn_name.len() + call.arguments.len() * 12 + 28);
+					call_src.push_str("__node_call(\"timers.");
+					call_src.push_str(fn_name);
+					call_src.push_str("\", [");
+					for (i, a) in call.arguments.iter().enumerate() {
+						if i > 0 {
+							call_src.push_str(", ");
+						}
+						let sp = a.span();
+						let raw = &self.source[sp.start as usize..sp.end as usize];
+						match a {
+							Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_) => {
+								call_src.push_str("__node_reg_cb(");
+								if let Ok(escaped) = serde_json::to_string(raw) {
+									call_src.push_str(&escaped);
+								} else {
+									call_src.push_str("\"\"");
 								}
-								_ => raw.to_owned(),
+								call_src.push(')');
 							}
-						})
-						.collect();
-					self.edits.push((
-						start,
-						end,
-						format!("__node_call(\"timers.{fn_name}\", [{}])", args_src.join(", ")),
-					));
+							_ => call_src.push_str(raw),
+						}
+					}
+					call_src.push_str("])");
+					self.edits.push((start, end, call_src));
 					return;
 				}
 			}
@@ -1537,26 +1561,33 @@ fn collect_node_call_edits<'a>(
 						let prop_name = me.property.name.as_str();
 						let start = call.span.start as usize;
 						let end = call.span.end as usize;
-						let args_src: Vec<String> = call
-							.arguments
-							.iter()
-							.map(|a| {
-								let sp = a.span();
-								let raw = &self.source[sp.start as usize..sp.end as usize];
-								match a {
-									Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_) => {
-										let escaped = serde_json::to_string(raw).unwrap_or_else(|_| "\"\"".to_owned());
-										format!("__node_reg_cb({escaped})")
+						let mut call_src = String::with_capacity(m.len() + prop_name.len() + call.arguments.len() * 12 + 24);
+						call_src.push_str("__node_call(\"");
+						call_src.push_str(m);
+						call_src.push('.');
+						call_src.push_str(prop_name);
+						call_src.push_str("\", [");
+						for (i, a) in call.arguments.iter().enumerate() {
+							if i > 0 {
+								call_src.push_str(", ");
+							}
+							let sp = a.span();
+							let raw = &self.source[sp.start as usize..sp.end as usize];
+							match a {
+								Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_) => {
+									call_src.push_str("__node_reg_cb(");
+									if let Ok(escaped) = serde_json::to_string(raw) {
+										call_src.push_str(&escaped);
+									} else {
+										call_src.push_str("\"\"");
 									}
-									_ => raw.to_owned(),
+									call_src.push(')');
 								}
-							})
-							.collect();
-						self.edits.push((
-							start,
-							end,
-							format!("__node_call(\"{m}.{prop_name}\", [{}])", args_src.join(", ")),
-						));
+								_ => call_src.push_str(raw),
+							}
+						}
+						call_src.push_str("])");
+						self.edits.push((start, end, call_src));
 						return;
 					}
 				}
@@ -1577,19 +1608,19 @@ fn collect_node_call_edits<'a>(
 								};
 								let start = call.span.start as usize;
 								let end = call.span.end as usize;
-								let args_src: Vec<String> = call
-									.arguments
-									.iter()
-									.map(|a| {
-										let sp = a.span();
-										self.source[sp.start as usize..sp.end as usize].to_owned()
-									})
-									.collect();
-								self.edits.push((
-									start,
-									end,
-									format!("__node_call(\"{target}\", [{}])", args_src.join(", ")),
-								));
+								let mut call_src = String::with_capacity(target.len() + call.arguments.len() * 12 + 20);
+								call_src.push_str("__node_call(\"");
+								call_src.push_str(target);
+								call_src.push_str("\", [");
+								for (i, a) in call.arguments.iter().enumerate() {
+									if i > 0 {
+										call_src.push_str(", ");
+									}
+									let sp = a.span();
+									call_src.push_str(&self.source[sp.start as usize..sp.end as usize]);
+								}
+								call_src.push_str("])");
+								self.edits.push((start, end, call_src));
 								return;
 							}
 						}
@@ -1615,27 +1646,33 @@ fn collect_node_call_edits<'a>(
 					if let Some(m) = mod_name {
 						let start = call.span.start as usize;
 						let end = call.span.end as usize;
-						let args_src: Vec<String> = call
-							.arguments
-							.iter()
-							.map(|a| {
-								let sp = a.span();
-								let raw = &self.source[sp.start as usize..sp.end as usize];
-								match a {
-									Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_) => {
-										let escaped = serde_json::to_string(raw).unwrap_or_else(|_| "\"\"".to_owned());
-										format!("__node_reg_cb({escaped})")
+						let mut call_src = String::with_capacity(m.len() + prop_name.len() + call.arguments.len() * 12 + 24);
+						call_src.push_str("__node_call(\"");
+						call_src.push_str(&m);
+						call_src.push('.');
+						call_src.push_str(prop_name);
+						call_src.push_str("\", [");
+						for (i, a) in call.arguments.iter().enumerate() {
+							if i > 0 {
+								call_src.push_str(", ");
+							}
+							let sp = a.span();
+							let raw = &self.source[sp.start as usize..sp.end as usize];
+							match a {
+								Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_) => {
+									call_src.push_str("__node_reg_cb(");
+									if let Ok(escaped) = serde_json::to_string(raw) {
+										call_src.push_str(&escaped);
+									} else {
+										call_src.push_str("\"\"");
 									}
-									_ => raw.to_owned(),
+									call_src.push(')');
 								}
-							})
-							.collect();
-						let target = format!("{m}.{prop_name}");
-						self.edits.push((
-							start,
-							end,
-							format!("__node_call(\"{target}\", [{}])", args_src.join(", ")),
-						));
+								_ => call_src.push_str(raw),
+							}
+						}
+						call_src.push_str("])");
+						self.edits.push((start, end, call_src));
 						return;
 					}
 				}
