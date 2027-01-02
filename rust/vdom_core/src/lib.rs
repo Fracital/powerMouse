@@ -22264,6 +22264,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4124_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4124_4124;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><figure><picture><source srcset=\"//cdn4124.example/a.avif\" type=\"image/avif\"/><img src=\"//cdn4124.example/a.jpg\" alt=\"p4124\"/></picture><figcaption>f4124</figcaption></figure></section></main>",
+			"<abbr data-m4124=\"&#xD83D;&#xDE01;&#xF600;&amp;&lt;&gt;&quot;&apos;\" data-n4124=\"\u{0540}\u{2ad0}\u{1f525}\">4124</abbr>",
+			"<template shadowrootmode=\"open\" shadowrootclonable shadowrootdelegatesfocus><slot name=\"s4124\"></slot></template>",
+			"<svg><defs><radialGradient id=\"rg4124\"><stop offset=\"0%\" stop-color=\"#fff\"/><stop offset=\"100%\" stop-color=\"#000\"/></radialGradient></defs></svg>",
+			"<script>const r4124=\"</script><textarea></textarea>\";</script><style>abbr{content:\"</style>\"}</style>",
+			"<dialog open><form method=\"dialog\"><button value=\"4124\">close</button></form></dialog><title>t4124</title>",
+			"<dialog open><form method=\"open&#x4124",
+			"</figcaption",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
