@@ -27120,4 +27120,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4015_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4015_4015;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ":has(> .a4015) + .b4015 { width: min(100%, 40rem); border-color: var(--bd-4015, currentColor); }",
+            "@container (min-width: 300px) { .c4015 { list-style-image: url(\"https://cdn.example/4015.webp\"); } }",
+            "@keyframes kf4015 { from { scale: 0.9; } to { scale: 1; } }",
+            "@layer utilities { .d4015::marker { content: \"\\0410\\29a0\"; } }",
+            "/* unclosed comment 4015",
+            ".eof4015 { background: url('eof4015",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4015-{i} {{ grid-gap: 41.5rem;")
+            } else {
+                format!("{r1} {r2} .w4015-{i} {{ font-variant-caps: small-caps; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
