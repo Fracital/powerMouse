@@ -1156,9 +1156,16 @@ impl WasmRuntime {
 				}
 			}
 		};
-		let label = format!("table={table_id} idx={index}");
 		let inst_id = self.table_owners.get(&table_id).copied().unwrap_or(0);
-		unsafe { self.call_func_inner(vmctx, inst_id, func, &label, arg_elems) }
+		unsafe {
+			self.call_func_inner(
+				vmctx,
+				inst_id,
+				func,
+				|| format!("table={table_id} idx={index}"),
+				arg_elems,
+			)
+		}
 	}
 
 	pub fn table_set(&mut self, table_id: usize, index: u64, handle: u32) -> Result<(), String> {
@@ -1526,8 +1533,15 @@ impl WasmRuntime {
 					format!("export '{export_name}' is not a function"),
 				)
 			})?;
-		let label = format!("inst={inst_id} export={export_name}");
-		unsafe { self.call_func_inner(vmctx, inst_id, func, &label, arg_elems) }
+		unsafe {
+			self.call_func_inner(
+				vmctx,
+				inst_id,
+				func,
+				|| format!("inst={inst_id} export={export_name}"),
+				arg_elems,
+			)
+		}
 	}
 
 	unsafe fn call_func_inner(
@@ -1535,7 +1549,7 @@ impl WasmRuntime {
 		vmctx: *mut VmContext,
 		inst_id: usize,
 		func: Func,
-		label: &str,
+		label: impl FnOnce() -> String,
 		arg_elems: &[String],
 	) -> Result<WasmCallResult, (String, String)> {
 		let ft = func.ty(&self.store);
@@ -1550,15 +1564,39 @@ impl WasmRuntime {
 
 		let call_out: Result<WasmCallResult, wasmtime::Error> = {
 			let mut scope = RootScope::new(&mut self.store);
-			let mut params: Vec<Val> = Vec::with_capacity(ft.params().len());
-			for (idx, vt) in ft.params().enumerate() {
-				let raw = arg_elems.get(idx).map(String::as_str).unwrap_or("0");
-				let v = json_to_wasm_val_in_store(&mut scope, raw, &vt)
-					.map_err(|e| ("RuntimeError".to_owned(), e))?;
-				params.push(v);
-			}
-			let mut results: Vec<Val> = ft.results().map(|vt| zero_wasm_val(&vt)).collect();
-			func.call(&mut scope, &params, &mut results).map(|()| {
+			let param_count = ft.params().len();
+			let result_count = ft.results().len();
+			let mut params_stack: [Val; 4] = [const { Val::I32(0) }; 4];
+			let mut params_heap: Vec<Val>;
+			let params: &mut [Val] = if param_count <= 4 {
+				for (idx, vt) in ft.params().enumerate() {
+					let raw = arg_elems.get(idx).map(String::as_str).unwrap_or("0");
+					params_stack[idx] = json_to_wasm_val_in_store(&mut scope, raw, &vt)
+						.map_err(|e| ("RuntimeError".to_owned(), e))?;
+				}
+				&mut params_stack[..param_count]
+			} else {
+				params_heap = Vec::with_capacity(param_count);
+				for (idx, vt) in ft.params().enumerate() {
+					let raw = arg_elems.get(idx).map(String::as_str).unwrap_or("0");
+					let v = json_to_wasm_val_in_store(&mut scope, raw, &vt)
+						.map_err(|e| ("RuntimeError".to_owned(), e))?;
+					params_heap.push(v);
+				}
+				&mut params_heap
+			};
+			let mut results_stack: [Val; 2] = [const { Val::I32(0) }; 2];
+			let mut results_heap: Vec<Val>;
+			let results: &mut [Val] = if result_count <= 2 {
+				for (idx, vt) in ft.results().enumerate() {
+					results_stack[idx] = zero_wasm_val(&vt);
+				}
+				&mut results_stack[..result_count]
+			} else {
+				results_heap = ft.results().map(|vt| zero_wasm_val(&vt)).collect();
+				&mut results_heap
+			};
+			func.call(&mut scope, params, results).map(|()| {
 				if results.is_empty() {
 					WasmCallResult::Void
 				} else if results.len() == 1 {
@@ -1593,6 +1631,7 @@ impl WasmRuntime {
 		match call_out {
 			Ok(v) => Ok(v),
 			Err(err) => {
+				let label = label();
 				if let Some(trap) = err.downcast_ref::<Trap>() {
 					let (name, msg) = match trap {
 						Trap::OutOfFuel => (
@@ -1689,7 +1728,13 @@ pub(crate) unsafe fn maybe_handle_wasm_call(
 	match name {
 		"__wasm_take_error" => {
 			let msg = match rt.take_last_error() {
-				Some((kind, m)) => format!("{kind}\t{m}"),
+				Some((kind, m)) => {
+					let mut out = String::with_capacity(kind.len() + 1 + m.len());
+					out.push_str(&kind);
+					out.push('\t');
+					out.push_str(&m);
+					out
+				}
 				None => String::new(),
 			};
 			Some(unsafe { alloc_js_str(vmctx, &msg) }.unwrap_or(VAL_UNDEF))
@@ -2368,10 +2413,32 @@ fn wasm_val_to_json(v: &Val) -> String {
 	if n.is_nan() || n.is_infinite() {
 		"null".to_owned()
 	} else if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
-		format!("{}", n as i64)
+		fmt_i64(n as i64)
 	} else {
 		format!("{n}")
 	}
+}
+
+#[inline]
+fn fmt_i64(v: i64) -> String {
+	if v == 0 {
+		return "0".to_owned();
+	}
+	let mut buf = [0u8; 21];
+	let mut pos = 21usize;
+	let neg = v < 0;
+	let mut u = if neg { (-(v as i128)) as u64 } else { v as u64 };
+	while u > 0 {
+		pos -= 1;
+		buf[pos] = b'0' + (u % 10) as u8;
+		u /= 10;
+	}
+	if neg {
+		pos -= 1;
+		buf[pos] = b'-';
+	}
+	// SAFETY: buf[pos..21] contains only ASCII digits and optional '-'.
+	unsafe { String::from_utf8_unchecked(buf[pos..21].to_vec()) }
 }
 
 #[cfg(test)]
