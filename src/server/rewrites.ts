@@ -2135,8 +2135,10 @@ const unansweredImages = new Map<string, Set<() => void>>();
 const seenImages = new Map<string, number>();
 const SEEN_KEPT = 1024;
 const SEEN_MS = 30_000;
-const seenLately = (url: string) =>
-	(seenImages.get(url) ?? -Infinity) > performance.now() - SEEN_MS;
+const seenLately = (url: string) => {
+	const seen = seenImages.get(url);
+	return seen !== undefined && seen > performance.now() - SEEN_MS;
+};
 
 /**
  * Chrome gives a document's first five images a script's urgency until it

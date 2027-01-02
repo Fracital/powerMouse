@@ -170,6 +170,36 @@ const SHADOW_STACK_BASE = 128; // 48 frames * 8 bytes = 384 bytes (128..511)
 const SHADOW_STACK_MAX = 48;
 
 const textEncoder = new TextEncoder();
+
+function writeStringToBuf(
+	text: string,
+	memory: WebAssembly.Memory | undefined,
+	outBufPtr: number,
+	maxLen: number,
+): number {
+	const len = text.length;
+	if (len <= 128) {
+		let ascii = true;
+		for (let i = 0; i < len; i++) {
+			if (text.charCodeAt(i) >= 0x80) {
+				ascii = false;
+				break;
+			}
+		}
+		if (ascii) {
+			if (outBufPtr === 0 || !memory) return len;
+			const n = Math.min(len, maxLen);
+			const mem = cachedMemoryU8(memory);
+			for (let i = 0; i < n; i++) mem[outBufPtr + i] = text.charCodeAt(i);
+			return n;
+		}
+	}
+	const utf8 = textEncoder.encode(text);
+	if (outBufPtr === 0 || !memory) return utf8.byteLength;
+	const n = Math.min(utf8.byteLength, maxLen);
+	cachedMemoryU8(memory).set(utf8.subarray(0, n), outBufPtr);
+	return n;
+}
 const textDecoder = new TextDecoder();
 
 const f64ScratchBuf = new ArrayBuffer(8);
@@ -459,6 +489,23 @@ function boxJsValToWasm(val: unknown, exports: WasmRuntimeExports): bigint {
 		return f64ScratchView.getBigUint64(0, true);
 	}
 	if (typeof val === 'string') {
+		const len = val.length;
+		if (len <= 128) {
+			let ascii = true;
+			for (let i = 0; i < len; i++) {
+				if (val.charCodeAt(i) >= 0x80) {
+					ascii = false;
+					break;
+				}
+			}
+			if (ascii) {
+				const ptr = exports.__vdom_alloc_str(len);
+				const mem = cachedMemoryU8(exports.memory);
+				const base = ptr + 8;
+				for (let i = 0; i < len; i++) mem[base + i] = val.charCodeAt(i);
+				return (BigInt(TAG_HI_STR) << 32n) | BigInt(ptr >>> 0);
+			}
+		}
 		const utf8 = textEncoder.encode(val);
 		const ptr = exports.__vdom_alloc_str(utf8.byteLength);
 		cachedMemoryU8(exports.memory).set(utf8, ptr + 8);
@@ -586,16 +633,7 @@ export function createVirtualDomWasmHost(
 					): number => {
 						const node = resolveNodeById(doc, nodeId);
 						const text = node?.textContent ?? '';
-						const utf8 = textEncoder.encode(text);
-						if (outBufPtr === 0 || !boundExports) {
-							return utf8.byteLength;
-						}
-						const n = Math.min(utf8.byteLength, maxLen);
-						cachedMemoryU8(boundExports.memory).set(
-							utf8.subarray(0, n),
-							outBufPtr,
-						);
-						return n;
+						return writeStringToBuf(text, boundExports?.memory, outBufPtr, maxLen);
 					},
 					vdom_set_attr: (
 						nodeId: number,
@@ -622,16 +660,7 @@ export function createVirtualDomWasmHost(
 						if (!(node instanceof VirtualElement)) return -1;
 						const val = node.getAttribute(readUtf8(namePtr, nameLen));
 						if (val === null) return -1;
-						const utf8 = textEncoder.encode(val);
-						if (outBufPtr === 0 || !boundExports) {
-							return utf8.byteLength;
-						}
-						const n = Math.min(utf8.byteLength, maxLen);
-						cachedMemoryU8(boundExports.memory).set(
-							utf8.subarray(0, n),
-							outBufPtr,
-						);
-						return n;
+						return writeStringToBuf(val, boundExports?.memory, outBufPtr, maxLen);
 					},
 					vdom_add_listener: (
 						nodeId: number,

@@ -184,8 +184,22 @@ const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
  * The SHA-256 of `text`'s UTF-8 bytes in hex: the hash V8 names a script
  * by (CallSite.getScriptHash, src/inject/positionMaps.ts)
  */
+function encodeUtf8Fast(text: string): Uint8Array {
+	const len = text.length;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return (encoder ??= new TextEncoder()).encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return (encoder ??= new TextEncoder()).encode(text);
+}
+
 export function sha256Hex(text: string): string {
-	const words = sha256Words((encoder ??= new TextEncoder()).encode(text));
+	const words = sha256Words(encodeUtf8Fast(text));
 	let hex = '';
 	for (let i = 0; i < 8; i++) {
 		const w = words[i];
@@ -200,10 +214,7 @@ export function sha256Hex(text: string): string {
 
 /** the raw 32-byte SHA-256 digest of a string's UTF-8 bytes or a byte slice */
 export function sha256Bytes(input: string | Uint8Array): Uint8Array {
-	const data =
-		typeof input === 'string'
-			? (encoder ??= new TextEncoder()).encode(input)
-			: input;
+	const data = typeof input === 'string' ? encodeUtf8Fast(input) : input;
 	const words = sha256Words(data);
 	const out = new Uint8Array(32);
 	for (let i = 0; i < 8; i++) writeU32BE(out, i << 2, words[i]);
@@ -388,7 +399,7 @@ export function digest(
 	algorithm: 'sha256' | 'sha384' | 'sha512',
 	text: string,
 ): string {
-	return digestBytes(algorithm, (encoder ??= new TextEncoder()).encode(text));
+	return digestBytes(algorithm, encodeUtf8Fast(text));
 }
 
 /** the base64 digest of `bytes` by `algorithm` (sha256, sha384, sha512) */

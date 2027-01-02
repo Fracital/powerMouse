@@ -77,6 +77,20 @@ export const PB_MAX_DECODED_ENTRY_BYTES = 32 * 1024 * 1024;
 const U64_MASK = 0xffffffffffffffffn;
 
 const textEncoder = new TextEncoder();
+
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return textEncoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return textEncoder.encode(text);
+}
 const textDecoder = new TextDecoder();
 
 export interface PageBundleRequestInput {
@@ -349,12 +363,12 @@ export function encodePageBundleRequest(
 		throw new RangeError(`Expected ${PB_KEY_LEN}-byte key, got ${key.length}`);
 	}
 
-	const urlBytes = textEncoder.encode(req.url);
+	const urlBytes = encodeAsciiOrUtf8(req.url);
 	if (urlBytes.length === 0 || urlBytes.length > 8192) {
 		throw new RangeError(`Invalid URL byte length: ${urlBytes.length}`);
 	}
 
-	const methodBytes = textEncoder.encode(req.method ?? 'GET');
+	const methodBytes = encodeAsciiOrUtf8(req.method ?? 'GET');
 	if (methodBytes.length === 0 || methodBytes.length > 32) {
 		throw new RangeError(`Invalid method byte length: ${methodBytes.length}`);
 	}
@@ -366,8 +380,8 @@ export function encodePageBundleRequest(
 	const encodedHeaders: Array<[Uint8Array, Uint8Array]> = [];
 	let headersByteLen = 0;
 	for (const [k, v] of headerPairs) {
-		const kb = textEncoder.encode(k);
-		const vb = textEncoder.encode(v);
+		const kb = encodeAsciiOrUtf8(k);
+		const vb = encodeAsciiOrUtf8(v);
 		if (kb.length > 0xffff || vb.length > 0xffff) {
 			throw new RangeError('Header key/value exceeds u16 length');
 		}
@@ -981,17 +995,17 @@ export function encodePageBundleFrame(
 			`Expected ${PB_KEY_LEN}-byte response key, got ${responseKey.length}`,
 		);
 	}
-	const urlBytes = textEncoder.encode(entry.finalUrl ?? '');
+	const urlBytes = encodeAsciiOrUtf8(entry.finalUrl ?? '');
 	const urlLen = Math.min(urlBytes.length, 0xffff);
-	const ctBytes = textEncoder.encode(entry.contentType ?? '');
+	const ctBytes = encodeAsciiOrUtf8(entry.contentType ?? '');
 	const ctLen = Math.min(ctBytes.length, 0xffff);
 	const hdrs = entry.headers ?? [];
 	const hdrCnt = Math.min(hdrs.length, 0xffff);
 	const encodedHdrs: Array<[Uint8Array, Uint8Array]> = [];
 	let hdrBytesLen = 0;
 	for (let i = 0; i < hdrCnt; i++) {
-		const kb = textEncoder.encode(hdrs[i][0]).subarray(0, 0xffff);
-		const vb = textEncoder.encode(hdrs[i][1]).subarray(0, 0xffff);
+		const kb = encodeAsciiOrUtf8(hdrs[i][0]).subarray(0, 0xffff);
+		const vb = encodeAsciiOrUtf8(hdrs[i][1]).subarray(0, 0xffff);
 		hdrBytesLen += 4 + kb.length + vb.length;
 		encodedHdrs.push([kb, vb]);
 	}

@@ -238,10 +238,8 @@ function rules(client: DocumentClient, gate: Gate) {
 			// keeps the browser's popup decision: its blocker cannot be
 			// asked without an activation, and with no blocker every popup
 			// opens natively)
-			if (
-				!transient() ||
-				Date.now() - (client.activation?.input ?? -Infinity) >= LIFESPAN
-			)
+			const input = client.activation?.input;
+			if (!transient() || input === undefined || Date.now() - input >= LIFESPAN)
 				return false;
 			const name = args[1] === undefined ? '' : String(args[1]);
 			// a window or frame named (an existing one natively needs no
