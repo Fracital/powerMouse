@@ -88,7 +88,34 @@ export const METHODS: Record<RequestMethod, number> = {
 /** GetRequestMethod: a request's method bit (an http(s) URL's method by name, NON_HTTP otherwise) */
 export function methodBit(isHttp: boolean, method: string | undefined): number {
 	if (!isHttp) return METHOD_NON_HTTP;
-	const name = (method || 'get').toLowerCase();
+	if (!method) return METHOD_GET;
+	switch (method) {
+		case 'GET':
+		case 'get':
+			return METHOD_GET;
+		case 'POST':
+		case 'post':
+			return METHOD_POST;
+		case 'HEAD':
+		case 'head':
+			return METHOD_HEAD;
+		case 'PUT':
+		case 'put':
+			return METHOD_PUT;
+		case 'DELETE':
+		case 'delete':
+			return METHOD_DELETE;
+		case 'OPTIONS':
+		case 'options':
+			return METHOD_OPTIONS;
+		case 'PATCH':
+		case 'patch':
+			return METHOD_PATCH;
+		case 'CONNECT':
+		case 'connect':
+			return METHOD_CONNECT;
+	}
+	const name = method.toLowerCase();
 	return name !== 'other' && Object.prototype.hasOwnProperty.call(METHODS, name)
 		? METHODS[name as RequestMethod]
 		: METHOD_OTHER_HTTP;

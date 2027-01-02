@@ -23,9 +23,7 @@ import {
 	type SiteShields,
 } from '../blocker/types';
 
-const UPPER_ASCII_RE = /[A-Z]/;
-const lowerHost = (host: string) =>
-	UPPER_ASCII_RE.test(host) ? host.toLowerCase() : host;
+const lowerHost = (host: string) => host.toLowerCase();
 
 function isOnion(host: string): boolean {
 	let len = host.length;

@@ -38,11 +38,9 @@ export interface Shields {
 	replace(list: SiteShields[]): void;
 }
 
-const UPPER_ASCII_RE = /[A-Z]/;
-
 const normalizeHost = (host: string): string => {
 	const raw = typeof host === 'string' ? host : String(host ?? '');
-	return UPPER_ASCII_RE.test(raw) ? raw.toLowerCase() : raw;
+	return raw.toLowerCase();
 };
 
 /** a stored entry filled out with the defaults, and its host fixed */

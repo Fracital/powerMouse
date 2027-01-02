@@ -136,10 +136,8 @@ export function urlInfo(url: URL): UrlInfo {
 	return { spec, lower: lowerAscii(spec), hostBegin, hostEnd };
 }
 
-const UPPER_ASCII_RE = /[A-Z]/;
-
 export function lowerAscii(text: string): string {
-	return UPPER_ASCII_RE.test(text) ? text.toLowerCase() : text;
+	return text.toLowerCase();
 }
 
 function subdomainAnchored(

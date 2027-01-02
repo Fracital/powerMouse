@@ -85,7 +85,6 @@ const isDigitsRange = (text: string, a: number, b: number): boolean => {
 const isAsciiDigits = (value: string): boolean =>
 	isDigitsRange(value, 0, value.length);
 const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
-const UPPER_ASCII_RE = /[A-Z]/;
 
 const MAX_HSTS_PARSE_CACHE = 128;
 const hstsParseCache = new Map<string, HstsDirectives | null>();
@@ -230,7 +229,7 @@ export function parseHsts(value: string | null): HstsDirectives | null {
 
 /** the host as entries are kept: lowercase (as URL.hostname is), no trailing dot */
 const canonical = (host: string) => {
-	const lower = UPPER_ASCII_RE.test(host) ? host.toLowerCase() : host;
+	const lower = host.toLowerCase();
 	return lower.endsWith('.') ? lower.slice(0, -1) : lower;
 };
 

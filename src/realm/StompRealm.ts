@@ -4594,7 +4594,7 @@ function parseModuleExports(source: string): {
 				(_m, lead: string, _q: string, spec: string) => {
 					const idx = reexports.length;
 					reexports.push({ specifier: spec, kind: 'all' });
-					return `${lead}for (const __k of Object.keys(__stomp_reexports__[${idx}])) { if (__k !== 'default') __stomp_exports__[__k] = __stomp_reexports__[${idx}][__k]; }`;
+					return `${lead}{const __m = __stomp_reexports__[${idx}]; for (const __k in __m) { if (__k !== 'default' && Object.prototype.hasOwnProperty.call(__m, __k)) __stomp_exports__[__k] = __m[__k]; }}`;
 				},
 			);
 		}

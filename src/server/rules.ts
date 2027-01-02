@@ -18,7 +18,6 @@ const hasLowerAscii = (text: string): boolean => {
 	}
 	return false;
 };
-const UPPER_ASCII_RE = /[A-Z]/;
 
 /**
  * Compile the host's rules once. URLPattern is Chrome-only today: when the
@@ -67,8 +66,7 @@ export function compileRules(rules: RequestRule[]): CompiledRule[] {
 				(methods === undefined ||
 					methods.has(hasLowerAscii(method) ? method.toUpperCase() : method)) &&
 				(destinations === undefined || destinations.has(destination)) &&
-				(sites === undefined ||
-					sites.has(UPPER_ASCII_RE.test(site) ? site.toLowerCase() : site)) &&
+				(sites === undefined || sites.has(site.toLowerCase())) &&
 				(pattern === null || pattern.test(url.href)),
 		});
 	}
