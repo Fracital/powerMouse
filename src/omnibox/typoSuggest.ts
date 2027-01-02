@@ -200,10 +200,30 @@ export function damerauLevenshtein(a: string, b: string): number {
 
 const HOST_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
+function isHttpOrHttps(s: string): boolean {
+	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
+	if (
+		s.charCodeAt(1) !== 116 ||
+		s.charCodeAt(2) !== 116 ||
+		s.charCodeAt(3) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 115) {
+		return (
+			s.length >= 8 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		);
+	}
+	return c4 === 58 && s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+}
+
 function extractHostFromCandidate(entry: string): string | null {
 	const trimmed = entry.trim().toLowerCase();
 	if (!trimmed) return null;
-	if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+	if (isHttpOrHttps(trimmed)) {
 		try {
 			const h = new URL(trimmed).hostname;
 			return h.startsWith('www.') ? h.slice(4) : h;

@@ -46,6 +46,26 @@ import {
 	syncIframePresentationAttribute,
 } from './workerWidgetBridge';
 
+function isHttpOrHttps(s: string): boolean {
+	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
+	if (
+		s.charCodeAt(1) !== 116 ||
+		s.charCodeAt(2) !== 116 ||
+		s.charCodeAt(3) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 115) {
+		return (
+			s.length >= 8 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		);
+	}
+	return c4 === 58 && s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+}
+
 function isSafeCssUrlTail(raw: string, start: number, end: number): boolean {
 	if (end <= start || raw.charCodeAt(start) !== 47) return false;
 	let prevSlash = true;
@@ -5731,7 +5751,7 @@ export class ViewportHost {
 			if (isFont && LEGACY_FONT_URL_RE.test(abs)) {
 				return 'data:,';
 			}
-			if (abs.startsWith('http://') || abs.startsWith('https://')) {
+			if (isHttpOrHttps(abs)) {
 				if (this.loadAssetBlobUrl) {
 					const { baseUrl, hash } = splitUrlFragment(abs);
 					const cached = this.resolvedBlobUrls.get(baseUrl);
@@ -6206,7 +6226,7 @@ export class ViewportHost {
 		let out = '';
 		for (let i = 0; i < candidates.length; i++) {
 			const c = candidates[i];
-			if (c.absUrl.startsWith('http://') || c.absUrl.startsWith('https://')) {
+			if (isHttpOrHttps(c.absUrl)) {
 				continue;
 			}
 			if (out) out += ', ';

@@ -144,6 +144,26 @@ const FILENAME_PLAIN_RE = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i;
 const UNESCAPE_RE = /\\(.)/g;
 
 /** the name a download is saved under: its Content-Disposition's, else the last part of its URL's path */
+function isHttpOrHttps(s: string): boolean {
+	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
+	if (
+		s.charCodeAt(1) !== 116 ||
+		s.charCodeAt(2) !== 116 ||
+		s.charCodeAt(3) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 115) {
+		return (
+			s.length >= 8 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		);
+	}
+	return c4 === 58 && s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+}
+
 function downloadName(disposition: string | null, url: string): string {
 	if (disposition) {
 		const star = FILENAME_STAR_RE.exec(disposition);
@@ -163,10 +183,7 @@ function downloadName(disposition: string | null, url: string): string {
 	}
 	try {
 		let last: string;
-		const scheme =
-			url.startsWith('https://') || url.startsWith('http://')
-				? url.indexOf('://')
-				: -1;
+		const scheme = isHttpOrHttps(url) ? url.indexOf('://') : -1;
 		if (scheme !== -1 && !url.includes('\\')) {
 			const pathStart = url.indexOf('/', scheme + 3);
 			if (pathStart === -1) {

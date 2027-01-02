@@ -112,6 +112,22 @@ export interface HubTabs {
 }
 
 /** a controller's frame as a tab (Frame, RemoteFrame) */
+function isDataOrBlob(s: string): boolean {
+	if (s.length < 5 || s.charCodeAt(4) !== 58) return false;
+	const c0 = s.charCodeAt(0);
+	if (c0 === 100) {
+		return (
+			s.charCodeAt(1) === 97 && s.charCodeAt(2) === 116 && s.charCodeAt(3) === 97
+		);
+	}
+	return (
+		c0 === 98 &&
+		s.charCodeAt(1) === 108 &&
+		s.charCodeAt(2) === 111 &&
+		s.charCodeAt(3) === 98
+	);
+}
+
 function iconsEqual(
 	a: Record<string, string> | null,
 	b: Record<string, string> | null,
@@ -2340,10 +2356,7 @@ export class ExtensionHub {
 			title,
 			// (a picture only: the host page cannot load an extension's file,
 			// which answers its own contexts alone, through any route)
-			iconUrl:
-				icon && (icon.startsWith('data:') || icon.startsWith('blob:'))
-					? icon
-					: null,
+			iconUrl: icon && isDataOrBlob(icon) ? icon : null,
 			badgeText: raw.badgeText,
 			badgeColor: badge.background,
 			badgeTextColor: badge.text,

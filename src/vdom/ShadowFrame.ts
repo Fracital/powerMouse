@@ -97,6 +97,26 @@ import {
 
 const EMPTY_BYTES = new Uint8Array(0);
 
+function isHttpOrHttps(s: string): boolean {
+	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
+	if (
+		s.charCodeAt(1) !== 116 ||
+		s.charCodeAt(2) !== 116 ||
+		s.charCodeAt(3) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 115) {
+		return (
+			s.length >= 8 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		);
+	}
+	return c4 === 58 && s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+}
+
 function isSetCookieHeader(k: string): boolean {
 	return (
 		k.length === 10 &&
@@ -3890,7 +3910,7 @@ export class ShadowFrame {
 				this.edgeBundleClient &&
 				!this.edgeBundleClient.isBackedOff() &&
 				methodUpper === 'GET' &&
-				(url.startsWith('http://') || url.startsWith('https://'))
+				isHttpOrHttps(url)
 			) {
 				let htmlLoaded = false;
 				let bundleRedirectUrl: string | null = null;

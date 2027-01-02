@@ -1,6 +1,26 @@
 import GenericCodec from './Codecs';
 import { fragmentOf, queryOf } from './urlShape';
 
+function isHttpOrHttps(s: string): boolean {
+	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
+	if (
+		s.charCodeAt(1) !== 116 ||
+		s.charCodeAt(2) !== 116 ||
+		s.charCodeAt(3) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 115) {
+		return (
+			s.length >= 8 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		);
+	}
+	return c4 === 58 && s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+}
+
 export declare type urlLike = URL | string;
 
 export function isUrlLike(object: unknown): object is urlLike {
@@ -139,8 +159,7 @@ export default class StompURL {
 		const href = u.href;
 		const hash = href.indexOf('#');
 		const bodyInput =
-			(href.startsWith('https://') || href.startsWith('http://')) &&
-			href.indexOf('@') === -1
+			isHttpOrHttps(href) && href.indexOf('@') === -1
 				? hash === -1
 					? href
 					: href.slice(0, hash)

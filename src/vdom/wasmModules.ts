@@ -89,6 +89,26 @@ function initCachedModulesLocally(mods: PrecompiledVdomWasmModules): void {
 	}
 }
 
+function isHttpOrHttps(s: string): boolean {
+	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
+	if (
+		s.charCodeAt(1) !== 116 ||
+		s.charCodeAt(2) !== 116 ||
+		s.charCodeAt(3) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 115) {
+		return (
+			s.length >= 8 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		);
+	}
+	return c4 === 58 && s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+}
+
 function resolveCandidateUrls(filename: string, scope?: string): string[] {
 	const out: string[] = [];
 	const add = (u: string) => {
@@ -104,10 +124,7 @@ function resolveCandidateUrls(filename: string, scope?: string): string[] {
 	}
 	try {
 		const metaUrl = import.meta.url;
-		if (
-			typeof metaUrl === 'string' &&
-			(metaUrl.startsWith('http://') || metaUrl.startsWith('https://'))
-		) {
+		if (typeof metaUrl === 'string' && isHttpOrHttps(metaUrl)) {
 			add(new URL(filename, metaUrl).href);
 		}
 	} catch {

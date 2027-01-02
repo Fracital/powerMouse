@@ -426,6 +426,26 @@ function refusal(
  * browser, so no page hook sees it) and the SecurityError of the
  * Location member, naming the URL as resolved
  */
+function isHttpOrHttps(s: string): boolean {
+	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
+	if (
+		s.charCodeAt(1) !== 116 ||
+		s.charCodeAt(2) !== 116 ||
+		s.charCodeAt(3) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 115) {
+		return (
+			s.length >= 8 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		);
+	}
+	return c4 === 58 && s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+}
+
 function refuse(
 	nav: OtherNavigation,
 	target: Context,
@@ -438,8 +458,7 @@ function refuse(
 	let from: string;
 	try {
 		from = client.global.location.href;
-		if (from.startsWith('http://') || from.startsWith('https://'))
-			from = client.location.toString();
+		if (isHttpOrHttps(from)) from = client.location.toString();
 	} catch (error) {
 		from = '';
 	}

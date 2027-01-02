@@ -1227,6 +1227,42 @@ function isSimpleRelativeCssUrl(s: string): boolean {
 	return true;
 }
 
+function isHttpOrHttps(s: string): boolean {
+	if (s.length < 7 || s.charCodeAt(0) !== 104) return false;
+	if (
+		s.charCodeAt(1) !== 116 ||
+		s.charCodeAt(2) !== 116 ||
+		s.charCodeAt(3) !== 112
+	)
+		return false;
+	const c4 = s.charCodeAt(4);
+	if (c4 === 115) {
+		return (
+			s.length >= 8 &&
+			s.charCodeAt(5) === 58 &&
+			s.charCodeAt(6) === 47 &&
+			s.charCodeAt(7) === 47
+		);
+	}
+	return c4 === 58 && s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+}
+
+function isDataOrBlob(s: string): boolean {
+	if (s.length < 5 || s.charCodeAt(4) !== 58) return false;
+	const c0 = s.charCodeAt(0);
+	if (c0 === 100) {
+		return (
+			s.charCodeAt(1) === 97 && s.charCodeAt(2) === 116 && s.charCodeAt(3) === 97
+		);
+	}
+	return (
+		c0 === 98 &&
+		s.charCodeAt(1) === 108 &&
+		s.charCodeAt(2) === 111 &&
+		s.charCodeAt(3) === 98
+	);
+}
+
 function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	const trimmed =
 		rawUrl.indexOf('\\') >= 0
@@ -1235,14 +1271,11 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	if (!trimmed) return trimmed;
 	const c0 = trimmed.charCodeAt(0);
 	if (c0 === 35) return trimmed;
-	if (
-		(c0 === 104 || c0 === 72) &&
-		(trimmed.startsWith('https://') || trimmed.startsWith('http://'))
-	) {
+	if (isHttpOrHttps(trimmed)) {
 		return trimmed;
 	}
 	if (isUnsafeCssUrl(trimmed)) return 'data:,';
-	if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+	if (isDataOrBlob(trimmed)) {
 		return trimmed;
 	}
 	if (!baseUrl) return trimmed;
@@ -1262,11 +1295,7 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	}
 	try {
 		const resolved = new URL(trimmed, baseUrl).href;
-		const r0 = resolved.charCodeAt(0);
-		if (
-			(r0 === 104 || r0 === 72) &&
-			(resolved.startsWith('https://') || resolved.startsWith('http://'))
-		) {
+		if (isHttpOrHttps(resolved)) {
 			return resolved;
 		}
 		return isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
