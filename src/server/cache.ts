@@ -346,7 +346,7 @@ function isExplicitUtcDate(raw: string): boolean {
 	);
 }
 
-function parseHttpDateCached(raw: string): number {
+export function parseHttpDateCached(raw: string): number {
 	if (!isExplicitUtcDate(raw)) return Date.parse(raw);
 	const hit = HTTP_DATE_CACHE.get(raw);
 	if (hit !== undefined) return hit;
@@ -368,7 +368,10 @@ export function freshnessLifetime(
 	const value = control.get('max-age');
 	if (value !== undefined && isAsciiDigits(value)) return Number(value);
 	const expires = headers.get('expires');
-	if (expires !== null && (expires === '' || expires === '0' || expires === '-1'))
+	if (
+		expires !== null &&
+		(expires === '' || expires === '0' || expires === '-1')
+	)
 		return 0;
 	const rawDate = headers.get('date');
 	const parsedDate = rawDate ? parseHttpDateCached(rawDate) : Number.NaN;
@@ -1060,7 +1063,8 @@ export class HttpCache {
 										? 'accept'
 										: vary.trim().toLowerCase();
 			if (!single) return '[]';
-			if (single === '*') return `* ${VARY_STAR_NONCE} ${(++varyStarSeq).toString(36)}`;
+			if (single === '*')
+				return `* ${VARY_STAR_NONCE} ${(++varyStarSeq).toString(36)}`;
 			const value = headers.get(single);
 			if (isJsonPlain(single)) {
 				if (value === null) return `[["${single}",null]]`;
@@ -1085,7 +1089,8 @@ export class HttpCache {
 						? raw.trim()
 						: raw;
 				if (trimmed) {
-					if (trimmed === '*') return `* ${VARY_STAR_NONCE} ${(++varyStarSeq).toString(36)}`;
+					if (trimmed === '*')
+						return `* ${VARY_STAR_NONCE} ${(++varyStarSeq).toString(36)}`;
 					names.push(lowerVaryName(trimmed));
 				}
 			}
@@ -1579,7 +1584,8 @@ export class HttpCache {
 				try {
 					// (partitionedKey: the real URL is the last segment)
 					const raw = reqUrl.slice(start);
-					const decoded = raw.indexOf('%') === -1 ? raw : decodeURIComponent(raw);
+					const decoded =
+						raw.indexOf('%') === -1 ? raw : decodeURIComponent(raw);
 					if (decoded.indexOf(':') === -1) continue;
 					kept = fastCanonicalOrigin(decoded) ?? new URL(decoded).origin;
 				} catch (error) {

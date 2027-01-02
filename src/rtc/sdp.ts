@@ -411,7 +411,14 @@ export function renderChrome(
 	if (streams.size === 1) {
 		for (const stream of streams) msidLine += ` ${stream}`;
 	} else if (streams.size > 1) {
-		const sorted = Array.from(streams).sort();
+		const sorted = new Array<string>(streams.size);
+		let si = 0;
+		let isSorted = true;
+		for (const stream of streams) {
+			if (si > 0 && stream < sorted[si - 1]) isSorted = false;
+			sorted[si++] = stream;
+		}
+		if (!isSorted) sorted.sort();
 		for (let i = 0; i < sorted.length; i++) msidLine += ` ${sorted[i]}`;
 	}
 	lines.push(msidLine);

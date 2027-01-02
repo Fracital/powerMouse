@@ -123,7 +123,7 @@ import {
 import { allowApartAgent, apartClient } from './apartAgent';
 import { knownOriginOf, knownTopSiteOf, recordBlobOrigin } from './blobOrigins';
 import { Blocker, heardBlockerBytes } from './blocker';
-import { memoryCache } from './cache';
+import { memoryCache, parseHttpDateCached } from './cache';
 import {
 	allowCallToken,
 	answerOf,
@@ -178,8 +178,8 @@ import {
 	deviceSalt,
 	documentStates,
 	forgetDeviceIds,
-	settle,
 	isSimulatedPermission,
+	settle,
 } from './permissions';
 import { RemoteBlocker, serveBlocker } from './remoteBlocker';
 import { RemoteExtensions, serveExtensions } from './remoteExtensions';
@@ -371,14 +371,28 @@ function siteOf(
 	if (isCanonicalSameOrigin(initiator, url)) return 'same-origin';
 	if (initiator.indexOf(':') === -1 || url.indexOf(':') === -1)
 		return 'cross-site';
+	const fromStr = initiator.startsWith('ws://')
+		? 'http://' + initiator.slice(5)
+		: initiator.startsWith('wss://')
+			? 'https://' + initiator.slice(6)
+			: initiator;
+	const toStr = url.startsWith('ws://')
+		? 'http://' + url.slice(5)
+		: url.startsWith('wss://')
+			? 'https://' + url.slice(6)
+			: url;
+	const fromOrig = fastCanonicalOrigin(fromStr);
+	const toOrig = fastCanonicalOrigin(toStr);
+	if (fromOrig !== null && toOrig !== null) {
+		if (fromOrig === toOrig) return 'same-origin';
+		if (fromOrig.charCodeAt(4) !== toOrig.charCodeAt(4)) return 'cross-site';
+		const fromHost = fastCanonicalHost(fromStr);
+		const toHost = fastCanonicalHost(toStr);
+		if (fromHost !== null && fromHost === toHost) return 'same-site';
+	}
 	try {
-		const from = new URL(initiator);
-		const to = new URL(url);
-		// schemeful same-site: ws is http, wss is https
-		if (from.protocol === 'ws:') from.protocol = 'http:';
-		else if (from.protocol === 'wss:') from.protocol = 'https:';
-		if (to.protocol === 'ws:') to.protocol = 'http:';
-		else if (to.protocol === 'wss:') to.protocol = 'https:';
+		const from = new URL(fromStr);
+		const to = new URL(toStr);
 		return siteBetween(from, to);
 	} catch (error) {
 		return 'cross-site';
@@ -3044,10 +3058,11 @@ async function leaveSlot(
 	);
 	let origin: string | null = null;
 	try {
-		const arrival: Parameters<typeof ref.rpc.call<'crossSite'>>[1]['arrival'] = {
-			path,
-			...departure,
-		};
+		const arrival: Parameters<typeof ref.rpc.call<'crossSite'>>[1]['arrival'] =
+			{
+				path,
+				...departure,
+			};
 		if (context) arrival.context = context;
 		if (visited) arrival.visited = { hop: visited };
 		origin = await ref.rpc.call('crossSite', {
@@ -3913,9 +3928,8 @@ async function sweepBundles() {
 		for (const request of await store.keys()) {
 			const { pathname, search } = splitDispatchUrl(request.url);
 			if (own.has(search)) continue;
-			const at = Date.parse(
-				(await store.match(request))?.headers.get('date') ?? '',
-			);
+			const rawDate = (await store.match(request))?.headers.get('date') ?? '';
+			const at = rawDate ? parseHttpDateCached(rawDate) : Number.NaN;
 			const list = others.get(pathname) ?? [];
 			list.push({ request, at: Number.isNaN(at) ? 0 : at });
 			others.set(pathname, list);
