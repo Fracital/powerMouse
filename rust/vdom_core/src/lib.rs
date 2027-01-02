@@ -22232,6 +22232,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4118_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4118_4118;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><hgroup><h2>h4118</h2><p>lead</p></hgroup><template shadowrootmode=\"closed\"><slot name=\"s4118\"></slot></template></header></article>",
+			"<var data-m4118=\"&#xD83D;&#xDE18;&#xF500;&amp;&lt;&gt;&quot;&apos;\" data-n4118=\"\u{0530}\u{2ac0}\u{1f522}\">4118</var>",
+			"<output for=\"a b\" form=\"f4118\" name=\"res\">0</output><meter value=\"0.6\" optimum=\"0.8\"></meter>",
+			"<svg><defs><clipPath id=\"cp4118\"><polygon points=\"0,0 10,5 0,10\"/></clipPath></defs></svg>",
+			"<script>const r4118=\"</script><style></style>\";</script><style>output{content:\"</style>\"}</style>",
+			"<noscript><link rel=\"stylesheet\" href=\"//cdn4118.example/a.css\"/></noscript><title>t4118</title>",
+			"<output for=\"open&#x4118",
+			"</hgroup",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
