@@ -79,10 +79,129 @@ pub fn buffer_from(val: &JsVal, encoding: &str) -> Vec<u8> {
 	}
 }
 
+const HEX_LUT: [u8; 256] = {
+	let mut t = [0u8; 256];
+	let mut i = b'0';
+	while i <= b'9' {
+		t[i as usize] = 1;
+		i += 1;
+	}
+	let mut i = b'a';
+	while i <= b'f' {
+		t[i as usize] = 1;
+		i += 1;
+	}
+	let mut i = b'A';
+	while i <= b'F' {
+		t[i as usize] = 1;
+		i += 1;
+	}
+	t
+};
+
+const B64_LUT: [u8; 256] = {
+	let mut t = [0xffu8; 256];
+	let mut i = 0u8;
+	while i < 26 {
+		t[(b'A' + i) as usize] = i;
+		t[(b'a' + i) as usize] = 26 + i;
+		i += 1;
+	}
+	let mut i = 0u8;
+	while i < 10 {
+		t[(b'0' + i) as usize] = 52 + i;
+		i += 1;
+	}
+	t[b'+' as usize] = 62;
+	t[b'/' as usize] = 63;
+	t
+};
+
+const B64URL_LUT: [u8; 256] = {
+	let mut t = [0xffu8; 256];
+	let mut i = 0u8;
+	while i < 26 {
+		t[(b'A' + i) as usize] = i;
+		t[(b'a' + i) as usize] = 26 + i;
+		i += 1;
+	}
+	let mut i = 0u8;
+	while i < 10 {
+		t[(b'0' + i) as usize] = 52 + i;
+		i += 1;
+	}
+	t[b'-' as usize] = 62;
+	t[b'_' as usize] = 63;
+	t
+};
+
+#[inline]
+fn hex_byte_len(s: &str) -> usize {
+	let t = s.trim().as_bytes();
+	if t.len() % 2 != 0 {
+		return 0;
+	}
+	if t.iter().all(|&b| HEX_LUT[b as usize] != 0) {
+		t.len() / 2
+	} else {
+		0
+	}
+}
+
+#[inline]
+fn base64_byte_len(s: &str) -> usize {
+	let t = s.trim().as_bytes();
+	if t.is_empty() || t.len() % 4 != 0 {
+		return 0;
+	}
+	let pad = if t.ends_with(b"==") {
+		2
+	} else if t.ends_with(b"=") {
+		1
+	} else {
+		0
+	};
+	let body = &t[..t.len() - pad];
+	if !body.iter().all(|&b| B64_LUT[b as usize] < 64) {
+		return 0;
+	}
+	if pad == 1 && (B64_LUT[body[body.len() - 1] as usize] & 0x03) != 0 {
+		return 0;
+	}
+	if pad == 2 && (B64_LUT[body[body.len() - 1] as usize] & 0x0f) != 0 {
+		return 0;
+	}
+	(t.len() / 4) * 3 - pad
+}
+
+#[inline]
+fn base64url_byte_len(s: &str) -> usize {
+	let t = s.trim().trim_end_matches('=').as_bytes();
+	if t.is_empty() {
+		return 0;
+	}
+	let rem = t.len() % 4;
+	if rem == 1 || !t.iter().all(|&b| B64URL_LUT[b as usize] < 64) {
+		return 0;
+	}
+	if rem == 2 && (B64URL_LUT[t[t.len() - 1] as usize] & 0x0f) != 0 {
+		return 0;
+	}
+	if rem == 3 && (B64URL_LUT[t[t.len() - 1] as usize] & 0x03) != 0 {
+		return 0;
+	}
+	(t.len() / 4) * 3
+		+ match rem {
+			0 => 0,
+			2 => 1,
+			_ => 2,
+		}
+}
+
 pub fn byte_length(val: &JsVal, encoding: &str) -> usize {
 	match val {
 		JsVal::Str(s) => match encoding.len() {
-			3 if encoding.eq_ignore_ascii_case("hex") => encode_string(s, encoding).len(),
+			3 if encoding.eq_ignore_ascii_case("hex") => hex_byte_len(s),
 			5 if encoding.eq_ignore_ascii_case("ascii") => {
 				if s.is_ascii() {
 					s.len()
@@ -90,7 +209,7 @@ pub fn byte_length(val: &JsVal, encoding: &str) -> usize {
 					s.chars().count()
 				}
 			}
-			6 if encoding.eq_ignore_ascii_case("base64") => encode_string(s, encoding).len(),
+			6 if encoding.eq_ignore_ascii_case("base64") => base64_byte_len(s),
 			6 if encoding.eq_ignore_ascii_case("latin1")
 				|| encoding.eq_ignore_ascii_case("binary") =>
 			{
@@ -100,7 +219,7 @@ pub fn byte_length(val: &JsVal, encoding: &str) -> usize {
 					s.chars().count()
 				}
 			}
-			9 if encoding.eq_ignore_ascii_case("base64url") => encode_string(s, encoding).len(),
+			9 if encoding.eq_ignore_ascii_case("base64url") => base64url_byte_len(s),
 			_ => s.len(),
 		},
 		JsVal::Bytes(b) => b.len(),
