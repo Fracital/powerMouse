@@ -2200,14 +2200,10 @@ function isTransparentCssBg(color: string, image: string): boolean {
 		const len = color.length;
 		if (len === 4 || len === 7) return false;
 		if (len === 5 || len === 9) {
-			const c = color.trim().toLowerCase();
-			if (
-				(len === 5 && c.charCodeAt(4) === 48) ||
-				(len === 9 && c.charCodeAt(7) === 48 && c.charCodeAt(8) === 48)
-			) {
-				return true;
-			}
-			return false;
+			return (
+				(len === 5 && color.charCodeAt(4) === 48) ||
+				(len === 9 && color.charCodeAt(7) === 48 && color.charCodeAt(8) === 48)
+			);
 		}
 	}
 	if (

@@ -218,9 +218,20 @@ export function parsedSpeculationRules(text: string): string | null {
 	}
 }
 
+const SPECULATION_RULES = 'speculationrules';
+
 /** whether a script's `type` makes it speculation rules */
 export const isSpeculationRules = (type: string | null): boolean => {
 	if (!type || type.length < 16) return false;
-	if (type === 'speculationrules') return true;
-	return type.trim().toLowerCase() === 'speculationrules';
+	if (type === SPECULATION_RULES) return true;
+	let s = 0;
+	let e = type.length;
+	while (s < e && type.charCodeAt(s) <= 32) s++;
+	while (e > s && type.charCodeAt(e - 1) <= 32) e--;
+	if (e - s !== 16) return false;
+	for (let i = 0; i < 16; i++) {
+		const c = type.charCodeAt(s + i);
+		if ((c | 32) !== SPECULATION_RULES.charCodeAt(i)) return false;
+	}
+	return true;
 };

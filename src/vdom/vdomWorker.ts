@@ -795,18 +795,69 @@ function isExecutableScriptType(typeAttr: string | null): boolean {
 	return isClassicJsMime(stripMimeParams(trimmed));
 }
 
-function isModuleScriptType(typeAttr: string | null): boolean {
+function matchScriptTypeEssence(typeAttr: string | null, expected: string): boolean {
 	if (typeAttr === null) return false;
-	const trimmed = typeAttr.trim().toLowerCase();
-	if (!trimmed) return false;
-	return stripMimeParams(trimmed) === 'module';
+	let s = 0;
+	let e = typeAttr.length;
+	while (s < e && typeAttr.charCodeAt(s) <= 32) s++;
+	while (e > s && typeAttr.charCodeAt(e - 1) <= 32) e--;
+	if (s === e) return false;
+	const semi = typeAttr.indexOf(';', s);
+	if (semi !== -1 && semi < e) {
+		e = semi;
+		while (e > s && typeAttr.charCodeAt(e - 1) <= 32) e--;
+	}
+	const elen = expected.length;
+	if (e - s !== elen) return false;
+	for (let i = 0; i < elen; i++) {
+		const c = typeAttr.charCodeAt(s + i);
+		if (c !== expected.charCodeAt(i) && (c | 32) !== expected.charCodeAt(i))
+			return false;
+	}
+	return true;
+}
+
+function isModuleScriptType(typeAttr: string | null): boolean {
+	return matchScriptTypeEssence(typeAttr, 'module');
 }
 
 function isImportMapScriptType(typeAttr: string | null): boolean {
-	if (typeAttr === null) return false;
-	const trimmed = typeAttr.trim().toLowerCase();
-	if (!trimmed) return false;
-	return stripMimeParams(trimmed) === 'importmap';
+	return matchScriptTypeEssence(typeAttr, 'importmap');
+}
+
+function isAboutBlankOrSrcdoc(url: string): boolean {
+	let s = 0;
+	let e = url.length;
+	while (s < e && url.charCodeAt(s) <= 32) s++;
+	while (e > s && url.charCodeAt(e - 1) <= 32) e--;
+	const len = e - s;
+	if (len !== 11 && len !== 12) return false;
+	if (
+		(url.charCodeAt(s) | 32) !== 97 ||
+		(url.charCodeAt(s + 1) | 32) !== 98 ||
+		(url.charCodeAt(s + 2) | 32) !== 111 ||
+		(url.charCodeAt(s + 3) | 32) !== 117 ||
+		(url.charCodeAt(s + 4) | 32) !== 116 ||
+		url.charCodeAt(s + 5) !== 58
+	)
+		return false;
+	if (len === 11) {
+		return (
+			(url.charCodeAt(s + 6) | 32) === 98 &&
+			(url.charCodeAt(s + 7) | 32) === 108 &&
+			(url.charCodeAt(s + 8) | 32) === 97 &&
+			(url.charCodeAt(s + 9) | 32) === 110 &&
+			(url.charCodeAt(s + 10) | 32) === 107
+		);
+	}
+	return (
+		(url.charCodeAt(s + 6) | 32) === 115 &&
+		(url.charCodeAt(s + 7) | 32) === 114 &&
+		(url.charCodeAt(s + 8) | 32) === 99 &&
+		(url.charCodeAt(s + 9) | 32) === 100 &&
+		(url.charCodeAt(s + 10) | 32) === 111 &&
+		(url.charCodeAt(s + 11) | 32) === 99
+	);
 }
 
 function isRawJsonObjectPayload(code: string): boolean {
@@ -10005,13 +10056,12 @@ export class VdomWorkerRuntime {
 		this.ssrLoadFired = false;
 		this.installedMatchMediaFn = null;
 		if (msg.url) {
-			const lowerUrl = msg.url.trim().toLowerCase();
 			this.url = msg.url;
 			if (
-				(lowerUrl === 'about:srcdoc' || lowerUrl === 'about:blank') &&
 				this.isChildFrame &&
 				this.parentOrigin &&
-				this.parentOrigin !== 'null'
+				this.parentOrigin !== 'null' &&
+				isAboutBlankOrSrcdoc(msg.url)
 			) {
 				this.origin = this.parentOrigin;
 			} else {

@@ -998,9 +998,16 @@ export function codecPreferences(
 				'InvalidModificationError',
 			);
 		const found = capabilities.find((capability) => {
-			const slash = capability.mimeType.indexOf('/');
+			const mime = capability.mimeType;
+			const start = mime.indexOf('/') + 1;
+			const expected = entry.name;
+			if (mime.length - start !== expected.length) return false;
+			for (let i = 0; i < expected.length; i++) {
+				const c = mime.charCodeAt(start + i);
+				const e = expected.charCodeAt(i);
+				if (c !== e && (c >= 65 && c <= 90 ? c + 32 : c) !== e) return false;
+			}
 			return (
-				capability.mimeType.slice(slash + 1).toLowerCase() === entry.name &&
 				capability.clockRate === entry.codec.clockRate &&
 				capability.channels === entry.codec.channels &&
 				// what retransmission and redundancy name is a payload: not compared
