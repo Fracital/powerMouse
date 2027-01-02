@@ -125,6 +125,15 @@ pub struct Wanted {
 /// `recvonly`): so the peer's direction is cut down here, before the stack
 /// reads it, to what this side takes of it, and the answer comes out as the
 /// browser's would. `want` is asked by section number, 0 for the first `m=`.
+pub(crate) fn direction_str(d: Direction) -> &'static str {
+	match d {
+		Direction::SendRecv => "sendrecv",
+		Direction::SendOnly => "sendonly",
+		Direction::RecvOnly => "recvonly",
+		Direction::Inactive => "inactive",
+	}
+}
+
 pub fn narrowed(offer: &str, want: impl Fn(usize) -> Option<Direction>) -> (String, Vec<Wanted>) {
 	let mut out = String::with_capacity(offer.len() + 32);
 	let mut wanted = Vec::new();
@@ -139,7 +148,7 @@ pub fn narrowed(offer: &str, want: impl Fn(usize) -> Option<Direction>) -> (Stri
 			let narrowed = of(receives(*want), sends(*want));
 			if narrowed != Direction::SendRecv {
 				out.push_str("a=");
-				out.push_str(&narrowed.to_string());
+				out.push_str(direction_str(narrowed));
 				out.push_str(ending);
 			}
 		}
@@ -189,7 +198,7 @@ pub fn narrowed(offer: &str, want: impl Fn(usize) -> Option<Direction>) -> (Stri
 					receives(offered) && sends(*want),
 				);
 				out.push_str("a=");
-				out.push_str(&narrowed.to_string());
+				out.push_str(direction_str(narrowed));
 				out.push_str(&line[bare.len()..]);
 				continue;
 			}

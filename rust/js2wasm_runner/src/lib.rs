@@ -4384,10 +4384,26 @@ mod tests {
 		let mut nav: Vec<u8> = vec![0x53, 0x57, 1, 0, 0x7f, 0, 0, 0];
 		nav.extend_from_slice(&(body.len() as u32).to_le_bytes());
 		nav.extend_from_slice(&body);
-		let nav_json = format!(
-			"[[{}]]",
-			nav.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",")
-		);
+		let mut nav_json = String::with_capacity(4 + nav.len() * 4);
+		nav_json.push_str("[[");
+		for (i, &b) in nav.iter().enumerate() {
+			if i > 0 {
+				nav_json.push(',');
+			}
+			let mut v = b;
+			if v >= 100 {
+				nav_json.push((b'0' + v / 100) as char);
+				v %= 100;
+				nav_json.push((b'0' + v / 10) as char);
+				nav_json.push((b'0' + v % 10) as char);
+			} else if v >= 10 {
+				nav_json.push((b'0' + v / 10) as char);
+				nav_json.push((b'0' + v % 10) as char);
+			} else {
+				nav_json.push((b'0' + v) as char);
+			}
+		}
+		nav_json.push_str("]]");
 		let _ = sess.call_global("__rw_on_binary", &nav_json);
 		let nav_frames = sess.take_binary_frames();
 		assert!(!nav_frames.is_empty(), "expected outbound LOAD_STATE frame, err={:?}", sess.take_error());

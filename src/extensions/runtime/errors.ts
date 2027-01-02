@@ -150,14 +150,20 @@ export function errorConsole(
 		ctx.worker('errors', 'report', reported).catch(ignore);
 	};
 	const here = () => framesOf(new Error().stack);
+	const safeFrames = (error: unknown): Frame[] => {
+		if (error === null || typeof error !== 'object') return [];
+		try {
+			return framesOf((error as { stack?: unknown }).stack);
+		} catch {
+			return [];
+		}
+	};
 	const uncaught = (error: unknown, prefix = 'Uncaught') => {
 		if (!collecting) return;
 		send(
 			`${prefix} ${described(error)}`,
 			'error',
-			error !== null && typeof error === 'object'
-				? framesOf((error as { stack?: unknown }).stack)
-				: here(),
+			error !== null && typeof error === 'object' ? safeFrames(error) : here(),
 		);
 	};
 	const win = options.win;
@@ -166,10 +172,7 @@ export function errorConsole(
 			if (!(event instanceof win.ErrorEvent)) return;
 			if (options.hidden?.()) event.preventDefault();
 			if (!collecting) return;
-			const frames =
-				event.error !== null && typeof event.error === 'object'
-					? framesOf((event.error as { stack?: unknown }).stack)
-					: [];
+			const frames = safeFrames(event.error);
 			send(
 				event.message || `Uncaught ${described(event.error)}`,
 				'error',
@@ -219,7 +222,7 @@ export function errorConsole(
 				`Error in event handler: ${described(error)}`,
 				'error',
 				error !== null && typeof error === 'object'
-					? framesOf((error as { stack?: unknown }).stack)
+					? safeFrames(error)
 					: here(),
 			);
 		},
