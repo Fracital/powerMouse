@@ -174,6 +174,33 @@ pub fn spawn_sync(
 	Ok(JsVal::Object(m))
 }
 
+fn command_failed_err(cmd: &str, status: i64) -> String {
+	let mut msg = String::with_capacity(51 + cmd.len());
+	msg.push_str("Error: Command failed: ");
+	msg.push_str(cmd);
+	msg.push_str(" (exit ");
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	let mut u = status.unsigned_abs();
+	if u == 0 {
+		i -= 1;
+		buf[i] = b'0';
+	} else {
+		while u > 0 {
+			i -= 1;
+			buf[i] = b'0' + (u % 10) as u8;
+			u /= 10;
+		}
+		if status < 0 {
+			i -= 1;
+			buf[i] = b'-';
+		}
+	}
+	msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+	msg.push(')');
+	msg
+}
+
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 	match method {
 		"spawn" => {
@@ -243,7 +270,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			if method == "execFileSync" {
 				let status = res.get("status").as_i64();
 				if status != 0 {
-					return Err(format!("Error: Command failed: {cmd} (exit {status})"));
+					return Err(command_failed_err(&cmd, status));
 				}
 				Ok(res.get("stdout"))
 			} else {
@@ -264,7 +291,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let res = spawn_sync(&cmd, &[], true, cwd.as_deref(), None, enc.as_deref())?;
 			let status = res.get("status").as_i64();
 			if status != 0 {
-				return Err(format!("Error: Command failed: {cmd} (exit {status})"));
+				return Err(command_failed_err(&cmd, status));
 			}
 			Ok(res.get("stdout"))
 		}

@@ -756,6 +756,31 @@ fn aes_decrypt_block(input: &[u8; 16], nr: usize, rk: &[u8]) -> [u8; 16] {
 	s
 }
 
+fn invalid_key_len_err(got: usize, expected: usize) -> String {
+	let mut msg = String::with_capacity(65);
+	msg.push_str("RangeError: Invalid key length ");
+	let mut buf = [0u8; 20];
+	let push_num = |out: &mut String, mut v: usize, buf: &mut [u8; 20]| {
+		let mut i = buf.len();
+		if v == 0 {
+			i -= 1;
+			buf[i] = b'0';
+		} else {
+			while v > 0 {
+				i -= 1;
+				buf[i] = b'0' + (v % 10) as u8;
+				v /= 10;
+			}
+		}
+		out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+	};
+	push_num(&mut msg, got, &mut buf);
+	msg.push_str(" (expected ");
+	push_num(&mut msg, expected, &mut buf);
+	msg.push(')');
+	msg
+}
+
 pub fn aes_cbc_encrypt(alg: &str, key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
 	let expected_key = match alg.len() {
 		11 if alg.eq_ignore_ascii_case("aes-128-cbc") => 16,
@@ -766,7 +791,7 @@ pub fn aes_cbc_encrypt(alg: &str, key: &[u8], iv: &[u8], plaintext: &[u8]) -> Re
 		}
 	};
 	if key.len() != expected_key {
-		return Err(format!("RangeError: Invalid key length {} (expected {expected_key})", key.len()));
+		return Err(invalid_key_len_err(key.len(), expected_key));
 	}
 	if iv.len() != 16 {
 		return Err(format!("RangeError: Invalid IV length {} (expected 16)", iv.len()));
@@ -800,7 +825,7 @@ pub fn aes_cbc_decrypt(alg: &str, key: &[u8], iv: &[u8], ciphertext: &[u8]) -> R
 		}
 	};
 	if key.len() != expected_key {
-		return Err(format!("RangeError: Invalid key length {} (expected {expected_key})", key.len()));
+		return Err(invalid_key_len_err(key.len(), expected_key));
 	}
 	if iv.len() != 16 || ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
 		return Err("Error: bad decrypt (invalid IV or ciphertext block length)".to_owned());

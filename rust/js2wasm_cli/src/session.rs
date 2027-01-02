@@ -354,7 +354,12 @@ impl Session {
 				errors_out,
 				raw_stdout,
 				raw_stderr,
-				error: Some(format!("RuntimeError: {e}")),
+				error: Some({
+					let mut msg = String::with_capacity(14 + e.len());
+					msg.push_str("RuntimeError: ");
+					msg.push_str(&e);
+					msg
+				}),
 				process_exit,
 			},
 		}
@@ -439,7 +444,24 @@ impl Session {
 			}
 		}
 		call_src.push(')');
-		self.eval(&call_src, &format!("<callback:{slot}>"))
+		let mut label = String::with_capacity(21);
+		label.push_str("<callback:");
+		let mut buf = [0u8; 10];
+		let mut i = buf.len();
+		let mut v = slot;
+		if v == 0 {
+			i -= 1;
+			buf[i] = b'0';
+		} else {
+			while v > 0 {
+				i -= 1;
+				buf[i] = b'0' + (v % 10) as u8;
+				v /= 10;
+			}
+		}
+		label.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+		label.push('>');
+		self.eval(&call_src, &label)
 	}
 
 	/// Invoke a registered callback slot with a JSON-encoded argument array string.

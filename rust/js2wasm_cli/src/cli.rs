@@ -46,15 +46,22 @@ pub struct CliError {
 
 impl CliError {
 	pub fn bad_option(opt: &str) -> Self {
+		let mut message = String::with_capacity(21 + opt.len());
+		message.push_str("js2wasm: bad option: ");
+		message.push_str(opt);
 		Self {
-			message: format!("js2wasm: bad option: {opt}"),
+			message,
 			exit_code: 9,
 		}
 	}
 
 	pub fn missing_arg(opt: &str) -> Self {
+		let mut message = String::with_capacity(30 + opt.len());
+		message.push_str("js2wasm: ");
+		message.push_str(opt);
+		message.push_str(" requires an argument");
 		Self {
-			message: format!("js2wasm: {opt} requires an argument"),
+			message,
 			exit_code: 9,
 		}
 	}
@@ -536,7 +543,10 @@ pub fn strip_shebang(source: &str) -> String {
 			out.push_str(&rest[nl..]);
 			return out;
 		}
-		return format!("//{rest}");
+		let mut out = String::with_capacity(2 + rest.len());
+		out.push_str("//");
+		out.push_str(rest);
+		return out;
 	}
 	source.to_owned()
 }

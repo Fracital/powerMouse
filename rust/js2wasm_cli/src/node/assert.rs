@@ -38,7 +38,11 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"ok" | "assert" => {
 			if !a.is_truthy() {
 				let m = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| {
-					format!("The expression evaluated to a falsy value: {}", a.inspect(2, 0))
+					let ai = a.inspect(2, 0);
+					let mut out = String::with_capacity(43 + ai.len());
+					out.push_str("The expression evaluated to a falsy value: ");
+					out.push_str(&ai);
+					out
 				});
 				return Err(assertion_error(&m));
 			}
@@ -62,7 +66,13 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"notStrictEqual" => {
 			if a.deep_strict_equal(b) {
-				let m = msg().unwrap_or_else(|| format!("Expected \"actual\" not to be strictly equal to: {}", b.inspect(2, 0)));
+				let m = msg().unwrap_or_else(|| {
+					let bi = b.inspect(2, 0);
+					let mut out = String::with_capacity(47 + bi.len());
+					out.push_str("Expected \"actual\" not to be strictly equal to: ");
+					out.push_str(&bi);
+					out
+				});
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)
@@ -125,7 +135,13 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let pat = b.as_str_lossy();
 			let re = Regex::new(&pat).map_err(|e| assertion_error(&format!("invalid pattern: {e}")))?;
 			if !re.is_match(&s) {
-				let m = msg().unwrap_or_else(|| format!("The input did not match the regular expression /{pat}/"));
+				let m = msg().unwrap_or_else(|| {
+					let mut out = String::with_capacity(49 + pat.len());
+					out.push_str("The input did not match the regular expression /");
+					out.push_str(&pat);
+					out.push('/');
+					out
+				});
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)
@@ -135,7 +151,13 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let pat = b.as_str_lossy();
 			let re = Regex::new(&pat).map_err(|e| assertion_error(&format!("invalid pattern: {e}")))?;
 			if re.is_match(&s) {
-				let m = msg().unwrap_or_else(|| format!("The input was expected not to match /{pat}/"));
+				let m = msg().unwrap_or_else(|| {
+					let mut out = String::with_capacity(38 + pat.len());
+					out.push_str("The input was expected not to match /");
+					out.push_str(&pat);
+					out.push('/');
+					out
+				});
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)
@@ -150,7 +172,11 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"ifError" => {
 			if !matches!(a, JsVal::Null | JsVal::Undefined) {
-				return Err(format!("ifError got unwanted exception: {}", a.inspect(2, 0)));
+				let ai = a.inspect(2, 0);
+				let mut out = String::with_capacity(32 + ai.len());
+				out.push_str("ifError got unwanted exception: ");
+				out.push_str(&ai);
+				return Err(out);
 			}
 			Ok(JsVal::Undefined)
 		}
