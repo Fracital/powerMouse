@@ -1006,23 +1006,18 @@ function cloneValueInternal(
 		const len = value.length;
 		const arr = new Array(len);
 		memo.set(value, arr);
-		let dense = true;
-		for (let i = 0; i < len; i++) {
-			if (!Object.prototype.hasOwnProperty.call(value, i)) {
-				dense = false;
-				break;
-			}
-		}
-		const keys = dense ? Object.keys(value) : null;
-		if (keys && keys.length === len) {
+		const keys = Object.keys(value);
+		if (
+			keys.length === len &&
+			(len === 0 || keys[len - 1] === '' + (len - 1))
+		) {
 			for (let i = 0; i < len; i++) {
 				arr[i] = cloneValueInternal(value[i], memo);
 			}
 			return arr;
 		}
-		const iterKeys = keys ?? Object.keys(value);
-		for (let i = 0; i < iterKeys.length; i++) {
-			const key = iterKeys[i];
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
 			const idx = Number(key);
 			if (Number.isInteger(idx) && idx >= 0) {
 				arr[idx] = cloneValueInternal(value[idx], memo);

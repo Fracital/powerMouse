@@ -972,20 +972,44 @@ pub fn format_ecma_f64(n: f64) -> String {
 	}
 	let neg = n.is_sign_negative();
 	let abs = n.abs();
-	let chosen = format!("{abs:e}");
-
-	let (mant, exp_str) = chosen.split_once('e').unwrap_or((chosen.as_str(), "0"));
-	let exp: i32 = exp_str.parse().unwrap_or(0);
-	let mut digits = String::with_capacity(17);
-	for ch in mant.chars() {
-		if ch != '.' {
-			digits.push(ch);
+	struct StackBuf {
+		buf: [u8; 32],
+		len: usize,
+	}
+	impl std::fmt::Write for StackBuf {
+		fn write_str(&mut self, s: &str) -> std::fmt::Result {
+			let b = s.as_bytes();
+			let end = self.len + b.len();
+			if end > self.buf.len() {
+				return Err(std::fmt::Error);
+			}
+			self.buf[self.len..end].copy_from_slice(b);
+			self.len = end;
+			Ok(())
 		}
 	}
-	while digits.len() > 1 && digits.ends_with('0') {
-		digits.pop();
+	let mut sb = StackBuf {
+		buf: [0u8; 32],
+		len: 0,
+	};
+	let _ = write!(sb, "{abs:e}");
+	let chosen = std::str::from_utf8(&sb.buf[..sb.len]).unwrap_or("0");
+
+	let (mant, exp_str) = chosen.split_once('e').unwrap_or((chosen, "0"));
+	let exp: i32 = exp_str.parse().unwrap_or(0);
+	let mut dbuf = [0u8; 24];
+	let mut dlen = 0usize;
+	for &b in mant.as_bytes() {
+		if b != b'.' && dlen < dbuf.len() {
+			dbuf[dlen] = b;
+			dlen += 1;
+		}
 	}
-	let k = digits.len() as i32;
+	while dlen > 1 && dbuf[dlen - 1] == b'0' {
+		dlen -= 1;
+	}
+	let digits = std::str::from_utf8(&dbuf[..dlen]).unwrap_or("0");
+	let k = dlen as i32;
 	let n_exp = exp + 1;
 
 	let mut out = String::with_capacity(28);
@@ -993,7 +1017,7 @@ pub fn format_ecma_f64(n: f64) -> String {
 		out.push('-');
 	}
 	if k <= n_exp && n_exp <= 21 {
-		out.push_str(&digits);
+		out.push_str(digits);
 		for _ in 0..(n_exp - k) {
 			out.push('0');
 		}
@@ -1007,11 +1031,11 @@ pub fn format_ecma_f64(n: f64) -> String {
 		for _ in 0..(-n_exp) {
 			out.push('0');
 		}
-		out.push_str(&digits);
+		out.push_str(digits);
 	} else {
 		let e = n_exp - 1;
 		if k == 1 {
-			out.push_str(&digits);
+			out.push_str(digits);
 		} else {
 			out.push_str(&digits[..1]);
 			out.push('.');
@@ -1260,7 +1284,8 @@ pub(crate) unsafe fn format_js_stack_compact(vmctx: *mut VmContext, max_frames: 
 				continue;
 			}
 		}
-		let _ = write!(out, "fn#{tidx}");
+		out.push_str("fn#");
+		push_usize_dec(&mut out, tidx as usize);
 	}
 	out
 }
@@ -2365,7 +2390,7 @@ pub unsafe extern "C" fn host_global_call(
 				return VAL_UNDEF;
 			}
 			let count = depth.min(16);
-			let mut out = String::new();
+			let mut out = String::with_capacity(count * 20);
 			for i in 0..count {
 				let logical = depth - 1 - i;
 				let slot = logical % 48;
@@ -2377,7 +2402,8 @@ pub unsafe extern "C" fn host_global_call(
 						continue;
 					}
 				}
-				let _ = write!(out, "\n    at fn#{tidx}");
+				out.push_str("\n    at fn#");
+				push_usize_dec(&mut out, tidx as usize);
 			}
 			if out.is_empty() {
 				VAL_UNDEF

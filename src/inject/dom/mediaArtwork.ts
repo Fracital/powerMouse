@@ -36,12 +36,10 @@ export function routedArtwork(
 			out.push(image);
 			continue;
 		}
-		const copy: Record<string, unknown> = {};
-		for (const key of Object.keys(image)) {
-			if (key !== 'src') copy[key] = (image as Record<string, unknown>)[key];
-		}
-		copy.src = routeBinary(StompURL.from(url, client.url));
-		out.push(copy);
+		out.push({
+			...image,
+			src: routeBinary(StompURL.from(url, client.url)),
+		});
 	}
 	return out;
 }

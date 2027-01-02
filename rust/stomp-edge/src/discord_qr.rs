@@ -148,7 +148,21 @@ fn json_extract_str(json: &str, key: &str) -> Option<String> {
     }
     let bytes = after.as_bytes();
     let mut i = 1usize;
-    let mut out = String::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return Some(after[1..i].to_owned());
+        }
+        if b == b'\\' {
+            break;
+        }
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    let mut out = String::with_capacity(i + 16);
+    out.push_str(&after[1..i]);
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'"' {
