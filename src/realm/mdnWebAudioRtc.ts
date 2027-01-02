@@ -531,8 +531,11 @@ export class VirtualAudioParam {
 				'InvalidStateError',
 			);
 		}
-		const curve = Float32Array.from(values);
-		for (let i = 0; i < curve.length; i++) {
+		const len = values.length;
+		const curve = new Float32Array(len);
+		for (let i = 0; i < len; i++) {
+			const v = values[i];
+			curve[i] = v;
 			if (!Number.isFinite(curve[i])) {
 				throw new TypeError('setValueCurveAtTime values must be finite');
 			}
@@ -856,12 +859,23 @@ export class VirtualPeriodicWave {
 		const opts = options ?? {};
 		const rawReal = opts.real;
 		const rawImag = opts.imag;
-		const real = rawReal
-			? Float32Array.from(rawReal)
-			: new Float32Array([0, 0]);
-		const imag = rawImag
-			? Float32Array.from(rawImag)
-			: new Float32Array([0, 1]);
+		let real: Float32Array;
+		if (rawReal) {
+			const n = rawReal.length;
+			real = new Float32Array(n);
+			for (let i = 0; i < n; i++) real[i] = rawReal[i];
+		} else {
+			real = new Float32Array(2);
+		}
+		let imag: Float32Array;
+		if (rawImag) {
+			const n = rawImag.length;
+			imag = new Float32Array(n);
+			for (let i = 0; i < n; i++) imag[i] = rawImag[i];
+		} else {
+			imag = new Float32Array(2);
+			imag[1] = 1;
+		}
 		if (real.length !== imag.length || real.length < 2) {
 			throw new VirtualAudioRtcDOMException(
 				'PeriodicWave real and imag arrays must have the same length >= 2',

@@ -5164,10 +5164,18 @@ export class VirtualWebGLRenderingContext {
 				return this._frontFace;
 			case GL_CONSTANTS.LINE_WIDTH:
 				return this._lineWidth;
-			case GL_CONSTANTS.ALIASED_LINE_WIDTH_RANGE:
-				return new Float32Array([1, 1]);
-			case GL_CONSTANTS.ALIASED_POINT_SIZE_RANGE:
-				return new Float32Array([1, 64]);
+			case GL_CONSTANTS.ALIASED_LINE_WIDTH_RANGE: {
+				const out = new Float32Array(2);
+				out[0] = 1;
+				out[1] = 1;
+				return out;
+			}
+			case GL_CONSTANTS.ALIASED_POINT_SIZE_RANGE: {
+				const out = new Float32Array(2);
+				out[0] = 1;
+				out[1] = 64;
+				return out;
+			}
 			case GL_CONSTANTS.POLYGON_OFFSET_FACTOR:
 				return this._polygonOffsetFactor;
 			case GL_CONSTANTS.POLYGON_OFFSET_UNITS:
@@ -5242,8 +5250,12 @@ export class VirtualWebGLRenderingContext {
 				return 4096;
 			case GL_CONSTANTS.MAX_RENDERBUFFER_SIZE:
 				return 4096;
-			case GL_CONSTANTS.MAX_VIEWPORT_DIMS:
-				return new Int32Array([4096, 4096]);
+			case GL_CONSTANTS.MAX_VIEWPORT_DIMS: {
+				const out = new Int32Array(2);
+				out[0] = 4096;
+				out[1] = 4096;
+				return out;
+			}
 			case GL_CONSTANTS.MAX_VERTEX_ATTRIBS:
 				return this._maxVertexAttribs;
 			case GL_CONSTANTS.MAX_TEXTURE_IMAGE_UNITS:
@@ -6310,7 +6322,11 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 		pname: number,
 	): Int32Array | null {
 		if (pname === GL_CONSTANTS.SAMPLES) {
-			return new Int32Array([4, 2, 1]);
+			const out = new Int32Array(3);
+			out[0] = 4;
+			out[1] = 2;
+			out[2] = 1;
+			return out;
 		}
 		this._setError(GL_CONSTANTS.INVALID_ENUM);
 		return null;

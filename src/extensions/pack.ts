@@ -134,13 +134,20 @@ function concat(parts: Uint8Array[]): Uint8Array {
 // ---- the CRX3 --------------------------------------------------------------
 
 function varint(value: number): Uint8Array {
-	const out: number[] = [];
+	let len = 1;
+	let tmp = value;
+	while (tmp > 0x7f) {
+		len++;
+		tmp = Math.floor(tmp / 128);
+	}
+	const out = new Uint8Array(len);
+	let i = 0;
 	while (value > 0x7f) {
-		out.push((value & 0x7f) | 0x80);
+		out[i++] = (value & 0x7f) | 0x80;
 		value = Math.floor(value / 128);
 	}
-	out.push(value);
-	return new Uint8Array(out);
+	out[i] = value;
+	return out;
 }
 
 /** a protobuf length-delimited field */
@@ -149,12 +156,12 @@ function field(number: number, bytes: Uint8Array): Uint8Array {
 }
 
 function u32(value: number): Uint8Array {
-	return new Uint8Array([
-		value & 0xff,
-		(value >>> 8) & 0xff,
-		(value >>> 16) & 0xff,
-		(value >>> 24) & 0xff,
-	]);
+	const out = new Uint8Array(4);
+	out[0] = value & 0xff;
+	out[1] = (value >>> 8) & 0xff;
+	out[2] = (value >>> 16) & 0xff;
+	out[3] = (value >>> 24) & 0xff;
+	return out;
 }
 
 const base64 = (bytes: Uint8Array): string => encodeBase64(bytes);

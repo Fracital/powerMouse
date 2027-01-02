@@ -9904,15 +9904,53 @@ export class ScopedStyleEngine {
 				const resolvedBoxSizing = hasVarFunction(rawBoxSizing)
 					? resolveVarFunctions(rawBoxSizing, propLookup)
 					: rawBoxSizing;
+				let isBorderBox = resolvedBoxSizing === 'border-box';
 				if (
-					resolvedBoxSizing === 'border-box' ||
-					(resolvedBoxSizing.length >= 10 &&
-						resolvedBoxSizing !== 'content-box' &&
-						(resolvedBoxSizing.length === 10
-							? (resolvedBoxSizing.charCodeAt(0) | 32) === 98 &&
-								resolvedBoxSizing.toLowerCase() === 'border-box'
-							: resolvedBoxSizing.trim().toLowerCase() === 'border-box'))
+					!isBorderBox &&
+					resolvedBoxSizing.length >= 10 &&
+					resolvedBoxSizing !== 'content-box'
 				) {
+					let bs = 0;
+					let be = resolvedBoxSizing.length;
+					let nonAscii = false;
+					while (bs < be) {
+						const c = resolvedBoxSizing.charCodeAt(bs);
+						if (c > 127) {
+							nonAscii = true;
+							break;
+						}
+						if (c > 32) break;
+						bs++;
+					}
+					if (!nonAscii) {
+						while (be > bs) {
+							const c = resolvedBoxSizing.charCodeAt(be - 1);
+							if (c > 127) {
+								nonAscii = true;
+								break;
+							}
+							if (c > 32) break;
+							be--;
+						}
+					}
+					if (nonAscii) {
+						isBorderBox =
+							resolvedBoxSizing.trim().toLowerCase() === 'border-box';
+					} else if (be - bs === 10) {
+						isBorderBox =
+							(resolvedBoxSizing.charCodeAt(bs) | 32) === 98 &&
+							(resolvedBoxSizing.charCodeAt(bs + 1) | 32) === 111 &&
+							(resolvedBoxSizing.charCodeAt(bs + 2) | 32) === 114 &&
+							(resolvedBoxSizing.charCodeAt(bs + 3) | 32) === 100 &&
+							(resolvedBoxSizing.charCodeAt(bs + 4) | 32) === 101 &&
+							(resolvedBoxSizing.charCodeAt(bs + 5) | 32) === 114 &&
+							resolvedBoxSizing.charCodeAt(bs + 6) === 45 &&
+							(resolvedBoxSizing.charCodeAt(bs + 7) | 32) === 98 &&
+							(resolvedBoxSizing.charCodeAt(bs + 8) | 32) === 111 &&
+							(resolvedBoxSizing.charCodeAt(bs + 9) | 32) === 120;
+					}
+				}
+				if (isBorderBox) {
 					return formatComputedPx(borderBox);
 				}
 			}

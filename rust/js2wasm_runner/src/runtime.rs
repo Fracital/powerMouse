@@ -307,11 +307,15 @@ impl HostState {
 			}
 		}
 		if evicted_count > 0 {
-			let msg = format!(
-				"[rw-mem] staged_bodies evicted={evicted_count} freed={evicted_bytes}B remaining={} bytes={}",
-				self.staged_bodies.len(),
-				self.staged_bodies_bytes,
-			);
+			let mut msg = String::with_capacity(96);
+			msg.push_str("[rw-mem] staged_bodies evicted=");
+			push_usize_dec(&mut msg, evicted_count);
+			msg.push_str(" freed=");
+			push_usize_dec(&mut msg, evicted_bytes);
+			msg.push_str("B remaining=");
+			push_usize_dec(&mut msg, self.staged_bodies.len());
+			msg.push_str(" bytes=");
+			push_usize_dec(&mut msg, self.staged_bodies_bytes);
 			if let Some(cb) = self.bindings.rw_log.or(self.log_cb) {
 				let ud = self.binding_user_data();
 				unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
@@ -1547,13 +1551,17 @@ pub unsafe extern "C" fn rt_trap(vmctx: *mut VmContext, code: i32) {
 	if host.error.is_none() {
 		let (name, msg) = match trap_code {
 			1 => ("RuntimeError".to_owned(), "unreachable executed".to_owned()),
-			2 => (
-				"RuntimeError".to_owned(),
-				format!(
-					"out of bounds memory access (jit mem_len=0x{:x} pages={}/{})",
-					ctx.mem_len, ctx.mem_pages, ctx.mem_max_pages
-				),
-			),
+			2 => {
+				let mut msg = String::with_capacity(80);
+				msg.push_str("out of bounds memory access (jit mem_len=0x");
+				push_usize_hex(&mut msg, ctx.mem_len);
+				msg.push_str(" pages=");
+				push_usize_dec(&mut msg, ctx.mem_pages as usize);
+				msg.push('/');
+				push_usize_dec(&mut msg, ctx.mem_max_pages as usize);
+				msg.push(')');
+				("RuntimeError".to_owned(), msg)
+			}
 			3 => ("RuntimeError".to_owned(), "invalid indirect call target".to_owned()),
 			4 => ("RuntimeError".to_owned(), "integer divide by zero".to_owned()),
 			TRAP_STACK_OVERFLOW => (
@@ -1568,6 +1576,43 @@ pub unsafe extern "C" fn rt_trap(vmctx: *mut VmContext, code: i32) {
 			message: msg,
 			loc_idx: -1,
 		});
+	}
+}
+
+fn push_usize_dec(out: &mut String, mut n: usize) {
+	let mut buf = [0u8; 20];
+	let mut pos = buf.len();
+	if n == 0 {
+		pos -= 1;
+		buf[pos] = b'0';
+	} else {
+		while n > 0 {
+			pos -= 1;
+			buf[pos] = b'0' + (n % 10) as u8;
+			n /= 10;
+		}
+	}
+	if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
+		out.push_str(s);
+	}
+}
+
+fn push_usize_hex(out: &mut String, mut n: usize) {
+	const HEX: &[u8; 16] = b"0123456789abcdef";
+	let mut buf = [0u8; 16];
+	let mut pos = buf.len();
+	if n == 0 {
+		pos -= 1;
+		buf[pos] = b'0';
+	} else {
+		while n > 0 {
+			pos -= 1;
+			buf[pos] = HEX[n & 0xf];
+			n >>= 4;
+		}
+	}
+	if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
+		out.push_str(s);
 	}
 }
 
@@ -1598,10 +1643,23 @@ pub unsafe extern "C" fn rt_trap_oob(vmctx: *mut VmContext, addr: usize, size: u
 	if host.error.is_none() {
 		host.error = Some(JsError {
 			name: "RuntimeError".to_owned(),
-			message: format!(
-				"out of bounds memory access (jit func={func_idx} addr=0x{addr:x} size={size} mem_len=0x{:x} pages={}/{})",
-				ctx.mem_len, ctx.mem_pages, ctx.mem_max_pages
-			),
+			message: {
+				let mut msg = String::with_capacity(112);
+				msg.push_str("out of bounds memory access (jit func=");
+				push_usize_dec(&mut msg, func_idx as usize);
+				msg.push_str(" addr=0x");
+				push_usize_hex(&mut msg, addr);
+				msg.push_str(" size=");
+				push_usize_dec(&mut msg, size as usize);
+				msg.push_str(" mem_len=0x");
+				push_usize_hex(&mut msg, ctx.mem_len);
+				msg.push_str(" pages=");
+				push_usize_dec(&mut msg, ctx.mem_pages as usize);
+				msg.push('/');
+				push_usize_dec(&mut msg, ctx.mem_max_pages as usize);
+				msg.push(')');
+				msg
+			},
 			loc_idx: -1,
 		});
 	}

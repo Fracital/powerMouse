@@ -1690,10 +1690,13 @@ impl CoroScheduler {
 		let coro = self.coroutines.get(&id)?;
 		match &coro.inner.result {
 			Some(Ok(v)) => Some(v.clone()),
-			Some(Err(e)) => Some(format!(
-				"{{\"error\":{}}}",
-				json_quote(e)
-			)),
+			Some(Err(e)) => {
+				let mut out = String::with_capacity(e.len() + 12);
+				out.push_str("{\"error\":\"");
+				push_json_escaped(&mut out, e);
+				out.push_str("\"}");
+				Some(out)
+			}
 			None => None,
 		}
 	}
