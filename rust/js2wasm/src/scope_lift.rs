@@ -718,22 +718,25 @@ impl<'s> LiftCtx<'s> {
 				let decl_name = id.name.as_str();
 				let (_, closure_expr) =
 					self.lift_function_node(func, lexical_scope, active_lifted);
-				let target_ref = self
-					.resolve_lifted_ref(decl_name, lexical_scope, active_lifted)
-					.unwrap_or_else(|| decl_name.to_owned());
-				let lhs = if target_ref == decl_name {
-					let mut s = String::with_capacity(4 + decl_name.len());
-					s.push_str("var ");
-					s.push_str(decl_name);
-					s
-				} else {
-					target_ref
+				let decl = match self.resolve_lifted_ref(decl_name, lexical_scope, active_lifted) {
+					Some(target_ref) if target_ref != decl_name => {
+						let mut s = String::with_capacity(target_ref.len() + closure_expr.len() + 4);
+						s.push_str(&target_ref);
+						s.push_str(" = ");
+						s.push_str(&closure_expr);
+						s.push(';');
+						s
+					}
+					_ => {
+						let mut s = String::with_capacity(4 + decl_name.len() + closure_expr.len() + 4);
+						s.push_str("var ");
+						s.push_str(decl_name);
+						s.push_str(" = ");
+						s.push_str(&closure_expr);
+						s.push(';');
+						s
+					}
 				};
-				let mut decl = String::with_capacity(lhs.len() + closure_expr.len() + 4);
-				decl.push_str(&lhs);
-				decl.push_str(" = ");
-				decl.push_str(&closure_expr);
-				decl.push(';');
 				hoisted_decls.push(decl);
 				body_patches.push(Patch {
 					start: func.span.start as usize,
@@ -919,8 +922,8 @@ impl<'s> LiftCtx<'s> {
 		let fn_scope = self.node_scopes[&(span.start, span.end)];
 		let outer_param_scope = self.nearest_lifted_scope(Some(parent_lexical_scope));
 		let outer_param_name = outer_param_scope
-			.map(|idx| self.scopes[idx].var_name.clone())
-			.unwrap_or_else(|| "$sP".to_owned());
+			.map(|idx| self.scopes[idx].var_name.as_str())
+			.unwrap_or("$sP");
 
 		let fn_scope_lifted = self.scopes[fn_scope].lifted;
 		let fn_scope_var = self.scopes[fn_scope].var_name.clone();
@@ -931,7 +934,7 @@ impl<'s> LiftCtx<'s> {
 		};
 
 		let mut param_texts: Vec<String> = Vec::with_capacity(params.items.len() + 2);
-		param_texts.push(outer_param_name.clone());
+		param_texts.push(outer_param_name.to_owned());
 		let mut param_names: Vec<String> = Vec::new();
 		let mut param_init_stmts: Vec<String> = Vec::new();
 
@@ -1109,7 +1112,9 @@ impl<'s> LiftCtx<'s> {
 			let expr_text = self.rewrite_expr_slice(expr, fn_scope, body_active_lifted);
 			if fn_scope_lifted {
 				let parent_expr = if outer_param_scope.is_some() {
-					outer_param_name.as_str()
+					outer_param_scope
+						.map(|idx| self.scopes[idx].var_name.as_str())
+						.unwrap_or("$sP")
 				} else {
 					"null"
 				};
@@ -1154,7 +1159,9 @@ impl<'s> LiftCtx<'s> {
 			out.push_str("{\n");
 			if fn_scope_lifted {
 				let parent_expr = if outer_param_scope.is_some() {
-					outer_param_name.as_str()
+					outer_param_scope
+						.map(|idx| self.scopes[idx].var_name.as_str())
+						.unwrap_or("$sP")
 				} else {
 					"null"
 				};

@@ -86,16 +86,21 @@ export class DirectCookieJar {
 		if (segEnd === -1) segEnd = rawLen;
 		let fs = 0;
 		let fe = segEnd;
-		while (fs < fe && rawHeader.charCodeAt(fs) <= 32) fs++;
-		while (fe > fs && rawHeader.charCodeAt(fe - 1) <= 32) fe--;
+		let wc: number;
+		while (fs < fe && ((wc = rawHeader.charCodeAt(fs)) === 32 || wc === 9))
+			fs++;
+		while (fe > fs && ((wc = rawHeader.charCodeAt(fe - 1)) === 32 || wc === 9))
+			fe--;
 		if (fs >= fe) return;
 		const eq = rawHeader.indexOf('=', fs);
 		if (eq <= fs || eq >= fe) return;
 		let ne = eq;
-		while (ne > fs && rawHeader.charCodeAt(ne - 1) <= 32) ne--;
+		while (ne > fs && ((wc = rawHeader.charCodeAt(ne - 1)) === 32 || wc === 9))
+			ne--;
 		if (ne <= fs) return;
 		let vs = eq + 1;
-		while (vs < fe && rawHeader.charCodeAt(vs) <= 32) vs++;
+		while (vs < fe && ((wc = rawHeader.charCodeAt(vs)) === 32 || wc === 9))
+			vs++;
 		const name = rawHeader.slice(fs, ne);
 		const value = vs < fe ? rawHeader.slice(vs, fe) : '';
 
@@ -117,8 +122,13 @@ export class DirectCookieJar {
 			let gs = pos;
 			let ge = nextEnd;
 			pos = nextEnd + 1;
-			while (gs < ge && rawHeader.charCodeAt(gs) <= 32) gs++;
-			while (ge > gs && rawHeader.charCodeAt(ge - 1) <= 32) ge--;
+			while (gs < ge && ((wc = rawHeader.charCodeAt(gs)) === 32 || wc === 9))
+				gs++;
+			while (
+				ge > gs &&
+				((wc = rawHeader.charCodeAt(ge - 1)) === 32 || wc === 9)
+			)
+				ge--;
 			if (gs >= ge) continue;
 			const seg = rawHeader.slice(gs, ge);
 			const sep = seg.indexOf('=');

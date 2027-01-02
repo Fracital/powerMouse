@@ -2784,14 +2784,18 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 									&& self.shapes.routes(name)
 								{
 									let head = self.head(id.span.start, "get");
-									self.replace(
-										id.span.start,
-										id.span.end,
-										format!(
-											"{head}typeof {name} < \"u\" ? {name} : void 0, {})",
-											quote(name)
-										),
-									);
+									let qname = quote(name);
+									let mut out =
+										String::with_capacity(head.len() + name.len() * 2 + qname.len() + 26);
+									out.push_str(head);
+									out.push_str("typeof ");
+									out.push_str(name);
+									out.push_str(" < \"u\" ? ");
+									out.push_str(name);
+									out.push_str(" : void 0, ");
+									out.push_str(&qname);
+									out.push(')');
+									self.replace(id.span.start, id.span.end, out);
 								}
 							}
 						}

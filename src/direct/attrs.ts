@@ -685,6 +685,9 @@ export interface SrcsetCandidate {
  * the HTML srcset microsyntax, handling comma-without-space after descriptors
  * (`a.jpg 1x,b.jpg 2x`) as well as commas inside `data:` URLs.
  */
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+
 export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 	const out: SrcsetCandidate[] = [];
 	const n = raw.length;
@@ -693,10 +696,11 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 	let baseDir: string | null | undefined;
 	let baseScheme: string | null | undefined;
 	while (i < n) {
-		while (i < n && (raw.charCodeAt(i) <= 32 || raw.charCodeAt(i) === 44)) i++;
+		while (i < n && (isAsciiWs(raw.charCodeAt(i)) || raw.charCodeAt(i) === 44))
+			i++;
 		if (i >= n) break;
 		const urlStart = i;
-		while (i < n && raw.charCodeAt(i) > 32) i++;
+		while (i < n && !isAsciiWs(raw.charCodeAt(i))) i++;
 		let urlEnd = i;
 		let hadTrailingComma = false;
 		while (urlEnd > urlStart && raw.charCodeAt(urlEnd - 1) === 44) {
@@ -706,7 +710,7 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 		const rawUrl = raw.slice(urlStart, urlEnd);
 		let descriptor = '';
 		if (!hadTrailingComma) {
-			while (i < n && raw.charCodeAt(i) <= 32) i++;
+			while (i < n && isAsciiWs(raw.charCodeAt(i))) i++;
 			const descStart = i;
 			let inParens = false;
 			while (i < n) {
@@ -717,7 +721,7 @@ export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 				i++;
 			}
 			let descEnd = i;
-			while (descEnd > descStart && raw.charCodeAt(descEnd - 1) <= 32)
+			while (descEnd > descStart && isAsciiWs(raw.charCodeAt(descEnd - 1)))
 				descEnd--;
 			if (descEnd > descStart) descriptor = raw.slice(descStart, descEnd);
 			if (i < n && raw.charCodeAt(i) === 44) i++;

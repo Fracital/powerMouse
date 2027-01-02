@@ -299,14 +299,17 @@ fn visit(e: &Expression) -> String {
 		Expression::TemplateLiteral(t) => {
 			// a template without substitutions is a string literal to V8
 			if t.expressions.is_empty() {
-				format!(
-					"\"{}\"",
-					t.quasis
-						.first()
-						.and_then(|q| q.value.cooked.as_ref())
-						.and_then(|c| c.as_str())
-						.unwrap_or_default()
-				)
+				let raw = t
+					.quasis
+					.first()
+					.and_then(|q| q.value.cooked.as_ref())
+					.and_then(|c| c.as_str())
+					.unwrap_or_default();
+				let mut s = String::with_capacity(raw.len() + 2);
+				s.push('"');
+				s.push_str(raw);
+				s.push('"');
+				s
 			} else {
 				t.expressions.iter().map(shown).collect()
 			}

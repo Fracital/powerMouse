@@ -24,7 +24,9 @@ const CHARSET_SPLIT_RE = /[\t\n\f\r ,]+/;
 function isUnicodeEncoding(name: string): boolean {
 	const len = name.length;
 	if (len === 5) {
-		return name === 'utf-8' || name === 'UTF-8' || name.toLowerCase() === 'utf-8';
+		return (
+			name === 'utf-8' || name === 'UTF-8' || name.toLowerCase() === 'utf-8'
+		);
 	}
 	if (len === 8) {
 		if (name === 'utf-16le' || name === 'utf-16be') return true;
@@ -145,8 +147,25 @@ export function formEncoding(
 	if (acceptCharset) {
 		let s = 0;
 		let e = acceptCharset.length;
-		while (s < e && acceptCharset.charCodeAt(s) <= 32) s++;
-		while (e > s && acceptCharset.charCodeAt(e - 1) <= 32) e--;
+		let wc: number;
+		while (
+			s < e &&
+			((wc = acceptCharset.charCodeAt(s)) === 32 ||
+				wc === 9 ||
+				wc === 10 ||
+				wc === 12 ||
+				wc === 13)
+		)
+			s++;
+		while (
+			e > s &&
+			((wc = acceptCharset.charCodeAt(e - 1)) === 32 ||
+				wc === 9 ||
+				wc === 10 ||
+				wc === 12 ||
+				wc === 13)
+		)
+			e--;
 		if (
 			e - s === 5 &&
 			(acceptCharset.charCodeAt(s) | 32) === 117 &&

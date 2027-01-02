@@ -249,10 +249,27 @@ export function parseCacheControl(header: string | undefined): {
 			}
 		}
 		let p = idx + 7;
-		while (p < len && lower.charCodeAt(p) <= 32) p++;
+		let c: number;
+		while (
+			p < len &&
+			((c = lower.charCodeAt(p)) === 32 ||
+				c === 9 ||
+				c === 10 ||
+				c === 12 ||
+				c === 13)
+		)
+			p++;
 		if (p >= len || lower.charCodeAt(p) !== 61) continue;
 		p++;
-		while (p < len && lower.charCodeAt(p) <= 32) p++;
+		while (
+			p < len &&
+			((c = lower.charCodeAt(p)) === 32 ||
+				c === 9 ||
+				c === 10 ||
+				c === 12 ||
+				c === 13)
+		)
+			p++;
 		if (p >= len) return { cacheable: true };
 		const quoted = lower.charCodeAt(p) === 34;
 		if (quoted) p++;

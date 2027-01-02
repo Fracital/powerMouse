@@ -3,15 +3,18 @@
 // (./deferred.ts), read only when a frame's navigation goes on in a fresh
 // context. Its top level reads no global (./deferredParts.ts).
 
+const isAsciiWs = (c: number): boolean =>
+	c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+
 function hasWordToken(lower: string, token: string): boolean {
 	const tlen = token.length;
 	const llen = lower.length;
 	if (!tlen || llen < tlen) return false;
 	let pos = lower.indexOf(token);
 	while (pos !== -1) {
-		const leftOk = pos === 0 || lower.charCodeAt(pos - 1) <= 32;
+		const leftOk = pos === 0 || isAsciiWs(lower.charCodeAt(pos - 1));
 		const end = pos + tlen;
-		const rightOk = end === llen || lower.charCodeAt(end) <= 32;
+		const rightOk = end === llen || isAsciiWs(lower.charCodeAt(end));
 		if (leftOk && rightOk) return true;
 		pos = lower.indexOf(token, pos + 1);
 	}
