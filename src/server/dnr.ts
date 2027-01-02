@@ -619,15 +619,17 @@ export class DnrHost {
 		each.sort();
 		const q = (fraction: number) =>
 			each.length
-				? +each[
-						Math.min(each.length - 1, Math.floor(fraction * each.length))
-					].toFixed(2)
+				? Math.round(
+						each[
+							Math.min(each.length - 1, Math.floor(fraction * each.length))
+						] * 100,
+					) / 100
 				: 0;
 		// (the tracker kept what the corpus matched: no extension asked for it)
 		for (const id of this.extensions.keys()) engine.tracker.clearExtension(id);
 		return {
 			requests: requests.length,
-			mean: +mean.toFixed(2),
+			mean: Math.round(mean * 100) / 100,
 			p50: q(0.5),
 			p90: q(0.9),
 			p99: q(0.99),
@@ -695,9 +697,11 @@ export class DnrHost {
 			})),
 			lastInstall: this.lastInstall,
 			requests: this.sampled,
-			p50: +at(0.5).toFixed(2),
-			p99: +at(0.99).toFixed(2),
-			mean: count ? +(sorted.reduce((a, b) => a + b, 0) / count).toFixed(2) : 0,
+			p50: Math.round(at(0.5) * 100) / 100,
+			p99: Math.round(at(0.99) * 100) / 100,
+			mean: count
+				? Math.round((sorted.reduce((a, b) => a + b, 0) / count) * 100) / 100
+				: 0,
 		};
 		if (reset) this.sampled = 0;
 		return out;
