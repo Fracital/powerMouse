@@ -21912,6 +21912,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4058_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4058_4058;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><dl><dt>k4058</dt><dd><template shadowrootmode=\"closed\" shadowrootclonable><slot name=\"s4058\"></slot></template></dd></dl></section>",
+			"<dfn data-m4058=\"&#xD83D;&#xDE01;&#xEB00;&amp;&lt;&gt;&quot;&apos;\" data-n4058=\"\u{0490}\u{2a20}\u{1f436}\"></dfn>",
+			"<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin=\"anonymous\" href=\"//cdn4058.example/f.woff2\"/>",
+			"<svg><text x=\"10\" y=\"20\" font-size=\"12\">t4058<tspan dx=\"2\">u</tspan></text></svg>",
+			"<script>const r4058=\"</script><title></title>\";</script><style>dfn{content:\"</style>\"}</style>",
+			"<fieldset><legend>l4058</legend><input type=\"range\" min=\"0\" max=\"100\" step=\"5\"/></fieldset>",
+			"<link rel=\"preload\" href=\"open&#x4058",
+			"</fieldset",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
