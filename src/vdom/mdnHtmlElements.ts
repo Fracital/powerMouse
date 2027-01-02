@@ -2321,7 +2321,19 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 			return stripAsciiWhitespaceAndNewlines(raw);
 		}
 		if (t === 'color') {
-			return /^#[0-9a-fA-F]{6}$/.test(raw) ? raw.toLowerCase() : '#000000';
+			if (raw.length !== 7 || raw.charCodeAt(0) !== 35) return '#000000';
+			let needsLower = false;
+			for (let k = 1; k < 7; k++) {
+				const c = raw.charCodeAt(k);
+				if (c >= 48 && c <= 57) continue;
+				if (c >= 97 && c <= 102) continue;
+				if (c >= 65 && c <= 70) {
+					needsLower = true;
+					continue;
+				}
+				return '#000000';
+			}
+			return needsLower ? raw.toLowerCase() : raw;
 		}
 		if (t === 'date') {
 			return Number.isNaN(parseDateInputValue(raw)) ? '' : raw;

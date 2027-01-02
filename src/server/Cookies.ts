@@ -775,9 +775,30 @@ export function storeCookie(
 		domain = attribute;
 		hostOnly = false;
 	}
-	if (/^__host-/i.test(name) && (!hostOnly || path !== '/')) return null;
-	// a script's cookie is never HttpOnly, which these need
-	if (/^__(host-)?http-/i.test(name)) return null;
+	if (
+		name.length >= 7 &&
+		name.charCodeAt(0) === 95 &&
+		name.charCodeAt(1) === 95
+	) {
+		const isHostPrefix =
+			(name.charCodeAt(2) | 32) === 104 &&
+			(name.charCodeAt(3) | 32) === 111 &&
+			(name.charCodeAt(4) | 32) === 115 &&
+			(name.charCodeAt(5) | 32) === 116 &&
+			name.charCodeAt(6) === 45;
+		if (isHostPrefix && (!hostOnly || path !== '/')) return null;
+		// a script's cookie is never HttpOnly, which these need
+		const hAt = isHostPrefix ? 7 : 2;
+		if (
+			name.length >= hAt + 5 &&
+			(name.charCodeAt(hAt) | 32) === 104 &&
+			(name.charCodeAt(hAt + 1) | 32) === 116 &&
+			(name.charCodeAt(hAt + 2) | 32) === 116 &&
+			(name.charCodeAt(hAt + 3) | 32) === 112 &&
+			name.charCodeAt(hAt + 4) === 45
+		)
+			return null;
+	}
 	// in a partition, as for a script's Set-Cookie string (parseCookie)
 	if (partitionKey !== undefined && sameSite !== 'none') return null;
 	const partitioned = !!write.partitioned;

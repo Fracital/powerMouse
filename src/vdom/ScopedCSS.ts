@@ -2072,13 +2072,21 @@ export function rewriteFontShorthandValue(
 		const token = value.slice(start, i);
 		const lower = token.toLowerCase();
 		const firstCode = token.charCodeAt(0);
+		const isAsciiDigits = (s: string): boolean => {
+			if (s.length === 0) return false;
+			for (let k = 0; k < s.length; k++) {
+				const c = s.charCodeAt(k);
+				if (c < 48 || c > 57) return false;
+			}
+			return true;
+		};
 		const isSize =
 			(((firstCode >= 48 && firstCode <= 57) ||
 				(firstCode === 46 &&
 					token.length > 1 &&
 					token.charCodeAt(1) >= 48 &&
 					token.charCodeAt(1) <= 57)) &&
-				!/^\d+$/.test(token)) ||
+				!isAsciiDigits(token)) ||
 			FONT_SIZE_KEYWORDS.has(lower) ||
 			lower.startsWith('calc(') ||
 			lower.startsWith('clamp(') ||
