@@ -47,7 +47,11 @@ pub fn hostname() -> String {
 		let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
 		if rc == 0 {
 			let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-			return String::from_utf8_lossy(&buf[..end]).into_owned();
+			let slice = &buf[..end];
+			return match std::str::from_utf8(slice) {
+				Ok(s) => s.to_owned(),
+				Err(_) => String::from_utf8_lossy(slice).into_owned(),
+			};
 		}
 	}
 	std::env::var("COMPUTERNAME")

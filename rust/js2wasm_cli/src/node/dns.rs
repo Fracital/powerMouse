@@ -118,7 +118,11 @@ pub fn reverse(ip_str: &str) -> Result<JsVal, String> {
 			return Err(msg);
 		}
 		let end = host.iter().position(|&b| b == 0).unwrap_or(host.len());
-		let name = String::from_utf8_lossy(&host[..end]).into_owned();
+		let slice = &host[..end];
+		let name = match std::str::from_utf8(slice) {
+			Ok(s) => s.to_owned(),
+			Err(_) => String::from_utf8_lossy(slice).into_owned(),
+		};
 		Ok(JsVal::Array(vec![JsVal::Str(name)]))
 	}
 	#[cfg(not(unix))]

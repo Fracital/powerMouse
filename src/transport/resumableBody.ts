@@ -212,13 +212,16 @@ function resumable(
 		const key = entry[0];
 		const len = key.length;
 		if (len === 4) {
-			if (etag === null) {
-				const c = key.charCodeAt(0);
-				if (
-					(c === 101 || c === 69) &&
-					(key === 'etag' || key === 'ETag' || key.toLowerCase() === 'etag')
-				)
-					etag = entry[1];
+			if (
+				etag === null &&
+				(key === 'etag' ||
+					key === 'ETag' ||
+					((key.charCodeAt(0) | 32) === 101 &&
+						(key.charCodeAt(1) | 32) === 116 &&
+						(key.charCodeAt(2) | 32) === 97 &&
+						(key.charCodeAt(3) | 32) === 103))
+			) {
+				etag = entry[1];
 			}
 		} else if (len === 13) {
 			const c = key.charCodeAt(0);

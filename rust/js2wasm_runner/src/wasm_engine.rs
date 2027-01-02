@@ -942,7 +942,11 @@ impl WasmRuntime {
 					let data = memory.data(&store);
 					let end = o_ptr.saturating_add(o_len);
 					if end <= data.len() {
-						String::from_utf8_lossy(&data[o_ptr..end]).into_owned()
+						let slice = &data[o_ptr..end];
+						match std::str::from_utf8(slice) {
+							Ok(s) => s.to_owned(),
+							Err(_) => String::from_utf8_lossy(slice).into_owned(),
+						}
 					} else {
 						String::new()
 					}

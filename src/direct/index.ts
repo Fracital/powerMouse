@@ -2678,7 +2678,16 @@ class DirectLoaderImpl implements DirectLoader {
 									hk.length === 10 &&
 									(hk === 'set-cookie' ||
 										hk === 'Set-Cookie' ||
-										hk.toLowerCase() === 'set-cookie')
+										((hk.charCodeAt(0) | 32) === 115 &&
+											(hk.charCodeAt(1) | 32) === 101 &&
+											(hk.charCodeAt(2) | 32) === 116 &&
+											hk.charCodeAt(3) === 45 &&
+											(hk.charCodeAt(4) | 32) === 99 &&
+											(hk.charCodeAt(5) | 32) === 111 &&
+											(hk.charCodeAt(6) | 32) === 111 &&
+											(hk.charCodeAt(7) | 32) === 107 &&
+											(hk.charCodeAt(8) | 32) === 105 &&
+											(hk.charCodeAt(9) | 32) === 101))
 								) {
 									if (entryParsedUrl === undefined) {
 										if (!entryUrl || entryUrl.indexOf(':') === -1) {

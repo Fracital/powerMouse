@@ -2465,7 +2465,10 @@ pub unsafe extern "C" fn host_global_call(
 			} else {
 				bytes.as_slice()
 			};
-			let text = String::from_utf8_lossy(slice);
+			let text = match std::str::from_utf8(slice) {
+				Ok(s) => std::borrow::Cow::Borrowed(s),
+				Err(_) => String::from_utf8_lossy(slice),
+			};
 			unsafe { alloc_js_str(vmctx, &text) }.unwrap_or(VAL_UNDEF)
 		}
 		"__rw_take_staged_bytes" => {
@@ -2533,7 +2536,10 @@ pub unsafe extern "C" fn host_global_call(
 					Err(_) => VAL_NULL,
 				}
 			} else {
-				let s = String::from_utf8_lossy(slice);
+				let s = match std::str::from_utf8(slice) {
+					Ok(s) => std::borrow::Cow::Borrowed(s),
+					Err(_) => String::from_utf8_lossy(slice),
+				};
 				unsafe { alloc_js_str(vmctx, &s) }.unwrap_or(VAL_UNDEF)
 			}
 		}

@@ -370,22 +370,52 @@ function subresourceCacheKey(
 	return `${partitionKey}\0${withCookies ? '1' : '0'}\0${normKey}`;
 }
 
+function isSetCookieHeader(k: string): boolean {
+	return (
+		k.length === 10 &&
+		(k === 'set-cookie' ||
+			k === 'Set-Cookie' ||
+			((k.charCodeAt(0) | 32) === 115 &&
+				(k.charCodeAt(1) | 32) === 101 &&
+				(k.charCodeAt(2) | 32) === 116 &&
+				k.charCodeAt(3) === 45 &&
+				(k.charCodeAt(4) | 32) === 99 &&
+				(k.charCodeAt(5) | 32) === 111 &&
+				(k.charCodeAt(6) | 32) === 111 &&
+				(k.charCodeAt(7) | 32) === 107 &&
+				(k.charCodeAt(8) | 32) === 105 &&
+				(k.charCodeAt(9) | 32) === 101))
+	);
+}
+
 function stripSetCookieHeaders(
 	headers: ReadonlyArray<readonly [string, string]>,
 ): { setCookies: string[]; rest: Array<[string, string]> } {
-	const setCookies: string[] = [];
-	const rest: Array<[string, string]> = [];
-	for (const [k, v] of headers) {
-		if (
-			k.length === 10 &&
-			(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
-		) {
-			if (v) setCookies.push(v);
-		} else {
-			rest.push([k, v]);
+	let setCookies: string[] | null = null;
+	let rest: Array<[string, string]> | null = null;
+	for (let i = 0; i < headers.length; i++) {
+		const pair = headers[i];
+		if (isSetCookieHeader(pair[0])) {
+			if (rest === null) {
+				rest = new Array(i);
+				for (let j = 0; j < i; j++) {
+					const prev = headers[j];
+					rest[j] = [prev[0], prev[1]];
+				}
+				setCookies = [];
+			}
+			if (pair[1]) setCookies!.push(pair[1]);
+		} else if (rest !== null) {
+			rest.push([pair[0], pair[1]]);
 		}
 	}
-	return { setCookies, rest };
+	if (rest === null) {
+		return {
+			setCookies: [],
+			rest: headers as unknown as Array<[string, string]>,
+		};
+	}
+	return { setCookies: setCookies!, rest };
 }
 
 /**
@@ -451,7 +481,20 @@ export function buildBareResponseFromEntry(
 		if (
 			!hasContentType &&
 			k.length === 12 &&
-			(k === 'content-type' || k.toLowerCase() === 'content-type')
+			(k === 'content-type' ||
+				k === 'Content-Type' ||
+				((k.charCodeAt(0) | 32) === 99 &&
+					(k.charCodeAt(1) | 32) === 111 &&
+					(k.charCodeAt(2) | 32) === 110 &&
+					(k.charCodeAt(3) | 32) === 116 &&
+					(k.charCodeAt(4) | 32) === 101 &&
+					(k.charCodeAt(5) | 32) === 110 &&
+					(k.charCodeAt(6) | 32) === 116 &&
+					k.charCodeAt(7) === 45 &&
+					(k.charCodeAt(8) | 32) === 116 &&
+					(k.charCodeAt(9) | 32) === 121 &&
+					(k.charCodeAt(10) | 32) === 112 &&
+					(k.charCodeAt(11) | 32) === 101))
 		) {
 			hasContentType = true;
 		}
@@ -745,7 +788,10 @@ function decodeBasicHtmlAttr(raw: string): string {
 		} else if (rLen === 3) {
 			const c0 = raw.charCodeAt(rStart);
 			if (c0 === 35) {
-				if (raw.charCodeAt(rStart + 1) === 51 && raw.charCodeAt(rStart + 2) === 57)
+				if (
+					raw.charCodeAt(rStart + 1) === 51 &&
+					raw.charCodeAt(rStart + 2) === 57
+				)
 					rep = "'";
 			} else if (
 				(c0 | 32) === 97 &&
@@ -1764,7 +1810,17 @@ export class SwEdgeBundleManager {
 						(k === 'content-type' ||
 							k === 'Content-Type' ||
 							((k.charCodeAt(0) | 32) === 99 &&
-								k.toLowerCase() === 'content-type'))
+								(k.charCodeAt(1) | 32) === 111 &&
+								(k.charCodeAt(2) | 32) === 110 &&
+								(k.charCodeAt(3) | 32) === 116 &&
+								(k.charCodeAt(4) | 32) === 101 &&
+								(k.charCodeAt(5) | 32) === 110 &&
+								(k.charCodeAt(6) | 32) === 116 &&
+								k.charCodeAt(7) === 45 &&
+								(k.charCodeAt(8) | 32) === 116 &&
+								(k.charCodeAt(9) | 32) === 121 &&
+								(k.charCodeAt(10) | 32) === 112 &&
+								(k.charCodeAt(11) | 32) === 101))
 					) {
 						continue;
 					}
@@ -2347,9 +2403,9 @@ export class SwEdgeBundleManager {
 
 	private flushAllWaiters(): void {
 		if (this.waiters.size === 0) return;
-		const all = new Array<(typeof this.waiters extends Map<string, infer V> ? V : never)>(
-			this.waiters.size,
-		);
+		const all = new Array<
+			typeof this.waiters extends Map<string, infer V> ? V : never
+		>(this.waiters.size);
 		let ai = 0;
 		for (const list of this.waiters.values()) all[ai++] = list;
 		this.waiters.clear();
