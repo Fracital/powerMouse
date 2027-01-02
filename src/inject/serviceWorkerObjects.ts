@@ -759,7 +759,10 @@ export default class ServiceWorkerObjects {
 				delegations = new Array<string>(list.length);
 				for (let i = 0; i < list.length; i++) delegations[i] = String(list[i]);
 			} else {
-				delegations = [...(list as Iterable<unknown>)].map(String);
+				delegations = [];
+				for (const item of list as Iterable<unknown>) {
+					delegations.push(String(item));
+				}
 			}
 			return run(that, 'enableDelegations', { delegations });
 		});

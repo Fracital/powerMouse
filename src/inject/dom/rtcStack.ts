@@ -499,16 +499,22 @@ export default class WebRTCStack {
 					'UnknownError',
 				);
 		};
-		const forWorker = (config: Configuration): ConnectionConfig => ({
-			iceServers: config.iceServers.map(({ urls, username, credential }) => ({
-				urls,
-				username,
-				credential,
-			})),
-			iceTransportPolicy: config.iceTransportPolicy as 'all' | 'relay',
-			iceCandidatePoolSize: config.iceCandidatePoolSize,
-			tlsErrorsAtEnd: !isLegacy(),
-		});
+		const forWorker = (config: Configuration): ConnectionConfig => {
+			const srcServers = config.iceServers;
+			const iceServers = new Array<ConnectionConfig['iceServers'][number]>(
+				srcServers.length,
+			);
+			for (let i = 0; i < srcServers.length; i++) {
+				const { urls, username, credential } = srcServers[i];
+				iceServers[i] = { urls, username, credential };
+			}
+			return {
+				iceServers,
+				iceTransportPolicy: config.iceTransportPolicy as 'all' | 'relay',
+				iceCandidatePoolSize: config.iceCandidatePoolSize,
+				tlsErrorsAtEnd: !isLegacy(),
+			};
+		};
 
 		// --- RTCDataChannel ---
 
@@ -3037,16 +3043,21 @@ export default class WebRTCStack {
 
 			getConfiguration() {
 				const { config } = peerOf(this);
+				const srcServers = config.iceServers;
+				const iceServers = new Array<typeof srcServers[number]>(
+					srcServers.length,
+				);
+				for (let i = 0; i < srcServers.length; i++) {
+					const server = srcServers[i];
+					iceServers[i] = { ...server, urls: server.urls.slice() };
+				}
 				return {
 					...config,
 					// each reading has objects of its own for the certificates
 					certificates: config.certificates.map((certificate) =>
 						realmClone(certificate),
 					),
-					iceServers: config.iceServers.map((server) => ({
-						...server,
-						urls: [...server.urls],
-					})),
+					iceServers,
 				};
 			}
 			setConfiguration(configurationInit?: RTCConfiguration) {
@@ -3440,7 +3451,12 @@ export default class WebRTCStack {
 						true,
 						type === 'answer',
 					);
-					state.remoteMids = parsed!.sections.map((section) => section.mid);
+					const sections = parsed!.sections;
+					const remoteMids = new Array<string | null>(sections.length);
+					for (let i = 0; i < sections.length; i++) {
+						remoteMids[i] = sections[i].mid;
+					}
+					state.remoteMids = remoteMids;
 					state.remoteCandidates = [];
 					if (offer) {
 						state.pendingRemote = { type: 'offer', sdp };
@@ -3676,11 +3692,28 @@ export default class WebRTCStack {
 							'addTransceiver',
 							'RTCPeerConnection',
 						);
-					if (isObject(init.sendEncodings))
-						given = [...(init.sendEncodings as unknown as unknown[])].map(
-							(encoding) =>
-								(isObject(encoding) ? encoding : {}) as Record<string, unknown>,
-						);
+					if (isObject(init.sendEncodings)) {
+						const rawEncs = init.sendEncodings;
+						if (Array.isArray(rawEncs)) {
+							given = new Array<Record<string, unknown>>(rawEncs.length);
+							for (let i = 0; i < rawEncs.length; i++) {
+								const encoding = rawEncs[i];
+								given[i] = (
+									isObject(encoding) ? encoding : {}
+								) as Record<string, unknown>;
+							}
+						} else {
+							given = [];
+							for (const encoding of rawEncs as unknown as Iterable<unknown>) {
+								given.push(
+									(isObject(encoding) ? encoding : {}) as Record<
+										string,
+										unknown
+									>,
+								);
+							}
+						}
+					}
 				}
 				const layered = badLayers(given);
 				if (layered) {
@@ -3706,8 +3739,13 @@ export default class WebRTCStack {
 				// layer; a picture has three layers at most
 				if (kind === 'audio' || given.length < 2) given = given.slice(0, 1);
 				else given = given.slice(0, MAX_LAYERS);
-				const rids =
-					given.length > 1 ? given.map((encoding) => String(encoding.rid)) : [];
+				let rids: string[] = [];
+				if (given.length > 1) {
+					rids = new Array<string>(given.length);
+					for (let i = 0; i < given.length; i++) {
+						rids[i] = String(given[i].rid);
+					}
+				}
 				if (state.closed) throw closedState('addTransceiver');
 				const slot = makeSlot(
 					state,
