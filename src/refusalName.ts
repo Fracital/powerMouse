@@ -13,17 +13,41 @@ import { BASE32, NAMED_REFUSAL } from './csp';
  * origin than the policy's document's, and the inject reads the host back
  * (refusalNamed) as the page's URL.
  */
+// Lazy so top level reads no global.
+let encoder: TextEncoder | null = null;
+
 export function namedRefusal(url: string): string {
 	const encode = (text: string) => {
 		let bits = 0;
 		let value = 0;
 		let out = '';
-		for (const byte of new TextEncoder().encode(text)) {
-			value = (value << 8) | byte;
+		const len = text.length;
+		let ascii = true;
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c > 0x7f) {
+				ascii = false;
+				break;
+			}
+			value = (value << 8) | c;
 			bits += 8;
 			while (bits >= 5) {
 				out += BASE32[(value >>> (bits - 5)) & 31];
 				bits -= 5;
+			}
+		}
+		if (!ascii) {
+			bits = 0;
+			value = 0;
+			out = '';
+			if (!encoder) encoder = new TextEncoder();
+			for (const byte of encoder.encode(text)) {
+				value = (value << 8) | byte;
+				bits += 8;
+				while (bits >= 5) {
+					out += BASE32[(value >>> (bits - 5)) & 31];
+					bits -= 5;
+				}
 			}
 		}
 		if (bits) out += BASE32[(value << (5 - bits)) & 31];
