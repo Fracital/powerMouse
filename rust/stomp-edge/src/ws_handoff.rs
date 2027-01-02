@@ -740,6 +740,21 @@ pub struct WsHandoffAnnouncement {
 impl WsHandoffAnnouncement {
     pub fn to_json_bytes(&self) -> Vec<u8> {
         let mut out = String::with_capacity(256 + self.buffered_frames.len() * 64);
+        let push_u64 = |buf: &mut String, mut n: u64| {
+            if n == 0 {
+                buf.push('0');
+                return;
+            }
+            let mut tmp = [0u8; 20];
+            let mut pos = 20usize;
+            while n > 0 {
+                pos -= 1;
+                tmp[pos] = b'0' + (n % 10) as u8;
+                n /= 10;
+            }
+            // SAFETY: tmp[pos..20] contains only ASCII digits.
+            buf.push_str(unsafe { std::str::from_utf8_unchecked(&tmp[pos..20]) });
+        };
         out.push_str("{\"token\":\"");
         push_json_escaped(&mut out, &self.token);
         out.push_str("\",\"url\":\"");
@@ -749,14 +764,14 @@ impl WsHandoffAnnouncement {
         out.push_str("\",\"protocol\":\"");
         push_json_escaped(&mut out, &self.protocol);
         out.push_str("\",\"ttlMs\":");
-        out.push_str(&self.ttl_ms.to_string());
+        push_u64(&mut out, self.ttl_ms);
         out.push_str(",\"bufferedFrames\":[");
         for (idx, frame) in self.buffered_frames.iter().enumerate() {
             if idx > 0 {
                 out.push(',');
             }
             out.push_str("{\"opcode\":");
-            out.push_str(&frame.opcode.to_string());
+            push_u64(&mut out, frame.opcode as u64);
             match frame.opcode {
                 WS_OP_TEXT => {
                     let text = String::from_utf8_lossy(&frame.payload);
@@ -769,7 +784,7 @@ impl WsHandoffAnnouncement {
                         let code = u16::from_be_bytes([frame.payload[0], frame.payload[1]]);
                         let reason = String::from_utf8_lossy(&frame.payload[2..]);
                         out.push_str(",\"code\":");
-                        out.push_str(&code.to_string());
+                        push_u64(&mut out, code as u64);
                         out.push_str(",\"reason\":\"");
                         push_json_escaped(&mut out, &reason);
                         out.push('"');

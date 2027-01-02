@@ -562,8 +562,8 @@ impl Default for HttpFetcher {
 
 impl HttpFetcher {
     fn check_egress(&self, addr: &SocketAddr) -> bool {
-        let ip_str = addr.ip().to_string();
         if let Some(cb) = &self.egress_check {
+            let ip_str = addr.ip().to_string();
             cb(&ip_str)
         } else {
             is_public_unicast_ip(addr.ip())

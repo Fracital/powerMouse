@@ -337,6 +337,22 @@ pub fn codecs(config: &mut CodecConfig, list: &str) -> Result<(), String> {
 	Ok(())
 }
 
+pub(crate) fn push_u32(out: &mut String, mut n: u32) {
+	if n == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 10];
+	let mut pos = 10usize;
+	while n > 0 {
+		pos -= 1;
+		buf[pos] = b'0' + (n % 10) as u8;
+		n /= 10;
+	}
+	// SAFETY: buf[pos..10] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..10]) });
+}
+
 /// A negotiated payload in the words of the codec list, with its `rtx` and
 /// `red` entries after it
 pub fn payload_entry(params: &PayloadParams, out: &mut String) {
@@ -345,14 +361,14 @@ pub fn payload_entry(params: &PayloadParams, out: &mut String) {
 		if !out.is_empty() {
 			out.push('|');
 		}
-		out.push_str(&pt.to_string());
+		push_u32(out, pt as u32);
 		out.push(',');
 		out.push_str(name);
 		out.push(',');
-		out.push_str(&clock.to_string());
+		push_u32(out, clock);
 		out.push(',');
 		if let Some(channels) = channels {
-			out.push_str(&channels.to_string());
+			push_u32(out, channels as u32);
 		}
 		out.push(',');
 		out.push_str(fmtp);

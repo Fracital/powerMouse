@@ -465,7 +465,7 @@ impl Conn {
 			if !out.is_empty() {
 				out.push(',');
 			}
-			out.push_str(&index.to_string());
+			media::push_u32(&mut out, index as u32);
 			out.push(':');
 			out.push_str(&mid);
 		}
@@ -1117,7 +1117,7 @@ impl Conn {
 					if !exts.is_empty() {
 						exts.push('|');
 					}
-					exts.push_str(&id.to_string());
+					media::push_u32(&mut exts, *id as u32);
 					exts.push(':');
 					exts.push_str(extension.as_uri());
 				}
