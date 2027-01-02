@@ -47,11 +47,42 @@ export function parseMime(value: string | null): MimeType | null {
 		const end = next < 0 ? value.length : next;
 		const eq = value.indexOf('=', start);
 		if (eq >= 0 && eq < end && eq - start >= 7) {
-			const key = value.slice(start, eq).trim();
-			if (
-				key.length === 7 &&
-				(key === 'charset' || key.toLowerCase() === 'charset')
-			) {
+			let ks = start;
+			let ke = eq;
+			let nonAscii = false;
+			while (ks < ke) {
+				const c = value.charCodeAt(ks);
+				if (c === 32 || (c >= 9 && c <= 13)) ks++;
+				else {
+					if (c >= 128) nonAscii = true;
+					break;
+				}
+			}
+			while (ke > ks) {
+				const c = value.charCodeAt(ke - 1);
+				if (c === 32 || (c >= 9 && c <= 13)) ke--;
+				else {
+					if (c >= 128) nonAscii = true;
+					break;
+				}
+			}
+			let isCharset = false;
+			if (nonAscii) {
+				const key = value.slice(start, eq).trim();
+				isCharset =
+					key.length === 7 &&
+					(key === 'charset' || key.toLowerCase() === 'charset');
+			} else if (ke - ks === 7) {
+				isCharset =
+					(value.charCodeAt(ks) | 32) === 99 &&
+					(value.charCodeAt(ks + 1) | 32) === 104 &&
+					(value.charCodeAt(ks + 2) | 32) === 97 &&
+					(value.charCodeAt(ks + 3) | 32) === 114 &&
+					(value.charCodeAt(ks + 4) | 32) === 115 &&
+					(value.charCodeAt(ks + 5) | 32) === 101 &&
+					(value.charCodeAt(ks + 6) | 32) === 116;
+			}
+			if (isCharset) {
 				charset = stripQuotes(value.slice(eq + 1, end).trim()) || null;
 				break;
 			}

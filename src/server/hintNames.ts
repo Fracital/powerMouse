@@ -180,7 +180,10 @@ export function parseAcceptCH(value: string): string[] | null {
 				(value.charCodeAt(0) > 127 || value.charCodeAt(len - 1) > 127)
 				? value.trim()
 				: value
-			: value.slice(start, end).trim();
+			: start < end &&
+				  (value.charCodeAt(start) > 127 || value.charCodeAt(end - 1) > 127)
+				? value.slice(start, end).trim()
+				: value.slice(start, end);
 	const hints: string[] = [];
 	if (trimmed) {
 		const tlen = trimmed.length;
@@ -200,7 +203,11 @@ export function parseAcceptCH(value: string): string[] | null {
 						(trimmed.charCodeAt(0) > 127 || trimmed.charCodeAt(tlen - 1) > 127)
 						? trimmed.trim()
 						: trimmed
-					: trimmed.slice(itemStart, itemEnd).trim();
+					: itemStart < itemEnd &&
+						  (trimmed.charCodeAt(itemStart) > 127 ||
+								trimmed.charCodeAt(itemEnd - 1) > 127)
+						? trimmed.slice(itemStart, itemEnd).trim()
+						: trimmed.slice(itemStart, itemEnd);
 			const item = asciiLower(rawItem);
 			if (!ACCEPT_CH_ITEM_RE.test(item)) {
 				evictAcceptChCache();

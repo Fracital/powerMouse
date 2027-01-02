@@ -9176,7 +9176,9 @@ export class ScopedStyleEngine {
 				if (pos >= trimmed.length) break;
 				const open = trimmed.indexOf('(', pos);
 				if (open < 0) return 'none';
-				const name = trimmed.slice(pos, open).trim().toLowerCase();
+				let nameEnd = open;
+				while (nameEnd > pos && isCssWsAt(trimmed, nameEnd - 1)) nameEnd--;
+				const name = trimmed.slice(pos, nameEnd).toLowerCase();
 				let depth = 1;
 				let close = open + 1;
 				while (close < trimmed.length && depth > 0) {
