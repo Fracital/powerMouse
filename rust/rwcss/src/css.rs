@@ -697,7 +697,14 @@ fn plain_marks(source: &[u8]) -> Vec<(u32, u32)> {
 		} else if byte == b'-'
 			&& at >= 5
 			&& at + 4 <= source.len()
-			&& source[at - 5..at + 4].eq_ignore_ascii_case(b"image-set")
+			&& (source[at - 5] | 32) == b'i'
+			&& (source[at - 4] | 32) == b'm'
+			&& (source[at - 3] | 32) == b'a'
+			&& (source[at - 2] | 32) == b'g'
+			&& (source[at - 1] | 32) == b'e'
+			&& (source[at + 1] | 32) == b's'
+			&& (source[at + 2] | 32) == b'e'
+			&& (source[at + 3] | 32) == b't'
 		{
 			found.push(((at - 5) as u32, (at + 4) as u32));
 		}
