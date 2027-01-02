@@ -388,8 +388,21 @@ function patternWithin(inner: string, outer: string): boolean {
 			host === bare ||
 			(host.length > bare.length &&
 				host.charCodeAt(host.length - bare.length - 1) === 46 &&
-				host.endsWith(bare)) ||
-			(host.startsWith('*.') && host.endsWith(outerHost.slice(1)));
+				host.endsWith(bare));
+		if (!hostOk && host.startsWith('*.')) {
+			const tailLen = outerHost.length - 1;
+			if (host.length >= tailLen) {
+				const offset = host.length - tailLen;
+				let match = true;
+				for (let i = 0; i < tailLen; i++) {
+					if (host.charCodeAt(offset + i) !== outerHost.charCodeAt(1 + i)) {
+						match = false;
+						break;
+					}
+				}
+				hostOk = match;
+			}
+		}
 	}
 	return schemeOk && hostOk;
 }

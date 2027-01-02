@@ -73,7 +73,26 @@ function stripQueryOrHash(href: string): string {
 function hasReportSample(sources: string[]): boolean {
 	for (let i = 0; i < sources.length; i++) {
 		const source = sources[i];
-		if (source.length === 15 && source.toLowerCase() === "'report-sample'")
+		if (
+			source.length === 15 &&
+			source.charCodeAt(0) === 39 &&
+			(source === "'report-sample'" ||
+				source.toLowerCase() === "'report-sample'")
+		)
+			return true;
+	}
+	return false;
+}
+
+function hasStrictDynamic(sources: string[]): boolean {
+	for (let i = 0; i < sources.length; i++) {
+		const source = sources[i];
+		if (
+			source.length === 16 &&
+			source.charCodeAt(0) === 39 &&
+			(source === "'strict-dynamic'" ||
+				source.toLowerCase() === "'strict-dynamic'")
+		)
 			return true;
 	}
 	return false;
@@ -1254,22 +1273,29 @@ export const policyChecks = {
 			(tag && tag.length === 6 && tag.toLowerCase() === 'script')
 				? 'script-src-elem'
 				: 'style-src-elem';
-		const enforced = client
-			.pagePolicies()
-			.filter(({ policy }) => policy.disposition === 'enforce');
-		if (!enforced.length) return null;
+		const policies = client.pagePolicies();
+		let hasEnforced = false;
+		for (let i = 0; i < policies.length; i++) {
+			if (policies[i].policy.disposition === 'enforce') {
+				hasEnforced = true;
+				break;
+			}
+		}
+		if (!hasEnforced) return null;
 		const own = elementNonce(client, element);
 		// (the page's integrity, which the browser never gets: the rewritten
 		// body is not the one it names)
 		const integrity = url && elementIntegrity(element);
 		let needed = false;
-		for (const { policy, self } of enforced) {
+		for (let i = 0; i < policies.length; i++) {
+			const entry = policies[i];
+			if (entry.policy.disposition !== 'enforce') continue;
+			const { policy, self } = entry;
 			const governed = governing(policy, directive);
 			if (!governed) continue;
 			const { sources } = governed;
-			const lower = sources.map((source) => source.toLowerCase());
 			const dynamic =
-				directive === 'script-src-elem' && lower.includes("'strict-dynamic'");
+				directive === 'script-src-elem' && hasStrictDynamic(sources);
 			if (own && sources.includes(`'nonce-${own}'`)) continue;
 			if (dynamic && !parser) continue;
 			if (url === null) {

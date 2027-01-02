@@ -117,11 +117,34 @@ export function unrouteURL(client: Client, url: string): string | null {
 		// another controller's address (a sibling tab's, or the one an
 		// orphaned URL was redirected to): a route all the same, read with
 		// this page's codec, which is the one a host uses in practice
-		const other = /^([A-Za-z0-9_-]{1,32})\/[^/]+\//.exec(
-			url.slice(scope.length),
-		);
-		if (!other) return null;
-		prefix = `${scope}${other[1]}/`;
+		const start = scope.length;
+		const limit = Math.min(url.length, start + 32);
+		let i = start;
+		while (i < limit) {
+			const c = url.charCodeAt(i);
+			if (
+				(c >= 65 && c <= 90) ||
+				(c >= 97 && c <= 122) ||
+				(c >= 48 && c <= 57) ||
+				c === 95 ||
+				c === 45
+			) {
+				i++;
+				continue;
+			}
+			break;
+		}
+		if (
+			i === start ||
+			i >= url.length ||
+			url.charCodeAt(i) !== 47 ||
+			i + 1 >= url.length ||
+			url.charCodeAt(i + 1) === 47 ||
+			url.indexOf('/', i + 1) === -1
+		) {
+			return null;
+		}
+		prefix = url.slice(0, i + 1);
 	}
 	try {
 		const real = parseRoutedURL(url, client.codec, prefix).url.toString();

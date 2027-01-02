@@ -595,14 +595,25 @@ function matchHeaderPattern(text: string, pattern: string): boolean {
 		const star = pattern.indexOf('*');
 		if (star < 0) return text === pattern;
 		if (star === pLen - 1) {
-			return tLen >= star && text.startsWith(pattern.slice(0, star));
+			if (tLen < star) return false;
+			for (let i = 0; i < star; i++) {
+				if (text.charCodeAt(i) !== pattern.charCodeAt(i)) return false;
+			}
+			return true;
 		}
 		if (star === 0 && pattern.indexOf('*', 1) < 0) {
 			const tailLen = pLen - 1;
-			return tLen >= tailLen && text.endsWith(pattern.slice(1));
+			if (tLen < tailLen) return false;
+			const offset = tLen - tailLen;
+			for (let i = 0; i < tailLen; i++) {
+				if (text.charCodeAt(offset + i) !== pattern.charCodeAt(1 + i)) {
+					return false;
+				}
+			}
+			return true;
 		}
 	}
-	if (pattern.indexOf('?') === -1) {
+	if (!hasQ) {
 		let ti = 0;
 		let pi = 0;
 		let starPi = -1;
@@ -765,11 +776,17 @@ function matchesHeaderConditions(
 		const condition = conditions[ci];
 		const name = condition.header.toLowerCase();
 		const nameLen = name.length;
+		const name0 = nameLen > 0 ? name.charCodeAt(0) : -1;
 		const presenceOnly = !condition.values && !condition.excludedValues;
 		if (presenceOnly) {
 			for (let li = 0; li < lines.length; li++) {
 				const header = lines[li][0];
-				if (header.length === nameLen && header.toLowerCase() === name) {
+				if (
+					header.length === nameLen &&
+					(header === name ||
+						((header.charCodeAt(0) | 32) === name0 &&
+							header.toLowerCase() === name))
+				) {
 					return true;
 				}
 			}
@@ -778,7 +795,13 @@ function matchesHeaderConditions(
 		const values: string[] = [];
 		for (let li = 0; li < lines.length; li++) {
 			const entry = lines[li];
-			if (entry[0].length === nameLen && entry[0].toLowerCase() === name) {
+			const header = entry[0];
+			if (
+				header.length === nameLen &&
+				(header === name ||
+					((header.charCodeAt(0) | 32) === name0 &&
+						header.toLowerCase() === name))
+			) {
 				pushValues(values, name, entry[1]);
 			}
 		}

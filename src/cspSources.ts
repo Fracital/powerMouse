@@ -315,7 +315,15 @@ function hostSourceMatchesFacts(
 	if (host === '*') {
 		// any host
 	} else if (host.startsWith('*.')) {
-		if (!f.hostname.endsWith(host.slice(1))) return false;
+		const tailLen = host.length - 1;
+		const hLen = f.hostname.length;
+		if (hLen < tailLen) return false;
+		const offset = hLen - tailLen;
+		for (let i = 0; i < tailLen; i++) {
+			if (f.hostname.charCodeAt(offset + i) !== host.charCodeAt(1 + i)) {
+				return false;
+			}
+		}
 	} else if (host !== f.hostname) return false;
 	// no port: the URL's scheme's default; a source's port 80 lets 443 through
 	if (port !== '*') {

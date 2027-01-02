@@ -358,7 +358,13 @@ export function shortLength(headers: [string, string][]): boolean {
 	for (let i = 0; i < headers.length; i++) {
 		const header = headers[i];
 		const name = header[0];
-		if (name.length === 14 && name.toLowerCase() === 'content-length') {
+		if (
+			name.length === 14 &&
+			(name === 'content-length' ||
+				name === 'Content-Length' ||
+				((name.charCodeAt(0) | 32) === 99 &&
+					name.toLowerCase() === 'content-length'))
+		) {
 			const trimmed = header[1].trim();
 			return isAsciiDigits(trimmed) && Number(trimmed) <= INLINE_MAX;
 		}
