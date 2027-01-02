@@ -27480,4 +27480,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4069_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4069_4069;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4069:popover-open { backdrop-filter: blur(8px); will-change: transform; }",
+            "@media (forced-colors: active) { .b4069 { background: url(\"https://cdn.example/4069.svg\"); } }",
+            "@keyframes kf4069 { from { offset-distance: 0%; } to { offset-distance: 100%; } }",
+            "@layer base { .c4069::after { content: \"\\04a0\\2a30\"; } }",
+            "/* unclosed comment 4069",
+            ".eof4069 { background: url('eof4069",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4069-{i} {{ outline-offset: 4px;")
+            } else {
+                format!("{r1} {r2} .w4069-{i} {{ unicode-bidi: isolate; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
