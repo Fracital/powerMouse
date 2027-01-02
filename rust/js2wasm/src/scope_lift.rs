@@ -722,7 +722,10 @@ impl<'s> LiftCtx<'s> {
 					.resolve_lifted_ref(decl_name, lexical_scope, active_lifted)
 					.unwrap_or_else(|| decl_name.to_owned());
 				let lhs = if target_ref == decl_name {
-					format!("var {decl_name}")
+					let mut s = String::with_capacity(4 + decl_name.len());
+					s.push_str("var ");
+					s.push_str(decl_name);
+					s
 				} else {
 					target_ref
 				};
@@ -794,7 +797,11 @@ impl<'s> LiftCtx<'s> {
 			BindingPattern::AssignmentPattern(ap) => {
 				let left = self.emit_lifted_pattern(&ap.left, lexical_scope, active_lifted);
 				let right = self.rewrite_expr_slice(&ap.right, lexical_scope, active_lifted);
-				format!("{left} = {right}")
+				let mut s = String::with_capacity(left.len() + right.len() + 3);
+				s.push_str(&left);
+				s.push_str(" = ");
+				s.push_str(&right);
+				s
 			}
 			BindingPattern::ArrayPattern(arr) => {
 				let mut out = String::with_capacity(arr.elements.len() * 8 + 2);
@@ -1404,10 +1411,15 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					let cls_text =
 						self.ctx
 							.rewrite_class_slice(cls, self.lexical_scope, self.active_lifted);
+					let mut text = String::with_capacity(ref_expr.len() + cls_text.len() + 6);
+					text.push_str(&ref_expr);
+					text.push_str(" = (");
+					text.push_str(&cls_text);
+					text.push_str(");");
 					self.patches.push(Patch {
 						start: cls.span.start as usize,
 						end: cls.span.end as usize,
-						text: format!("{ref_expr} = ({cls_text});"),
+						text,
 					});
 					return;
 				}
@@ -1466,9 +1478,19 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 										f_scope,
 										Some(f_scope),
 									);
-									exprs.push(format!("({lhs} = {rhs})"));
+									let mut e = String::with_capacity(lhs.len() + rhs.len() + 5);
+									e.push('(');
+									e.push_str(&lhs);
+									e.push_str(" = ");
+									e.push_str(&rhs);
+									e.push(')');
+									exprs.push(e);
 								} else if matches!(d.id, BindingPattern::BindingIdentifier(_)) {
-									exprs.push(format!("({lhs} = void 0)"));
+									let mut e = String::with_capacity(lhs.len() + 11);
+									e.push('(');
+									e.push_str(&lhs);
+									e.push_str(" = void 0)");
+									exprs.push(e);
 								}
 							}
 							if exprs.is_empty() {
@@ -1546,7 +1568,13 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 								f_scope,
 								Some(f_scope),
 							);
-							format!("{clone_expr}, ({upd_text})")
+							let mut s =
+								String::with_capacity(clone_expr.len() + upd_text.len() + 4);
+							s.push_str(&clone_expr);
+							s.push_str(", (");
+							s.push_str(&upd_text);
+							s.push(')');
+							s
 						} else {
 							clone_expr
 						};
@@ -2172,7 +2200,10 @@ pub fn lift_scopes_for_suspend(source: &str, script_id: &str) -> LiftResult {
 	let program = &ret.program;
 
 	// Pass 1: Scope analysis
-	let root_var_name = format!("$s0_{}", hash_source_hex8(source));
+	let hex8 = hash_source_hex8(source);
+	let mut root_var_name = String::with_capacity(12);
+	root_var_name.push_str("$s0_");
+	root_var_name.push_str(&hex8);
 	let mut analyzer = ScopeAnalyzer::new(root_var_name);
 	for stmt in &program.body {
 		analyzer.visit_statement(stmt);
@@ -2227,8 +2258,26 @@ pub fn lift_scopes_for_suspend(source: &str, script_id: &str) -> LiftResult {
 			let (_, closure_expr) = ctx.lift_function_node(func, 0, root_active);
 			let ref_expr = ctx.resolve_lifted_ref(decl_name, 0, root_active);
 			let stmt_text = match ref_expr {
-				Some(lhs) => format!("{lhs} = {closure_expr};"),
-				None => format!("var {decl_name} = (globalThis.{decl_name} = {closure_expr});"),
+				Some(lhs) => {
+					let mut s = String::with_capacity(lhs.len() + closure_expr.len() + 4);
+					s.push_str(&lhs);
+					s.push_str(" = ");
+					s.push_str(&closure_expr);
+					s.push(';');
+					s
+				}
+				None => {
+					let mut s =
+						String::with_capacity(decl_name.len() * 2 + closure_expr.len() + 24);
+					s.push_str("var ");
+					s.push_str(decl_name);
+					s.push_str(" = (globalThis.");
+					s.push_str(decl_name);
+					s.push_str(" = ");
+					s.push_str(&closure_expr);
+					s.push_str(");");
+					s
+				}
 			};
 			root_hoisted_decls.push(stmt_text);
 			root_patches.push(Patch {
