@@ -3057,6 +3057,32 @@ function formatPxNumber(px: number): string {
 	return `${rounded}px`;
 }
 
+function parseSimpleCssNumber(s: string, start: number, end: number): number {
+	let intVal = 0;
+	let fracVal = 0;
+	let fracScale = 1;
+	let digits = 0;
+	let sawDot = false;
+	for (let k = start; k < end; k++) {
+		const dc = s.charCodeAt(k);
+		if (dc >= 48 && dc <= 57) {
+			if (digits >= 15) return Number.parseFloat(s.slice(start, end));
+			if (sawDot) {
+				fracVal = fracVal * 10 + (dc - 48);
+				fracScale *= 10;
+			} else {
+				intVal = intVal * 10 + (dc - 48);
+			}
+			digits++;
+		} else if (dc === 46 && !sawDot) {
+			sawDot = true;
+		} else {
+			return Number.parseFloat(s.slice(start, end));
+		}
+	}
+	return sawDot ? intVal + fracVal / fracScale : intVal;
+}
+
 function resolveRootRelativeUnitsInMathExpr(value: string): string {
 	const len = value.length;
 	const parts: string[] = [];
@@ -3145,7 +3171,7 @@ function resolveRootRelativeUnitsInMathExpr(value: string): string {
 				}
 				const unitStart = j;
 				if (j < len && value.charCodeAt(j) === 37) {
-					const num = Number.parseFloat(value.slice(i, unitStart));
+					const num = parseSimpleCssNumber(value, i, unitStart);
 					if (Number.isFinite(num)) {
 						parts.push(
 							value.slice(lastCopy, i),
@@ -3157,13 +3183,22 @@ function resolveRootRelativeUnitsInMathExpr(value: string): string {
 					continue;
 				}
 				while (j < len && isAsciiAlphaCode(value.charCodeAt(j))) j++;
+				const uLen = j - unitStart;
 				if (
-					j > unitStart &&
+					(uLen === 2 || uLen === 3) &&
 					(j >= len || !isIdentCharCode(value.charCodeAt(j)))
 				) {
-					const unit = value.slice(unitStart, j).toLowerCase();
-					if (unit === 'em' || unit === 'rem') {
-						const num = Number.parseFloat(value.slice(i, unitStart));
+					const isEm =
+						uLen === 2 &&
+						(value.charCodeAt(unitStart) | 32) === 101 &&
+						(value.charCodeAt(unitStart + 1) | 32) === 109;
+					const isRem =
+						uLen === 3 &&
+						(value.charCodeAt(unitStart) | 32) === 114 &&
+						(value.charCodeAt(unitStart + 1) | 32) === 101 &&
+						(value.charCodeAt(unitStart + 2) | 32) === 109;
+					if (isEm || isRem) {
+						const num = parseSimpleCssNumber(value, i, unitStart);
 						if (Number.isFinite(num)) {
 							parts.push(value.slice(lastCopy, i), formatPxNumber(num * 16));
 							lastCopy = j;
@@ -4962,11 +4997,15 @@ function parseCalcExpr(input: string): number | null {
 		}
 
 		const numStart = pos;
-		while (
-			pos < len &&
-			input.charCodeAt(pos) >= 48 &&
-			input.charCodeAt(pos) <= 57
-		) {
+		let intVal = 0;
+		let fracVal = 0;
+		let fracScale = 1;
+		let digits = 0;
+		while (pos < len) {
+			const dc = input.charCodeAt(pos);
+			if (dc < 48 || dc > 57) break;
+			if (digits < 15) intVal = intVal * 10 + (dc - 48);
+			digits++;
 			pos++;
 		}
 		const hasInt = pos > numStart;
@@ -4974,11 +5013,14 @@ function parseCalcExpr(input: string): number | null {
 		if (pos < len && input.charCodeAt(pos) === 46) {
 			const fstart = pos + 1;
 			let k = fstart;
-			while (
-				k < len &&
-				input.charCodeAt(k) >= 48 &&
-				input.charCodeAt(k) <= 57
-			) {
+			while (k < len) {
+				const dc = input.charCodeAt(k);
+				if (dc < 48 || dc > 57) break;
+				if (digits < 15) {
+					fracVal = fracVal * 10 + (dc - 48);
+					fracScale *= 10;
+				}
+				digits++;
 				k++;
 			}
 			if (k > fstart) {
@@ -4987,20 +5029,38 @@ function parseCalcExpr(input: string): number | null {
 			}
 		}
 		if (!hasInt && !hasFrac) return null;
-		const num = Number.parseFloat(input.slice(numStart, pos));
+		const num =
+			digits <= 15
+				? hasFrac
+					? intVal + fracVal / fracScale
+					: intVal
+				: Number.parseFloat(input.slice(numStart, pos));
 		if (!Number.isFinite(num)) return null;
 		const unitStart = pos;
 		while (pos < len && isAsciiAlphaCode(input.charCodeAt(pos))) pos++;
-		const unit = input.slice(unitStart, pos).toLowerCase();
+		const uLen = pos - unitStart;
 		let factor: number;
-		if (unit === '' || unit === 'px') factor = 1;
-		else if (unit === 'em' || unit === 'rem' || unit === 'pc') factor = 16;
-		else if (unit === 'ch') factor = 8;
-		else if (unit === 'pt') factor = 96 / 72;
-		else if (unit === 'in') factor = 96;
-		else if (unit === 'cm') factor = 96 / 2.54;
-		else if (unit === 'mm') factor = 96 / 25.4;
-		else return null;
+		if (uLen === 0) factor = 1;
+		else if (uLen === 2) {
+			const u0 = input.charCodeAt(unitStart) | 32;
+			const u1 = input.charCodeAt(unitStart + 1) | 32;
+			if (u0 === 112 && u1 === 120) factor = 1;
+			else if ((u0 === 101 && u1 === 109) || (u0 === 112 && u1 === 99))
+				factor = 16;
+			else if (u0 === 99 && u1 === 104) factor = 8;
+			else if (u0 === 112 && u1 === 116) factor = 96 / 72;
+			else if (u0 === 105 && u1 === 110) factor = 96;
+			else if (u0 === 99 && u1 === 109) factor = 96 / 2.54;
+			else if (u0 === 109 && u1 === 109) factor = 96 / 25.4;
+			else return null;
+		} else if (
+			uLen === 3 &&
+			(input.charCodeAt(unitStart) | 32) === 114 &&
+			(input.charCodeAt(unitStart + 1) | 32) === 101 &&
+			(input.charCodeAt(unitStart + 2) | 32) === 109
+		) {
+			factor = 16;
+		} else return null;
 		const val = num * factor;
 		return Number.isFinite(val) ? val : null;
 	};
@@ -6907,11 +6967,15 @@ function parseComputedCalcPx(
 		}
 
 		const numStart = pos;
-		while (
-			pos < len &&
-			input.charCodeAt(pos) >= 48 &&
-			input.charCodeAt(pos) <= 57
-		) {
+		let intVal = 0;
+		let fracVal = 0;
+		let fracScale = 1;
+		let digits = 0;
+		while (pos < len) {
+			const dc = input.charCodeAt(pos);
+			if (dc < 48 || dc > 57) break;
+			if (digits < 15) intVal = intVal * 10 + (dc - 48);
+			digits++;
 			pos++;
 		}
 		const hasInt = pos > numStart;
@@ -6919,11 +6983,14 @@ function parseComputedCalcPx(
 		if (pos < len && input.charCodeAt(pos) === 46) {
 			const fstart = pos + 1;
 			let k = fstart;
-			while (
-				k < len &&
-				input.charCodeAt(k) >= 48 &&
-				input.charCodeAt(k) <= 57
-			) {
+			while (k < len) {
+				const dc = input.charCodeAt(k);
+				if (dc < 48 || dc > 57) break;
+				if (digits < 15) {
+					fracVal = fracVal * 10 + (dc - 48);
+					fracScale *= 10;
+				}
+				digits++;
 				k++;
 			}
 			if (k > fstart) {
@@ -6932,7 +6999,12 @@ function parseComputedCalcPx(
 			}
 		}
 		if (!hasInt && !hasFrac) return null;
-		const num = Number.parseFloat(input.slice(numStart, pos));
+		const num =
+			digits <= 15
+				? hasFrac
+					? intVal + fracVal / fracScale
+					: intVal
+				: Number.parseFloat(input.slice(numStart, pos));
 		if (!Number.isFinite(num)) return null;
 		let unit: string;
 		if (pos < len && input.charCodeAt(pos) === 37) {
@@ -6941,7 +7013,27 @@ function parseComputedCalcPx(
 		} else {
 			const unitStart = pos;
 			while (pos < len && isAsciiAlphaCode(input.charCodeAt(pos))) pos++;
-			unit = input.slice(unitStart, pos).toLowerCase();
+			const uLen = pos - unitStart;
+			if (uLen === 0) {
+				unit = '';
+			} else if (uLen === 2) {
+				const u0 = input.charCodeAt(unitStart) | 32;
+				const u1 = input.charCodeAt(unitStart + 1) | 32;
+				if (u0 === 112 && u1 === 120) unit = 'px';
+				else if (u0 === 101 && u1 === 109) unit = 'em';
+				else if (u0 === 118 && u1 === 119) unit = 'vw';
+				else if (u0 === 118 && u1 === 104) unit = 'vh';
+				else unit = input.slice(unitStart, pos).toLowerCase();
+			} else if (
+				uLen === 3 &&
+				(input.charCodeAt(unitStart) | 32) === 114 &&
+				(input.charCodeAt(unitStart + 1) | 32) === 101 &&
+				(input.charCodeAt(unitStart + 2) | 32) === 109
+			) {
+				unit = 'rem';
+			} else {
+				unit = input.slice(unitStart, pos).toLowerCase();
+			}
 		}
 		const factor = resolveComputedUnitFactor(unit, ctx);
 		if (factor === null) return null;

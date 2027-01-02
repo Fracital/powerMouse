@@ -771,6 +771,94 @@ export function parseNthExpr(raw: string): NthExpr {
 	} else if (raw === '2n+1') {
 		return { a: 2, b: 1 };
 	}
+	// Fast inline An+B parser for common ASCII forms (avoids regex/alloc).
+	const rLen = raw.length;
+	let p = 0;
+	while (p < rLen) {
+		const c = raw.charCodeAt(p);
+		if (c === 32 || (c >= 9 && c <= 13)) p++;
+		else break;
+	}
+	let e = rLen;
+	while (e > p) {
+		const c = raw.charCodeAt(e - 1);
+		if (c === 32 || (c >= 9 && c <= 13)) e--;
+		else break;
+	}
+	const span = e - p;
+	if (span > 0) {
+		if (span === 3) {
+			if (
+				(raw.charCodeAt(p) | 32) === 111 &&
+				(raw.charCodeAt(p + 1) | 32) === 100 &&
+				(raw.charCodeAt(p + 2) | 32) === 100
+			) {
+				return { a: 2, b: 1 };
+			}
+		} else if (span === 4) {
+			if (
+				(raw.charCodeAt(p) | 32) === 101 &&
+				(raw.charCodeAt(p + 1) | 32) === 118 &&
+				(raw.charCodeAt(p + 2) | 32) === 101 &&
+				(raw.charCodeAt(p + 3) | 32) === 110
+			) {
+				return { a: 2, b: 0 };
+			}
+		}
+		let sign = 1;
+		let q = p;
+		const c0 = raw.charCodeAt(q);
+		if (c0 === 43) {
+			q++;
+		} else if (c0 === 45) {
+			sign = -1;
+			q++;
+		}
+		let digits = 0;
+		let num = 0;
+		while (q < e) {
+			const dc = raw.charCodeAt(q);
+			if (dc < 48 || dc > 57) break;
+			num = num * 10 + (dc - 48);
+			digits++;
+			q++;
+		}
+		if (q === e && digits > 0 && digits <= 15) {
+			return { a: 0, b: sign * num };
+		}
+		if (q < e && (raw.charCodeAt(q) | 32) === 110 && digits <= 15) {
+			const aVal = digits > 0 ? sign * num : sign;
+			q++;
+			while (q < e) {
+				const wc = raw.charCodeAt(q);
+				if (wc === 32 || (wc >= 9 && wc <= 13)) q++;
+				else break;
+			}
+			if (q === e) return { a: aVal, b: 0 };
+			const sChar = raw.charCodeAt(q);
+			if (sChar === 43 || sChar === 45) {
+				const bSign = sChar === 45 ? -1 : 1;
+				q++;
+				while (q < e) {
+					const wc = raw.charCodeAt(q);
+					if (wc === 32 || (wc >= 9 && wc <= 13)) q++;
+					else break;
+				}
+				let bDigits = 0;
+				let bNum = 0;
+				while (q < e) {
+					const dc = raw.charCodeAt(q);
+					if (dc < 48 || dc > 57) break;
+					bNum = bNum * 10 + (dc - 48);
+					bDigits++;
+					q++;
+				}
+				if (q === e && bDigits > 0 && bDigits <= 15) {
+					return { a: aVal, b: bSign * bNum };
+				}
+			}
+		}
+	}
 	const s = (
 		WS_TEST_RE.test(raw) ? raw.replace(WS_GLOBAL_RE, '') : raw
 	).toLowerCase();
