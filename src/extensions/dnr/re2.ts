@@ -2201,7 +2201,18 @@ function prefilterResult(re: Re) {
 	const reqSet = new Set<string>();
 	for (let i = 0; i < rawClauses.length; i++) {
 		const raw = rawClauses[i];
-		const c = raw.length <= 1 ? raw : [...new Set(raw)];
+		let c: string[];
+		if (raw.length <= 1) {
+			c = raw;
+		} else if (raw.length <= 16) {
+			c = [];
+			for (let j = 0; j < raw.length; j++) {
+				const item = raw[j];
+				if (!c.includes(item)) c.push(item);
+			}
+		} else {
+			c = [...new Set(raw)];
+		}
 		cs[i] = c;
 		const term = c.length === 1 ? c[0] : common(c);
 		if (term) reqSet.add(term);

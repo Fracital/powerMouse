@@ -2045,9 +2045,19 @@ export class ExtensionRegistry {
 				'unsupported',
 				`${loaded.manifest.name} asks for no site access.`,
 			);
+		let sites: string[];
+		if (hosts.length <= 16) {
+			sites = [];
+			for (let i = 0; i < hosts.length; i++) {
+				const p = sitePattern(hosts[i]);
+				if (!sites.includes(p)) sites.push(p);
+			}
+		} else {
+			sites = [...new Set(hosts.map(sitePattern))];
+		}
 		const next: SiteAccess = {
 			withheld: true,
-			sites: [...new Set(hosts.map(sitePattern))],
+			sites,
 		};
 		loaded.siteAccess = next;
 		await extensionState.put(id, 'siteAccess', next);

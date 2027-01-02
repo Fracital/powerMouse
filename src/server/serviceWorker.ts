@@ -1789,10 +1789,12 @@ function handleMessage(event: ExtendableMessageEvent) {
 		if (!ready) return;
 		const real = ready.realURL(source);
 		if (real === source) return;
+		const targetRaw = ready.realURL(message.url);
+		if (!targetRaw || targetRaw.indexOf(':') === -1) return;
 		try {
 			// the page's view of the destination is the real URL (the inject's
 			// readback); a routed one is decoded to it
-			const target = new URL(ready.realURL(message.url));
+			const target = new URL(targetRaw);
 			if (target.protocol !== 'http:' && target.protocol !== 'https:') return;
 			const csp =
 				message.coopOnly !== true &&

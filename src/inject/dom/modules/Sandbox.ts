@@ -225,7 +225,9 @@ export default class SandboxModule extends Module<DocumentClient> {
 			const shown = (): URL | null => {
 				try {
 					const href = String(Reflect.apply(hrefGetter!, location, []));
-					return new URL(unrouteURL(client, href) ?? href);
+					const real = unrouteURL(client, href) ?? href;
+					if (!real || real.indexOf(':') === -1) return null;
+					return new URL(real);
 				} catch (error) {
 					return null;
 				}

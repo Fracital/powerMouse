@@ -130,10 +130,13 @@ function navigationTiming(client: DocumentClient, entry: object) {
 				const activation = global.navigation?.activation;
 				const before = activation?.from;
 				if (activation && before === null) foreign = true;
-				else if (before && typeof before.url === 'string')
+				else if (before && typeof before.url === 'string') {
+					const beforeReal = unrouteURL(client, before.url) ?? before.url;
 					foreign =
-						new URL(unrouteURL(client, before.url) ?? before.url).origin !==
-						client.origin;
+						!beforeReal ||
+						beforeReal.indexOf(':') === -1 ||
+						new URL(beforeReal).origin !== client.origin;
+				}
 			} catch (error) {
 				// no previous entry to read: as the browser has it
 			}

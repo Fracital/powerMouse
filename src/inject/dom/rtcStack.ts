@@ -36,6 +36,21 @@ import {
 import type { RtcContext } from './rtcLazy';
 import { isArray } from './rtcStackGlobals';
 
+function dedupStrings(items: string[]): string[] {
+	const len = items.length;
+	if (len === 0) return [];
+	if (len === 1) return [items[0]];
+	if (len <= 16) {
+		const out: string[] = [];
+		for (let i = 0; i < len; i++) {
+			const item = items[i];
+			if (!out.includes(item)) out.push(item);
+		}
+		return out;
+	}
+	return [...new Set(items)];
+}
+
 /*
  * WebRTC over wisp (docs/webrtc-over-wisp.md). The browser's own
  * RTCPeerConnection sends its packets itself, from the user's address, to
@@ -3702,7 +3717,7 @@ export default class WebRTCStack {
 								Reflect.apply(trackId!, track, []))
 							: uuid(),
 						byTrack: false,
-						rids: [...new Set(rids)],
+						rids: dedupStrings(rids),
 						// Chrome offers the layer extensions for these
 						layered:
 							kind === 'video' &&
