@@ -92,7 +92,22 @@ function scriptIn(
 ): [number, number, number] | undefined {
 	MARKUP_TEXTS.lastIndex = scans.get(client)?.get(which)?.[0] ?? 0;
 	for (let match; (match = MARKUP_TEXTS.exec(client.markupSoFar));) {
-		if (match[1]?.toLowerCase() !== 'script') continue;
+		const tag = match[1];
+		if (
+			tag === undefined ||
+			tag.length !== 6 ||
+			(tag !== 'script' &&
+				tag !== 'SCRIPT' &&
+				!(
+					(tag.charCodeAt(0) | 32) === 115 &&
+					(tag.charCodeAt(1) | 32) === 99 &&
+					(tag.charCodeAt(2) | 32) === 114 &&
+					(tag.charCodeAt(3) | 32) === 105 &&
+					(tag.charCodeAt(4) | 32) === 112 &&
+					(tag.charCodeAt(5) | 32) === 116
+				))
+		)
+			continue;
 		if (normalizeCR(match[3]) !== text) continue;
 		const at = match.index + match[1].length + match[2].length + 1;
 		return [at, ...lineOf(client, which, at, MARKUP_TEXTS.lastIndex)];
@@ -315,7 +330,11 @@ function decodeMarkupReferences(value: string): string {
 			}
 		} else {
 			const l0 = c0 | 32;
-			if (l0 === 108 && start + 1 < len && (value.charCodeAt(start + 1) | 32) === 116) {
+			if (
+				l0 === 108 &&
+				start + 1 < len &&
+				(value.charCodeAt(start + 1) | 32) === 116
+			) {
 				end = start + 2;
 				rep = '<';
 			} else if (
@@ -403,7 +422,7 @@ export function handlerPlace(
 		}
 		if (!tag[2]) continue;
 		ATTRIBUTE.lastIndex = 0;
-		for (let attr; (attr = ATTRIBUTE.exec(tag[2])); ) {
+		for (let attr; (attr = ATTRIBUTE.exec(tag[2]));) {
 			const attribute = attr[1]!;
 			if (
 				attribute !== targetName &&

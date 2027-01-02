@@ -539,14 +539,13 @@ export function obfuscateDomHooks(
 			Reflect.getPrototypeOf(el) !== metaProto
 		)
 			return false;
-		const k = (
+		const rawKey =
 			(Reflect.apply(nativeGetAttr, el, ['name']) as string | null) ||
 			(Reflect.apply(nativeGetAttr, el, ['property']) as string | null) ||
-			''
-		)
-			.trim()
-			.toLowerCase();
-		return SENSITIVE_META_KEYS[k] === 1;
+			'';
+		if (!rawKey) return false;
+		if (SENSITIVE_META_KEYS[rawKey] === 1) return true;
+		return SENSITIVE_META_KEYS[rawKey.trim().toLowerCase()] === 1;
 	};
 	const isJsonLdScript = (el: unknown): boolean => {
 		if (
@@ -559,7 +558,12 @@ export function obfuscateDomHooks(
 		const raw = Reflect.apply(nativeGetAttr, el, ['type']) as string | null;
 		if (!raw || raw.length < 19) return false;
 		if (raw === 'application/ld+json') return true;
-		return raw.trim().toLowerCase() === 'application/ld+json';
+		let s = 0;
+		let e = raw.length;
+		while (s < e && raw.charCodeAt(s) <= 32) s++;
+		while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+		if (e - s !== 19) return false;
+		return raw.slice(s, e).toLowerCase() === 'application/ld+json';
 	};
 	const encodeJsonLd = (raw: string): string => {
 		const trimmed = raw.trim();

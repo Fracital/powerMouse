@@ -11,9 +11,9 @@
 // client's members are what is left in the bundle: each says what it does
 // when the part cannot be had (it refuses, or a report is lost).
 import {
-	isBlobCopyDirective,
 	governing,
 	governsWorkerRequests,
+	isBlobCopyDirective,
 	trustedTypesRequired,
 	type Policy,
 	type WorkerPolicies,
@@ -775,9 +775,7 @@ export const policyChecks = {
 		const site = client.markupCopy ? violationSite(client) : callerSite(client);
 		if (!own && !frame)
 			try {
-				frame = window
-					? Reflect.apply(nativeFrameElement!, window, [])
-					: null;
+				frame = window ? Reflect.apply(nativeFrameElement!, window, []) : null;
 				if (frame?.ownerDocument !== client.global.document) frame = null;
 			} catch (error) {
 				// none
@@ -1056,7 +1054,14 @@ export const policyChecks = {
 					if (
 						s.length !== 6 ||
 						s.charCodeAt(0) !== 39 ||
-						(s !== "'none'" && s.toLowerCase() !== "'none'")
+						(s !== "'none'" &&
+							!(
+								(s.charCodeAt(1) | 32) === 110 &&
+								(s.charCodeAt(2) | 32) === 111 &&
+								(s.charCodeAt(3) | 32) === 110 &&
+								(s.charCodeAt(4) | 32) === 101 &&
+								s.charCodeAt(5) === 39
+							))
 					) {
 						allNone = false;
 						break;
@@ -1295,7 +1300,15 @@ export const policyChecks = {
 		const tag = element.localName;
 		const directive =
 			tag === 'script' ||
-			(tag && tag.length === 6 && tag.toLowerCase() === 'script')
+			tag === 'SCRIPT' ||
+			(tag &&
+				tag.length === 6 &&
+				(tag.charCodeAt(0) | 32) === 115 &&
+				(tag.charCodeAt(1) | 32) === 99 &&
+				(tag.charCodeAt(2) | 32) === 114 &&
+				(tag.charCodeAt(3) | 32) === 105 &&
+				(tag.charCodeAt(4) | 32) === 112 &&
+				(tag.charCodeAt(5) | 32) === 116)
 				? 'script-src-elem'
 				: 'style-src-elem';
 		const policies = client.pagePolicies();

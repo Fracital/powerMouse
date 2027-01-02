@@ -207,7 +207,14 @@ function slotContainerPolicySlow(allow: string): string {
 				if (
 					part.length !== 6 ||
 					part.charCodeAt(0) !== 39 ||
-					(part !== "'none'" && part.toLowerCase() !== "'none'")
+					(part !== "'none'" &&
+						!(
+							(part.charCodeAt(1) | 32) === 110 &&
+							(part.charCodeAt(2) | 32) === 111 &&
+							(part.charCodeAt(3) | 32) === 110 &&
+							(part.charCodeAt(4) | 32) === 101 &&
+							part.charCodeAt(5) === 39
+						))
 				) {
 					none = false;
 					break;
@@ -238,7 +245,14 @@ function slotContainerPolicySlow(allow: string): string {
 				if (
 					part.length !== 6 ||
 					part.charCodeAt(0) !== 39 ||
-					(part !== "'none'" && part.toLowerCase() !== "'none'")
+					(part !== "'none'" &&
+						!(
+							(part.charCodeAt(1) | 32) === 110 &&
+							(part.charCodeAt(2) | 32) === 111 &&
+							(part.charCodeAt(3) | 32) === 110 &&
+							(part.charCodeAt(4) | 32) === 101 &&
+							part.charCodeAt(5) === 39
+						))
 				) {
 					none = false;
 					break;
@@ -297,7 +311,14 @@ function slotContainerPolicySlow(allow: string): string {
 				if (
 					part.length !== 6 ||
 					part.charCodeAt(0) !== 39 ||
-					(part !== "'none'" && part.toLowerCase() !== "'none'")
+					(part !== "'none'" &&
+						!(
+							(part.charCodeAt(1) | 32) === 110 &&
+							(part.charCodeAt(2) | 32) === 111 &&
+							(part.charCodeAt(3) | 32) === 110 &&
+							(part.charCodeAt(4) | 32) === 101 &&
+							part.charCodeAt(5) === 39
+						))
 				) {
 					none = false;
 					break;
