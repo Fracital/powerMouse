@@ -1348,14 +1348,25 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					if ((relFlags & 1) === 0 && (relFlags & 2) !== 0) {
 						const rawAs = element.getAttribute('as');
 						if (rawAs) {
-							as =
-								rawAs === 'style' ||
-								rawAs === 'script' ||
-								rawAs === 'image' ||
-								rawAs === 'font' ||
-								rawAs === 'fetch'
-									? rawAs
-									: rawAs.trim().toLowerCase();
+							switch (rawAs) {
+								case 'style':
+								case 'script':
+								case 'image':
+								case 'font':
+								case 'fetch':
+								case 'document':
+								case 'worker':
+								case 'audio':
+								case 'video':
+								case 'track':
+								case 'object':
+								case 'embed':
+									as = rawAs;
+									break;
+								default:
+									as = rawAs.trim().toLowerCase();
+									break;
+							}
 						}
 					}
 					const resource = pageURL(element.getAttribute('href')!);
@@ -1786,14 +1797,33 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					element.getAttribute('content') !== ''
 				) {
 					const rawEquiv = element.getAttribute('http-equiv');
-					if (!rawEquiv || rawEquiv.length < 7) return;
-					const equiv =
-						rawEquiv === 'refresh' ||
-						rawEquiv === 'content-security-policy' ||
-						rawEquiv === 'accept-ch' ||
-						rawEquiv === 'delegate-ch'
-							? rawEquiv
-							: rawEquiv.toLowerCase();
+					if (!rawEquiv) return;
+					const elen = rawEquiv.length;
+					if (elen !== 7 && elen !== 9 && elen !== 11 && elen !== 23) return;
+					let equiv: string;
+					switch (rawEquiv) {
+						case 'refresh':
+						case 'content-security-policy':
+						case 'accept-ch':
+						case 'delegate-ch':
+							equiv = rawEquiv;
+							break;
+						case 'Refresh':
+							equiv = 'refresh';
+							break;
+						case 'Content-Security-Policy':
+							equiv = 'content-security-policy';
+							break;
+						case 'Accept-CH':
+							equiv = 'accept-ch';
+							break;
+						case 'Delegate-CH':
+							equiv = 'delegate-ch';
+							break;
+						default:
+							equiv = rawEquiv.toLowerCase();
+							break;
+					}
 					switch (equiv) {
 						// the page's policy as the browser can apply it to the
 						// proxy's URLs (src/csp.ts); it applies when the meta is
