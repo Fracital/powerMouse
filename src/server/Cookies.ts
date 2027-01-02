@@ -828,9 +828,11 @@ function candidateDomains(host: string): string[] {
 	if (isIP(host)) return [host];
 	const lastDot = host.lastIndexOf('.');
 	if (lastDot === -1) return [host];
-	const out: string[] = [];
 	// skip the bare TLD (e.g. 'com') which RFC 6265 never stores cookies under
-	let pos = 0;
+	const firstDot = host.indexOf('.');
+	if (firstDot === lastDot) return [host];
+	const out: string[] = [host];
+	let pos = firstDot + 1;
 	while (pos <= lastDot) {
 		out.push(host.slice(pos));
 		pos = host.indexOf('.', pos) + 1;

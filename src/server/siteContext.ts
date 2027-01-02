@@ -29,10 +29,10 @@ export async function contextDeparture(
 	const hasHints = hasOwnKey(hints);
 	const upgradeInsecure = !!referrer && upgradesInsecure(undefined, referrer);
 	if (!hasHints && !upgradeInsecure) return undefined;
-	return {
-		...(hasHints ? { hints } : {}),
-		...(upgradeInsecure ? { upgradeInsecure } : {}),
-	};
+	const ctx: SiteContext = {};
+	if (hasHints) ctx.hints = hints;
+	if (upgradeInsecure) ctx.upgradeInsecure = upgradeInsecure;
+	return ctx;
 }
 
 /**
