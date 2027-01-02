@@ -590,7 +590,13 @@ fn quote(text: &str) -> String {
 			'\r' => out.push_str("\\r"),
 			'\u{2028}' => out.push_str("\\u2028"),
 			'\u{2029}' => out.push_str("\\u2029"),
-			c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+			c if (c as u32) < 0x20 => {
+				const HEX: &[u8; 16] = b"0123456789abcdef";
+				let b = c as u8;
+				out.push_str("\\u00");
+				out.push(HEX[(b >> 4) as usize] as char);
+				out.push(HEX[(b & 0x0f) as usize] as char);
+			}
 			c => out.push(c),
 		}
 	}
