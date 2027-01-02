@@ -2959,7 +2959,19 @@ export class ExtensionRegistry {
 			permissions?: string[];
 			origins?: string[];
 		};
-		const asked = [...(request.permissions ?? []), ...(request.origins ?? [])];
+		const perms = request.permissions;
+		const origs = request.origins;
+		const pLen = perms ? perms.length : 0;
+		const oLen = origs ? origs.length : 0;
+		let asked: string[];
+		if (pLen === 0 && oLen === 0) asked = [];
+		else if (oLen === 0) asked = perms!;
+		else if (pLen === 0) asked = origs!;
+		else {
+			asked = new Array<string>(pLen + oLen);
+			for (let i = 0; i < pLen; i++) asked[i] = perms![i];
+			for (let i = 0; i < oLen; i++) asked[pLen + i] = origs![i];
+		}
 		switch (call) {
 			case 'contains':
 				return asked.every(

@@ -4163,9 +4163,8 @@ export function installDirectShim(
 				const wrappedCbs = new WeakSet<Function>();
 				ceProto.define = function (...args: unknown[]) {
 					if (args.length > 0 && typeof args[0] === 'string') {
-						const next = [...args];
-						next[0] = obfuscateTagName(args[0], key);
-						const ctor = next[1] as
+						args[0] = obfuscateTagName(args[0], key);
+						const ctor = args[1] as
 							| (Function & {
 									observedAttributes?: unknown;
 									prototype?: { attributeChangedCallback?: unknown };
@@ -4244,7 +4243,7 @@ export function installDirectShim(
 								// ignore
 							}
 							try {
-								return Reflect.apply(origDefine, this, next);
+								return Reflect.apply(origDefine, this, args);
 							} finally {
 								if (swappedObs) {
 									try {
@@ -4263,7 +4262,7 @@ export function installDirectShim(
 								}
 							}
 						}
-						return Reflect.apply(origDefine, this, next);
+						return Reflect.apply(origDefine, this, args);
 					}
 					return Reflect.apply(origDefine, this, args);
 				};
@@ -4273,9 +4272,8 @@ export function installDirectShim(
 				if (typeof orig !== 'function') continue;
 				ceProto[m] = function (...args: unknown[]) {
 					if (args.length > 0 && typeof args[0] === 'string') {
-						const next = [...args];
-						next[0] = obfuscateTagName(args[0], key);
-						return Reflect.apply(orig, this, next);
+						args[0] = obfuscateTagName(args[0], key);
+						return Reflect.apply(orig, this, args);
 					}
 					return Reflect.apply(orig, this, args);
 				};

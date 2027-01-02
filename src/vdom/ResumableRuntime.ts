@@ -650,9 +650,9 @@ function normalizeSubresources(
 		}
 		return map;
 	}
-	const keys = Object.keys(input);
-	for (let i = 0; i < keys.length; i++) {
-		const url = keys[i];
+	const hasOwn = Object.prototype.hasOwnProperty;
+	for (const url in input) {
+		if (!hasOwn.call(input, url)) continue;
 		const rec = input[url];
 		if (typeof rec === 'string') {
 			map.set(url, rec);

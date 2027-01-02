@@ -501,17 +501,24 @@ export interface PickParts {
 /** The empty box's list: what to go back to, the sites visited most, and the other open tabs. Empty when there's nothing. */
 export function topPicks(parts: PickParts): Ranked {
 	const used = new Set<string>();
-	const take = (list: Suggestion[], n: number) => {
-		const out: Suggestion[] = [];
+	const takeInto = (out: Suggestion[], list: Suggestion[], n: number) => {
+		let count = 0;
 		for (const s of list) {
-			if (out.length >= n) break;
+			if (count >= n) break;
 			if (used.has(s.id)) continue;
 			used.add(s.id);
 			out.push(s);
+			count++;
 		}
+	};
+	const take = (list: Suggestion[], n: number) => {
+		const out: Suggestion[] = [];
+		takeInto(out, list, n);
 		return out;
 	};
-	const jump = [...take(parts.jump ?? [], 3), ...take(parts.recentSites, 2)];
+	const jump: Suggestion[] = [];
+	if (parts.jump) takeInto(jump, parts.jump, 3);
+	takeInto(jump, parts.recentSites, 2);
 	const top = take(parts.topSites, 4);
 	const tabs = take(parts.openTabs, 2);
 	const groups: SuggestionGroup[] = [];

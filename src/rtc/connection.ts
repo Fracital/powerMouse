@@ -1240,8 +1240,12 @@ export class Connection {
 			}
 			const share =
 				(this.#estimate - sounds * AUDIO_SHARE) / Math.max(1, videos.length);
-			for (const sender of videos) sender.setTarget(share);
-			const desired = videos.reduce((sum, sender) => sum + sender.desired, 0);
+			let desired = 0;
+			for (let i = 0; i < videos.length; i++) {
+				const sender = videos[i];
+				sender.setTarget(share);
+				desired += sender.desired;
+			}
 			const told = videos.length
 				? `${videos.length * MIN_BITRATE}/${desired}`
 				: '';

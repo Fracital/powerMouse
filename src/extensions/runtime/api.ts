@@ -1189,10 +1189,9 @@ export function tabsApi(ctx: Context) {
 				typeof a === 'number'
 					? [a, (b ?? {}) as Record<string, unknown>]
 					: [await active(), (a ?? {}) as Record<string, unknown>];
-			return ctx.hub('tabs.update', tabId, {
-				...copy(props),
-				...(typeof props.url === 'string' ? { url: resolve(props.url) } : {}),
-			});
+			const out = copy(props);
+			if (typeof props.url === 'string') out.url = resolve(props.url);
+			return ctx.hub('tabs.update', tabId, out);
 		}),
 		remove: m((ids: number | number[]) => ctx.hub('tabs.remove', ids), v),
 		reload: m(
