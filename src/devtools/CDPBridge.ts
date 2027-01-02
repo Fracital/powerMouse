@@ -832,7 +832,7 @@ export class CDPBridge {
 		if (this.disposed) return;
 		this.disposed = true;
 
-		for (const transport of Array.from(this.transports.keys())) {
+		for (const transport of this.transports.keys()) {
 			this.detachTransport(transport);
 		}
 		this.eventListeners.clear();
