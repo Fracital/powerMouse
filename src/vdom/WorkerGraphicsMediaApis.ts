@@ -3768,7 +3768,8 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 			if (!this._updating) return;
 			this._totalBytes += byteLength;
 			if (this._totalBytes > 0) {
-				const endSec = Math.max(0.1, this._totalBytes / 16000);
+				const endSec =
+					this.appendWindowStart + Math.max(0.1, this._totalBytes / 16000);
 				this._ranges = [[this.appendWindowStart, endSec]];
 			}
 			this._updating = false;
@@ -3843,6 +3844,12 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 	}
 
 	changeType(type: string): void {
+		if (this._updating) {
+			throw new VirtualDOMException(
+				'This SourceBuffer is still processing an earlier update.',
+				'InvalidStateError',
+			);
+		}
 		const raw = String(type);
 		if (!raw || !VirtualMediaSource.isTypeSupported(raw)) {
 			throw new VirtualDOMException(
