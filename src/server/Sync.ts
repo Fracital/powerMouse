@@ -388,8 +388,34 @@ export function registerXhr(
 		// the answer is read with document.cookie from a proxied frame, which in
 		// origin-isolation mode is a cross-site embed: the CookieStore default
 		// (Strict) is invisible there and every bridge call would time out
-		let answer = splitAnswer(id, encodeCookie(JSON.stringify(response)));
-		if (answer.length > ANSWER_COOKIES && 'init' in response) {
+		const rawResp: unknown = response;
+		let serialized: string;
+		if (rawResp === null) {
+			serialized = 'null';
+		} else if (rawResp === true) {
+			serialized = 'true';
+		} else if (rawResp === false) {
+			serialized = 'false';
+		} else if (typeof rawResp === 'string') {
+			let plain = true;
+			for (let i = 0; i < rawResp.length; i++) {
+				const c = rawResp.charCodeAt(i);
+				if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff)) {
+					plain = false;
+					break;
+				}
+			}
+			serialized = plain ? `"${rawResp}"` : JSON.stringify(rawResp);
+		} else {
+			serialized = JSON.stringify(response);
+		}
+		let answer = splitAnswer(id, encodeCookie(serialized));
+		if (
+			answer.length > ANSWER_COOKIES &&
+			response !== null &&
+			typeof response === 'object' &&
+			'init' in response
+		) {
 			const { text, base64, ...head } = response;
 			const body = (text ?? base64)!;
 			putExpiring(kept, keptTimers, id, body, MAX_KEPT);

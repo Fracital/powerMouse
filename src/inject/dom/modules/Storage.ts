@@ -434,6 +434,33 @@ export default class StorageModule extends Module<DocumentClient> {
 			}
 			return value;
 		};
+		const isPlainJsonString = (s: string): boolean => {
+			for (let i = 0; i < s.length; i++) {
+				const c = s.charCodeAt(i);
+				if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+					return false;
+			}
+			return true;
+		};
+		const jsonArgs = (args: unknown[]): string => {
+			const len = args.length;
+			if (len === 0) return '[]';
+			const a = args[0];
+			if (len === 1 && typeof a === 'string' && isPlainJsonString(a)) {
+				return `["${a}"]`;
+			}
+			const b = args[1];
+			if (
+				len === 2 &&
+				typeof a === 'string' &&
+				typeof b === 'string' &&
+				isPlainJsonString(a) &&
+				isPlainJsonString(b)
+			) {
+				return `["${a}","${b}"]`;
+			}
+			return JSON.stringify(args);
+		};
 		const post = (
 			directory: string,
 			operation: Record<string, string>,
@@ -441,6 +468,7 @@ export default class StorageModule extends Module<DocumentClient> {
 		) => {
 			let query = '';
 			for (const name in operation) {
+				if (!Object.hasOwn(operation, name)) continue;
 				query += query ? '&' : '?';
 				query += `${encodeUriSafe(name)}=${encodeUriSafe(operation[name])}`;
 			}
@@ -448,7 +476,7 @@ export default class StorageModule extends Module<DocumentClient> {
 			return fetch(url, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify(args),
+				body: jsonArgs(args),
 			}).then((response) => {
 				if (!response.ok)
 					throw new Error(
@@ -525,7 +553,7 @@ export default class StorageModule extends Module<DocumentClient> {
 			query +=
 				(query ? '&' : '?') +
 				'args=' +
-				encodeURIComponent(client.codec.encode(JSON.stringify(args)));
+				encodeURIComponent(client.codec.encode(jsonArgs(args)));
 			if (beaconInURL(routeOf(directory).href + query)) {
 				const timer = nativeSetTimeout(
 					() => shadow.beacons.get(seq)?.(true),

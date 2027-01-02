@@ -118,45 +118,62 @@ const PAGE_RESPONSE_INIT: ResponseInit = {
 	},
 };
 
+const HTML_ESCAPE_RE = /[&<>"']/g;
+const LITERAL_ESCAPE_RE = /[<>&\u2028\u2029]/g;
+
 function escapeHTML(text: string): string {
-	let last = 0;
-	let out = '';
-	const len = text.length;
-	for (let i = 0; i < len; i++) {
-		const c = text.charCodeAt(i);
-		let ent: string;
-		if (c === 38) ent = '&amp;';
-		else if (c === 60) ent = '&lt;';
-		else if (c === 62) ent = '&gt;';
-		else if (c === 34) ent = '&quot;';
-		else if (c === 39) ent = '&#39;';
-		else continue;
-		out += text.slice(last, i) + ent;
-		last = i + 1;
+	if (
+		text.indexOf('&') === -1 &&
+		text.indexOf('<') === -1 &&
+		text.indexOf('>') === -1 &&
+		text.indexOf('"') === -1 &&
+		text.indexOf("'") === -1
+	) {
+		return text;
 	}
-	return last === 0 ? text : out + text.slice(last);
+	return text.replace(HTML_ESCAPE_RE, (ch) => {
+		switch (ch) {
+			case '&':
+				return '&amp;';
+			case '<':
+				return '&lt;';
+			case '>':
+				return '&gt;';
+			case '"':
+				return '&quot;';
+			default:
+				return '&#39;';
+		}
+	});
 }
 
 /** a value in the page's script: nothing in it ends the script element */
 function literal(value: unknown): string {
 	const raw = JSON.stringify(value);
 	if (raw === undefined) return 'undefined';
-	let last = 0;
-	let out = '';
-	const len = raw.length;
-	for (let i = 0; i < len; i++) {
-		const c = raw.charCodeAt(i);
-		let esc: string;
-		if (c === 60) esc = '\\u003c';
-		else if (c === 62) esc = '\\u003e';
-		else if (c === 38) esc = '\\u0026';
-		else if (c === 0x2028) esc = '\\u2028';
-		else if (c === 0x2029) esc = '\\u2029';
-		else continue;
-		out += raw.slice(last, i) + esc;
-		last = i + 1;
+	if (
+		raw.indexOf('<') === -1 &&
+		raw.indexOf('>') === -1 &&
+		raw.indexOf('&') === -1 &&
+		raw.indexOf('\u2028') === -1 &&
+		raw.indexOf('\u2029') === -1
+	) {
+		return raw;
 	}
-	return last === 0 ? raw : out + raw.slice(last);
+	return raw.replace(LITERAL_ESCAPE_RE, (ch) => {
+		switch (ch) {
+			case '<':
+				return '\\u003c';
+			case '>':
+				return '\\u003e';
+			case '&':
+				return '\\u0026';
+			case '\u2028':
+				return '\\u2028';
+			default:
+				return '\\u2029';
+		}
+	});
 }
 
 function token(): string {
