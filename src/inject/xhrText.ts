@@ -13,6 +13,8 @@ const decodeBytes = Function.prototype.call.bind(
 ) as (decoder: TextDecoder, input: BufferSource) => string;
 let utf8: TextDecoder | undefined;
 const utf8Decoder = () => (utf8 ??= new NativeTextDecoder('utf-8'));
+let latin1: TextDecoder | undefined;
+const latin1Decoder = () => (latin1 ??= new NativeTextDecoder('latin1'));
 
 export interface MimeType {
 	essence: string;
@@ -133,15 +135,25 @@ const XML_DECLARATION =
 	/^<\?xml\s+version\s*=\s*(["'])[^"']*\1\s+encoding\s*=\s*(["'])([A-Za-z][\w.-]*)\2/;
 
 /** the encoding an XML declaration at the start of `view` names, or null */
-function declaredEncoding(view: Uint8Array): string | null {
-	if (view.length < 5 || view[0] !== 0x3c || view[1] !== 0x3f) return null;
-	let head = '';
+function declaredEncoding(view: Uint8Array<ArrayBuffer>): string | null {
+	if (
+		view.length < 5 ||
+		view[0] !== 0x3c ||
+		view[1] !== 0x3f ||
+		view[2] !== 0x78 ||
+		view[3] !== 0x6d ||
+		view[4] !== 0x6c
+	)
+		return null;
 	const limit = view.length < 1024 ? view.length : 1024;
-	for (let i = 0; i < limit; i++) {
-		const b = view[i];
-		head += String.fromCharCode(b);
-		if (b === 0x3e && i > 0 && view[i - 1] === 0x3f) break;
+	let end = limit;
+	for (let i = 5; i < limit - 1; i++) {
+		if (view[i] === 0x3f && view[i + 1] === 0x3e) {
+			end = i + 2;
+			break;
+		}
 	}
+	const head = decodeBytes(latin1Decoder(), view.subarray(0, end));
 	return XML_DECLARATION.exec(head)?.[3] ?? null;
 }
 
