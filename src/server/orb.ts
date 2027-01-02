@@ -92,6 +92,23 @@ type Kind = 'html' | 'xml' | 'json' | 'plain' | 'other';
 function essence(headers: Headers): string {
 	const raw = headers.get('content-type');
 	if (!raw) return '';
+	switch (raw) {
+		case 'text/html':
+		case 'text/plain':
+		case 'text/css':
+		case 'text/javascript':
+		case 'application/javascript':
+		case 'application/json':
+		case 'application/octet-stream':
+		case 'image/png':
+		case 'image/jpeg':
+		case 'image/webp':
+		case 'image/gif':
+		case 'image/svg+xml':
+		case 'text/xml':
+		case 'application/xml':
+			return raw;
+	}
 	const semi = raw.indexOf(';');
 	let end = semi < 0 ? raw.length : semi;
 	let start = 0;
@@ -149,6 +166,7 @@ export function orbByHeaders(
 	const kind = kindOf(type);
 	const listed = kind === 'html' || kind === 'xml' || kind === 'json';
 	if (status === 206 && listed) return 'block';
+	if (!listed && kind !== 'plain') return 'sniff';
 	const xcto = headers.get('x-content-type-options');
 	let nosniff = false;
 	if (xcto) {
@@ -160,8 +178,7 @@ export function orbByHeaders(
 				'nosniff';
 		}
 	}
-	if (nosniff && (listed || kind === 'plain')) return 'block';
-	return 'sniff';
+	return nosniff ? 'block' : 'sniff';
 }
 
 /** an image, a sound or a video, by its first bytes */
