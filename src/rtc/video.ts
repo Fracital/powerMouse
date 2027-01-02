@@ -145,8 +145,21 @@ export function videoCodec(payload: Payload): string | null {
 			return null;
 		}
 		case 'H264': {
-			const id = (parameters['profile-level-id'] ?? '42001f').toLowerCase();
-			return /^[0-9a-f]{6}$/.test(id) ? `avc1.${id}` : null;
+			const raw = parameters['profile-level-id'];
+			if (raw === undefined) return 'avc1.42001f';
+			if (raw.length !== 6) return null;
+			let needsLower = false;
+			for (let i = 0; i < 6; i++) {
+				const c = raw.charCodeAt(i);
+				if (c >= 48 && c <= 57) continue;
+				if (c >= 97 && c <= 102) continue;
+				if (c >= 65 && c <= 70) {
+					needsLower = true;
+					continue;
+				}
+				return null;
+			}
+			return `avc1.${needsLower ? raw.toLowerCase() : raw}`;
 		}
 		case 'H265':
 		case 'HEVC': {
