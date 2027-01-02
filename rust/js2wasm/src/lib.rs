@@ -49950,4 +49950,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave6290_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x628a_628a;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 113) + 1;
+			let b = (next() % 107) + 1;
+			let programs = [
+				format!("function cf6290_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 6 === 2) s += k; else continue; }} return s + {a}; }} cf6290_{i}({b});"),
+				format!("function cl6290_{i}(x = {a}) {{ let g = (y) => x * 5 + y - {b}; return g(3); }} cl6290_{i}();"),
+				format!("function tb6290_{i}() {{ let u = new Uint32Array([{a}, {b}]); try {{ if ({a} > 50) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb6290_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad6290_{i}() {{ let {{ m0 = {a} = {{ m0: {b} /* trunc")
+				} else {
+					format!("function ds6290_{i}() {{ let {{ m0, n0 }} = {{ m0: {a}, n0: {b} }}; let [p, q] = [m0 + 8, n0 + 9]; return p + q; }} ds6290_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w6290_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
