@@ -1342,8 +1342,11 @@ mod tests {
             .decrypt(Oaep::new::<Sha256>(), &B64_STD.decode(enc_b64).unwrap())
             .unwrap();
         let proof = B64_URL.encode(Sha256::digest(&dec));
-        conn.send_text(&format!("{{\"op\":\"nonce_proof\",\"proof\":\"{proof}\"}}"))
-            .unwrap();
+        let mut msg = String::with_capacity(proof.len() + 31);
+        msg.push_str("{\"op\":\"nonce_proof\",\"proof\":\"");
+        msg.push_str(&proof);
+        msg.push_str("\"}");
+        conn.send_text(&msg).unwrap();
         let pending = conn.recv_frame(deadline).unwrap();
         let fp = json_extract_str(&String::from_utf8_lossy(&pending.payload), "fingerprint")
             .unwrap();

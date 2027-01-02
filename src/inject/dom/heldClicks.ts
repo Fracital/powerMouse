@@ -74,6 +74,7 @@ export function heldClicks(client: DocumentClient): HeldClicks {
 						typeof that === 'object' &&
 						that !== null &&
 						ours.has(that as Event) &&
+						(that as Event).cancelable &&
 						!args[0]
 					)
 						cancelledByPage.add(that as Event);

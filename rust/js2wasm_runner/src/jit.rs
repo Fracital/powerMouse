@@ -591,7 +591,14 @@ pub fn compile_into_jit_with_opts(
 		let ft = wasm
 			.types
 			.get(type_idx as usize)
-			.ok_or_else(|| format!("func {i} bad type idx {type_idx}"))?;
+			.ok_or_else(|| {
+				let mut msg = String::with_capacity(49);
+				msg.push_str("func ");
+				crate::push_u64_dec(&mut msg, i as u64);
+				msg.push_str(" bad type idx ");
+				crate::push_u64_dec(&mut msg, type_idx as u64);
+				msg
+			})?;
 		let sig = build_signature(&jit, ft);
 		let mut sym_buf = [0u8; 28];
 		let sym = fmt_wasm_fn_sym(&mut sym_buf, i);
@@ -894,7 +901,13 @@ pub fn compile_single_lazy_func_bounded(
 	let n_imports = wasm.imports.len();
 	let n_bodies = wasm.bodies.len();
 	if root_local_idx >= n_bodies {
-		return Err(format!("lazy local_idx {root_local_idx} out of range ({n_bodies})"));
+		let mut msg = String::with_capacity(71);
+		msg.push_str("lazy local_idx ");
+		crate::push_u64_dec(&mut msg, root_local_idx as u64);
+		msg.push_str(" out of range (");
+		crate::push_u64_dec(&mut msg, n_bodies as u64);
+		msg.push(')');
+		return Err(msg);
 	}
 	if !lazy.eager_ptrs[root_local_idx].is_null() {
 		return Ok(lazy.eager_ptrs[root_local_idx]);

@@ -678,7 +678,10 @@ impl HttpFetcher {
     ) -> Result<FetchResponse, FetchError> {
         let scheme = url.scheme();
         if scheme != "http" && scheme != "https" {
-            return Err(FetchError::InvalidUrl(format!("unsupported scheme {scheme}")));
+            let mut msg = String::with_capacity(19 + scheme.len());
+            msg.push_str("unsupported scheme ");
+            msg.push_str(scheme);
+            return Err(FetchError::InvalidUrl(msg));
         }
         let host = url
             .host_str()
@@ -1058,7 +1061,12 @@ fn read_http1_response_inner<R: Read>(
         let status: u16 = status_parts
             .next()
             .and_then(|s| s.parse().ok())
-            .ok_or_else(|| FetchError::ProtocolError(format!("bad status line: {status_line}")))?;
+            .ok_or_else(|| {
+                let mut msg = String::with_capacity(17 + status_line.len());
+                msg.push_str("bad status line: ");
+                msg.push_str(&status_line);
+                FetchError::ProtocolError(msg)
+            })?;
 
         let mut headers = Vec::new();
         let mut content_type = String::new();
@@ -1288,7 +1296,12 @@ fn read_chunked_body<R: BufRead>(
         }
         let hex = trimmed.split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(hex, 16)
-            .map_err(|_| FetchError::ProtocolError(format!("bad chunk len: {hex}")))?;
+            .map_err(|_| {
+                let mut msg = String::with_capacity(15 + hex.len());
+                msg.push_str("bad chunk len: ");
+                msg.push_str(hex);
+                FetchError::ProtocolError(msg)
+            })?;
         if chunk_len == 0 {
             // Drain optional trailer headers and final CRLF so keep-alive connections stay aligned.
             for _ in 0..=MAX_TRAILER_LINES {
