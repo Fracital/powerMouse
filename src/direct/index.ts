@@ -602,7 +602,21 @@ function normalizeHeaders(
 			continue;
 		}
 		const lower = k.toLowerCase();
-		headers[lower] = Array.isArray(val) ? val.join(', ') : val;
+		let joined: string;
+		if (Array.isArray(val)) {
+			const vLen = val.length;
+			if (vLen === 0) {
+				joined = '';
+			} else if (vLen === 1) {
+				joined = val[0]!;
+			} else {
+				joined = val[0]!;
+				for (let i = 1; i < vLen; i++) joined += `, ${val[i]!}`;
+			}
+		} else {
+			joined = val;
+		}
+		headers[lower] = joined;
 	}
 	return { headers, setCookies };
 }

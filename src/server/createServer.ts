@@ -365,7 +365,12 @@ keepCacheSecretWith(async (secret) =>
 );
 
 const CODECS: ConfigCodec[] = ['generic', 'xor', 'aes', 'base64', 'siv'];
-const CODEC_SET = new Set<string>(CODECS);
+const isCodec = (c: string): boolean =>
+	c === 'generic' ||
+	c === 'xor' ||
+	c === 'aes' ||
+	c === 'base64' ||
+	c === 'siv';
 
 /** what the worker remembers about an address: `controller:<address>` rows */
 interface AddressRecord {
@@ -411,7 +416,7 @@ export async function addressCodec(
 		'consts',
 		`controller:${directory}`,
 	);
-	return record && CODEC_SET.has(record.codec) ? record.codec : undefined;
+	return record && isCodec(record.codec) ? record.codec : undefined;
 }
 
 /** a slot's config: the origin of its hub's controller (SitesConfig.home) */

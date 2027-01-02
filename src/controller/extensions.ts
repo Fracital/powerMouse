@@ -3425,7 +3425,7 @@ function pageUrlMatches(
 	const text = (key: string) =>
 		typeof filter[key] === 'string' ? String(filter[key]) : null;
 	const checks: [string, (value: string) => boolean][] = [
-		['hostContains', (value) => `.${host}`.includes(value)],
+		['hostContains', (value) => `.${host}`.includes(value.toLowerCase())],
 		['hostEquals', (value) => host === value.toLowerCase()],
 		['hostPrefix', (value) => host.startsWith(value.toLowerCase())],
 		['hostSuffix', (value) => `.${host}`.endsWith(value.toLowerCase())],
