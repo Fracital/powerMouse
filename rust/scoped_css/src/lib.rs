@@ -27200,4 +27200,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4027_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4027_4027;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4027:focus-visible { aspect-ratio: 16 / 9; accent-color: var(--ac-4027, teal); }",
+            "@media (prefers-reduced-motion: reduce) { .b4027 { border-image: url(\"https://cdn.example/4027.png\") 10; } }",
+            "@keyframes kf4027 { 0% { translate: 0 0; } 100% { translate: 10px 2rem; } }",
+            "@layer components { .c4027::backdrop { content: \"\\0430\\29c0\"; } }",
+            "/* unclosed comment 4027",
+            ".eof4027 { background: url('eof4027",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4027-{i} {{ inset-block: 42.7rem;")
+            } else {
+                format!("{r1} {r2} .w4027-{i} {{ font-optical-sizing: auto; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
