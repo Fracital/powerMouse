@@ -369,6 +369,8 @@ function siteOf(
 ): 'same-origin' | 'same-site' | 'cross-site' {
 	if (!initiator || !url) return 'cross-site';
 	if (isCanonicalSameOrigin(initiator, url)) return 'same-origin';
+	if (initiator.indexOf(':') === -1 || url.indexOf(':') === -1)
+		return 'cross-site';
 	try {
 		const from = new URL(initiator);
 		const to = new URL(url);

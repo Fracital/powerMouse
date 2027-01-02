@@ -656,6 +656,7 @@ export function registerPermissionRoute(
 			if (!body || typeof body !== 'object' || Array.isArray(body))
 				return refused();
 			site = String(body.site);
+			if (!site || site.indexOf(':') === -1) return refused();
 			const url = new URL(site);
 			if (
 				(url.protocol !== 'http:' && url.protocol !== 'https:') ||

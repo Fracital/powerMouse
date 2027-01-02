@@ -44,10 +44,14 @@ export function windowURL(url: string): URL | null {
 	for (let i = 0; i < readerList.length; i++) {
 		const found = readerList[i](url);
 		if (found === undefined) continue;
-		try {
-			real = found === null ? null : new URL(found);
-		} catch (error) {
+		if (found === null || found.indexOf(':') === -1) {
 			real = null;
+		} else {
+			try {
+				real = new URL(found);
+			} catch (error) {
+				real = null;
+			}
 		}
 		break;
 	}

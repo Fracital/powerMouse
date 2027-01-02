@@ -203,6 +203,7 @@ function isExtensionIdLower(id: string): boolean {
 export function webStoreId(source: string): string | null {
 	const text = source.trim();
 	if (isExtensionIdLower(text)) return text;
+	if (!text || text.indexOf(':') === -1) return null;
 	let url: URL;
 	try {
 		url = new URL(text);

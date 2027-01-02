@@ -1079,6 +1079,47 @@ export class ExtensionRegistry {
 				rules: (await files.text(record.id, path)) ?? '',
 			});
 		}
+		// (site access withholds its hosts but the sites it keeps: their
+		// rules wait for a click, the activeTabGranted hook)
+		const state = (await extensionState.get(record.id, 'dnr')) as
+			| DnrExtension['state']
+			| undefined;
+		if (loaded.siteAccess.withheld) {
+			const withheldHostPermissions: string[] = [];
+			for (const pattern of granted) {
+				if (isHostPattern(pattern)) withheldHostPermissions.push(pattern);
+			}
+			const hostPermissions: string[] = [];
+			for (let i = 0; i < loaded.siteAccess.sites.length; i++) {
+				const site = siteAsPattern(loaded.siteAccess.sites[i]);
+				for (let j = 0; j < withheldHostPermissions.length; j++) {
+					if (patternWithin(site, withheldHostPermissions[j])) {
+						hostPermissions.push(site);
+						break;
+					}
+				}
+			}
+			return {
+				id: record.id,
+				installTime: record.installedAt,
+				extensionBase: `${extensionOrigin(record.id)}/`,
+				rulesets,
+				permissions: {
+					declarativeNetRequest: granted.has('declarativeNetRequest'),
+					declarativeNetRequestFeedback: granted.has(
+						'declarativeNetRequestFeedback',
+					),
+					activeTab: granted.has('activeTab'),
+				},
+				hostPermissions,
+				withheldHostPermissions,
+				state,
+			};
+		}
+		const hostPermissions: string[] = [];
+		for (const pattern of granted) {
+			if (isHostPattern(pattern)) hostPermissions.push(pattern);
+		}
 		return {
 			id: record.id,
 			installTime: record.installedAt,
@@ -1091,35 +1132,8 @@ export class ExtensionRegistry {
 				),
 				activeTab: granted.has('activeTab'),
 			},
-			// (site access withholds its hosts but the sites it keeps: their
-			// rules wait for a click, the activeTabGranted hook)
-			...(loaded.siteAccess.withheld
-				? (() => {
-						const withheldHostPermissions: string[] = [];
-						for (const pattern of granted) {
-							if (isHostPattern(pattern)) withheldHostPermissions.push(pattern);
-						}
-						const hostPermissions: string[] = [];
-						for (let i = 0; i < loaded.siteAccess.sites.length; i++) {
-							const site = siteAsPattern(loaded.siteAccess.sites[i]);
-							for (let j = 0; j < withheldHostPermissions.length; j++) {
-								if (patternWithin(site, withheldHostPermissions[j])) {
-									hostPermissions.push(site);
-									break;
-								}
-							}
-						}
-						return { hostPermissions, withheldHostPermissions };
-					})()
-				: (() => {
-						const hostPermissions: string[] = [];
-						for (const pattern of granted) {
-							if (isHostPattern(pattern)) hostPermissions.push(pattern);
-						}
-						return { hostPermissions };
-					})()),
-			state: (await extensionState.get(record.id, 'dnr')) as
-				DnrExtension['state'] | undefined,
+			hostPermissions,
+			state,
 		};
 	}
 

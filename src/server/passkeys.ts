@@ -387,6 +387,7 @@ function ownAppId(
 	origin: URL,
 	domainOf: (host: string) => string | null,
 ): boolean {
+	if (!appid || appid.indexOf(':') === -1) return false;
 	try {
 		const url = new URL(appid);
 		if (url.protocol !== 'https:') return false;
@@ -412,6 +413,7 @@ export async function passkeyCeremony(
 	transport: ProxyTransport,
 	userAgent?: string,
 ): Promise<PasskeyCeremony | PasskeyReply> {
+	if (!real || real.indexOf(':') === -1) return NOT_ALLOWED;
 	let origin: URL;
 	try {
 		origin = new URL(real);

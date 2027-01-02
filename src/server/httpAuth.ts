@@ -116,6 +116,7 @@ export function requestIdentity(
 				rawTarget.startsWith('http://') &&
 				rawTarget.endsWith(tail);
 			if (!schemeMatches) {
+				if (!rawTarget || rawTarget.indexOf(':') === -1) return null;
 				let target: URL;
 				try {
 					target = new URL(rawTarget);

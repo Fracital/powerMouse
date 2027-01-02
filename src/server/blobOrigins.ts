@@ -185,11 +185,17 @@ function parseOriginURL(origin: string): URL | null {
 	const cached = parsedOrigins.get(origin);
 	if (cached !== undefined) return cached;
 	let parsed: URL | null;
-	try {
+	if (origin === 'null') {
 		// an opaque origin (a data: document's): a URL whose origin is "null"
-		parsed = origin === 'null' ? new URL('data:,') : new URL(origin);
-	} catch (error) {
+		parsed = new URL('data:,');
+	} else if (!origin || origin.indexOf(':') === -1) {
 		parsed = null;
+	} else {
+		try {
+			parsed = new URL(origin);
+		} catch (error) {
+			parsed = null;
+		}
 	}
 	if (parsedOrigins.size >= MAX_PARSED_ORIGINS) {
 		let drop = Math.max(1, MAX_PARSED_ORIGINS >> 3);
