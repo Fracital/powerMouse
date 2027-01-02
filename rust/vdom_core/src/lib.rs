@@ -46921,6 +46921,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6544_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6544_6544;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><h4>w6544</h4><audio controls><source src=\"a.ogg\" type=\"audio/ogg\"></audio></article>",
+			"<div data-e=\"&#xDCE4;&#xDD54;&#xDFFF;&#x110154;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00fb}\u{260b}\u{1f33a}\"></div>",
+			"<template shadowrootmode=\"closed\"><slot name=\"s6544\"></slot></template><dialog open><p>44</p></dialog>",
+			"<svg><defs><clipPath id=\"c6544\"/></defs><foreignObject><math><mi>q</mi></math></foreignObject></svg>",
+			"<script>const i=\"</script><style></style>\";</script><style>audio{content:\"</style>\"}</style>",
+			"<textarea><q>raw6544</q></textarea><title>t6544</title><xmp><img alt=\"x6544\"></xmp>",
+			"<input value=\"open&#x27",
+			"</audio",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
