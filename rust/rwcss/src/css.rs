@@ -598,10 +598,27 @@ pub(crate) fn find(source: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 	if from > source.len() {
 		return None;
 	}
-	source[from..]
-		.windows(needle.len())
-		.position(|window| window == needle)
-		.map(|at| at + from)
+	if needle.is_empty() {
+		return Some(from);
+	}
+	let nlen = needle.len();
+	let hay = &source[from..];
+	if nlen > hay.len() {
+		return None;
+	}
+	let first = needle[0];
+	let rest = &needle[1..];
+	let mut pos = 0;
+	let limit = hay.len() - nlen;
+	while pos <= limit {
+		let off = hay[pos..=limit].iter().position(|&b| b == first)?;
+		let idx = pos + off;
+		if &hay[idx + 1..idx + nlen] == rest {
+			return Some(from + idx);
+		}
+		pos = idx + 1;
+	}
+	None
 }
 
 /// What a piece must hold for the rewriter to change anything in it: a
