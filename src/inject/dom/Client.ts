@@ -2711,12 +2711,19 @@ export default class DocumentClient extends Client {
 	override compile(parameters: string[], source: string): Function | null {
 		if (this.scriptFacts.evaluates) return super.compile(parameters, source);
 		const nonce = this.scriptNonce;
+		let paramList = '';
+		if (nonce !== null && parameters.length) {
+			paramList = parameters[0];
+			for (let i = 1; i < parameters.length; i++) {
+				paramList += ',' + parameters[i];
+			}
+		}
 		const made =
 			nonce === null
 				? null
 				: libraryFactoryFromScript(
 						this.global.document,
-						`${COMPILED}=function(${parameters.join(',')}){${source}\n};`,
+						`${COMPILED}=function(${paramList}){${source}\n};`,
 						nonce,
 						COMPILED,
 					);

@@ -111,7 +111,9 @@ function resolvePath(base: string, path: string): string {
 		pushFrom(base);
 		pushFrom(path);
 	}
-	return `/${parts.join('/')}`;
+	let out = '';
+	for (let i = 0; i < parts.length; i++) out += '/' + parts[i];
+	return out || '/';
 }
 
 /** the native `name` of an object's prototype chain (a prototype not hooked yet is as the browser made it) */

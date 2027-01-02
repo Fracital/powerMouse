@@ -4513,11 +4513,11 @@ function genericForward(
 					origin: corsOrigin!,
 					'user-agent': requestHeaders.get('user-agent') ?? '',
 				});
-				if (unsafe.length)
-					preflightHeaders.set(
-						'access-control-request-headers',
-						unsafe.length === 1 ? unsafe[0] : unsafe.join(','),
-					);
+				if (unsafe.length) {
+					let reqHdrs = unsafe[0];
+					for (let i = 1; i < unsafe.length; i++) reqHdrs += ',' + unsafe[i];
+					preflightHeaders.set('access-control-request-headers', reqHdrs);
+				}
 				for (const name of ['accept-language', 'referer'])
 					if (requestHeaders.has(name))
 						preflightHeaders.set(name, requestHeaders.get(name)!);
@@ -6267,11 +6267,11 @@ function genericForward(
 		// a new document tells no other of the change: the windows hear of it
 		// before the navigation is answered (src/server/Cookies.ts changesTold)
 		if (outcomes.length && navigation) await changesTold(CHANGE_TOLD_MS);
-		if (jarHosts.length && !redirect)
-			responseHeaders.append(
-				'server-timing',
-				`${JAR_MARKER};desc="${jarHosts.join(' ')}"`,
-			);
+		if (jarHosts.length && !redirect) {
+			let desc = jarHosts[0];
+			for (let i = 1; i < jarHosts.length; i++) desc += ' ' + jarHosts[i];
+			responseHeaders.append('server-timing', `${JAR_MARKER};desc="${desc}"`);
+		}
 
 		// A frame's navigation the site redirects to another origin: the frame
 		// gets a fresh browsing context for it (src/freshFrame.ts), which asks
@@ -6934,12 +6934,11 @@ function recentOutputKey(
 	}
 	const opaque = request.headers.has(OPAQUE_HEADER) ? 'opaque' : '';
 	const unsafe = unsafeHeaderNames(request.headers, notPagesHeader);
-	const unsafeKey =
-		unsafe.length === 0
-			? ''
-			: unsafe.length === 1
-				? unsafe[0]
-				: unsafe.join(',');
+	let unsafeKey = '';
+	if (unsafe.length) {
+		unsafeKey = unsafe[0];
+		for (let i = 1; i < unsafe.length; i++) unsafeKey += ',' + unsafe[i];
+	}
 	return `${context.clientId}\u0000${targetUrl}\u0000${request.destination}\u0000${request.mode}\u0000${request.credentials}\u0000${opaque}\u0000${unsafeKey}`;
 }
 

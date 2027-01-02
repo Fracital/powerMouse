@@ -384,7 +384,10 @@ function logScriptRefusal(
 	const lead =
 		item.lead ?? (attr ? 'Executing inline event handler' : undefined);
 	const { name, sources } = governed;
-	const directive = sources.length ? `${name} ${sources.join(' ')}` : name;
+	let directive = name;
+	if (sources.length) {
+		for (let i = 0; i < sources.length; i++) directive += ' ' + sources[i];
+	}
 	const enforced = policy.disposition === 'enforce';
 	const action = enforced
 		? ' The action has been blocked.'
@@ -1203,8 +1206,13 @@ export const policyChecks = {
 				site,
 			);
 			// the first enforced policy that refuses it names the thrown error
-			if (policy.disposition === 'enforce' && directive === null)
-				directive = `${governed.name} ${governed.sources.join(' ')}`;
+			if (policy.disposition === 'enforce' && directive === null) {
+				let d = governed.name;
+				for (let i = 0; i < governed.sources.length; i++) {
+					d += ' ' + governed.sources[i];
+				}
+				directive = d;
+			}
 		}
 		if (directive === null) return null;
 		if (kind === 'timer') return { error: null };

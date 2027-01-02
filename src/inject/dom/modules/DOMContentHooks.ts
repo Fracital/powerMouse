@@ -258,7 +258,8 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			hiddenMutation(() => {
 				const texts = textChildren(style);
 				const pages = texts.map(pageOf);
-				const page = pages.join('');
+				let page = '';
+				for (let i = 0; i < pages.length; i++) page += pages[i];
 				const routed = /@import[^;{}]*\0/i.test(`${pages.join('\0')}\0`)
 					? client.prepareStyleText(page)
 					: null;

@@ -131,7 +131,8 @@ export default class WriteStream {
 		const tail = state?.tail ?? '';
 		this.reset(document);
 		if (chunks?.length) {
-			const combined = chunks.join('');
+			let combined = chunks[0];
+			for (let i = 1; i < chunks.length; i++) combined += chunks[i];
 			const found = this.#prelude(combined, true);
 			if (found && found !== 'more') {
 				const restState: WriteState = { tail: '', stack: [], script: null };
@@ -173,7 +174,10 @@ export default class WriteStream {
 					return '';
 				}
 				state.preludeTail = undefined;
-				const combined = state.preludeChunks.join('');
+				let combined = state.preludeChunks[0];
+				for (let i = 1; i < state.preludeChunks.length; i++) {
+					combined += state.preludeChunks[i];
+				}
 				const found = this.#prelude(combined, false);
 				if (found === 'more') {
 					state.preludeChunks = [combined];

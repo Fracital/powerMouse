@@ -152,7 +152,12 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 	// `*` lets any document the frame shows have it, as natively; the
 	// others the document of the frame's src: `'src'` is its real one
 	if (granted) kept.push(frame.pool || allowlist.includes('*') ? '*' : "'src'");
-	const directive = `${FOCUS_FEATURE} ${kept.length ? kept.join(' ') : "'none'"}`;
+	let keptStr = "'none'";
+	if (kept.length) {
+		keptStr = kept[0];
+		for (let i = 1; i < kept.length; i++) keptStr += ' ' + kept[i];
+	}
+	const directive = `${FOCUS_FEATURE} ${keptStr}`;
 	const directives = base.split(';');
 	const featLen = FOCUS_FEATURE.length;
 	let at = -1;

@@ -477,6 +477,9 @@ export function browserBytes(
 	}
 	if (newDisposition !== null)
 		headers.set('content-disposition', newDisposition);
-	if (sent !== null)
-		headers.append('server-timing', `${BYTES_MARKER};desc="${sent.join(' ')}"`);
+	if (sent !== null) {
+		let desc = sent.length ? sent[0] : '';
+		for (let i = 1; i < sent.length; i++) desc += ' ' + sent[i];
+		headers.append('server-timing', `${BYTES_MARKER};desc="${desc}"`);
+	}
 }

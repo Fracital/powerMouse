@@ -4040,7 +4040,9 @@ export default class WebRTCStack {
 				if (connection !== -1)
 					out[connection] = `c=IN IP${family === 6 ? 6 : 4} ${address}`;
 			}
-			return out.join('\r\n');
+			let joined = out.length ? out[0] : '';
+			for (let i = 1; i < out.length; i++) joined += '\r\n' + out[i];
+			return joined;
 		};
 		const setSignaling = (state: PeerState, next: RTCSignalingState) => {
 			if (state.closed || state.signalingState === next) return;

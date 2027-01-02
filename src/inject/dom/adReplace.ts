@@ -525,7 +525,10 @@ export function createAdReplace(
 		const list = [...selectors];
 		const out: string[] = [];
 		for (let i = 0; i < list.length; i += SELECTOR_BATCH) {
-			out.push(list.slice(i, i + SELECTOR_BATCH).join(','));
+			const end = Math.min(i + SELECTOR_BATCH, list.length);
+			let chunk = list[i]!;
+			for (let j = i + 1; j < end; j++) chunk += ',' + list[j]!;
+			out.push(chunk);
 		}
 		cachedChunks = out;
 		return out;

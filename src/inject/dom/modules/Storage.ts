@@ -605,7 +605,11 @@ export default class StorageModule extends Module<DocumentClient> {
 						break;
 					}
 				} while (have < length);
-				if (!torn) return parts.join('');
+				if (!torn) {
+					let out = parts[0];
+					for (let i = 1; i < parts.length; i++) out += parts[i];
+					return out;
+				}
 				// another document wrote between two parts: read it again, and
 				// after a few tries in one answer, which a value that fits takes
 				if (attempt >= 4)
