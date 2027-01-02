@@ -8823,15 +8823,20 @@ export class ViewportHost {
 					sheet.replaceSync(css);
 				}
 			}
-			const orderedIds = Array.from(this.sheets.keys()).sort((a, b) => {
-				if (a === b) return 0;
-				// Host reset sheet (0) always comes first; cosmetic sheets (< 0) last.
-				if (a === 0) return -1;
-				if (b === 0) return 1;
-				if (a < 0 && b >= 0) return 1;
-				if (b < 0 && a >= 0) return -1;
-				return a - b;
-			});
+			const orderedIds =
+				this.sheets.size === 0
+					? []
+					: this.sheets.size === 1
+						? [this.sheets.keys().next().value as number]
+						: Array.from(this.sheets.keys()).sort((a, b) => {
+								if (a === b) return 0;
+								// Host reset sheet (0) always comes first; cosmetic sheets (< 0) last.
+								if (a === 0) return -1;
+								if (b === 0) return 1;
+								if (a < 0 && b >= 0) return 1;
+								if (b < 0 && a >= 0) return -1;
+								return a - b;
+							});
 			const constructed: CSSStyleSheet[] = [];
 			for (const id of orderedIds) {
 				const sheet = this.constructedSheets.get(id);

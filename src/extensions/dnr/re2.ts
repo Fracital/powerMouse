@@ -1870,18 +1870,21 @@ function flattenedSize(prog: Prog): number {
 		return ip.op === INop;
 	});
 	// MarkDominator, from the greatest root to the least
-	const sorted = [...rootmap.keys()].sort((a, b) => a - b);
-	for (let i = sorted.length - 1; i > 0; i--) {
-		const root = sorted[i];
-		if (root === prog.startUnanchored || root === prog.start) continue;
-		const reach = flood(
-			root,
-			(id, ip) =>
-				!(id !== root && rootmap.has(id)) &&
-				(ip.op === IAlt || ip.op === IAltMatch || ip.op === INop),
-		);
-		for (const id of reach)
-			for (const pred of preds.get(id) ?? []) if (!reach.has(pred)) addRoot(id);
+	if (rootmap.size > 1) {
+		const sorted = [...rootmap.keys()].sort((a, b) => a - b);
+		for (let i = sorted.length - 1; i > 0; i--) {
+			const root = sorted[i];
+			if (root === prog.startUnanchored || root === prog.start) continue;
+			const reach = flood(
+				root,
+				(id, ip) =>
+					!(id !== root && rootmap.has(id)) &&
+					(ip.op === IAlt || ip.op === IAltMatch || ip.op === INop),
+			);
+			for (const id of reach)
+				for (const pred of preds.get(id) ?? [])
+					if (!reach.has(pred)) addRoot(id);
+		}
 	}
 	// EmitList: count what each list holds
 	let size = 0;
