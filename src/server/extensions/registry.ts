@@ -1240,16 +1240,19 @@ export class ExtensionRegistry {
 				default_title: text(action.default_title),
 			};
 		}
-		const granted = new Set(
-			theme
-				? []
-				: [
-						...(raw.permissions ?? []),
-						...(raw.host_permissions ?? []),
-						...(((await extensionState.get(record.id, 'granted')) as
-							string[] | undefined) ?? []),
-					],
-		);
+		const granted = new Set<string>();
+		if (!theme) {
+			if (raw.permissions)
+				for (let i = 0; i < raw.permissions.length; i++)
+					granted.add(raw.permissions[i]);
+			if (raw.host_permissions)
+				for (let i = 0; i < raw.host_permissions.length; i++)
+					granted.add(raw.host_permissions[i]);
+			const stored = (await extensionState.get(record.id, 'granted')) as
+				| string[]
+				| undefined;
+			if (stored) for (let i = 0; i < stored.length; i++) granted.add(stored[i]);
+		}
 		// MV2's host permissions sit in `permissions`
 		const mv3 = Number(raw.manifest_version) >= 3;
 		const blocking =

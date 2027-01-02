@@ -1131,7 +1131,7 @@ export class SiteHub {
 						token: this.#token,
 						top: host.top,
 						framesUp: host.framesUp,
-						origins: [...this.#slots.origins],
+						origins: this.#slots.origins.slice(),
 						slots: this.#slots.origins.length,
 						controller,
 						...(passkeys ? { passkeys } : {}),

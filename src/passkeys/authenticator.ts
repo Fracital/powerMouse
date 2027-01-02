@@ -731,15 +731,13 @@ export function runCeremony(
 				cose,
 			]),
 			// the credBlob extension's output (CTAP 2.1, 12.2): said when kept
-			credBlob ? new Map([['credBlob', true]]) : undefined,
+			credBlob ? new Map<string, CBORValue>().set('credBlob', true) : undefined,
 		);
-		const attestationObject = encodeCBOR(
-			new Map<string, CBORValue>([
-				['fmt', 'none'],
-				['attStmt', new Map<string, CBORValue>()],
-				['authData', authData],
-			]),
-		);
+		const attMap = new Map<string, CBORValue>();
+		attMap.set('fmt', 'none');
+		attMap.set('attStmt', new Map<string, CBORValue>());
+		attMap.set('authData', authData);
+		const attestationObject = encodeCBOR(attMap);
 		const results = await prfResults(credential, verified, options.prf?.eval);
 		return {
 			attestation: {
@@ -828,7 +826,9 @@ export function runCeremony(
 			UP | (verified ? UV : 0),
 			undefined,
 			// getCredBlob's output (CTAP 2.1, 12.2): the blob, empty without one
-			credBlob ? new Map([['credBlob', new Uint8Array(credBlob)]]) : undefined,
+			credBlob
+				? new Map<string, CBORValue>().set('credBlob', new Uint8Array(credBlob))
+				: undefined,
 		);
 		const signature = await signWith(
 			chosen,

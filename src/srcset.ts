@@ -82,9 +82,9 @@ export function stringifySrcset(
 ): string {
 	let out = '';
 	for (let i = 0; i < definitions.length; i++) {
-		if (i > 0) out += ', ';
 		const definition = definitions[i];
 		if (!definition.url) continue;
+		if (out) out += ', ';
 		out += definition.url;
 		if (definition.width !== undefined) out += ` ${definition.width}w`;
 		if (definition.height !== undefined) out += ` ${definition.height}h`;

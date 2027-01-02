@@ -337,7 +337,9 @@ function graph(client: DocumentClient) {
 	const load = async (url: string): Promise<string> => {
 		const copy = copies.get(url);
 		if (copy) return copy;
-		return copyGraph(null, new Map([['', url]]), url);
+		const initial = new Map<string, string>();
+		initial.set('', url);
+		return copyGraph(null, initial, url);
 	};
 	return {
 		load,
