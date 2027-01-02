@@ -1273,8 +1273,18 @@ export class ExtensionHub {
 
 	/** a document's id as webNavigation gives it (32 upper-case hex digits) */
 	static documentId(client: string): string {
-		const raw =
-			client.indexOf('-') === -1 ? client : client.replace(/-/g, '');
+		let raw = client;
+		let dash = client.indexOf('-');
+		if (dash !== -1) {
+			let buf = '';
+			let last = 0;
+			while (dash !== -1) {
+				buf += client.slice(last, dash);
+				last = dash + 1;
+				dash = client.indexOf('-', last);
+			}
+			raw = buf + client.slice(last);
+		}
 		if (raw.length === 32) {
 			const hex = raw.toUpperCase();
 			let valid = true;

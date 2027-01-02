@@ -11632,9 +11632,27 @@ export class VirtualDocument extends VirtualNode {
 				prevSpace = false;
 			}
 		}
-		const trimmed =
-			lo === 0 && hi === raw.length ? raw : raw.slice(lo, hi);
-		return dirty ? trimmed.replace(/[\t\n\f\r ]+/g, ' ') : trimmed;
+		if (!dirty) return lo === 0 && hi === raw.length ? raw : raw.slice(lo, hi);
+		let out = '';
+		let start = lo;
+		let i = lo;
+		while (i < hi) {
+			const c = raw.charCodeAt(i);
+			if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
+				out += raw.slice(start, i) + ' ';
+				i++;
+				while (i < hi) {
+					const c2 = raw.charCodeAt(i);
+					if (c2 === 32 || c2 === 9 || c2 === 10 || c2 === 12 || c2 === 13)
+						i++;
+					else break;
+				}
+				start = i;
+			} else {
+				i++;
+			}
+		}
+		return start < hi ? out + raw.slice(start, hi) : out;
 	}
 
 	set title(value: string) {
@@ -15842,15 +15860,26 @@ function isParseHeadTag(tag: string): boolean {
 	);
 }
 
+function normalizeCrLf(raw: string): string {
+	let idx = raw.indexOf('\r');
+	if (idx === -1) return raw;
+	const len = raw.length;
+	let out = '';
+	let last = 0;
+	while (idx !== -1) {
+		out += raw.slice(last, idx) + '\n';
+		last = idx + 1 < len && raw.charCodeAt(idx + 1) === 10 ? idx + 2 : idx + 1;
+		idx = raw.indexOf('\r', last);
+	}
+	return out + raw.slice(last);
+}
+
 export function parseHTMLDocument(
 	html: string,
 	url = 'about:blank',
 ): VirtualDocument {
 	const doc = new VirtualDocument({ url });
-	const normalized =
-		typeof html === 'string' && html.indexOf('\r') !== -1
-			? html.replace(/\r\n?/g, '\n')
-			: html;
+	const normalized = typeof html === 'string' ? normalizeCrLf(html) : html;
 	parseHTMLDocumentInto(normalized, doc);
 	return doc;
 }

@@ -583,7 +583,18 @@ function spliceUrlPatches(
 				: fn(p.rawUrl, baseUrl);
 			safe = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
 		}
-		let escaped = safe.indexOf('"') >= 0 ? safe.replace(/"/g, '\\"') : safe;
+		let escaped = safe;
+		let dqIdx = safe.indexOf('"');
+		if (dqIdx !== -1) {
+			let buf = '';
+			let last = 0;
+			while (dqIdx !== -1) {
+				buf += safe.slice(last, dqIdx) + '\\"';
+				last = dqIdx + 1;
+				dqIdx = safe.indexOf('"', last);
+			}
+			escaped = buf + safe.slice(last);
+		}
 		if (escaped.indexOf('</') >= 0) {
 			escaped = escaped.replace(CLOSING_STYLE_RE, '<\\/style');
 		}

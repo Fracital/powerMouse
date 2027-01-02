@@ -4563,7 +4563,16 @@ function rewriteRelativeCssUrls(cssText: string, baseUrl: string): string {
 				return match;
 			}
 			const abs = resolveUrlAgainst(raw, baseUrl);
-			return `url("${abs.includes('"') ? abs.replace(/"/g, '\\"') : abs}")`;
+			let dqIdx = abs.indexOf('"');
+			if (dqIdx === -1) return `url("${abs}")`;
+			let esc = '';
+			let last = 0;
+			while (dqIdx !== -1) {
+				esc += abs.slice(last, dqIdx) + '\\"';
+				last = dqIdx + 1;
+				dqIdx = abs.indexOf('"', last);
+			}
+			return `url("${esc}${abs.slice(last)}")`;
 		},
 	);
 }

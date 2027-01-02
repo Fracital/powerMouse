@@ -12158,9 +12158,12 @@ export function installWorkerDomGlobals(
 					}
 				}
 				const attr = this.getAttribute('width');
-				if (attr !== null && attr.trim() !== '') {
-					const n = Number(attr.trim());
-					if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+				if (attr !== null) {
+					const trimmed = attr.trim();
+					if (trimmed !== '') {
+						const n = Number(trimmed);
+						if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+					}
 				}
 				return (this as unknown as { naturalWidth: number }).naturalWidth;
 			},
@@ -12181,9 +12184,12 @@ export function installWorkerDomGlobals(
 					}
 				}
 				const attr = this.getAttribute('height');
-				if (attr !== null && attr.trim() !== '') {
-					const n = Number(attr.trim());
-					if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+				if (attr !== null) {
+					const trimmed = attr.trim();
+					if (trimmed !== '') {
+						const n = Number(trimmed);
+						if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+					}
 				}
 				return (this as unknown as { naturalHeight: number }).naturalHeight;
 			},

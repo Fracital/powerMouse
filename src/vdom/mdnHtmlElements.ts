@@ -177,14 +177,49 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
 	return parsed;
 }
 
+function isCrossOriginWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function normalizeCrLf(raw: string): string {
+	let idx = raw.indexOf('\r');
+	if (idx === -1) return raw;
+	const len = raw.length;
+	let out = '';
+	let last = 0;
+	while (idx !== -1) {
+		out += raw.slice(last, idx) + '\n';
+		last = idx + 1 < len && raw.charCodeAt(idx + 1) === 10 ? idx + 2 : idx + 1;
+		idx = raw.indexOf('\r', last);
+	}
+	return out + raw.slice(last);
+}
+
 function normalizeCrossOrigin(raw: string | null): string | null {
 	if (raw === null) return null;
 	if (raw === '' || raw === 'anonymous') return 'anonymous';
 	if (raw === 'use-credentials') return 'use-credentials';
-	if (raw.length < 15) return 'anonymous';
-	const lower = raw.trim().toLowerCase();
-	if (lower === 'use-credentials') return 'use-credentials';
-	return 'anonymous';
+	let s = 0;
+	let e = raw.length;
+	if (e < 15) return 'anonymous';
+	while (s < e && isCrossOriginWs(raw.charCodeAt(s))) s++;
+	while (e > s && isCrossOriginWs(raw.charCodeAt(e - 1))) e--;
+	if (e - s !== 15 || (raw.charCodeAt(s) | 32) !== 117) return 'anonymous';
+	return raw.slice(s, e).toLowerCase() === 'use-credentials'
+		? 'use-credentials'
+		: 'anonymous';
 }
 
 function isReferrerPolicy(value: string): boolean {
@@ -724,7 +759,18 @@ export function serializeFormSubmission(
 			const boundary = `----StompFormBoundary${FORM_BOUNDARY_NONCE}${(++formBoundarySeq).toString(36)}`;
 			let body = '';
 			for (const [k, v] of entries) {
-				const safeName = k.indexOf('"') === -1 ? k : k.replace(/"/g, '%22');
+				let safeName = k;
+				let dqIdx = k.indexOf('"');
+				if (dqIdx !== -1) {
+					let buf = '';
+					let last = 0;
+					while (dqIdx !== -1) {
+						buf += k.slice(last, dqIdx) + '%22';
+						last = dqIdx + 1;
+						dqIdx = k.indexOf('"', last);
+					}
+					safeName = buf + k.slice(last);
+				}
 				body += `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"\r\n\r\n${v}\r\n`;
 			}
 			body += `--${boundary}--\r\n`;
@@ -5285,12 +5331,12 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 
 	get value(): string {
 		const raw = this._dirtyValue ? this._value : this.defaultValue;
-		return raw.indexOf('\r') >= 0 ? raw.replace(/\r\n?/g, '\n') : raw;
+		return normalizeCrLf(raw);
 	}
 
 	set value(val: string) {
 		const raw = val === null ? '' : String(val);
-		const next = raw.indexOf('\r') >= 0 ? raw.replace(/\r\n?/g, '\n') : raw;
+		const next = normalizeCrLf(raw);
 		this._dirtyValue = true;
 		this._value = next;
 		const len = next.length;
