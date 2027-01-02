@@ -4091,11 +4091,13 @@ function rewriteImportClause(
 		if (pairs.length === 0) {
 			return `await __import(${specLit});`;
 		}
-		const destruct = pairs
-			.map((p) =>
-				p.imported === p.local ? p.local : `${p.imported}: ${p.local}`,
-			)
-			.join(', ');
+		let destruct = '';
+		for (let i = 0; i < pairs.length; i++) {
+			const p = pairs[i];
+			const part =
+				p.imported === p.local ? p.local : `${p.imported}: ${p.local}`;
+			destruct = i === 0 ? part : `${destruct}, ${part}`;
+		}
 		return `const { ${destruct} } = await __import(${specLit});`;
 	}
 	// import def, * as ns from 'spec' (including minified import def,*as ns from'spec')
@@ -4111,11 +4113,13 @@ function rewriteImportClause(
 		if (pairs.length === 0) {
 			return `const ${defAndNamed[1]} = (await __import(${specLit})).default;`;
 		}
-		const destruct = pairs
-			.map((p) =>
-				p.imported === p.local ? p.local : `${p.imported}: ${p.local}`,
-			)
-			.join(', ');
+		let destruct = '';
+		for (let i = 0; i < pairs.length; i++) {
+			const p = pairs[i];
+			const part =
+				p.imported === p.local ? p.local : `${p.imported}: ${p.local}`;
+			destruct = i === 0 ? part : `${destruct}, ${part}`;
+		}
 		return `const ${tmpVar} = await __import(${specLit}); const ${defAndNamed[1]} = ${tmpVar}.default; const { ${destruct} } = ${tmpVar};`;
 	}
 	// import def from 'spec'

@@ -1201,7 +1201,7 @@ class TsxTransformer {
 		}
 
 		this.pos = endParen;
-		return `(${params.join(', ')})`;
+		return `(${joinCommaSpace(params)})`;
 	}
 
 	private mergeUsage(other: TsxTransformer): void {
@@ -2798,7 +2798,7 @@ class TsxTransformer {
 		let pending: string[] = [];
 		const flushPending = (): void => {
 			if (pending.length > 0) {
-				args.push(`{ ${pending.join(', ')} }`);
+				args.push(`{ ${joinCommaSpace(pending)} }`);
 				pending = [];
 			}
 		};
@@ -2816,7 +2816,7 @@ class TsxTransformer {
 		}
 		flushPending();
 
-		return `Object.assign(${args.join(', ')})`;
+		return `Object.assign(${joinCommaSpace(args)})`;
 	}
 
 	private emitJsxCall(
@@ -2854,7 +2854,7 @@ class TsxTransformer {
 			if (children.length === 0) {
 				return `${this.pragma}(${tagExpr}, ${propsExpr})`;
 			}
-			return `${this.pragma}(${tagExpr}, ${propsExpr}, ${children.join(', ')})`;
+			return `${this.pragma}(${tagExpr}, ${propsExpr}, ${joinCommaSpace(children)})`;
 		}
 
 		// Automatic or automatic-dev runtime: extract static `key` prop if not overridden by later spread.
@@ -2888,7 +2888,7 @@ class TsxTransformer {
 		if (children.length === 1) {
 			extraProps.push({ name: 'children', value: children[0] });
 		} else if (children.length > 1) {
-			extraProps.push({ name: 'children', value: `[${children.join(', ')}]` });
+			extraProps.push({ name: 'children', value: `[${joinCommaSpace(children)}]` });
 		}
 
 		const propsExpr = this.buildPropsExpression(
@@ -3057,7 +3057,7 @@ function instrumentFastRefresh(
 			const sigVar = `_s${sigIndex++}$`;
 			const customHooksArg =
 				comp.customHooks.length > 0
-					? `, function () { return [${comp.customHooks.join(', ')}]; }`
+					? `, function () { return [${joinCommaSpace(comp.customHooks)}]; }`
 					: '';
 			footerLines.push(
 				`if (typeof $RefreshSig$ === 'function') { var ${sigVar} = $RefreshSig$(); ${sigVar}(${comp.name}, ${JSON.stringify(comp.signature)}, false${customHooksArg}); }`,
@@ -3073,6 +3073,15 @@ function instrumentFastRefresh(
 		registeredComponents,
 		hookSignatures,
 	};
+}
+
+function joinCommaSpace(arr: readonly string[]): string {
+	const len = arr.length;
+	if (len === 0) return '';
+	if (len === 1) return arr[0];
+	let out = arr[0];
+	for (let i = 1; i < len; i++) out += ', ' + arr[i];
+	return out;
 }
 
 function findMatchingBrace(src: string, openPos: number): number {
@@ -3200,7 +3209,7 @@ export function transformReactTsx(
 				specifiers.push(`Fragment as ${fragmentHelper}`);
 			}
 			if (specifiers.length > 0) {
-				importPrefix = `import { ${specifiers.join(', ')} } from ${JSON.stringify(`${importSource}/jsx-dev-runtime`)};\n`;
+				importPrefix = `import { ${joinCommaSpace(specifiers)} } from ${JSON.stringify(`${importSource}/jsx-dev-runtime`)};\n`;
 			}
 		} else {
 			if (transformer.usedJsx) {
@@ -3213,7 +3222,7 @@ export function transformReactTsx(
 				specifiers.push(`Fragment as ${fragmentHelper}`);
 			}
 			if (specifiers.length > 0) {
-				importPrefix = `import { ${specifiers.join(', ')} } from ${JSON.stringify(`${importSource}/jsx-runtime`)};\n`;
+				importPrefix = `import { ${joinCommaSpace(specifiers)} } from ${JSON.stringify(`${importSource}/jsx-runtime`)};\n`;
 			}
 		}
 	}

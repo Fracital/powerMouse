@@ -2949,15 +2949,14 @@ export class VirtualCookieStore extends VirtualEventTarget {
 		const domain = opts.domain;
 		const expires = opts.expires;
 		const sameSite = opts.sameSite;
-		const parts = [`${name}=${val}`];
-		parts.push(`Path=${path}`);
+		let header = `${name}=${val}; Path=${path}`;
 		if (domain) {
-			parts.push(`Domain=${domain}`);
+			header += `; Domain=${domain}`;
 		}
 		if (expires !== undefined && expires !== null) {
 			const ts = expires instanceof Date ? expires.getTime() : Number(expires);
 			if (Number.isFinite(ts) && Math.abs(ts) <= 8.64e15) {
-				parts.push(`Expires=${new Date(ts).toUTCString()}`);
+				header += `; Expires=${new Date(ts).toUTCString()}`;
 			}
 		}
 		if (sameSite) {
@@ -2979,13 +2978,13 @@ export class VirtualCookieStore extends VirtualEventTarget {
 				default:
 					cap = raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
 			}
-			parts.push(`SameSite=${cap}`);
+			header += `; SameSite=${cap}`;
 		}
 		if (this.#url.protocol === 'https:') {
-			parts.push('Secure');
+			header += '; Secure';
 		}
 
-		this.#jar.setCookie(parts.join('; '), this.#url, false);
+		this.#jar.setCookie(header, this.#url, false);
 
 		const updated = await this.get(name);
 		if (updated) {
@@ -3005,13 +3004,12 @@ export class VirtualCookieStore extends VirtualEventTarget {
 				: nameOrOptions;
 		const name = String(opts.name);
 		const existing = await this.get(name);
-		const parts = [`${name}=`, 'Max-Age=0'];
-		parts.push(`Path=${opts.path ?? existing?.path ?? '/'}`);
+		let header = `${name}=; Max-Age=0; Path=${opts.path ?? existing?.path ?? '/'}`;
 		const dom = opts.domain ?? existing?.domain;
 		if (dom) {
-			parts.push(`Domain=${dom}`);
+			header += `; Domain=${dom}`;
 		}
-		this.#jar.setCookie(parts.join('; '), this.#url, false);
+		this.#jar.setCookie(header, this.#url, false);
 
 		if (existing) {
 			this.dispatchEvent(
