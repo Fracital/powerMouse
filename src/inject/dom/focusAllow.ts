@@ -123,7 +123,15 @@ function matches(
 		}
 		if (target === null) return false;
 		if (token.includes('*') || token.includes('[')) continue;
-		if ((c0 | 32) === 98 && token.toLowerCase().startsWith('blob:')) continue;
+		if (
+			(c0 | 32) === 98 &&
+			token.length >= 5 &&
+			(token.charCodeAt(1) | 32) === 108 &&
+			(token.charCodeAt(2) | 32) === 111 &&
+			(token.charCodeAt(3) | 32) === 98 &&
+			token.charCodeAt(4) === 58
+		)
+			continue;
 		const fast = fastCanonicalOrigin(token);
 		if (fast !== null) {
 			if (fast === target) return true;

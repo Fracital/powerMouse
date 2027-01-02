@@ -1154,19 +1154,24 @@ fn install_bridge<'js>(
                 return "[]".into();
             };
             let a = attrs.borrow();
-            let mut out = String::from("[");
+            let cap: usize = 2 + a
+                .iter()
+                .map(|at| at.name.local.len() + at.value.len() + 8)
+                .sum::<usize>();
+            let mut out = Vec::with_capacity(cap);
+            out.push(b'[');
             for (idx, at) in a.iter().enumerate() {
                 if idx > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
-                out.push('[');
-                out.push_str(&js_escape_json_str(&at.name.local));
-                out.push(',');
-                out.push_str(&js_escape_json_str(&at.value));
-                out.push(']');
+                out.push(b'[');
+                json_str(&mut out, &at.name.local);
+                out.push(b',');
+                json_str(&mut out, &at.value);
+                out.push(b']');
             }
-            out.push(']');
-            out
+            out.push(b']');
+            String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
         });
     }
     {
@@ -2554,17 +2559,22 @@ const DOM_SHIM_JS: &str = r##"(function() {
 })();"##;
 
 fn map_to_json(entries: &[(String, String)]) -> String {
-    let mut out = String::from("{");
+    let cap: usize = 2 + entries
+        .iter()
+        .map(|(k, v)| k.len() + v.len() + 6)
+        .sum::<usize>();
+    let mut out = Vec::with_capacity(cap);
+    out.push(b'{');
     for (i, (k, v)) in entries.iter().enumerate() {
         if i > 0 {
-            out.push(',');
+            out.push(b',');
         }
-        out.push_str(&js_escape_json_str(k));
-        out.push(':');
-        out.push_str(&js_escape_json_str(v));
+        json_str(&mut out, k);
+        out.push(b':');
+        json_str(&mut out, v);
     }
-    out.push('}');
-    out
+    out.push(b'}');
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Run Tier 1 (`rquickjs`) SSR execution over an HTML document + bundled CSS/images/JS,
