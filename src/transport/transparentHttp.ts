@@ -1493,6 +1493,7 @@ export default class TransparentHttpTransport implements ProxyTransport {
 			stream.errorSeen = true;
 			stream.ended = true;
 			stream.abortCleanup?.();
+			this.#streams.delete(stream.id);
 			const err = new Error(
 				`transparent HTTP error ${status}: ${message || 'upstream error'}`,
 			);

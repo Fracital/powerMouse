@@ -716,6 +716,8 @@ export class Context {
 				const fast = fastCanonicalOrigin(this.url);
 				if (fast !== null) {
 					this.#senderOrigin = fast;
+				} else if (!this.url || this.url.indexOf(':') === -1) {
+					this.#senderOrigin = 'null';
 				} else {
 					try {
 						this.#senderOrigin = new URL(this.url).origin;

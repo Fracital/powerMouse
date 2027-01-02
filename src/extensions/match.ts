@@ -97,6 +97,7 @@ function bare(url: string): string | null {
 		if (n <= 65535 && n !== (candidate.charCodeAt(4) === 115 ? 443 : 80))
 			return candidate;
 	}
+	if (!url || url.indexOf(':') === -1) return null;
 	try {
 		const parsed = new URL(url);
 		return `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}`;
