@@ -919,6 +919,71 @@ function originOf(url: string): string {
 
 const dialogEncoder = new TextEncoder();
 
+function encodeDialogAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return dialogEncoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return dialogEncoder.encode(text);
+}
+
+function writeAsciiOrEncodeInto(
+	text: string,
+	payload: Uint8Array,
+	exactFit: boolean,
+): number {
+	const len = text.length;
+	const cap = payload.byteLength;
+	if (exactFit && len > cap) return -1;
+	const limit = exactFit ? len : Math.min(len, cap);
+	for (let i = 0; i < limit; i++) {
+		const c = text.charCodeAt(i);
+		if (c >= 0x80) {
+			const res = dialogEncoder.encodeInto(text, payload);
+			if (exactFit && res.read !== len) return -1;
+			return res.written;
+		}
+		payload[i] = c;
+	}
+	return limit;
+}
+
+const SHADOW_COOKIE_DATE_CACHE_MAX = 256;
+const shadowCookieDateCache = new Map<string, number>();
+
+function isExplicitUtcDate(raw: string): boolean {
+	const len = raw.length;
+	if (len < 10 || len > 64) return false;
+	const c1 = raw.charCodeAt(len - 1) | 32;
+	if (c1 === 122) return true;
+	const c2 = raw.charCodeAt(len - 2) | 32;
+	const c3 = raw.charCodeAt(len - 3) | 32;
+	return (
+		(c3 === 103 && c2 === 109 && c1 === 116) ||
+		(c3 === 117 && c2 === 116 && c1 === 99)
+	);
+}
+
+function parseShadowCookieDateCached(raw: string): number {
+	if (!isExplicitUtcDate(raw)) return Date.parse(raw);
+	const hit = shadowCookieDateCache.get(raw);
+	if (hit !== undefined) return hit;
+	const parsed = Date.parse(raw);
+	if (shadowCookieDateCache.size >= SHADOW_COOKIE_DATE_CACHE_MAX) {
+		const oldest = shadowCookieDateCache.keys().next().value;
+		if (oldest !== undefined) shadowCookieDateCache.delete(oldest);
+	}
+	shadowCookieDateCache.set(raw, parsed);
+	return parsed;
+}
+
 interface HostNavigatorUADataLike {
 	brands?: ReadonlyArray<{ brand: string; version: string }>;
 	mobile?: boolean;
@@ -1394,10 +1459,13 @@ export function handleSyncLayoutBuffer(
 	let len = 0;
 	if (metrics) {
 		try {
-			const encoded = dialogEncoder.encode(JSON.stringify(metrics));
-			if (encoded.byteLength <= payload.byteLength) {
-				payload.set(encoded, 0);
-				len = encoded.byteLength;
+			const written = writeAsciiOrEncodeInto(
+				JSON.stringify(metrics),
+				payload,
+				true,
+			);
+			if (written >= 0) {
+				len = written;
 				state = SYNC_LAYOUT_STATE.READY;
 			}
 		} catch {
@@ -1463,9 +1531,9 @@ export function handleSyncDialogBuffer(
 		} else if (req.type === 'confirm') {
 			resultState = rawResult ? SYNC_DIALOG_STATE.OK : SYNC_DIALOG_STATE.CANCEL;
 		} else if (rawResult !== null && rawResult !== undefined) {
-			const encoded = dialogEncoder.encode(String(rawResult));
-			resultLen = Math.min(encoded.byteLength, payload.byteLength);
-			payload.set(encoded.subarray(0, resultLen), 0);
+			const text =
+				typeof rawResult === 'string' ? rawResult : String(rawResult);
+			resultLen = writeAsciiOrEncodeInto(text, payload, false);
 			resultState = SYNC_DIALOG_STATE.OK;
 		}
 	} catch {
@@ -4177,7 +4245,7 @@ export class ShadowFrame {
 										if (isSignedIntDigits(val)) maxAge = parseInt(val, 10);
 									} else if (key === 'expires') {
 										const val = eq < 0 ? '' : attr.slice(eq + 1).trim();
-										const t = Date.parse(val);
+										const t = parseShadowCookieDateCached(val);
 										if (Number.isFinite(t)) expiresMs = t;
 									}
 								}
@@ -6269,7 +6337,12 @@ export class ShadowFrame {
 					statusText: 'OK',
 					url,
 					headers: {},
-					body: dialogEncoder.encode(String(text ?? '')),
+					body:
+						text === null || text === undefined || text === ''
+							? EMPTY_BYTES
+							: encodeDialogAsciiOrUtf8(
+									typeof text === 'string' ? text : String(text),
+								),
 				};
 			};
 		}

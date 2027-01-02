@@ -300,6 +300,35 @@ const KNOWN_PERMISSIONS = new Set([
 /** the most errors Chrome's ErrorMap keeps per extension (kMaxErrorsPerExtension) */
 const MAX_ERRORS = 100;
 
+const EXT_COOKIE_DATE_CACHE_MAX = 256;
+const extCookieDateCache = new Map<string, number>();
+
+function isExplicitUtcDate(raw: string): boolean {
+	const len = raw.length;
+	if (len < 10 || len > 64) return false;
+	const c1 = raw.charCodeAt(len - 1) | 32;
+	if (c1 === 122) return true;
+	const c2 = raw.charCodeAt(len - 2) | 32;
+	const c3 = raw.charCodeAt(len - 3) | 32;
+	return (
+		(c3 === 103 && c2 === 109 && c1 === 116) ||
+		(c3 === 117 && c2 === 116 && c1 === 99)
+	);
+}
+
+function parseExtCookieDateCached(raw: string): number {
+	if (!isExplicitUtcDate(raw)) return Date.parse(raw);
+	const hit = extCookieDateCache.get(raw);
+	if (hit !== undefined) return hit;
+	const parsed = Date.parse(raw);
+	if (extCookieDateCache.size >= EXT_COOKIE_DATE_CACHE_MAX) {
+		const oldest = extCookieDateCache.keys().next().value;
+		if (oldest !== undefined) extCookieDateCache.delete(oldest);
+	}
+	extCookieDateCache.set(raw, parsed);
+	return parsed;
+}
+
 const isHostPattern = (permission: string) =>
 	permission === '<all_urls>' || permission.includes('://');
 
@@ -3170,7 +3199,11 @@ export class ExtensionRegistry {
 				storeId: string;
 			};
 			if (cookie.expires !== null && cookie.expires !== undefined) {
-				const parsed = Date.parse(String(cookie.expires));
+				const rawExpires =
+					typeof cookie.expires === 'string'
+						? cookie.expires
+						: String(cookie.expires);
+				const parsed = parseExtCookieDateCached(rawExpires);
 				if (Number.isFinite(parsed)) out.expirationDate = parsed / 1000;
 			}
 			out.storeId = '0';
