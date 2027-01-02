@@ -334,13 +334,40 @@ export class EdgeBundleClient {
 			const lower = hk.toLowerCase();
 			if (!haveHeader.has(lower)) {
 				let value = hv;
-				if (lower === 'user-agent' && value.includes('HeadlessChrome/')) {
-					value = value.replace(/\bHeadlessChrome\//g, 'Chrome/');
-				} else if (
-					lower === 'sec-ch-ua' &&
-					value.includes('"HeadlessChrome"')
-				) {
-					value = value.replace(/"HeadlessChrome"/g, '"Google Chrome"');
+				if (lower === 'user-agent') {
+					let idx = value.indexOf('HeadlessChrome/');
+					if (idx !== -1) {
+						let buf = '';
+						let last = 0;
+						while (idx !== -1) {
+							const prev = idx === 0 ? -1 : value.charCodeAt(idx - 1);
+							const isWord =
+								(prev >= 65 && prev <= 90) ||
+								(prev >= 97 && prev <= 122) ||
+								(prev >= 48 && prev <= 57) ||
+								prev === 95;
+							if (!isWord) {
+								buf += value.slice(last, idx) + 'Chrome/';
+								last = idx + 15;
+								idx = value.indexOf('HeadlessChrome/', last);
+							} else {
+								idx = value.indexOf('HeadlessChrome/', idx + 1);
+							}
+						}
+						if (last !== 0) value = buf + value.slice(last);
+					}
+				} else if (lower === 'sec-ch-ua') {
+					let idx = value.indexOf('"HeadlessChrome"');
+					if (idx !== -1) {
+						let buf = '';
+						let last = 0;
+						while (idx !== -1) {
+							buf += value.slice(last, idx) + '"Google Chrome"';
+							last = idx + 16;
+							idx = value.indexOf('"HeadlessChrome"', last);
+						}
+						value = buf + value.slice(last);
+					}
 				}
 				mergedHeaders.push([hk, value]);
 				haveHeader.add(lower);

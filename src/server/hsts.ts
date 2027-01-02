@@ -55,7 +55,24 @@ export interface HstsDirectives {
 	includeSubDomains: boolean;
 }
 
-const UNESCAPE_RE = /\\(.)/g;
+function unescapeBackslash(s: string): string {
+	let bs = s.indexOf('\\');
+	if (bs === -1) return s;
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	while (bs !== -1 && bs + 1 < len) {
+		const next = s.charCodeAt(bs + 1);
+		if (next !== 10 && next !== 13 && next !== 0x2028 && next !== 0x2029) {
+			out += s.slice(last, bs);
+			last = bs + 1;
+			bs = s.indexOf('\\', bs + 2);
+		} else {
+			bs = s.indexOf('\\', bs + 1);
+		}
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
 const WS_CHAR_RE = /\s/;
 const isWsAt = (text: string, i: number): boolean => {
 	const c = text.charCodeAt(i);
@@ -186,7 +203,7 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 					const bs = value.indexOf('\\', vStart);
 					const unesc =
 						bs !== -1 && bs < vEnd
-							? value.slice(vStart, vEnd).replace(UNESCAPE_RE, '$1')
+							? unescapeBackslash(value.slice(vStart, vEnd))
 							: value.slice(vStart, vEnd);
 					if (!isAsciiDigits(unesc)) return null;
 					maxAge = Math.min(Number(unesc), MAX_AGE_SECONDS);

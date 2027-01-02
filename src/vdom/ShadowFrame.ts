@@ -900,10 +900,30 @@ function isSignedIntDigits(value: string): boolean {
 	return true;
 }
 
+function isWordChar(c: number): boolean {
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		(c >= 48 && c <= 57) ||
+		c === 95
+	);
+}
+
 function normalizeUserAgentString(ua: string): string {
-	return ua.includes('HeadlessChrome/')
-		? ua.replace(/\bHeadlessChrome\//g, 'Chrome/')
-		: ua;
+	let idx = ua.indexOf('HeadlessChrome/');
+	if (idx === -1) return ua;
+	let out = '';
+	let last = 0;
+	while (idx !== -1) {
+		if (idx === 0 || !isWordChar(ua.charCodeAt(idx - 1))) {
+			out += ua.slice(last, idx) + 'Chrome/';
+			last = idx + 15;
+			idx = ua.indexOf('HeadlessChrome/', last);
+		} else {
+			idx = ua.indexOf('HeadlessChrome/', idx + 1);
+		}
+	}
+	return last === 0 ? ua : out + ua.slice(last);
 }
 
 function originOf(url: string): string {

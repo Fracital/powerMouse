@@ -140,7 +140,24 @@ const SWAP_MS = 500;
 
 const FILENAME_STAR_RE = /filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i;
 const FILENAME_PLAIN_RE = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i;
-const UNESCAPE_RE = /\\(.)/g;
+function unescapeFilename(s: string): string {
+	let bs = s.indexOf('\\');
+	if (bs === -1) return s;
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	while (bs !== -1 && bs + 1 < len) {
+		const next = s.charCodeAt(bs + 1);
+		if (next !== 10 && next !== 13 && next !== 0x2028 && next !== 0x2029) {
+			out += s.slice(last, bs);
+			last = bs + 1;
+			bs = s.indexOf('\\', bs + 2);
+		} else {
+			bs = s.indexOf('\\', bs + 1);
+		}
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
 
 /** the name a download is saved under: its Content-Disposition's, else the last part of its URL's path */
 function isHttpOrHttps(s: string): boolean {
@@ -177,8 +194,7 @@ function downloadName(disposition: string | null, url: string): string {
 		}
 		const plain = FILENAME_PLAIN_RE.exec(disposition);
 		const named = plain ? (plain[1] ?? plain[2]).trim() : '';
-		if (named)
-			return named.includes('\\') ? named.replace(UNESCAPE_RE, '$1') : named;
+		if (named) return unescapeFilename(named);
 	}
 	try {
 		let last: string;

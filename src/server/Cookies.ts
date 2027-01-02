@@ -546,7 +546,17 @@ export function parseCookie(
 							? header.slice(0, cr)
 							: header.slice(0, cr < lf ? cr : lf);
 			}
-			if (header.includes('\0')) header = header.replace(/\0/g, ' ');
+			let nul = header.indexOf('\0');
+			if (nul !== -1) {
+				let buf = '';
+				let last = 0;
+				while (nul !== -1) {
+					buf += header.slice(last, nul) + ' ';
+					last = nul + 1;
+					nul = header.indexOf('\0', last);
+				}
+				header = buf + header.slice(last);
+			}
 			if (/[\x80-\xff]/.test(header)) {
 				const text = utf8Text(header);
 				if (text === null) bytes = true;

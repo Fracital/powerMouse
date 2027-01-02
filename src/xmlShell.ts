@@ -37,8 +37,18 @@ const NON_ASCII_GLOBAL_RE = /[^\0-\x7f]/gu;
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
 const XHTML_NS = ' xmlns="http://www.w3.org/1999/xhtml"';
 
-const cdata = (text: string) =>
-	`<![CDATA[${text.includes(']]>') ? text.split(']]>').join(']]]]><![CDATA[>') : text}]]>`;
+function cdata(text: string): string {
+	let idx = text.indexOf(']]>');
+	if (idx === -1) return `<![CDATA[${text}]]>`;
+	let out = '<![CDATA[';
+	let last = 0;
+	while (idx !== -1) {
+		out += text.slice(last, idx) + ']]]]><![CDATA[>';
+		last = idx + 3;
+		idx = text.indexOf(']]>', last);
+	}
+	return `${out}${text.slice(last)}]]>`;
+}
 
 /** the document's root start tag (name, attributes), after the prolog, comments and doctype */
 function rootTag(script: string): RegExpExecArray | null {

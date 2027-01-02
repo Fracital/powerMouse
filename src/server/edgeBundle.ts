@@ -632,7 +632,104 @@ const HTML_ATTR_ENTITY_RE = /&(?:amp|quot|#39|apos|lt|gt);/gi;
 const HTML_SCRIPT_SCAN_RE =
 	/<!--(?:>|->|[\s\S]*?(?:--!?>|$))|<textarea\b[^>]*>[\s\S]*?<\/textarea>|<title\b[^>]*>[\s\S]*?<\/title>|<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
 const GLOBAL_ENV_ASSIGN_RE = /\bGLOBAL_ENV\s*=/;
-const CRLF_RE = /\r\n/g;
+function isInlineWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function fnv1a64NormalizedInlineHash(inlineCode: string): bigint {
+	const len = inlineCode.length;
+	let start = 0;
+	while (start < len && isInlineWs(inlineCode.charCodeAt(start))) start++;
+	let end = len;
+	while (end > start && isInlineWs(inlineCode.charCodeAt(end - 1))) end--;
+	if (start === 0 && end === len && inlineCode.indexOf('\r\n') === -1) {
+		return fnv1a64UrlHash(inlineCode);
+	}
+	let h0 = 0x2325;
+	let h1 = 0x8422;
+	let h2 = 0x9ce4;
+	let h3 = 0xcbf2;
+	for (let i = start; i < end; i++) {
+		let code = inlineCode.charCodeAt(i);
+		if (code === 13 && i + 1 < end && inlineCode.charCodeAt(i + 1) === 10) {
+			continue;
+		}
+		if (code < 0x80) {
+			h0 ^= code;
+			const t0 = h0 * 0x01b3;
+			const t1 = h1 * 0x01b3 + (t0 >>> 16);
+			const t2 = h2 * 0x01b3 + (t1 >>> 16) + ((h0 & 0xff) << 8);
+			const t3 = h3 * 0x01b3 + (t2 >>> 16) + (h0 >>> 8) + ((h1 & 0xff) << 8);
+			h0 = t0 & 0xffff;
+			h1 = t1 & 0xffff;
+			h2 = t2 & 0xffff;
+			h3 = t3 & 0xffff;
+			continue;
+		}
+		let bLen: number;
+		let b0: number;
+		let b1: number;
+		let b2 = 0;
+		let b3 = 0;
+		if (code < 0x800) {
+			bLen = 2;
+			b0 = 0xc0 | (code >> 6);
+			b1 = 0x80 | (code & 0x3f);
+		} else if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+			const next = inlineCode.charCodeAt(i + 1);
+			if (next >= 0xdc00 && next <= 0xdfff) {
+				code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+				i += 1;
+				bLen = 4;
+				b0 = 0xf0 | (code >> 18);
+				b1 = 0x80 | ((code >> 12) & 0x3f);
+				b2 = 0x80 | ((code >> 6) & 0x3f);
+				b3 = 0x80 | (code & 0x3f);
+			} else {
+				bLen = 3;
+				b0 = 0xef;
+				b1 = 0xbf;
+				b2 = 0xbd;
+			}
+		} else if (code >= 0xd800 && code <= 0xdfff) {
+			bLen = 3;
+			b0 = 0xef;
+			b1 = 0xbf;
+			b2 = 0xbd;
+		} else {
+			bLen = 3;
+			b0 = 0xe0 | (code >> 12);
+			b1 = 0x80 | ((code >> 6) & 0x3f);
+			b2 = 0x80 | (code & 0x3f);
+		}
+		for (let k = 0; k < bLen; k++) {
+			h0 ^= k === 0 ? b0 : k === 1 ? b1 : k === 2 ? b2 : b3;
+			const t0 = h0 * 0x01b3;
+			const t1 = h1 * 0x01b3 + (t0 >>> 16);
+			const t2 = h2 * 0x01b3 + (t1 >>> 16) + ((h0 & 0xff) << 8);
+			const t3 = h3 * 0x01b3 + (t2 >>> 16) + (h0 >>> 8) + ((h1 & 0xff) << 8);
+			h0 = t0 & 0xffff;
+			h1 = t1 & 0xffff;
+			h2 = t2 & 0xffff;
+			h3 = t3 & 0xffff;
+		}
+	}
+	const lo = ((h1 << 16) | h0) >>> 0;
+	const hi = ((h3 << 16) | h2) >>> 0;
+	return (BigInt(hi) << 32n) | BigInt(lo);
+}
 const SCRIPT_HAS_TYPE_ATTR_RE = /(?:^|\s)type\s*=/i;
 const SCRIPT_TYPE_ATTR_RE = /(^|\s)type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i;
 const NONCE_BAD_RE = /[&"<>]/g;
@@ -837,10 +934,7 @@ function neutralizeExecutedScripts(
 				if (body.includes('GLOBAL_ENV') && GLOBAL_ENV_ASSIGN_RE.test(body)) {
 					return full;
 				}
-				const normalized = (
-					body.includes('\r') ? body.replace(CRLF_RE, '\n') : body
-				).trim();
-				const inlineKey = `inline:${fnv1a64UrlHash(normalized).toString(16)}`;
+				const inlineKey = `inline:${fnv1a64NormalizedInlineHash(body).toString(16)}`;
 				if (hasExecuted(inlineKey)) {
 					matched = true;
 				}

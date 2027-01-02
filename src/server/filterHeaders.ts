@@ -88,7 +88,6 @@ export declare type AdditionalFilter = (
 const CHARSET_PARAM_RE = /;\s*charset\s*=\s*("[^"]*"|[^;\s]*)/i;
 const MIME_ESSENCE_RE = /^[^\s/]+\/[^\s/]+$/;
 const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"?$/;
-const UNESCAPE_RE = /\\(.)/g;
 const PCT_HEX = Array.from({ length: 128 }, (_, i) =>
 	`%${(i + 0x80).toString(16).toUpperCase()}`,
 );
@@ -107,8 +106,24 @@ function escapeHighBytes(value: string): string {
 	return last === 0 ? value : out + value.slice(last);
 }
 
-const unescapeQuoted = (_all: string, quoted: string) =>
-	quoted.includes('\\') ? quoted.replace(UNESCAPE_RE, '$1') : quoted;
+const unescapeQuoted = (_all: string, quoted: string) => {
+	let bs = quoted.indexOf('\\');
+	if (bs === -1) return quoted;
+	const len = quoted.length;
+	let out = '';
+	let last = 0;
+	while (bs !== -1 && bs + 1 < len) {
+		const next = quoted.charCodeAt(bs + 1);
+		if (next !== 10 && next !== 13 && next !== 0x2028 && next !== 0x2029) {
+			out += quoted.slice(last, bs);
+			last = bs + 1;
+			bs = quoted.indexOf('\\', bs + 2);
+		} else {
+			bs = quoted.indexOf('\\', bs + 1);
+		}
+	}
+	return last === 0 ? quoted : out + quoted.slice(last);
+};
 
 function essenceOf(one: string): string {
 	const semi = one.indexOf(';');

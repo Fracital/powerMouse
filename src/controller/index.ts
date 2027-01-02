@@ -471,6 +471,19 @@ const UTF8_DECODER = new TextDecoder();
 const EMPTY_BYTES = new Uint8Array(0);
 const BCP47_LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
 
+function replaceUnderscore(s: string): string {
+	let idx = s.indexOf('_');
+	if (idx === -1) return s;
+	let buf = '';
+	let last = 0;
+	while (idx !== -1) {
+		buf += s.slice(last, idx) + '-';
+		last = idx + 1;
+		idx = s.indexOf('_', last);
+	}
+	return buf + s.slice(last);
+}
+
 function buildAcceptLanguage(): string {
 	if (typeof navigator === 'undefined') return 'en-US,en;q=0.9';
 	const langs = navigator.languages;
@@ -478,16 +491,16 @@ function buildAcceptLanguage(): string {
 		let out = '';
 		for (let i = 0; i < langs.length; i++) {
 			const raw = langs[i];
-			let s = (typeof raw === 'string' ? raw : String(raw)).trim();
-			if (s.includes('_')) s = s.replace(/_/g, '-');
+			const s = replaceUnderscore(
+				(typeof raw === 'string' ? raw : String(raw)).trim(),
+			);
 			if (BCP47_LANG_RE.test(s)) out = out ? `${out},${s}` : s;
 		}
 		return out || 'en-US,en;q=0.9';
 	}
 	const single = navigator.language;
 	if (!single) return 'en-US,en;q=0.9';
-	let s = String(single).trim();
-	if (s.includes('_')) s = s.replace(/_/g, '-');
+	const s = replaceUnderscore(String(single).trim());
 	return BCP47_LANG_RE.test(s) ? s : 'en-US,en;q=0.9';
 }
 

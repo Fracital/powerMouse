@@ -269,7 +269,24 @@ function qopAuth(qop: string | undefined): boolean {
 	}
 }
 
-const UNESCAPE_RE = /\\(.)/g;
+function unescapeBackslash(s: string): string {
+	let bs = s.indexOf('\\');
+	if (bs === -1) return s;
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	while (bs !== -1 && bs + 1 < len) {
+		const next = s.charCodeAt(bs + 1);
+		if (next !== 10 && next !== 13 && next !== 0x2028 && next !== 0x2029) {
+			out += s.slice(last, bs);
+			last = bs + 1;
+			bs = s.indexOf('\\', bs + 2);
+		} else {
+			bs = s.indexOf('\\', bs + 1);
+		}
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
 const WS_CHAR_RE = /\s/;
 const isWsAt = (text: string, i: number): boolean => {
 	const c = text.charCodeAt(i);
@@ -340,7 +357,7 @@ function parseChallenges(
 					}
 					const raw = value.slice(qStart, i);
 					if (i < len && value.charCodeAt(i) === 34) i++;
-					text = hasEscape ? raw.replace(UNESCAPE_RE, '$1') : raw;
+					text = hasEscape ? unescapeBackslash(raw) : raw;
 				} else {
 					const uStart = i;
 					while (i < len && value.charCodeAt(i) !== 44 && !isWsAt(value, i))
