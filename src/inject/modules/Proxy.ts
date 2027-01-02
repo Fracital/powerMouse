@@ -160,11 +160,11 @@ export function onEventTarget(target: any, event: string) {
 			}
 		},
 		set(value) {
+			if (listeners.has(this)) {
+				this.removeEventListener(event, listeners.get(this));
+				listeners.delete(this);
+			}
 			if (typeof value === 'function') {
-				if (listeners.has(this)) {
-					this.removeEventListener(event, listeners.get(this));
-				}
-
 				listeners.set(this, value);
 				this.addEventListener(event, value);
 			}

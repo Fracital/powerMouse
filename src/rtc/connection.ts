@@ -416,26 +416,37 @@ const extensionsOf = (media: Media): Set<string> => {
 const BASE64 =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
-const DIRECTIONS: Direction[] = [
-	'sendrecv',
-	'sendonly',
-	'recvonly',
-	'inactive',
-];
-
 /** what a description says of a section's direction and of what it sends */
 function remoteOf(media: Media): NonNullable<MediaSection['remote']> {
 	let direction: Direction = 'sendrecv';
-	for (const [name] of media.attributes)
-		if ((DIRECTIONS as string[]).includes(name)) direction = name as Direction;
+	const attrs = media.attributes;
+	for (let i = 0; i < attrs.length; i++) {
+		const name = attrs[i][0];
+		if (
+			name.length === 8 &&
+			(name === 'sendrecv' ||
+				name === 'sendonly' ||
+				name === 'recvonly' ||
+				name === 'inactive')
+		)
+			direction = name;
+	}
 	const streams: string[] = [];
 	let track: string | null = null;
 	// `a=msid:<stream> <track>`, one line a stream; an older peer says it
 	// on its `a=ssrc` lines
-	const ids = all(media.attributes, 'msid');
-	for (const value of all(media.attributes, 'ssrc')) {
-		const at = value.indexOf(' msid:');
-		if (!ids.length && at !== -1) ids.push(value.slice(at + 6));
+	const ids = all(attrs, 'msid');
+	if (!ids.length) {
+		for (let i = 0; i < attrs.length; i++) {
+			const entry = attrs[i];
+			if (entry[0] === 'ssrc' && entry[1] !== null) {
+				const at = entry[1].indexOf(' msid:');
+				if (at !== -1) {
+					ids.push(entry[1].slice(at + 6));
+					break;
+				}
+			}
+		}
 	}
 	for (const value of ids) {
 		const sp = value.indexOf(' ');

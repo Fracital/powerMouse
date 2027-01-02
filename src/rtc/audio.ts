@@ -2188,7 +2188,12 @@ export class AudioReceiver {
 			best,
 		);
 		// the made-up sound before that point plays, and what was made past it does not
-		this.#future = made.map((plane) => plane.subarray(0, best));
+		this.#future =
+			made.length === 1
+				? [made[0].subarray(0, best)]
+				: made.length === 2
+					? [made[0].subarray(0, best), made[1].subarray(0, best)]
+					: made.map((plane) => plane.subarray(0, best));
 		this.#futureFrames = best;
 		this.#played.correct(best - old, NOISE_RATES[this.#speech]);
 	}

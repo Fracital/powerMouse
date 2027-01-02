@@ -153,7 +153,10 @@ export function first(
 	attributes: [string, string | null][],
 	name: string,
 ): string | null {
-	for (const [key, value] of attributes) if (key === name) return value;
+	for (let i = 0; i < attributes.length; i++) {
+		const entry = attributes[i];
+		if (entry[0] === name) return entry[1];
+	}
 	return null;
 }
 export function all(
@@ -161,8 +164,10 @@ export function all(
 	name: string,
 ): string[] {
 	const out: string[] = [];
-	for (const [key, value] of attributes)
-		if (key === name && value !== null) out.push(value);
+	for (let i = 0; i < attributes.length; i++) {
+		const entry = attributes[i];
+		if (entry[0] === name && entry[1] !== null) out.push(entry[1]);
+	}
 	return out;
 }
 
@@ -371,14 +376,19 @@ export function renderChrome(
 	// an answer that rejects a section takes it out of the group, and
 	// writes the group when that leaves it empty
 	if (rejected) {
-		const words = group.split(' ');
 		let nextGroup = '';
 		let firstWord = true;
-		for (let i = 0; i < words.length; i++) {
-			const word = words[i];
-			if (rejected.has(word)) continue;
-			nextGroup = firstWord ? word : `${nextGroup} ${word}`;
-			firstWord = false;
+		let pos = 0;
+		const gLen = group.length;
+		while (pos <= gLen) {
+			const sp = group.indexOf(' ', pos);
+			const word = sp === -1 ? group.slice(pos) : group.slice(pos, sp);
+			if (!rejected.has(word)) {
+				nextGroup = firstWord ? word : `${nextGroup} ${word}`;
+				firstWord = false;
+			}
+			if (sp === -1) break;
+			pos = sp + 1;
 		}
 		group = nextGroup;
 	}
@@ -471,8 +481,12 @@ export function renderChrome(
 		else {
 			// no template (a browser that would not make one): the stack's
 			// own lines for what Chrome lists next
-			for (const [name, value] of media.attributes) {
+			const attrs = media.attributes;
+			for (let i = 0; i < attrs.length; i++) {
+				const entry = attrs[i];
+				const name = entry[0];
 				if (isRenderedSdpAttr(name)) continue;
+				const value = entry[1];
 				lines.push(value === null ? `a=${name}` : `a=${name}:${value}`);
 			}
 		}
@@ -500,7 +514,12 @@ function payloadsOf(media: Media): Payloads {
 		lead: new Map(),
 	};
 	let mapped = false;
-	for (const [name, value] of media.attributes) {
+	const attrs = media.attributes;
+	for (let i = 0; i < attrs.length; i++) {
+		const entry = attrs[i];
+		const name = entry[0];
+		if (name !== 'rtpmap' && name !== 'fmtp' && name !== 'rtcp-fb') continue;
+		const value = entry[1];
 		const at = value?.indexOf(' ') ?? -1;
 		if (value === null || at === -1) continue;
 		const pt = value.slice(0, at);
@@ -509,7 +528,7 @@ function payloadsOf(media: Media): Payloads {
 			out.map.set(pt, rest);
 			mapped = true;
 		} else if (name === 'fmtp') out.fmtp.set(pt, rest);
-		else if (name === 'rtcp-fb') {
+		else {
 			const into = mapped ? out.fb : out.lead;
 			const list = into.get(pt);
 			if (list) list.push(rest);
@@ -842,8 +861,12 @@ function shaped(
 		for (const stream of sender.streams.length ? sender.streams : ['-'])
 			lines.push(`a=msid:${stream} ${sender.track}`);
 	lines.push('a=rtcp-mux');
-	for (const [name, value] of model.attributes) {
+	const modelAttrs = model.attributes;
+	for (let i = 0; i < modelAttrs.length; i++) {
+		const entry = modelAttrs[i];
+		const name = entry[0];
 		if (isShapedAttr(name)) continue;
+		const value = entry[1];
 		if (
 			offered &&
 			!offered.attributes.some(([key, said]) => key === name && said === value)
@@ -866,8 +889,12 @@ function shaped(
 	};
 	let formats: string[];
 	if (offered) {
-		const taken = new Set(media.formats);
-		formats = offered.formats.filter((pt) => taken.has(pt));
+		if (media.formats.length <= 16) {
+			formats = offered.formats.filter((pt) => media.formats.includes(pt));
+		} else {
+			const taken = new Set(media.formats);
+			formats = offered.formats.filter((pt) => taken.has(pt));
+		}
 		for (const pt of media.formats) if (!formats.includes(pt)) formats.push(pt);
 	} else {
 		let after: Map<string, string> | null = null;
@@ -940,11 +967,14 @@ function shaped(
 		const map = like === pt ? browser.map.get(pt) : own.map.get(pt);
 		if (map === undefined) continue;
 		lines.push(`a=rtpmap:${pt} ${map}`);
-		const feedback =
-			like === undefined
-				? (own.fb.get(pt) ?? [])
-				: (browser.fb.get(like) ?? []).filter((value) => named(pt, value));
-		for (const value of feedback) lines.push(`a=rtcp-fb:${pt} ${value}`);
+		const fbList = like === undefined ? own.fb.get(pt) : browser.fb.get(like);
+		if (fbList) {
+			for (let i = 0; i < fbList.length; i++) {
+				const value = fbList[i];
+				if (like === undefined || named(pt, value))
+					lines.push(`a=rtcp-fb:${pt} ${value}`);
+			}
+		}
 		const fmtp = like === pt ? browser.fmtp.get(pt) : own.fmtp.get(pt);
 		if (fmtp !== undefined && (like === undefined || browser.fmtp.has(like)))
 			lines.push(`a=fmtp:${pt} ${fmtp}`);
@@ -1101,15 +1131,23 @@ export function offerForStack(
 	for (let index = starts.length - 1; index >= 0; index--) {
 		const start = starts[index];
 		const end = starts[index + 1] ?? lines.length;
-		const fields = lines[start].split(' ');
-		rejected[index] = fields[1] === '0';
+		const mLine = lines[start];
+		const sp0 = mLine.indexOf(' ');
+		const sp1 = sp0 === -1 ? -1 : mLine.indexOf(' ', sp0 + 1);
+		const sp2 = sp1 === -1 ? -1 : mLine.indexOf(' ', sp1 + 1);
+		const f0 = sp0 === -1 ? mLine : mLine.slice(0, sp0);
+		const f1 =
+			sp0 === -1 ? '' : sp1 === -1 ? mLine.slice(sp0 + 1) : mLine.slice(sp0 + 1, sp1);
+		const f2 =
+			sp1 === -1 ? '' : sp2 === -1 ? mLine.slice(sp1 + 1) : mLine.slice(sp1 + 1, sp2);
+		rejected[index] = f1 === '0';
 		protocols[index] = null;
-		if (fields[0] === 'm=application' && fields[2] === 'TCP/DTLS/SCTP') {
-			protocols[index] = fields[2];
-			fields[2] = 'UDP/DTLS/SCTP';
-			let joined = fields[0];
-			for (let i = 1; i < fields.length; i++) joined += ' ' + fields[i];
-			lines[start] = joined;
+		if (f0 === 'm=application' && f2 === 'TCP/DTLS/SCTP') {
+			protocols[index] = f2;
+			lines[start] =
+				sp2 === -1
+					? `${mLine.slice(0, sp1 + 1)}UDP/DTLS/SCTP`
+					: `${mLine.slice(0, sp1 + 1)}UDP/DTLS/SCTP${mLine.slice(sp2)}`;
 		}
 		let named = -1;
 		let last = start;

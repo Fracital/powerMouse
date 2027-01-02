@@ -162,8 +162,11 @@ export function attributeOf(
 	message: StunMessage,
 	type: number,
 ): Uint8Array | null {
-	for (const [attribute, value] of message.attributes)
-		if (attribute === type) return value;
+	const attrs = message.attributes;
+	for (let i = 0; i < attrs.length; i++) {
+		const entry = attrs[i];
+		if (entry[0] === type) return entry[1];
+	}
 	return null;
 }
 
