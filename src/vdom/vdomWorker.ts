@@ -13138,9 +13138,13 @@ export class VdomWorkerRuntime {
 							const targetAttr = (anchor.getAttribute('target') ?? '').trim();
 							const openInNewTab =
 								Boolean(ev.ctrlKey || ev.metaKey) ||
-								targetAttr.length === 6 &&
-								(targetAttr === '_blank' ||
-									targetAttr.toLowerCase() === '_blank');
+								(targetAttr.length === 6 &&
+									targetAttr.charCodeAt(0) === 95 &&
+									(targetAttr.charCodeAt(1) | 32) === 98 &&
+									(targetAttr.charCodeAt(2) | 32) === 108 &&
+									(targetAttr.charCodeAt(3) | 32) === 97 &&
+									(targetAttr.charCodeAt(4) | 32) === 110 &&
+									(targetAttr.charCodeAt(5) | 32) === 107);
 							if (openInNewTab) {
 								this.emitNavigate(resolved, {
 									method: 'GET',
@@ -13149,8 +13153,11 @@ export class VdomWorkerRuntime {
 							} else if (
 								(!targetAttr ||
 									(targetAttr.length === 5 &&
-										(targetAttr === '_self' ||
-											targetAttr.toLowerCase() === '_self'))) &&
+										targetAttr.charCodeAt(0) === 95 &&
+										(targetAttr.charCodeAt(1) | 32) === 115 &&
+										(targetAttr.charCodeAt(2) | 32) === 101 &&
+										(targetAttr.charCodeAt(3) | 32) === 108 &&
+										(targetAttr.charCodeAt(4) | 32) === 102)) &&
 								isSameDocumentHashLink(href, resolved, this.url)
 							) {
 								const winLoc = (

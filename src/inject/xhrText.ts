@@ -130,8 +130,17 @@ export function decodeText(
 	if (
 		label === 'utf-8' ||
 		label === 'UTF-8' ||
-		(label.length <= 5 &&
-			(label.toLowerCase() === 'utf-8' || label.toLowerCase() === 'utf8'))
+		(label.length === 5 &&
+			(label.charCodeAt(0) | 32) === 117 &&
+			(label.charCodeAt(1) | 32) === 116 &&
+			(label.charCodeAt(2) | 32) === 102 &&
+			label.charCodeAt(3) === 45 &&
+			label.charCodeAt(4) === 56) ||
+		(label.length === 4 &&
+			(label.charCodeAt(0) | 32) === 117 &&
+			(label.charCodeAt(1) | 32) === 116 &&
+			(label.charCodeAt(2) | 32) === 102 &&
+			label.charCodeAt(3) === 56)
 	) {
 		decoder = utf8Decoder();
 	} else {

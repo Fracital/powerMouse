@@ -513,8 +513,8 @@ export function suspendHeap(
 					k: 'closure',
 					fnId: meta.fnId,
 					scope: null,
-					...(meta.name ? { name: meta.name } : {}),
 				};
+				if (meta.name) rec.name = meta.name;
 				objects.push(rec);
 				referencedFnIds.add(meta.fnId);
 				rec.scope = encodeValue(meta.scope);
