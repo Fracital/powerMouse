@@ -118,6 +118,24 @@ function resolveCandidateUrls(filename: string, scope?: string): string[] {
 	return out;
 }
 
+function isFileScheme(url: string): boolean {
+	const len = url.length;
+	let ws = 0;
+	while (ws < len && url.charCodeAt(ws) <= 32) ws++;
+	if (len - ws >= 5) {
+		return (
+			(url.charCodeAt(ws) | 32) === 102 &&
+			(url.charCodeAt(ws + 1) | 32) === 105 &&
+			(url.charCodeAt(ws + 2) | 32) === 108 &&
+			(url.charCodeAt(ws + 3) | 32) === 101 &&
+			url.charCodeAt(ws + 4) === 58
+		);
+	}
+	return (
+		ws < len && url.charCodeAt(ws) > 127 && url.trim().toLowerCase().startsWith('file:')
+	);
+}
+
 async function fetchAndCompile(
 	filename: string,
 	scope?: string,
@@ -129,7 +147,7 @@ async function fetchAndCompile(
 		return undefined;
 	}
 	for (const url of resolveCandidateUrls(filename, scope)) {
-		if (url.trim().toLowerCase().startsWith('file:')) continue;
+		if (isFileScheme(url)) continue;
 		try {
 			const resp = await globalThis.fetch(url);
 			if (!resp.ok) {

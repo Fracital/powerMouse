@@ -6874,8 +6874,11 @@ function isNativelyFocusable(el: VirtualElement): boolean {
 export function isElementUnfocusable(el: VirtualElement): boolean {
 	if (!el.isConnected || el.matches(':disabled')) return true;
 	const tag = el.localName;
-	if (tag === 'input' && el.getAttribute('type')?.toLowerCase() === 'hidden') {
-		return true;
+	if (tag === 'input') {
+		const t = el.getAttribute('type');
+		if (t && t.length === 6 && (t === 'hidden' || t.toLowerCase() === 'hidden')) {
+			return true;
+		}
 	}
 	if (!hasValidTabIndex(el) && !isNativelyFocusable(el)) {
 		return true;

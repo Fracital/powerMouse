@@ -235,7 +235,22 @@ export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
 					ok = true;
 					return true;
 				}
-				if (candidate.trim().toLowerCase().startsWith('file:')) continue;
+				let ws = 0;
+				const cLen = candidate.length;
+				while (ws < cLen && candidate.charCodeAt(ws) <= 32) ws++;
+				if (
+					(cLen - ws >= 5 &&
+						(candidate.charCodeAt(ws) | 32) === 102 &&
+						(candidate.charCodeAt(ws + 1) | 32) === 105 &&
+						(candidate.charCodeAt(ws + 2) | 32) === 108 &&
+						(candidate.charCodeAt(ws + 3) | 32) === 101 &&
+						candidate.charCodeAt(ws + 4) === 58) ||
+					(ws < cLen &&
+						candidate.charCodeAt(ws) > 127 &&
+						candidate.trim().toLowerCase().startsWith('file:'))
+				) {
+					continue;
+				}
 				try {
 					const resp = await fetchFn(candidate);
 					if (cachedExports !== null) {
