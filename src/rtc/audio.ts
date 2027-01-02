@@ -28,6 +28,7 @@ import {
 	type Frame,
 } from './records';
 import { Resampler } from './resample';
+import { expandLagOf, stretch, STRETCH_INPUT } from './stretch';
 
 function isOpusName(name: string): boolean {
 	return (
@@ -84,7 +85,6 @@ function isSupportedAudioCodec(name: string): boolean {
 	}
 	return false;
 }
-import { expandLagOf, stretch, STRETCH_INPUT } from './stretch';
 
 /** hands an encoded frame to the stack; `age` is how long ago it was captured, in ms */
 export type FrameWriter = (frame: Frame, age: number) => void;
@@ -385,8 +385,7 @@ export class AudioSender {
 					) ?? null)
 				: null;
 		if (payload === this.#payload) return;
-		if (payload && this.#payload && samePayload(payload, this.#payload))
-			return;
+		if (payload && this.#payload && samePayload(payload, this.#payload)) return;
 		this.#payload = payload;
 		this.#restart();
 	}
@@ -994,7 +993,24 @@ const TONE_FRAME = 960;
 /** DTMF's frequencies (RFC 4733, 3.2): the row and the column of each event code */
 const ROWS = [697, 770, 852, 941];
 const COLUMNS = [1209, 1336, 1477, 1633];
-const KEYS = '31 00 01 02 10 11 12 20 21 22 30 32 03 13 23 33'.split(' ');
+const KEYS = [
+	'31',
+	'00',
+	'01',
+	'02',
+	'10',
+	'11',
+	'12',
+	'20',
+	'21',
+	'22',
+	'30',
+	'32',
+	'03',
+	'13',
+	'23',
+	'33',
+];
 
 /**
  * `frames` samples of an event's two tones from `from` on (48 kHz), at the
@@ -2041,7 +2057,8 @@ export class AudioReceiver {
 				const g = gain > 0 ? gain : 0;
 				const idx = skip + from;
 				for (let channel = 0; channel < channels; channel++)
-					out[channel][at] = g * expansion.period[channel < 1 ? channel : 1][idx];
+					out[channel][at] =
+						g * expansion.period[channel < 1 ? channel : 1][idx];
 				gain -= step;
 				if (++from === lag) from = 0;
 			}

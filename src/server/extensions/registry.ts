@@ -613,9 +613,14 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 const CHROME_EXT_URL_RE = /chrome-extension:\/\/([a-p]{32})\//g;
 
+const RESOURCE_GLOB_CACHE = new Map<string, RegExp>();
+const RESOURCE_GLOB_CACHE_LIMIT = 256;
+
 /** a web_accessible_resources path glob as a RegExp over a clean path */
 function resourceGlob(glob: string): RegExp {
 	const clean = cleanPath(glob);
+	const cached = RESOURCE_GLOB_CACHE.get(clean);
+	if (cached) return cached;
 	let body = '';
 	let from = 0;
 	for (let i = 0; i < clean.length; i++) {
@@ -642,7 +647,11 @@ function resourceGlob(glob: string): RegExp {
 		body += clean.slice(from, i) + repl;
 		from = i + 1;
 	}
-	return new RegExp(`^${from === 0 ? clean : body + clean.slice(from)}$`);
+	const re = new RegExp(`^${from === 0 ? clean : body + clean.slice(from)}$`);
+	if (RESOURCE_GLOB_CACHE.size < RESOURCE_GLOB_CACHE_LIMIT) {
+		RESOURCE_GLOB_CACHE.set(clean, re);
+	}
+	return re;
 }
 
 function manifestEntries(manifest: Manifest): ScriptEntry[] {
