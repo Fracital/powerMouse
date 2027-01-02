@@ -835,7 +835,6 @@ pub fn discover_embedded_media_urls(html: &[u8], doc_url: &str, max_urls: usize)
             if !lower.contains("generate_204")
                 && !lower.contains(".js")
                 && !lower.contains(".css")
-                && !lower.contains(".json")
             {
                 if let Some(resolved) = resolve_http_url(&base, &raw) {
                     if !seen.contains(resolved.as_str()) {
@@ -1406,14 +1405,14 @@ pub fn discover_html_subresources_with_options(
                 }
             }
             "img" => {
-                if (flags & FLAG_ICONS) != 0 {
+                // Skip img src when an earlier <picture><source> already matched.
+                if (flags & FLAG_ICONS) != 0 && !(in_picture && picture_source_matched) {
                     let attrs = get_attrs(&mut parsed_attrs, attr_slice);
-                    let crossorigin = parse_crossorigin_attr(attrs);
+                    let mut crossorigin = None;
                     let loading = find_attr(attrs, "loading").unwrap_or("");
                     let is_lazy =
                         loading.len() == 4 && loading.eq_ignore_ascii_case("lazy");
-                    // Skip img src when an earlier <picture><source> already matched.
-                    if !is_lazy && !(in_picture && picture_source_matched) {
+                    if !is_lazy {
                         let sizes = find_attr(attrs, "sizes");
                         let chosen = find_attr(attrs, "srcset")
                             .and_then(|ss| {
@@ -1427,6 +1426,7 @@ pub fn discover_html_subresources_with_options(
                             .or_else(|| find_attr(attrs, "src").map(|s| s.to_owned()));
                         if let Some(src) = chosen {
                             if let Some(resolved) = resolve_http_url(&base, &src) {
+                                let co = *crossorigin.get_or_insert_with(|| parse_crossorigin_attr(attrs));
                                 push_res(
                                     &mut candidates,
                                     &mut seen,
@@ -1434,27 +1434,26 @@ pub fn discover_html_subresources_with_options(
                                     3,
                                     ENTRY_ICON,
                                     resolved,
-                                    crossorigin,
+                                    co,
                                     false,
                                 );
                             }
                         }
                     }
-                    if !(in_picture && picture_source_matched) {
-                        for lazy_attr in ["data-src", "data-lazy-src"] {
-                            if let Some(src) = find_attr(attrs, lazy_attr) {
-                                if let Some(resolved) = resolve_http_url(&base, src) {
-                                    push_res(
-                                        &mut candidates,
-                                        &mut seen,
-                                        &mut next_order,
-                                        3,
-                                        ENTRY_ICON,
-                                        resolved,
-                                        crossorigin,
-                                        false,
-                                    );
-                                }
+                    for lazy_attr in ["data-src", "data-lazy-src"] {
+                        if let Some(src) = find_attr(attrs, lazy_attr) {
+                            if let Some(resolved) = resolve_http_url(&base, src) {
+                                let co = *crossorigin.get_or_insert_with(|| parse_crossorigin_attr(attrs));
+                                push_res(
+                                    &mut candidates,
+                                    &mut seen,
+                                    &mut next_order,
+                                    3,
+                                    ENTRY_ICON,
+                                    resolved,
+                                    co,
+                                    false,
+                                );
                             }
                         }
                     }
