@@ -405,7 +405,10 @@ const callPageHTML = (
 			let jsonText, prettyText;
 			const semi = type.indexOf(';');
 			const mime = (semi < 0 ? type : type.slice(0, semi)).trim().toLowerCase();
-			const media = /^(?:image|audio|video)\\//.test(mime);
+			const media =
+				mime.startsWith('image/') ||
+				mime.startsWith('audio/') ||
+				mime.startsWith('video/');
 			const pdf = mime === 'application/pdf';
 			const html = mime === 'text/html' || mime === 'application/xhtml+xml' ||
 				mime === 'text/xml' || mime === 'application/xml' || mime.endsWith('+xml');

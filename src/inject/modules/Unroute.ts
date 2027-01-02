@@ -387,13 +387,6 @@ export interface ErrorLocation {
 	colno: number;
 }
 
-/**
- * The access API's helpers that call a function the rewriter wrote into the
- * page's script to do the page's write (src/inject/modules/Access.ts): V8
- * names their frames by their keys, which the minified bundle keeps
- */
-const WRITERS = ['set1', 'set2'];
-
 const NO_LOCATION: ErrorLocation = {
 	routed: null,
 	filename: '',
@@ -1635,6 +1628,7 @@ export default class UnrouteModule extends Module<Client> {
 					let currInt = isInternal(sites[0]);
 					for (let i = 0; i < sLen; i++) {
 						const nextInt = i + 1 < sLen ? isInternal(sites[i + 1]) : false;
+						const nextName = nextInt ? (sites[i + 1].getFunctionName() ?? '') : '';
 						if (
 							!currInt &&
 							// the arrow the rewriter hands set1 / set2 to write with
@@ -1642,10 +1636,7 @@ export default class UnrouteModule extends Module<Client> {
 							// script, and a write it does that throws (a setter, a
 							// strict-mode write) has it as a frame of the page's: natively
 							// the write is in the page's own function
-							!(
-								nextInt &&
-								WRITERS.includes(sites[i + 1].getFunctionName() ?? '')
-							)
+							!(nextInt && (nextName === 'set1' || nextName === 'set2'))
 						) {
 							shown.push(sites[i]);
 						}
