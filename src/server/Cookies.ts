@@ -664,7 +664,7 @@ export function parseCookie(
 	if (expires !== undefined && expires > now + MAX_AGE_MS)
 		expires = now + MAX_AGE_MS;
 
-	return {
+	const cookie = {
 		id: cookieID(
 			domain,
 			path,
@@ -680,13 +680,14 @@ export function parseCookie(
 		secure,
 		httpOnly,
 		sameSite,
-		...(sameSiteDefault ? { sameSiteDefault } : {}),
-		...(partitioned ? { partitioned } : {}),
-		...(partitionKey !== undefined ? { partitionKey } : {}),
-		expires,
-		created: now,
-		...(bytes ? { bytes } : {}),
-	};
+	} as JarCookie;
+	if (sameSiteDefault) cookie.sameSiteDefault = sameSiteDefault;
+	if (partitioned) cookie.partitioned = partitioned;
+	if (partitionKey !== undefined) cookie.partitionKey = partitionKey;
+	cookie.expires = expires;
+	cookie.created = now;
+	if (bytes) cookie.bytes = bytes;
+	return cookie;
 }
 
 function hasReservedCookiePrefix(value: string): boolean {
