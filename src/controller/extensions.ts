@@ -14,7 +14,6 @@ import {
 	resolveExtensionURL,
 } from '../extensions/origin';
 import { packExtension } from '../extensions/pack';
-import { fastCanonicalHost, fastCanonicalOrigin } from '../urlShape';
 import {
 	BACKGROUND_PAGE,
 	CONTEXT_NAME_PREFIX,
@@ -51,6 +50,7 @@ import {
 	EXTENSION_CHANGES,
 	type TabLoad,
 } from '../transport/messages';
+import { fastCanonicalHost, fastCanonicalOrigin } from '../urlShape';
 
 /** a tab as the hub's host knows it */
 export interface HubTab {
@@ -117,7 +117,9 @@ function isDataOrBlob(s: string): boolean {
 	const c0 = s.charCodeAt(0);
 	if (c0 === 100) {
 		return (
-			s.charCodeAt(1) === 97 && s.charCodeAt(2) === 116 && s.charCodeAt(3) === 97
+			s.charCodeAt(1) === 97 &&
+			s.charCodeAt(2) === 116 &&
+			s.charCodeAt(3) === 97
 		);
 	}
 	return (
@@ -2274,11 +2276,27 @@ export class ExtensionHub {
 				let show = false;
 				let icons: Record<string, string> | null = null;
 				const shown = displayExtensionURL(url);
-				for (const rule of rules
-					.slice()
-					.sort(
-						(a, b) => Number(a.priority ?? 100) - Number(b.priority ?? 100),
-					)) {
+				let orderedRules = rules;
+				if (rules.length > 1) {
+					let sorted = true;
+					for (let i = 1; i < rules.length; i++) {
+						if (
+							Number(rules[i].priority ?? 100) <
+							Number(rules[i - 1].priority ?? 100)
+						) {
+							sorted = false;
+							break;
+						}
+					}
+					if (!sorted) {
+						orderedRules = rules
+							.slice()
+							.sort(
+								(a, b) => Number(a.priority ?? 100) - Number(b.priority ?? 100),
+							);
+					}
+				}
+				for (const rule of orderedRules) {
 					const holds = (rule.conditions ?? []).some(
 						(condition) =>
 							!condition.css &&
@@ -3128,7 +3146,8 @@ function parseUrlPatternParts(
 	}
 	const rest = sep + 3;
 	const slash = pattern.indexOf('/', rest);
-	if (slash === -1) return [pattern.slice(0, sep), pattern.slice(rest), undefined];
+	if (slash === -1)
+		return [pattern.slice(0, sep), pattern.slice(rest), undefined];
 	return [
 		pattern.slice(0, sep),
 		pattern.slice(rest, slash),
@@ -3291,7 +3310,6 @@ function hexNibble(code: number): number {
 	return code <= 57 ? code - 48 : (code | 32) - 87;
 }
 
-
 function rgbaOf(css: string | null): [number, number, number, number] | null {
 	if (!css) return null;
 	const hex = rgbaOfHex(css);
@@ -3392,14 +3410,7 @@ function rgbaOf(css: string | null): [number, number, number, number] | null {
 		let start = -1;
 		for (let i = 0; i <= body.length; i++) {
 			const c = i < body.length ? body.charCodeAt(i) : 32;
-			if (
-				c === 32 ||
-				c === 44 ||
-				c === 47 ||
-				c === 9 ||
-				c === 10 ||
-				c === 13
-			) {
+			if (c === 32 || c === 44 || c === 47 || c === 9 || c === 10 || c === 13) {
 				if (start !== -1) {
 					const n = Number(body.slice(start, i));
 					if (!Number.isFinite(n)) return null;
@@ -3925,8 +3936,7 @@ export class Extensions {
 				const scaledSrc = value as Record<string, ThemeImageFile>;
 				const scaledOut: Record<string, string> = {};
 				for (const scale in scaledSrc) {
-					if (!Object.prototype.hasOwnProperty.call(scaledSrc, scale))
-						continue;
+					if (!Object.prototype.hasOwnProperty.call(scaledSrc, scale)) continue;
 					scaledOut[scale] = url(scaledSrc[scale]);
 				}
 				images[key] = scaledOut;

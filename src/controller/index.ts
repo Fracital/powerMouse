@@ -4,9 +4,6 @@ import type {
 	WebSocketDataType,
 } from '@mercuryworkshop/proxy-transports';
 import { acceptLanguage } from '../acceptLanguage';
-
-const TEXT_HTML_RE = /^text\/html\b/i;
-const COI_RE = /(^|;)\s*cross-origin-isolated(\s|;|$)/;
 import { decodeBase64 } from '../base64';
 import {
 	maskAdblockSnapshot,
@@ -93,50 +90,6 @@ import { isUrlLike, urlLike } from '../StompURL';
 import { startCarrierHost, useCarrierHost } from '../transport/carrierClient';
 import { constructTransport, resolveHttp3 } from '../transport/construct';
 import { jarChanged, serveJar } from '../transport/jarServer';
-
-const ISO_SECOND_CACHE_MAX = 256;
-const isoSecondCache = new Map<number, string>();
-function cachedIsoString(ms: number): string {
-	if (ms % 1000 !== 0) return new Date(ms).toISOString();
-	let iso = isoSecondCache.get(ms);
-	if (iso !== undefined) return iso;
-	iso = new Date(ms).toISOString();
-	if (isoSecondCache.size >= ISO_SECOND_CACHE_MAX) {
-		const oldest = isoSecondCache.keys().next().value;
-		if (oldest !== undefined) isoSecondCache.delete(oldest);
-	}
-	isoSecondCache.set(ms, iso);
-	return iso;
-}
-
-const COOKIE_DATE_CACHE_MAX = 256;
-const cookieDateCache = new Map<string, number>();
-
-function isExplicitUtcDate(raw: string): boolean {
-	const len = raw.length;
-	if (len < 10 || len > 64) return false;
-	const c1 = raw.charCodeAt(len - 1) | 32;
-	if (c1 === 122) return true;
-	const c2 = raw.charCodeAt(len - 2) | 32;
-	const c3 = raw.charCodeAt(len - 3) | 32;
-	return (
-		(c3 === 103 && c2 === 109 && c1 === 116) ||
-		(c3 === 117 && c2 === 116 && c1 === 99)
-	);
-}
-
-function parseCookieDateCached(raw: string): number {
-	if (!isExplicitUtcDate(raw)) return Date.parse(raw);
-	const hit = cookieDateCache.get(raw);
-	if (hit !== undefined) return hit;
-	const parsed = Date.parse(raw);
-	if (cookieDateCache.size >= COOKIE_DATE_CACHE_MAX) {
-		const oldest = cookieDateCache.keys().next().value;
-		if (oldest !== undefined) cookieDateCache.delete(oldest);
-	}
-	cookieDateCache.set(raw, parsed);
-	return parsed;
-}
 import {
 	HolyWispControlClient,
 	isLoopbackHost,
@@ -346,6 +299,53 @@ import {
 import { suggestThrough, type SuggestOptions } from './suggest';
 import { measureSyncFreezesEarly, takeSyncFreezes } from './syncFreezes';
 import { debugTransportStored, printNote } from './transportConsole';
+
+const TEXT_HTML_RE = /^text\/html\b/i;
+const COI_RE = /(^|;)\s*cross-origin-isolated(\s|;|$)/;
+
+const ISO_SECOND_CACHE_MAX = 256;
+const isoSecondCache = new Map<number, string>();
+function cachedIsoString(ms: number): string {
+	if (ms % 1000 !== 0) return new Date(ms).toISOString();
+	let iso = isoSecondCache.get(ms);
+	if (iso !== undefined) return iso;
+	iso = new Date(ms).toISOString();
+	if (isoSecondCache.size >= ISO_SECOND_CACHE_MAX) {
+		const oldest = isoSecondCache.keys().next().value;
+		if (oldest !== undefined) isoSecondCache.delete(oldest);
+	}
+	isoSecondCache.set(ms, iso);
+	return iso;
+}
+
+const COOKIE_DATE_CACHE_MAX = 256;
+const cookieDateCache = new Map<string, number>();
+
+function isExplicitUtcDate(raw: string): boolean {
+	const len = raw.length;
+	if (len < 10 || len > 64) return false;
+	const c1 = raw.charCodeAt(len - 1) | 32;
+	if (c1 === 122) return true;
+	const c2 = raw.charCodeAt(len - 2) | 32;
+	const c3 = raw.charCodeAt(len - 3) | 32;
+	return (
+		(c3 === 103 && c2 === 109 && c1 === 116) ||
+		(c3 === 117 && c2 === 116 && c1 === 99)
+	);
+}
+
+function parseCookieDateCached(raw: string): number {
+	if (!isExplicitUtcDate(raw)) return Date.parse(raw);
+	const hit = cookieDateCache.get(raw);
+	if (hit !== undefined) return hit;
+	const parsed = Date.parse(raw);
+	if (cookieDateCache.size >= COOKIE_DATE_CACHE_MAX) {
+		const oldest = cookieDateCache.keys().next().value;
+		if (oldest !== undefined) cookieDateCache.delete(oldest);
+	}
+	cookieDateCache.set(raw, parsed);
+	return parsed;
+}
 
 export { default as SearchBuilder } from '../bootstrapper/SearchBuilder';
 export {
@@ -1525,9 +1525,12 @@ function bootEarly(scope: URL, assets: Assets | undefined, profile = '') {
 		if (preRewrite.length) {
 			const entries = earlyRewriteWorkers.get(rewriteUrl);
 			if (entries) {
-				const preSet = new Set(preRewrite);
+				const preSet = preRewrite.length > 4 ? new Set(preRewrite) : null;
 				const remaining = entries.filter((entry) => {
-					if (!preSet.has(entry)) return true;
+					const matched = preSet
+						? preSet.has(entry)
+						: preRewrite.includes(entry);
+					if (!matched) return true;
 					entry.worker.terminate();
 					return false;
 				});
@@ -1724,7 +1727,10 @@ function resolvedModule(
 			: new URL(descriptor.module, location.href).href;
 	const next: TransportDescriptor = { ...descriptor, module: rawMod };
 	if (descriptor.fallbackModule)
-		next.fallbackModule = new URL(descriptor.fallbackModule, location.href).href;
+		next.fallbackModule = new URL(
+			descriptor.fallbackModule,
+			location.href,
+		).href;
 	return resolveHttp3(next, location.href);
 }
 
@@ -5091,9 +5097,7 @@ export class StompController extends EventTarget {
 		if (client) socketReq.client = client;
 		const blocked =
 			this.#adblock || this.#dnrExtensions.size || this.#extensionHub.any
-				? rpc
-						.call('socket', socketReq)
-						.catch(() => false)
+				? rpc.call('socket', socketReq).catch(() => false)
 				: false;
 		// HSTS (src/server/hsts.ts): a ws: URL of a host the socket's
 		// partition knows to be https only goes out as wss:, with the cookies
@@ -5912,7 +5916,8 @@ export class StompController extends EventTarget {
 			if (sourceUrl && sourceUrl !== 'about:blank') {
 				const resHost = fastLowerHost(resUrl);
 				const srcHost = fastLowerHost(sourceUrl);
-				firstParty = resHost !== null && srcHost !== null && resHost === srcHost;
+				firstParty =
+					resHost !== null && srcHost !== null && resHost === srcHost;
 			}
 			return await blocker.decide({
 				url: resUrl,
@@ -6614,7 +6619,11 @@ export class StompController extends EventTarget {
 								this.#directCookieCreated.delete(evKey);
 								ops.push({
 									op: 'delete',
-									id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
+									id: this.#directCookieId(
+										evRec.domain,
+										evRec.path,
+										evRec.name,
+									),
 								});
 							}
 						} else {
@@ -6628,7 +6637,11 @@ export class StompController extends EventTarget {
 								this.#directCookieCreated.delete(evKey);
 								ops.push({
 									op: 'delete',
-									id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
+									id: this.#directCookieId(
+										evRec.domain,
+										evRec.path,
+										evRec.name,
+									),
 								});
 								removed++;
 							}
@@ -6641,7 +6654,11 @@ export class StompController extends EventTarget {
 								this.#directCookieCreated.delete(evKey);
 								ops.push({
 									op: 'delete',
-									id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
+									id: this.#directCookieId(
+										evRec.domain,
+										evRec.path,
+										evRec.name,
+									),
 								});
 								removed++;
 							}
@@ -6693,10 +6710,28 @@ export class StompController extends EventTarget {
 				void this.#persistDirectCookieOps(expiredOps);
 			}
 			// Keep most-specific path and domain cookies first within 32 KiB.
-			matched.sort(
-				(a, b) =>
-					b.path.length - a.path.length || b.domain.length - a.domain.length,
-			);
+			if (matched.length > 1) {
+				let sorted = true;
+				for (let i = 1; i < matched.length; i++) {
+					const prev = matched[i - 1];
+					const curr = matched[i];
+					if (
+						curr.path.length > prev.path.length ||
+						(curr.path.length === prev.path.length &&
+							curr.domain.length > prev.domain.length)
+					) {
+						sorted = false;
+						break;
+					}
+				}
+				if (!sorted) {
+					matched.sort(
+						(a, b) =>
+							b.path.length - a.path.length ||
+							b.domain.length - a.domain.length,
+					);
+				}
+			}
 			let byteLen = 0;
 			let out = '';
 			for (const rec of matched) {
@@ -6842,10 +6877,7 @@ export class StompController extends EventTarget {
 		const origin = routedOrigin(routed);
 		if (origin !== location.origin && this.#sites?.has(origin))
 			return this.#sites.navigation(origin, { op: 'stop', routed, early });
-		await this.#call(
-			'stopNavigation',
-			early ? { routed, early } : { routed },
-		);
+		await this.#call('stopNavigation', early ? { routed, early } : { routed });
 	}
 	/** @internal a frame is sent to the route `routed` again: the worker drops it no longer (stopNavigation `early`) */
 	async navigationSent(routed: string): Promise<void> {
@@ -7809,11 +7841,11 @@ export class StompController extends EventTarget {
 							: null;
 					localResp.headers.forEach((v, k) => {
 						if (
-						multiCookies &&
-						k.length === 10 &&
-						(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
-					)
-						return;
+							multiCookies &&
+							k.length === 10 &&
+							(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+						)
+							return;
 						rawLocalHeaders.push([k, v]);
 					});
 					if (multiCookies) {
@@ -8274,7 +8306,11 @@ export class StompController extends EventTarget {
 					!cc.includes('no-cache')
 				) {
 					const parsedSec = parseMaxAge(cc);
-					if (parsedSec !== null && Number.isFinite(parsedSec) && parsedSec <= 0) {
+					if (
+						parsedSec !== null &&
+						Number.isFinite(parsedSec) &&
+						parsedSec <= 0
+					) {
 						// max-age=0: do not store in shadow cache
 					} else {
 						let ttlMs = 5 * 60_000;
@@ -9939,8 +9975,9 @@ export class StompController extends EventTarget {
 	#saveShadowLocalStorage(): void {
 		try {
 			if (typeof localStorage === 'undefined') return;
-			const payload: Record<string, Record<string, string>> =
-				Object.create(null);
+			const payload: Record<string, Record<string, string>> = Object.create(
+				null,
+			);
 			for (const [origin, bucket] of this.#shadowLocalStorage.entries()) {
 				if (bucket.size === 0) continue;
 				const obj: Record<string, string> = Object.create(null);

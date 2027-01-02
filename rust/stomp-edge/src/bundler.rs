@@ -277,14 +277,14 @@ fn decode_cached_subresource(
         if raw.len() < pos + url_len + 4 {
             return None;
         }
-        let final_url = String::from_utf8(raw[pos..pos + url_len].to_vec()).ok()?;
+        let final_url = std::str::from_utf8(&raw[pos..pos + url_len]).ok()?.to_owned();
         pos += url_len;
         let ctl = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
         pos += 2;
         if raw.len() < pos + ctl + 2 {
             return None;
         }
-        let ct = String::from_utf8(raw[pos..pos + ctl].to_vec()).ok()?;
+        let ct = std::str::from_utf8(&raw[pos..pos + ctl]).ok()?.to_owned();
         pos += ctl;
         let hdr_cnt = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
         pos += 2;
@@ -298,14 +298,14 @@ fn decode_cached_subresource(
             if raw.len() < pos + kl + 2 {
                 return None;
             }
-            let k = String::from_utf8(raw[pos..pos + kl].to_vec()).ok()?;
+            let k = std::str::from_utf8(&raw[pos..pos + kl]).ok()?.to_owned();
             pos += kl;
             let vl = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
             pos += 2;
             if raw.len() < pos + vl {
                 return None;
             }
-            let v = String::from_utf8(raw[pos..pos + vl].to_vec()).ok()?;
+            let v = std::str::from_utf8(&raw[pos..pos + vl]).ok()?.to_owned();
             pos += vl;
             headers.push((k, v));
         }
@@ -320,7 +320,7 @@ fn decode_cached_subresource(
     if raw.len() < 2 + ctl {
         return None;
     }
-    let ct = String::from_utf8(raw[2..2 + ctl].to_vec()).ok()?;
+    let ct = std::str::from_utf8(&raw[2..2 + ctl]).ok()?.to_owned();
     let body = raw[2 + ctl..].to_vec();
     Some((fallback_url.to_owned(), ct, Vec::new(), body))
 }
