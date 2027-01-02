@@ -19,6 +19,22 @@ const STOMP_REGISTER_FN_KEY: &str = "__vdom_register_fn__";
 const STOMP_MAKE_CLOSURE_KEY: &str = "__vdom_make_closure__";
 const STOMP_SCOPE_TAG_KEY: &str = "__vdom_scope__";
 
+fn push_usize_dec(out: &mut String, mut v: usize) {
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut i = 20usize;
+	while v > 0 {
+		i -= 1;
+		buf[i] = b'0' + (v % 10) as u8;
+		v /= 10;
+	}
+	// SAFETY: buf[i..20] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..20]) });
+}
+
 #[derive(Debug, Clone)]
 pub struct LiftResult {
 	pub code: String,
@@ -227,8 +243,11 @@ impl ScopeAnalyzer {
 
 	fn make_scope(&mut self, parent: usize, is_function_scope: bool) -> usize {
 		let id = self.scopes.len();
+		let mut var_name = String::with_capacity(22);
+		var_name.push_str("$s");
+		push_usize_dec(&mut var_name, id);
 		self.scopes.push(ScopeInfo {
-			var_name: format!("$s{id}"),
+			var_name,
 			parent: Some(parent),
 			bindings: HashSet::new(),
 			ordered_bindings: Vec::new(),
@@ -707,7 +726,12 @@ impl<'s> LiftCtx<'s> {
 				} else {
 					target_ref
 				};
-				hoisted_decls.push(format!("{lhs} = {closure_expr};"));
+				let mut decl = String::with_capacity(lhs.len() + closure_expr.len() + 4);
+				decl.push_str(&lhs);
+				decl.push_str(" = ");
+				decl.push_str(&closure_expr);
+				decl.push(';');
+				hoisted_decls.push(decl);
 				body_patches.push(Patch {
 					start: func.span.start as usize,
 					end: func.span.end as usize,
@@ -913,7 +937,9 @@ impl<'s> LiftCtx<'s> {
 					param_names.push(name.clone());
 					param_texts.push(name);
 				} else {
-					let synth = format!("__p{idx}");
+					let mut synth = String::with_capacity(23);
+					synth.push_str("__p");
+					push_usize_dec(&mut synth, idx);
 					param_texts.push(synth.clone());
 					if let Some(init_expr) = &p.initializer {
 						let rhs = self.rewrite_expr_slice(
@@ -975,7 +1001,13 @@ impl<'s> LiftCtx<'s> {
 							fn_scope,
 							body_active_lifted,
 						);
-						param_init_stmts.push(format!("({lhs} = {synth});"));
+						let mut stmt = String::with_capacity(lhs.len() + synth.len() + 6);
+						stmt.push('(');
+						stmt.push_str(&lhs);
+						stmt.push_str(" = ");
+						stmt.push_str(&synth);
+						stmt.push_str(");");
+						param_init_stmts.push(stmt);
 					}
 				}
 			}
@@ -983,16 +1015,30 @@ impl<'s> LiftCtx<'s> {
 				if let BindingPattern::BindingIdentifier(id) = &rest.rest.argument {
 					let name = id.name.as_str().to_owned();
 					param_names.push(name.clone());
-					param_texts.push(format!("...{name}"));
+					let mut pt = String::with_capacity(3 + name.len());
+					pt.push_str("...");
+					pt.push_str(&name);
+					param_texts.push(pt);
 				} else {
-					let synth = format!("__p{}", params.items.len());
-					param_texts.push(format!("...{synth}"));
+					let mut synth = String::with_capacity(23);
+					synth.push_str("__p");
+					push_usize_dec(&mut synth, params.items.len());
+					let mut pt = String::with_capacity(3 + synth.len());
+					pt.push_str("...");
+					pt.push_str(&synth);
+					param_texts.push(pt);
 					let lhs = self.emit_lifted_pattern(
 						&rest.rest.argument,
 						fn_scope,
 						body_active_lifted,
 					);
-					param_init_stmts.push(format!("({lhs} = {synth});"));
+					let mut stmt = String::with_capacity(lhs.len() + synth.len() + 6);
+					stmt.push('(');
+					stmt.push_str(&lhs);
+					stmt.push_str(" = ");
+					stmt.push_str(&synth);
+					stmt.push_str(");");
+					param_init_stmts.push(stmt);
 				}
 			}
 		} else {
@@ -1315,14 +1361,28 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						self.active_lifted,
 					);
 					let text = match ref_expr {
-						Some(r) => format!("{r} = {closure_expr};"),
+						Some(r) => {
+							let mut s = String::with_capacity(r.len() + closure_expr.len() + 4);
+							s.push_str(&r);
+							s.push_str(" = ");
+							s.push_str(&closure_expr);
+							s.push(';');
+							s
+						}
 						None => {
 							if self.lexical_scope == 0 {
 								format!(
 									"var {decl_name} = (globalThis.{decl_name} = {closure_expr});"
 								)
 							} else {
-								format!("var {decl_name} = {closure_expr};")
+								let mut s =
+									String::with_capacity(decl_name.len() + closure_expr.len() + 8);
+								s.push_str("var ");
+								s.push_str(decl_name);
+								s.push_str(" = ");
+								s.push_str(&closure_expr);
+								s.push(';');
+								s
 							}
 						}
 					};
