@@ -4261,12 +4261,15 @@ export class VirtualConsole {
 
 	assert(condition?: boolean, ...data: unknown[]): void {
 		if (condition) return;
-		const payload =
-			data.length === 0
-				? ['Assertion failed']
-				: typeof data[0] === 'string'
-					? [`Assertion failed: ${data[0]}`, ...data.slice(1)]
-					: ['Assertion failed:', ...data];
+		let payload: unknown[];
+		if (data.length === 0) {
+			payload = ['Assertion failed'];
+		} else if (typeof data[0] === 'string') {
+			data[0] = `Assertion failed: ${data[0]}`;
+			payload = data;
+		} else {
+			payload = ['Assertion failed:', ...data];
+		}
 		this.#emit('assert', payload);
 	}
 

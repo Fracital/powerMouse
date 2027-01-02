@@ -23,6 +23,7 @@ import type { PresentationIds } from '../presentations';
 import { hold, onLeave, othersHold, StampStore } from '../stampHolders';
 import type { StorageAccessTaken } from '../storageAccess';
 import SyncModule, { beaconInURL, WRITE_BUDGET } from './Sync';
+
 const HAS_OWN = Object.prototype.hasOwnProperty;
 
 const STORAGE_STAMP_NONCE = Math.random().toString(36).slice(2, 8);
@@ -422,16 +423,14 @@ export default class StorageModule extends Module<DocumentClient> {
 		const encodeUriSafe = (value: string): string => {
 			for (let i = 0; i < value.length; i++) {
 				const c = value.charCodeAt(i);
-				if (
-					!(
-						(c >= 97 && c <= 122) ||
-						(c >= 65 && c <= 90) ||
-						(c >= 48 && c <= 57) ||
-						c === 45 ||
-						c === 95 ||
-						c === 46
-					)
-				) {
+				if (!(
+					(c >= 97 && c <= 122) ||
+					(c >= 65 && c <= 90) ||
+					(c >= 48 && c <= 57) ||
+					c === 45 ||
+					c === 95 ||
+					c === 46
+				)) {
 					return encodeURIComponent(value);
 				}
 			}
@@ -1279,11 +1278,9 @@ export default class StorageModule extends Module<DocumentClient> {
 							area !== null &&
 							allStorageProxies.has(area)
 						) {
-							const result = Reflect.apply(target, that, [
-								...args.slice(0, 7),
-								null,
-								...args.slice(8),
-							]);
+							const next = args.slice();
+							next[7] = null;
+							const result = Reflect.apply(target, that, next);
 							storageAreas.set(that, area);
 							return result;
 						}

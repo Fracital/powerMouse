@@ -400,9 +400,17 @@ export class AudioSender {
 	 * out with the next frames the track makes, as Chrome's does
 	 */
 	tone(tone: string, ms: number) {
-		const code = TONES.indexOf(tone.toUpperCase());
-		if (code !== -1 && tone.length === 1 && this.#event)
-			this.#tones.add(code, ms);
+		if (tone.length !== 1 || !this.#event) return;
+		const c = tone.charCodeAt(0);
+		let code = -1;
+		if (c >= 48 && c <= 57) code = c - 48;
+		else if (c === 42) code = 10;
+		else if (c === 35) code = 11;
+		else {
+			const u = c & ~32;
+			if (u >= 65 && u <= 68) code = u - 53;
+		}
+		if (code !== -1) this.#tones.add(code, ms);
 	}
 
 	/** whether the section sends now (its direction, and a connection that is up) */

@@ -558,12 +558,10 @@ export function obfuscateDomHooks(
 		const raw = Reflect.apply(nativeGetAttr, el, ['type']) as string | null;
 		if (!raw || raw.length < 19) return false;
 		if (raw === 'application/ld+json') return true;
-		let s = 0;
-		let e = raw.length;
-		while (s < e && raw.charCodeAt(s) <= 32) s++;
-		while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
-		if (e - s !== 19) return false;
-		return raw.slice(s, e).toLowerCase() === 'application/ld+json';
+		const trimmed = raw.trim();
+		return (
+			trimmed.length === 19 && trimmed.toLowerCase() === 'application/ld+json'
+		);
 	};
 	const encodeJsonLd = (raw: string): string => {
 		const trimmed = raw.trim();

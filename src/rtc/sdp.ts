@@ -722,14 +722,13 @@ function preferredFormats(
 	const describes = (pt: string, codec: CodecCapability, sub: string) => {
 		const mapped = own.map.get(pt) ?? '';
 		const s1 = mapped.indexOf('/');
-		if ((s1 === -1 ? mapped.length : s1) !== sub.length) return false;
-		const name = s1 === -1 ? mapped : mapped.slice(0, s1);
-		if (
-			name !== sub &&
-			((name.charCodeAt(0) | 32) !== sub.charCodeAt(0) ||
-				name.toLowerCase() !== sub)
-		)
-			return false;
+		const len = s1 === -1 ? mapped.length : s1;
+		if (len !== sub.length) return false;
+		for (let i = 0; i < len; i++) {
+			const a = mapped.charCodeAt(i);
+			const b = sub.charCodeAt(i);
+			if (a !== b && (a < 65 || a > 90 || (a | 32) !== b)) return false;
+		}
 		const s2 = s1 === -1 ? -1 : mapped.indexOf('/', s1 + 1);
 		const clock =
 			s1 === -1

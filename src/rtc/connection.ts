@@ -227,7 +227,8 @@ export class Stack {
 	}
 	/** the copy an Opus packet carries of the one before (in-band FEC), as a packet of its own; null for none */
 	copyOf(packet: Uint8Array): Uint8Array | null {
-		return this.#scratch(this.#exports.l(...this.#give(packet)));
+		const g = this.#give(packet);
+		return this.#scratch(this.#exports.l(g[0], g[1]));
 	}
 	#scratch(len: number): Uint8Array | null {
 		if (!len) return null;
@@ -2688,7 +2689,11 @@ export class Connection {
 						this.#pendingAnswer = parseSdp(result.sdp ?? '');
 						// the answer mirrors what the stack was not shown
 						this.#pendingAnswer.ungrouped = !shaped.grouped;
-						for (let index = 0; index < this.#pendingAnswer.medias.length; index++) {
+						for (
+							let index = 0;
+							index < this.#pendingAnswer.medias.length;
+							index++
+						) {
 							const media = this.#pendingAnswer.medias[index];
 							media.protocol = shaped.protocols[index] ?? media.protocol;
 						}

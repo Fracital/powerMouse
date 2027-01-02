@@ -466,7 +466,8 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 			if (data.length === 0) {
 				safeCall(bridge.consoleCall, 'error', ['Assertion failed']);
 			} else if (typeof data[0] === 'string') {
-				safeCall(bridge.consoleCall, 'error', ['Assertion failed: ' + data[0], ...data.slice(1)]);
+				data[0] = 'Assertion failed: ' + data[0];
+				safeCall(bridge.consoleCall, 'error', data);
 			} else {
 				safeCall(bridge.consoleCall, 'error', ['Assertion failed:', ...data]);
 			}
