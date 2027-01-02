@@ -23398,6 +23398,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4292_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4292_4292;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4292\" data-w='x' tabindex=-1>",
+			"</div>",
+			"<script>var z='</scr'+'ipt>';const a=Map.groupBy([],x=>x);</script>",
+			"<style>.w4292>div::before{content:\"</style>\";isolation:isolate}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&quot;&bad92;</textarea>",
+			"<!-- c4292 --!> -- >",
+			"<svg><foreignObject><canvas width=2>c</canvas></foreignObject></svg>",
+			"<template shadowrootmode=closed><ruby>r<rt>t</rt></ruby></template>",
+			"<table cellpadding=0><tr><td align=left>l</td></tr></table>",
+			"<p unquoted=x/y==z playsinline>",
+			"&#0;&#x0;&#xDC00;&#x110000;&laquo;&err92;",
+			"<![CDATA[raw<4292>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"submit\" value=\"&quot;a&apos;b&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
