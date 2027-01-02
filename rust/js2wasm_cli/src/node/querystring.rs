@@ -2,9 +2,53 @@
 
 use std::collections::BTreeMap;
 
-use percent_encoding::percent_decode_str;
-
 use crate::value::JsVal;
+
+const HEX_VAL: [u8; 256] = {
+	let mut t = [0xffu8; 256];
+	let mut i = 0u8;
+	while i < 10 {
+		t[(b'0' + i) as usize] = i;
+		i += 1;
+	}
+	let mut i = 0u8;
+	while i < 6 {
+		t[(b'a' + i) as usize] = 10 + i;
+		t[(b'A' + i) as usize] = 10 + i;
+		i += 1;
+	}
+	t
+};
+
+pub(crate) fn percent_decode(s: &str, plus_as_space: bool) -> String {
+	let bytes = s.as_bytes();
+	let mut out = Vec::with_capacity(bytes.len());
+	let mut i = 0usize;
+	while i < bytes.len() {
+		let b = bytes[i];
+		if plus_as_space && b == b'+' {
+			out.push(b' ');
+			i += 1;
+		} else if b == b'%' && i + 2 < bytes.len() {
+			let hi = HEX_VAL[bytes[i + 1] as usize];
+			let lo = HEX_VAL[bytes[i + 2] as usize];
+			if hi < 16 && lo < 16 {
+				out.push((hi << 4) | lo);
+				i += 3;
+			} else {
+				out.push(b'%');
+				i += 1;
+			}
+		} else {
+			out.push(b);
+			i += 1;
+		}
+	}
+	match String::from_utf8(out) {
+		Ok(valid) => valid,
+		Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+	}
+}
 
 const QS_SAFE: [bool; 256] = {
 	let mut t = [false; 256];
@@ -73,8 +117,7 @@ pub fn unescape(s: &str) -> String {
 		}
 		return out;
 	}
-	let replaced = s.replace('+', " ");
-	percent_decode_str(&replaced).decode_utf8_lossy().into_owned()
+	percent_decode(s, true)
 }
 
 pub fn parse(input: &str, sep: &str, eq: &str) -> JsVal {

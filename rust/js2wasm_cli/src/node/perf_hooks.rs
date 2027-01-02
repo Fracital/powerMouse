@@ -55,32 +55,46 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				start_time: now_ms(),
 				duration: 0.0,
 			};
-			entries().lock().unwrap().push(e.clone());
-			Ok(entry_to_js(&e))
+			let js = entry_to_js(&e);
+			entries().lock().unwrap().push(e);
+			Ok(js)
 		}
 		"measure" => {
 			let name = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let start_mark = args.get(1).map(JsVal::as_str_lossy);
-			let end_mark = args.get(2).map(JsVal::as_str_lossy);
-			let list = entries().lock().unwrap().clone();
-			let start_t = start_mark
-				.as_deref()
-				.and_then(|m| list.iter().rev().find(|e| e.entry_type == "mark" && e.name == m))
-				.map(|e| e.start_time)
-				.unwrap_or(0.0);
-			let end_t = end_mark
-				.as_deref()
-				.and_then(|m| list.iter().rev().find(|e| e.entry_type == "mark" && e.name == m))
-				.map(|e| e.start_time)
-				.unwrap_or_else(now_ms);
+			let start_mark = args.get(1).map(JsVal::borrow_str);
+			let end_mark = args.get(2).map(JsVal::borrow_str);
+			let sm = start_mark.as_deref();
+			let em = end_mark.as_deref();
+			let mut list = entries().lock().unwrap();
+			let mut start_opt: Option<f64> = None;
+			let mut end_opt: Option<f64> = None;
+			if sm.is_some() || em.is_some() {
+				for e in list.iter().rev() {
+					if e.entry_type != "mark" {
+						continue;
+					}
+					if start_opt.is_none() && sm == Some(e.name.as_str()) {
+						start_opt = Some(e.start_time);
+					}
+					if end_opt.is_none() && em == Some(e.name.as_str()) {
+						end_opt = Some(e.start_time);
+					}
+					if (sm.is_none() || start_opt.is_some()) && (em.is_none() || end_opt.is_some()) {
+						break;
+					}
+				}
+			}
+			let start_t = start_opt.unwrap_or(0.0);
+			let end_t = end_opt.unwrap_or_else(now_ms);
 			let e = PerfEntry {
 				name,
 				entry_type: "measure".to_owned(),
 				start_time: start_t,
 				duration: (end_t - start_t).max(0.0),
 			};
-			entries().lock().unwrap().push(e.clone());
-			Ok(entry_to_js(&e))
+			let js = entry_to_js(&e);
+			list.push(e);
+			Ok(js)
 		}
 		"getEntries" => {
 			let list = entries().lock().unwrap();

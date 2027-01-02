@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
-use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 use crate::value::JsVal;
 
@@ -277,7 +277,7 @@ pub fn file_url_to_path(url: &str) -> Result<String, String> {
 	if !path.as_bytes().contains(&b'%') {
 		return Ok(path.to_owned());
 	}
-	Ok(percent_decode_str(path).decode_utf8_lossy().into_owned())
+	Ok(crate::node::querystring::percent_decode(path, false))
 }
 
 pub fn path_to_file_url(path: &str) -> String {
@@ -310,23 +310,23 @@ pub fn path_to_file_url(path: &str) -> String {
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 	match method {
 		"parse" => {
-			let raw = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let raw = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			let base = args.get(1).and_then(|v| match v {
 				JsVal::Undefined | JsVal::Null => None,
-				other => Some(other.as_str_lossy()),
+				other => Some(other.borrow_str()),
 			});
 			parse_url(&raw, base.as_deref())
 		}
 		"fileURLToPath" => {
-			let raw = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let raw = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Str(file_url_to_path(&raw)?))
 		}
 		"pathToFileURL" => {
-			let raw = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let raw = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Str(path_to_file_url(&raw)))
 		}
 		"domainToASCII" => {
-			let raw = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let raw = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Str(raw.to_ascii_lowercase()))
 		}
 		other => Err(super::method_not_a_function("url", other)),

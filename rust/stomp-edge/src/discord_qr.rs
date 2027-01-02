@@ -239,10 +239,12 @@ pub fn pre_dial_discord_qr(
     let timeout_ms = json_extract_u64(&hello_str, "timeout_ms").unwrap_or(120_000);
 
     // 2. Send init with ephemeral SPKI public key
-    let init_msg = format!(
-        "{{\"op\":\"init\",\"encoded_public_key\":\"{}\"}}",
-        key.spki_b64
-    );
+    const INIT_PREFIX: &str = "{\"op\":\"init\",\"encoded_public_key\":\"";
+    const INIT_SUFFIX: &str = "\"}";
+    let mut init_msg = String::with_capacity(INIT_PREFIX.len() + key.spki_b64.len() + INIT_SUFFIX.len());
+    init_msg.push_str(INIT_PREFIX);
+    init_msg.push_str(&key.spki_b64);
+    init_msg.push_str(INIT_SUFFIX);
     conn.send_text(&init_msg)?;
 
     // 3. Read nonce_proof -> RSA-OAEP-SHA256 decrypt -> base64url(SHA256(nonce))
