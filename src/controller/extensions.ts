@@ -3030,7 +3030,14 @@ function siteListed(sites: string[], url: string): boolean {
 
 const FILTER_REGEX_CACHE_MAX = 256;
 const URL_MATCH_CACHE_MAX = 256;
-const ALL_URLS_SCHEME_RE = /^(https?|wss?|ftp|file):/;
+function hasAllUrlsScheme(url: string): boolean {
+	if (url.length < 4) return false;
+	const c0 = url.charCodeAt(0);
+	if (c0 === 104) return url.startsWith('https:') || url.startsWith('http:');
+	if (c0 === 119) return url.startsWith('wss:') || url.startsWith('ws:');
+	if (c0 === 102) return url.startsWith('ftp:') || url.startsWith('file:');
+	return false;
+}
 const URL_PATTERN_PARTS_RE = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)?$/;
 const URL_PATTERN_ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
 const escapePatternPart = (text: string) =>
@@ -3092,7 +3099,7 @@ function getCompiledUrlMatch(pattern: string): RegExp | null {
 }
 
 function urlMatches(pattern: string, url: string): boolean {
-	if (pattern === '<all_urls>') return ALL_URLS_SCHEME_RE.test(url);
+	if (pattern === '<all_urls>') return hasAllUrlsScheme(url);
 	const re = getCompiledUrlMatch(pattern);
 	return re !== null && re.test(stripHash(url));
 }

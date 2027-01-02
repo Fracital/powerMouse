@@ -13,7 +13,20 @@ interface StoredCookie {
 	expires: number; // ms epoch, Infinity for session cookie
 }
 
-const MAX_AGE_RE = /^-?\d+$/;
+function isSignedInt(value: string): boolean {
+	const len = value.length;
+	if (len === 0) return false;
+	let i = 0;
+	if (value.charCodeAt(0) === 45) {
+		if (len === 1) return false;
+		i = 1;
+	}
+	for (; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 function isIpHost(host: string): boolean {
@@ -98,7 +111,7 @@ export class DirectCookieJar {
 			} else if (attr === 'httponly') {
 				httpOnly = true;
 			} else if (attr === 'max-age') {
-				if (MAX_AGE_RE.test(attrVal)) {
+				if (isSignedInt(attrVal)) {
 					const secs = Number(attrVal);
 					if (secs <= 0) {
 						expires = 0;
