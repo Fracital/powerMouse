@@ -1235,7 +1235,12 @@ fn translate_function(
 				stack.push(fb.ins().bitcast(types::F64, MemFlagsData::new(), a));
 			}
 			other => {
-				return Err(format!("unsupported wasm opcode 0x{other:02x}"));
+				const HEX: &[u8; 16] = b"0123456789abcdef";
+				let mut msg = String::with_capacity(28);
+				msg.push_str("unsupported wasm opcode 0x");
+				msg.push(HEX[(other >> 4) as usize] as char);
+				msg.push(HEX[(other & 0x0f) as usize] as char);
+				return Err(msg);
 			}
 		}
 	}

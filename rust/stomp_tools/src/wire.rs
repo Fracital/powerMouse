@@ -601,10 +601,16 @@ impl<'a> Reader<'a> {
 				}
 				Ok(WireValue::Object(obj))
 			}
-			other => Err(format!(
-				"unsupported wire tag 0x{other:02x} at offset {}",
-				self.pos - 1
-			)),
+			other => {
+				const HEX: &[u8; 16] = b"0123456789abcdef";
+				let mut msg = String::with_capacity(56);
+				msg.push_str("unsupported wire tag 0x");
+				msg.push(HEX[(other >> 4) as usize] as char);
+				msg.push(HEX[(other & 0x0f) as usize] as char);
+				msg.push_str(" at offset ");
+				push_usize_dec(&mut msg, self.pos - 1);
+				Err(msg)
+			}
 		}
 	}
 }

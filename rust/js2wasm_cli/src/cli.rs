@@ -406,19 +406,18 @@ pub fn parse_args(
 		}
 
 		// Short flags (supporting combined clusters like -pe, -ep, -ci)
-		let chars: Vec<char> = arg[1..].chars().collect();
-		let mut ci = 0usize;
-		while ci < chars.len() {
-			let ch = chars[ci];
+		let tail = &arg[1..];
+		let mut iter = tail.char_indices();
+		while let Some((idx, ch)) = iter.next() {
+			let after = idx + ch.len_utf8();
 			match ch {
 				'v' => show_version = true,
 				'h' => show_help = true,
 				'c' => check_only = true,
 				'i' => interactive = true,
 				'e' => {
-					if ci + 1 < chars.len() {
-						let rest: String = chars[ci + 1..].iter().collect();
-						eval_code = Some(rest);
+					if after < tail.len() {
+						eval_code = Some(tail[after..].to_owned());
 						break;
 					}
 					i += 1;
@@ -428,17 +427,17 @@ pub fn parse_args(
 				'p' => {
 					print_eval = true;
 					// Allow `-pe <code>` where `e` immediately follows `p`
-					if ci + 1 < chars.len() && chars[ci + 1] == 'e' {
-						ci += 1;
-						if ci + 1 < chars.len() {
-							let rest: String = chars[ci + 1..].iter().collect();
-							eval_code = Some(rest);
+					if tail[after..].starts_with('e') {
+						let e_after = after + 1;
+						if e_after < tail.len() {
+							eval_code = Some(tail[e_after..].to_owned());
 							break;
 						}
+						let _ = iter.next();
 						i += 1;
 						let val = raw_args.get(i).ok_or_else(|| CliError::missing_arg("-e"))?;
 						eval_code = Some(val.clone());
-					} else if ci + 1 == chars.len() {
+					} else if after == tail.len() {
 						// In Node, `-p -e "expr"` lets `-e` supply the code, while `-p "expr"`
 						// takes the next non-flag argument as the code.
 						let next_is_flag = raw_args
@@ -455,9 +454,8 @@ pub fn parse_args(
 					}
 				}
 				'r' => {
-					if ci + 1 < chars.len() {
-						let rest: String = chars[ci + 1..].iter().collect();
-						preloads.push(rest);
+					if after < tail.len() {
+						preloads.push(tail[after..].to_owned());
 						break;
 					}
 					i += 1;
@@ -472,7 +470,6 @@ pub fn parse_args(
 					return Err(CliError::bad_option(opt));
 				}
 			}
-			ci += 1;
 		}
 		i += 1;
 	}

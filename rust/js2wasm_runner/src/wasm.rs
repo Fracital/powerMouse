@@ -8,6 +8,15 @@ pub enum ValType {
 	F64,
 }
 
+pub(crate) fn hex_err(prefix: &str, b: u8) -> String {
+	const HEX: &[u8; 16] = b"0123456789abcdef";
+	let mut msg = String::with_capacity(prefix.len() + 2);
+	msg.push_str(prefix);
+	msg.push(HEX[(b >> 4) as usize] as char);
+	msg.push(HEX[(b & 0x0f) as usize] as char);
+	msg
+}
+
 impl ValType {
 	pub fn from_byte(b: u8) -> Result<Self, String> {
 		match b {
@@ -15,7 +24,7 @@ impl ValType {
 			0x7e => Ok(Self::I64),
 			0x7d => Ok(Self::F32),
 			0x7c => Ok(Self::F64),
-			_ => Err(format!("unsupported wasm valtype: 0x{b:02x}")),
+			_ => Err(hex_err("unsupported wasm valtype: 0x", b)),
 		}
 	}
 }
@@ -212,12 +221,12 @@ impl<'a> Cursor<'a> {
 	fn read_const_i32_expr(&mut self) -> Result<u32, String> {
 		let op = self.read_u8()?;
 		if op != 0x41 {
-			return Err(format!("expected i32.const (0x41) in init expr, got 0x{op:02x}"));
+			return Err(hex_err("expected i32.const (0x41) in init expr, got 0x", op));
 		}
 		let v = self.read_sleb128_i32()?;
 		let end = self.read_u8()?;
 		if end != 0x0b {
-			return Err(format!("expected end (0x0b) in init expr, got 0x{end:02x}"));
+			return Err(hex_err("expected end (0x0b) in init expr, got 0x", end));
 		}
 		Ok(v as u32)
 	}
@@ -258,7 +267,7 @@ pub fn parse_module(bytes: &[u8]) -> Result<WasmModule, String> {
 				for _ in 0..count {
 					let form = sc.read_u8()?;
 					if form != 0x60 {
-						return Err(format!("expected func type form 0x60, got 0x{form:02x}"));
+						return Err(hex_err("expected func type form 0x60, got 0x", form));
 					}
 					let p_count = sc.read_uleb128_u32()?;
 					let mut params = Vec::with_capacity(p_count as usize);
@@ -281,7 +290,7 @@ pub fn parse_module(bytes: &[u8]) -> Result<WasmModule, String> {
 					let name = sc.read_str()?;
 					let kind = sc.read_u8()?;
 					if kind != 0x00 {
-						return Err(format!("unsupported import kind 0x{kind:02x}"));
+						return Err(hex_err("unsupported import kind 0x", kind));
 					}
 					let type_idx = sc.read_uleb128_u32()?;
 					module.imports.push(ImportFunc {
@@ -304,7 +313,7 @@ pub fn parse_module(bytes: &[u8]) -> Result<WasmModule, String> {
 				if count > 0 {
 					let elem_type = sc.read_u8()?;
 					if elem_type != 0x70 {
-						return Err(format!("unsupported table elem type 0x{elem_type:02x}"));
+						return Err(hex_err("unsupported table elem type 0x", elem_type));
 					}
 					let flags = sc.read_u8()?;
 					module.table_min = sc.read_uleb128_u32()?;

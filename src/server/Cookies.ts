@@ -496,18 +496,102 @@ function parseSetCookie(header: string, bytes: boolean): ParsedCookie | null {
 		let ke = hasEq ? eqAt : end;
 		while (ks < ke && header.charCodeAt(ks) <= 32) ks++;
 		while (ke > ks && header.charCodeAt(ke - 1) <= 32) ke--;
-		const key = ks < ke ? header.slice(ks, ke).toLowerCase() : '';
-		if (key === 'expires') {
-			const expires = new Date(value);
-			if (!Number.isNaN(expires.getTime())) cookie.expires = expires;
-		} else if (key === 'max-age') {
-			if (isSignedInt(value)) cookie.maxAge = parseInt(value, 10);
-		} else if (key === 'secure') cookie.secure = true;
-		else if (key === 'httponly') cookie.httpOnly = true;
-		else if (key === 'samesite') cookie.sameSite = value;
-		else if (key === 'partitioned') cookie.partitioned = true;
-		else if (key === 'domain') cookie.domain = value;
-		else if (key === 'path') cookie.path = value;
+		const klen = ke - ks;
+		if (klen > 0) {
+			const c0 = header.charCodeAt(ks) | 32;
+			if (klen === 4) {
+				if (
+					c0 === 112 &&
+					(header.charCodeAt(ks + 1) | 32) === 97 &&
+					(header.charCodeAt(ks + 2) | 32) === 116 &&
+					(header.charCodeAt(ks + 3) | 32) === 104
+				) {
+					cookie.path = value;
+				}
+			} else if (klen === 6) {
+				if (
+					c0 === 115 &&
+					(header.charCodeAt(ks + 1) | 32) === 101 &&
+					(header.charCodeAt(ks + 2) | 32) === 99 &&
+					(header.charCodeAt(ks + 3) | 32) === 117 &&
+					(header.charCodeAt(ks + 4) | 32) === 114 &&
+					(header.charCodeAt(ks + 5) | 32) === 101
+				) {
+					cookie.secure = true;
+				} else if (
+					c0 === 100 &&
+					(header.charCodeAt(ks + 1) | 32) === 111 &&
+					(header.charCodeAt(ks + 2) | 32) === 109 &&
+					(header.charCodeAt(ks + 3) | 32) === 97 &&
+					(header.charCodeAt(ks + 4) | 32) === 105 &&
+					(header.charCodeAt(ks + 5) | 32) === 110
+				) {
+					cookie.domain = value;
+				}
+			} else if (klen === 7) {
+				if (
+					c0 === 101 &&
+					(header.charCodeAt(ks + 1) | 32) === 120 &&
+					(header.charCodeAt(ks + 2) | 32) === 112 &&
+					(header.charCodeAt(ks + 3) | 32) === 105 &&
+					(header.charCodeAt(ks + 4) | 32) === 114 &&
+					(header.charCodeAt(ks + 5) | 32) === 101 &&
+					(header.charCodeAt(ks + 6) | 32) === 115
+				) {
+					const expires = new Date(value);
+					if (!Number.isNaN(expires.getTime())) cookie.expires = expires;
+				} else if (
+					c0 === 109 &&
+					(header.charCodeAt(ks + 1) | 32) === 97 &&
+					(header.charCodeAt(ks + 2) | 32) === 120 &&
+					header.charCodeAt(ks + 3) === 45 &&
+					(header.charCodeAt(ks + 4) | 32) === 97 &&
+					(header.charCodeAt(ks + 5) | 32) === 103 &&
+					(header.charCodeAt(ks + 6) | 32) === 101
+				) {
+					if (isSignedInt(value)) cookie.maxAge = parseInt(value, 10);
+				}
+			} else if (klen === 8) {
+				if (
+					c0 === 104 &&
+					(header.charCodeAt(ks + 1) | 32) === 116 &&
+					(header.charCodeAt(ks + 2) | 32) === 116 &&
+					(header.charCodeAt(ks + 3) | 32) === 112 &&
+					(header.charCodeAt(ks + 4) | 32) === 111 &&
+					(header.charCodeAt(ks + 5) | 32) === 110 &&
+					(header.charCodeAt(ks + 6) | 32) === 108 &&
+					(header.charCodeAt(ks + 7) | 32) === 121
+				) {
+					cookie.httpOnly = true;
+				} else if (
+					c0 === 115 &&
+					(header.charCodeAt(ks + 1) | 32) === 97 &&
+					(header.charCodeAt(ks + 2) | 32) === 109 &&
+					(header.charCodeAt(ks + 3) | 32) === 101 &&
+					(header.charCodeAt(ks + 4) | 32) === 115 &&
+					(header.charCodeAt(ks + 5) | 32) === 105 &&
+					(header.charCodeAt(ks + 6) | 32) === 116 &&
+					(header.charCodeAt(ks + 7) | 32) === 101
+				) {
+					cookie.sameSite = value;
+				}
+			} else if (
+				klen === 11 &&
+				c0 === 112 &&
+				(header.charCodeAt(ks + 1) | 32) === 97 &&
+				(header.charCodeAt(ks + 2) | 32) === 114 &&
+				(header.charCodeAt(ks + 3) | 32) === 116 &&
+				(header.charCodeAt(ks + 4) | 32) === 105 &&
+				(header.charCodeAt(ks + 5) | 32) === 116 &&
+				(header.charCodeAt(ks + 6) | 32) === 105 &&
+				(header.charCodeAt(ks + 7) | 32) === 111 &&
+				(header.charCodeAt(ks + 8) | 32) === 110 &&
+				(header.charCodeAt(ks + 9) | 32) === 101 &&
+				(header.charCodeAt(ks + 10) | 32) === 100
+			) {
+				cookie.partitioned = true;
+			}
+		}
 	}
 	return cookie;
 }

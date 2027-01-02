@@ -80,20 +80,20 @@ pub fn is_incomplete_input(code: &str) -> bool {
 	let mut in_block_comment = false;
 	let mut escape = false;
 
-	let chars: Vec<char> = trimmed.chars().collect();
+	let bytes = trimmed.as_bytes();
 	let mut i = 0usize;
-	while i < chars.len() {
-		let ch = chars[i];
-		let next = chars.get(i + 1).copied();
+	while i < bytes.len() {
+		let ch = bytes[i];
+		let next = bytes.get(i + 1).copied();
 		if in_line_comment {
-			if ch == '\n' {
+			if ch == b'\n' {
 				in_line_comment = false;
 			}
 			i += 1;
 			continue;
 		}
 		if in_block_comment {
-			if ch == '*' && next == Some('/') {
+			if ch == b'*' && next == Some(b'/') {
 				in_block_comment = false;
 				i += 2;
 				continue;
@@ -106,52 +106,52 @@ pub fn is_incomplete_input(code: &str) -> bool {
 			i += 1;
 			continue;
 		}
-		if (in_single || in_double || in_template) && ch == '\\' {
+		if (in_single || in_double || in_template) && ch == b'\\' {
 			escape = true;
 			i += 1;
 			continue;
 		}
 		if in_single {
-			if ch == '\'' {
+			if ch == b'\'' {
 				in_single = false;
 			}
 			i += 1;
 			continue;
 		}
 		if in_double {
-			if ch == '"' {
+			if ch == b'"' {
 				in_double = false;
 			}
 			i += 1;
 			continue;
 		}
 		if in_template {
-			if ch == '`' {
+			if ch == b'`' {
 				in_template = false;
 			}
 			i += 1;
 			continue;
 		}
-		if ch == '/' && next == Some('/') {
+		if ch == b'/' && next == Some(b'/') {
 			in_line_comment = true;
 			i += 2;
 			continue;
 		}
-		if ch == '/' && next == Some('*') {
+		if ch == b'/' && next == Some(b'*') {
 			in_block_comment = true;
 			i += 2;
 			continue;
 		}
 		match ch {
-			'\'' => in_single = true,
-			'"' => in_double = true,
-			'`' => in_template = true,
-			'(' => parens += 1,
-			')' => parens -= 1,
-			'{' => braces += 1,
-			'}' => braces -= 1,
-			'[' => brackets += 1,
-			']' => brackets -= 1,
+			b'\'' => in_single = true,
+			b'"' => in_double = true,
+			b'`' => in_template = true,
+			b'(' => parens += 1,
+			b')' => parens -= 1,
+			b'{' => braces += 1,
+			b'}' => braces -= 1,
+			b'[' => brackets += 1,
+			b']' => brackets -= 1,
 			_ => {}
 		}
 		i += 1;

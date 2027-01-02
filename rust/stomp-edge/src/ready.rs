@@ -561,53 +561,85 @@ struct Compound {
 
 fn parse_compound(s: &str) -> Option<Compound> {
     let mut c = Compound::default();
-    let b: Vec<char> = s.chars().collect();
-    let mut i = 0;
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
     let ident = |i: &mut usize| -> String {
         let st = *i;
-        while *i < b.len() && (b[*i].is_alphanumeric() || b[*i] == '-' || b[*i] == '_') {
-            *i += 1;
+        while *i < bytes.len() {
+            let b = bytes[*i];
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+                *i += 1;
+            } else if b >= 0x80 {
+                let ch = s[*i..].chars().next().unwrap();
+                if ch.is_alphanumeric() {
+                    *i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
         }
-        b[st..*i].iter().collect()
+        s[st..*i].to_owned()
     };
-    while i < b.len() {
-        match b[i] {
-            '*' => i += 1,
-            '#' => {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'*' => i += 1,
+            b'#' => {
                 i += 1;
                 c.id = Some(ident(&mut i));
             }
-            '.' => {
+            b'.' => {
                 i += 1;
                 c.classes.push(ident(&mut i));
             }
-            '[' => {
+            b'[' => {
                 i += 1;
                 let name = ident(&mut i);
                 let mut op = None;
                 let mut val = String::new();
-                if i < b.len() && (b[i] == '=' || (b[i] == '*' && b.get(i + 1) == Some(&'='))) {
-                    op = Some(if b[i] == '*' { '*' } else { '=' });
-                    i += if b[i] == '*' { 2 } else { 1 };
-                    let quote = b.get(i).copied().filter(|q| *q == '"' || *q == '\'');
+                if i < bytes.len()
+                    && (bytes[i] == b'=' || (bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'=')))
+                {
+                    op = Some(if bytes[i] == b'*' { '*' } else { '=' });
+                    i += if bytes[i] == b'*' { 2 } else { 1 };
+                    let quote = bytes.get(i).copied().filter(|q| *q == b'"' || *q == b'\'');
                     if quote.is_some() {
                         i += 1;
                     }
-                    while i < b.len() && Some(b[i]) != quote && (quote.is_some() || b[i] != ']') {
-                        val.push(b[i]);
+                    let vs = i;
+                    while i < bytes.len()
+                        && Some(bytes[i]) != quote
+                        && (quote.is_some() || bytes[i] != b']')
+                    {
                         i += 1;
                     }
+                    val.push_str(&s[vs..i]);
                     if quote.is_some() {
                         i += 1;
                     }
                 }
-                if b.get(i) != Some(&']') {
+                if bytes.get(i) != Some(&b']') {
                     return None;
                 }
                 i += 1;
                 c.attrs.push((name, op, val));
             }
-            ch if ch.is_alphabetic() => c.tag = Some(ident(&mut i).to_ascii_lowercase()),
+            b if b.is_ascii_alphabetic() => {
+                let mut tag = ident(&mut i);
+                tag.make_ascii_lowercase();
+                c.tag = Some(tag);
+            }
+            b if b >= 0x80 => {
+                let ch = s[i..].chars().next().unwrap();
+                if ch.is_alphabetic() {
+                    let mut tag = ident(&mut i);
+                    tag.make_ascii_lowercase();
+                    c.tag = Some(tag);
+                } else {
+                    return None;
+                }
+            }
             _ => return None,
         }
     }

@@ -2139,7 +2139,7 @@ fn translate_function(
 				stack.push(fb.ins().bitcast(types::F64, MemFlagsData::new(), a));
 			}
 			other => {
-				return Err(format!("unsupported wasm opcode 0x{other:02x}"));
+				return Err(crate::wasm::hex_err("unsupported wasm opcode 0x", other));
 			}
 		}
 	}

@@ -1348,15 +1348,23 @@ fn install_bridge<'js>(
             use base64::engine::general_purpose::STANDARD;
             use base64::Engine;
             let bytes = STANDARD.decode(b64.trim().as_bytes()).ok()?;
-            Some(bytes.into_iter().map(|b| b as char).collect())
+            if bytes.is_ascii() {
+                String::from_utf8(bytes).ok()
+            } else {
+                Some(bytes.into_iter().map(|b| b as char).collect())
+            }
         });
     }
     {
         reg!("btoa", move |txt: String| -> String {
             use base64::engine::general_purpose::STANDARD;
             use base64::Engine;
-            let bytes: Vec<u8> = txt.chars().map(|c| c as u8).collect();
-            STANDARD.encode(bytes)
+            if txt.is_ascii() {
+                STANDARD.encode(txt.as_bytes())
+            } else {
+                let bytes: Vec<u8> = txt.chars().map(|c| c as u8).collect();
+                STANDARD.encode(bytes)
+            }
         });
     }
 

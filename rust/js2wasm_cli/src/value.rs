@@ -675,8 +675,24 @@ pub unsafe fn encode_wasm_val(
 			}
 		}
 		JsVal::Bytes(b) => {
-			let items: Vec<JsVal> = b.iter().map(|&byte| JsVal::Number(byte as f64)).collect();
-			unsafe { encode_wasm_val(vmctx, backing, &JsVal::Array(items), depth + 1) }
+			let len = b.len();
+			let Some(arr_ptr) = (unsafe { alloc_in_wasm(vmctx, backing, 16) }) else {
+				return VAL_UNDEF;
+			};
+			let Some(items_ptr) = (unsafe { alloc_in_wasm(vmctx, backing, len.max(1) * 8) }) else {
+				return VAL_UNDEF;
+			};
+			let ab = arr_ptr as usize;
+			backing[ab..ab + 4].copy_from_slice(&HEAP_TAG_ARR.to_le_bytes());
+			backing[ab + 4..ab + 8].copy_from_slice(&(len as u32).to_le_bytes());
+			backing[ab + 8..ab + 12].copy_from_slice(&(len.max(1) as u32).to_le_bytes());
+			backing[ab + 12..ab + 16].copy_from_slice(&items_ptr.to_le_bytes());
+			for (i, &byte) in b.iter().enumerate() {
+				let enc = (byte as f64).to_bits() as i64;
+				let off = items_ptr as usize + i * 8;
+				backing[off..off + 8].copy_from_slice(&enc.to_le_bytes());
+			}
+			(((TAG_HI_ARR as u64) << 32) | (arr_ptr as u64)) as i64
 		}
 		JsVal::Array(items) => {
 			let len = items.len();
