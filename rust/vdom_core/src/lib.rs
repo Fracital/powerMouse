@@ -44873,6 +44873,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6160_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6160_6160;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><form><fieldset><legend>w6160</legend><label>k<input type=\"email\" required></label></fieldset></form></main>",
+			"<div data-e=\"&#xDB60;&#xDC60;&#xDFFF;&#x110060;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00ea}\u{2602}\u{1f308}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s6160\"></slot></template><dialog><p>6160</p></dialog>",
+			"<svg><use href=\"#u6160\"/><foreignObject><math><mtext>ok</mtext></math></foreignObject></svg>",
+			"<script>const z=\"</script><style></style>\";</script><style>tr{content:\"</style>\"}</style>",
+			"<textarea><dfn>raw</dfn></textarea><title>t6160</title><xmp><i>ok</i></xmp>",
+			"<meta content=\"open&#x3e",
+			"</legend",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
