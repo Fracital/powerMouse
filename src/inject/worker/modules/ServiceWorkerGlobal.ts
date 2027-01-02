@@ -726,13 +726,27 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 			constructor(type: string, init?: unknown) {
 				const own = initOf(init);
 				super(type, own as EventInit);
+				const rawChanged = own.changed;
+				const rawDeleted = own.deleted;
 				fields.set(this, {
-					changed: global.Object.freeze([
-						...((own.changed as unknown[]) ?? []),
-					]),
-					deleted: global.Object.freeze([
-						...((own.deleted as unknown[]) ?? []),
-					]),
+					changed: global.Object.freeze(
+						Array.isArray(rawChanged)
+							? rawChanged.length
+								? rawChanged.slice()
+								: []
+							: rawChanged
+								? [...(rawChanged as Iterable<unknown>)]
+								: [],
+					),
+					deleted: global.Object.freeze(
+						Array.isArray(rawDeleted)
+							? rawDeleted.length
+								? rawDeleted.slice()
+								: []
+							: rawDeleted
+								? [...(rawDeleted as Iterable<unknown>)]
+								: [],
+					),
 				});
 			}
 			get changed() {
