@@ -3,23 +3,35 @@ export interface UserAgentBrand {
 	version: string;
 }
 
-const HEADLESS_UA_RE = /HeadlessChrome\//g;
-const HEADLESS_BRAND_RE = /HeadlessChrome/g;
 const CHROME_VERSION_RE = /Chrome\/(\d+(?:\.\d+){3})/;
 const ANDROID_RE = /\bAndroid\b/;
 
 /** Replace the HeadlessChrome UA token with Chrome without altering OS fields. */
 export function normalizeHeadlessUA(ua: string): string {
-	return ua.includes('HeadlessChrome/')
-		? ua.replace(HEADLESS_UA_RE, 'Chrome/')
-		: ua;
+	let idx = ua.indexOf('HeadlessChrome/');
+	if (idx === -1) return ua;
+	let out = '';
+	let last = 0;
+	while (idx !== -1) {
+		out += ua.slice(last, idx) + 'Chrome/';
+		last = idx + 15;
+		idx = ua.indexOf('HeadlessChrome/', last);
+	}
+	return out + ua.slice(last);
 }
 
 /** Replace the HeadlessChrome client-hint brand with Google Chrome. */
 export function normalizeHeadlessBrand(brand: string): string {
-	return brand.includes('HeadlessChrome')
-		? brand.replace(HEADLESS_BRAND_RE, 'Google Chrome')
-		: brand;
+	let idx = brand.indexOf('HeadlessChrome');
+	if (idx === -1) return brand;
+	let out = '';
+	let last = 0;
+	while (idx !== -1) {
+		out += brand.slice(last, idx) + 'Google Chrome';
+		last = idx + 14;
+		idx = brand.indexOf('HeadlessChrome', last);
+	}
+	return out + brand.slice(last);
 }
 
 /** One coherent Chrome identity for JavaScript and the network stack. */

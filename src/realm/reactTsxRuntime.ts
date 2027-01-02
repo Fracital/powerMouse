@@ -16,7 +16,6 @@ import type {
 	StompRewriterOutput,
 } from './StompRealm';
 
-const STRIP_COMMENTS_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 
 function isEnumNumericLiteral(value: string): boolean {
 	const len = value.length;
@@ -2699,8 +2698,33 @@ class TsxTransformer {
 	}
 
 	private stripCommentsOnly(code: string): string {
-		if (code.indexOf('/*') === -1 && code.indexOf('//') === -1) return code;
-		return code.replace(STRIP_COMMENTS_RE, '');
+		let slash = code.indexOf('/');
+		if (slash === -1) return code;
+		const len = code.length;
+		let out = '';
+		let last = 0;
+		while (slash !== -1 && slash + 1 < len) {
+			const next = code.charCodeAt(slash + 1);
+			if (next === 42) {
+				const close = code.indexOf('*/', slash + 2);
+				if (close !== -1) {
+					out += code.slice(last, slash);
+					last = close + 2;
+					slash = code.indexOf('/', last);
+					continue;
+				}
+				slash = code.indexOf('/', slash + 1);
+			} else if (next === 47) {
+				out += code.slice(last, slash);
+				const nl = code.indexOf('\n', slash + 2);
+				if (nl === -1) return out;
+				last = nl;
+				slash = code.indexOf('/', last);
+			} else {
+				slash = code.indexOf('/', slash + 1);
+			}
+		}
+		return last === 0 ? code : out + code.slice(last);
 	}
 
 	private cleanJsxText(raw: string): string {

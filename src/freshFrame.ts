@@ -13,12 +13,19 @@
  */
 export const FRESH_FRAME_EVENT = '$stomp$freshframe';
 
-const LT_RE = /</g;
-
 export function freshFrameDocument(to: string): string {
 	const json = (value: string) => {
 		const encoded = JSON.stringify(value);
-		return encoded.includes('<') ? encoded.replace(LT_RE, '\\u003c') : encoded;
+		let lt = encoded.indexOf('<');
+		if (lt === -1) return encoded;
+		let out = '';
+		let last = 0;
+		while (lt !== -1) {
+			out += encoded.slice(last, lt) + '\\u003c';
+			last = lt + 1;
+			lt = encoded.indexOf('<', last);
+		}
+		return out + encoded.slice(last);
 	};
 	return `<!doctype html><script>(() => {
 	let taken = false;

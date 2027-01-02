@@ -342,7 +342,6 @@ function parseDeclarations(cssText: string): Record<string, string> {
 	return out;
 }
 
-const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
 
 function isCssWs(c: number): boolean {
 	return (
@@ -389,9 +388,20 @@ function parseStyleSheetRules(
 	origin: VirtualCSSRuleAdapter['origin'] = 'regular',
 ): VirtualCSSRuleAdapter[] {
 	const rules: VirtualCSSRuleAdapter[] = [];
-	const stripped = cssText.includes('/*')
-		? cssText.replace(CSS_COMMENT_RE, '')
-		: cssText;
+	let stripped = cssText;
+	let open = cssText.indexOf('/*');
+	if (open !== -1) {
+		let out = '';
+		let last = 0;
+		while (open !== -1) {
+			const close = cssText.indexOf('*/', open + 2);
+			if (close === -1) break;
+			out += cssText.slice(last, open);
+			last = close + 2;
+			open = cssText.indexOf('/*', last);
+		}
+		if (last !== 0) stripped = out + cssText.slice(last);
+	}
 	const blockRe = /([^{}]+)\{([^{}]*)\}/g;
 	let match: RegExpExecArray | null;
 	while ((match = blockRe.exec(stripped)) !== null) {

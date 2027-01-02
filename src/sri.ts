@@ -29,8 +29,6 @@ export const IMPORT_MAP_ROUTE = 'sri/importmap';
 
 export type Algorithm = 'sha256' | 'sha384' | 'sha512';
 
-const DASH_RE = /-/g;
-const UNDER_RE = /_/g;
 const PADS = ['', '=', '==', '==='];
 function isSriWs(c: number): boolean {
 	return c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
@@ -79,8 +77,20 @@ interface IntegrityItem {
 /** a base64 or base64url value as base64, padded */
 export function base64Standard(value: string): string {
 	let plain = value;
-	if (plain.includes('-')) plain = plain.replace(DASH_RE, '+');
-	if (plain.includes('_')) plain = plain.replace(UNDER_RE, '/');
+	const len = value.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c === 45) {
+			out += value.slice(last, i) + '+';
+			last = i + 1;
+		} else if (c === 95) {
+			out += value.slice(last, i) + '/';
+			last = i + 1;
+		}
+	}
+	if (last !== 0) plain = out + value.slice(last);
 	let end = plain.length;
 	while (end > 0 && plain.charCodeAt(end - 1) === 61) end--;
 	const pad = (4 - (end % 4)) % 4;

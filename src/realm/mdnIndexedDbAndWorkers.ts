@@ -5148,7 +5148,35 @@ function formatWorkerPropAccess(obj: string, prop: string): string {
 	return `${obj}[${trimmed}]`;
 }
 
-const WORKER_COMMENT_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+function stripWorkerComments(raw: string): string {
+	let slash = raw.indexOf('/');
+	if (slash === -1) return raw;
+	const len = raw.length;
+	let out = '';
+	let last = 0;
+	while (slash !== -1 && slash + 1 < len) {
+		const next = raw.charCodeAt(slash + 1);
+		if (next === 42) {
+			const close = raw.indexOf('*/', slash + 2);
+			if (close !== -1) {
+				out += raw.slice(last, slash);
+				last = close + 2;
+				slash = raw.indexOf('/', last);
+				continue;
+			}
+			slash = raw.indexOf('/', slash + 1);
+		} else if (next === 47) {
+			out += raw.slice(last, slash);
+			const nl = raw.indexOf('\n', slash + 2);
+			if (nl === -1) return out;
+			last = nl;
+			slash = raw.indexOf('/', last);
+		} else {
+			slash = raw.indexOf('/', slash + 1);
+		}
+	}
+	return last === 0 ? raw : out + raw.slice(last);
+}
 const WORKER_AS_SPEC_RE =
 	/^(['"][^'"]*['"]|[A-Za-z_$][\w$]*)\s+as\s+(['"][^'"]*['"]|[A-Za-z_$][\w$]*)$/;
 
@@ -5162,9 +5190,7 @@ function parseWorkerImportExportSpecifiers(
 		const comma = listText.indexOf(',', start);
 		const end = comma === -1 ? len : comma;
 		const raw = listText.slice(start, end);
-		const item = (
-			raw.indexOf('/') >= 0 ? raw.replace(WORKER_COMMENT_RE, '') : raw
-		).trim();
+		const item = stripWorkerComments(raw).trim();
 		if (item) {
 			const asMatch =
 				item.indexOf('as') >= 0 ? WORKER_AS_SPEC_RE.exec(item) : null;

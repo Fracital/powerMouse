@@ -785,8 +785,18 @@ function isJavascriptUrl(raw: string): boolean {
 const CLOSE_SCRIPT_RE = /<\/script/gi;
 const BCP47_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
 const UNDERSCORE_RE = /_/g;
-const DQ_RE = /"/g;
-const stripQuotes = (s: string) => (s.includes('"') ? s.replace(DQ_RE, '') : s);
+const stripQuotes = (s: string): string => {
+	let idx = s.indexOf('"');
+	if (idx === -1) return s;
+	let out = '';
+	let last = 0;
+	while (idx !== -1) {
+		out += s.slice(last, idx);
+		last = idx + 1;
+		idx = s.indexOf('"', last);
+	}
+	return out + s.slice(last);
+};
 
 function injectAdblockScript(html: string, script: string): string {
 	const trimmed = script.trim();

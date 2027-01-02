@@ -8305,16 +8305,80 @@ export class ViewportHost {
 							: undefined;
 						this.applyStyledProp(node, propName, cmd.value, pendingUrls);
 						if (isHtmlRoot && lowerName === 'font-size') {
-							const hasBang = cmd.value.includes('!');
-							const cleanFs = (
-								hasBang ? cmd.value.replace(IMPORTANT_SUFFIX_RE, '') : cmd.value
-							).trim();
+							const val = cmd.value;
+							let cleanFs: string;
+							let imp: string | undefined;
+							if (val.includes('!')) {
+								let end = val.length;
+								while (end > 0) {
+									const c = val.charCodeAt(end - 1);
+									if (
+										c === 32 ||
+										c === 9 ||
+										c === 10 ||
+										c === 13 ||
+										c === 12 ||
+										c === 11
+									) {
+										end--;
+									} else {
+										break;
+									}
+								}
+								if (end > 0 && val.charCodeAt(end - 1) >= 128) {
+									const matched = IMPORTANT_SUFFIX_RE.test(val);
+									cleanFs = (
+										matched ? val.replace(IMPORTANT_SUFFIX_RE, '') : val
+									).trim();
+									imp = matched ? 'important' : undefined;
+								} else if (
+									end >= 10 &&
+									(val.charCodeAt(end - 9) | 32) === 105 &&
+									(val.charCodeAt(end - 8) | 32) === 109 &&
+									(val.charCodeAt(end - 7) | 32) === 112 &&
+									(val.charCodeAt(end - 6) | 32) === 111 &&
+									(val.charCodeAt(end - 5) | 32) === 114 &&
+									(val.charCodeAt(end - 4) | 32) === 116 &&
+									(val.charCodeAt(end - 3) | 32) === 97 &&
+									(val.charCodeAt(end - 2) | 32) === 110 &&
+									(val.charCodeAt(end - 1) | 32) === 116
+								) {
+									let bang = end - 10;
+									while (bang >= 0) {
+										const c = val.charCodeAt(bang);
+										if (
+											c === 32 ||
+											c === 9 ||
+											c === 10 ||
+											c === 13 ||
+											c === 12 ||
+											c === 11
+										) {
+											bang--;
+										} else {
+											break;
+										}
+									}
+									if (bang >= 0 && val.charCodeAt(bang) === 33) {
+										cleanFs = val.slice(0, bang).trim();
+										imp = 'important';
+									} else if (bang >= 0 && val.charCodeAt(bang) >= 128) {
+										const matched = IMPORTANT_SUFFIX_RE.test(val);
+										cleanFs = (
+											matched ? val.replace(IMPORTANT_SUFFIX_RE, '') : val
+										).trim();
+										imp = matched ? 'important' : undefined;
+									} else {
+										cleanFs = val.trim();
+									}
+								} else {
+									cleanFs = val.trim();
+								}
+							} else {
+								cleanFs = val.trim();
+							}
 							const resolvedRem = resolveRootFontSizeForRem(cleanFs);
 							if (resolvedRem) {
-								const imp =
-									hasBang && IMPORTANT_SUFFIX_RE.test(cmd.value)
-										? 'important'
-										: undefined;
 								node.style.setProperty('--vdom-rem', resolvedRem, imp);
 							}
 						}

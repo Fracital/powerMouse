@@ -8,10 +8,6 @@ import { requestAppendDelimiter } from './indexRule';
 import type { IndexedHeader, IndexedTransform } from './indexRule';
 import type { DnrAction } from './types';
 
-const PATH_ESC_RE = /[ ?#]/g;
-const pathEscChar = (c: string) =>
-	c === ' ' ? '%20' : c === '?' ? '%3F' : '%23';
-const HASH_RE = /#/g;
 
 /** GetModifiedQuery: null when the query is left as it is */
 export function modifiedQuery(
@@ -175,20 +171,39 @@ export function transformUrl(
 	if (path && path[0] !== '/') path = `/${path}`;
 	// a replaced component is canonicalized as that component (GURL's
 	// ReplaceComponents), never reparsed as a URL: what would end it is escaped
-	if (
-		transform.path !== undefined &&
-		!transform.clearPath &&
-		(path.indexOf(' ') !== -1 ||
-			path.indexOf('?') !== -1 ||
-			path.indexOf('#') !== -1)
-	)
-		path = path.replace(PATH_ESC_RE, pathEscChar);
+	if (transform.path !== undefined && !transform.clearPath) {
+		const pLen = path.length;
+		let out = '';
+		let last = 0;
+		for (let i = 0; i < pLen; i++) {
+			const c = path.charCodeAt(i);
+			if (c === 32 || c === 63 || c === 35) {
+				out +=
+					path.slice(last, i) +
+					(c === 32 ? '%20' : c === 63 ? '%3F' : '%23');
+				last = i + 1;
+			}
+		}
+		if (last !== 0) path = out + path.slice(last);
+	}
 	let query: string | null;
 	if (transform.clearQuery) query = null;
-	else if (transform.query !== undefined)
-		query = transform.query.includes('#')
-			? transform.query.replace(HASH_RE, '%23')
-			: transform.query;
+	else if (transform.query !== undefined) {
+		const q = transform.query;
+		let hash = q.indexOf('#');
+		if (hash === -1) {
+			query = q;
+		} else {
+			let out = '';
+			let last = 0;
+			while (hash !== -1) {
+				out += q.slice(last, hash) + '%23';
+				last = hash + 1;
+				hash = q.indexOf('#', last);
+			}
+			query = out + q.slice(last);
+		}
+	}
 	else {
 		// the URL's own query: "?" alone is an empty one, kept as it is
 		const own = url.search

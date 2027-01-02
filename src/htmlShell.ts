@@ -32,7 +32,6 @@ import {
 	PASSKEYS_FACTORY,
 } from './version';
 
-const LT_RE = /</g;
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
 const HEX_CHARS = '0123456789abcdef';
 const HEX_BYTE: string[] = new Array(256);
@@ -44,7 +43,16 @@ let libraryDecls = '';
 function safeJson(value: unknown): string {
 	const json = JSON.stringify(value);
 	if (json === undefined) return 'undefined';
-	return json.includes('<') ? json.replace(LT_RE, '\\u003c') : json;
+	let lt = json.indexOf('<');
+	if (lt === -1) return json;
+	let out = '';
+	let last = 0;
+	while (lt !== -1) {
+		out += json.slice(last, lt) + '\\u003c';
+		last = lt + 1;
+		lt = json.indexOf('<', last);
+	}
+	return out + json.slice(last);
 }
 
 function escapeGapText(value: string): string {
