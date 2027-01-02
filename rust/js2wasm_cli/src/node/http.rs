@@ -45,13 +45,82 @@ pub fn status_codes() -> JsVal {
 	JsVal::Object(m)
 }
 
+#[inline]
+fn find_crlf(bytes: &[u8]) -> Option<usize> {
+	let mut start = 0;
+	while start + 2 <= bytes.len() {
+		let Some(rel) = bytes[start..].iter().position(|&b| b == b'\r') else {
+			break;
+		};
+		let pos = start + rel;
+		if pos + 1 < bytes.len() && bytes[pos + 1] == b'\n' {
+			return Some(pos);
+		}
+		start = pos + 1;
+	}
+	None
+}
+
+#[inline]
+fn find_header_end(bytes: &[u8]) -> Option<usize> {
+	let mut start = 0;
+	while start + 4 <= bytes.len() {
+		let Some(rel) = bytes[start..].iter().position(|&b| b == b'\r') else {
+			break;
+		};
+		let pos = start + rel;
+		if pos + 4 > bytes.len() {
+			break;
+		}
+		if &bytes[pos..pos + 4] == b"\r\n\r\n" {
+			return Some(pos);
+		}
+		start = pos + 1;
+	}
+	None
+}
+
+#[inline]
+fn parse_chunk_hex(line: &[u8]) -> Option<usize> {
+	let mut s = match line.iter().position(|&b| b == b';') {
+		Some(idx) => &line[..idx],
+		None => line,
+	};
+	while let Some((&b, rest)) = s.split_first() {
+		if b.is_ascii_whitespace() {
+			s = rest;
+		} else {
+			break;
+		}
+	}
+	while let Some((&b, rest)) = s.split_last() {
+		if b.is_ascii_whitespace() {
+			s = rest;
+		} else {
+			break;
+		}
+	}
+	if s.is_empty() {
+		return None;
+	}
+	let mut val: usize = 0;
+	for &b in s {
+		let digit = match b {
+			b'0'..=b'9' => (b - b'0') as usize,
+			b'a'..=b'f' => (b - b'a' + 10) as usize,
+			b'A'..=b'F' => (b - b'A' + 10) as usize,
+			_ => return None,
+		};
+		val = val.checked_mul(16)?.checked_add(digit)?;
+	}
+	Some(val)
+}
+
 /// Decode HTTP/1.1 `Transfer-Encoding: chunked` body.
 pub fn decode_chunked(mut input: &[u8]) -> Vec<u8> {
-	let mut out = Vec::new();
-	while let Some(pos) = input.windows(2).position(|w| w == b"\r\n") {
-		let size_line = String::from_utf8_lossy(&input[..pos]);
-		let hex_part = size_line.split(';').next().unwrap_or("").trim();
-		let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
+	let mut out = Vec::with_capacity(input.len());
+	while let Some(pos) = find_crlf(input) {
+		let Some(chunk_len) = parse_chunk_hex(&input[..pos]) else {
 			break;
 		};
 		if chunk_len == 0 {
@@ -142,8 +211,11 @@ pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 	stream
 		.read_to_end(&mut raw)
 		.map_err(|e| err_prefixed("Error: read response: ", e))?;
-	let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
-	let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+	let split = find_header_end(&raw).unwrap_or(raw.len());
+	let head = match std::str::from_utf8(&raw[..split]) {
+		Ok(s) => std::borrow::Cow::Borrowed(s),
+		Err(_) => String::from_utf8_lossy(&raw[..split]),
+	};
 	let raw_body = if split + 4 <= raw.len() { &raw[split + 4..] } else { &[] };
 	let status_code = head
 		.lines()
@@ -168,10 +240,14 @@ pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 	} else {
 		raw_body.to_vec()
 	};
+	let body = match String::from_utf8(body_bytes) {
+		Ok(s) => s,
+		Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+	};
 	Ok(JsVal::obj_from_pairs([
 		("statusCode", JsVal::Number(status_code)),
 		("headers", JsVal::Object(headers)),
-		("body", JsVal::Str(String::from_utf8_lossy(&body_bytes).into_owned())),
+		("body", JsVal::Str(body)),
 	]))
 }
 
@@ -209,7 +285,10 @@ where
 	let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
 	let mut buf = [0u8; 4096];
 	let n = stream.read(&mut buf).unwrap_or(0);
-	let req_text = String::from_utf8_lossy(&buf[..n]);
+	let req_text = match std::str::from_utf8(&buf[..n]) {
+		Ok(s) => std::borrow::Cow::Borrowed(s),
+		Err(_) => String::from_utf8_lossy(&buf[..n]),
+	};
 	let first_line = req_text.lines().next().unwrap_or("GET / HTTP/1.1");
 	let mut parts = first_line.split_whitespace();
 	let method = parts.next().unwrap_or("GET");
@@ -262,7 +341,10 @@ pub fn start_server_background(
 					let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
 					let mut buf = [0u8; 4096];
 					let n = stream.read(&mut buf).unwrap_or(0);
-					let req_text = String::from_utf8_lossy(&buf[..n]);
+					let req_text = match std::str::from_utf8(&buf[..n]) {
+						Ok(s) => std::borrow::Cow::Borrowed(s),
+						Err(_) => String::from_utf8_lossy(&buf[..n]),
+					};
 					let first_line = req_text.lines().next().unwrap_or("GET / HTTP/1.1");
 					let mut parts = first_line.split_whitespace();
 					let method = parts.next().unwrap_or("GET");
