@@ -31846,4 +31846,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4741_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x4741_4741;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let sels = [
+            ".meter:is(.ok, .warn, .err) > progress:where(:indeterminate)",
+            ":root, :host(.meter)",
+            "meter::-webkit-meter-bar, progress::-moz-progress-bar",
+            "#w4741 [value]:not(.paused)",
+            ".eof-unclosed",
+            "/* comment only */",
+        ];
+        let decls = [
+            "color: var(--bar-fg, #0a0); width: calc(100% - 1rem);",
+            "background: url('/img/bar.svg?w=4741') repeat-x;",
+            "content: '\\26a1 \\1f680'; font-family: system-ui;",
+            "display: inline-block; height: clamp(6px, 1vw, 14px);",
+            "transform: scaleX(calc(var(--sx, 1) * 1));",
+        ];
+        for i in 0..200usize {
+            let s = next_u64();
+            let d = next_u64();
+            let r1 = sels[(i + (s as usize)) % sels.len()];
+            let d1 = decls[(i + (d as usize)) % decls.len()];
+            let css = match i % 5 {
+                0 => format!("{r1} {{ {d1} }}"),
+                1 => format!("@media (min-width: {}px) {{ {r1} {{ {d1} }} }}", 320 + (i % 720)),
+                2 => format!("@keyframes q{i} {{ from {{ opacity: 0.2; }} to {{ opacity: 1; }} }}"),
+                3 => format!("@layer meters {{ {r1} {{ {d1} }} }}"),
+                _ => {
+                    let full = format!("{r1} {{ {d1} }}");
+                    let cut = ((s as usize) % (full.len() + 1)).min(full.len());
+                    full[..cut].to_string()
+                }
+            };
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
