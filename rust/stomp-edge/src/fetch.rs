@@ -1125,7 +1125,7 @@ fn read_http1_response_inner<R: Read>(
                 FetchError::ProtocolError(msg)
             })?;
 
-        let mut headers = Vec::new();
+        let mut headers = Vec::with_capacity(16);
         let mut content_type = String::new();
         let mut content_length: Option<usize> = None;
         let mut is_chunked = false;

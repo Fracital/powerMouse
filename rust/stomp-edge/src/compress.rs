@@ -94,8 +94,14 @@ pub fn gzip_compress(data: &[u8], level: u32) -> Vec<u8> {
     out
 }
 
-fn read_capped<R: Read>(mut reader: R, cap: usize, err_msg: &'static str, cap_msg: &'static str) -> Result<Vec<u8>, &'static str> {
-    let mut out = Vec::new();
+fn read_capped<R: Read>(
+    mut reader: R,
+    cap: usize,
+    hint: usize,
+    err_msg: &'static str,
+    cap_msg: &'static str,
+) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::with_capacity(hint);
     let mut limited = reader.by_ref().take(cap as u64 + 1);
     limited.read_to_end(&mut out).map_err(|_| err_msg)?;
     if out.len() > cap {
@@ -106,9 +112,11 @@ fn read_capped<R: Read>(mut reader: R, cap: usize, err_msg: &'static str, cap_ms
 
 /// Decompress a Gzip stream, failing when it would expand past `cap` bytes.
 pub fn gzip_decompress_capped(data: &[u8], cap: usize) -> Result<Vec<u8>, &'static str> {
+    let hint = data.len().saturating_mul(3).min(cap).max(256);
     read_capped(
         GzDecoder::new(data),
         cap,
+        hint,
         "invalid gzip stream",
         "gzip entry exceeds decoded size cap",
     )
@@ -116,9 +124,11 @@ pub fn gzip_decompress_capped(data: &[u8], cap: usize) -> Result<Vec<u8>, &'stat
 
 /// Decompress a Brotli stream, failing when it would expand past `cap` bytes.
 pub fn brotli_decompress_capped(data: &[u8], cap: usize) -> Result<Vec<u8>, &'static str> {
+    let hint = data.len().saturating_mul(3).min(cap).max(256);
     read_capped(
         brotli::Decompressor::new(data, 32 * 1024),
         cap,
+        hint,
         "invalid brotli stream",
         "brotli entry exceeds decoded size cap",
     )

@@ -111,7 +111,7 @@ pub fn encode_manifest_payload(urls: &[String]) -> Vec<u8> {
 /// Decode `ENTRY_MANIFEST` UTF-8 newline-separated URLs with `#fragment` stripped.
 pub fn decode_manifest_payload(bytes: &[u8]) -> Result<Vec<String>, WireError> {
     let text = std::str::from_utf8(bytes).map_err(|_| WireError::InvalidUtf8)?;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(text.len() / 48 + 4);
     for line in text.lines() {
         let norm = strip_url_hash(line.trim());
         if !norm.is_empty() {
@@ -404,9 +404,9 @@ pub fn decode_trailer_payload(bytes: &[u8]) -> Result<TrailerStats, WireError> {
     })
 }
 
-/// Encode one response frame as `u32 frame_len (LE) + masked_frame`,
+/// Encode one response frame into `out` as `u32 frame_len (LE) + masked_frame`,
 /// where `masked_frame` is XORed from byte 0 with `resp_key[i % 16]`.
-pub fn encode_response_frame(entry: &BundleEntry, resp_key: &[u8; KEY_LEN]) -> Vec<u8> {
+pub fn encode_response_frame_into(out: &mut Vec<u8>, entry: &BundleEntry, resp_key: &[u8; KEY_LEN]) {
     let url_bytes = entry.final_url.as_bytes();
     let url_len = url_bytes.len().min(u16::MAX as usize);
     let ct_bytes = entry.content_type.as_bytes();
@@ -422,7 +422,8 @@ pub fn encode_response_frame(entry: &BundleEntry, resp_key: &[u8; KEY_LEN]) -> V
     let frame_len =
         1 + 1 + 2 + 8 + 2 + url_len + 2 + ct_len + 2 + hdr_bytes_len + 4 + entry.payload.len();
 
-    let mut out = Vec::with_capacity(4 + frame_len);
+    let start = out.len();
+    out.reserve(4 + frame_len);
     out.extend_from_slice(&(frame_len as u32).to_le_bytes());
     out.push(entry.entry_type);
     out.push(entry.encoding);
@@ -446,7 +447,14 @@ pub fn encode_response_frame(entry: &BundleEntry, resp_key: &[u8; KEY_LEN]) -> V
     out.extend_from_slice(&(entry.payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&entry.payload);
 
-    xor_mask_in_place(&mut out[4..], resp_key);
+    xor_mask_in_place(&mut out[start + 4..], resp_key);
+}
+
+/// Encode one response frame as `u32 frame_len (LE) + masked_frame`,
+/// where `masked_frame` is XORed from byte 0 with `resp_key[i % 16]`.
+pub fn encode_response_frame(entry: &BundleEntry, resp_key: &[u8; KEY_LEN]) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_response_frame_into(&mut out, entry, resp_key);
     out
 }
 
@@ -533,7 +541,7 @@ mod tests {
         };
 
         let mut wire = encode_response_frame(&snap, &resp_key);
-        wire.extend_from_slice(&encode_response_frame(&state, &resp_key));
+        encode_response_frame_into(&mut wire, &state, &resp_key);
 
         let (dec_snap, n1) = decode_response_frame(&wire, &resp_key).expect("decode snapshot");
         assert_eq!(dec_snap.entry_type, ENTRY_DOM_SNAPSHOT);

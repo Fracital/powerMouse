@@ -2117,9 +2117,9 @@ pub fn bundle_entries(url: &str, b: &ReadyBundle) -> Vec<BundleEntry> {
 }
 
 pub fn encode_bundle_frames(url: &str, b: &ReadyBundle, resp_key: &[u8; 16]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(b.snapshot_json.len() + 256);
     for e in bundle_entries(url, b) {
-        out.extend_from_slice(&encode_response_frame(&e, resp_key));
+        crate::wire::encode_response_frame_into(&mut out, &e, resp_key);
     }
     out
 }
