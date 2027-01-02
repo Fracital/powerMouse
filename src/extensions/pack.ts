@@ -147,7 +147,9 @@ const base64 = (bytes: Uint8Array): string => encodeBase64(bytes);
 
 function pem(der: Uint8Array): string {
 	const lines = base64(der).match(B64_CHUNK_RE) ?? [];
-	return `-----BEGIN PRIVATE KEY-----\n${lines.join('\n')}\n-----END PRIVATE KEY-----\n`;
+	let body = lines.length ? lines[0] : '';
+	for (let i = 1; i < lines.length; i++) body += '\n' + lines[i];
+	return `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`;
 }
 
 function fromPem(text: string): Uint8Array {

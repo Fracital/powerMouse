@@ -204,17 +204,19 @@ function stripSlashes(path: string): string {
 
 function joinPath(platform: string, ...parts: string[]): string {
 	const sep = platform === 'win32' ? '\\' : '/';
-	const cleaned: string[] = [];
+	let out = '';
+	let hasAny = false;
 	for (let i = 0; i < parts.length; i++) {
 		const part = parts[i];
 		if (!part) continue;
-		if (cleaned.length === 0) {
-			cleaned.push(stripTrailingSlashes(part));
+		if (!hasAny) {
+			out = stripTrailingSlashes(part);
+			hasAny = true;
 		} else {
-			cleaned.push(stripSlashes(part));
+			out += sep + stripSlashes(part);
 		}
 	}
-	return cleaned.join(sep);
+	return out;
 }
 
 /**

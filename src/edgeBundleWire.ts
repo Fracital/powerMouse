@@ -562,14 +562,14 @@ function toStringArray(arr: readonly unknown[]): string[] {
  * Encode `ENTRY_MANIFEST` (`0x07`) payload as UTF-8 newline-separated URLs with `#hash` stripped.
  */
 export function encodeManifestPayload(urls: ReadonlyArray<string>): Uint8Array {
-	const cleaned: string[] = [];
+	let out = '';
 	for (const raw of urls) {
 		const trimmed = raw.trim();
 		const hashIdx = trimmed.indexOf('#');
 		const norm = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
-		if (norm) cleaned.push(norm);
+		if (norm) out = out ? `${out}\n${norm}` : norm;
 	}
-	return textEncoder.encode(cleaned.join('\n'));
+	return textEncoder.encode(out);
 }
 
 /**
