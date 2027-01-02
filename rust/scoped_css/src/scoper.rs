@@ -480,9 +480,15 @@ impl ScoperState {
                     } else if at.name == "keyframes" || at.name == "-webkit-keyframes" {
                         let name = unquote_font_family(trim_css(at.prelude));
                         if !name.is_empty() {
-                            let mapped = format!("{}-{}", self.prefix, name);
-                            if self.keyframes.get(name).map(|v| v.as_str()) != Some(mapped.as_str())
-                            {
+                            let existing = self.keyframes.get(name);
+                            let already_mapped = existing.is_some_and(|v| {
+                                v.len() == self.prefix.len() + 1 + name.len()
+                                    && v.starts_with(self.prefix.as_str())
+                                    && v.as_bytes()[self.prefix.len()] == b'-'
+                                    && v[self.prefix.len() + 1..] == *name
+                            });
+                            if !already_mapped {
+                                let mapped = format!("{}-{}", self.prefix, name);
                                 self.keyframes.insert(name.to_string(), mapped.clone());
                                 self.new_keyframes.push((name.to_string(), mapped));
                             }

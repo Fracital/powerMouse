@@ -2025,9 +2025,11 @@ fn format_px_number(px: f64) -> String {
     if normalized.fract() == 0.0 {
         format!("{}px", normalized as i64)
     } else {
-        let s = format!("{:.4}", normalized);
-        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-        format!("{}px", trimmed)
+        let mut s = format!("{:.4}", normalized);
+        let new_len = s.trim_end_matches('0').trim_end_matches('.').len();
+        s.truncate(new_len);
+        s.push_str("px");
+        s
     }
 }
 

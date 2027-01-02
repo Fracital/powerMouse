@@ -1182,11 +1182,22 @@ fn install_bridge<'js>(
         let st = state.clone();
         reg!("getCookie", move || -> String {
             let s = st.borrow();
-            s.cookie_kv
+            let cap = s
+                .cookie_kv
                 .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; ")
+                .map(|(k, v)| k.len() + v.len() + 3)
+                .sum::<usize>()
+                .saturating_sub(2);
+            let mut out = String::with_capacity(cap);
+            for (i, (k, v)) in s.cookie_kv.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                out.push_str(k);
+                out.push('=');
+                out.push_str(v);
+            }
+            out
         });
     }
     {

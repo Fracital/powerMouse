@@ -503,13 +503,17 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
     if pairs.is_empty() {
         None
     } else {
-        Some(
-            pairs
-                .into_iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
+        let cap = pairs.iter().map(|(k, v)| k.len() + v.len() + 3).sum::<usize>().saturating_sub(2);
+        let mut out = String::with_capacity(cap);
+        for (i, (k, v)) in pairs.iter().enumerate() {
+            if i > 0 {
+                out.push_str("; ");
+            }
+            out.push_str(k);
+            out.push('=');
+            out.push_str(v);
+        }
+        Some(out)
     }
 }
 
