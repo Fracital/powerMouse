@@ -515,6 +515,7 @@ export const REQUEST_APPEND_DELIMITERS: Record<string, string> = {
 	'want-digest': ', ',
 	'x-forwarded-for': ', ',
 };
+Object.setPrototypeOf(REQUEST_APPEND_DELIMITERS, null);
 
 const isAscii = (text: string) => !/[^\0-\x7f]/.test(text);
 
@@ -685,7 +686,7 @@ function validateModifyHeaders(
 		if (
 			request &&
 			info.operation === 'append' &&
-			!(info.header.toLowerCase() in REQUEST_APPEND_DELIMITERS)
+			REQUEST_APPEND_DELIMITERS[info.header.toLowerCase()] === undefined
 		)
 			return 'ERROR_APPEND_INVALID_REQUEST_HEADER';
 		if (info.value !== undefined) {

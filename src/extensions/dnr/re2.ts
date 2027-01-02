@@ -297,14 +297,30 @@ function lookupPosix(name: string): Group | null {
 	return [neg ? -1 : 1, hexRanges(posixGroups[key])];
 }
 function lookupPerl(c: number): Group | null {
-	const lower = c | 32;
-	const key = String.fromCharCode(lower);
-	if (
-		!Object.prototype.hasOwnProperty.call(perlGroups, key) ||
-		(c !== lower && c !== lower - 32)
-	)
+	let key: string;
+	let sign: number;
+	if (c === 100) {
+		key = 'd';
+		sign = 1;
+	} else if (c === 68) {
+		key = 'd';
+		sign = -1;
+	} else if (c === 115) {
+		key = 's';
+		sign = 1;
+	} else if (c === 83) {
+		key = 's';
+		sign = -1;
+	} else if (c === 119) {
+		key = 'w';
+		sign = 1;
+	} else if (c === 87) {
+		key = 'w';
+		sign = -1;
+	} else {
 		return null;
-	return [c === lower ? 1 : -1, hexRanges(perlGroups[key])];
+	}
+	return [sign, hexRanges(perlGroups[key])];
 }
 /** AddUGroup */
 function addGroup(cc: CC, g: Group, sign: number, flags: number) {
