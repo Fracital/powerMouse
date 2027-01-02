@@ -69,14 +69,22 @@ impl JsVal {
 				if name.is_empty() {
 					"[Function (anonymous)]".to_owned()
 				} else {
-					format!("[Function: {name}]")
+					let mut out = String::with_capacity(name.len() + 12);
+					out.push_str("[Function: ");
+					out.push_str(name);
+					out.push(']');
+					out
 				}
 			}
 			Self::Error { name, message, .. } => {
 				if message.is_empty() {
 					name.clone()
 				} else {
-					format!("{name}: {message}")
+					let mut out = String::with_capacity(name.len() + message.len() + 2);
+					out.push_str(name);
+					out.push_str(": ");
+					out.push_str(message);
+					out
 				}
 			}
 		}
@@ -245,12 +253,16 @@ impl JsVal {
 				if depth == 0 {
 					return "[Array]".to_owned();
 				}
-				let inner = items
-					.iter()
-					.map(|v| v.inspect(depth - 1, indent + 2))
-					.collect::<Vec<_>>()
-					.join(", ");
-				format!("[ {inner} ]")
+				let mut out = String::with_capacity(items.len() * 8 + 4);
+				out.push_str("[ ");
+				for (i, v) in items.iter().enumerate() {
+					if i > 0 {
+						out.push_str(", ");
+					}
+					out.push_str(&v.inspect(depth - 1, indent + 2));
+				}
+				out.push_str(" ]");
+				out
 			}
 			Self::Object(map) => {
 				if map.is_empty() {
@@ -280,7 +292,11 @@ impl JsVal {
 				if name.is_empty() {
 					"[Function (anonymous)]".to_owned()
 				} else {
-					format!("[Function: {name}]")
+					let mut out = String::with_capacity(name.len() + 12);
+					out.push_str("[Function: ");
+					out.push_str(name);
+					out.push(']');
+					out
 				}
 			}
 			Self::Error { name, message, stack } => {
@@ -289,7 +305,11 @@ impl JsVal {
 				} else if message.is_empty() {
 					name.clone()
 				} else {
-					format!("{name}: {message}")
+					let mut out = String::with_capacity(name.len() + message.len() + 2);
+					out.push_str(name);
+					out.push_str(": ");
+					out.push_str(message);
+					out
 				}
 			}
 		}
@@ -385,7 +405,25 @@ pub fn format_js_number(n: f64) -> String {
 		}
 		s
 	} else if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
-		format!("{}", n as i64)
+		let v = n as i64;
+		if v == 0 {
+			return "0".to_owned();
+		}
+		let mut buf = [0u8; 21];
+		let mut pos = 21usize;
+		let neg = v < 0;
+		let mut u = if neg { (-(v as i128)) as u64 } else { v as u64 };
+		while u > 0 {
+			pos -= 1;
+			buf[pos] = b'0' + (u % 10) as u8;
+			u /= 10;
+		}
+		if neg {
+			pos -= 1;
+			buf[pos] = b'-';
+		}
+		// SAFETY: buf[pos..21] contains only ASCII digits and optional '-'.
+		unsafe { String::from_utf8_unchecked(buf[pos..21].to_vec()) }
 	} else {
 		format!("{n}")
 	}

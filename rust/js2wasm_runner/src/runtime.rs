@@ -725,7 +725,25 @@ pub unsafe fn encode_val_json(vmctx: *const VmContext, raw: i64) -> String {
 			if n.is_nan() || n.is_infinite() {
 				"null".to_owned()
 			} else if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
-				format!("{}", n as i64)
+				let v = n as i64;
+				if v == 0 {
+					return "0".to_owned();
+				}
+				let mut buf = [0u8; 21];
+				let mut pos = 21usize;
+				let neg = v < 0;
+				let mut u = if neg { (-(v as i128)) as u64 } else { v as u64 };
+				while u > 0 {
+					pos -= 1;
+					buf[pos] = b'0' + (u % 10) as u8;
+					u /= 10;
+				}
+				if neg {
+					pos -= 1;
+					buf[pos] = b'-';
+				}
+				// SAFETY: buf[pos..21] contains only ASCII digits and optional '-'.
+				unsafe { String::from_utf8_unchecked(buf[pos..21].to_vec()) }
 			} else {
 				format!("{n}")
 			}
@@ -1049,14 +1067,39 @@ pub unsafe fn format_js_val(vmctx: *const VmContext, raw: i64) -> String {
 		TAG_HI_BIGINT => "[BigInt]".to_owned(),
 		TAG_HI_ARRAYBUF => {
 			let bytes = unsafe { read_arraybuf_slice(vmctx, lo as usize) }.unwrap_or(&[]);
-			format!("[ArrayBuffer({})]", bytes.len())
+			let mut out = String::with_capacity(24);
+			out.push_str("[ArrayBuffer(");
+			push_usize_dec(&mut out, bytes.len());
+			out.push_str(")]");
+			out
 		}
 		TAG_HI_TA => {
 			let bytes = unsafe { read_typed_array_slice(vmctx, lo as usize) }.unwrap_or(&[]);
-			format!("[TypedArray({})]", bytes.len())
+			let mut out = String::with_capacity(24);
+			out.push_str("[TypedArray(");
+			push_usize_dec(&mut out, bytes.len());
+			out.push_str(")]");
+			out
 		}
 		_ => format_ecma_f64(f64::from_bits(bits)),
 	}
+}
+
+#[inline]
+fn push_usize_dec(out: &mut String, mut n: usize) {
+	if n == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut pos = 20usize;
+	while n > 0 {
+		pos -= 1;
+		buf[pos] = b'0' + (n % 10) as u8;
+		n /= 10;
+	}
+	// SAFETY: buf[pos..20] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
 }
 
 fn encode_bytes_json(bytes: &[u8]) -> String {
@@ -1179,20 +1222,23 @@ pub(crate) unsafe fn format_js_stack_compact(vmctx: *mut VmContext, max_frames: 
 		return "<empty>".to_owned();
 	}
 	let count = depth.min(max_frames);
-	let mut parts = Vec::with_capacity(count);
+	let mut out = String::with_capacity(count * 16);
 	for i in 0..count {
+		if i > 0 {
+			out.push_str(" <- ");
+		}
 		let logical = depth - 1 - i;
 		let slot = logical % 48;
 		let tidx = unsafe { read_mem_u32(vmctx, 128 + slot * 8) }.unwrap_or(0);
 		if !sess.is_null() {
 			if let Some(desc) = unsafe { (*sess).describe_table_idx(tidx) } {
-				parts.push(desc);
+				out.push_str(&desc);
 				continue;
 			}
 		}
-		parts.push(format!("fn#{tidx}"));
+		let _ = write!(out, "fn#{tidx}");
 	}
-	parts.join(" <- ")
+	out
 }
 
 unsafe fn log_mem_event(
@@ -1742,11 +1788,21 @@ unsafe fn encode_global_call_args_json(vmctx: *const VmContext, arg0: i64, arg1:
 			}
 		}
 		let a0 = unsafe { encode_val_json(vmctx, arg0) };
-		return format!("[{a0}]");
+		let mut out = String::with_capacity(a0.len() + 2);
+		out.push('[');
+		out.push_str(&a0);
+		out.push(']');
+		return out;
 	}
 	let a0 = unsafe { encode_val_json(vmctx, arg0) };
 	let a1 = unsafe { encode_val_json(vmctx, arg1) };
-	format!("[{a0},{a1}]")
+	let mut out = String::with_capacity(a0.len() + a1.len() + 3);
+	out.push('[');
+	out.push_str(&a0);
+	out.push(',');
+	out.push_str(&a1);
+	out.push(']');
+	out
 }
 
 /// Dispatch a host global call with an arbitrary JSON array of N arguments.
@@ -1813,7 +1869,11 @@ pub unsafe fn host_global_call_n(
 					rest.push(unsafe { format_js_val(vmctx, v) });
 				}
 				let body = rest.join(" ");
-				let formatted = format!("[lvl={lvl_str}] {body}");
+				let mut formatted = String::with_capacity(lvl_str.len() + body.len() + 7);
+				formatted.push_str("[lvl=");
+				formatted.push_str(&lvl_str);
+				formatted.push_str("] ");
+				formatted.push_str(&body);
 				(lvl_num, body, formatted)
 			} else if let Some(first) = args.first() {
 				let v = unsafe { decode_json_to_val(vmctx, first) };
@@ -2409,7 +2469,11 @@ pub unsafe extern "C" fn host_global_call(
 				let lvl_str = unsafe { format_js_val(vmctx, arg0) };
 				let lvl_num = lvl_str.parse::<i32>().unwrap_or(0);
 				let body = unsafe { format_js_val(vmctx, arg1) };
-				let formatted = format!("[lvl={lvl_str}] {body}");
+				let mut formatted = String::with_capacity(lvl_str.len() + body.len() + 7);
+				formatted.push_str("[lvl=");
+				formatted.push_str(&lvl_str);
+				formatted.push_str("] ");
+				formatted.push_str(&body);
 				(lvl_num, body, formatted)
 			} else {
 				let body = unsafe { format_js_val(vmctx, arg0) };

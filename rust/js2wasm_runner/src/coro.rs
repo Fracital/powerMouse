@@ -1773,13 +1773,12 @@ pub fn format_outbound_calls_json(calls: &[PendingHostCall]) -> String {
 		} else {
 			call.arg_json.trim()
 		};
-		out.push_str(&format!(
-			"{{\"call_id\":{},\"coro_id\":{},\"kind\":{},\"arg_json\":{}}}",
-			call.call_id,
-			call.coro_id,
-			json_quote(&call.kind),
-			arg,
-		));
+		use std::fmt::Write as _;
+		let _ = write!(out, "{{\"call_id\":{},\"coro_id\":{},\"kind\":\"", call.call_id, call.coro_id);
+		push_json_escaped(&mut out, &call.kind);
+		out.push_str("\",\"arg_json\":");
+		out.push_str(arg);
+		out.push('}');
 	}
 	out.push(']');
 	out

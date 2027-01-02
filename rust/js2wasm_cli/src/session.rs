@@ -1205,7 +1205,14 @@ unsafe extern "C" fn cb_global_call(
 			match other {
 				"__rw_log" => {
 					if !matches!(a1, JsVal::Undefined) {
-						h.logs.push(format!("[lvl={}] {}", a0.as_str_lossy(), a1.as_str_lossy()));
+						let lvl = a0.as_str_lossy();
+						let body = a1.as_str_lossy();
+						let mut out = String::with_capacity(lvl.len() + body.len() + 7);
+						out.push_str("[lvl=");
+						out.push_str(&lvl);
+						out.push_str("] ");
+						out.push_str(&body);
+						h.logs.push(out);
 					} else {
 						h.logs.push(a0.as_str_lossy());
 					}
@@ -1337,18 +1344,36 @@ fn prepare_source(source: &str, existing_aliases: &HashMap<String, String>) -> P
 							}
 						}
 					}
-					persist_stmts.push(format!("__node_set_global(\"{var_name}\", {var_name});"));
+					let mut stmt = String::with_capacity(var_name.len() * 2 + 24);
+					stmt.push_str("__node_set_global(\"");
+					stmt.push_str(&var_name);
+					stmt.push_str("\", ");
+					stmt.push_str(&var_name);
+					stmt.push_str(");");
+					persist_stmts.push(stmt);
 				}
 			}
 		} else if let Statement::FunctionDeclaration(fd) = stmt {
 			if let Some(id) = &fd.id {
-				let fn_name = id.name.as_str().to_owned();
-				persist_stmts.push(format!("__node_set_global(\"{fn_name}\", {fn_name});"));
+				let fn_name = id.name.as_str();
+				let mut stmt = String::with_capacity(fn_name.len() * 2 + 24);
+				stmt.push_str("__node_set_global(\"");
+				stmt.push_str(fn_name);
+				stmt.push_str("\", ");
+				stmt.push_str(fn_name);
+				stmt.push_str(");");
+				persist_stmts.push(stmt);
 			}
 		} else if let Statement::ClassDeclaration(cd) = stmt {
 			if let Some(id) = &cd.id {
-				let cls_name = id.name.as_str().to_owned();
-				persist_stmts.push(format!("__node_set_global(\"{cls_name}\", {cls_name});"));
+				let cls_name = id.name.as_str();
+				let mut stmt = String::with_capacity(cls_name.len() * 2 + 24);
+				stmt.push_str("__node_set_global(\"");
+				stmt.push_str(cls_name);
+				stmt.push_str("\", ");
+				stmt.push_str(cls_name);
+				stmt.push_str(");");
+				persist_stmts.push(stmt);
 			}
 		}
 	}
@@ -1364,13 +1389,21 @@ fn prepare_source(source: &str, existing_aliases: &HashMap<String, String>) -> P
 		let has_overlapping_edit = edits.iter().any(|(s, e, _)| *s >= start && *e <= end);
 		if !has_overlapping_edit {
 			let expr_src = &source[start..end];
-			edits.push((start, end, format!("__node_set_last({expr_src})")));
+			let mut repl = String::with_capacity(expr_src.len() + 17);
+			repl.push_str("__node_set_last(");
+			repl.push_str(expr_src);
+			repl.push(')');
+			edits.push((start, end, repl));
 			captured_last = true;
 		} else {
 			// Apply edits inside the expression first, then wrap
 			let inner = apply_edits_slice(source, start, end, &edits);
 			edits.retain(|(s, e, _)| !(*s >= start && *e <= end));
-			edits.push((start, end, format!("__node_set_last({inner})")));
+			let mut repl = String::with_capacity(inner.len() + 17);
+			repl.push_str("__node_set_last(");
+			repl.push_str(&inner);
+			repl.push(')');
+			edits.push((start, end, repl));
 			captured_last = true;
 		}
 	} else if ret.program.body.is_empty() {
@@ -1378,7 +1411,11 @@ fn prepare_source(source: &str, existing_aliases: &HashMap<String, String>) -> P
 			let start = dir.expression.span.start as usize;
 			let end = dir.expression.span.end as usize;
 			let expr_src = &source[start..end];
-			edits.push((start, end, format!("__node_set_last({expr_src})")));
+			let mut repl = String::with_capacity(expr_src.len() + 17);
+			repl.push_str("__node_set_last(");
+			repl.push_str(expr_src);
+			repl.push(')');
+			edits.push((start, end, repl));
 			captured_last = true;
 		}
 	}
