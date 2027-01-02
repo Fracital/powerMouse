@@ -755,14 +755,32 @@ export class TransportStats {
 		const out: Record<string, unknown> = {
 			locals,
 			remotes,
-			pairs: pairs.map(({ listed: _, ...pair }) => {
-				const { local, remote, ...counters } = pair;
-				return {
-					...counters,
-					local: local.id,
-					remote: remote.id,
+			pairs: pairs.map((pair) => {
+				const out: PairReport = {
+					local: pair.local.id,
+					remote: pair.remote.id,
+					state: pair.state,
+					nominated: pair.nominated,
+					writable: pair.writable,
 					priority: Number(this.#priority(pair)),
+					bytesSent: pair.bytesSent,
+					bytesReceived: pair.bytesReceived,
+					packetsSent: pair.packetsSent,
+					packetsReceived: pair.packetsReceived,
+					requestsSent: pair.requestsSent,
+					requestsReceived: pair.requestsReceived,
+					responsesSent: pair.responsesSent,
+					responsesReceived: pair.responsesReceived,
+					consentRequestsSent: pair.consentRequestsSent,
+					totalRoundTripTime: pair.totalRoundTripTime,
 				};
+				if (pair.currentRoundTripTime !== undefined)
+					out.currentRoundTripTime = pair.currentRoundTripTime;
+				if (pair.lastPacketSentTimestamp !== undefined)
+					out.lastPacketSentTimestamp = pair.lastPacketSentTimestamp;
+				if (pair.lastPacketReceivedTimestamp !== undefined)
+					out.lastPacketReceivedTimestamp = pair.lastPacketReceivedTimestamp;
+				return out;
 			}),
 			selected: selected < 0 ? null : selected,
 			selectedChanges: this.#selectedChanges,

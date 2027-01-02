@@ -28,6 +28,62 @@ import {
 	type Frame,
 } from './records';
 import { Resampler } from './resample';
+
+function isOpusName(name: string): boolean {
+	return (
+		name.length === 4 &&
+		(name.charCodeAt(0) | 32) === 111 &&
+		(name.charCodeAt(1) | 32) === 112 &&
+		(name.charCodeAt(2) | 32) === 117 &&
+		(name.charCodeAt(3) | 32) === 115
+	);
+}
+
+function isG722Name(name: string): boolean {
+	return (
+		name.length === 4 &&
+		(name.charCodeAt(0) | 32) === 103 &&
+		name.charCodeAt(1) === 55 &&
+		name.charCodeAt(2) === 50 &&
+		name.charCodeAt(3) === 50
+	);
+}
+
+function isCnName(name: string): boolean {
+	return (
+		name.length === 2 &&
+		(name.charCodeAt(0) | 32) === 99 &&
+		(name.charCodeAt(1) | 32) === 110
+	);
+}
+
+function isSupportedAudioCodec(name: string): boolean {
+	if (name.length !== 4) return false;
+	const c0 = name.charCodeAt(0) | 32;
+	if (c0 === 111) {
+		return (
+			(name.charCodeAt(1) | 32) === 112 &&
+			(name.charCodeAt(2) | 32) === 117 &&
+			(name.charCodeAt(3) | 32) === 115
+		);
+	}
+	if (c0 === 103) {
+		return (
+			name.charCodeAt(1) === 55 &&
+			name.charCodeAt(2) === 50 &&
+			name.charCodeAt(3) === 50
+		);
+	}
+	if (
+		c0 === 112 &&
+		(name.charCodeAt(1) | 32) === 99 &&
+		(name.charCodeAt(2) | 32) === 109
+	) {
+		const c3 = name.charCodeAt(3) | 32;
+		return c3 === 117 || c3 === 97;
+	}
+	return false;
+}
 import { expandLagOf, stretch, STRETCH_INPUT } from './stretch';
 
 /** hands an encoded frame to the stack; `age` is how long ago it was captured, in ms */
@@ -304,27 +360,19 @@ export class AudioSender {
 
 	/** the payload to send: the first the section negotiated that can be encoded here */
 	configure(payloads: Payload[]) {
-		const payload =
-			payloads.find((candidate) => {
-				const name = candidate.name.toLowerCase();
-				return (
-					name === 'opus' ||
-					name === 'g722' ||
-					name === 'pcmu' ||
-					name === 'pcma'
-				);
-			}) ?? null;
+		let payload: Payload | null = null;
+		for (let i = 0; i < payloads.length; i++) {
+			const candidate = payloads[i];
+			if (isSupportedAudioCodec(candidate.name)) {
+				payload = candidate;
+				break;
+			}
+		}
 		this.#event = payload ? eventPayload(payloads) : null;
 		this.#noise =
-			payload &&
-			(payload.name.length !== 4 ||
-				(payload.name !== 'opus' && payload.name.toLowerCase() !== 'opus'))
+			payload && !isOpusName(payload.name)
 				? (payloads.find(
-						(candidate) =>
-							candidate.clock === 8000 &&
-							candidate.name.length === 2 &&
-							(candidate.name === 'cn' ||
-								candidate.name.toLowerCase() === 'cn'),
+						(candidate) => candidate.clock === 8000 && isCnName(candidate.name),
 					) ?? null)
 				: null;
 		if (payload === this.#payload) return;
@@ -826,9 +874,7 @@ export class AudioSender {
 		// stack's count)
 		const payloadName = this.#payload?.name;
 		const wire =
-			payloadName !== undefined &&
-			payloadName.length === 4 &&
-			(payloadName === 'g722' || payloadName.toLowerCase() === 'g722')
+			payloadName !== undefined && isG722Name(payloadName)
 				? Math.floor((at + this.#offset) / 2)
 				: at + this.#offset;
 		const event = this.#event;
