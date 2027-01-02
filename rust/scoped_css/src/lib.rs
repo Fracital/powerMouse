@@ -31658,4 +31658,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4717_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x4717_4717;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let sels = [
+            ".card:is(.featured, .compact) > header:where(:hover, :focus)",
+            ":root, :host(.card)",
+            "header::before, header::after",
+            "#w4717 [data-elevated=\"1\"]:not(.flat)",
+            ".eof-unclosed",
+            "/* comment only */",
+        ];
+        let decls = [
+            "color: var(--card-fg, #111); padding: calc(1rem + 4px);",
+            "background: url('/img/card.webp?w=4717') center / cover;",
+            "content: '\\2728 \\1f680'; font-family: system-ui;",
+            "display: flex; gap: clamp(4px, 1.5vw, 20px);",
+            "transform: translateY(calc(var(--cy, 0) * 1px));",
+        ];
+        for i in 0..200usize {
+            let s = next_u64();
+            let d = next_u64();
+            let r1 = sels[(i + (s as usize)) % sels.len()];
+            let d1 = decls[(i + (d as usize)) % decls.len()];
+            let css = match i % 5 {
+                0 => format!("{r1} {{ {d1} }}"),
+                1 => format!("@media (min-width: {}px) {{ {r1} {{ {d1} }} }}", 360 + (i % 720)),
+                2 => format!("@keyframes m{i} {{ from {{ opacity: 0.2; }} to {{ opacity: 1; }} }}"),
+                3 => format!("@layer cards {{ {r1} {{ {d1} }} }}"),
+                _ => {
+                    let full = format!("{r1} {{ {d1} }}");
+                    let cut = ((s as usize) % (full.len() + 1)).min(full.len());
+                    full[..cut].to_string()
+                }
+            };
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
