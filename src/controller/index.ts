@@ -7929,7 +7929,9 @@ export class StompController extends EventTarget {
 							`[stomp] Oversized request headers (${totalHeaderBytes} B) to ${currentUrl.origin}${currentUrl.pathname}; largest header ${topHeaderName} (${topHeaderBytes} B)`,
 						);
 						for (let i = 0; i < transportHeaders.length; i++) {
-							const [hk, hv] = transportHeaders[i];
+							const entry = transportHeaders[i];
+							const hk = entry[0];
+							const hv = entry[1];
 							if (
 								hv.length > 32 * 1024 &&
 								hk.length === 6 &&

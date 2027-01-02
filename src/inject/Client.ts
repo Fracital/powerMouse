@@ -1865,13 +1865,14 @@ export default class Client {
 				let value: unknown;
 				let thrown: { error: unknown } | null = null;
 				for (let index = 0; index < count; index++) {
-					const [each, wantsData] = listeners[index];
+					const entry = listeners[index];
+					const wantsData = entry[1];
 					if (wantsData && !read) {
 						value = (event as MessageEvent).data;
 						read = true;
 					}
 					try {
-						each((wantsData ? value : event) as never);
+						entry[0]((wantsData ? value : event) as never);
 					} catch (error) {
 						thrown ??= { error };
 					}

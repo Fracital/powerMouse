@@ -982,7 +982,9 @@ function scanModuleWorkerSource(
 									const argRanges = match.argRanges;
 									let argCount = argRanges.length;
 									while (argCount > 1) {
-										const [ts, te] = argRanges[argCount - 1]!;
+										const tr = argRanges[argCount - 1]!;
+										const ts = tr[0];
+										const te = tr[1];
 										let blank = true;
 										for (let k = ts; k < te; k++) {
 											const c = source.charCodeAt(k);
@@ -1006,8 +1008,8 @@ function scanModuleWorkerSource(
 										argCount--;
 									}
 									if (argCount >= 1) {
-										const [fStart, fEnd] = argRanges[0]!;
-										const firstArg = source.slice(fStart, fEnd);
+										const fr = argRanges[0]!;
+										const firstArg = source.slice(fr[0], fr[1]);
 										const pureLit = parsePureStringLiteralExpr(firstArg);
 										if (pureLit) {
 											dynSpecs.push(pureLit.value);
@@ -1016,8 +1018,8 @@ function scanModuleWorkerSource(
 											let rewrittenRest = '';
 											let restChanged = false;
 											for (let ai = 1; ai < argCount; ai++) {
-												const [rs, re] = argRanges[ai]!;
-												const rawArg = source.slice(rs, re);
+												const r = argRanges[ai]!;
+												const rawArg = source.slice(r[0], r[1]);
 												const rw = rewriteModuleWorkerSpecifiers(
 													rawArg,
 													moduleUrl,

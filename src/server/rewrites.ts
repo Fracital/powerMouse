@@ -9133,9 +9133,9 @@ export function registerRewrites(
 						places.length,
 					);
 					for (let i = 0; i < places.length; i++) {
-						const [name, tagEnd] = places[i];
-						const pos = tagPlaces.get(tagEnd)!;
-						mappedPlaces[i] = [name, pos[0], pos[1]];
+						const p = places[i];
+						const pos = tagPlaces.get(p[1])!;
+						mappedPlaces[i] = [p[0], pos[0], pos[1]];
 					}
 					return [start, end, output, map, mappedPlaces];
 				};
@@ -11634,8 +11634,8 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 						const out: Policy[] = [];
 						const list = found.policies.policies;
 						for (let i = 0; i < list.length; i++) {
-							const [text, disposition] = list[i];
-							const parsed = parsePolicies(text, disposition, 'header');
+							const e = list[i];
+							const parsed = parsePolicies(e[0], e[1], 'header');
 							for (let j = 0; j < parsed.length; j++) out.push(parsed[j]);
 						}
 						return out;

@@ -6915,25 +6915,39 @@ export class ShadowFrame {
 				const bytes = frame.payload as unknown as Uint8Array;
 				if (bytes instanceof Uint8Array && bytes.byteLength > 0) {
 					this.viewport.enqueueTransferable(bytes);
-					if (this.pendingChildren.size > 0) {
+					const pending = this.pendingChildren;
+					const sz = pending.size;
+					if (sz > 0) {
 						this.viewport.flush();
-						const pending = this.pendingChildren;
-						type PendingEntry =
-							typeof pending extends Map<infer K, infer V> ? [K, V] : never;
-						const entries = new Array<PendingEntry>(pending.size);
-						let idx = 0;
-						for (const entry of pending) {
-							entries[idx++] = entry;
-						}
-						pending.clear();
-						for (let i = 0; i < entries.length; i++) {
-							const [nodeId, spec] = entries[i];
+						if (sz === 1) {
+							const entry = pending.entries().next().value!;
+							pending.clear();
+							const spec = entry[1];
 							this.mountVirtualizedChild(
-								nodeId,
+								entry[0],
 								spec.src,
 								spec.srcdoc,
 								spec.name,
 							);
+						} else {
+							type PendingEntry =
+								typeof pending extends Map<infer K, infer V> ? [K, V] : never;
+							const entries = new Array<PendingEntry>(sz);
+							let idx = 0;
+							for (const entry of pending) {
+								entries[idx++] = entry;
+							}
+							pending.clear();
+							for (let i = 0; i < entries.length; i++) {
+								const entry = entries[i];
+								const spec = entry[1];
+								this.mountVirtualizedChild(
+									entry[0],
+									spec.src,
+									spec.srcdoc,
+									spec.name,
+								);
+							}
 						}
 					}
 				}
