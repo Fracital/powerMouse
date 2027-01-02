@@ -86,6 +86,21 @@ import { wasiImports } from './wasi';
 
 const EMPTY_PAUSED = new Set<string>();
 
+let audioDbLut: Float64Array | undefined;
+
+function audioLevelFromDb(level: number): number {
+	if (level >= 127) return 0;
+	if (level >= 0 && (level | 0) === level) {
+		if (!audioDbLut) {
+			const lut = new Float64Array(128);
+			for (let i = 0; i < 127; i++) lut[i] = 10 ** (-i / 20);
+			audioDbLut = lut;
+		}
+		return audioDbLut[level];
+	}
+	return 10 ** (-level / 20);
+}
+
 /** what opens a wisp stream: the document's transport (StreamTransport.stream) */
 export interface StreamOpener {
 	stream(
@@ -957,7 +972,7 @@ export class Connection {
 		if (audio) {
 			// (a silent frame's level is 0, as Chrome gives it)
 			if (frame.level !== ABSENT)
-				meta.audioLevel = frame.level >= 127 ? 0 : 10 ** (-frame.level / 20);
+				meta.audioLevel = audioLevelFromDb(frame.level);
 			if (side === 'receive' && frame.seq !== undefined)
 				meta.sequenceNumber = frame.seq;
 		} else {

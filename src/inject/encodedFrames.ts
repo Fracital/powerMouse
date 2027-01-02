@@ -24,6 +24,21 @@ import { OwnWeakMap, OwnWeakSet } from './ownCollections';
  */
 export const FRAME_MARK = '$stomp$frame';
 
+let audioDbLut: Float64Array | undefined;
+
+function audioLevelFromDb(level: number): number {
+	if (level >= 127) return 0;
+	if (level >= 0 && (level | 0) === level) {
+		if (!audioDbLut) {
+			const lut = new Float64Array(128);
+			for (let i = 0; i < 127; i++) lut[i] = 10 ** (-i / 20);
+			audioDbLut = lut;
+		}
+		return audioDbLut[level];
+	}
+	return 10 ** (-level / 20);
+}
+
 type WrapFunction = <T extends Function>(
 	fn: T,
 	wrap: (target: T, that: any, args: any[], newTarget?: any) => any,
@@ -861,7 +876,7 @@ export function frameRealm(
 					rawAudio > 0 && Number.isFinite(rawAudio)
 						? Math.min(127, Math.max(0, Math.round(-20 * Math.log10(rawAudio))))
 						: 127;
-				out.audioLevel = level >= 127 ? 0 : 10 ** (-level / 20);
+				out.audioLevel = audioLevelFromDb(level);
 			}
 		} else {
 			for (const key of [
