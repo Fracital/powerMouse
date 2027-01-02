@@ -5153,7 +5153,11 @@ export class VirtualCanvasRenderingContext2D {
 			if (!Number.isFinite(n) || n < 0) return;
 			clean.push(n);
 		}
-		this._state.lineDash = clean.length % 2 === 1 ? clean.concat(clean) : clean;
+		const n = clean.length;
+		if (n % 2 === 1) {
+			for (let i = 0; i < n; i++) clean.push(clean[i]);
+		}
+		this._state.lineDash = clean;
 	}
 
 	getLineDash(): number[] {

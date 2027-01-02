@@ -1833,9 +1833,12 @@ export default class DocumentClient extends Client {
 			this.#parsedPolicies = { count: texts.length, own };
 		}
 		const page = this.#policyCreator()?.pagePolicies();
-		return page && page.length > 0
-			? this.#parsedPolicies.own.concat(page)
-			: this.#parsedPolicies.own;
+		if (page && page.length > 0) {
+			const out = this.#parsedPolicies.own.slice();
+			for (let i = 0; i < page.length; i++) out.push(page[i]);
+			return out;
+		}
+		return this.#parsedPolicies.own;
 	}
 	#parsedPolicies: {
 		count: number;

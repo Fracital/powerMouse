@@ -4495,12 +4495,18 @@ export class ShadowFrame {
 						bundleTopUrl = finalUrl;
 						const entryCookies = extractSetCookies(snap.entry.headers);
 						const stateCookies = state?.cookies;
-						const setCookies =
-							stateCookies && stateCookies.length > 0
-								? entryCookies.length > 0
-									? entryCookies.concat(stateCookies)
-									: stateCookies
-								: entryCookies;
+						let setCookies: string[];
+						if (stateCookies && stateCookies.length > 0) {
+							if (entryCookies.length > 0) {
+								setCookies = entryCookies.slice();
+								for (let i = 0; i < stateCookies.length; i++)
+									setCookies.push(stateCookies[i]);
+							} else {
+								setCookies = stateCookies;
+							}
+						} else {
+							setCookies = entryCookies;
+						}
 						if (setCookies.length > 0 && this.onSetCookies) {
 							await this.onSetCookies(finalUrl, setCookies, {
 								isTopLevel: true,

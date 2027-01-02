@@ -1592,8 +1592,9 @@ export class WorkerPool {
 				if (this.terminatedWorkerCount > before) evicted++;
 			} else {
 				const before = this.terminatedWorkerCount;
-				for (const tabId of slot.tabs) {
-					this.freeze(tabId);
+				const tabIds = Array.from(slot.tabs);
+				for (let j = 0; j < tabIds.length; j++) {
+					this.freeze(tabIds[j]);
 				}
 				if (this.terminatedWorkerCount > before) evicted++;
 			}

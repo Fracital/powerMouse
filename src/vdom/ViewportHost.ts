@@ -11294,14 +11294,16 @@ export class ViewportHost {
 				mediaEl.muted = false;
 			}
 		} else if (unmuteSize > 1) {
-			for (const nodeId of this.deferredUnmuteMediaNodeIds) {
+			const batch = Array.from(this.deferredUnmuteMediaNodeIds);
+			this.deferredUnmuteMediaNodeIds.clear();
+			for (let i = 0; i < batch.length; i++) {
+				const nodeId = batch[i];
 				this.autoplayMutedMediaNodeIds.delete(nodeId);
 				const el = this.resolveMediaElement(nodeId);
 				if (!el) continue;
 				const mediaEl = el as unknown as { muted?: boolean };
 				mediaEl.muted = false;
 			}
-			this.deferredUnmuteMediaNodeIds.clear();
 		}
 		if (this.audioContexts.size === 0) return;
 		for (const entry of this.audioContexts.values()) {

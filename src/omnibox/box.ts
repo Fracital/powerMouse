@@ -244,14 +244,20 @@ export function attachOmnibox(o: OmniboxOptions): Omnibox {
 			// the last answer's rows that still fit the text, until the new one
 			const typed = fold(q);
 			const rows = !remote
-				? []
+				? null
 				: remote.forQuery === q
 					? remote.rows
 					: remote.rows.filter(
 							(row) =>
 								row.kind === 'completion' && fold(row.title).startsWith(typed),
 						);
-			ranked = rankAndGroup(q, [...o.local(q), ...rows], rankOptions(q));
+			const local = o.local(q);
+			let merged = local;
+			if (rows && rows.length > 0) {
+				merged = local.slice();
+				for (let i = 0; i < rows.length; i++) merged.push(rows[i]);
+			}
+			ranked = rankAndGroup(q, merged, rankOptions(q));
 		}
 		if (index >= ranked.rows.length) index = -1;
 		draw();

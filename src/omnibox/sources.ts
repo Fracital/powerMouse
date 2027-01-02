@@ -63,10 +63,12 @@ export const siteRow = (
 /** a bookmark counts as a site the user goes to often, whatever the history says */
 const BOOKMARK_FRECENCY = 4.5;
 
-export const bookmarkRows = (q: string, list: Bookmark[]): Suggestion[] =>
-	list
-		.filter((b) => isWeb(b.url))
-		.map((b) =>
+export const bookmarkRows = (q: string, list: Bookmark[]): Suggestion[] => {
+	const out: Suggestion[] = [];
+	for (let i = 0; i < list.length; i++) {
+		const b = list[i];
+		if (!isWeb(b.url)) continue;
+		out.push(
 			siteRow(
 				b.url,
 				b.title,
@@ -74,6 +76,9 @@ export const bookmarkRows = (q: string, list: Bookmark[]): Suggestion[] =>
 				scoreUrl(urlMatch(q, b.url, b.title), BOOKMARK_FRECENCY),
 			),
 		);
+	}
+	return out;
+};
 
 /** the open tabs as "Switch to tab" rows; an open tab beats its page's history row */
 export const tabRows = (q: string, tabs: OpenTab[]): Suggestion[] => {
@@ -132,12 +137,24 @@ export function historyPicks(
 	visits: HistoryEntry[],
 	openUrls: string[] = [],
 ): Pick<PickParts, 'recentSites' | 'topSites'> {
-	const open = new Set(openUrls.map(canonicalUrl));
-	const all = frecent(visits).filter((s) => !open.has(s.canonical));
-	const topSites = all.map((s) => siteRow(s.url, s.title, safeIcon(s.icon), 1));
-	const recentSites = all
-		.map((s, i) => ({ lastAt: s.lastAt, row: topSites[i] }))
-		.sort((a, b) => b.lastAt - a.lastAt)
-		.map((p) => p.row);
+	let open: Set<string> | null = null;
+	if (openUrls.length > 0) {
+		open = new Set<string>();
+		for (let i = 0; i < openUrls.length; i++) open.add(canonicalUrl(openUrls[i]));
+	}
+	const sites = frecent(visits);
+	const topSites: Suggestion[] = [];
+	const order: number[] = [];
+	const times: number[] = [];
+	for (let i = 0; i < sites.length; i++) {
+		const s = sites[i];
+		if (open && open.has(s.canonical)) continue;
+		order.push(topSites.length);
+		times.push(s.lastAt);
+		topSites.push(siteRow(s.url, s.title, safeIcon(s.icon), 1));
+	}
+	order.sort((a, b) => times[b] - times[a]);
+	const recentSites = new Array<Suggestion>(order.length);
+	for (let i = 0; i < order.length; i++) recentSites[i] = topSites[order[i]];
 	return { recentSites, topSites };
 }
