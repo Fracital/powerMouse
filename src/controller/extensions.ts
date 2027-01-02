@@ -3239,7 +3239,6 @@ function hexNibble(code: number): number {
 	return code <= 57 ? code - 48 : (code | 32) - 87;
 }
 
-const RGB_RE = /rgba?\(([^)]+)\)/i;
 const RGB_SEP_RE = /[,\s/]+/;
 
 function rgbaOf(css: string | null): [number, number, number, number] | null {
@@ -3270,7 +3269,38 @@ function rgbaOf(css: string | null): [number, number, number, number] | null {
 		const at = (index: number) => parseInt(hex.slice(index, index + 2), 16);
 		return [at(0), at(2), at(4), hlen === 8 ? at(6) : 255];
 	}
-	const body = RGB_RE.exec(css)?.[1];
+	let body: string | undefined;
+	for (
+		let open = css.indexOf('(');
+		open !== -1;
+		open = css.indexOf('(', open + 1)
+	) {
+		if (open >= 3) {
+			let start = -1;
+			if (
+				(css.charCodeAt(open - 3) | 32) === 114 &&
+				(css.charCodeAt(open - 2) | 32) === 103 &&
+				(css.charCodeAt(open - 1) | 32) === 98
+			) {
+				start = open + 1;
+			} else if (
+				open >= 4 &&
+				(css.charCodeAt(open - 4) | 32) === 114 &&
+				(css.charCodeAt(open - 3) | 32) === 103 &&
+				(css.charCodeAt(open - 2) | 32) === 98 &&
+				(css.charCodeAt(open - 1) | 32) === 97
+			) {
+				start = open + 1;
+			}
+			if (start !== -1) {
+				const close = css.indexOf(')', start);
+				if (close > start) {
+					body = css.slice(start, close);
+					break;
+				}
+			}
+		}
+	}
 	if (!body) return null;
 	let p0 = 0;
 	let p1 = 0;
