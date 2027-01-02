@@ -27840,4 +27840,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4123_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4123_4123;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4123:focus-within { outline: 2px solid var(--focus-4123, blue); }",
+            "@media (orientation: landscape) { .b4123 { background: url(\"https://cdn.example/4123.webp\"); } }",
+            "@keyframes kf4123 { 0% { opacity: 0; } 100% { opacity: 1; } }",
+            "@layer base { .c4123::before { content: \"\\0530\\2ac0\"; } }",
+            "/* unclosed comment 4123",
+            ".eof4123 { background: url('eof4123",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4123-{i} {{ min-height: 100dvh;")
+            } else {
+                format!("{r1} {r2} .w4123-{i} {{ line-height: 1.5; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
