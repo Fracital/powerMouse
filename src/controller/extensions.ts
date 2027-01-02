@@ -1946,7 +1946,12 @@ export class ExtensionHub {
 						},
 					);
 					const ids = new Set(added.map((rule) => rule.id));
-					next = [...rules.filter((rule) => !ids.has(rule.id)), ...added];
+					next = [];
+					for (let i = 0; i < rules.length; i++) {
+						const rule = rules[i];
+						if (!ids.has(rule.id)) next.push(rule);
+					}
+					for (let i = 0; i < added.length; i++) next.push(added[i]);
 					answer = added;
 				} else if (Array.isArray(given)) {
 					const ids = new Set<string>();
@@ -2216,9 +2221,11 @@ export class ExtensionHub {
 				let show = false;
 				let icons: Record<string, string> | null = null;
 				const shown = displayExtensionURL(url);
-				for (const rule of [...rules].sort(
-					(a, b) => Number(a.priority ?? 100) - Number(b.priority ?? 100),
-				)) {
+				for (const rule of rules
+					.slice()
+					.sort(
+						(a, b) => Number(a.priority ?? 100) - Number(b.priority ?? 100),
+					)) {
 					const holds = (rule.conditions ?? []).some(
 						(condition) =>
 							!condition.css &&
@@ -3665,7 +3672,7 @@ export class Extensions {
 	/** a theme from the worker, its images as blob: URLs of this page (kept while it is installed) */
 	#themeInfo(payload: ThemePayload): ThemeInfo {
 		const kept = this.#themeURLs.get(payload.extensionId);
-		const reuse = kept?.key === payload.updatedAt ? [...kept.urls] : null;
+		const reuse = kept?.key === payload.updatedAt ? kept.urls.slice() : null;
 		if (kept && !reuse) for (const url of kept.urls) URL.revokeObjectURL(url);
 		const urls: string[] = [];
 		const url = (file: ThemeImageFile) => {

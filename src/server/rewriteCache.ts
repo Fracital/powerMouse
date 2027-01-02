@@ -93,7 +93,9 @@ export class RewriteCache {
 	 * hop; larger bodies digest `body` separately so it is never copied.
 	 */
 	async key(parts: string[], body: Uint8Array<ArrayBuffer>): Promise<string> {
-		const head = ENCODER.encode(`${parts.join('\u0000')}\u0000`);
+		let joined = parts.length ? parts[0] : '';
+		for (let i = 1; i < parts.length; i++) joined += `\u0000${parts[i]}`;
+		const head = ENCODER.encode(`${joined}\u0000`);
 		let bytes: Uint8Array<ArrayBuffer>;
 		if (body.byteLength <= INLINE_KEY_BODY_LIMIT) {
 			bytes = new Uint8Array(head.length + body.byteLength);

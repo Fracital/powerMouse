@@ -336,7 +336,11 @@ function start(
 	const allRules: string[] = [...rules];
 	let enabled = true;
 	const applySheet = () => {
-		const css = enabled ? allRules.join('\n') : '';
+		let css = '';
+		if (enabled && allRules.length) {
+			css = allRules[0];
+			for (let i = 1; i < allRules.length; i++) css += `\n${allRules[i]}`;
+		}
 		Reflect.apply(natives.replaceSync, sheet, [
 			css && client.obfuscateCSS ? client.obfuscateCSS(css) : css,
 		]);

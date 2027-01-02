@@ -1277,7 +1277,10 @@ export function browserPolicy(doc: HintsDocument): string | null {
 		// and the inject emulates it for the guest's requests
 		// (src/inject/dom/modules/XMLHttpRequest.ts).
 		if (!allowed && feature !== 'sync-xhr') off.push(`${feature}=()`);
-	return off.length ? off.join(', ') : null;
+	if (!off.length) return null;
+	let policy = off[0];
+	for (let i = 1; i < off.length; i++) policy += `, ${off[i]}`;
+	return policy;
 }
 
 /**

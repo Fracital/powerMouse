@@ -248,13 +248,13 @@ function formatExtensionInfo(ext: ExtensionSummaryAdapter) {
 		enabled: ext.enabled,
 		type: ext.type ?? 'extension',
 		description: ext.description ?? '',
-		permissions: ext.permissions ? [...ext.permissions] : [],
-		hostPermissions: ext.hostPermissions ? [...ext.hostPermissions] : [],
+		permissions: ext.permissions ? ext.permissions.slice() : [],
+		hostPermissions: ext.hostPermissions ? ext.hostPermissions.slice() : [],
 		background: ext.background ?? 'none',
 		hasAction: Boolean(ext.hasAction),
 		optionsUrl: ext.optionsUrl ?? null,
 		errorCount: ext.errorCount ?? 0,
-		warnings: ext.warnings ? [...ext.warnings] : [],
+		warnings: ext.warnings ? ext.warnings.slice() : [],
 	};
 }
 

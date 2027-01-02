@@ -168,7 +168,11 @@ export class SiteSlots {
 				const origin = this.origins[index];
 				// the slots it had stay listed after it: the list of another
 				// tab, or of a later visit, may still have one
-				sites.put([origin, ...kept], site).catch(ignore);
+				const kl = kept.length;
+				const next = new Array<string>(kl + 1);
+				next[0] = origin;
+				for (let i = 0; i < kl; i++) next[i + 1] = kept[i];
+				sites.put(next, site).catch(ignore);
 				counts.put(count[index] + 1, origin).catch(ignore);
 			}
 		}
@@ -428,7 +432,12 @@ async function keepLegacy(db: IDBPDatabase, storage: Storage | null) {
 					? origins.filter((origin) => !had.includes(origin))
 					: origins;
 				if (!more.length) return;
-				sites.put([...had, ...more], site).catch(ignore);
+				const hl = had.length;
+				const ml = more.length;
+				const merged = new Array<string>(hl + ml);
+				for (let i = 0; i < hl; i++) merged[i] = had[i];
+				for (let i = 0; i < ml; i++) merged[hl + i] = more[i];
+				sites.put(merged, site).catch(ignore);
 				for (const origin of more)
 					added.set(origin, (added.get(origin) ?? 0) + 1);
 			}),

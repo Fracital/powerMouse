@@ -524,7 +524,8 @@ async function prepareExecution(
 				);
 			parts.push(await registry.source(loaded, clean));
 		}
-		code = parts.join('\n;\n');
+		code = parts[0];
+		for (let i = 1; i < parts.length; i++) code += `\n;\n${parts[i]}`;
 		file = stripLeadingSlashes(source.files[0]);
 	} else
 		throw new ExtensionError(

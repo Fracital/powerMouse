@@ -333,7 +333,8 @@ async function stylesheets(
 				extensionURL(loaded.record.id, path),
 			),
 		);
-		css = parts.join('\n');
+		css = parts.length ? parts[0] : '';
+		for (let i = 1; i < parts.length; i++) css += `\n${parts[i]}`;
 		if (!cssKept.has(cacheKey) && cssKept.size >= 256) {
 			let removed = 0;
 			for (const oldest of cssKept.keys()) {
@@ -671,7 +672,8 @@ export async function contentScriptResponse(
 	const sources = await Promise.all(
 		entry.js.map((file) => registry.source(loaded, file)),
 	);
-	const joined = sources.join('\n;\n');
+	let joined = sources.length ? sources[0] : '';
+	for (let i = 1; i < sources.length; i++) joined += `\n;\n${sources[i]}`;
 	const url = extensionURL(
 		id,
 		!entry.js[0] || entry.js[0].startsWith('\0')
@@ -693,11 +695,13 @@ export async function contentScriptResponse(
 			url,
 		);
 	} catch (error) {
+		let files = entry.js.length ? entry.js[0] : '';
+		for (let i = 1; i < entry.js.length; i++) files += `, ${entry.js[i]}`;
 		console.warn(
-			`Stomp: the content script ${entry.js.join(', ')} of ${loaded.manifest.name} could not be rewritten:`,
+			`Stomp: the content script ${files} of ${loaded.manifest.name} could not be rewritten:`,
 			error,
 		);
-		body = `throw new SyntaxError(${JSON.stringify(`STomp could not read the content script ${entry.js.join(', ')}`)});`;
+		body = `throw new SyntaxError(${JSON.stringify(`STomp could not read the content script ${files}`)});`;
 	}
 	return routeResponse(
 		definition(id, entryKey, entry.world, body, false),

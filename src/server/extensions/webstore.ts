@@ -222,7 +222,10 @@ export function warningsOf(manifest: Record<string, unknown>) {
 function shown(name: string): string {
 	if (name.length <= 75) return name;
 	const chars = [...name];
-	return chars.length > 75 ? `${chars.slice(0, 74).join('')}…` : name;
+	if (chars.length <= 75) return name;
+	let out = '';
+	for (let i = 0; i < 74; i++) out += chars[i];
+	return `${out}…`;
 }
 
 // ---- installs --------------------------------------------------------------

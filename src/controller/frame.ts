@@ -314,6 +314,16 @@ else if (window === window.parent) {
 					}
 					// the descriptor goes to the controller as it is: it hosts the
 					// transport in its worker (or in this frame, `host: 'page'`)
+					let frameAncestors: string[];
+					if (slots.length) {
+						frameAncestors = new Array<string>(slots.length + 2);
+						frameAncestors[0] = hostOrigin;
+						frameAncestors[1] = location.origin;
+						for (let i = 0; i < slots.length; i++)
+							frameAncestors[i + 2] = slots[i];
+					} else {
+						frameAncestors = [hostOrigin];
+					}
 					const controllerOptions: ConstructorParameters<
 						typeof StompController
 					>[0] = {
@@ -323,9 +333,7 @@ else if (window === window.parent) {
 						id: init.id,
 						codec: init.codec,
 						userAgent: init.userAgent,
-						frameAncestors: slots.length
-							? [hostOrigin, location.origin, ...slots]
-							: [hostOrigin],
+						frameAncestors,
 						// the hub of the site pool: the proxied frames are the
 						// host page's, of the host's origin
 						sitePool: false,

@@ -363,7 +363,7 @@ export function registerServiceWorkerDomain(
 					return { entries };
 				}
 				const entries =
-					limit !== undefined ? fetchLog.slice(-limit) : [...fetchLog];
+					limit !== undefined ? fetchLog.slice(-limit) : fetchLog.slice();
 				return { entries };
 			},
 		},

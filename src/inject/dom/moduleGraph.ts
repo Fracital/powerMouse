@@ -252,9 +252,11 @@ function graph(client: DocumentClient) {
 			});
 		});
 		// (the linker logs nothing for settle() to replay)
+		let joined = texts.length ? texts[0] : '';
+		for (let i = 1; i < texts.length; i++) joined += `\0${texts[i]}`;
 		const [, answer] = ask((lib) =>
 			(lib as RewriterLib & { link?(modules: string): string | null }).link?.(
-				texts.join('\0'),
+				joined,
 			),
 		);
 		const parts = typeof answer === 'string' ? answer.split('\0') : [];

@@ -1191,13 +1191,18 @@ export class RemoteController extends EventTarget {
 		await this.#ready;
 		const forgotten = await this.#rpc.call('forgetProfile', id);
 		const own = await forgetProfile(id);
+		const fl = forgotten.left.length;
+		const ol = own.left.length;
+		const left = new Array<string>(fl + ol);
+		for (let i = 0; i < fl; i++) left[i] = forgotten.left[i];
+		for (let i = 0; i < ol; i++) left[fl + i] = own.left[i];
 		return {
 			registrations: forgotten.registrations + own.registrations,
 			databases: forgotten.databases + own.databases,
 			caches: forgotten.caches + own.caches,
 			keys: forgotten.keys + own.keys,
 			directories: forgotten.directories + own.directories,
-			left: [...forgotten.left, ...own.left],
+			left,
 		};
 	}
 	async setTransport(transport: TransportDescriptor): Promise<void> {
