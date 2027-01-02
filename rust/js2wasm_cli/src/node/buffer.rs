@@ -81,7 +81,28 @@ pub fn buffer_from(val: &JsVal, encoding: &str) -> Vec<u8> {
 
 pub fn byte_length(val: &JsVal, encoding: &str) -> usize {
 	match val {
-		JsVal::Str(s) => encode_string(s, encoding).len(),
+		JsVal::Str(s) => match encoding.len() {
+			3 if encoding.eq_ignore_ascii_case("hex") => encode_string(s, encoding).len(),
+			5 if encoding.eq_ignore_ascii_case("ascii") => {
+				if s.is_ascii() {
+					s.len()
+				} else {
+					s.chars().count()
+				}
+			}
+			6 if encoding.eq_ignore_ascii_case("base64") => encode_string(s, encoding).len(),
+			6 if encoding.eq_ignore_ascii_case("latin1")
+				|| encoding.eq_ignore_ascii_case("binary") =>
+			{
+				if s.is_ascii() {
+					s.len()
+				} else {
+					s.chars().count()
+				}
+			}
+			9 if encoding.eq_ignore_ascii_case("base64url") => encode_string(s, encoding).len(),
+			_ => s.len(),
+		},
 		JsVal::Bytes(b) => b.len(),
 		JsVal::Array(items) => items.len(),
 		_ => val.as_bytes().len(),
@@ -103,7 +124,8 @@ pub fn swap32(bytes: &mut [u8]) -> Result<(), String> {
 		return Err("RangeError: Buffer size must be a multiple of 32-bits".to_owned());
 	}
 	for chunk in bytes.chunks_exact_mut(4) {
-		chunk.reverse();
+		let w = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]).swap_bytes();
+		chunk.copy_from_slice(&w.to_ne_bytes());
 	}
 	Ok(())
 }
@@ -138,7 +160,11 @@ pub fn swap64(bytes: &mut [u8]) -> Result<(), String> {
 		return Err("RangeError: Buffer size must be a multiple of 64-bits".to_owned());
 	}
 	for chunk in bytes.chunks_exact_mut(8) {
-		chunk.reverse();
+		let w = u64::from_ne_bytes([
+			chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+		])
+		.swap_bytes();
+		chunk.copy_from_slice(&w.to_ne_bytes());
 	}
 	Ok(())
 }
