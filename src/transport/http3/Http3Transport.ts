@@ -17,6 +17,7 @@ import type {
 	TransferrableResponse,
 } from '@mercuryworkshop/proxy-transports';
 import { pastASCII, utf8Bytes } from '../../byteString';
+import { fastCanonicalOrigin } from '../../urlShape';
 import { NETWORK_PARTITION } from '../networkPartition';
 import {
 	connectionTimes,
@@ -330,6 +331,10 @@ export function blackholeDelay(rttMs: number): number {
 
 /** `https://host[:port]` for a `force` entry given either way */
 function forcedOrigin(entry: string): string | null {
+	if (entry.length > 8 && entry.startsWith('https://')) {
+		const fast = fastCanonicalOrigin(entry);
+		if (fast !== null) return fast;
+	}
 	try {
 		return new URL(entry.includes('://') ? entry : `https://${entry}`).origin;
 	} catch {

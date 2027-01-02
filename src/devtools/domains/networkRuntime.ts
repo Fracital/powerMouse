@@ -883,7 +883,7 @@ export function registerNetworkRuntimeDomains(
 						return { result: [] };
 					}
 
-					const keys = ownProperties
+					const keys: Iterable<string> = ownProperties
 						? Object.getOwnPropertyNames(target)
 						: (() => {
 								const all = new Set<string>();
@@ -894,7 +894,7 @@ export function registerNetworkRuntimeDomains(
 									}
 									cur = Object.getPrototypeOf(cur);
 								}
-								return Array.from(all);
+								return all;
 							})();
 
 					const descriptors: Array<Record<string, unknown>> = [];

@@ -53,7 +53,7 @@ import {
 } from '../../extensions/types';
 import { EXTENSION_BUS_PREFIX } from '../../transport/messages';
 import { fastCanonicalOrigin, fastHttpStripHash } from '../../urlShape';
-import type Cookies from '../Cookies';
+import { pathMatches, type default as Cookies } from '../Cookies';
 import type { DnrExtension, DnrHost } from '../dnr';
 import {
 	readPackage,
@@ -3224,7 +3224,7 @@ export class ExtensionRegistry {
 			const { pathname, protocol } = parsed;
 			return all.filter(
 				(cookie) =>
-					pathname.startsWith(cookie.path) &&
+					pathMatches(pathname, cookie.path) &&
 					(!cookie.secure || protocol === 'https:'),
 			);
 		};
@@ -3248,19 +3248,29 @@ export class ExtensionRegistry {
 								`https://${stripLeadingDot(cookie.domain)}/`,
 							),
 				);
-				return all.filter(
-					(cookie) =>
-						(details.name === undefined || cookie.name === details.name) &&
-						(details.domain === undefined ||
-							stripLeadingDot(cookie.domain).endsWith(
-								stripLeadingDot(String(details.domain)),
-							)) &&
-						(details.path === undefined || cookie.path === details.path) &&
-						(details.secure === undefined ||
-							cookie.secure === details.secure) &&
-						(details.session === undefined ||
-							cookie.session === details.session),
-				);
+				const filterDomain =
+					details.domain === undefined
+						? undefined
+						: stripLeadingDot(String(details.domain)).toLowerCase();
+				return all.filter((cookie) => {
+					if (details.name !== undefined && cookie.name !== details.name)
+						return false;
+					if (filterDomain !== undefined) {
+						const c = stripLeadingDot(cookie.domain).toLowerCase();
+						if (c !== filterDomain && !c.endsWith('.' + filterDomain))
+							return false;
+					}
+					if (details.path !== undefined && cookie.path !== details.path)
+						return false;
+					if (details.secure !== undefined && cookie.secure !== details.secure)
+						return false;
+					if (
+						details.session !== undefined &&
+						cookie.session !== details.session
+					)
+						return false;
+					return true;
+				});
 			}
 			case 'set': {
 				permitted(String(url));

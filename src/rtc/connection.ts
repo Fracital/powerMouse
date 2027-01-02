@@ -565,8 +565,14 @@ const CANDIDATE_PRIORITY = {
  * for each before it
  */
 function relayPriority(server: Server, servers: Server[]): string {
-	const relays = servers.filter((one) => one.relay);
-	const local = 31 + relays.length - 1 - relays.indexOf(server);
+	let after = 0;
+	for (let i = servers.length - 1; i >= 0; i--) {
+		const one = servers[i];
+		if (!one.relay) continue;
+		if (one === server) break;
+		after++;
+	}
+	const local = 31 + after;
 	const type = server.tls ? 0 : server.transport === 'tcp' ? 1 : 3;
 	return String(type * 2 ** 24 + local * 2 ** 8 + 255);
 }
@@ -1389,9 +1395,10 @@ export class Connection {
 					);
 			}
 			if (state.rids.length)
-				section.layers = state.rids.filter(
-					(rid) => !state.ridsDeclined.has(rid),
-				);
+				section.layers =
+					state.ridsDeclined.size === 0
+						? state.rids.slice()
+						: state.rids.filter((rid) => !state.ridsDeclined.has(rid));
 			if (described) {
 				section.remote = remoteOf(described);
 				// a section the peer stopped: its port is 0

@@ -415,17 +415,24 @@ export class VideoSender {
 	 * a later call changes their limits.
 	 */
 	setEncodings(list: EncodingLimits[]) {
-		if (!list.length) return;
-		const named = list.map((limits) => ({
-			...limits,
-			scale: limits.scale >= 1 ? limits.scale : 1,
-		}));
-		const same =
-			named.length === this.#layers.length &&
-			named.every((limits, at) => limits.rid === this.#layers[at].limits.rid);
+		const n = list.length;
+		if (!n) return;
+		const named: EncodingLimits[] = new Array(n);
+		let same = n === this.#layers.length;
+		for (let i = 0; i < n; i++) {
+			const limits = list[i];
+			const copy: EncodingLimits = {
+				...limits,
+				scale: limits.scale >= 1 ? limits.scale : 1,
+			};
+			named[i] = copy;
+			if (same && copy.rid !== this.#layers[i].limits.rid) same = false;
+		}
 		if (!same) {
-			for (const layer of this.#layers) layer.restart();
-			this.#layers = named.map((limits) => new Layer(limits));
+			for (let i = 0; i < this.#layers.length; i++) this.#layers[i].restart();
+			const next: Layer[] = new Array(n);
+			for (let i = 0; i < n; i++) next[i] = new Layer(named[i]);
+			this.#layers = next;
 			return;
 		}
 		for (let at = 0; at < named.length; at++) {
@@ -559,14 +566,49 @@ export class VideoSender {
 		}
 		// the limit counts every layer, on or not (a 640x360 track whose
 		// middle layer is off sends its smallest alone, measured)
-		const most = this.#inputPixels
-			? simulcastFormat(this.#inputPixels)[1]
-			: this.#layers.length;
-		return this.#layers
-			.slice()
-			.sort((a, b) => b.limits.scale - a.limits.scale)
-			.slice(0, most)
-			.filter((layer) => layer.limits.active);
+		const n = layers.length;
+		const most = this.#inputPixels ? simulcastFormat(this.#inputPixels)[1] : n;
+		if (n <= 1) {
+			if (n === 1 && most >= 1 && layers[0].limits.active) return [layers[0]];
+			return [];
+		}
+		let ordered: Layer[];
+		if (n === 2) {
+			const a = layers[0];
+			const b = layers[1];
+			ordered = b.limits.scale > a.limits.scale ? [b, a] : [a, b];
+		} else if (n === 3) {
+			let a = layers[0];
+			let b = layers[1];
+			let c = layers[2];
+			if (b.limits.scale > a.limits.scale) {
+				const t = a;
+				a = b;
+				b = t;
+			}
+			if (c.limits.scale > b.limits.scale) {
+				const t = b;
+				b = c;
+				c = t;
+				if (b.limits.scale > a.limits.scale) {
+					const t2 = a;
+					a = b;
+					b = t2;
+				}
+			}
+			ordered = [a, b, c];
+		} else {
+			ordered = layers
+				.slice()
+				.sort((a, b) => b.limits.scale - a.limits.scale);
+		}
+		const limit = most < n ? most : n;
+		const out: Layer[] = [];
+		for (let i = 0; i < limit; i++) {
+			const layer = ordered[i];
+			if (layer.limits.active) out.push(layer);
+		}
+		return out;
 	}
 
 	/**

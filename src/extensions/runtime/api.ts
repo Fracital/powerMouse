@@ -535,7 +535,11 @@ const NAMED: Record<string, string> = Object.assign(
 
 function toCss(color: unknown): string {
 	if (Array.isArray(color)) {
-		const [r = 0, g = 0, b = 0, a = 255] = color.map(Number);
+		const len = color.length;
+		const r = len > 0 && color[0] !== undefined ? Number(color[0]) : 0;
+		const g = len > 1 && color[1] !== undefined ? Number(color[1]) : 0;
+		const b = len > 2 && color[2] !== undefined ? Number(color[2]) : 0;
+		const a = len > 3 && color[3] !== undefined ? Number(color[3]) : 255;
 		return `rgba(${r}, ${g}, ${b}, ${a / 255})`;
 	}
 	const text = String(color).trim().toLowerCase();

@@ -393,6 +393,15 @@ function printHelp(io: CliIO): void {
 	);
 }
 
+function formatConsoleLine(args: unknown[]): string {
+	const n = args.length;
+	if (n === 0) return '\n';
+	if (n === 1) return `${String(args[0])}\n`;
+	let out = String(args[0]);
+	for (let i = 1; i < n; i++) out += ` ${String(args[i])}`;
+	return `${out}\n`;
+}
+
 /** Runs a JS file through StompVM.Script + BytecodeEngine with persistent ESTG v1 disk cache. */
 export function runScriptFile(
 	filePath: string,
@@ -483,10 +492,10 @@ export function runScriptFile(
 	}
 
 	const scriptConsole = {
-		log: (...args: unknown[]) => io.stdout(`${args.map(String).join(' ')}\n`),
-		info: (...args: unknown[]) => io.stdout(`${args.map(String).join(' ')}\n`),
-		warn: (...args: unknown[]) => io.stderr(`${args.map(String).join(' ')}\n`),
-		error: (...args: unknown[]) => io.stderr(`${args.map(String).join(' ')}\n`),
+		log: (...args: unknown[]) => io.stdout(formatConsoleLine(args)),
+		info: (...args: unknown[]) => io.stdout(formatConsoleLine(args)),
+		warn: (...args: unknown[]) => io.stderr(formatConsoleLine(args)),
+		error: (...args: unknown[]) => io.stderr(formatConsoleLine(args)),
 	};
 
 	const ctx = createContext(
@@ -723,12 +732,9 @@ async function handleDev(
 		executionMode,
 		globals: {
 			console: {
-				log: (...args: unknown[]) =>
-					io.stdout(`${args.map(String).join(' ')}\n`),
-				warn: (...args: unknown[]) =>
-					io.stderr(`${args.map(String).join(' ')}\n`),
-				error: (...args: unknown[]) =>
-					io.stderr(`${args.map(String).join(' ')}\n`),
+				log: (...args: unknown[]) => io.stdout(formatConsoleLine(args)),
+				warn: (...args: unknown[]) => io.stderr(formatConsoleLine(args)),
+				error: (...args: unknown[]) => io.stderr(formatConsoleLine(args)),
 			},
 		},
 	});
