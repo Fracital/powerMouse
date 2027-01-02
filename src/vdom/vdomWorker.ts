@@ -16,7 +16,11 @@ import {
 } from '../realm/compartmentLowerer';
 import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
-import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
+import {
+	fastCanonicalHost,
+	fastCanonicalOrigin,
+	fastHttpStripHash,
+} from '../urlShape';
 import {
 	buildSsrNodeMap,
 	installHeapSuspendRuntime,
@@ -834,12 +838,39 @@ function isExecutableScriptType(typeAttr: string | null): boolean {
 		typeAttr === 'application/javascript'
 	)
 		return true;
+	if (
+		typeAttr === 'module' ||
+		typeAttr === 'importmap' ||
+		typeAttr === 'application/json' ||
+		typeAttr === 'application/ld+json'
+	)
+		return false;
 	const semi = typeAttr.indexOf(';');
 	const trimmed = (semi === -1 ? typeAttr : typeAttr.slice(0, semi))
 		.trim()
 		.toLowerCase();
 	if (!trimmed) return true;
 	return isClassicJsMime(trimmed);
+}
+
+function normalizeSiblingFrames(
+	raw: unknown[],
+): Array<{ nodeId: number; name: string; origin: string }> {
+	const len = raw.length;
+	const out = new Array<{ nodeId: number; name: string; origin: string }>(len);
+	let count = 0;
+	for (let i = 0; i < len; i++) {
+		const s = raw[i];
+		if (!s || typeof s !== 'object') continue;
+		const rec = s as Record<string, unknown>;
+		out[count++] = {
+			nodeId: Number(rec.nodeId) || 0,
+			name: typeof rec.name === 'string' ? rec.name : '',
+			origin: typeof rec.origin === 'string' ? rec.origin : '',
+		};
+	}
+	if (count < len) out.length = count;
+	return out;
 }
 
 function matchScriptTypeEssence(
@@ -6647,16 +6678,7 @@ export class VdomWorkerRuntime {
 						? toStringArray(data.ancestorOrigins)
 						: undefined,
 					siblingFrames: Array.isArray(data.siblingFrames)
-						? data.siblingFrames
-								.filter(
-									(s): s is Record<string, unknown> =>
-										Boolean(s) && typeof s === 'object',
-								)
-								.map((s) => ({
-									nodeId: Number(s.nodeId) || 0,
-									name: typeof s.name === 'string' ? s.name : '',
-									origin: typeof s.origin === 'string' ? s.origin : '',
-								}))
+						? normalizeSiblingFrames(data.siblingFrames)
 						: undefined,
 					userAgent:
 						typeof data.userAgent === 'string' ? data.userAgent : undefined,
@@ -7564,16 +7586,7 @@ export class VdomWorkerRuntime {
 		}
 		if (customKind === 'SIBLING_FRAMES_UPDATE') {
 			if (Array.isArray(data.siblingFrames)) {
-				this.siblingFrames = data.siblingFrames
-					.filter(
-						(s): s is Record<string, unknown> =>
-							Boolean(s) && typeof s === 'object',
-					)
-					.map((s) => ({
-						nodeId: Number(s.nodeId) || 0,
-						name: typeof s.name === 'string' ? s.name : '',
-						origin: typeof s.origin === 'string' ? s.origin : '',
-					}));
+				this.siblingFrames = normalizeSiblingFrames(data.siblingFrames);
 			}
 			return;
 		}
@@ -10804,10 +10817,15 @@ export class VdomWorkerRuntime {
 				href.charCodeAt(1) !== 47
 			) {
 				if (cachedBaseHost === undefined) {
-					try {
-						cachedBaseHost = new URL(this.url).hostname;
-					} catch {
-						cachedBaseHost = '';
+					const fast = fastCanonicalHost(this.url);
+					if (fast !== null) {
+						cachedBaseHost = fast;
+					} else {
+						try {
+							cachedBaseHost = new URL(this.url).hostname;
+						} catch {
+							cachedBaseHost = '';
+						}
 					}
 				}
 				return cachedBaseHost;
