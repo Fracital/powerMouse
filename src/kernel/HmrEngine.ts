@@ -392,6 +392,16 @@ function cloneStateSafe(
 	}
 }
 
+function setToArray<T>(s: ReadonlySet<T>): T[] {
+	const n = s.size;
+	if (n === 0) return [];
+	if (n === 1) return [s.values().next().value!];
+	const out: T[] = new Array(n);
+	let i = 0;
+	for (const item of s) out[i++] = item;
+	return out;
+}
+
 export class HmrEngine implements KernelSubsystem {
 	readonly name = 'hmr';
 	readonly version = '1.0.0';
@@ -488,13 +498,13 @@ export class HmrEngine implements KernelSubsystem {
 	/** Returns direct dependencies of a module. */
 	getDependencies(id: string): string[] {
 		const mod = this.#modules.get(id);
-		return mod ? Array.from(mod.dependencies) : [];
+		return mod ? setToArray(mod.dependencies) : [];
 	}
 
 	/** Returns direct dependents of a module. */
 	getDependents(id: string): string[] {
 		const deps = this.#dependents.get(id);
-		return deps ? Array.from(deps) : [];
+		return deps ? setToArray(deps) : [];
 	}
 
 	/** Computes transitive affected modules (BFS starting at `id`). */
@@ -525,7 +535,7 @@ export class HmrEngine implements KernelSubsystem {
 			id: mod.id,
 			version: mod.version,
 			source: mod.source,
-			dependencies: Array.from(mod.dependencies),
+			dependencies: setToArray(mod.dependencies),
 			dependents: this.getDependents(id),
 			exports: mod.exports,
 			state: mod.state,
@@ -537,7 +547,13 @@ export class HmrEngine implements KernelSubsystem {
 
 	/** Returns all registered module IDs. */
 	listModules(): string[] {
-		return this.#modules.size === 0 ? [] : Array.from(this.#modules.keys());
+		const n = this.#modules.size;
+		if (n === 0) return [];
+		if (n === 1) return [this.#modules.keys().next().value!];
+		const out: string[] = new Array(n);
+		let i = 0;
+		for (const k of this.#modules.keys()) out[i++] = k;
+		return out;
 	}
 
 	/**

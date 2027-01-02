@@ -9168,8 +9168,12 @@ function subpathsBBox(subpaths: Subpath[]): VirtualDOMRect {
 	let minY = Infinity;
 	let maxX = -Infinity;
 	let maxY = -Infinity;
-	for (const sp of subpaths) {
-		for (const [x, y] of sp.points) {
+	for (let s = 0; s < subpaths.length; s++) {
+		const pts = subpaths[s].points;
+		for (let i = 0; i < pts.length; i++) {
+			const pt = pts[i];
+			const x = pt[0];
+			const y = pt[1];
 			if (x < minX) minX = x;
 			if (y < minY) minY = y;
 			if (x > maxX) maxX = x;
@@ -9186,12 +9190,16 @@ function pointInSubpathsFill(
 	py: number,
 ): boolean {
 	let inside = false;
-	for (const sp of subpaths) {
-		const pts = sp.points;
+	for (let s = 0; s < subpaths.length; s++) {
+		const pts = subpaths[s].points;
 		if (pts.length < 3) continue;
 		for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-			const [xi, yi] = pts[i];
-			const [xj, yj] = pts[j];
+			const pi = pts[i];
+			const pj = pts[j];
+			const xi = pi[0];
+			const yi = pi[1];
+			const xj = pj[0];
+			const yj = pj[1];
 			const intersect =
 				yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
 			if (intersect) inside = !inside;

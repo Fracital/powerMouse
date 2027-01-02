@@ -238,18 +238,32 @@ export class StompKernel {
 
 	/** Lists all registered subsystem names. */
 	listSubsystems(): string[] {
-		return this.#subsystems.size === 0
-			? []
-			: Array.from(this.#subsystems.keys());
+		const n = this.#subsystems.size;
+		if (n === 0) return [];
+		if (n === 1) return [this.#subsystems.keys().next().value!];
+		const out: string[] = new Array(n);
+		let i = 0;
+		for (const k of this.#subsystems.keys()) out[i++] = k;
+		return out;
 	}
 
 	/** Returns runtime stats without mutating kernel state. */
 	stats(): KernelStats {
+		const activeN = this.#activeSubsystems.size;
+		let activeSubsystems: string[];
+		if (activeN === 0) activeSubsystems = [];
+		else if (activeN === 1)
+			activeSubsystems = [this.#activeSubsystems.values().next().value!];
+		else {
+			activeSubsystems = new Array(activeN);
+			let i = 0;
+			for (const name of this.#activeSubsystems) activeSubsystems[i++] = name;
+		}
 		return {
 			mode: this.mode,
 			state: this.#state,
 			subsystemCount: this.#subsystems.size,
-			activeSubsystems: Array.from(this.#activeSubsystems),
+			activeSubsystems,
 			execution: { ...this.execution },
 			bootCount: this.#bootCount,
 			hotReloadCount: this.#hotReloadCount,

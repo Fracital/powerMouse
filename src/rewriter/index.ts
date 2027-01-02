@@ -227,6 +227,15 @@ function substituteLoneSurrogates(script: string): {
 		return sub;
 	});
 	if (!fromStandIn.size) return { text: script, restore: (out) => out };
+	if (fromStandIn.size === 1) {
+		const entry = fromStandIn.entries().next().value!;
+		const k = entry[0];
+		const v = entry[1];
+		return {
+			text,
+			restore: (out) => out.replaceAll(k, v),
+		};
+	}
 	const restoreRe = new RegExp(
 		`[${Array.from(fromStandIn.keys()).join('')}]`,
 		'g',
@@ -361,10 +370,22 @@ class StandaloneJsRewriter implements JsRewriter {
 			let apartMap = '';
 			if (wantMap || this.hasMarks) {
 				const meta = inst.call('', FLAG_META);
-				const parts = 'status' in meta ? [] : meta.output.split('\t');
-				marks = Number(parts[0] || 0);
-				key = parts[1] ?? '';
-				apartMap = parts[2] ?? '';
+				if (!('status' in meta)) {
+					const raw = meta.output;
+					const t1 = raw.indexOf('\t');
+					if (t1 === -1) {
+						marks = Number(raw || 0);
+					} else {
+						marks = Number(raw.slice(0, t1) || 0);
+						const t2 = raw.indexOf('\t', t1 + 1);
+						if (t2 === -1) {
+							key = raw.slice(t1 + 1);
+						} else {
+							key = raw.slice(t1 + 1, t2);
+							apartMap = raw.slice(t2 + 1);
+						}
+					}
+				}
 			}
 
 			let outCode = restore(res.output);

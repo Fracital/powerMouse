@@ -3830,10 +3830,14 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 		this._emit('updatestart');
 		queueMicrotask(() => {
 			if (!this._updating) return;
+			const ranges = this._ranges;
 			const next: Array<[number, number]> = [];
-			for (const [s, e] of this._ranges) {
+			for (let i = 0; i < ranges.length; i++) {
+				const r = ranges[i];
+				const s = r[0];
+				const e = r[1];
 				if (e <= start || s >= end) {
-					next.push([s, e]);
+					next.push(r);
 				} else {
 					if (s < start) next.push([s, start]);
 					if (e > end) next.push([end, e]);
