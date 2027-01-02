@@ -750,11 +750,11 @@ fn install_bridge<'js>(
                 "http://www.w3.org/1998/Math/MathML" => ns!(mathml),
                 _ => ns!(html),
             };
-            let local = if ns_uri.is_empty() || ns_uri == "http://www.w3.org/1999/xhtml" {
-                tag.to_ascii_lowercase()
-            } else {
-                tag
-            };
+            let mut tag = tag;
+            if ns_uri.is_empty() || ns_uri == "http://www.w3.org/1999/xhtml" {
+                tag.make_ascii_lowercase();
+            }
+            let local = tag;
             let el = Node::new(NodeData::Element {
                 name: QualName::new(None, node_ns, local.into()),
                 attrs: RefCell::new(Vec::new()),
@@ -952,25 +952,34 @@ fn install_bridge<'js>(
         reg!("getAttr", move |id: u32, name: String| -> Option<String> {
             let s = st.borrow();
             let node = s.get(id)?;
-            let key = name.to_ascii_lowercase();
-            attr_of(&node, &key)
+            if let NodeData::Element { attrs, .. } = &node.data {
+                return attrs
+                    .borrow()
+                    .iter()
+                    .find(|a| a.name.local.eq_ignore_ascii_case(&name))
+                    .map(|a| a.value.to_string());
+            }
+            None
         });
     }
     {
         let st = state.clone();
-        reg!("setAttr", move |id: u32, name: String, val: String| -> bool {
+        reg!("setAttr", move |id: u32, mut name: String, val: String| -> bool {
             let mut s = st.borrow_mut();
             let Some(node) = s.get(id) else {
                 return false;
             };
-            let key = name.to_ascii_lowercase();
             if let NodeData::Element { attrs, .. } = &node.data {
                 let mut a = attrs.borrow_mut();
-                if let Some(existing) = a.iter_mut().find(|at| &*at.name.local == key) {
+                if let Some(existing) = a
+                    .iter_mut()
+                    .find(|at| at.name.local.eq_ignore_ascii_case(&name))
+                {
                     existing.value = StrTendril::from(val);
                 } else {
+                    name.make_ascii_lowercase();
                     a.push(Attribute {
-                        name: QualName::new(None, ns!(), key.into()),
+                        name: QualName::new(None, ns!(), name.into()),
                         value: StrTendril::from(val),
                     });
                 }
@@ -988,11 +997,10 @@ fn install_bridge<'js>(
             let Some(node) = s.get(id) else {
                 return false;
             };
-            let key = name.to_ascii_lowercase();
             if let NodeData::Element { attrs, .. } = &node.data {
                 let mut a = attrs.borrow_mut();
                 let before = a.len();
-                a.retain(|at| &*at.name.local != key);
+                a.retain(|at| !at.name.local.eq_ignore_ascii_case(&name));
                 if a.len() != before {
                     drop(a);
                     s.mutations = s.mutations.saturating_add(1);

@@ -297,19 +297,23 @@ fn is_stale_conn_error(err: &FetchError) -> bool {
 }
 
 fn parse_http_month(mon: &str) -> Option<u32> {
-    match mon.to_ascii_lowercase().as_str() {
-        "jan" => Some(1),
-        "feb" => Some(2),
-        "mar" => Some(3),
-        "apr" => Some(4),
-        "may" => Some(5),
-        "jun" => Some(6),
-        "jul" => Some(7),
-        "aug" => Some(8),
-        "sep" => Some(9),
-        "oct" => Some(10),
-        "nov" => Some(11),
-        "dec" => Some(12),
+    let b = mon.as_bytes();
+    if b.len() != 3 {
+        return None;
+    }
+    match &[b[0] | 32, b[1] | 32, b[2] | 32] {
+        b"jan" => Some(1),
+        b"feb" => Some(2),
+        b"mar" => Some(3),
+        b"apr" => Some(4),
+        b"may" => Some(5),
+        b"jun" => Some(6),
+        b"jul" => Some(7),
+        b"aug" => Some(8),
+        b"sep" => Some(9),
+        b"oct" => Some(10),
+        b"nov" => Some(11),
+        b"dec" => Some(12),
         _ => None,
     }
 }
@@ -442,34 +446,44 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
             if a.eq_ignore_ascii_case("secure") {
                 secure = true;
             } else if let Some((ak, av)) = a.split_once('=') {
-                let ak = ak.trim().to_ascii_lowercase();
+                let ak = ak.trim();
                 let av = av.trim();
-                if ak == "max-age" {
-                    if let Ok(secs) = av.parse::<i64>() {
-                        max_age_expired = Some(secs <= 0);
-                    }
-                } else if ak == "expires" {
-                    if is_http_date_expired(av, now_unix_secs) {
-                        expires_expired = true;
-                    }
-                } else if ak == "domain" {
-                    let dom = av.trim_start_matches('.').to_ascii_lowercase();
-                    if !dom.is_empty()
-                        && req_host != dom
-                        && !req_host.ends_with(&format!(".{dom}"))
-                    {
-                        domain_ok = false;
-                    }
-                } else if ak == "path" {
-                    if av.starts_with('/') {
-                        let path_match = req_path == av
-                            || (av.ends_with('/') && req_path.starts_with(av))
-                            || (req_path.starts_with(av)
-                                && req_path.as_bytes().get(av.len()) == Some(&b'/'));
-                        if !path_match {
-                            path_ok = false;
+                match ak.len() {
+                    7 if ak.eq_ignore_ascii_case("max-age") => {
+                        if let Ok(secs) = av.parse::<i64>() {
+                            max_age_expired = Some(secs <= 0);
                         }
                     }
+                    7 if ak.eq_ignore_ascii_case("expires") => {
+                        if is_http_date_expired(av, now_unix_secs) {
+                            expires_expired = true;
+                        }
+                    }
+                    6 if ak.eq_ignore_ascii_case("domain") => {
+                        let dom = av.trim_start_matches('.');
+                        if !dom.is_empty() && !req_host.eq_ignore_ascii_case(dom) {
+                            let h_len = req_host.len();
+                            let d_len = dom.len();
+                            let suffix_ok = h_len > d_len
+                                && req_host.as_bytes()[h_len - d_len - 1] == b'.'
+                                && req_host[h_len - d_len..].eq_ignore_ascii_case(dom);
+                            if !suffix_ok {
+                                domain_ok = false;
+                            }
+                        }
+                    }
+                    4 if ak.eq_ignore_ascii_case("path") => {
+                        if av.starts_with('/') {
+                            let path_match = req_path == av
+                                || (av.ends_with('/') && req_path.starts_with(av))
+                                || (req_path.starts_with(av)
+                                    && req_path.as_bytes().get(av.len()) == Some(&b'/'));
+                            if !path_match {
+                                path_ok = false;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -897,20 +911,16 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
     let mut has_ua = false;
     let mut has_content_len = false;
     for (k, v) in &req.headers {
-        let lower = k.to_ascii_lowercase();
         // Always control hop-by-hop headers and Accept-Encoding so upstream sends only
         // encodings we can decode or pass through (br, gzip, deflate, identity).
-        if lower == "host"
-            || lower == "connection"
-            || lower == "transfer-encoding"
-            || lower == "accept-encoding"
-        {
-            continue;
-        }
-        if lower == "user-agent" {
-            has_ua = true;
-        } else if lower == "content-length" {
-            has_content_len = true;
+        match k.len() {
+            4 if k.eq_ignore_ascii_case("host") => continue,
+            10 if k.eq_ignore_ascii_case("connection") => continue,
+            17 if k.eq_ignore_ascii_case("transfer-encoding") => continue,
+            15 if k.eq_ignore_ascii_case("accept-encoding") => continue,
+            10 if k.eq_ignore_ascii_case("user-agent") => has_ua = true,
+            14 if k.eq_ignore_ascii_case("content-length") => has_content_len = true,
+            _ => {}
         }
         // Strip CR/LF to prevent header injection.
         let clean_k: String = k.chars().filter(|&c| c != '\r' && c != '\n').collect();
@@ -1038,35 +1048,41 @@ fn read_http1_response_inner<R: Read>(
             if let Some((k, v)) = trimmed.split_once(':') {
                 let k = k.trim().to_owned();
                 let v = v.trim().to_owned();
-                let lower = k.to_ascii_lowercase();
-                if lower == "content-type" {
-                    content_type = v.clone();
-                } else if lower == "content-length" {
-                    if let Ok(cl) = v.trim().parse::<usize>() {
-                        content_length = Some(cl);
+                match k.len() {
+                    12 if k.eq_ignore_ascii_case("content-type") => {
+                        content_type = v.clone();
                     }
-                } else if lower == "transfer-encoding"
-                    && v.to_ascii_lowercase().contains("chunked")
-                {
-                    is_chunked = true;
-                } else if lower == "content-encoding" {
-                    let lv = v.to_ascii_lowercase();
-                    if !lv.is_empty() {
-                        if content_encoding.is_empty() {
-                            content_encoding = lv;
-                        } else {
-                            content_encoding.push_str(", ");
-                            content_encoding.push_str(&lv);
+                    14 if k.eq_ignore_ascii_case("content-length") => {
+                        if let Ok(cl) = v.trim().parse::<usize>() {
+                            content_length = Some(cl);
                         }
                     }
-                } else if lower == "connection" {
-                    let lv = v.to_ascii_lowercase();
-                    if lv.contains("close") {
-                        conn_close = true;
+                    17 if k.eq_ignore_ascii_case("transfer-encoding") => {
+                        if v.to_ascii_lowercase().contains("chunked") {
+                            is_chunked = true;
+                        }
                     }
-                    if lv.contains("keep-alive") {
-                        conn_keep_alive = true;
+                    16 if k.eq_ignore_ascii_case("content-encoding") => {
+                        let lv = v.to_ascii_lowercase();
+                        if !lv.is_empty() {
+                            if content_encoding.is_empty() {
+                                content_encoding = lv;
+                            } else {
+                                content_encoding.push_str(", ");
+                                content_encoding.push_str(&lv);
+                            }
+                        }
                     }
+                    10 if k.eq_ignore_ascii_case("connection") => {
+                        let lv = v.to_ascii_lowercase();
+                        if lv.contains("close") {
+                            conn_close = true;
+                        }
+                        if lv.contains("keep-alive") {
+                            conn_keep_alive = true;
+                        }
+                    }
+                    _ => {}
                 }
                 headers.push((k, v));
             }

@@ -688,12 +688,34 @@ pub fn selector_matches(root: &Handle, selector: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 fn is_script_url(v: &str) -> bool {
-    let compact: String = v
-        .chars()
-        .filter(|c| !c.is_ascii_control() && !c.is_whitespace())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    compact.starts_with("javascript:") || compact.starts_with("vbscript:")
+    const JS: &[u8] = b"javascript:";
+    const VB: &[u8] = b"vbscript:";
+    let mut js_ok = true;
+    let mut vb_ok = true;
+    let mut idx = 0usize;
+    for c in v.chars() {
+        if c.is_ascii_control() || c.is_whitespace() {
+            continue;
+        }
+        if !c.is_ascii() {
+            return false;
+        }
+        let b = (c as u8).to_ascii_lowercase();
+        if js_ok && (idx >= JS.len() || b != JS[idx]) {
+            js_ok = false;
+        }
+        if vb_ok && (idx >= VB.len() || b != VB[idx]) {
+            vb_ok = false;
+        }
+        if !js_ok && !vb_ok {
+            return false;
+        }
+        idx += 1;
+        if (js_ok && idx == JS.len()) || (vb_ok && idx == VB.len()) {
+            return true;
+        }
+    }
+    false
 }
 
 const URL_ATTRS: &[&str] = &["href", "src", "action", "formaction", "xlink:href", "poster"];
@@ -1226,16 +1248,22 @@ fn image_data_uri(content_type: &str, bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() || bytes.len() > MAX_INLINE_IMAGE_BYTES {
         return None;
     }
-    let mime = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !mime.starts_with("image/") {
+    let raw_mime = content_type
+        .split_once(';')
+        .map_or(content_type, |(head, _)| head)
+        .trim();
+    if raw_mime.len() < 6 || !raw_mime.as_bytes()[..6].eq_ignore_ascii_case(b"image/") {
         return None;
     }
-    Some(format!("data:{mime};base64,{}", B64.encode(bytes)))
+    let b64_len = (bytes.len() + 2) / 3 * 4;
+    let mut out = String::with_capacity(5 + raw_mime.len() + 8 + b64_len);
+    out.push_str("data:");
+    for b in raw_mime.bytes() {
+        out.push(b.to_ascii_lowercase() as char);
+    }
+    out.push_str(";base64,");
+    B64.encode_string(bytes, &mut out);
+    Some(out)
 }
 
 /// Parse HTML and inline bundled stylesheets (within `MAX_INLINED_CSS_BYTES`) + eager images/icons.

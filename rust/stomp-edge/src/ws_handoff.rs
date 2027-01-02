@@ -1661,21 +1661,26 @@ pub fn pre_dial_targets_for_url(page_url: &str) -> Vec<WsPreDialTarget> {
     let Some(host) = parsed.host_str() else {
         return Vec::new();
     };
-    let lower_host = host.to_ascii_lowercase();
     let path = parsed.path().trim_end_matches('/');
 
     // Discord login QR Remote Auth Gateway:
     // https://discord.com/login (plus ptb.discord.com / canary.discord.com)
-    if (lower_host == "discord.com"
-        || lower_host == "www.discord.com"
-        || lower_host == "ptb.discord.com"
-        || lower_host == "canary.discord.com")
-        && (path == "/login" || path.starts_with("/login/"))
-    {
-        return vec![WsPreDialTarget {
-            ws_url: "wss://remote-auth-gateway.discord.gg/?v=2".to_owned(),
-            origin: format!("https://{lower_host}"),
-        }];
+    let discord_origin = match host.len() {
+        11 if host.eq_ignore_ascii_case("discord.com") => Some("https://discord.com"),
+        15 if host.eq_ignore_ascii_case("www.discord.com") => Some("https://www.discord.com"),
+        15 if host.eq_ignore_ascii_case("ptb.discord.com") => Some("https://ptb.discord.com"),
+        18 if host.eq_ignore_ascii_case("canary.discord.com") => {
+            Some("https://canary.discord.com")
+        }
+        _ => None,
+    };
+    if let Some(origin) = discord_origin {
+        if path == "/login" || path.starts_with("/login/") {
+            return vec![WsPreDialTarget {
+                ws_url: "wss://remote-auth-gateway.discord.gg/?v=2".to_owned(),
+                origin: origin.to_owned(),
+            }];
+        }
     }
 
     Vec::new()
