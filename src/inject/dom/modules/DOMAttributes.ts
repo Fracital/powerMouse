@@ -1343,7 +1343,11 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 						const rawAs = element.getAttribute('as');
 						if (rawAs) {
 							as =
-								rawAs === 'style' || rawAs === 'script'
+								rawAs === 'style' ||
+								rawAs === 'script' ||
+								rawAs === 'image' ||
+								rawAs === 'font' ||
+								rawAs === 'fetch'
 									? rawAs
 									: rawAs.trim().toLowerCase();
 						}

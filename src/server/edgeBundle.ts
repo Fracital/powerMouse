@@ -769,8 +769,18 @@ function neutralizeExecutedScripts(
 		HTML_SCRIPT_SCAN_RE,
 		(full, attrs: string | undefined, body: string | undefined) => {
 			if (attrs === undefined || body === undefined) return full;
-			const typeAttr =
-				readScriptAttr(attrs, 'type')?.trim().toLowerCase() ?? '';
+			const rawType = readScriptAttr(attrs, 'type');
+			const typeAttr = !rawType
+				? ''
+				: rawType === 'text/javascript' ||
+					  rawType === 'module' ||
+					  rawType === 'application/javascript' ||
+					  rawType === 'application/json' ||
+					  rawType === 'application/ld+json' ||
+					  rawType === 'importmap' ||
+					  rawType === 'x-stomp-executed'
+					? rawType
+					: rawType.trim().toLowerCase();
 			if (
 				typeAttr === 'x-stomp-executed' ||
 				typeAttr === 'application/json' ||

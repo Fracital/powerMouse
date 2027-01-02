@@ -2286,36 +2286,6 @@ function extractImportUrl(prelude: string): string | null {
 	return null;
 }
 
-const VIEWPORT_UNIT_MAP: Record<string, string> = Object.assign(
-	Object.create(null),
-	{
-		vw: 'cqw',
-		vh: 'cqh',
-		vmin: 'cqmin',
-		vmax: 'cqmax',
-		dvw: 'cqw',
-		dvh: 'cqh',
-		svw: 'cqw',
-		svh: 'cqh',
-		lvw: 'cqw',
-		lvh: 'cqh',
-		dvmin: 'cqmin',
-		dvmax: 'cqmax',
-		svmin: 'cqmin',
-		svmax: 'cqmax',
-		lvmin: 'cqmin',
-		lvmax: 'cqmax',
-		vi: 'cqi',
-		svi: 'cqi',
-		lvi: 'cqi',
-		dvi: 'cqi',
-		vb: 'cqb',
-		svb: 'cqb',
-		lvb: 'cqb',
-		dvb: 'cqb',
-	},
-);
-
 let lastRawInstanceId: string | undefined;
 let lastSafePrefix = '';
 
@@ -3059,8 +3029,34 @@ export function scopeViewportUnitsInValue(value: string): string {
 				) {
 					const u0 = value.charCodeAt(unitStart) | 32;
 					if (u0 === 118 || u0 === 100 || u0 === 115 || u0 === 108) {
-						const unit = value.slice(unitStart, j).toLowerCase();
-						const mapped = VIEWPORT_UNIT_MAP[unit];
+						let mapped = '';
+						if (
+							(unitLen === 2 || unitLen === 3) &&
+							(unitLen === 2
+								? u0 === 118
+								: u0 !== 118 &&
+									(value.charCodeAt(unitStart + 1) | 32) === 118)
+						) {
+							const last = value.charCodeAt(j - 1) | 32;
+							if (last === 119) mapped = 'cqw';
+							else if (last === 104) mapped = 'cqh';
+							else if (last === 105) mapped = 'cqi';
+							else if (last === 98) mapped = 'cqb';
+						} else if (
+							(unitLen === 4 || unitLen === 5) &&
+							(unitLen === 4
+								? u0 === 118
+								: u0 !== 118 &&
+									(value.charCodeAt(unitStart + 1) | 32) === 118)
+						) {
+							const mIdx = unitLen === 4 ? unitStart + 1 : unitStart + 2;
+							if ((value.charCodeAt(mIdx) | 32) === 109) {
+								const c1 = value.charCodeAt(mIdx + 1) | 32;
+								const c2 = value.charCodeAt(mIdx + 2) | 32;
+								if (c1 === 105 && c2 === 110) mapped = 'cqmin';
+								else if (c1 === 97 && c2 === 120) mapped = 'cqmax';
+							}
+						}
 						if (mapped) {
 							out += value.slice(lastCopy, unitStart) + mapped;
 							lastCopy = j;

@@ -899,7 +899,15 @@ export class HttpCache {
 					? 'accept-encoding'
 					: vary === 'Origin' || vary === 'origin'
 						? 'origin'
-						: vary.trim().toLowerCase();
+						: vary === 'User-Agent' || vary === 'user-agent'
+							? 'user-agent'
+							: vary === 'Cookie' || vary === 'cookie'
+								? 'cookie'
+								: vary === 'Accept-Language' || vary === 'accept-language'
+									? 'accept-language'
+									: vary === 'Accept' || vary === 'accept'
+										? 'accept'
+										: vary.trim().toLowerCase();
 			if (!single) return '[]';
 			if (single === '*') return `* ${Date.now()} ${Math.random()}`;
 			const value = headers.get(single);

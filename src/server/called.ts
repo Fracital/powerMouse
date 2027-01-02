@@ -405,7 +405,17 @@ const callPageHTML = (
 			let markup;
 			let jsonText, prettyText;
 			const semi = type.indexOf(';');
-			const mime = (semi < 0 ? type : type.slice(0, semi)).trim().toLowerCase();
+			const head = semi < 0 ? type : type.slice(0, semi);
+			const mime =
+				head === 'text/html' ||
+				head === 'text/plain' ||
+				head === 'application/json' ||
+				head === 'application/pdf' ||
+				head === 'text/css' ||
+				head === 'text/javascript' ||
+				head === 'application/javascript'
+					? head
+					: head.trim().toLowerCase();
 			const media =
 				mime.startsWith('image/') ||
 				mime.startsWith('audio/') ||
