@@ -7819,6 +7819,7 @@ const nextTask = () =>
 
 const TOKEN_ALPHABET =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const TOKEN_RANDOM_SCRATCH = new Uint8Array(22);
 
 /**
  * The rest of a document's markup, for its client as it arrives
@@ -7850,10 +7851,9 @@ function streamMarkup(
 	 */
 	told: ((segment: string) => HeadTold | null) | null = null,
 ): string {
-	const random = new Uint8Array(22);
-	crypto.getRandomValues(random);
+	crypto.getRandomValues(TOKEN_RANDOM_SCRATCH);
 	let token = '';
-	for (const byte of random) token += TOKEN_ALPHABET[byte & 63];
+	for (let i = 0; i < 22; i++) token += TOKEN_ALPHABET[TOKEN_RANDOM_SCRATCH[i] & 63];
 	const reader = read.rest!;
 	const decoder = read.decoder;
 	let total = read.bytes;
