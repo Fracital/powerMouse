@@ -30260,4 +30260,34 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4519_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x4519_4519;
+        let mut next = || -> u64 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let rules = [
+            ".a>.b+span[data-x='1']{color:#fff;margin:calc(10px + var(--g,2px));}",
+            ":host(.on)::before{content:'w4519';background:url('https://ex.invalid/a.png');}",
+            "@media (min-width:600px){.m{display:grid;gap:4px;}}",
+            "@keyframes k4519{from{opacity:0;}to{opacity:1;}}",
+            "@supports (display:flex){.f{display:flex;}}",
+            ":is(h1,h2):not(.skip){font-size:1.2rem;}",
+            ".eof{color:red",
+            "/* unterminated comment w4519",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize + i) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = format!("{r1}\n{r2}");
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
