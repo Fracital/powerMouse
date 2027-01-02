@@ -49,7 +49,7 @@ export function judgeAcross(
 	const real = unrouteURL(client, destination);
 	if (
 		!real ||
-		!(real.startsWith('http:') || real.startsWith('https:')) ||
+		!(real.startsWith('https:') || real.startsWith('http:')) ||
 		(real.includes('.refused.invalid') && REFUSED_HOST_RE.test(real))
 	)
 		return null;

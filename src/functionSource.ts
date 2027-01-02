@@ -106,14 +106,14 @@ export function holderStatement(
 	}
 	if (subs.length < CARRIED.length) return null;
 	let encoded = text;
-	if (encoded.includes('*')) encoded = encoded.replaceAll('*', subs[0]!);
-	if (encoded.includes('<')) encoded = encoded.replaceAll('<', subs[1]!);
-	if (encoded.includes('\n')) encoded = encoded.replaceAll('\n', subs[2]!);
-	if (encoded.includes('\r')) encoded = encoded.replaceAll('\r', subs[3]!);
+	if (encoded.includes('*')) encoded = encoded.replace(/\*/g, subs[0]!);
+	if (encoded.includes('<')) encoded = encoded.replace(/</g, subs[1]!);
+	if (encoded.includes('\n')) encoded = encoded.replace(/\n/g, subs[2]!);
+	if (encoded.includes('\r')) encoded = encoded.replace(/\r/g, subs[3]!);
 	if (encoded.includes('\u2028'))
-		encoded = encoded.replaceAll('\u2028', subs[4]!);
+		encoded = encoded.replace(/\u2028/g, subs[4]!);
 	if (encoded.includes('\u2029'))
-		encoded = encoded.replaceAll('\u2029', subs[5]!);
+		encoded = encoded.replace(/\u2029/g, subs[5]!);
 	// (an optional call of the API where a rewritten script reaches it,
 	// src/helperNames.ts accessExpression; a realm without the inject has none)
 	const subsText = subs[0] + subs[1] + subs[2] + subs[3] + subs[4] + subs[5];

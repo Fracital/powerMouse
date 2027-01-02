@@ -217,27 +217,20 @@ function getAttributeValue(
 }
 
 function escapeAttr(value: string): string {
-	if (
-		!value.includes('&') &&
-		!value.includes('"') &&
-		!value.includes('<') &&
-		!value.includes('>')
-	)
-		return value;
-	return value
-		.replaceAll('&', '&amp;')
-		.replaceAll('"', '&quot;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;');
+	let out = value;
+	if (out.includes('&')) out = out.replace(/&/g, '&amp;');
+	if (out.includes('"')) out = out.replace(/"/g, '&quot;');
+	if (out.includes('<')) out = out.replace(/</g, '&lt;');
+	if (out.includes('>')) out = out.replace(/>/g, '&gt;');
+	return out;
 }
 
 function escapeText(value: string): string {
-	if (!value.includes('&') && !value.includes('<') && !value.includes('>'))
-		return value;
-	return value
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;');
+	let out = value;
+	if (out.includes('&')) out = out.replace(/&/g, '&amp;');
+	if (out.includes('<')) out = out.replace(/</g, '&lt;');
+	if (out.includes('>')) out = out.replace(/>/g, '&gt;');
+	return out;
 }
 
 function serializeNodeHTML(node: VirtualNodeAdapter): string {
