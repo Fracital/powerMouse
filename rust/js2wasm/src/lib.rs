@@ -31679,4 +31679,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4176_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x4176_4176;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 3677) + 1;
+			let b = (next() % 3049) + 1;
+			let programs = [
+				format!("function cf4176_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1669 === 0) s += k; else continue; }} return s + {a}; }} cf4176_{i}({b});"),
+				format!("function cl4176_{i}(x = {a}) {{ let g = (y) => x * 1669 + y + {b}; return g(1693); }} cl4176_{i}();"),
+				format!("function tb4176_{i}() {{ let u = new Uint32Array([{a}, {b}]); try {{ if ({a} > 3670) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb4176_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad4176_{i}() {{ let {{ a4176 = {a} = {{ a4176: {b} /* trunc")
+				} else {
+					format!("function ds4176_{i}() {{ let {{ a4176, b4176: bv }} = {{ a4176: {a}, b4176: {b} }}; let [d4176, e4176] = [a4176 + 1753, bv + 1759]; return d4176 * e4176; }} ds4176_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w4176_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
