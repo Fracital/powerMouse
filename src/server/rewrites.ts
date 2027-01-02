@@ -7320,6 +7320,27 @@ const isOwnMark = (metric: string): boolean =>
  * metrics are one request's, and a later load is not given them as its own.
  */
 const SIZE_MARKER_PREFIX = `${SIZE_MARKER};`;
+function extractOwnMarks(serverTiming: string): string {
+	let idx = serverTiming.indexOf('stomp-');
+	if (idx === -1) return '';
+	let marks = '';
+	const len = serverTiming.length;
+	while (idx !== -1) {
+		const comma = serverTiming.indexOf(',', idx);
+		const end = comma === -1 ? len : comma;
+		if (
+			idx === 0 ||
+			serverTiming.charCodeAt(idx - 1) === 44 ||
+			serverTiming.charCodeAt(idx - 1) <= 32
+		) {
+			const metric = serverTiming.slice(idx, end).trim();
+			if (isOwnMark(metric)) marks = marks ? `${marks}, ${metric}` : metric;
+		}
+		if (comma === -1) break;
+		idx = serverTiming.indexOf('stomp-', comma + 1);
+	}
+	return marks;
+}
 function servedHeaders(
 	headers: Headers,
 	serverTiming: string | null = headers.get('server-timing'),
@@ -7327,18 +7348,8 @@ function servedHeaders(
 	const out = new Headers();
 	for (const [name, value] of headers)
 		if (name !== 'server-timing' && actedOn(name)) out.append(name, value);
-	if (serverTiming && serverTiming.includes('stomp-')) {
-		let marks = '';
-		let start = 0;
-		const len = serverTiming.length;
-		while (start <= len) {
-			const comma = serverTiming.indexOf(',', start);
-			const end = comma === -1 ? len : comma;
-			const metric = serverTiming.slice(start, end).trim();
-			if (isOwnMark(metric)) marks = marks ? `${marks}, ${metric}` : metric;
-			if (comma === -1) break;
-			start = comma + 1;
-		}
+	if (serverTiming) {
+		const marks = extractOwnMarks(serverTiming);
 		if (marks) out.set('server-timing', marks);
 	}
 	return out;
@@ -7513,19 +7524,7 @@ const isForwardHeader = (name: string): boolean =>
 
 function ownTiming(headers: Headers): string {
 	const serverTiming = headers.get('server-timing');
-	if (!serverTiming || !serverTiming.includes('stomp-')) return '';
-	let out = '';
-	let start = 0;
-	const len = serverTiming.length;
-	while (start <= len) {
-		const comma = serverTiming.indexOf(',', start);
-		const end = comma === -1 ? len : comma;
-		const metric = serverTiming.slice(start, end).trim();
-		if (isOwnMark(metric)) out = out ? `${out}, ${metric}` : metric;
-		if (comma === -1) break;
-		start = comma + 1;
-	}
-	return out;
+	return serverTiming ? extractOwnMarks(serverTiming) : '';
 }
 
 /**

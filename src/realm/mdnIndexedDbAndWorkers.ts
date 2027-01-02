@@ -1391,6 +1391,7 @@ export class VirtualIDBObjectStore {
 						'DataError',
 					);
 				}
+				this.transaction._ensureStoreSnapshot(this.#data.name);
 				resolvedKey = this.#data.keyGenerator;
 				this.#data.keyGenerator += 1;
 				assignKeyToPath(clonedValue, this.#data.keyPath, resolvedKey);
@@ -1401,6 +1402,7 @@ export class VirtualIDBObjectStore {
 				);
 			}
 		} else if (resolvedKey === undefined) {
+			this.transaction._ensureStoreSnapshot(this.#data.name);
 			resolvedKey = this.#data.keyGenerator;
 			this.#data.keyGenerator += 1;
 		}
@@ -1412,6 +1414,7 @@ export class VirtualIDBObjectStore {
 			Number.isFinite(resolvedKey) &&
 			resolvedKey >= this.#data.keyGenerator
 		) {
+			this.transaction._ensureStoreSnapshot(this.#data.name);
 			this.#data.keyGenerator = Math.floor(resolvedKey) + 1;
 		}
 		return cloneValue(resolvedKey);

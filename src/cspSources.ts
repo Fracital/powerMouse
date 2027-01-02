@@ -101,7 +101,18 @@ function decodePath(text: string): string {
 		const seg = parts[i];
 		if (seg.indexOf('%') === -1) continue;
 		// Per CSP3 section 6.7.2.7, %2F/%2f must stay distinct from a path separator.
-		const hasSlash = seg.includes('%2F') || seg.includes('%2f');
+		let hasSlash = false;
+		for (
+			let idx = seg.indexOf('%2');
+			idx !== -1;
+			idx = seg.indexOf('%2', idx + 2)
+		) {
+			const c2 = seg.charCodeAt(idx + 2);
+			if (c2 === 70 || c2 === 102) {
+				hasSlash = true;
+				break;
+			}
+		}
 		if (!hasSlash) {
 			try {
 				parts[i] = decodeURIComponent(seg);
