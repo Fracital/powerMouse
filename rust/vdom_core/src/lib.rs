@@ -51657,6 +51657,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave7438_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x7438_7438;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<table><thead><tr><th>w7438</th></tr></thead><tbody><tr><td>38</td></tr></tbody></table>",
+			"<div data-e=\"&#xD090;&#xDFD3;&#xDFFF;&#x1103D3;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{0122}\u{2632}\u{1f361}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s7438\"></slot></template><dialog open><p>38</p></dialog>",
+			"<svg><defs><filter id=\"f7438\"/></defs><foreignObject><math><mi>y</mi></math></foreignObject></svg>",
+			"<script>const s=\"</script><style></style>\";</script><style>table{content:\"</style>\"}</style>",
+			"<textarea><var>raw7438</var></textarea><title>t7438</title><iframe srcdoc=\"<p>38</p>\"></iframe>",
+			"<input value=\"open&#x3b",
+			"</tbody",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
