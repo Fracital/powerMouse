@@ -151,6 +151,7 @@ const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
 ]);
 
 function extractHostname(rawUrl: string): string {
+	if (!rawUrl || rawUrl.indexOf(':') === -1) return '';
 	const fast = fastCanonicalHost(rawUrl);
 	if (fast !== null) return fast;
 	try {

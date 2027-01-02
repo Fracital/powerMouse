@@ -2311,7 +2311,6 @@ export class ExtensionRegistry {
 
 	/** the commands of a manifest, the action's first (CommandsInfo, with the action's that Chrome adds for a button) */
 	#commandNames(manifest: Manifest): string[] {
-		const declared = Object.keys(manifest.commands ?? {});
 		const actionKey = manifest.action
 			? '_execute_action'
 			: manifest.browser_action
@@ -2319,10 +2318,26 @@ export class ExtensionRegistry {
 				: manifest.page_action
 					? '_execute_page_action'
 					: null;
-		return [
-			...(actionKey ? [actionKey] : []),
-			...declared.filter((name) => !ACTION_COMMANDS.includes(name)).sort(),
-		];
+		const commands = manifest.commands;
+		if (!commands) return actionKey ? [actionKey] : [];
+		const declared = Object.keys(commands);
+		const filtered: string[] = [];
+		for (let i = 0; i < declared.length; i++) {
+			const name = declared[i];
+			if (
+				name !== '_execute_action' &&
+				name !== '_execute_browser_action' &&
+				name !== '_execute_page_action'
+			) {
+				filtered.push(name);
+			}
+		}
+		if (filtered.length > 1) filtered.sort();
+		if (!actionKey) return filtered;
+		const out = new Array<string>(filtered.length + 1);
+		out[0] = actionKey;
+		for (let i = 0; i < filtered.length; i++) out[i + 1] = filtered[i];
+		return out;
 	}
 
 	/**

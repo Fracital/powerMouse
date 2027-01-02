@@ -1968,7 +1968,7 @@ export function managementApi(ctx: Context) {
 	);
 }
 
-const CONTEXT_TYPE: Record<string, string> = {
+const CONTEXT_TYPE: Readonly<Record<string, string>> = Object.freeze({
 	ALL: 'all',
 	PAGE: 'page',
 	FRAME: 'frame',
@@ -1982,7 +1982,7 @@ const CONTEXT_TYPE: Record<string, string> = {
 	BROWSER_ACTION: 'browser_action',
 	PAGE_ACTION: 'page_action',
 	ACTION: 'action',
-};
+});
 
 export function contextMenusApi(ctx: Context) {
 	let next = 1;
@@ -2051,7 +2051,7 @@ export function notificationsApi(ctx: Context) {
 	};
 }
 
-const OFFSCREEN_REASON: Record<string, string> = {
+const OFFSCREEN_REASON: Readonly<Record<string, string>> = Object.freeze({
 	TESTING: 'TESTING',
 	AUDIO_PLAYBACK: 'AUDIO_PLAYBACK',
 	IFRAME_SCRIPTING: 'IFRAME_SCRIPTING',
@@ -2067,7 +2067,7 @@ const OFFSCREEN_REASON: Record<string, string> = {
 	BATTERY_STATUS: 'BATTERY_STATUS',
 	MATCH_MEDIA: 'MATCH_MEDIA',
 	GEOLOCATION: 'GEOLOCATION',
-};
+});
 
 export function offscreenApi(ctx: Context) {
 	const m = ctx.method.bind(ctx);

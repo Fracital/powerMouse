@@ -218,6 +218,11 @@ async function openWebTransport(
 	admit: AdmitSession | undefined,
 	trace: StageTrace | null,
 ): Promise<[TransportToHost['webtransport'][1], []]> {
+	if (!url || url.indexOf(':') === -1) {
+		port.close();
+		trace?.fail('setup', 'invalid URL');
+		return failure('invalid URL');
+	}
 	let target: URL;
 	try {
 		target = new URL(url);

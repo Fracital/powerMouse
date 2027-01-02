@@ -211,6 +211,7 @@ export function resourceTypeOf(info: DnrRequestInfo): ResourceType {
 export const originOf = (url: string): string | null => {
 	const fast = fastCanonicalOrigin(url);
 	if (fast !== null) return fast;
+	if (url.indexOf(':') === -1) return null;
 	try {
 		const origin = new URL(url).origin;
 		return origin === 'null' ? null : origin;
