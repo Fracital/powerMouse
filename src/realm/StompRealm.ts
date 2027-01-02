@@ -5211,20 +5211,20 @@ export class StompRealm {
 		}
 
 		const entryBytes = sourceText.length + prepared.length;
-		const entry: {
+		const entry = {
+			sourceText,
+			code: prepared,
+			prelowered,
+		} as {
 			sourceText: string;
 			code: string;
 			prelowered: boolean;
 			reexports?: ParsedReexport[];
 			compiled?: unknown;
 			bytes: number;
-		} = {
-			sourceText,
-			code: prepared,
-			prelowered,
-			...(reexports ? { reexports } : {}),
-			bytes: entryBytes,
 		};
+		if (reexports) entry.reexports = reexports;
+		entry.bytes = entryBytes;
 		if (
 			cacheLookupEligible &&
 			entryBytes <= StompRealm.#COMPILE_CACHE_MAX_ENTRY_BYTES

@@ -1374,7 +1374,7 @@ export class VirtualTransformStream<I = unknown, O = unknown> {
 		const tf = transformer ?? {};
 		const ws = writableStrategy ?? {};
 		const rs: VirtualQueuingStrategy<O> = {
-			...(readableStrategy ?? {}),
+			size: readableStrategy?.size,
 			highWaterMark: readableStrategy?.highWaterMark ?? 0,
 		};
 		let readableController!: VirtualReadableStreamDefaultController<O>;

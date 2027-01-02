@@ -477,12 +477,11 @@ export function registerNetworkRuntimeDomains(
 				const fast = clonePlainJson(obj, 0);
 				const cloned =
 					fast === NOT_PLAIN ? JSON.parse(JSON.stringify(obj)) : fast;
-				return {
-					type: 'object',
-					...(subtype ? { subtype } : {}),
-					className,
-					value: cloned,
-				};
+				const out: CDPRemoteObject = { type: 'object' };
+				if (subtype) out.subtype = subtype;
+				out.className = className;
+				out.value = cloned;
+				return out;
 			} catch {
 				// Fall through to remote object handle if value is not JSON-serializable.
 			}
@@ -503,13 +502,12 @@ export function registerNetworkRuntimeDomains(
 		} catch {
 			description = className;
 		}
-		return {
-			type: 'object',
-			...(subtype ? { subtype } : {}),
-			className,
-			description,
-			objectId,
-		};
+		const out: CDPRemoteObject = { type: 'object' };
+		if (subtype) out.subtype = subtype;
+		out.className = className;
+		out.description = description;
+		out.objectId = objectId;
+		return out;
 	};
 
 	const emitNetworkEvent = (event: NetworkLifecycleEvent): void => {
