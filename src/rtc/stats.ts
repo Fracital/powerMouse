@@ -108,6 +108,23 @@ interface Candidate extends CandidateReport {
 	remote: boolean;
 }
 
+function copyCandidateReport(c: Candidate): CandidateReport {
+	const out: CandidateReport = {
+		id: c.id,
+		type: c.type,
+		address: c.address,
+		port: c.port,
+		priority: c.priority,
+		foundation: c.foundation,
+		protocol: c.protocol,
+		usernameFragment: c.usernameFragment,
+		line: c.line,
+	};
+	if (c.url !== undefined) out.url = c.url;
+	if (c.relayProtocol !== undefined) out.relayProtocol = c.relayProtocol;
+	return out;
+}
+
 /** the selected pair as RTCIceTransport.getSelectedCandidatePair() tells it */
 export interface SelectedPair {
 	local: string;
@@ -714,15 +731,30 @@ export class TransportStats {
 
 	report(): TransportReport {
 		const pairs: Pair[] = [];
-		for (const pair of this.#pairs.values()) if (pair.listed) pairs.push(pair);
+		const usedRemotes = new Set<Candidate>();
+		for (const pair of this.#pairs.values()) {
+			if (pair.listed) {
+				pairs.push(pair);
+				usedRemotes.add(pair.remote);
+			}
+		}
+		const locals = new Array<CandidateReport>(this.#locals.length);
+		for (let i = 0; i < this.#locals.length; i++) {
+			locals[i] = copyCandidateReport(this.#locals[i]);
+		}
+		// a remote candidate is told with its pairs
+		const remotes: CandidateReport[] = [];
+		for (let i = 0; i < this.#remotes.length; i++) {
+			const candidate = this.#remotes[i];
+			if (usedRemotes.has(candidate)) {
+				remotes.push(copyCandidateReport(candidate));
+			}
+		}
 		const hello = this.#hello;
 		const selected = this.#selected ? pairs.indexOf(this.#selected) : -1;
 		const out: Record<string, unknown> = {
-			locals: this.#locals.map(({ remote: _, ...candidate }) => candidate),
-			// a remote candidate is told with its pairs
-			remotes: this.#remotes
-				.filter((candidate) => pairs.some((pair) => pair.remote === candidate))
-				.map(({ remote: _, ...candidate }) => candidate),
+			locals,
+			remotes,
 			pairs: pairs.map(({ listed: _, ...pair }) => {
 				const { local, remote, ...counters } = pair;
 				return {

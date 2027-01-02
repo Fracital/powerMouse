@@ -1112,15 +1112,22 @@ export class LoopbackRouter {
 	}
 
 	listListeners(): LoopbackListenerInfo[] {
-		return this.#bindings.map((b) => ({
-			id: b.id,
-			proto: b.proto,
-			ip: b.ip,
-			port: b.port,
-			reuseAddr: b.reuseAddr,
-			exclusiveAddrUse: b.exclusiveAddrUse,
-			...(b.owner !== undefined ? { owner: b.owner } : {}),
-		}));
+		const bindings = this.#bindings;
+		const out = new Array<LoopbackListenerInfo>(bindings.length);
+		for (let i = 0; i < bindings.length; i++) {
+			const b = bindings[i];
+			const info: LoopbackListenerInfo = {
+				id: b.id,
+				proto: b.proto,
+				ip: b.ip,
+				port: b.port,
+				reuseAddr: b.reuseAddr,
+				exclusiveAddrUse: b.exclusiveAddrUse,
+			};
+			if (b.owner !== undefined) info.owner = b.owner;
+			out[i] = info;
+		}
+		return out;
 	}
 
 	match(

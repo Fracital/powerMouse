@@ -550,12 +550,11 @@ export default async function createServer(
 	}
 	// the address's codec outlives the controller (see addressCodec); the
 	// scope keeps the newest ADDRESS_ROWS of them
+	const hub = slotHome(config);
 	await store.put(
-		{
-			codec: config.codec,
-			at: Date.now(),
-			...(slotHome(config) ? { hub: slotHome(config) } : {}),
-		} satisfies AddressRecord,
+		hub
+			? { codec: config.codec, at: Date.now(), hub }
+			: { codec: config.codec, at: Date.now() },
 		`controller:${config.directory}`,
 	);
 	const scopeKey = `controller:${config.scope}`;

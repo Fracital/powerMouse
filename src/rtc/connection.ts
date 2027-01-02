@@ -1055,16 +1055,22 @@ export class Connection {
 		// asked for (stereo, a bitrate, silence left out) is in its
 		// description
 		const described = midOf(this.#remote, state.mid);
-		if (described)
-			for (const payload of payloads) {
-				const line = all(described.attributes, 'fmtp').find((value) =>
-					value.startsWith(`${payload.pt} `),
-				);
-				if (line !== undefined)
-					payload.parameters = parseParameters(
-						line.slice(line.indexOf(' ') + 1),
-					);
+		if (described) {
+			const fmtps = all(described.attributes, 'fmtp');
+			for (let p = 0; p < payloads.length; p++) {
+				const payload = payloads[p];
+				const prefix = `${payload.pt} `;
+				for (let i = 0; i < fmtps.length; i++) {
+					const value = fmtps[i];
+					if (value.startsWith(prefix)) {
+						payload.parameters = parseParameters(
+							value.slice(value.indexOf(' ') + 1),
+						);
+						break;
+					}
+				}
 			}
+		}
 		state.sender?.configure(payloads);
 		// (the video receiver reads its payloads' formats; the audio
 		// receiver's telephone events are timed on the audio's clock)
