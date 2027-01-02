@@ -1003,9 +1003,7 @@ export function resolveWebviewBinary(
 	}
 
 	const repoRoot = resolveRepoRoot(cwd, env);
-	const roots = Array.from(
-		new Set([cwd, ...(repoRoot && repoRoot !== cwd ? [repoRoot] : [])]),
-	);
+	const roots = repoRoot && repoRoot !== cwd ? [cwd, repoRoot] : [cwd];
 	const binName =
 		os.platform() === 'win32' ? 'stomp-webview.exe' : 'stomp-webview';
 
@@ -1409,20 +1407,18 @@ function resolveTargetSpec(
 function requireWebviewBinary(io: CliIO): string | null {
 	const resolved = resolveWebviewBinary({ cwd: io.cwd(), env: io.env, io });
 	if (!resolved.binaryPath) {
-		io.stderr(
-			[
-				'Stomp native WebView binary not found.',
-				'Checked paths:',
-				...resolved.checked.map((c) => `  - ${c}`),
-				...(resolved.buildError
-					? ['', `Auto-build failed: ${resolved.buildError}`]
-					: []),
-				'',
-				'Build it with:',
-				'  npm run build:webview',
-				'',
-			].join('\n'),
-		);
+		const lines = [
+			'Stomp native WebView binary not found.',
+			'Checked paths:',
+		];
+		for (let i = 0; i < resolved.checked.length; i++) {
+			lines.push(`  - ${resolved.checked[i]}`);
+		}
+		if (resolved.buildError) {
+			lines.push('', `Auto-build failed: ${resolved.buildError}`);
+		}
+		lines.push('', 'Build it with:', '  npm run build:webview', '');
+		io.stderr(lines.join('\n'));
 		return null;
 	}
 	return resolved.binaryPath;
@@ -2305,7 +2301,7 @@ function handleLaunchRustApp(args: string[], io: CliIO): number {
 		io.env.STOMP_APP_BIN,
 		io.env.STOMP_DESKTOP_BIN,
 	];
-	const roots = [cwd, ...(pkgRoot && pkgRoot !== cwd ? [pkgRoot] : [])];
+	const roots = pkgRoot && pkgRoot !== cwd ? [cwd, pkgRoot] : [cwd];
 	for (const root of roots) {
 		for (const rel of relPaths) {
 			rawCandidates.push(path.resolve(root, rel));
@@ -3704,7 +3700,7 @@ async function handleInstall(
 		bashCompletionPath = compResult.completionPath;
 	}
 
-	const summary = {
+	const summary: Record<string, unknown> = {
 		ok: true,
 		prefix,
 		bin: installedBin,
@@ -3712,8 +3708,10 @@ async function handleInstall(
 		webview: installedWebview,
 		webview_rebuilt: webviewRes.rebuilt,
 		bash_completion: bashCompletionPath,
-		...(webviewRes.buildError ? { webview_note: webviewRes.buildError } : {}),
 	};
+	if (webviewRes.buildError) {
+		summary.webview_note = webviewRes.buildError;
+	}
 
 	if (asJson) {
 		io.stdout(`${JSON.stringify(summary, null, 2)}\n`);
