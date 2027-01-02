@@ -1396,10 +1396,10 @@ export class VirtualIDBObjectStore {
 						'DataError',
 					);
 				}
-				this.transaction._ensureStoreSnapshot(this.#data.name);
 				resolvedKey = this.#data.keyGenerator;
-				this.#data.keyGenerator += 1;
 				assignKeyToPath(clonedValue, this.#data.keyPath, resolvedKey);
+				this.transaction._ensureStoreSnapshot(this.#data.name);
+				this.#data.keyGenerator += 1;
 			} else {
 				throw createDOMException(
 					'Evaluating the object store key path did not yield a value.',
