@@ -37,8 +37,6 @@ const CLOSE_ANSWER_MS = 500;
 const HAS_SURROGATE_RE = /[\uD800-\uDFFF]/;
 const LONE_SURROGATE_RE =
 	/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const SUBPROTO_ESCAPE_RE = /[^\x20-\x7e]|\\/g;
-const SUBPROTO_ESCAPE_TEST_RE = /[^\x20-\x7e]|\\/;
 
 /** a WebSocket stand-in's state (the class's one field) */
 export interface SocketState {
@@ -188,21 +186,25 @@ const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
  * A subprotocol as Chrome's message writes it: a character outside the
  * printable ASCII as `\uXXXX`, a backslash doubled
  */
-const HEX_UPPER = '0123456789ABCDEF';
-const subprotocolText = (protocol: string) =>
-	!SUBPROTO_ESCAPE_TEST_RE.test(protocol)
-		? protocol
-		: protocol.replace(SUBPROTO_ESCAPE_RE, (char) => {
-				if (char === '\\') return '\\\\';
-				const c = char.charCodeAt(0);
-				return (
-					'\\u' +
-					HEX_UPPER[(c >>> 12) & 15] +
-					HEX_UPPER[(c >>> 8) & 15] +
-					HEX_UPPER[(c >>> 4) & 15] +
-					HEX_UPPER[c & 15]
-				);
-			});
+const HEX_UPPER_BYTE = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).toUpperCase().padStart(2, '0'),
+);
+function subprotocolText(protocol: string): string {
+	const len = protocol.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const c = protocol.charCodeAt(i);
+		if (c >= 0x20 && c <= 0x7e && c !== 92) continue;
+		if (i > start) out += protocol.slice(start, i);
+		out +=
+			c === 92
+				? '\\\\'
+				: `\\u${HEX_UPPER_BYTE[c >>> 8]}${HEX_UPPER_BYTE[c & 255]}`;
+		start = i + 1;
+	}
+	return start === 0 ? protocol : start < len ? out + protocol.slice(start) : out;
+}
 
 /**
  * The constructor's `protocols`, as the bindings convert it: none

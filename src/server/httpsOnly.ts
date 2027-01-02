@@ -109,7 +109,9 @@ function hostOf(from: string): string {
 }
 
 const TOKEN_BYTES = new Uint8Array(16);
-const HEX = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 const PAGE_RESPONSE_INIT: ResponseInit = {
 	status: 200,
 	headers: {
@@ -118,71 +120,77 @@ const PAGE_RESPONSE_INIT: ResponseInit = {
 	},
 };
 
-const HTML_ESCAPE_RE = /[&<>"']/g;
-const LITERAL_ESCAPE_RE = /[<>&\u2028\u2029]/g;
-
 function escapeHTML(text: string): string {
-	if (
-		text.indexOf('&') === -1 &&
-		text.indexOf('<') === -1 &&
-		text.indexOf('>') === -1 &&
-		text.indexOf('"') === -1 &&
-		text.indexOf("'") === -1
-	) {
-		return text;
-	}
-	return text.replace(HTML_ESCAPE_RE, (ch) => {
-		switch (ch) {
-			case '&':
-				return '&amp;';
-			case '<':
-				return '&lt;';
-			case '>':
-				return '&gt;';
-			case '"':
-				return '&quot;';
+	const len = text.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (text.charCodeAt(i)) {
+			case 38:
+				rep = '&amp;';
+				break;
+			case 60:
+				rep = '&lt;';
+				break;
+			case 62:
+				rep = '&gt;';
+				break;
+			case 34:
+				rep = '&quot;';
+				break;
+			case 39:
+				rep = '&#39;';
+				break;
 			default:
-				return '&#39;';
+				continue;
 		}
-	});
+		if (i > start) out += text.slice(start, i);
+		out += rep;
+		start = i + 1;
+	}
+	return start === 0 ? text : start < len ? out + text.slice(start) : out;
 }
 
 /** a value in the page's script: nothing in it ends the script element */
 function literal(value: unknown): string {
 	const raw = JSON.stringify(value);
 	if (raw === undefined) return 'undefined';
-	if (
-		raw.indexOf('<') === -1 &&
-		raw.indexOf('>') === -1 &&
-		raw.indexOf('&') === -1 &&
-		raw.indexOf('\u2028') === -1 &&
-		raw.indexOf('\u2029') === -1
-	) {
-		return raw;
-	}
-	return raw.replace(LITERAL_ESCAPE_RE, (ch) => {
-		switch (ch) {
-			case '<':
-				return '\\u003c';
-			case '>':
-				return '\\u003e';
-			case '&':
-				return '\\u0026';
-			case '\u2028':
-				return '\\u2028';
+	const len = raw.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (raw.charCodeAt(i)) {
+			case 60:
+				rep = '\\u003c';
+				break;
+			case 62:
+				rep = '\\u003e';
+				break;
+			case 38:
+				rep = '\\u0026';
+				break;
+			case 0x2028:
+				rep = '\\u2028';
+				break;
+			case 0x2029:
+				rep = '\\u2029';
+				break;
 			default:
-				return '\\u2029';
+				continue;
 		}
-	});
+		if (i > start) out += raw.slice(start, i);
+		out += rep;
+		start = i + 1;
+	}
+	return start === 0 ? raw : start < len ? out + raw.slice(start) : out;
 }
 
 function token(): string {
 	crypto.getRandomValues(TOKEN_BYTES);
 	let out = '';
-	for (let i = 0; i < TOKEN_BYTES.length; i++) {
-		const b = TOKEN_BYTES[i];
-		out += HEX[b >> 4] + HEX[b & 15];
-	}
+	for (let i = 0; i < TOKEN_BYTES.length; i++) out += HEX_LUT[TOKEN_BYTES[i]];
 	return out;
 }
 

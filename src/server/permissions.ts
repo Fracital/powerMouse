@@ -273,16 +273,15 @@ const pending = new Map<string, { site: string; name: string; at: number }>();
 const PENDING_MS = 2 * 60 * 1000;
 const MAX_PENDING = 256;
 const TOKEN_BYTES = new Uint8Array(16);
-const HEX = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 const returnNull = () => null;
 
 function token(): string {
 	crypto.getRandomValues(TOKEN_BYTES);
 	let out = '';
-	for (let i = 0; i < TOKEN_BYTES.length; i++) {
-		const byte = TOKEN_BYTES[i];
-		out += HEX[byte >> 4] + HEX[byte & 0xf];
-	}
+	for (let i = 0; i < TOKEN_BYTES.length; i++) out += HEX_LUT[TOKEN_BYTES[i]];
 	return out;
 }
 

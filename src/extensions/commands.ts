@@ -52,36 +52,66 @@ const NAMED_KEY_MAP: Record<string, string> = Object.create(null);
 for (const name of NAMED_KEYS) NAMED_KEY_MAP[name.toLowerCase()] = name;
 
 /** KeyboardEvent.code to a shortcut's key */
-const CODES: Record<string, string> = Object.assign(Object.create(null), {
-	Comma: 'Comma',
-	Period: 'Period',
-	ArrowUp: 'Up',
-	ArrowDown: 'Down',
-	ArrowLeft: 'Left',
-	ArrowRight: 'Right',
-	Insert: 'Insert',
-	Delete: 'Delete',
-	Home: 'Home',
-	End: 'End',
-	PageUp: 'PageUp',
-	PageDown: 'PageDown',
-	Space: 'Space',
-	Tab: 'Tab',
-	MediaTrackNext: 'MediaNextTrack',
-	MediaPlayPause: 'MediaPlayPause',
-	MediaTrackPrevious: 'MediaPrevTrack',
-	MediaStop: 'MediaStop',
-});
+function codeToKey(code: string): string | undefined {
+	switch (code) {
+		case 'Comma':
+			return 'Comma';
+		case 'Period':
+			return 'Period';
+		case 'ArrowUp':
+			return 'Up';
+		case 'ArrowDown':
+			return 'Down';
+		case 'ArrowLeft':
+			return 'Left';
+		case 'ArrowRight':
+			return 'Right';
+		case 'Insert':
+			return 'Insert';
+		case 'Delete':
+			return 'Delete';
+		case 'Home':
+			return 'Home';
+		case 'End':
+			return 'End';
+		case 'PageUp':
+			return 'PageUp';
+		case 'PageDown':
+			return 'PageDown';
+		case 'Space':
+			return 'Space';
+		case 'Tab':
+			return 'Tab';
+		case 'MediaTrackNext':
+			return 'MediaNextTrack';
+		case 'MediaPlayPause':
+			return 'MediaPlayPause';
+		case 'MediaTrackPrevious':
+			return 'MediaPrevTrack';
+		case 'MediaStop':
+			return 'MediaStop';
+		default:
+			return undefined;
+	}
+}
 
 /** Chrome's own spellings of a key in a manifest's suggested_key */
-const ALIASES: Record<string, string> = Object.assign(Object.create(null), {
-	ins: 'Insert',
-	del: 'Delete',
-	pgup: 'PageUp',
-	pgdwn: 'PageDown',
-	pagedown: 'PageDown',
-	pageup: 'PageUp',
-});
+function keyAlias(lower: string): string | undefined {
+	switch (lower) {
+		case 'ins':
+			return 'Insert';
+		case 'del':
+			return 'Delete';
+		case 'pgup':
+		case 'pageup':
+			return 'PageUp';
+		case 'pgdwn':
+		case 'pagedown':
+			return 'PageDown';
+		default:
+			return undefined;
+	}
+}
 
 /** what a key event reads, the parts a shortcut is made of */
 export interface KeyLike {
@@ -131,7 +161,7 @@ function asciiUpperChar(ch: string): string {
 function keyName(token: string): string | null {
 	if (isAsciiAlnum(token)) return asciiUpperChar(token);
 	const lower = token.toLowerCase();
-	return ALIASES[lower] ?? NAMED_KEY_MAP[lower] ?? null;
+	return keyAlias(lower) ?? NAMED_KEY_MAP[lower] ?? null;
 }
 
 /** what is wrong with the parts, null when they make a shortcut */
@@ -241,7 +271,7 @@ export function shortcutOfKey(event: KeyLike): string {
 	const code = typeof event.code === 'string' ? event.code : '';
 	if (!ctrl && !alt && !command) {
 		if (shift || !code) return '';
-		const mapped = CODES[code];
+		const mapped = codeToKey(code);
 		return mapped && isMediaKey(mapped) ? mapped : '';
 	}
 	let key = '';
@@ -264,7 +294,7 @@ export function shortcutOfKey(event: KeyLike): string {
 		const c = code.charCodeAt(5);
 		if (c >= 48 && c <= 57) key = code.charAt(5);
 	}
-	if (!key && code) key = CODES[code] ?? '';
+	if (!key && code) key = codeToKey(code) ?? '';
 	if (!key && typeof event.key === 'string' && isAsciiAlnum(event.key))
 		key = asciiUpperChar(event.key);
 	if (!key || isMediaKey(key)) return '';

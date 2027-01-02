@@ -3424,9 +3424,22 @@ function menuTitle(title: string): string {
 		text = `${(space > 0 ? cut.slice(0, space) : cut).trimEnd()}…`;
 	}
 	// a lone & marks the mnemonic (not drawn), && is one &
-	return text.includes('&')
-		? text.replace(/&(&?)/g, (_, double: string) => double)
-		: text;
+	let amp = text.indexOf('&');
+	if (amp === -1) return text;
+	let out = '';
+	let start = 0;
+	const len = text.length;
+	while (amp !== -1) {
+		out += text.slice(start, amp);
+		if (amp + 1 < len && text.charCodeAt(amp + 1) === 38) {
+			out += '&';
+			start = amp + 2;
+		} else {
+			start = amp + 1;
+		}
+		amp = text.indexOf('&', start);
+	}
+	return start < len ? out + text.slice(start) : out;
 }
 
 /** no separator first, last or after another (a views menu drops them) */

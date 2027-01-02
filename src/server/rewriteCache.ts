@@ -52,7 +52,9 @@ const SIZE = 'x-stomp-size';
 const GENERATION = '__generation';
 const KEY_PREFIX = 'https://rewrite-cache.invalid/';
 const MARKER_URL = KEY_PREFIX + GENERATION;
-const HEX = '0123456789abcdef';
+const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 const ignore = () => {};
 const returnUndefined = () => undefined;
 const RESOLVED = Promise.resolve();
@@ -111,10 +113,7 @@ export class RewriteCache {
 		}
 		const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 		let hex = '';
-		for (let i = 0; i < digest.length; i++) {
-			const b = digest[i];
-			hex += HEX[b >> 4] + HEX[b & 15];
-		}
+		for (let i = 0; i < digest.length; i++) hex += HEX_LUT[digest[i]];
 		return hex;
 	}
 	/** true when the store has no cached script entries yet (at most __generation) */

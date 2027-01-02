@@ -39,8 +39,6 @@ const HEX_BYTE: string[] = new Array(256);
 for (let c = 0; c < 256; c++) {
 	HEX_BYTE[c] = HEX_CHARS[c >> 4] + HEX_CHARS[c & 15];
 }
-const GAP_TEXT_RE = /[<\u007f-￿]/g;
-const GAP_TEXT_TEST_RE = /[<\u007f-￿]/;
 let libraryDecls = '';
 
 function safeJson(value: unknown): string {
@@ -51,12 +49,17 @@ function safeJson(value: unknown): string {
 
 function escapeGapText(value: string): string {
 	const json = JSON.stringify(value);
-	return GAP_TEXT_TEST_RE.test(json)
-		? json.replace(GAP_TEXT_RE, (c) => {
-				const code = c.charCodeAt(0);
-				return '\\u' + HEX_BYTE[code >>> 8] + HEX_BYTE[code & 255];
-			})
-		: json;
+	const len = json.length;
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < len; i++) {
+		const code = json.charCodeAt(i);
+		if (code !== 60 && code < 0x7f) continue;
+		if (i > start) out += json.slice(start, i);
+		out += '\\u' + HEX_BYTE[code >>> 8] + HEX_BYTE[code & 255];
+		start = i + 1;
+	}
+	return start === 0 ? json : start < len ? out + json.slice(start) : out;
 }
 
 /**
