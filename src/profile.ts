@@ -157,7 +157,13 @@ export function profileScriptURL(script: URL, profile: string): URL {
 		pos = amp === -1 ? len : amp + 1;
 	}
 	if (profile) parts.push(`profile=${encodeURIComponent(profile)}`);
-	url.search = parts.length ? `?${parts.join('&')}` : '';
+	if (parts.length) {
+		let q = `?${parts[0]}`;
+		for (let i = 1; i < parts.length; i++) q += `&${parts[i]}`;
+		url.search = q;
+	} else {
+		url.search = '';
+	}
 	return url;
 }
 

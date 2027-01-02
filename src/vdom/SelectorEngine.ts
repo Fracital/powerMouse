@@ -550,7 +550,24 @@ class SelectorParser {
 							t = t.slice(1, -1).trim();
 						}
 					}
-					return { kind: 'lang', tags: t.length > 0 ? [t.toLowerCase()] : [] };
+					return {
+						kind: 'lang',
+						tags:
+							t.length > 0
+								? [
+										t === 'en' ||
+										t === 'en-us' ||
+										t === 'en-gb' ||
+										t === 'fr' ||
+										t === 'de' ||
+										t === 'es' ||
+										t === 'ja' ||
+										t === 'zh'
+											? t
+											: t.toLowerCase(),
+									]
+								: [],
+					};
 				}
 				const rawParts = arg.split(',');
 				const tags: string[] = [];
@@ -562,12 +579,28 @@ class SelectorParser {
 							t = t.slice(1, -1).trim();
 						}
 					}
-					if (t.length > 0) tags.push(t.toLowerCase());
+					if (t.length > 0)
+						tags.push(
+							t === 'en' ||
+								t === 'en-us' ||
+								t === 'en-gb' ||
+								t === 'fr' ||
+								t === 'de' ||
+								t === 'es' ||
+								t === 'ja' ||
+								t === 'zh'
+								? t
+								: t.toLowerCase(),
+						);
 				}
 				return { kind: 'lang', tags };
 			}
 			if (name === 'dir') {
-				return { kind: 'dir', value: arg.trim().toLowerCase() };
+				return {
+					kind: 'dir',
+					value:
+						arg === 'ltr' || arg === 'rtl' ? arg : arg.trim().toLowerCase(),
+				};
 			}
 			if (isStandardFuncPseudo(name) || isVendorPseudo(name)) {
 				return { kind: 'unknown', name };
@@ -642,7 +675,17 @@ class SelectorParser {
 		} else if (isIdentStartCode(firstCode) || firstCode === 92) {
 			const rawTag = this.readIdent();
 			compound.rawTag = rawTag;
-			compound.tag = rawTag.toLowerCase();
+			compound.tag =
+				rawTag === 'div' ||
+				rawTag === 'span' ||
+				rawTag === 'a' ||
+				rawTag === 'p' ||
+				rawTag === 'li' ||
+				rawTag === 'img' ||
+				rawTag === 'section' ||
+				rawTag === 'input'
+					? rawTag
+					: rawTag.toLowerCase();
 			matchedAny = true;
 		}
 
