@@ -2452,7 +2452,9 @@ pub fn rewrite_font_family_value<'a>(
         } else {
             let raw = unquote_font_family(trimmed);
             let rb = raw.as_bytes();
-            if rb.len() <= stack_buf.len() && rb.is_ascii() {
+            if !rb.iter().any(|b| b.is_ascii_uppercase()) {
+                font_map.get(raw)
+            } else if rb.len() <= stack_buf.len() && rb.is_ascii() {
                 for (dst, &src) in stack_buf[..rb.len()].iter_mut().zip(rb) {
                     *dst = src.to_ascii_lowercase();
                 }
