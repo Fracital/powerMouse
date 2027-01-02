@@ -46,15 +46,19 @@ const set = (...parts: Uint8Array[]) => tlv(0x31, ...parts);
  * a sign. A parser of the far end refuses any other (dimpl's, OpenSSL's),
  * and with it the certificate and the handshake.
  */
+function withLeadingZero(bytes: Uint8Array): Uint8Array {
+	const out = new Uint8Array(bytes.length + 1);
+	out.set(bytes, 1);
+	return out;
+}
 function integer(bytes: Uint8Array): Uint8Array {
 	let at = 0;
 	while (at < bytes.length - 1 && bytes[at] === 0 && !(bytes[at + 1] & 0x80))
 		at++;
 	const value = bytes.subarray(at);
-	return tlv(0x02, value[0] & 0x80 ? new Uint8Array([0, ...value]) : value);
+	return tlv(0x02, value[0] & 0x80 ? withLeadingZero(value) : value);
 }
-const bitString = (bytes: Uint8Array) =>
-	tlv(0x03, new Uint8Array([0, ...bytes]));
+const bitString = (bytes: Uint8Array) => tlv(0x03, withLeadingZero(bytes));
 const utf8 = (text: string) => tlv(0x0c, new TextEncoder().encode(text));
 const explicit = (n: number, inner: Uint8Array) => tlv(0xa0 | n, inner);
 const nul = new Uint8Array([0x05, 0x00]);
