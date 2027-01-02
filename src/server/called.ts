@@ -395,7 +395,9 @@ const callPageHTML = (
 			const body = response;
 			response = null;
 			const type = body.headers.get('content-type') || '';
-			const charset = (/;\\s*charset=["']?([^;"'\\s]+)/i.exec(type) || [])[1] || 'utf-8';
+			const semi = type.indexOf(';');
+			const charsetMatch = semi >= 0 ? /;\\s*charset=["']?([^;"'\\s]+)/i.exec(type) : null;
+			const charset = (charsetMatch && charsetMatch[1]) || 'utf-8';
 			let decoder;
 			try {
 				decoder = new TextDecoder(charset);
@@ -404,7 +406,6 @@ const callPageHTML = (
 			}
 			let markup;
 			let jsonText, prettyText;
-			const semi = type.indexOf(';');
 			const head = semi < 0 ? type : type.slice(0, semi);
 			let mime: string;
 			switch (head) {
