@@ -137,6 +137,21 @@ const bytes = (value: ArrayBuffer | Uint8Array): Uint8Array =>
 	value instanceof Uint8Array ? value : new Uint8Array(value);
 
 const encoder = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
+function encodeAsciiOrUtf8(text: string): Uint8Array<ArrayBuffer> {
+	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return encoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return encoder.encode(text);
+}
 const PRF_PREFIX = encoder.encode('WebAuthn PRF\0');
 
 const B64_URL_RE = /[+/]|=+$/g;
@@ -175,7 +190,7 @@ const sha256 = async (value: Uint8Array | string): Promise<Uint8Array> =>
 		await crypto.subtle.digest(
 			'SHA-256',
 			(typeof value === 'string'
-				? encoder.encode(value)
+				? encodeAsciiOrUtf8(value)
 				: value) as BufferSource,
 		),
 	);
@@ -345,7 +360,7 @@ function clientData(
 	if (dice[0] < 51)
 		json +=
 			',"other_keys_can_be_added_here":"do not compare clientDataJSON against a template. See https://goo.gl/yabPex"';
-	return encoder.encode(`${json}}`);
+	return encodeAsciiOrUtf8(`${json}}`);
 }
 
 const UP = 0x01;

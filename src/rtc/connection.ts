@@ -84,6 +84,7 @@ import { TurnAllocation } from './turn';
 import { MIN_BITRATE, VideoReceiver, VideoSender } from './video';
 import { wasiImports } from './wasi';
 
+const UFRAG_RE = / ufrag \S+/;
 const EMPTY_PAUSED = new Set<string>();
 
 let audioDbLut: Float64Array | undefined;
@@ -3015,11 +3016,41 @@ export class Connection {
 	 * them with the new credentials. A candidate given again is ignored.
 	 */
 	#keepRemotes() {
-		for (const line of this.#remoteLines.values())
+		for (const line of this.#remoteLines.values()) {
+			let candidate = line;
+			const idx = line.indexOf(' ufrag ');
+			if (idx !== -1) {
+				const len = line.length;
+				let end = idx + 7;
+				let fallback = false;
+				while (end < len) {
+					const c = line.charCodeAt(end);
+					if (c >= 128) {
+						fallback = true;
+						break;
+					}
+					if (
+						c === 32 ||
+						c === 9 ||
+						c === 10 ||
+						c === 13 ||
+						c === 12 ||
+						c === 11
+					) {
+						break;
+					}
+					end++;
+				}
+				candidate =
+					fallback || end === idx + 7
+						? line.replace(UFRAG_RE, '')
+						: line.slice(0, idx) + line.slice(end);
+			}
 			this.#control({
 				op: 'remote_candidate',
-				candidate: line.replace(/ ufrag \S+/, ''),
+				candidate,
 			});
+		}
 	}
 
 	/** a remote candidate at a name: another document's, reached over the bridge */

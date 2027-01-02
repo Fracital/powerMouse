@@ -604,7 +604,6 @@ FORM_URLENCODED_SAFE[0x5f] = 1; // _
 const FORM_URLENCODED_PCT = new Array<string>(256);
 for (let i = 0; i < 256; i++)
 	FORM_URLENCODED_PCT[i] = `%${i.toString(16).toUpperCase().padStart(2, '0')}`;
-const formUrlEncodedEncoder = new TextEncoder();
 
 function encodeFormComponent(str: string): string {
 	const len = str.length;
@@ -625,18 +624,32 @@ function encodeFormComponent(str: string): string {
 			continue;
 		}
 		// Match URLSearchParams lone-surrogate replacement and UTF-8 percent-encoding.
-		let end = i + 1;
-		while (end < len) {
-			const next = str.charCodeAt(end);
-			if (next < 128) break;
-			end++;
+		if (code < 0x800) {
+			out +=
+				FORM_URLENCODED_PCT[0xc0 | (code >> 6)]! +
+				FORM_URLENCODED_PCT[0x80 | (code & 0x3f)]!;
+		} else if (code >= 0xd800 && code <= 0xdbff) {
+			const low = i + 1 < len ? str.charCodeAt(i + 1) : 0;
+			if (low >= 0xdc00 && low <= 0xdfff) {
+				const cp = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+				out +=
+					FORM_URLENCODED_PCT[0xf0 | (cp >> 18)]! +
+					FORM_URLENCODED_PCT[0x80 | ((cp >> 12) & 0x3f)]! +
+					FORM_URLENCODED_PCT[0x80 | ((cp >> 6) & 0x3f)]! +
+					FORM_URLENCODED_PCT[0x80 | (cp & 0x3f)]!;
+				i++;
+			} else {
+				out += '%EF%BF%BD';
+			}
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			out += '%EF%BF%BD';
+		} else {
+			out +=
+				FORM_URLENCODED_PCT[0xe0 | (code >> 12)]! +
+				FORM_URLENCODED_PCT[0x80 | ((code >> 6) & 0x3f)]! +
+				FORM_URLENCODED_PCT[0x80 | (code & 0x3f)]!;
 		}
-		const bytes = formUrlEncodedEncoder.encode(str.slice(i, end));
-		for (let j = 0; j < bytes.length; j++) {
-			out += FORM_URLENCODED_PCT[bytes[j]!]!;
-		}
-		start = end;
-		i = end - 1;
+		start = i + 1;
 	}
 	if (start === 0) return str;
 	return start < len ? out + str.slice(start) : out;

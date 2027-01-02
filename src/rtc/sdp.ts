@@ -1,3 +1,21 @@
+const UFRAG_RE = / ufrag \S+/;
+function stripCandidateUfrag(candidate: string): string {
+	const idx = candidate.indexOf(' ufrag ');
+	if (idx === -1) return candidate;
+	const len = candidate.length;
+	let end = idx + 7;
+	while (end < len) {
+		const c = candidate.charCodeAt(end);
+		if (c >= 128) return candidate.replace(UFRAG_RE, '');
+		if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
+			break;
+		}
+		end++;
+	}
+	if (end === idx + 7) return candidate.replace(UFRAG_RE, '');
+	return candidate.slice(0, idx) + candidate.slice(end);
+}
+
 // SDP as the page reads it (docs/webrtc-over-wisp.md, section 6): the
 // stack negotiates and writes its own SDP, and what the page gets is that
 // state rendered in Chrome's shape, line for line, with the identifiers the
@@ -431,7 +449,7 @@ export function renderChrome(
 		if (media.kind !== 'application') lines.push('a=rtcp:9 IN IP4 0.0.0.0');
 		// a candidate in a description carries no ufrag: the section's is its
 		for (const candidate of options.candidates)
-			lines.push(`a=${candidate.replace(/ ufrag \S+/, '')}`);
+			lines.push(`a=${stripCandidateUfrag(candidate)}`);
 		const own = (name: string) =>
 			first(media.attributes, name) ?? first(parsed.session, name);
 		lines.push(`a=ice-ufrag:${own('ice-ufrag') ?? options.ufrag}`);

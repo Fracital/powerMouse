@@ -59,13 +59,37 @@ const escapeQueryText = (text: string): string => {
 	}
 	return last === 0 ? text : out + text.slice(last);
 };
-const PCT_HEX_RE = /%([0-9A-Fa-f]{2})/g;
-const hexNib = (c: number): number =>
-	c >= 48 && c <= 57 ? c - 48 : (c |= 32) >= 97 && c <= 102 ? c - 87 : 0;
-const decodePct = (_: string, hex: string): string =>
-	String.fromCharCode(
-		(hexNib(hex.charCodeAt(0)) << 4) | hexNib(hex.charCodeAt(1)),
-	);
+function decodePctEncoded(encoded: string): string {
+	let pct = encoded.indexOf('%');
+	if (pct === -1) return encoded;
+	const len = encoded.length;
+	let out = '';
+	let last = 0;
+	while (pct !== -1 && pct + 2 < len) {
+		const c1 = encoded.charCodeAt(pct + 1);
+		const c2 = encoded.charCodeAt(pct + 2);
+		const h1 =
+			c1 >= 48 && c1 <= 57
+				? c1 - 48
+				: (c1 | 32) >= 97 && (c1 | 32) <= 102
+					? (c1 | 32) - 87
+					: -1;
+		const h2 =
+			c2 >= 48 && c2 <= 57
+				? c2 - 48
+				: (c2 | 32) >= 97 && (c2 | 32) <= 102
+					? (c2 | 32) - 87
+					: -1;
+		if (h1 !== -1 && h2 !== -1) {
+			out += encoded.slice(last, pct) + String.fromCharCode((h1 << 4) | h2);
+			last = pct + 3;
+			pct = encoded.indexOf('%', last);
+		} else {
+			pct = encoded.indexOf('%', pct + 1);
+		}
+	}
+	return last === 0 ? encoded : out + encoded.slice(last);
+}
 const HEX_UPPER = '0123456789ABCDEF';
 const PCT_HEX: string[] = Array.from(
 	{ length: 256 },
@@ -149,10 +173,7 @@ export function legacyFormQuery(
 			// `#`, a tab or newline) goes in escaped; the rest come back
 			// percent-encoded or as they are, and are read back as bytes
 			const encoded = encoder.encode(escapeQueryText(text), true);
-			bytes =
-				encoded.indexOf('%') === -1
-					? encoded
-					: encoded.replace(PCT_HEX_RE, decodePct);
+			bytes = decodePctEncoded(encoded);
 		}
 		let out = '';
 		for (let i = 0; i < bytes.length; i++) {
