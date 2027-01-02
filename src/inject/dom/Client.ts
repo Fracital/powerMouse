@@ -50,7 +50,6 @@ import type { RewriterLib } from '../../rewriterLight';
 import {
 	ownDocumentOrigin,
 	parseRoutedURL,
-	ROUTE_PROTOCOLS,
 	unwrapRoute,
 } from '../../routeURL';
 import {
@@ -3192,7 +3191,13 @@ export default class DocumentClient extends Client {
 				false,
 				this.nestedRoute,
 			);
-		if (context === null || !ROUTE_PROTOCOLS.includes(resource.url.protocol))
+		const resourceProtocol = resource.url.protocol;
+		if (
+			context === null ||
+			(resourceProtocol !== 'https:' &&
+				resourceProtocol !== 'http:' &&
+				resourceProtocol !== 'file:')
+		)
 			return plain();
 		// a URL that is a route already is the real URL it stands for
 		const target =
@@ -3837,7 +3842,12 @@ export default class DocumentClient extends Client {
 		const prefix = this.#routePrefix(this.originOf(own));
 		if (typeof named === 'string')
 			return new StompURL(named, this.codec, prefix);
-		if (ROUTE_PROTOCOLS.includes(own.protocol)) {
+		const ownProtocol = own.protocol;
+		if (
+			ownProtocol === 'https:' ||
+			ownProtocol === 'http:' ||
+			ownProtocol === 'file:'
+		) {
 			if (!location.startsWith(prefix)) {
 				const owner = this.#calledOwner(location);
 				if (owner) return owner.url;
@@ -4105,8 +4115,11 @@ export default class DocumentClient extends Client {
 		if (typeof named === 'string') {
 			const base = this.baseURI;
 			const prefix = this.#routePrefix(base.origin);
+			const baseProtocol = base.protocol;
 			if (
-				ROUTE_PROTOCOLS.includes(base.protocol) &&
+				(baseProtocol === 'https:' ||
+					baseProtocol === 'http:' ||
+					baseProtocol === 'file:') &&
 				base.href.startsWith(prefix) &&
 				base.href !== this.#documentURL()
 			)
@@ -4119,7 +4132,12 @@ export default class DocumentClient extends Client {
 		}
 		const base = this.baseURI;
 		const prefix = this.#routePrefix(base.origin);
-		if (ROUTE_PROTOCOLS.includes(base.protocol)) {
+		const baseProtocol = base.protocol;
+		if (
+			baseProtocol === 'https:' ||
+			baseProtocol === 'http:' ||
+			baseProtocol === 'file:'
+		) {
 			// an about:blank document's base is its creator's address as the
 			// browser has it, which for a dialed document is its call page
 			// (docs/dialing.md), no route: the creator's base is the page's.
@@ -4857,7 +4875,12 @@ export default class DocumentClient extends Client {
 				try {
 					const docURL = this.url;
 					const url = new URL(href, docURL.toString());
-					if (ROUTE_PROTOCOLS.includes(url.protocol)) {
+					const urlProtocol = url.protocol;
+					if (
+						urlProtocol === 'https:' ||
+						urlProtocol === 'http:' ||
+						urlProtocol === 'file:'
+					) {
 						const refused = this.baseRefused(url, element);
 						if (!refused) base = StompURL.from(url, docURL);
 						// where in the markup its violation names (a deferred part,

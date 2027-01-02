@@ -217,7 +217,9 @@ export async function serveExtension(
 		return answer(405, 'An extension serves its files to GET only.');
 	let decoded: string;
 	try {
-		decoded = decodeURIComponent(url.pathname);
+		decoded = url.pathname.includes('%')
+			? decodeURIComponent(url.pathname)
+			: url.pathname;
 	} catch {
 		return answer(404, 'Malformed extension path.');
 	}

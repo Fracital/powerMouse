@@ -5,7 +5,7 @@
 // natives it took when it applied, before any page script ran, and hands
 // them over; this file's top level reads no global.
 import { isXMLDocumentMime, routeHTML } from '../../rewriteHTML';
-import { proxyBlobURL, ROUTE_PROTOCOLS, routeXHR } from '../../routeURL';
+import { proxyBlobURL, routeXHR } from '../../routeURL';
 import type StompURL from '../../StompURL';
 import MixedContentModule from '../modules/MixedContent';
 import { usePrototype } from '../modules/Proxy';
@@ -336,7 +336,13 @@ export function objectLoads({
 		// a blob: of the page's is copied like a fetched resource: as it is
 		// it would show a document of the proxy's origin, unrewritten
 		const fromBlob = resource.url.protocol === 'blob:';
-		if (!fromBlob && !ROUTE_PROTOCOLS.includes(resource.url.protocol)) {
+		const protocol = resource.url.protocol;
+		if (
+			!fromBlob &&
+			protocol !== 'https:' &&
+			protocol !== 'http:' &&
+			protocol !== 'file:'
+		) {
 			// data: and the like: as routeHTML leaves them
 			element.setAttribute(
 				attribute,

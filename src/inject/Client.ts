@@ -35,7 +35,6 @@ import {
 	parseRoutedURL,
 	proxyOrigins,
 	rewriterLibJS,
-	ROUTE_PROTOCOLS,
 } from '../routeURL';
 import StompURL from '../StompURL';
 import {
@@ -691,10 +690,11 @@ export default class Client {
 		// a document the page made, an inline document the worker served, or a
 		// document opened by a dialed document: its URL is named (with the live
 		// fragment)
+		const protocol = location.protocol;
 		const named =
 			this.namedBase ??
 			(this.isDOM &&
-			ROUTE_PROTOCOLS.includes(location.protocol) &&
+			(protocol === 'https:' || protocol === 'http:' || protocol === 'file:') &&
 			!location.href.startsWith(prefix)
 				? this.calledBase(location.href)
 				: undefined);
@@ -715,7 +715,11 @@ export default class Client {
 			named.startsWith('file:')
 		)
 			return parseRoutedURL(named, this.codec, prefix).url;
-		if (ROUTE_PROTOCOLS.includes(location.protocol)) {
+		if (
+			protocol === 'https:' ||
+			protocol === 'http:' ||
+			protocol === 'file:'
+		) {
 			// a link's route (src/visited.ts) is this document's address only
 			// while its history entry is being made (the History module): the
 			// page reads the URL it stands for

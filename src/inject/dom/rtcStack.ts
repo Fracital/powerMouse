@@ -954,7 +954,11 @@ export default class WebRTCStack {
 				: receive
 					? 'recvonly'
 					: 'inactive';
-		const DIRECTIONS = ['sendrecv', 'sendonly', 'recvonly', 'inactive'];
+		const isDirection = (value: string): value is Direction =>
+			value === 'sendrecv' ||
+			value === 'sendonly' ||
+			value === 'recvonly' ||
+			value === 'inactive';
 
 		/** a transceiver, with its sender and its receiver */
 		interface MediaSlot {
@@ -1116,7 +1120,7 @@ export default class WebRTCStack {
 						`${SET_DIRECTION}Invalid RTCRtpTransceiverDirection.`,
 					);
 				// any other word: the browser warns and leaves it
-				if (!DIRECTIONS.includes(direction) || direction === slot.direction)
+				if (!isDirection(direction) || direction === slot.direction)
 					return;
 				setDirection(slot, direction as Direction);
 				negotiate(slot.pc);
@@ -3627,7 +3631,7 @@ export default class WebRTCStack {
 				if (isObject(init)) {
 					if (init.direction !== undefined) {
 						const word = String(init.direction);
-						if (!DIRECTIONS.includes(word))
+						if (!isDirection(word))
 							throw new RealmTypeError(
 								method(
 									'addTransceiver',

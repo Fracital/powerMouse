@@ -13,7 +13,7 @@
 // frame's navigation).
 import type { NavigationHintMessage } from '../../transport/messages';
 import type DocumentClient from './Client';
-import { SAME_FRAME } from './links';
+import { isSameFrame } from './links';
 import { initialBlank } from './modules/Context';
 
 type Facts = NonNullable<NavigationHintMessage['coop']>;
@@ -96,8 +96,7 @@ export function openerFacts(
 			'';
 		opening =
 			modifier ||
-			(!SAME_FRAME.includes(rawName.toLowerCase()) &&
-				!client.hasFrameNamed(rawName)) ||
+			(!isSameFrame(rawName) && !client.hasFrameNamed(rawName)) ||
 			undefined;
 	}
 	if (opening) return creatorFacts(client);

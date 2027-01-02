@@ -267,6 +267,8 @@ export const BLOB_COPIES = [
 	'connect-src',
 ];
 
+export const BLOB_COPY_SET: ReadonlySet<string> = new Set(BLOB_COPIES);
+
 /** the schemes whose URLs name no host: the browser judges their sources as written */
 export const LOCAL = /^(data|blob|filesystem|mediastream):$/i;
 export function isLocalScheme(value: string): boolean {
@@ -333,7 +335,7 @@ export function browserSources(
 	// which no worker sees): the browser lets them through wherever the page
 	// lets any load through, and the inject refuses the page's own blob:
 	// loads that its policy refuses
-	const mayAddBlob = directive !== undefined && BLOB_COPIES.includes(directive);
+	const mayAddBlob = directive !== undefined && BLOB_COPY_SET.has(directive);
 	let addBlob = false;
 	for (let i = 0; i < sources.length; i++) {
 		const lower = sources[i].toLowerCase();

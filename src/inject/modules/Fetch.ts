@@ -1,9 +1,4 @@
-import {
-	ROUTE_PROTOCOLS,
-	routeBinary,
-	routeRefused,
-	routeXHR,
-} from '../../routeURL';
+import { routeBinary, routeRefused, routeXHR } from '../../routeURL';
 import StompURL, { urlLike } from '../../StompURL';
 import { fastCanonicalOrigin } from '../../urlShape';
 import {
@@ -982,7 +977,12 @@ export default class FetchModule extends Module<Client> {
 				// as the browser fails it, with its own TypeError
 				if (requestRefused(client, 'connect-src', url, 2))
 					return await fetch(routeRefused(new StompURL(url, client.url)));
-				if (!ROUTE_PROTOCOLS.includes(url.protocol)) {
+				const protocol = url.protocol;
+				if (
+					protocol !== 'https:' &&
+					protocol !== 'http:' &&
+					protocol !== 'file:'
+				) {
 					// a page-origin blob: URL is fetched as the browser's (another
 					// site's, as no URL: src/inject/modules/ObjectURL.ts)
 					const browserURL = routeXHR(new StompURL(url, client.url));

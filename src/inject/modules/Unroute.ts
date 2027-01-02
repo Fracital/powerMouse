@@ -5,7 +5,6 @@ import {
 	linkRouteURL,
 	pageBlobURL,
 	parseRoutedURL,
-	ROUTE_PROTOCOLS,
 } from '../../routeURL';
 import { workerErrorKey } from '../../transport/messages';
 import { beforeFragment, fragmentOf } from '../../urlShape';
@@ -866,8 +865,11 @@ export default class UnrouteModule extends Module<Client> {
 		)
 			return false;
 		const real = parsed.url.url;
+		const realProtocol = real.protocol;
 		if (
-			!ROUTE_PROTOCOLS.includes(real.protocol) ||
+			(realProtocol !== 'https:' &&
+				realProtocol !== 'http:' &&
+				realProtocol !== 'file:') ||
 			(real.origin === client.url.url.origin && !this.opaqueLoad?.(routed))
 		)
 			return false;

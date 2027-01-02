@@ -332,7 +332,7 @@ export async function forgetProfile(
 		for await (const name of root.keys()) {
 			let decoded = name;
 			try {
-				decoded = decodeURIComponent(name);
+				decoded = name.includes('%') ? decodeURIComponent(name) : name;
 			} catch (error) {
 				// not one of the Partition module's names
 			}

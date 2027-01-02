@@ -584,7 +584,9 @@ async function worldModuleResponse(
 	const loaded = registry.get(id);
 	let path = '';
 	try {
-		path = stripLeadingSlashes(decodeURIComponent(file));
+		path = stripLeadingSlashes(
+			file.includes('%') ? decodeURIComponent(file) : file,
+		);
 	} catch (error) {
 		// a malformed path is no file of the extension's
 	}
