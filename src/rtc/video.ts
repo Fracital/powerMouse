@@ -104,8 +104,12 @@ export function colourBytes(space: VideoColorSpaceInit | undefined): number {
 /** the extension's four bytes as a color space, null for none */
 export function colourSpace(bytes: number): VideoColorSpaceInit | null {
 	if (!bytes) return null;
-	const name = (table: Record<string, number>, code: number) =>
-		Object.keys(table).find((key) => table[key] === code) ?? null;
+	const name = (table: Record<string, number>, code: number) => {
+		for (const key in table) {
+			if (table[key] === code) return key;
+		}
+		return null;
+	};
 	const range = (bytes >>> 4) & 3;
 	return {
 		primaries: name(PRIMARIES, bytes >>> 24) as VideoColorPrimaries | null,

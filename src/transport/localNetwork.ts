@@ -273,7 +273,12 @@ export function getHolyWispRuntimeCandidates(
 		}
 	}
 
-	return Array.from(new Set(out));
+	const unique: string[] = [];
+	for (let i = 0; i < out.length; i++) {
+		const p = out[i];
+		if (unique.indexOf(p) === -1) unique.push(p);
+	}
+	return unique;
 }
 
 function defaultReadFile(filePath: string): string | null {

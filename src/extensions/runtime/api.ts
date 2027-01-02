@@ -1680,17 +1680,16 @@ export function webRequestApi(ctx: Context) {
 						{ urls?: string[]; types?: string[]; tabId?: number } | undefined,
 						string[] | undefined,
 					];
-					listeners.push({
+					const entry: Record<string, unknown> = {
 						extensionId: ctx.ext.id,
 						event: name,
 						urls: filter?.urls ?? [],
-						...(filter?.types ? { types: filter.types } : {}),
-						...(typeof filter?.tabId === 'number'
-							? { tabId: filter.tabId }
-							: {}),
-						blocking: !!extra?.includes('blocking'),
-						extra: extra ?? [],
-					});
+					};
+					if (filter?.types) entry.types = filter.types;
+					if (typeof filter?.tabId === 'number') entry.tabId = filter.tabId;
+					entry.blocking = !!extra?.includes('blocking');
+					entry.extra = extra ?? [];
+					listeners.push(entry);
 				}
 			}
 			ctx
