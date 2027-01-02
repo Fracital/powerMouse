@@ -541,7 +541,12 @@ export class CookiesModule extends Module<DocumentClient> {
 			{
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify([client.url.toString(), this.#context]),
+				body:
+					typeof this.#context === 'string' &&
+					isPlainJsonString(client.url.toString()) &&
+					isPlainJsonString(this.#context)
+						? `["${client.url.toString()}","${this.#context}"]`
+						: JSON.stringify([client.url.toString(), this.#context]),
 			},
 		);
 		if (!response.ok)

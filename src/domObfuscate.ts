@@ -808,56 +808,49 @@ export function deobfuscateClassList(value: string, key: string): string {
 	return out;
 }
 
-function isKnownFrameworkAttr(lower: string): boolean {
-	switch (lower) {
-		case 'jsname':
-		case 'jscontroller':
-		case 'jsaction':
-		case 'jsmodel':
-		case 'jsdata':
-		case 'jslog':
-		case 'jsshadow':
-		case 'jsslot':
-		case 'jsowner':
-		case 'testid':
-		case 'test-id':
-		case 'qa-id':
-		case 'ad-slot':
-		case 'ad-unit':
-		case 'ad-client':
-			return true;
-		default:
-			return false;
-	}
-}
-
 function isFrameworkAttr(lower: string): boolean {
 	if (lower.length < 3) return false;
-	const c0 = lower.charCodeAt(0);
-	switch (c0) {
+	switch (lower.charCodeAt(0)) {
+		case 106: // j
+			switch (lower) {
+				case 'jsname':
+				case 'jscontroller':
+				case 'jsaction':
+				case 'jsmodel':
+				case 'jsdata':
+				case 'jslog':
+				case 'jsshadow':
+				case 'jsslot':
+				case 'jsowner':
+					return true;
+				default:
+					return false;
+			}
 		case 121: // y
-			return (
-				isKnownFrameworkAttr(lower) ||
-				lower.startsWith('yt-') ||
-				lower.startsWith('ytd-')
-			);
+			return lower.startsWith('yt-') || lower.startsWith('ytd-');
 		case 116: // t
-			return isKnownFrameworkAttr(lower) || lower.startsWith('tp-yt-');
+			return (
+				lower === 'testid' ||
+				lower === 'test-id' ||
+				lower.startsWith('tp-yt-')
+			);
 		case 110: // n
-			return isKnownFrameworkAttr(lower) || lower.startsWith('ng-');
+			return lower.startsWith('ng-');
 		case 95: // _
 			return (
-				isKnownFrameworkAttr(lower) ||
-				lower.startsWith('_ngcontent-') ||
-				lower.startsWith('_nghost-')
+				lower.startsWith('_ngcontent-') || lower.startsWith('_nghost-')
 			);
 		case 115: // s
-			return isKnownFrameworkAttr(lower) || lower.startsWith('svelte-');
+			return lower.startsWith('svelte-');
 		case 97: // a
-			return isKnownFrameworkAttr(lower) || lower.startsWith('astro-');
-		case 106: // j
+			return (
+				lower === 'ad-slot' ||
+				lower === 'ad-unit' ||
+				lower === 'ad-client' ||
+				lower.startsWith('astro-')
+			);
 		case 113: // q
-			return isKnownFrameworkAttr(lower);
+			return lower === 'qa-id';
 		default:
 			return false;
 	}
