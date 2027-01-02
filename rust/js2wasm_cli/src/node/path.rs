@@ -239,15 +239,20 @@ pub fn parse(p: &str) -> JsVal {
 }
 
 pub fn format(obj: &JsVal) -> String {
-	let dir = obj.get("dir").as_str_lossy();
-	let root = obj.get("root").as_str_lossy();
-	let base = obj.get("base").as_str_lossy();
-	let name = obj.get("name").as_str_lossy();
-	let ext = obj.get("ext").as_str_lossy();
-	let use_base = !matches!(obj.get("base"), JsVal::Undefined) && !base.is_empty();
+	let dir_v = obj.get("dir");
+	let root_v = obj.get("root");
+	let base_v = obj.get("base");
+	let name_v = obj.get("name");
+	let ext_v = obj.get("ext");
+	let dir = dir_v.borrow_str();
+	let root = root_v.borrow_str();
+	let base = base_v.borrow_str();
+	let name = name_v.borrow_str();
+	let ext = ext_v.borrow_str();
+	let use_base = !matches!(base_v, JsVal::Undefined) && !base.is_empty();
 	let base_len = if use_base { base.len() } else { name.len() + ext.len() };
-	let has_dir = !matches!(obj.get("dir"), JsVal::Undefined) && !dir.is_empty();
-	let has_root = !matches!(obj.get("root"), JsVal::Undefined) && !root.is_empty();
+	let has_dir = !matches!(dir_v, JsVal::Undefined) && !dir.is_empty();
+	let has_root = !matches!(root_v, JsVal::Undefined) && !root.is_empty();
 	let mut out = String::with_capacity(
 		base_len + if has_dir { dir.len() + 1 } else if has_root { root.len() } else { 0 },
 	);
@@ -279,39 +284,39 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Str(resolve(&parts)))
 		}
 		"normalize" => {
-			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let p = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Str(normalize(&p)))
 		}
 		"basename" => {
-			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let ext = args.get(1).map(JsVal::as_str_lossy);
+			let p = args.first().map(JsVal::borrow_str).unwrap_or_default();
+			let ext = args.get(1).map(JsVal::borrow_str);
 			Ok(JsVal::Str(basename(&p, ext.as_deref())))
 		}
 		"dirname" => {
-			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let p = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Str(dirname(&p)))
 		}
 		"extname" => {
-			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let p = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Str(extname(&p)))
 		}
 		"isAbsolute" => {
-			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let p = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Bool(is_absolute(&p)))
 		}
 		"relative" => {
-			let from = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let to = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
+			let from = args.first().map(JsVal::borrow_str).unwrap_or_default();
+			let to = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Str(relative(&from, &to)))
 		}
 		"parse" => {
-			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let p = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			Ok(parse(&p))
 		}
-		"format" => {
-			let obj = args.first().cloned().unwrap_or(JsVal::Undefined);
-			Ok(JsVal::Str(format(&obj)))
-		}
+		"format" => match args.first() {
+			Some(obj) => Ok(JsVal::Str(format(obj))),
+			None => Ok(JsVal::Str(format(&JsVal::Undefined))),
+		},
 		"sep" => Ok(JsVal::Str(sep().to_owned())),
 		"delimiter" => Ok(JsVal::Str(delimiter().to_owned())),
 		other => Err(super::method_not_a_function("path", other)),

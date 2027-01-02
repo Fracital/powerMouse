@@ -151,47 +151,47 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"create" => Ok(JsVal::Number(create_emitter() as f64)),
 		"on" | "addListener" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let ev = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
+			let ev = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
 			let lid = args.get(2).map(JsVal::as_i64).unwrap_or(0) as u64;
 			add_listener(id, &ev, lid, false);
 			Ok(JsVal::Undefined)
 		}
 		"once" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let ev = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
+			let ev = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
 			let lid = args.get(2).map(JsVal::as_i64).unwrap_or(0) as u64;
 			add_listener(id, &ev, lid, true);
 			Ok(JsVal::Undefined)
 		}
 		"prependListener" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let ev = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
+			let ev = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
 			let lid = args.get(2).map(JsVal::as_i64).unwrap_or(0) as u64;
 			prepend_listener(id, &ev, lid, false);
 			Ok(JsVal::Undefined)
 		}
 		"off" | "removeListener" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let ev = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
+			let ev = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
 			let lid = args.get(2).map(JsVal::as_i64).unwrap_or(0) as u64;
 			Ok(JsVal::Bool(remove_listener(id, &ev, lid)))
 		}
 		"emit" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let ev = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
+			let ev = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
 			let fired = emit(id, &ev, args.get(2))?;
 			Ok(JsVal::Bool(!fired.is_empty()))
 		}
 		"listeners" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let ev = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
+			let ev = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Array(
 				listeners(id, &ev).into_iter().map(|n| JsVal::Number(n as f64)).collect(),
 			))
 		}
 		"listenerCount" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let ev = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
+			let ev = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
 			Ok(JsVal::Number(listener_count(id, &ev) as f64))
 		}
 		"eventNames" => {
@@ -202,7 +202,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"removeAllListeners" => {
 			let id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-			let ev = args.get(1).map(JsVal::as_str_lossy);
+			let ev = args.get(1).map(JsVal::borrow_str);
 			remove_all_listeners(id, ev.as_deref());
 			Ok(JsVal::Undefined)
 		}

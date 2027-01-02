@@ -89,7 +89,7 @@ pub fn parse(input: &str, sep: &str, eq: &str) -> JsVal {
 				arr.push(JsVal::Str(v));
 			}
 			Some(existing) => {
-				let prev = existing.clone();
+				let prev = std::mem::replace(existing, JsVal::Undefined);
 				*existing = JsVal::Array(vec![prev, JsVal::Str(v)]);
 			}
 		}
@@ -104,7 +104,6 @@ pub fn stringify(obj: &JsVal, sep: &str, eq: &str) -> String {
 	let mut out = String::with_capacity(map.len() * 24);
 	let mut first = true;
 	for (k, v) in map {
-		let ek = escape(k);
 		match v {
 			JsVal::Array(items) => {
 				for item in items {
@@ -112,9 +111,9 @@ pub fn stringify(obj: &JsVal, sep: &str, eq: &str) -> String {
 						out.push_str(sep);
 					}
 					first = false;
-					out.push_str(&ek);
+					push_escape(&mut out, k);
 					out.push_str(eq);
-					out.push_str(&escape(&item.as_str_lossy()));
+					push_escape(&mut out, &item.borrow_str());
 				}
 			}
 			_ => {
@@ -122,9 +121,9 @@ pub fn stringify(obj: &JsVal, sep: &str, eq: &str) -> String {
 					out.push_str(sep);
 				}
 				first = false;
-				out.push_str(&ek);
+				push_escape(&mut out, k);
 				out.push_str(eq);
-				out.push_str(&escape(&v.as_str_lossy()));
+				push_escape(&mut out, &v.borrow_str());
 			}
 		}
 	}
@@ -133,19 +132,38 @@ pub fn stringify(obj: &JsVal, sep: &str, eq: &str) -> String {
 
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 	match method {
-		"escape" => Ok(JsVal::Str(escape(&args.first().map(JsVal::as_str_lossy).unwrap_or_default()))),
-		"unescape" => Ok(JsVal::Str(unescape(&args.first().map(JsVal::as_str_lossy).unwrap_or_default()))),
+		"escape" => Ok(JsVal::Str(escape(&args.first().map(JsVal::borrow_str).unwrap_or_default()))),
+		"unescape" => Ok(JsVal::Str(unescape(&args.first().map(JsVal::borrow_str).unwrap_or_default()))),
 		"parse" | "decode" => {
-			let s = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let sep = args.get(1).map(JsVal::as_str_lossy).filter(|x| !x.is_empty()).unwrap_or_else(|| "&".to_owned());
-			let eq = args.get(2).map(JsVal::as_str_lossy).filter(|x| !x.is_empty()).unwrap_or_else(|| "=".to_owned());
+			let s = args.first().map(JsVal::borrow_str).unwrap_or_default();
+			let sep = args
+				.get(1)
+				.map(JsVal::borrow_str)
+				.filter(|x| !x.is_empty())
+				.unwrap_or(std::borrow::Cow::Borrowed("&"));
+			let eq = args
+				.get(2)
+				.map(JsVal::borrow_str)
+				.filter(|x| !x.is_empty())
+				.unwrap_or(std::borrow::Cow::Borrowed("="));
 			Ok(parse(&s, &sep, &eq))
 		}
 		"stringify" | "encode" => {
-			let obj = args.first().cloned().unwrap_or(JsVal::Undefined);
-			let sep = args.get(1).map(JsVal::as_str_lossy).filter(|x| !x.is_empty()).unwrap_or_else(|| "&".to_owned());
-			let eq = args.get(2).map(JsVal::as_str_lossy).filter(|x| !x.is_empty()).unwrap_or_else(|| "=".to_owned());
-			Ok(JsVal::Str(stringify(&obj, &sep, &eq)))
+			let sep = args
+				.get(1)
+				.map(JsVal::borrow_str)
+				.filter(|x| !x.is_empty())
+				.unwrap_or(std::borrow::Cow::Borrowed("&"));
+			let eq = args
+				.get(2)
+				.map(JsVal::borrow_str)
+				.filter(|x| !x.is_empty())
+				.unwrap_or(std::borrow::Cow::Borrowed("="));
+			let s = match args.first() {
+				Some(obj) => stringify(obj, &sep, &eq),
+				None => stringify(&JsVal::Undefined, &sep, &eq),
+			};
+			Ok(JsVal::Str(s))
 		}
 		other => Err(super::method_not_a_function("querystring", other)),
 	}

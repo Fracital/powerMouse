@@ -162,6 +162,28 @@ impl JsVal {
 		}
 	}
 
+	pub fn borrow_str(&self) -> std::borrow::Cow<'_, str> {
+		match self {
+			Self::Undefined => std::borrow::Cow::Borrowed("undefined"),
+			Self::Null => std::borrow::Cow::Borrowed("null"),
+			Self::Bool(true) => std::borrow::Cow::Borrowed("true"),
+			Self::Bool(false) => std::borrow::Cow::Borrowed("false"),
+			Self::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+			Self::Bytes(b) => match std::str::from_utf8(b) {
+				Ok(s) => std::borrow::Cow::Borrowed(s),
+				Err(_) => String::from_utf8_lossy(b),
+			},
+			Self::Object(_) => std::borrow::Cow::Borrowed("[object Object]"),
+			Self::Function { name } if name.is_empty() => {
+				std::borrow::Cow::Borrowed("[Function (anonymous)]")
+			}
+			Self::Error { name, message, .. } if message.is_empty() => {
+				std::borrow::Cow::Borrowed(name.as_str())
+			}
+			_ => std::borrow::Cow::Owned(self.as_str_lossy()),
+		}
+	}
+
 	pub fn as_f64(&self) -> f64 {
 		match self {
 			Self::Undefined => f64::NAN,
