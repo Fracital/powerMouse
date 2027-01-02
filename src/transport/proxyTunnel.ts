@@ -54,8 +54,58 @@ function encodeAsciiOrUtf8(s: string): Uint8Array {
 
 const ignore = () => {};
 const EMPTY_BYTES = new Uint8Array(0);
-const HTTP_STATUS_RE = /^HTTP\/1\.[01]\s+(\d{3})\b/;
 const BAD_HOST_RE = /[\r\n\s]/;
+
+function isJsWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function parseHttpStatusCode(line: string): number {
+	const len = line.length;
+	if (len < 12) return -1;
+	if (
+		line.charCodeAt(0) !== 72 ||
+		line.charCodeAt(1) !== 84 ||
+		line.charCodeAt(2) !== 84 ||
+		line.charCodeAt(3) !== 80 ||
+		line.charCodeAt(4) !== 47 ||
+		line.charCodeAt(5) !== 49 ||
+		line.charCodeAt(6) !== 46
+	)
+		return -1;
+	const minor = line.charCodeAt(7);
+	if (minor !== 48 && minor !== 49) return -1;
+	let i = 8;
+	while (i < len && isJsWs(line.charCodeAt(i))) i++;
+	if (i === 8 || i + 3 > len) return -1;
+	const d0 = line.charCodeAt(i) - 48;
+	const d1 = line.charCodeAt(i + 1) - 48;
+	const d2 = line.charCodeAt(i + 2) - 48;
+	if (d0 < 0 || d0 > 9 || d1 < 0 || d1 > 9 || d2 < 0 || d2 > 9) return -1;
+	if (i + 3 < len) {
+		const next = line.charCodeAt(i + 3);
+		if (
+			(next >= 48 && next <= 57) ||
+			(next >= 65 && next <= 90) ||
+			(next >= 97 && next <= 122) ||
+			next === 95
+		)
+			return -1;
+	}
+	return d0 * 100 + d1 * 10 + d2;
+}
 
 export interface TcpProxyConfig {
 	type: 'socks5' | 'socks4' | 'socks4a' | 'http' | 'https';
@@ -799,9 +849,8 @@ function createHttpConnectHandshake(
 			const headerText = textDecoder.decode(buf.subarray(0, end));
 			const crlf = headerText.indexOf('\r\n');
 			const statusLine = crlf === -1 ? headerText : headerText.slice(0, crlf);
-			const match = HTTP_STATUS_RE.exec(statusLine);
-			if (!match) return { failReason: CLOSE_NET_ERR };
-			const code = Number(match[1]);
+			const code = parseHttpStatusCode(statusLine);
+			if (code < 0) return { failReason: CLOSE_NET_ERR };
 			if (code < 200 || code > 299) {
 				if (code === 403 || code === 407) return { failReason: CLOSE_BLOCKED };
 				if (code === 502 || code === 504)

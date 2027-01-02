@@ -87,7 +87,6 @@ const CHUNK = 64 * 1024;
 const WINDOW = 256 * 1024;
 const EMPTY_TRANSFER: [] = [];
 const ignore = () => {};
-const CODE_RE = /^(?:reset|stop) (\d+)/;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 /** a close's reason as it goes out: at most 1024 bytes of UTF-8, cut at a character */
@@ -176,8 +175,24 @@ const failure = (error: string): [TransportToHost['webtransport'][1], []] => [
 
 /** a WebTransport code a stomp-h3 rejection names ("reset 7", "stop 9"), if any */
 const codeOf = (error: unknown): number | undefined => {
-	const match = CODE_RE.exec(String((error as Error)?.message ?? error));
-	return match ? Number(match[1]) : undefined;
+	const s = String((error as Error)?.message ?? error);
+	const c0 = s.charCodeAt(0);
+	let i: number;
+	if (c0 === 114 && s.startsWith('reset ')) i = 6;
+	else if (c0 === 115 && s.startsWith('stop ')) i = 5;
+	else return undefined;
+	const len = s.length;
+	if (i >= len) return undefined;
+	const start = i;
+	const d0 = s.charCodeAt(i) - 48;
+	if (d0 < 0 || d0 > 9) return undefined;
+	let value = d0;
+	for (i++; i < len; i++) {
+		const d = s.charCodeAt(i) - 48;
+		if (d < 0 || d > 9) break;
+		value = value * 10 + d;
+	}
+	return i - start > 15 ? Number(s.slice(start, i)) : value;
 };
 
 /** what the page's session reads when the transport fails it (src/inject/webTransport.ts carry) */

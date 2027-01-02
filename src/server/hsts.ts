@@ -84,7 +84,25 @@ const isDigitsRange = (text: string, a: number, b: number): boolean => {
 };
 const isAsciiDigits = (value: string): boolean =>
 	isDigitsRange(value, 0, value.length);
-const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
+function isIpv4Dotted(host: string): boolean {
+	const len = host.length;
+	if (len < 7) return false;
+	let dots = 0;
+	let digits = 0;
+	for (let i = 0; i < len; i++) {
+		const c = host.charCodeAt(i);
+		if (c >= 48 && c <= 57) {
+			digits++;
+		} else if (c === 46) {
+			if (digits === 0 || dots === 3) return false;
+			dots++;
+			digits = 0;
+		} else {
+			return false;
+		}
+	}
+	return dots === 3 && digits > 0;
+}
 
 const MAX_HSTS_PARSE_CACHE = 128;
 const hstsParseCache = new Map<string, HstsDirectives | null>();
@@ -236,7 +254,7 @@ const canonical = (host: string) => {
 /** an IP literal (URL.hostname writes every IPv4 form dotted), which Chrome keeps no HSTS for */
 export const ipLiteral = (host: string) => {
 	const c = host.charCodeAt(0);
-	return c === 91 || (c >= 48 && c <= 57 && IPV4_RE.test(host));
+	return c === 91 || (c >= 48 && c <= 57 && isIpv4Dotted(host));
 };
 
 /**

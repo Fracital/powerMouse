@@ -22,8 +22,58 @@ export interface ReadPackage {
 
 const decoder = new TextDecoder();
 const WS_RE = /\s+/g;
-const X_ID_RE = /(?:^|&)id=([a-p]{32})(?:&|$)/;
-const STORE_PATH_ID_RE = /\/([a-p]{32})(?:[/?#]|$)/;
+
+function isIdRange(s: string, start: number): boolean {
+	const end = start + 32;
+	if (end > s.length) return false;
+	for (let i = start; i < end; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 97 || c > 112) return false;
+	}
+	return true;
+}
+
+function findXId(x: string): string | null {
+	const len = x.length;
+	let pos = 0;
+	while (pos < len) {
+		const idx = x.indexOf('id=', pos);
+		if (idx === -1) return null;
+		const start = idx + 3;
+		const end = start + 32;
+		if (
+			(idx === 0 || x.charCodeAt(idx - 1) === 38) &&
+			end <= len &&
+			(end === len || x.charCodeAt(end) === 38) &&
+			isIdRange(x, start)
+		)
+			return x.slice(start, end);
+		pos = start;
+	}
+	return null;
+}
+
+function findStorePathId(pathname: string): string | null {
+	const len = pathname.length;
+	let pos = 0;
+	while (pos < len) {
+		const idx = pathname.indexOf('/', pos);
+		if (idx === -1) return null;
+		const start = idx + 1;
+		const end = start + 32;
+		if (end > len) return null;
+		if (end === len)
+			return isIdRange(pathname, start) ? pathname.slice(start, end) : null;
+		const next = pathname.charCodeAt(end);
+		if (
+			(next === 47 || next === 63 || next === 35) &&
+			isIdRange(pathname, start)
+		)
+			return pathname.slice(start, end);
+		pos = start;
+	}
+	return null;
+}
 
 const decode = (bytes: Uint8Array | undefined) =>
 	bytes ? decoder.decode(bytes) : '';
@@ -216,7 +266,7 @@ export function webStoreId(source: string): string | null {
 	}
 	const x = url.searchParams.get('x');
 	if (x) {
-		const id = X_ID_RE.exec(x)?.[1];
+		const id = findXId(x);
 		if (id) return id;
 	}
 	const host = url.hostname;
@@ -226,7 +276,7 @@ export function webStoreId(source: string): string | null {
 		((host === 'chrome.google.com' || host.endsWith('.chrome.google.com')) &&
 			url.pathname.startsWith('/webstore'))
 	)
-		return STORE_PATH_ID_RE.exec(url.pathname)?.[1] ?? null;
+		return findStorePathId(url.pathname);
 	return null;
 }
 
