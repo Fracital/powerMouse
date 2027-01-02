@@ -1452,7 +1452,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 								resource.url,
 							),
 						);
-					else if (hasRelToken(relAttr, 'modulepreload'))
+					else if (hasRelToken(relAttr.toLowerCase(), 'modulepreload'))
 						placeLoad(
 							element,
 							'href',

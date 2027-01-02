@@ -165,7 +165,7 @@ var oldCmd=Array.isArray(p.cmd)?p.cmd.slice():[];
 p.libLoaded=true;
 p.installedModules=Array.isArray(p.installedModules)?p.installedModules:["gptPreAuction"];
 p.adUnits=p.adUnits||[];
-p.addAdUnits=function(u){if(Array.isArray(u))p.adUnits=p.adUnits.concat(u);else if(u)p.adUnits.push(u);};
+p.addAdUnits=function(u){if(Array.isArray(u)){for(var i=0;i<u.length;i++)p.adUnits.push(u[i]);}else if(u)p.adUnits.push(u);};
 p.removeAdUnit=function(){};
 p.setConfig=function(){};
 p.mergeConfig=function(){};

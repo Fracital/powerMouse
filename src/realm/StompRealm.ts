@@ -4573,6 +4573,9 @@ function parseExportBinding(trimmed: string): [string, string] {
 			trimmed.charCodeAt(asIdx + 2) === 10 ||
 			trimmed.charCodeAt(asIdx + 2) === 13)
 	) {
+		if (trimmed.indexOf('as', asIdx + 2) === -1) {
+			return [trimmed.slice(0, asIdx).trim(), trimmed.slice(asIdx + 2).trim()];
+		}
 		const parts = trimmed.split(EXPORT_AS_RE);
 		const first = parts[0].trim();
 		const second = parts[1] !== undefined ? parts[1].trim() : first;

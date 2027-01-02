@@ -1266,9 +1266,14 @@ export class VirtualURLSearchParams {
 		if (typeof init === 'string') {
 			this.#parseString(init);
 		} else if (init instanceof VirtualURLSearchParams) {
-			for (const [k, v] of init.#entries) {
-				this.#entries.push([k, v]);
+			const src = init.#entries;
+			const n = src.length;
+			const copy: Array<[string, string]> = new Array(n);
+			for (let i = 0; i < n; i++) {
+				const entry = src[i];
+				copy[i] = [entry[0], entry[1]];
 			}
+			this.#entries = copy;
 		} else if (Symbol.iterator in Object(init)) {
 			for (const pair of init as Iterable<string[]>) {
 				const arr = Array.isArray(pair) ? pair : Array.from(pair);
@@ -1445,8 +1450,10 @@ export class VirtualURLSearchParams {
 	}
 
 	*entries(): IterableIterator<[string, string]> {
-		for (const [k, v] of this.#entries) {
-			yield [k, v];
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			yield [entry[0], entry[1]];
 		}
 	}
 
@@ -1470,8 +1477,10 @@ export class VirtualURLSearchParams {
 		) => void,
 		thisArg?: unknown,
 	): void {
-		for (const [k, v] of this.#entries) {
-			callback.call(thisArg, v, k, this);
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			callback.call(thisArg, entry[1], entry[0], this);
 		}
 	}
 
@@ -2204,17 +2213,21 @@ export class VirtualFormData {
 
 	get(name: string): VirtualFormDataEntryValue | null {
 		const target = String(name);
-		for (const [k, v] of this.#entries) {
-			if (k === target) return v;
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			if (entry[0] === target) return entry[1];
 		}
 		return null;
 	}
 
 	getAll(name: string): VirtualFormDataEntryValue[] {
 		const target = String(name);
+		const entries = this.#entries;
 		const result: VirtualFormDataEntryValue[] = [];
-		for (const [k, v] of this.#entries) {
-			if (k === target) result.push(v);
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			if (entry[0] === target) result.push(entry[1]);
 		}
 		return result;
 	}
@@ -2232,15 +2245,17 @@ export class VirtualFormData {
 		const target = String(name);
 		const normalized = normalizeFormDataValue(value, filename);
 		let replaced = false;
+		const entries = this.#entries;
 		const next: Array<[string, VirtualFormDataEntryValue]> = [];
-		for (const [k, v] of this.#entries) {
-			if (k === target) {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			if (entry[0] === target) {
 				if (!replaced) {
 					next.push([target, normalized]);
 					replaced = true;
 				}
 			} else {
-				next.push([k, v]);
+				next.push(entry);
 			}
 		}
 		if (!replaced) {
@@ -2250,8 +2265,10 @@ export class VirtualFormData {
 	}
 
 	*entries(): IterableIterator<[string, VirtualFormDataEntryValue]> {
-		for (const [k, v] of this.#entries) {
-			yield [k, v];
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			yield [entry[0], entry[1]];
 		}
 	}
 
@@ -2275,8 +2292,10 @@ export class VirtualFormData {
 		) => void,
 		thisArg?: unknown,
 	): void {
-		for (const [k, v] of this.#entries) {
-			callback.call(thisArg, v, k, this);
+		const entries = this.#entries;
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			callback.call(thisArg, entry[1], entry[0], this);
 		}
 	}
 
@@ -2343,18 +2362,35 @@ function parseMultipartFormData(
 	const decoder = (formUtf8Decoder ??= new VirtualTextDecoder('utf-8'));
 	const raw = decoder.decode(bytes);
 	const delimiter = `--${boundary}`;
-	const parts = raw.split(delimiter);
+	const delimLen = delimiter.length;
+	const rawLen = raw.length;
 	const form = new VirtualFormData();
 
-	for (let i = 1; i < parts.length; i++) {
-		let part = parts[i];
-		if (part.startsWith('--')) break;
-		if (part.startsWith('\r\n')) part = part.slice(2);
-		if (part.endsWith('\r\n')) part = part.slice(0, -2);
-		const sep = part.indexOf('\r\n\r\n');
-		if (sep === -1) continue;
-		const headerBlock = part.slice(0, sep);
-		const bodyText = part.slice(sep + 4);
+	const firstDelim = raw.indexOf(delimiter);
+	if (firstDelim === -1) return form;
+	let pos = firstDelim + delimLen;
+	while (pos <= rawLen) {
+		const nextDelim = raw.indexOf(delimiter, pos);
+		let pEnd = nextDelim === -1 ? rawLen : nextDelim;
+		if (pEnd - pos >= 2 && raw.charCodeAt(pos) === 45 && raw.charCodeAt(pos + 1) === 45)
+			break;
+		let pStart = pos;
+		if (
+			pEnd - pStart >= 2 &&
+			raw.charCodeAt(pStart) === 13 &&
+			raw.charCodeAt(pStart + 1) === 10
+		)
+			pStart += 2;
+		if (
+			pEnd - pStart >= 2 &&
+			raw.charCodeAt(pEnd - 2) === 13 &&
+			raw.charCodeAt(pEnd - 1) === 10
+		)
+			pEnd -= 2;
+		const sep = raw.indexOf('\r\n\r\n', pStart);
+		if (sep !== -1 && sep < pEnd) {
+			const headerBlock = raw.slice(pStart, sep);
+			const bodyText = raw.slice(sep + 4, pEnd);
 
 		let name: string | null = null;
 		let filename: string | null = null;
@@ -2394,15 +2430,19 @@ function parseMultipartFormData(
 				partContentType = hVal;
 			}
 		}
-		if (name === null) continue;
-		if (filename !== null) {
-			form.append(
-				name,
-				new VirtualFile([bodyText], filename, { type: partContentType }),
-			);
-		} else {
-			form.append(name, bodyText);
+		if (name !== null) {
+			if (filename !== null) {
+				form.append(
+					name,
+					new VirtualFile([bodyText], filename, { type: partContentType }),
+				);
+			} else {
+				form.append(name, bodyText);
+			}
 		}
+		}
+		if (nextDelim === -1) break;
+		pos = nextDelim + delimLen;
 	}
 	return form;
 }

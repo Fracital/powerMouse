@@ -111,7 +111,18 @@ export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 		let list: Visit[] = [];
 		try {
 			const saved: unknown = JSON.parse(raw ?? '[]');
-			if (Array.isArray(saved)) list = saved.filter(isVisit);
+			if (Array.isArray(saved)) {
+				let out: Visit[] | null = null;
+				for (let i = 0; i < saved.length; i++) {
+					const item = saved[i];
+					if (isVisit(item)) {
+						if (out) out.push(item);
+					} else if (!out) {
+						out = saved.slice(0, i) as Visit[];
+					}
+				}
+				list = out ?? (saved as Visit[]);
+			}
 		} catch {
 			// a stored copy that is no list of visits reads as none
 		}

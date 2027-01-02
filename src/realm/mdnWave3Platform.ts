@@ -3225,10 +3225,9 @@ export class VirtualWakeLock {
 	/** Release all active sentinels (for example on virtual visibilitychange). */
 	async releaseAll(): Promise<void> {
 		if (this._active.size === 0) return;
-		const list = Array.from(this._active);
-		for (let i = 0; i < list.length; i++) {
+		for (const sentinel of this._active) {
 			try {
-				await list[i].release();
+				await sentinel.release();
 			} catch {
 				// Ignore sentinel release errors so remaining wake locks are released.
 			}
