@@ -21752,6 +21752,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4028_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4028_4028;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<picture><source srcset=\"//cdn4028.example/a.avif\" type=\"image/avif\"/><img src=\"//cdn4028.example/a.jpg\" alt=\"p4028\"/></picture>",
+			"<var data-m4028=\"&#xD83D;&#xDCBB;&#xE600;&amp;&lt;&gt;&quot;&apos;\" data-n4028=\"\u{0440}\u{29d0}\u{1f389}\"></var>",
+			"<template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootclonable><slot name=\"s4028\"></slot></template>",
+			"<svg><symbol id=\"sym4028\" viewBox=\"0 0 24 24\"><polyline points=\"2,2 12,18 22,2\" stroke=\"gold\"/></symbol></svg>",
+			"<script>const r4028=\"</script><textarea></textarea>\";</script><style>picture{content:\"</style>\"}</style>",
+			"<math><mrow><mi>x</mi><mo>=</mo><mn>4028</mn></mrow></math><title>t4028</title>",
+			"<picture><source srcset=\"open&#x4028",
+			"</picture",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
