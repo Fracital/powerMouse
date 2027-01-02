@@ -22846,6 +22846,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4220_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4220_4220;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4220\" data-z='w' autofocus>",
+			"</div>",
+			"<script>var e='</scr'+'ipt>';try{throw 0}catch(x){}</script>",
+			"<style>.w4220>u::before{content:\"</style>\";top:0}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&copy;&miss;</textarea>",
+			"<!-- c4220 --!> -- >",
+			"<svg><foreignObject><article>4220</article></foreignObject></svg>",
+			"<template shadowrootmode=closed><strong>z</strong></template>",
+			"<table rules=all><tfoot><tr><td>f</td></tr></tfoot></table>",
+			"<p unquoted=w/x==y open>",
+			"&#0;&#x0;&#xDC00;&#x110000;&yen;&invalid;",
+			"<![CDATA[raw<4220>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"tel\" value=\"&quot;t&apos;u&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
