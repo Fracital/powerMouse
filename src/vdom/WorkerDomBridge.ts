@@ -4054,12 +4054,17 @@ function evaluateSingleXPathNodes(
 		}
 
 		for (let p = 0; p < predicates.length; p++) {
-			if (candidates.length === 0) break;
-			const pred = predicates[p];
 			const total = candidates.length;
-			candidates = candidates.filter((node, idx) =>
-				matchXPathPredicate(node, pred, idx, total),
-			);
+			if (total === 0) break;
+			const pred = predicates[p];
+			let write = 0;
+			for (let idx = 0; idx < total; idx++) {
+				const node = candidates[idx];
+				if (matchXPathPredicate(node, pred, idx, total)) {
+					candidates[write++] = node;
+				}
+			}
+			candidates.length = write;
 		}
 		currentNodes = candidates;
 		if (currentNodes.length === 0) break;

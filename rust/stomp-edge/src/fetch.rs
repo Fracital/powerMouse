@@ -574,16 +574,19 @@ impl HttpFetcher {
     }
 
     fn resolve_allowed_addrs(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchError> {
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            let addr = SocketAddr::new(ip, port);
-            if !self.check_egress(&addr) {
-                return Err(FetchError::EgressBlocked(host_err(
-                    "",
-                    host,
-                    " is a blocked address",
-                )));
+        let hb = host.as_bytes();
+        if !hb.is_empty() && (hb[hb.len() - 1].is_ascii_digit() || hb.contains(&b':')) {
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                let addr = SocketAddr::new(ip, port);
+                if !self.check_egress(&addr) {
+                    return Err(FetchError::EgressBlocked(host_err(
+                        "",
+                        host,
+                        " is a blocked address",
+                    )));
+                }
+                return Ok(vec![addr]);
             }
-            return Ok(vec![addr]);
         }
 
         let host_lower = if host.bytes().any(|b| b.is_ascii_uppercase()) {

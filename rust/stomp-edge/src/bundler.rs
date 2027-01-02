@@ -442,8 +442,16 @@ fn origin_of(url: &str) -> Option<(&'static str, std::borrow::Cow<'_, str>, u16)
         .strip_prefix("https://")
         .map(|r| ("https", 443u16, r))
         .or_else(|| url.strip_prefix("http://").map(|r| ("http", 80u16, r)))?;
-    let authority = rest.2.split(['/', '?', '#']).next()?;
-    let hostport = authority.rsplit('@').next()?;
+    let authority_end = rest
+        .2
+        .as_bytes()
+        .iter()
+        .position(|&c| c == b'/' || c == b'?' || c == b'#')
+        .unwrap_or(rest.2.len());
+    let authority = &rest.2[..authority_end];
+    let hostport = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, hp)| hp);
     let (host, port) = if let Some(after_open) = hostport.strip_prefix('[') {
         let end = after_open.find(']')?;
         let h = &after_open[..end];
@@ -576,7 +584,12 @@ fn is_two_label_public_suffix(s: &str) -> bool {
 
 fn registrable_site(host: &str) -> std::borrow::Cow<'_, str> {
     let trimmed = host.trim_end_matches('.');
-    if trimmed.contains(':') || trimmed.parse::<IpAddr>().is_ok() {
+    let tb = trimmed.as_bytes();
+    if tb.contains(&b':')
+        || (!tb.is_empty()
+            && tb[tb.len() - 1].is_ascii_digit()
+            && trimmed.parse::<std::net::Ipv4Addr>().is_ok())
+    {
         return std::borrow::Cow::Borrowed(trimmed);
     }
     if trimmed.starts_with('.') || trimmed.contains("..") {

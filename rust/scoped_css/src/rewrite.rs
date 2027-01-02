@@ -2252,13 +2252,22 @@ pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
         }
         Some(l)
     } else {
-        if trimmed.len() >= 5
-            && trimmed
-                .as_bytes()
-                .windows(4)
-                .any(|w| w.eq_ignore_ascii_case(b"var("))
-        {
-            return None;
+        if trimmed.len() >= 5 {
+            let b = trimmed.as_bytes();
+            let mut i = 3usize;
+            while i < b.len() {
+                let Some(rel) = b[i..].iter().position(|&c| c == b'(') else {
+                    break;
+                };
+                let pos = i + rel;
+                if (b[pos - 3] | 32) == b'v'
+                    && (b[pos - 2] | 32) == b'a'
+                    && (b[pos - 1] | 32) == b'r'
+                {
+                    return None;
+                }
+                i = pos + 1;
+            }
         }
         None
     };
