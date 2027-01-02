@@ -229,20 +229,56 @@ function getAttributeValue(
 }
 
 function escapeAttr(value: string): string {
-	let out = value;
-	if (out.includes('&')) out = out.replace(/&/g, '&amp;');
-	if (out.includes('"')) out = out.replace(/"/g, '&quot;');
-	if (out.includes('<')) out = out.replace(/</g, '&lt;');
-	if (out.includes('>')) out = out.replace(/>/g, '&gt;');
-	return out;
+	const len = value.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (value.charCodeAt(i)) {
+			case 38:
+				rep = '&amp;';
+				break;
+			case 34:
+				rep = '&quot;';
+				break;
+			case 60:
+				rep = '&lt;';
+				break;
+			case 62:
+				rep = '&gt;';
+				break;
+			default:
+				continue;
+		}
+		out += value.slice(last, i) + rep;
+		last = i + 1;
+	}
+	return last === 0 ? value : out + value.slice(last);
 }
 
 function escapeText(value: string): string {
-	let out = value;
-	if (out.includes('&')) out = out.replace(/&/g, '&amp;');
-	if (out.includes('<')) out = out.replace(/</g, '&lt;');
-	if (out.includes('>')) out = out.replace(/>/g, '&gt;');
-	return out;
+	const len = value.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (value.charCodeAt(i)) {
+			case 38:
+				rep = '&amp;';
+				break;
+			case 60:
+				rep = '&lt;';
+				break;
+			case 62:
+				rep = '&gt;';
+				break;
+			default:
+				continue;
+		}
+		out += value.slice(last, i) + rep;
+		last = i + 1;
+	}
+	return last === 0 ? value : out + value.slice(last);
 }
 
 function serializeNodeHTML(node: VirtualNodeAdapter): string {

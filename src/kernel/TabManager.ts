@@ -92,13 +92,34 @@ interface InternalTab {
 }
 
 function escapeHtml(text: string): string {
-	let out = text;
-	if (out.includes('&')) out = out.replace(/&/g, '&amp;');
-	if (out.includes('<')) out = out.replace(/</g, '&lt;');
-	if (out.includes('>')) out = out.replace(/>/g, '&gt;');
-	if (out.includes('"')) out = out.replace(/"/g, '&quot;');
-	if (out.includes("'")) out = out.replace(/'/g, '&#39;');
-	return out;
+	const len = text.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		let rep: string;
+		switch (text.charCodeAt(i)) {
+			case 38:
+				rep = '&amp;';
+				break;
+			case 60:
+				rep = '&lt;';
+				break;
+			case 62:
+				rep = '&gt;';
+				break;
+			case 34:
+				rep = '&quot;';
+				break;
+			case 39:
+				rep = '&#39;';
+				break;
+			default:
+				continue;
+		}
+		out += text.slice(last, i) + rep;
+		last = i + 1;
+	}
+	return last === 0 ? text : out + text.slice(last);
 }
 
 /** Generates the built-in HTML document for stomp://home. */

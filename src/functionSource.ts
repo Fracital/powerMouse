@@ -109,18 +109,46 @@ export function holderStatement(
 		if (!text.includes(candidate)) subs.push(candidate);
 	}
 	if (subs.length < CARRIED.length) return null;
-	let encoded = text;
-	if (encoded.includes('*')) encoded = encoded.replace(/\*/g, subs[0]!);
-	if (encoded.includes('<')) encoded = encoded.replace(/</g, subs[1]!);
-	if (encoded.includes('\n')) encoded = encoded.replace(/\n/g, subs[2]!);
-	if (encoded.includes('\r')) encoded = encoded.replace(/\r/g, subs[3]!);
-	if (encoded.includes('\u2028'))
-		encoded = encoded.replace(/\u2028/g, subs[4]!);
-	if (encoded.includes('\u2029'))
-		encoded = encoded.replace(/\u2029/g, subs[5]!);
+	const s0 = subs[0]!;
+	const s1 = subs[1]!;
+	const s2 = subs[2]!;
+	const s3 = subs[3]!;
+	const s4 = subs[4]!;
+	const s5 = subs[5]!;
+	const tLen = text.length;
+	let encodedOut = '';
+	let last = 0;
+	for (let i = 0; i < tLen; i++) {
+		let rep: string;
+		switch (text.charCodeAt(i)) {
+			case 42:
+				rep = s0;
+				break;
+			case 60:
+				rep = s1;
+				break;
+			case 10:
+				rep = s2;
+				break;
+			case 13:
+				rep = s3;
+				break;
+			case 0x2028:
+				rep = s4;
+				break;
+			case 0x2029:
+				rep = s5;
+				break;
+			default:
+				continue;
+		}
+		encodedOut += text.slice(last, i) + rep;
+		last = i + 1;
+	}
+	const encoded = last === 0 ? text : encodedOut + text.slice(last);
 	// (an optional call of the API where a rewritten script reaches it,
 	// src/helperNames.ts accessExpression; a realm without the inject has none)
-	const subsText = subs[0] + subs[1] + subs[2] + subs[3] + subs[4] + subs[5];
+	const subsText = s0 + s1 + s2 + s3 + s4 + s5;
 	return `${api}?.src(${JSON.stringify(key)},${JSON.stringify(subsText)},${HOLDER_HEAD}${encoded}${HOLDER_TAIL});`;
 }
 
@@ -412,9 +440,31 @@ export const nativeSource = (fn: Function): string =>
 
 function decode(text: string, subs: string | undefined): string {
 	if (subs === undefined) return text;
-	for (let i = 0; i < CARRIED.length; i++)
-		if (text.includes(subs[i]!)) text = text.replaceAll(subs[i]!, CARRIED[i]!);
-	return text;
+	const s0 = subs.charCodeAt(0);
+	const s1 = subs.charCodeAt(1);
+	const s2 = subs.charCodeAt(2);
+	const s3 = subs.charCodeAt(3);
+	const s4 = subs.charCodeAt(4);
+	const s5 = subs.charCodeAt(5);
+	const len = text.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		const c = text.charCodeAt(i);
+		if (c > 31 && c !== 127 && (c < PRIVATE_USE_START || c > PRIVATE_USE_END))
+			continue;
+		let rep: string;
+		if (c === s0) rep = '*';
+		else if (c === s1) rep = '<';
+		else if (c === s2) rep = '\n';
+		else if (c === s3) rep = '\r';
+		else if (c === s4) rep = '\u2028';
+		else if (c === s5) rep = '\u2029';
+		else continue;
+		out += text.slice(last, i) + rep;
+		last = i + 1;
+	}
+	return last === 0 ? text : out + text.slice(last);
 }
 
 const MARK = /\/\*([0-9a-z]+)\.([0-9a-z]+)\.([0-9a-z]+)\*\//y;
