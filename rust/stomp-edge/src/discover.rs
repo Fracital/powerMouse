@@ -1037,8 +1037,12 @@ pub fn discover_html_subresources_with_options(
             "noscript" | "template" | "textarea" => {
                 // Skip content inside non-rendered containers so hidden fallback resources
                 // are not bundled eagerly.
-                let close_pat = format!("</{tag_name}");
-                if let Some(close) = find_ascii_case_insensitive(html, i, close_pat.as_bytes()) {
+                let close_pat: &[u8] = match tag_name.as_str() {
+                    "noscript" => b"</noscript",
+                    "template" => b"</template",
+                    _ => b"</textarea",
+                };
+                if let Some(close) = find_ascii_case_insensitive(html, i, close_pat) {
                     if let Some(gt) = find_tag_end(html, close + close_pat.len()) {
                         i = gt + 1;
                     } else {

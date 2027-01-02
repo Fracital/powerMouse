@@ -73,6 +73,16 @@ fn now() -> Instant {
 }
 
 /// bytes from a hex string
+fn hex_lower(bytes: &[u8]) -> String {
+	const HEX: &[u8; 16] = b"0123456789abcdef";
+	let mut out = String::with_capacity(bytes.len() * 2);
+	for &b in bytes {
+		out.push(HEX[(b >> 4) as usize] as char);
+		out.push(HEX[(b & 0x0f) as usize] as char);
+	}
+	out
+}
+
 fn unhex(text: &str) -> Option<Vec<u8>> {
 	if text.len() % 2 != 0 {
 		return None;
@@ -773,8 +783,7 @@ impl Conn {
 				// the cause the peer gave, if it ended the association with an
 				// ABORT chunk: the cause's code, and its value in hex
 				let abort = self.rtc.direct_api().sctp_abort_cause().map(|(code, value)| {
-					let hex: String = value.iter().map(|byte| format!("{byte:02x}")).collect();
-					(code.to_string(), hex)
+					(code.to_string(), hex_lower(&value))
 				});
 				match abort {
 					Some((code, reason)) => {
@@ -1327,7 +1336,7 @@ impl Conn {
 					let api = self.rtc.direct_api();
 					let der: String = api
 						.remote_dtls_certificate()
-						.map(|der| der.iter().map(|byte| format!("{byte:02x}")).collect())
+						.map(|der| hex_lower(&der))
 						.unwrap_or_default();
 					let fingerprint = api
 						.remote_dtls_fingerprint()

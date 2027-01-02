@@ -1735,7 +1735,10 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         }
         json_str(&mut snapshot, s);
     }
-    snapshot.extend_from_slice(format!("],\"ssrNodeCount\":{node_count}}}").as_bytes());
+    {
+        use std::io::Write as _;
+        let _ = write!(snapshot, "],\"ssrNodeCount\":{node_count}}}");
+    }
 
     let mut state: Vec<u8> = Vec::with_capacity(512);
     state.extend_from_slice(b"{\"version\":1,\"executedScripts\":[");
@@ -1764,13 +1767,14 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         state.extend_from_slice(b",\"heap\":");
         state.extend_from_slice(heap.as_bytes());
     }
-    state.extend_from_slice(
-        format!(
+    {
+        use std::io::Write as _;
+        let _ = write!(
+            state,
             ",\"stats\":{{\"ssrMs\":{},\"scriptsExecuted\":{},\"domMutations\":{}}}}}",
             ssr.ssr_ms, ssr.scripts_executed, ssr.dom_mutations
-        )
-        .as_bytes(),
-    );
+        );
+    }
     if snapshot.len() > MAX_SNAPSHOT_BYTES
         || state.len() > MAX_STATE_BYTES
         || (inlined > 0 && snapshot.len() > inlined_cap)
@@ -1791,7 +1795,10 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         digest_hex: digest,
     };
     let mut ready: Vec<u8> = Vec::new();
-    ready.extend_from_slice(format!("{{\"version\":{READY_STATE_VERSION},\"rule\":").as_bytes());
+    {
+        use std::io::Write as _;
+        let _ = write!(ready, "{{\"version\":{READY_STATE_VERSION},\"rule\":");
+    }
     json_str(&mut ready, meta.rule);
     ready.extend_from_slice(b",\"firedBy\":[");
     for (i, f) in fired_by.iter().enumerate() {

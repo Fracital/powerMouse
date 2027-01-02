@@ -216,19 +216,27 @@ impl JsVal {
 			Self::Number(n) => format_js_number(*n),
 			Self::Str(s) => format_js_string_literal(s),
 			Self::Bytes(b) => {
-				let preview = b
-					.iter()
-					.take(50)
-					.map(|byte| format!("{byte:02x}"))
-					.collect::<Vec<_>>()
-					.join(" ");
-				if b.len() > 50 {
-					format!("<Buffer {preview} ... {} more bytes>", b.len() - 50)
-				} else if b.is_empty() {
-					"<Buffer >".to_owned()
-				} else {
-					format!("<Buffer {preview}>")
+				if b.is_empty() {
+					return "<Buffer >".to_owned();
 				}
+				const HEX: &[u8; 16] = b"0123456789abcdef";
+				let shown = b.len().min(50);
+				let mut out = String::with_capacity(9 + shown * 3 + 24);
+				out.push_str("<Buffer ");
+				for (i, &byte) in b[..shown].iter().enumerate() {
+					if i > 0 {
+						out.push(' ');
+					}
+					out.push(HEX[(byte >> 4) as usize] as char);
+					out.push(HEX[(byte & 0x0f) as usize] as char);
+				}
+				if b.len() > 50 {
+					use std::fmt::Write as _;
+					let _ = write!(out, " ... {} more bytes>", b.len() - 50);
+				} else {
+					out.push('>');
+				}
+				out
 			}
 			Self::Array(items) => {
 				if items.is_empty() {
