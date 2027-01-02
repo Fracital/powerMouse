@@ -27240,4 +27240,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4033_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4033_4033;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4033:target { scroll-margin-top: 4rem; caret-color: var(--cc-4033, blue); }",
+            "@media (color-gamut: p3) { .b4033 { shape-outside: url(\"https://cdn.example/4033.svg\"); } }",
+            "@keyframes kf4033 { from { filter: blur(0px); } to { filter: blur(4px); } }",
+            "@layer overrides { .c4033::selection { content: \"\\0440\\29d0\"; } }",
+            "/* unclosed comment 4033",
+            ".eof4033 { background: url('eof4033",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4033-{i} {{ margin-inline: 43.3rem;")
+            } else {
+                format!("{r1} {r2} .w4033-{i} {{ text-underline-offset: 0.2em; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
