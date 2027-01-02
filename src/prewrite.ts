@@ -224,6 +224,30 @@ export const JS_MIME_TYPES = new Set([
 	'text/x-javascript',
 ]);
 
+function isJsMimeType(type: string): boolean {
+	switch (type) {
+		case 'application/ecmascript':
+		case 'application/javascript':
+		case 'application/x-ecmascript':
+		case 'application/x-javascript':
+		case 'text/ecmascript':
+		case 'text/javascript':
+		case 'text/javascript1.0':
+		case 'text/javascript1.1':
+		case 'text/javascript1.2':
+		case 'text/javascript1.3':
+		case 'text/javascript1.4':
+		case 'text/javascript1.5':
+		case 'text/jscript':
+		case 'text/livescript':
+		case 'text/x-ecmascript':
+		case 'text/x-javascript':
+			return true;
+		default:
+			return false;
+	}
+}
+
 const ATTR_RE = new Map<string, [RegExp, RegExp]>();
 const attribute = (attributes: string, name: string): string | null => {
 	let pair = ATTR_RE.get(name);
@@ -253,7 +277,7 @@ function kindOf(attributes: string): 'c' | 'm' | null {
 	if (type.toLowerCase() === 'module') return 'm';
 	type = type.trim().toLowerCase();
 	if (type === '') return 'c';
-	return JS_MIME_TYPES.has(type) ? 'c' : null;
+	return isJsMimeType(type) ? 'c' : null;
 }
 
 const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;

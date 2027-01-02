@@ -4562,6 +4562,35 @@ interface ParsedReexport {
 
 const EXPORT_KW_RE = /\bexport\b/;
 
+const EXPORT_AS_RE = /\s+as\s+/;
+
+function parseExportBinding(trimmed: string): [string, string] {
+	const asIdx = trimmed.indexOf('as');
+	if (asIdx < 0) return [trimmed, trimmed];
+	if (
+		asIdx > 0 &&
+		asIdx + 2 < trimmed.length &&
+		(trimmed.charCodeAt(asIdx - 1) === 32 ||
+			trimmed.charCodeAt(asIdx - 1) === 9 ||
+			trimmed.charCodeAt(asIdx - 1) === 10 ||
+			trimmed.charCodeAt(asIdx - 1) === 13) &&
+		(trimmed.charCodeAt(asIdx + 2) === 32 ||
+			trimmed.charCodeAt(asIdx + 2) === 9 ||
+			trimmed.charCodeAt(asIdx + 2) === 10 ||
+			trimmed.charCodeAt(asIdx + 2) === 13)
+	) {
+		const parts = trimmed.split(EXPORT_AS_RE);
+		const first = parts[0].trim();
+		const second = parts[1] !== undefined ? parts[1].trim() : first;
+		return [first, second];
+	}
+	if (!EXPORT_AS_RE.test(trimmed)) return [trimmed, trimmed];
+	const parts = trimmed.split(EXPORT_AS_RE);
+	const first = parts[0].trim();
+	const second = parts[1] !== undefined ? parts[1].trim() : first;
+	return [first, second];
+}
+
 function parseModuleExports(source: string): {
 	code: string;
 	reexports: ParsedReexport[];
@@ -4604,15 +4633,18 @@ function parseModuleExports(source: string): {
 			/(^|[\n;])\s*export\s*\{([^}]+)\}\s*from\s*(['"])([^'"]+)\3\s*;?/g,
 			(_m, lead: string, specList: string, _q: string, spec: string) => {
 				const bindings: Array<{ imported: string; exported: string }> = [];
-				for (const item of specList.split(',')) {
-					const trimmed = item.trim();
-					if (!trimmed) continue;
-					const hasAs = trimmed.indexOf('as') >= 0;
-					const parts = hasAs ? trimmed.split(/\s+as\s+/) : null;
-					const imported = parts ? parts[0].trim() : trimmed;
-					const exported =
-						parts && parts[1] !== undefined ? parts[1].trim() : imported;
-					bindings.push({ imported, exported });
+				let pos = 0;
+				const len = specList.length;
+				while (pos <= len) {
+					const comma = specList.indexOf(',', pos);
+					const end = comma === -1 ? len : comma;
+					const trimmed = specList.slice(pos, end).trim();
+					if (trimmed) {
+						const [imported, exported] = parseExportBinding(trimmed);
+						bindings.push({ imported, exported });
+					}
+					if (comma === -1) break;
+					pos = comma + 1;
 				}
 				const idx = reexports.length;
 				reexports.push({ specifier: spec, kind: 'named', bindings });
@@ -4698,15 +4730,18 @@ function parseModuleExports(source: string): {
 		body = body.replace(
 			/(^|[\n;])\s*export\s*\{([^}]+)\}(?!\s*from\b)\s*;?/g,
 			(_m, lead: string, specList: string) => {
-				for (const item of specList.split(',')) {
-					const trimmed = item.trim();
-					if (!trimmed) continue;
-					const hasAs = trimmed.indexOf('as') >= 0;
-					const parts = hasAs ? trimmed.split(/\s+as\s+/) : null;
-					const local = parts ? parts[0].trim() : trimmed;
-					const exported =
-						parts && parts[1] !== undefined ? parts[1].trim() : local;
-					exportedNames.push({ local, exported });
+				let pos = 0;
+				const len = specList.length;
+				while (pos <= len) {
+					const comma = specList.indexOf(',', pos);
+					const end = comma === -1 ? len : comma;
+					const trimmed = specList.slice(pos, end).trim();
+					if (trimmed) {
+						const [local, exported] = parseExportBinding(trimmed);
+						exportedNames.push({ local, exported });
+					}
+					if (comma === -1) break;
+					pos = comma + 1;
 				}
 				return lead;
 			},

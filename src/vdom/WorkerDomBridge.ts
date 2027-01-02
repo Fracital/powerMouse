@@ -4401,32 +4401,42 @@ function restoreVdomProtoBaselines(): void {
 
 const elementNamedNodeMaps = new WeakMap<VirtualElement, VirtualNamedNodeMap>();
 
-const BRIDGE_POINTER_EVENT_TYPES = new Set([
-	'pointerdown',
-	'pointerup',
-	'pointermove',
-	'pointerrawupdate',
-	'pointerover',
-	'pointerout',
-	'pointerenter',
-	'pointerleave',
-	'pointercancel',
-	'gotpointercapture',
-	'lostpointercapture',
-]);
+function isBridgePointerEventType(type: string): boolean {
+	switch (type) {
+		case 'pointerdown':
+		case 'pointerup':
+		case 'pointermove':
+		case 'pointerrawupdate':
+		case 'pointerover':
+		case 'pointerout':
+		case 'pointerenter':
+		case 'pointerleave':
+		case 'pointercancel':
+		case 'gotpointercapture':
+		case 'lostpointercapture':
+			return true;
+		default:
+			return false;
+	}
+}
 
-const BRIDGE_MOUSE_EVENT_TYPES = new Set([
-	'click',
-	'dblclick',
-	'mousedown',
-	'mouseup',
-	'mousemove',
-	'mouseenter',
-	'mouseleave',
-	'mouseover',
-	'mouseout',
-	'contextmenu',
-]);
+function isBridgeMouseEventType(type: string): boolean {
+	switch (type) {
+		case 'click':
+		case 'dblclick':
+		case 'mousedown':
+		case 'mouseup':
+		case 'mousemove':
+		case 'mouseenter':
+		case 'mouseleave':
+		case 'mouseover':
+		case 'mouseout':
+		case 'contextmenu':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isBridgeKeyEventType(type: string): boolean {
 	return type === 'keydown' || type === 'keyup' || type === 'keypress';
@@ -7846,11 +7856,8 @@ export function installWorkerDomGlobals(
 			return touchTarget.dispatchEvent(markVirtualEventTrusted(vTouchEvent));
 		}
 
-		if (
-			BRIDGE_POINTER_EVENT_TYPES.has(type) ||
-			BRIDGE_MOUSE_EVENT_TYPES.has(type)
-		) {
-			const isPointer = BRIDGE_POINTER_EVENT_TYPES.has(type);
+		const isPointer = isBridgePointerEventType(type);
+		if (isPointer || isBridgeMouseEventType(type)) {
 			const isEnterLeave =
 				type === 'mouseenter' ||
 				type === 'mouseleave' ||

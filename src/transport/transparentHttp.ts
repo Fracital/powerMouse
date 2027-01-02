@@ -141,26 +141,33 @@ export function compileDomainMatcher(
 	};
 }
 
-const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
-	'co.uk',
-	'org.uk',
-	'gov.uk',
-	'ac.uk',
-	'com.au',
-	'net.au',
-	'org.au',
-	'co.jp',
-	'ne.jp',
-	'or.jp',
-	'com.br',
-	'com.mx',
-	'co.nz',
-	'co.za',
-	'com.cn',
-	'co.in',
-	'com.tw',
-	'co.kr',
-]);
+function isTwoLabelPublicSuffix(s: string): boolean {
+	const len = s.length;
+	if (len !== 5 && len !== 6) return false;
+	switch (s) {
+		case 'co.uk':
+		case 'org.uk':
+		case 'gov.uk':
+		case 'ac.uk':
+		case 'com.au':
+		case 'net.au':
+		case 'org.au':
+		case 'co.jp':
+		case 'ne.jp':
+		case 'or.jp':
+		case 'com.br':
+		case 'com.mx':
+		case 'co.nz':
+		case 'co.za':
+		case 'com.cn':
+		case 'co.in':
+		case 'com.tw':
+		case 'co.kr':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function extractHostname(rawUrl: string): string {
 	if (!rawUrl || rawUrl.indexOf(':') === -1) return '';
@@ -180,7 +187,7 @@ function registrableDomain(hostname: string): string {
 	const d2 = hostname.lastIndexOf('.', d1 - 1);
 	if (d2 === -1) return hostname;
 	const lastTwo = hostname.slice(d2 + 1);
-	if (TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo)) {
+	if (isTwoLabelPublicSuffix(lastTwo)) {
 		if (d2 === 0) return hostname;
 		const d3 = hostname.lastIndexOf('.', d2 - 1);
 		return d3 === -1 ? hostname : hostname.slice(d3 + 1);

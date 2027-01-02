@@ -784,6 +784,7 @@ export function sandboxTokens(value: string): Set<string> {
 		}
 		if (pos >= len) break;
 		const tokStart = pos;
+		let hasUpper = false;
 		while (pos < len) {
 			const c = value.charCodeAt(pos);
 			if (c >= 128) {
@@ -794,9 +795,11 @@ export function sandboxTokens(value: string): Set<string> {
 				return tokens;
 			}
 			if (isAsciiWs(c)) break;
+			if (c >= 65 && c <= 90) hasUpper = true;
 			pos++;
 		}
-		tokens.add(value.slice(tokStart, pos).toLowerCase());
+		const rawToken = value.slice(tokStart, pos);
+		tokens.add(hasUpper ? rawToken.toLowerCase() : rawToken);
 	}
 	return tokens;
 }
@@ -826,13 +829,16 @@ export function realSandbox(value: string): string {
 		}
 		if (pos >= len) break;
 		const tokStart = pos;
+		let hasUpper = false;
 		while (pos < len) {
 			const c = value.charCodeAt(pos);
 			if (c >= 128) return realSandboxSlow(value);
 			if (isAsciiWs(c)) break;
+			if (c >= 65 && c <= 90) hasUpper = true;
 			pos++;
 		}
-		const token = value.slice(tokStart, pos).toLowerCase();
+		const rawToken = value.slice(tokStart, pos);
+		const token = hasUpper ? rawToken.toLowerCase() : rawToken;
 		if (
 			token === 'allow-top-navigation' ||
 			token === 'allow-top-navigation-by-user-activation' ||
