@@ -94,13 +94,13 @@ pub fn lstat_sync(path: &str) -> Result<JsVal, String> {
 
 pub fn readdir_sync(path: &str) -> Result<JsVal, String> {
 	let rd = fs::read_dir(path).map_err(|e| path_err("readdir", path, &e))?;
-	let mut names = Vec::new();
+	let mut names: Vec<String> = Vec::new();
 	for entry in rd {
 		let entry = entry.map_err(|e| path_err("readdir entry", path, &e))?;
-		names.push(JsVal::Str(entry.file_name().to_string_lossy().into_owned()));
+		names.push(entry.file_name().to_string_lossy().into_owned());
 	}
-	names.sort_by(|a, b| a.as_str_lossy().cmp(&b.as_str_lossy()));
-	Ok(JsVal::Array(names))
+	names.sort();
+	Ok(JsVal::Array(names.into_iter().map(JsVal::Str).collect()))
 }
 
 pub fn mkdir_sync(path: &str, recursive: bool) -> Result<(), String> {
@@ -326,7 +326,16 @@ pub fn readdir_with_types(path: &str) -> Result<JsVal, String> {
 			("_isSymbolicLink", JsVal::Bool(ft.is_symlink())),
 		]));
 	}
-	entries.sort_by(|a, b| a.get("name").as_str_lossy().cmp(&b.get("name").as_str_lossy()));
+	let entry_name = |v: &JsVal| -> &str {
+		match v {
+			JsVal::Object(m) => match m.get("name") {
+				Some(JsVal::Str(s)) => s.as_str(),
+				_ => "",
+			},
+			_ => "",
+		}
+	};
+	entries.sort_by(|a, b| entry_name(a).cmp(entry_name(b)));
 	Ok(JsVal::Array(entries))
 }
 
