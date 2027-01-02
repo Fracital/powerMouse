@@ -772,12 +772,28 @@ impl Names<'_> {
 	#[optimize(size)]
 	fn fresh(&mut self, base: &str) -> String {
 		let base = base.trim_matches('*');
-		let name = (1..)
-			.map(|k| format!("{base}${k}"))
-			.find(|name| !self.all.contains_key(&(name.as_str(), 0)) && !self.made.contains(name))
-			.unwrap();
-		self.made.push(name.clone());
-		name
+		let mut probe = String::with_capacity(base.len() + 8);
+		probe.push_str(base);
+		probe.push('$');
+		let prefix_len = probe.len();
+		for k in 1u32.. {
+			probe.truncate(prefix_len);
+			let mut buf = [0u8; 10];
+			let mut pos = 10usize;
+			let mut n = k;
+			while n > 0 {
+				pos -= 1;
+				buf[pos] = b'0' + (n % 10) as u8;
+				n /= 10;
+			}
+			// SAFETY: buf[pos..10] contains only ASCII digits.
+			probe.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..10]) });
+			if !self.all.contains_key(&(probe.as_str(), 0)) && !self.made.contains(&probe) {
+				self.made.push(probe.clone());
+				return probe;
+			}
+		}
+		unreachable!()
 	}
 }
 

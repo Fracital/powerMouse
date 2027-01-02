@@ -27,7 +27,7 @@ use crate::rewrite::{Decline, Options, ROUTE_IMPORT, Route, js_whitespace};
 use crate::shape::{
 	Mem, Shapes, Spec, bindings_named, bound_names, in_optional_chain, index_write, inner_span,
 	is_literal, iterates, post_message, pure, pure_arguments, refers_to, spreads_plain,
-	spec_text, unparen,
+	spec_text, push_spec_text, unparen,
 };
 use crate::source::{Utf16Offsets, function_mark, push_quoted, quote, quote_wrapped, source_key};
 use std::fmt::Write as _;
@@ -1418,10 +1418,22 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// `(t$t, t$p, t$v) => ` and the write on `t$t[t$p]`
 	fn setter(&self, write: impl FnOnce(&str, &str) -> String) -> String {
 		let [target, prop, value] = &self.options.config.temps;
-		format!(
-			"({target}, {prop}, {value}) => {}",
-			write(&format!("{target}[{prop}]"), value)
-		)
+		let mut slot = String::with_capacity(target.len() + prop.len() + 2);
+		slot.push_str(target);
+		slot.push('[');
+		slot.push_str(prop);
+		slot.push(']');
+		let body = write(&slot, value);
+		let mut out = String::with_capacity(target.len() + prop.len() + value.len() + body.len() + 10);
+		out.push('(');
+		out.push_str(target);
+		out.push_str(", ");
+		out.push_str(prop);
+		out.push_str(", ");
+		out.push_str(value);
+		out.push_str(") => ");
+		out.push_str(&body);
+		out
 	}
 
 	/// `$s$j.set1(name, "name", write, set, ` up to the value; `written`
@@ -1430,11 +1442,21 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// lazily, and not the plain one)
 	fn set1_head(&self, at: u32, name: &str, written: &str, write: String) -> String {
 		let value = &self.options.config.temps[2];
-		format!(
-			"{}{name}, {}, {write}, {value} => {written} = {value}, ",
-			self.head(at, "set1"),
-			quote(name)
-		)
+		let mut out = self.head(at, "set1");
+		out.reserve(name.len() * 2 + write.len() + value.len() * 2 + written.len() + 20);
+		out.push_str(name);
+		out.push_str(", \"");
+		push_quoted(&mut out, name);
+		out.push_str("\", ");
+		out.push_str(&write);
+		out.push_str(", ");
+		out.push_str(value);
+		out.push_str(" => ");
+		out.push_str(written);
+		out.push_str(" = ");
+		out.push_str(value);
+		out.push_str(", ");
+		out
 	}
 
 	fn assignment(&mut self, a: &AssignmentExpression<'a>) {
@@ -1516,7 +1538,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		};
 		let right = a.right.span();
 		let api = self.api();
-		let source = || quote(self.slice(inner_span(&a.right)));
+		let source = || self.slice(inner_span(&a.right));
 		let wrapped = match &spec {
 			// an array pattern's source is iterated: checked by the access API
 			// first, then wrapped
@@ -1525,20 +1547,42 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				head.reserve(api.len() + 6);
 				head.push_str(api);
 				head.push_str(".iter(");
-				Some((
-					head,
-					format!(", \"assign\", {}), {})", source(), spec_text(spec, &|key| quote(key))),
-				))
+				let src = source();
+				let mut tail = String::with_capacity(src.len() + 32);
+				tail.push_str(", \"assign\", \"");
+				push_quoted(&mut tail, src);
+				tail.push_str("\"), ");
+				push_spec_text(&mut tail, spec, &push_quoted);
+				tail.push(')');
+				Some((head, tail))
 			}
-			Some(spec) => Some((
-				self.head(right.start, "pattern"),
-				format!(", {}, {})", spec_text(spec, &|key| quote(key)), self.partial(a.span)),
-			)),
+			Some(spec) => {
+				let partial = self.partial(a.span);
+				let mut tail = String::with_capacity(partial.len() + 24);
+				tail.push_str(", ");
+				push_spec_text(&mut tail, spec, &push_quoted);
+				tail.push_str(", ");
+				tail.push_str(&partial);
+				tail.push(')');
+				Some((self.head(right.start, "pattern"), tail))
+			}
 			None if self.shapes.prints_helper(&a.right) => Some(match &a.left {
 				AssignmentTarget::ArrayAssignmentTarget(_) => {
-					(self.head(right.start, "iter"), format!(", \"assign\", {})", source()))
+					let src = source();
+					let mut tail = String::with_capacity(src.len() + 16);
+					tail.push_str(", \"assign\", \"");
+					push_quoted(&mut tail, src);
+					tail.push_str("\")");
+					(self.head(right.start, "iter"), tail)
 				}
-				_ => (self.head(right.start, "coerce"), format!(", {})", self.partial(a.span))),
+				_ => {
+					let partial = self.partial(a.span);
+					let mut tail = String::with_capacity(partial.len() + 3);
+					tail.push_str(", ");
+					tail.push_str(&partial);
+					tail.push(')');
+					(self.head(right.start, "coerce"), tail)
+				}
 			}),
 			None => None,
 		};
@@ -1678,8 +1722,22 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// (`written` as `set1_head`'s)
 	fn ref1(&self, at: u32, name: &str, written: &str) -> String {
 		let value = &self.options.config.temps[2];
-		let named = if name == "location" { String::new() } else { format!(", {}", quote(name)) };
-		format!("{}{name}, {value} => {written} = {value}{named}).value", self.head(at, "ref1"))
+		let mut out = self.head(at, "ref1");
+		out.reserve(name.len() * 2 + value.len() * 2 + written.len() + 24);
+		out.push_str(name);
+		out.push_str(", ");
+		out.push_str(value);
+		out.push_str(" => ");
+		out.push_str(written);
+		out.push_str(" = ");
+		out.push_str(value);
+		if name != "location" {
+			out.push_str(", \"");
+			push_quoted(&mut out, name);
+			out.push('"');
+		}
+		out.push_str(").value");
+		out
 	}
 
 	// ---- declarations ----

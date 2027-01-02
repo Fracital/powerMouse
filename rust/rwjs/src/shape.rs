@@ -328,6 +328,46 @@ fn key_order(entries: Vec<(String, Spec)>) -> Vec<(String, Spec)> {
 	indices
 }
 
+pub fn push_spec_text(
+	out: &mut String,
+	entries: &[(String, Spec)],
+	push_quoted: &dyn Fn(&mut String, &str),
+) {
+	out.push('{');
+	for (i, (key, spec)) in entries.iter().enumerate() {
+		if i > 0 {
+			out.push(',');
+		}
+		out.push('"');
+		push_quoted(out, key);
+		out.push('"');
+		out.push(':');
+		match spec {
+			Spec::True => out.push_str("true"),
+			Spec::Nested(nested) => push_spec_text(out, nested, push_quoted),
+			Spec::List(items) => {
+				out.push('[');
+				for (i, item) in items.iter().enumerate() {
+					if i > 0 {
+						out.push(',');
+					}
+					match item {
+						Item::Zero => out.push('0'),
+						Item::Spec(nested) => push_spec_text(out, nested, push_quoted),
+						Item::Rest(nested) => {
+							out.push('[');
+							push_spec_text(out, nested, push_quoted);
+							out.push(']');
+						}
+					}
+				}
+				out.push(']');
+			}
+		}
+	}
+	out.push('}');
+}
+
 pub fn spec_text(entries: &[(String, Spec)], quote: &dyn Fn(&str) -> String) -> String {
 	let mut out = String::from("{");
 	for (i, (key, spec)) in entries.iter().enumerate() {
