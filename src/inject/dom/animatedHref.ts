@@ -69,14 +69,40 @@ export function animatedHref(
 		let writtenParts: string[] | undefined;
 		let routedParts: string[] | undefined;
 		if (attribute === 'values' && value.indexOf(';') !== -1) {
-			writtenParts = value.split(';');
-			routedParts = new Array<string>(writtenParts.length);
 			routed = '';
-			for (let i = 0; i < writtenParts.length; i++) {
-				const part = route(writtenParts[i]);
-				routedParts[i] = part;
-				routed = i === 0 ? part : routed + ';' + part;
+			let start = 0;
+			let changed = false;
+			for (;;) {
+				const semi = value.indexOf(';', start);
+				const end = semi === -1 ? value.length : semi;
+				const part = value.slice(start, end);
+				const next = route(part);
+				if (next !== part && !changed) {
+					changed = true;
+					writtenParts = [];
+					routedParts = [];
+					if (start > 0) {
+						let prev = 0;
+						while (prev < start) {
+							const pSemi = value.indexOf(';', prev);
+							const pPart = value.slice(prev, pSemi);
+							writtenParts.push(pPart);
+							routedParts.push(pPart);
+							prev = pSemi + 1;
+						}
+						routed = value.slice(0, start);
+					}
+				}
+				if (changed) {
+					writtenParts!.push(part);
+					routedParts!.push(next);
+					routed += next;
+					if (semi !== -1) routed += ';';
+				}
+				if (semi === -1) break;
+				start = semi + 1;
 			}
+			if (!changed) routed = value;
 		} else {
 			routed = route(value);
 		}

@@ -298,17 +298,26 @@ export function serversRefusal(servers: IceServer[]): Refusal | null {
 	for (const server of servers) {
 		if (!server.urls.length) return syntax('Empty uri.');
 		for (const url of server.urls) {
-			const tokens = url.split('?');
-			if (tokens.length === 2) {
-				const pair = tokens[1].split('=');
-				if (pair[0] !== 'transport')
+			const q = url.indexOf('?');
+			if (q >= 0 && url.indexOf('?', q + 1) < 0) {
+				const eq = url.indexOf('=', q + 1);
+				const key = eq < 0 ? url.slice(q + 1) : url.slice(q + 1, eq);
+				if (key !== 'transport')
 					return syntax('Invalid transport parameter key.');
-				if (!UDP_TCP_RE.test(pair[1] ?? ''))
+				const eq2 = eq < 0 ? -1 : url.indexOf('=', eq + 1);
+				const val =
+					eq < 0
+						? ''
+						: eq2 < 0
+							? url.slice(eq + 1)
+							: url.slice(eq + 1, eq2);
+				if (val !== 'udp' && val !== 'tcp' && !UDP_TCP_RE.test(val))
 					return syntax('Transport parameter should always be udp or tcp.');
 			}
-			const colon = tokens[0].indexOf(':');
-			const scheme = tokens[0].slice(0, colon);
-			const rest = tokens[0].slice(colon + 1);
+			const base = q < 0 ? url : url.slice(0, q);
+			const colon = base.indexOf(':');
+			const scheme = base.slice(0, colon);
+			const rest = base.slice(colon + 1);
 			if (!rest) return syntax('Invalid transport parameter in ICE URI');
 			if (rest.includes('@'))
 				return syntax('Invalid url with long deprecated user@host syntax');
@@ -626,10 +635,11 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 		} else if (has(line, 'ice-options')) {
 			if (value === null) return missing('ice-options');
 		} else if (has(line, 'fingerprint')) {
-			const fields = line.slice(2).split(' ');
-			if (fields.length !== 2) return 'Expects 2 fields.';
-			const digest = fields[1];
-			const alg = valueOf(fields[0]) ?? '';
+			const sp = line.indexOf(' ', 2);
+			if (sp < 0 || line.indexOf(' ', sp + 1) >= 0)
+				return 'Expects 2 fields.';
+			const digest = line.slice(sp + 1);
+			const alg = valueOf(line.slice(2, sp)) ?? '';
 			if (
 				(!isDigest(alg) && !isDigest(alg.toLowerCase())) ||
 				!FINGERPRINT_RE.test(digest)
@@ -921,12 +931,18 @@ function fmtpParameters(line: string): Map<string, string> | null {
 	const parameters = new Map<string, string>();
 	// a line with no `=` at all is one parameter without a name
 	if (!line.includes('=')) return parameters.set('', line);
-	for (const part of line.split(';')) {
-		if (!part) continue;
-		const at = part.indexOf('=');
-		if (at < 0) return null;
-		const name = part.slice(0, at);
-		if (!parameters.has(name)) parameters.set(name, part.slice(at + 1));
+	let start = 0;
+	while (start <= line.length) {
+		const semi = line.indexOf(';', start);
+		const end = semi < 0 ? line.length : semi;
+		if (end > start) {
+			const at = line.indexOf('=', start);
+			if (at < 0 || at >= end) return null;
+			const name = line.slice(start, at);
+			if (!parameters.has(name)) parameters.set(name, line.slice(at + 1, end));
+		}
+		if (semi < 0) break;
+		start = semi + 1;
 	}
 	return parameters;
 }
