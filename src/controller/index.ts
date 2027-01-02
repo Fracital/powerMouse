@@ -4649,28 +4649,24 @@ export class StompController extends EventTarget {
 			token: this.#token,
 			quickLoad: this.#quickLoad,
 			edgeBundle: this.#edgeBundle,
-			...(standby ? { standby: true } : {}),
-			...(rewritePorts.length
-				? {
-						rewritePool: {
-							ports: rewritePorts.length,
-							timeout: this.#rewriteTimeout,
-						},
-					}
-				: {}),
-			...(modules ? { modulesOnPort: true } : {}),
 			transportClients: true,
-			...(this.#adblock ? { adblock: this.#adblock } : {}),
-			...(this.#init.agent
-				? {
-						codecKey: this.#init.agent.codecKey,
-						slot: true,
-						slots: this.#init.agent.slots,
-					}
-				: {}),
-			// the hub: its worker sends a site's documents to the site's slot
-			...(this.#sites ? { pooled: true } : {}),
 		};
+		if (standby) message.standby = true;
+		if (rewritePorts.length) {
+			message.rewritePool = {
+				ports: rewritePorts.length,
+				timeout: this.#rewriteTimeout,
+			};
+		}
+		if (modules) message.modulesOnPort = true;
+		if (this.#adblock) message.adblock = this.#adblock;
+		if (this.#init.agent) {
+			message.codecKey = this.#init.agent.codecKey;
+			message.slot = true;
+			message.slots = this.#init.agent.slots;
+		}
+		// the hub: its worker sends a site's documents to the site's slot
+		if (this.#sites) message.pooled = true;
 
 		if (modules) {
 			const first: ControllerModulesMessage = {
@@ -5017,14 +5013,16 @@ export class StompController extends EventTarget {
 			url.protocol === 'ws:' &&
 			!/^\[|^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)
 		) {
-			const upgraded = await rpc
-				.call('hsts', {
-					url: url.href,
-					...(origin ? { origin: origin[1] } : {}),
-					...(marked ? { partitionKey: marked[1] } : {}),
-					...(client ? { client } : {}),
-				})
-				.catch(() => null);
+			const hstsQuery: {
+				url: string;
+				origin?: string;
+				partitionKey?: string;
+				client?: string;
+			} = { url: url.href };
+			if (origin) hstsQuery.origin = origin[1];
+			if (marked) hstsQuery.partitionKey = marked[1];
+			if (client) hstsQuery.client = client;
+			const upgraded = await rpc.call('hsts', hstsQuery).catch(() => null);
 			if (typeof upgraded === 'string') {
 				target = new URL(upgraded);
 				headers.push([SOCKET_UPGRADE, target.href]);

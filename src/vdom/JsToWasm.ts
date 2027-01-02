@@ -940,15 +940,16 @@ export function snapshotWasmRuntime(
 		closurePtr: l.closurePtr,
 	}));
 
-	return {
+	const snap: WasmHeapSnapshot = {
 		version: 1,
 		wasmBinary: runtime.wasmBinary,
 		wasmHash: runtime.wasmHash,
 		heapTop,
 		heapBytes,
 		listeners: capturedListeners,
-		...(runtime.debugInfo ? { debugInfo: runtime.debugInfo } : {}),
 	};
+	if (runtime.debugInfo) snap.debugInfo = runtime.debugInfo;
+	return snap;
 }
 
 /**

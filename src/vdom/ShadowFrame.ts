@@ -3628,14 +3628,15 @@ export class ShadowFrame {
 		this.lastViewportWidth = width;
 		this.lastViewportHeight = height;
 		this.lastViewportDpr = nextDpr;
-		this.sendToWorker(WIRE_OP.CUSTOM, {
+		const resizeMsg: Record<string, unknown> = {
 			kind: 'VIEWPORT_RESIZE',
 			type: 'VIEWPORT_RESIZE',
 			width,
 			height,
 			dpr: this.lastViewportDpr,
-			...(this.navGeneration === 0 ? { initial: true } : {}),
-		});
+		};
+		if (this.navGeneration === 0) resizeMsg.initial = true;
+		this.sendToWorker(WIRE_OP.CUSTOM, resizeMsg);
 	}
 
 	private async navigateInternal(
@@ -4304,10 +4305,14 @@ export class ShadowFrame {
 						claimBundleWin();
 						const finalUrl = snapPayload.finalUrl || snap.entry.finalUrl || url;
 						bundleTopUrl = finalUrl;
-						const setCookies = [
-							...extractSetCookies(snap.entry.headers),
-							...(state?.cookies ?? []),
-						];
+						const entryCookies = extractSetCookies(snap.entry.headers);
+						const stateCookies = state?.cookies;
+						const setCookies =
+							stateCookies && stateCookies.length > 0
+								? entryCookies.length > 0
+									? entryCookies.concat(stateCookies)
+									: stateCookies
+								: entryCookies;
 						if (setCookies.length > 0 && this.onSetCookies) {
 							await this.onSetCookies(finalUrl, setCookies, {
 								isTopLevel: true,
@@ -8808,12 +8813,13 @@ export class ShadowFrame {
 								: undefined;
 						const rec = this.children.get(nodeId);
 						if (rec) rec.src = finalUrl;
-						sendToChild(WIRE_OP.LOAD_HTML, {
+						const childLoadMsg: Record<string, unknown> = {
 							tabId: childTabId,
 							html,
 							url: finalUrl,
-							...(cookies !== undefined ? { initialCookies: cookies } : {}),
-						});
+						};
+						if (cookies !== undefined) childLoadMsg.initialCookies = cookies;
+						sendToChild(WIRE_OP.LOAD_HTML, childLoadMsg);
 					});
 				}
 			} else if (decoded.opcode === WIRE_OP.SYNC_DIALOG) {
@@ -9150,14 +9156,15 @@ export class ShadowFrame {
 						WIRE_OP.INIT,
 						this.buildInitPayload(originOf(snapUrl) || childOrigin),
 					);
-					sendLocalChild(WIRE_OP.LOAD_HTML, {
+					const localLoadMsg: Record<string, unknown> = {
 						tabId: childTabId,
 						html: snapHtml,
 						url: snapUrl,
 						initialCookies: snapCookies,
 						offloadedFromRemote: true,
-						...(snap.state !== undefined ? { ssrState: snap.state } : {}),
-					});
+					};
+					if (snap.state !== undefined) localLoadMsg.ssrState = snap.state;
+					sendLocalChild(WIRE_OP.LOAD_HTML, localLoadMsg);
 				}
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&

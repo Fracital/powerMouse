@@ -6318,10 +6318,17 @@ export class ViewportHost {
 			(pending !== undefined && pending.size > 0) ||
 			(fontPending !== undefined && fontPending.size > 0);
 		if (remainingPasses > 0 && hasPending) {
-			const allPending = new Set<string>([
-				...(fontPending ?? []),
-				...(pending ?? []),
-			]);
+			let allPending: Set<string>;
+			if (fontPending && fontPending.size > 0) {
+				if (pending && pending.size > 0) {
+					allPending = new Set<string>(fontPending);
+					for (const u of pending) allPending.add(u);
+				} else {
+					allPending = fontPending;
+				}
+			} else {
+				allPending = pending!;
+			}
 			void this.fetchCssAssetBlobs(allPending, {
 				highPriority: true,
 				onAssetResolved: () =>

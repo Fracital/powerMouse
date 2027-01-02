@@ -929,23 +929,22 @@ export function suspendHeap(
 	const loadFired =
 		Boolean(docState._ssrLoadFired) || docState.readyState === 'complete';
 
-	return {
+	const snapshot: SerializedHeapSnapshot = {
 		version: 1,
 		objects,
 		globals,
 		fnSources,
 		domListeners,
 		timers,
-		...(truncated ? { truncated: true } : {}),
-		...(domContentLoadedFired || loadFired
-			? {
-					readyEventsFired: {
-						domContentLoaded: domContentLoadedFired,
-						load: loadFired,
-					},
-				}
-			: {}),
 	};
+	if (truncated) snapshot.truncated = true;
+	if (domContentLoadedFired || loadFired) {
+		snapshot.readyEventsFired = {
+			domContentLoaded: domContentLoadedFired,
+			load: loadFired,
+		};
+	}
+	return snapshot;
 }
 
 // ---------------------------------------------------------------------------
