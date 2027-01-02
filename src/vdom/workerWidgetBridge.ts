@@ -207,7 +207,11 @@ export function matchesTargetOrigin(
 
 const PLAIN_CLONE_FALLBACK = Symbol('plain-clone-fallback');
 
-function clonePlainJson(value: unknown, depth: number): unknown {
+function clonePlainJson(
+	value: unknown,
+	depth: number,
+	seen: Set<object> | null,
+): unknown {
 	if (depth > 24) return PLAIN_CLONE_FALLBACK;
 	if (
 		value === null ||
@@ -218,11 +222,24 @@ function clonePlainJson(value: unknown, depth: number): unknown {
 		return value;
 	}
 	if (typeof value !== 'object') return PLAIN_CLONE_FALLBACK;
+	let visited = seen;
+	if (visited !== null) {
+		if (visited.has(value)) return PLAIN_CLONE_FALLBACK;
+		visited.add(value);
+	}
 	if (Array.isArray(value)) {
 		const len = value.length;
 		const out = new Array(len);
 		for (let i = 0; i < len; i++) {
-			const c = clonePlainJson(value[i], depth + 1);
+			if (!Object.prototype.hasOwnProperty.call(value, i)) {
+				return PLAIN_CLONE_FALLBACK;
+			}
+			const elem = value[i];
+			if (elem !== null && typeof elem === 'object' && visited === null) {
+				visited = new Set<object>();
+				visited.add(value);
+			}
+			const c = clonePlainJson(elem, depth + 1, visited);
 			if (c === PLAIN_CLONE_FALLBACK) return PLAIN_CLONE_FALLBACK;
 			out[i] = c;
 		}
@@ -234,7 +251,14 @@ function clonePlainJson(value: unknown, depth: number): unknown {
 	const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
 	for (const k in rec) {
 		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
-		const c = clonePlainJson(rec[k], depth + 1);
+		const desc = Object.getOwnPropertyDescriptor(rec, k);
+		if (!desc || desc.get || desc.set) return PLAIN_CLONE_FALLBACK;
+		const prop = desc.value;
+		if (prop !== null && typeof prop === 'object' && visited === null) {
+			visited = new Set<object>();
+			visited.add(value);
+		}
+		const c = clonePlainJson(prop, depth + 1, visited);
 		if (c === PLAIN_CLONE_FALLBACK) return PLAIN_CLONE_FALLBACK;
 		if (k === '__proto__') {
 			Object.defineProperty(out, k, {
@@ -260,7 +284,7 @@ export function safeCloneWidgetPayload(value: unknown): unknown {
 	) {
 		return value;
 	}
-	const fast = clonePlainJson(value, 0);
+	const fast = clonePlainJson(value, 0, null);
 	if (fast !== PLAIN_CLONE_FALLBACK) return fast;
 	if (typeof structuredClone === 'function') {
 		try {
