@@ -894,14 +894,10 @@ export default class ProxyModule extends Module<Client> {
 		const wanted: (string | symbol)[] = [];
 		for (let i = 0; i < order.length; i++) {
 			const key = order[i];
-			if (ownSet.has(key)) wanted.push(key);
+			if (ownSet.delete(key)) wanted.push(key);
 		}
-		if (wanted.length !== ownLen) {
-			const orderSet = new Set(order);
-			for (let i = 0; i < ownLen; i++) {
-				const key = own[i];
-				if (!orderSet.has(key)) wanted.push(key);
-			}
+		if (ownSet.size > 0) {
+			for (const key of ownSet) wanted.push(key);
 		}
 		let same = true;
 		for (let i = 0; i < ownLen; i++) {

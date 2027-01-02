@@ -202,21 +202,18 @@ fn parse_srcset_candidates(srcset: &str) -> Vec<(&str, Option<f32>, Option<f32>)
         let mut w_opt = None;
         let mut x_opt = None;
         if !desc.is_empty() {
-            let first = desc.split_whitespace().next().unwrap_or("");
+            let db = desc.as_bytes();
+            let first_end = db
+                .iter()
+                .position(|b| b.is_ascii_whitespace())
+                .unwrap_or(db.len());
+            let first = &desc[..first_end];
             if first.len() > 1 {
                 let last = first.as_bytes()[first.len() - 1];
                 if last == b'w' || last == b'W' {
-                    if let Ok(w) = first[..first.len() - 1].parse::<f32>() {
-                        if w > 0.0 {
-                            w_opt = Some(w);
-                        }
-                    }
+                    w_opt = parse_positive_desc_f32(&first[..first.len() - 1]);
                 } else if last == b'x' || last == b'X' {
-                    if let Ok(x) = first[..first.len() - 1].parse::<f32>() {
-                        if x > 0.0 {
-                            x_opt = Some(x);
-                        }
-                    }
+                    x_opt = parse_positive_desc_f32(&first[..first.len() - 1]);
                 }
             }
         }
@@ -226,6 +223,27 @@ fn parse_srcset_candidates(srcset: &str) -> Vec<(&str, Option<f32>, Option<f32>)
         out.push((raw_url, w_opt, x_opt));
     }
     out
+}
+
+#[inline]
+fn parse_positive_desc_f32(s: &str) -> Option<f32> {
+    let b = s.as_bytes();
+    if !b.is_empty() && b.len() <= 7 {
+        let mut n = 0u32;
+        let mut all_digits = true;
+        for &ch in b {
+            if ch.is_ascii_digit() {
+                n = n * 10 + (ch - b'0') as u32;
+            } else {
+                all_digits = false;
+                break;
+            }
+        }
+        if all_digits {
+            return (n > 0).then_some(n as f32);
+        }
+    }
+    s.parse::<f32>().ok().filter(|&v| v > 0.0)
 }
 
 fn parse_css_length_px(raw: &str, viewport: ViewportHints) -> Option<f32> {
@@ -1017,11 +1035,24 @@ pub fn discover_link_header_subresources(
 
             let mut is_module = false;
             let mut is_preload = false;
-            for tok in rel.split_whitespace() {
-                if tok.len() == 13 && tok.eq_ignore_ascii_case("modulepreload") {
-                    is_module = true;
-                } else if tok.len() == 7 && tok.eq_ignore_ascii_case("preload") {
-                    is_preload = true;
+            if rel.len() == 7 && rel.eq_ignore_ascii_case("preload") {
+                is_preload = true;
+            } else if rel.len() == 13 && rel.eq_ignore_ascii_case("modulepreload") {
+                is_module = true;
+            } else if rel.eq_ignore_ascii_case("stylesheet")
+                || rel.eq_ignore_ascii_case("icon")
+                || rel.eq_ignore_ascii_case("preconnect")
+                || rel.eq_ignore_ascii_case("dns-prefetch")
+                || rel.eq_ignore_ascii_case("alternate")
+            {
+                continue;
+            } else {
+                for tok in rel.split_whitespace() {
+                    if tok.len() == 13 && tok.eq_ignore_ascii_case("modulepreload") {
+                        is_module = true;
+                    } else if tok.len() == 7 && tok.eq_ignore_ascii_case("preload") {
+                        is_preload = true;
+                    }
                 }
             }
             if !is_module && !is_preload {
