@@ -2807,14 +2807,16 @@ class DirectLoaderImpl implements DirectLoader {
 	}
 
 	private revokeModuleBlobs(): void {
-		for (const blobUrl of new Set(this.moduleBlobUrls.values())) {
-			try {
-				URL.revokeObjectURL(blobUrl);
-			} catch {
-				// Ignore invalid or already revoked blob URLs.
+		if (this.moduleBlobUrls.size > 0) {
+			for (const blobUrl of this.moduleBlobUrls.values()) {
+				try {
+					URL.revokeObjectURL(blobUrl);
+				} catch {
+					// Ignore invalid or already revoked blob URLs.
+				}
 			}
+			this.moduleBlobUrls.clear();
 		}
-		this.moduleBlobUrls.clear();
 		this.inflightModuleBlobs.clear();
 	}
 

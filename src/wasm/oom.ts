@@ -76,7 +76,7 @@ export function reclaimWasmMemory(): number {
 		}
 	}
 	let count = 0;
-	for (const reclaimer of Array.from(reclaimers)) {
+	for (const reclaimer of reclaimers) {
 		try {
 			reclaimer();
 			count++;

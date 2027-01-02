@@ -1117,7 +1117,7 @@ export class WorkerPool {
 						}
 					}
 					if (member.channels.size > 0) {
-						for (const channelId of Array.from(member.channels)) {
+						for (const channelId of member.channels) {
 							this.disconnectChannel(channelId);
 						}
 						member.channels.clear();
@@ -1890,7 +1890,7 @@ export class WorkerPool {
 		}
 
 		if (!candidateSlot) return false;
-		for (const tabId of Array.from(candidateSlot.tabs)) {
+		for (const tabId of candidateSlot.tabs) {
 			this.freeze(tabId);
 		}
 		return true;
@@ -1960,7 +1960,7 @@ export class WorkerPool {
 		slot.idleTimer = setTimeout(() => {
 			slot.idleTimer = null;
 			if (!this.disposed && this.slots.has(slot.id) && this.isSlotIdle(slot)) {
-				for (const tabId of Array.from(slot.tabs)) {
+				for (const tabId of slot.tabs) {
 					this.freeze(tabId);
 				}
 			}
