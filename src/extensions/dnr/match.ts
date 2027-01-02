@@ -1134,7 +1134,9 @@ export class ExtensionMatcher {
 			case 'upgradeScheme': {
 				const upgraded = upgradeUrl(p.url);
 				if (upgraded === null) return null;
-				return { ...base('upgradeScheme'), redirectUrl: upgraded };
+				const action = base('upgradeScheme');
+				action.redirectUrl = upgraded;
+				return action;
 			}
 			case 'redirect': {
 				let target: string | null;
@@ -1170,7 +1172,9 @@ export class ExtensionMatcher {
 					return null;
 				}
 				if (href === p.info.spec) return null;
-				return { ...base('redirect'), redirectUrl: href };
+				const action = base('redirect');
+				action.redirectUrl = href;
+				return action;
 			}
 			default:
 				return null;
