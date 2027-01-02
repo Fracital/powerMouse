@@ -1071,7 +1071,12 @@ export function navigateReport(data: unknown): NavigateInfo | null {
 		info as NavigateInfo;
 	if (typeof url !== 'string' || typeof title !== 'string') return null;
 	let validOnion: string | undefined;
-	if (typeof onionLocation === 'string' && onionLocation) {
+	if (
+		typeof onionLocation === 'string' &&
+		onionLocation &&
+		url.indexOf(':') !== -1 &&
+		onionLocation.indexOf(':') !== -1
+	) {
 		try {
 			const pageUrl = new URL(url);
 			const parsedOnion = new URL(onionLocation);
