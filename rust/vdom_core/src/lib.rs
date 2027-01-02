@@ -22392,6 +22392,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4148_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4148_4148;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><header><hgroup><h1>w4148</h1><p>sub</p></hgroup><template shadowrootmode=\"closed\"><slot name=\"s4148\"></slot></template></header></main>",
+			"<bdi data-m4148=\"&#xD83D;&#xDE1C;&#xFA00;&amp;&lt;&gt;&quot;&apos;\" data-n4148=\"\u{0580}\u{2b10}\u{1f60a}\">4148</bdi>",
+			"<video controls muted poster=\"//cdn4148.example/p.jpg\"><source src=\"//cdn4148.example/v.webm\" type=\"video/webm\"/></video>",
+			"<svg><defs><linearGradient id=\"lg4148\"><stop offset=\"50%\" stop-color=\"green\"/></linearGradient></defs></svg>",
+			"<script>const r4148=\"</script><textarea></textarea>\";</script><style>bdi{content:\"</style>\"}</style>",
+			"<canvas width=\"64\" height=\"64\">fallback</canvas><title>t4148</title>",
+			"<video poster=\"open&#x4148",
+			"</canvas",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
