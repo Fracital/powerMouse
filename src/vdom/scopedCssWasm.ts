@@ -541,13 +541,18 @@ function spliceUrlPatches(
 	if (patches.length === 0) {
 		return bytes.byteLength > 0 ? textDecoder.decode(bytes) : '';
 	}
+	const full = textDecoder.decode(bytes);
+	// Valid UTF-8 maps 1 byte to 1 UTF-16 code unit iff every byte is ASCII.
+	const isAscii = full.length === bytes.byteLength;
 	const baseOrigin = baseUrl ? fastCanonicalOrigin(baseUrl) : null;
 	let out = '';
 	let cursor = 0;
 	for (let i = 0; i < patches.length; i++) {
 		const p = patches[i];
 		if (p.byteOffset > cursor) {
-			out += textDecoder.decode(bytes.subarray(cursor, p.byteOffset));
+			out += isAscii
+				? full.slice(cursor, p.byteOffset)
+				: textDecoder.decode(bytes.subarray(cursor, p.byteOffset));
 		}
 		const fn = p.isFont ? fontResolver : resolver;
 		let safe: string;
@@ -571,7 +576,7 @@ function spliceUrlPatches(
 		cursor = p.byteOffset + p.byteLen;
 	}
 	if (cursor < bytes.byteLength) {
-		out += textDecoder.decode(bytes.subarray(cursor));
+		out += isAscii ? full.slice(cursor) : textDecoder.decode(bytes.subarray(cursor));
 	}
 	return out;
 }
