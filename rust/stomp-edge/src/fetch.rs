@@ -1335,8 +1335,27 @@ fn read_http1_response_inner<R: Read>(
                         content_type = v.clone();
                     }
                     14 if k.eq_ignore_ascii_case("content-length") => {
-                        if let Ok(cl) = v.parse::<usize>() {
-                            content_length = Some(cl);
+                        let vb = v.as_bytes();
+                        if !vb.is_empty() {
+                            let mut cl = 0usize;
+                            let mut ok = true;
+                            for &ch in vb {
+                                let d = ch.wrapping_sub(b'0');
+                                if d > 9 {
+                                    ok = false;
+                                    break;
+                                }
+                                match cl.checked_mul(10).and_then(|x| x.checked_add(d as usize)) {
+                                    Some(next) => cl = next,
+                                    None => {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if ok {
+                                content_length = Some(cl);
+                            }
                         }
                     }
                     17 if k.eq_ignore_ascii_case("transfer-encoding") => {

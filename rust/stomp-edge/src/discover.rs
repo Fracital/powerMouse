@@ -246,8 +246,28 @@ fn parse_positive_desc_f32(s: &str) -> Option<f32> {
     s.parse::<f32>().ok().filter(|&v| v > 0.0)
 }
 
+fn parse_pos_f32_finite(s: &str) -> Option<f32> {
+    let b = s.as_bytes();
+    if !b.is_empty() && b.len() <= 7 {
+        let mut n = 0u32;
+        let mut all_digits = true;
+        for &ch in b {
+            if ch.is_ascii_digit() {
+                n = n * 10 + (ch - b'0') as u32;
+            } else {
+                all_digits = false;
+                break;
+            }
+        }
+        if all_digits {
+            return (n > 0).then_some(n as f32);
+        }
+    }
+    s.parse::<f32>().ok().filter(|&v| v.is_finite() && v > 0.0)
+}
+
 fn parse_css_length_px(raw: &str, viewport: ViewportHints) -> Option<f32> {
-    let s = ascii_lower_cow(raw.trim());
+    let s = ascii_lower_cow(raw.trim_ascii());
     if s.is_empty() {
         return None;
     }
@@ -266,23 +286,13 @@ fn parse_css_length_px(raw: &str, viewport: ViewportHints) -> Option<f32> {
         return None;
     }
     if let Some(num) = s.strip_suffix("px") {
-        return num.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        return parse_pos_f32_finite(num.trim_ascii());
     }
     if let Some(num) = s.strip_suffix("vw") {
-        return num
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .map(|v| (v * vw / 100.0).max(1.0));
+        return parse_pos_f32_finite(num.trim_ascii()).map(|v| (v * vw / 100.0).max(1.0));
     }
     if let Some(num) = s.strip_suffix("rem").or_else(|| s.strip_suffix("em")) {
-        return num
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .map(|v| (v * 16.0).max(1.0));
+        return parse_pos_f32_finite(num.trim_ascii()).map(|v| (v * 16.0).max(1.0));
     }
     None
 }
@@ -391,18 +401,35 @@ pub fn select_srcset_candidate(srcset: &str, viewport: ViewportHints) -> Option<
 }
 
 fn parse_media_length_px(rest: &str) -> Option<f32> {
-    let s = rest.trim_start();
-    let num_end = s
-        .as_bytes()
-        .iter()
-        .position(|b| !b.is_ascii_digit() && *b != b'.')
-        .unwrap_or(s.len());
-    if num_end == 0 {
+    let s = rest.trim_ascii_start();
+    let sb = s.as_bytes();
+    let mut i = 0usize;
+    let mut has_dot = false;
+    let mut int_val = 0u32;
+    while i < sb.len() {
+        let b = sb[i];
+        if b.is_ascii_digit() {
+            if !has_dot && i < 7 {
+                int_val = int_val * 10 + (b - b'0') as u32;
+            }
+            i += 1;
+        } else if b == b'.' {
+            has_dot = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if i == 0 {
         return None;
     }
-    let val = s[..num_end].parse::<f32>().ok()?;
-    let unit_rest = s[num_end..].trim_start();
-    if unit_rest.starts_with("rem") || unit_rest.starts_with("em") {
+    let val = if !has_dot && i <= 7 {
+        int_val as f32
+    } else {
+        s[..i].parse::<f32>().ok()?
+    };
+    let unit_rest = s[i..].trim_ascii_start().as_bytes();
+    if unit_rest.starts_with(b"rem") || unit_rest.starts_with(b"em") {
         Some(val * 16.0)
     } else {
         Some(val)

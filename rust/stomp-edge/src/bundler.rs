@@ -201,13 +201,13 @@ fn compute_redis_cache_ttl_ms(headers: &[(String, String)], default_ttl_ms: u64)
                     return None;
                 }
                 if db.len() >= 9 && db[..9].eq_ignore_ascii_case(b"s-maxage=") {
-                    let secs = dir[9..].trim().trim_matches('"').parse::<u64>().ok()?;
+                    let secs = parse_age_secs(&dir[9..])?;
                     if secs == 0 {
                         return None;
                     }
                     s_maxage_secs = Some(s_maxage_secs.map_or(secs, |p| p.min(secs)));
                 } else if db.len() >= 8 && db[..8].eq_ignore_ascii_case(b"max-age=") {
-                    let secs = dir[8..].trim().trim_matches('"').parse::<u64>().ok()?;
+                    let secs = parse_age_secs(&dir[8..])?;
                     if secs == 0 {
                         return None;
                     }
@@ -223,6 +223,29 @@ fn compute_redis_cache_ttl_ms(headers: &[(String, String)], default_ttl_ms: u64)
         default_ttl_ms
     };
     (eff_ttl > 0).then_some(eff_ttl)
+}
+
+#[inline]
+fn parse_age_secs(raw: &str) -> Option<u64> {
+    let mut b = raw.trim_ascii().as_bytes();
+    while b.first() == Some(&b'"') {
+        b = &b[1..];
+    }
+    while b.last() == Some(&b'"') {
+        b = &b[..b.len() - 1];
+    }
+    if b.is_empty() {
+        return None;
+    }
+    let mut val = 0u64;
+    for &ch in b {
+        let d = ch.wrapping_sub(b'0');
+        if d > 9 {
+            return None;
+        }
+        val = val.checked_mul(10)?.checked_add(d as u64)?;
+    }
+    Some(val)
 }
 
 #[allow(dead_code)]
