@@ -24,21 +24,27 @@ const KEYWORD =
 const SCHEME = /^[a-z][a-z0-9+.-]*:$/i;
 const WS = /\s+/;
 /** directives whose values are not source lists */
-const PLAIN = new Set([
-	'upgrade-insecure-requests',
-	'block-all-mixed-content',
-	'require-trusted-types-for',
-	'trusted-types',
-]);
+function isPlainDirective(name: string): boolean {
+	return (
+		name === 'upgrade-insecure-requests' ||
+		name === 'block-all-mixed-content' ||
+		name === 'require-trusted-types-for' ||
+		name === 'trusted-types'
+	);
+}
 /** directives the proxy itself relies on, or that would refuse its frame or its worker */
-const REFUSED = new Set([
-	'frame-ancestors',
-	'report-uri',
-	'report-to',
-	'sandbox',
-]);
+function isRefusedDirective(name: string): boolean {
+	return (
+		name === 'frame-ancestors' ||
+		name === 'report-uri' ||
+		name === 'report-to' ||
+		name === 'sandbox'
+	);
+}
 /** the inject's own requests (the sync bridge, its questions to the worker) go to the proxy origin */
-const CONNECTS = new Set(['default-src', 'connect-src']);
+function isConnectDirective(name: string): boolean {
+	return name === 'default-src' || name === 'connect-src';
+}
 function reachesSelf(parts: string[]): boolean {
 	for (let i = 1; i < parts.length; i++) {
 		const s = parts[i];
@@ -47,12 +53,14 @@ function reachesSelf(parts: string[]): boolean {
 	return false;
 }
 /** directives that decide whether the shell and the inject bundle run */
-const SCRIPTS = new Set([
-	'default-src',
-	'script-src',
-	'script-src-elem',
-	'script-src-attr',
-]);
+function isScriptDirective(name: string): boolean {
+	return (
+		name === 'default-src' ||
+		name === 'script-src' ||
+		name === 'script-src-elem' ||
+		name === 'script-src-attr'
+	);
+}
 /** sources that turn `'unsafe-inline'` off */
 const STRICT = /^'(nonce-|sha(256|384|512)-|strict-dynamic')/i;
 
@@ -116,8 +124,8 @@ export function carriedCsp(directives: string): string | null {
 			if (singleSpaced) {
 				const sp = trimmed.indexOf(' ');
 				name = (sp === -1 ? trimmed : trimmed.slice(0, sp)).toLowerCase();
-				if (REFUSED.has(name)) continue;
-				if (PLAIN.has(name)) {
+				if (isRefusedDirective(name)) continue;
+				if (isPlainDirective(name)) {
 					safe = safe ? `${safe}; ${trimmed}` : trimmed;
 					continue;
 				}
@@ -125,8 +133,8 @@ export function carriedCsp(directives: string): string | null {
 			} else {
 				parts = trimmed.split(WS);
 				name = parts[0].toLowerCase();
-				if (REFUSED.has(name)) continue;
-				if (PLAIN.has(name)) {
+				if (isRefusedDirective(name)) continue;
+				if (isPlainDirective(name)) {
 					const formatted = parts.join(' ');
 					safe = safe ? `${safe}; ${formatted}` : formatted;
 					continue;
@@ -142,8 +150,8 @@ export function carriedCsp(directives: string): string | null {
 			}
 			if (
 				valid &&
-				(!SCRIPTS.has(name) || shellRuns(parts)) &&
-				(!CONNECTS.has(name) || reachesSelf(parts))
+				(!isScriptDirective(name) || shellRuns(parts)) &&
+				(!isConnectDirective(name) || reachesSelf(parts))
 			) {
 				const formatted = formatNormalizedDirective(
 					trimmed,
@@ -169,13 +177,14 @@ export function carriedCsp(directives: string): string | null {
 	return result;
 }
 
-/** the directives a worker's script is judged by, in the order the browser looks for one */
-const WORKER_FALLBACK = [
-	'worker-src',
-	'child-src',
-	'script-src',
-	'default-src',
-];
+/** rank of a directive a worker's script is judged by, in the order the browser looks for one */
+function workerFallbackRank(name: string): number {
+	if (name === 'worker-src') return 0;
+	if (name === 'child-src') return 1;
+	if (name === 'script-src') return 2;
+	if (name === 'default-src') return 3;
+	return 4;
+}
 
 /**
  * `policies` (carried, comma-joined) with `source` among the sources each
@@ -212,7 +221,7 @@ export function withWorkerSource(policies: string, source: string): string {
 		if (pEnd === -1) pEnd = pLen;
 		let rest = '';
 		let named: string[] | undefined;
-		let bestRank = WORKER_FALLBACK.length;
+		let bestRank = 4;
 		let sStart = pStart;
 		while (sStart <= pEnd) {
 			let sEnd = policies.indexOf(';', sStart);
@@ -224,8 +233,8 @@ export function withWorkerSource(policies: string, source: string): string {
 			if (singleSpaced) {
 				const sp = trimmed.indexOf(' ');
 				const name = (sp === -1 ? trimmed : trimmed.slice(0, sp)).toLowerCase();
-				const rank = WORKER_FALLBACK.indexOf(name);
-				if (rank >= 0 && rank < bestRank) {
+				const rank = workerFallbackRank(name);
+				if (rank < bestRank) {
 					bestRank = rank;
 					named = sp === -1 ? [trimmed] : trimmed.split(' ');
 				}
@@ -236,8 +245,8 @@ export function withWorkerSource(policies: string, source: string): string {
 			}
 			const parts = trimmed.split(WS);
 			const name = parts[0].toLowerCase();
-			const rank = WORKER_FALLBACK.indexOf(name);
-			if (rank >= 0 && rank < bestRank) {
+			const rank = workerFallbackRank(name);
+			if (rank < bestRank) {
 				bestRank = rank;
 				named = parts;
 			}

@@ -2119,18 +2119,23 @@ export function idleApi(ctx: Context) {
 	};
 }
 
-const NOT_NAMESPACES = new Set([
-	'activeTab',
-	'background',
-	'clipboardRead',
-	'clipboardWrite',
-	'declarativeNetRequestFeedback',
-	'declarativeNetRequestWithHostAccess',
-	'geolocation',
-	'unlimitedStorage',
-	'webRequestBlocking',
-	'webRequestAuthProvider',
-]);
+function isNotNamespace(name: string): boolean {
+	switch (name) {
+		case 'activeTab':
+		case 'background':
+		case 'clipboardRead':
+		case 'clipboardWrite':
+		case 'declarativeNetRequestFeedback':
+		case 'declarativeNetRequestWithHostAccess':
+		case 'geolocation':
+		case 'unlimitedStorage':
+		case 'webRequestBlocking':
+		case 'webRequestAuthProvider':
+			return true;
+		default:
+			return false;
+	}
+}
 
 /** the chrome object of a context */
 export function buildChrome(ctx: Context): Record<string, unknown> {
@@ -2274,7 +2279,7 @@ export function buildChrome(ctx: Context): Record<string, unknown> {
 		if (
 			/^[a-z][a-zA-Z]+$/.test(name) &&
 			!(name in chrome) &&
-			!NOT_NAMESPACES.has(name)
+			!isNotNamespace(name)
 		)
 			chrome[name] = stubNamespace(ctx, name);
 	}

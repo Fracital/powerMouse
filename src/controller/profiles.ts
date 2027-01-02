@@ -274,7 +274,18 @@ export async function forgetProfile(
 				registration.active ?? registration.waiting ?? registration.installing;
 			let of = '';
 			try {
-				of = worker ? profileOfScript(new URL(worker.scriptURL).search) : '';
+				if (worker) {
+					const raw = worker.scriptURL;
+					const q = raw.indexOf('?');
+					let search = '';
+					if (q >= 0) {
+						const h = raw.indexOf('#', q);
+						search = h >= 0 ? raw.slice(q, h) : raw.slice(q);
+					}
+					of = profileOfScript(search);
+				} else {
+					of = '';
+				}
 			} catch (error) {
 				// a worker that names no valid profile is no profile's
 			}

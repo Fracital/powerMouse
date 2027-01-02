@@ -454,7 +454,7 @@ export function renderChrome(
 			// no template (a browser that would not make one): the stack's
 			// own lines for what Chrome lists next
 			for (const [name, value] of media.attributes) {
-				if (RENDERED.has(name)) continue;
+				if (isRenderedSdpAttr(name)) continue;
 				lines.push(value === null ? `a=${name}` : `a=${name}:${value}`);
 			}
 		}
@@ -943,18 +943,23 @@ function defaultCandidate(
 }
 
 /** the attributes the renderer writes itself */
-const RENDERED = new Set([
-	'ice-ufrag',
-	'ice-pwd',
-	'ice-options',
-	'fingerprint',
-	'setup',
-	'mid',
-	'candidate',
-	'end-of-candidates',
-	'sctp-port',
-	'max-message-size',
-]);
+function isRenderedSdpAttr(name: string): boolean {
+	switch (name) {
+		case 'ice-ufrag':
+		case 'ice-pwd':
+		case 'ice-options':
+		case 'fingerprint':
+		case 'setup':
+		case 'mid':
+		case 'candidate':
+		case 'end-of-candidates':
+		case 'sctp-port':
+		case 'max-message-size':
+			return true;
+		default:
+			return false;
+	}
+}
 
 /**
  * A remote description without its candidate lines, and those lines: the

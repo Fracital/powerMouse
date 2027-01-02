@@ -694,16 +694,18 @@ function validateHeaderMatching(
 }
 
 /** CanMatchResponseHeaderValuesWithoutHostPermissions: CORS-safelisted response headers and content-encoding */
-const VALUES_WITHOUT_HOST_ACCESS = new Set([
-	'cache-control',
-	'content-language',
-	'content-length',
-	'content-type',
-	'expires',
-	'last-modified',
-	'pragma',
-	'content-encoding',
-]);
+function isValueWithoutHostAccess(header: string): boolean {
+	return (
+		header === 'cache-control' ||
+		header === 'content-language' ||
+		header === 'content-length' ||
+		header === 'content-type' ||
+		header === 'expires' ||
+		header === 'last-modified' ||
+		header === 'pragma' ||
+		header === 'content-encoding'
+	);
+}
 
 function indexHeaderConditions(infos: HeaderInfo[]): HeaderCondition[] {
 	return infos.map((info) => {
@@ -721,7 +723,7 @@ const needsHostAccess = (infos: HeaderInfo[]) =>
 	infos.some(
 		(info) =>
 			(!!info.values?.length || !!info.excludedValues?.length) &&
-			!VALUES_WITHOUT_HOST_ACCESS.has(info.header.toLowerCase()),
+			!isValueWithoutHostAccess(info.header.toLowerCase()),
 	);
 
 function canonicalize(

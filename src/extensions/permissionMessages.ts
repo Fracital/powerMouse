@@ -80,13 +80,15 @@ const IDS: Record<string, string> = Object.assign(Object.create(null), {
 }) as Record<string, string>;
 
 /** the permissions that reach every site (kFlagImpliesFullURLAccess) */
-const FULL_URL_ACCESS = new Set([
-	'debugger',
-	'pageCapture',
-	'tabCapture',
-	'proxy',
-	'devtools',
-]);
+function isFullUrlAccess(permission: string): boolean {
+	return (
+		permission === 'debugger' ||
+		permission === 'pageCapture' ||
+		permission === 'tabCapture' ||
+		permission === 'proxy' ||
+		permission === 'devtools'
+	);
+}
 
 const ALL_HOSTS = 'Read and change all your data on all websites';
 const HISTORY_READ = 'Read your browsing history';
@@ -328,7 +330,7 @@ export function permissionMessages(
 				if (!mv3) patterns.push(permission);
 				continue;
 			}
-			if (FULL_URL_ACCESS.has(permission)) ids.add('hostsAll');
+			if (isFullUrlAccess(permission)) ids.add('hostsAll');
 			const id = IDS[permission];
 			if (id) ids.add(id);
 		}
