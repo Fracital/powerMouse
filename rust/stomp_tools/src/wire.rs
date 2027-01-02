@@ -979,6 +979,7 @@ pub fn inflate_zlib(data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+	out.reserve(12 + data.len());
 	out.extend_from_slice(&(data.len() as u32).to_be_bytes());
 	out.extend_from_slice(chunk_type);
 	out.extend_from_slice(data);

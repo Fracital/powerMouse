@@ -989,9 +989,9 @@ export function decodePageBundleRequest(
 		throw new RangeError(`Too many cache hashes: ${cacheHashCount}`);
 	}
 	ensure(cacheHashCount * 8 + 4);
-	const cacheHashes: bigint[] = [];
+	const cacheHashes = new Array<bigint>(cacheHashCount);
 	for (let i = 0; i < cacheHashCount; i++) {
-		cacheHashes.push(view.getBigUint64(pos, true));
+		cacheHashes[i] = view.getBigUint64(pos, true);
 		pos += 8;
 	}
 
@@ -1001,7 +1001,7 @@ export function decodePageBundleRequest(
 		throw new RangeError(`Page bundle request body exceeds max size`);
 	}
 	ensure(bodyLen);
-	const body = payload.slice(pos, pos + bodyLen);
+	const body = payload.subarray(pos, pos + bodyLen);
 
 	return {
 		key,
@@ -1152,7 +1152,7 @@ export function decodePageBundleFrame(
 
 	const headersCount = view.getUint16(pos, true);
 	pos += 2;
-	const headers: Array<[string, string]> = [];
+	const headers = new Array<[string, string]>(headersCount);
 	for (let i = 0; i < headersCount; i++) {
 		ensure(2);
 		const kLen = view.getUint16(pos, true);
@@ -1165,7 +1165,7 @@ export function decodePageBundleFrame(
 		ensure(vLen);
 		const v = textDecoder.decode(raw.subarray(pos, pos + vLen));
 		pos += vLen;
-		headers.push([k, v]);
+		headers[i] = [k, v];
 	}
 
 	ensure(4);
