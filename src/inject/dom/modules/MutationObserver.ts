@@ -172,8 +172,21 @@ let made = 0;
  * made in, whichever observed first (the sets here keep that one)
  */
 function inOrder<T>(entries: [MutationObserver, T][]): [MutationObserver, T][] {
-	if (entries.length > 1)
-		entries.sort(([a], [b]) => states.get(a)!.created - states.get(b)!.created);
+	if (entries.length > 1) {
+		let sorted = true;
+		let prev = states.get(entries[0][0])!.created;
+		for (let i = 1; i < entries.length; i++) {
+			const cur = states.get(entries[i][0])!.created;
+			if (cur < prev) {
+				sorted = false;
+				break;
+			}
+			prev = cur;
+		}
+		if (!sorted) {
+			entries.sort(([a], [b]) => states.get(a)!.created - states.get(b)!.created);
+		}
+	}
 	return entries;
 }
 /** observers with a registration that sees attributes */

@@ -2887,7 +2887,17 @@ function transformClassicCompartmentScript(
 			edit.text +
 			(edit.end < n ? sliceCodeUnitView(body, bodyView, edit.end, n) : '');
 	} else {
-		edits.sort((a, b) => a.start - b.start);
+		let sorted = true;
+		let prevStart = edits[0].start;
+		for (let i = 1; i < editLen; i++) {
+			const curStart = edits[i].start;
+			if (curStart < prevStart) {
+				sorted = false;
+				break;
+			}
+			prevStart = curStart;
+		}
+		if (!sorted) edits.sort((a, b) => a.start - b.start);
 		rewritten = '';
 		let cursor = 0;
 		for (let ei = 0; ei < editLen; ei++) {

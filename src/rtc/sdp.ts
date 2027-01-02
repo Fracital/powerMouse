@@ -622,7 +622,14 @@ function sameParameters(a: string | undefined, b: string | undefined) {
 			semi = line.indexOf(';', start);
 		}
 		if (parts.length <= 1) return parts[0] ?? '';
-		parts.sort();
+		let sorted = true;
+		for (let i = 1; i < parts.length; i++) {
+			if (parts[i] < parts[i - 1]) {
+				sorted = false;
+				break;
+			}
+		}
+		if (!sorted) parts.sort();
 		let out = parts[0];
 		for (let i = 1; i < parts.length; i++) out += ';' + parts[i];
 		return out;

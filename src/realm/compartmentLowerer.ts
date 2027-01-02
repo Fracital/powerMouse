@@ -66,9 +66,10 @@ const u32hex = (w: number): string =>
 	HEX_LUT[(w >>> 16) & 255]! +
 	HEX_LUT[(w >>> 8) & 255]! +
 	HEX_LUT[w & 255]!;
-const HEX_MIN: string[] = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16),
-);
+const HEX_MIN: string[] = new Array(256);
+for (let i = 0; i < 16; i++) HEX_MIN[i] = '0123456789abcdef'[i]!;
+for (let i = 16; i < 256; i++)
+	HEX_MIN[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 function hexMin(c: number): string {
 	return c < 256 ? HEX_MIN[c]! : c.toString(16);

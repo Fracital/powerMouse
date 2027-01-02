@@ -173,7 +173,19 @@ export function historyPicks(
 		times.push(s.lastAt);
 		topSites.push(siteRow(s.url, s.title, safeIcon(s.icon), 1));
 	}
-	order.sort((a, b) => times[b] - times[a]);
+	if (order.length > 1) {
+		let sorted = true;
+		let prev = times[order[0]];
+		for (let i = 1; i < order.length; i++) {
+			const cur = times[order[i]];
+			if (cur > prev) {
+				sorted = false;
+				break;
+			}
+			prev = cur;
+		}
+		if (!sorted) order.sort((a, b) => times[b] - times[a]);
+	}
 	const recentSites = new Array<Suggestion>(order.length);
 	for (let i = 0; i < order.length; i++) recentSites[i] = topSites[order[i]];
 	return { recentSites, topSites };

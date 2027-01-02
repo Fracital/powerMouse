@@ -4377,7 +4377,19 @@ export class VirtualPerformance {
 		const len = entries.length;
 		if (len === 0) return [];
 		if (len === 1) return [entries[0]];
-		return entries.slice().sort((a, b) => a.startTime - b.startTime);
+		const out = entries.slice();
+		let sorted = true;
+		let prev = out[0].startTime;
+		for (let i = 1; i < len; i++) {
+			const cur = out[i].startTime;
+			if (cur < prev) {
+				sorted = false;
+				break;
+			}
+			prev = cur;
+		}
+		if (!sorted) out.sort((a, b) => a.startTime - b.startTime);
+		return out;
 	}
 
 	getEntriesByName(name: string, type?: string): VirtualPerformanceEntry[] {
@@ -4389,7 +4401,19 @@ export class VirtualPerformance {
 			if (e.name === targetName && (type === undefined || e.entryType === type))
 				out.push(e);
 		}
-		if (out.length > 1) out.sort((a, b) => a.startTime - b.startTime);
+		if (out.length > 1) {
+			let sorted = true;
+			let prev = out[0].startTime;
+			for (let i = 1; i < out.length; i++) {
+				const cur = out[i].startTime;
+				if (cur < prev) {
+					sorted = false;
+					break;
+				}
+				prev = cur;
+			}
+			if (!sorted) out.sort((a, b) => a.startTime - b.startTime);
+		}
 		return out;
 	}
 
@@ -4401,7 +4425,19 @@ export class VirtualPerformance {
 			const e = entries[i];
 			if (e.entryType === targetType) out.push(e);
 		}
-		if (out.length > 1) out.sort((a, b) => a.startTime - b.startTime);
+		if (out.length > 1) {
+			let sorted = true;
+			let prev = out[0].startTime;
+			for (let i = 1; i < out.length; i++) {
+				const cur = out[i].startTime;
+				if (cur < prev) {
+					sorted = false;
+					break;
+				}
+				prev = cur;
+			}
+			if (!sorted) out.sort((a, b) => a.startTime - b.startTime);
+		}
 		return out;
 	}
 

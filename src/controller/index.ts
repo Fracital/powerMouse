@@ -6618,22 +6618,32 @@ export class StompController extends EventTarget {
 								});
 							}
 						} else {
-							const evictable: typeof domainKeys = [];
-							for (let i = 0; i < domainKeys.length; i++) {
+							let removed = 0;
+							for (let i = 0; i < domainKeys.length && removed < excess; i++) {
 								const entry = domainKeys[i];
-								if (entry[0] !== key) evictable.push(entry);
-							}
-							evictable.sort((a, b) => Number(a[1].secure) - Number(b[1].secure));
-							for (let idx = 0; idx < excess && idx < evictable.length; idx++) {
-								const entry = evictable[idx];
 								const evKey = entry[0];
 								const evRec = entry[1];
+								if (evKey === key || evRec.secure) continue;
 								this.#directCookies.delete(evKey);
 								this.#directCookieCreated.delete(evKey);
 								ops.push({
 									op: 'delete',
 									id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
 								});
+								removed++;
+							}
+							for (let i = 0; i < domainKeys.length && removed < excess; i++) {
+								const entry = domainKeys[i];
+								const evKey = entry[0];
+								const evRec = entry[1];
+								if (evKey === key || !evRec.secure) continue;
+								this.#directCookies.delete(evKey);
+								this.#directCookieCreated.delete(evKey);
+								ops.push({
+									op: 'delete',
+									id: this.#directCookieId(evRec.domain, evRec.path, evRec.name),
+								});
+								removed++;
 							}
 						}
 					}

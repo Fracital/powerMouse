@@ -114,7 +114,19 @@ function graph(client: DocumentClient) {
 				found.push([match.index, match[3], resolve(match[3])]);
 			}
 		}
-		if (found.length > 1) found.sort((a, b) => a[0] - b[0]);
+		if (found.length > 1) {
+			let sorted = true;
+			let prev = found[0][0];
+			for (let i = 1; i < found.length; i++) {
+				const cur = found[i][0];
+				if (cur < prev) {
+					sorted = false;
+					break;
+				}
+				prev = cur;
+			}
+			if (!sorted) found.sort((a, b) => a[0] - b[0]);
+		}
 		const imports = new Map<string, string>();
 		for (const [, literal, route] of found) {
 			const url = await route;
