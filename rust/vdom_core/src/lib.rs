@@ -29647,6 +29647,93 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4838_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4838_4838;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let tags = [
+			"div", "span", "p", "a", "b", "i", "u", "s", "em", "strong", "code", "pre", "kbd",
+			"samp", "var", "mark", "small", "sub", "sup", "svg", "script", "style", "template",
+			"x-w4838", "x-inline",
+		];
+		let attrs = [
+			"id",
+			"class",
+			"data-w4838",
+			"title",
+			"lang",
+			"dir",
+			"spellcheck",
+			"translate",
+			"xlink:href",
+			"xmlns",
+		];
+		let vals = [
+			"p&amp;q&lt;r&gt;&quot;&#39;",
+			"&#x26A1;&#128640;&nbsp;&#xD85C;&#x3E0000;",
+			"javascript:void(4838)",
+			"q'\"=<>` \t\r\n/r",
+			"&#0;&#x00;&#xFFFD;&#x10FFFF;",
+			"",
+		];
+		let mut out = Vec::with_capacity(1024);
+		for i in 0..200usize {
+			let r1 = next_u64();
+			let r2 = next_u64();
+			let mut doc = String::with_capacity(512);
+			let depth = ((r1 % 8) + 1) as usize;
+			for d in 0..depth {
+				let tag = tags[((r1 >> (d % 32)) as usize + i + d) % tags.len()];
+				let attr = attrs[(i + d + (r2 as usize)) % attrs.len()];
+				let val = vals[(i.wrapping_mul(5) + d + (r2 as usize)) % vals.len()];
+				let quote = match (r1.wrapping_add(d as u64)) % 3 {
+					0 => "\"",
+					1 => "'",
+					_ => "",
+				};
+				doc.push('<');
+				doc.push_str(tag);
+				doc.push(' ');
+				doc.push_str(attr);
+				doc.push('=');
+				doc.push_str(quote);
+				doc.push_str(val);
+				doc.push_str(quote);
+				doc.push('>');
+				if tag == "script" {
+					doc.push_str("var v=64<65;<!--v--></script\n>");
+				} else if tag == "style" {
+					doc.push_str("d&lt;e&gt;\"f'");
+				} else if tag == "svg" {
+					doc.push_str("<![CDATA[raw<v18>&w18;]]><path/>");
+				} else if d % 2 == 1 {
+					doc.push_str("ok&copy;&#x00A9;<!--v-->");
+				}
+			}
+			for d in (0..depth).rev() {
+				let tag = tags[((r1 >> (d % 32)) as usize + i + d) % tags.len()];
+				doc.push_str("</");
+				doc.push_str(tag);
+				doc.push('>');
+			}
+			if i % 4 == 0 {
+				let mut safe = ((r2 as usize) % (doc.len() + 1)).min(doc.len());
+				while safe > 0 && !doc.is_char_boundary(safe) {
+					safe -= 1;
+				}
+				doc.truncate(safe);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
