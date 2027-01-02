@@ -57,8 +57,12 @@ const escapeQueryText = (text: string): string => {
 	return last === 0 ? text : out + text.slice(last);
 };
 const PCT_HEX_RE = /%([0-9A-Fa-f]{2})/g;
+const hexNib = (c: number): number =>
+	c >= 48 && c <= 57 ? c - 48 : (c |= 32) >= 97 && c <= 102 ? c - 87 : 0;
 const decodePct = (_: string, hex: string): string =>
-	String.fromCharCode(parseInt(hex, 16));
+	String.fromCharCode(
+		(hexNib(hex.charCodeAt(0)) << 4) | hexNib(hex.charCodeAt(1)),
+	);
 const HEX_UPPER = '0123456789ABCDEF';
 
 /** whether `text` holds a byte ISO-2022-JP cannot encode as itself (SO, SI, ESC) */

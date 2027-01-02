@@ -49,7 +49,8 @@ const isWsCode = (code: number): boolean =>
 	code === 12 ||
 	code === 11 ||
 	(code >= 128 && /\s/.test(String.fromCharCode(code)));
-const HEX_ESC_RE = /^[0-9a-f]{1,6}/i;
+const hexNib = (c: number): number =>
+	c >= 48 && c <= 57 ? c - 48 : (c |= 32) >= 97 && c <= 102 ? c - 87 : -1;
 const BLOB_URL_RE = /blob:[^"'\s)#]+/g;
 const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
 const WS_SPLIT_RE = /\s+/;
@@ -326,14 +327,21 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			}
 			if (code !== 92) continue;
 			named += text.slice(segStart, at);
-			const hex = HEX_ESC_RE.exec(text.slice(at + 1, at + 7))?.[0];
-			if (hex) {
-				const cp = parseInt(hex, 16);
+			let cp = 0;
+			let hexLen = 0;
+			const maxHex = len - at - 1 < 6 ? len - at - 1 : 6;
+			while (hexLen < maxHex) {
+				const nib = hexNib(text.charCodeAt(at + 1 + hexLen));
+				if (nib < 0) break;
+				cp = (cp << 4) | nib;
+				hexLen++;
+			}
+			if (hexLen > 0) {
 				named +=
 					cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
 						? String.fromCodePoint(cp)
 						: '\ufffd';
-				at += hex.length;
+				at += hexLen;
 				if (at + 1 < len && isWsCode(text.charCodeAt(at + 1))) at++;
 			} else if (at + 1 < len) {
 				named += text[++at];
