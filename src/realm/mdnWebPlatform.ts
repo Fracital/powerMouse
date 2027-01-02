@@ -2857,7 +2857,9 @@ const FORBIDDEN_XHR_REQUEST_HEADERS = new Set([
 	'via',
 ]);
 
-const FORBIDDEN_XHR_METHODS = new Set(['CONNECT', 'TRACE', 'TRACK']);
+function isForbiddenXhrMethod(m: string): boolean {
+	return m === 'CONNECT' || m === 'TRACE' || m === 'TRACK';
+}
 
 function isForbiddenXhrRequestHeader(name: string): boolean {
 	const lower = name.toLowerCase();
@@ -3101,7 +3103,7 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 			);
 		}
 		const normalized = normalizeHttpMethod(methodStr);
-		if (FORBIDDEN_XHR_METHODS.has(normalized.toUpperCase())) {
+		if (isForbiddenXhrMethod(normalized.toUpperCase())) {
 			throw new VirtualDOMException(
 				`Failed to execute 'open' on 'XMLHttpRequest': '${normalized}' HTTP method is unsupported.`,
 				'SecurityError',
