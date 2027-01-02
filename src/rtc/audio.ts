@@ -322,10 +322,15 @@ export class AudioSender {
 			}) ?? null;
 		this.#event = payload ? eventPayload(payloads) : null;
 		this.#noise =
-			payload && payload.name.toLowerCase() !== 'opus'
+			payload &&
+			(payload.name.length !== 4 ||
+				(payload.name !== 'opus' && payload.name.toLowerCase() !== 'opus'))
 				? (payloads.find(
 						(candidate) =>
-							candidate.name.toLowerCase() === 'cn' && candidate.clock === 8000,
+							candidate.clock === 8000 &&
+							candidate.name.length === 2 &&
+							(candidate.name === 'cn' ||
+								candidate.name.toLowerCase() === 'cn'),
 					) ?? null)
 				: null;
 		if (payload === this.#payload) return;
@@ -812,8 +817,11 @@ export class AudioSender {
 		if (!passive) this.#last = time + length;
 		// a payload of 8000 Hz on the wire's clock (G.722's is half the
 		// stack's count)
+		const payloadName = this.#payload?.name;
 		const wire =
-			this.#payload?.name.toLowerCase() === 'g722'
+			payloadName !== undefined &&
+			payloadName.length === 4 &&
+			(payloadName === 'g722' || payloadName.toLowerCase() === 'g722')
 				? Math.floor((at + this.#offset) / 2)
 				: at + this.#offset;
 		const event = this.#event;

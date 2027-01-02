@@ -39,12 +39,15 @@ export function eventPayload<T extends { name: string; clock: number }>(
 	payloads: T[],
 ): T | null {
 	let chosen: T | null = null;
-	for (const payload of payloads)
+	for (const payload of payloads) {
+		const name = payload.name;
 		if (
-			payload.name.toLowerCase() === 'telephone-event' &&
+			name.length === 15 &&
+			(name === 'telephone-event' || name.toLowerCase() === 'telephone-event') &&
 			(!chosen || payload.clock < chosen.clock)
 		)
 			chosen = payload;
+	}
 	return chosen;
 }
 

@@ -537,18 +537,22 @@ function twinOf(own: Payloads, browser: Payloads) {
 	return (pt: string) => {
 		if (twins.has(pt)) return twins.get(pt);
 		const map = own.map.get(pt)?.toLowerCase();
+		const mlen = map?.length ?? -1;
 		let found: string | undefined;
-		for (const [candidate, value] of browser.map) {
-			if (value.toLowerCase() !== map) continue;
-			if (candidate === pt) {
-				found = candidate;
-				break;
+		if (map !== undefined) {
+			for (const [candidate, value] of browser.map) {
+				if (value.length !== mlen) continue;
+				if (value !== map && value.toLowerCase() !== map) continue;
+				if (candidate === pt) {
+					found = candidate;
+					break;
+				}
+				if (
+					found === undefined ||
+					browser.fmtp.get(candidate) === own.fmtp.get(pt)
+				)
+					found = candidate;
 			}
-			if (
-				found === undefined ||
-				browser.fmtp.get(candidate) === own.fmtp.get(pt)
-			)
-				found = candidate;
 		}
 		twins.set(pt, found);
 		return found;
@@ -607,9 +611,9 @@ function preferredFormats(
 	const describes = (pt: string, codec: CodecCapability, sub: string) => {
 		const mapped = own.map.get(pt) ?? '';
 		const s1 = mapped.indexOf('/');
+		if ((s1 === -1 ? mapped.length : s1) !== sub.length) return false;
 		const name = s1 === -1 ? mapped : mapped.slice(0, s1);
-		const lower = name.toLowerCase();
-		if (lower !== sub) return false;
+		if (name !== sub && name.toLowerCase() !== sub) return false;
 		const s2 = s1 === -1 ? -1 : mapped.indexOf('/', s1 + 1);
 		const clock =
 			s1 === -1
@@ -624,7 +628,7 @@ function preferredFormats(
 		)
 			return false;
 		// the capabilities give these no format line: theirs names a payload
-		if (lower === 'rtx' || lower === 'red') return true;
+		if (sub === 'rtx' || sub === 'red') return true;
 		return sameParameters(fmtpOf(pt), codec.sdpFmtpLine);
 	};
 	const kept: string[] = [];
