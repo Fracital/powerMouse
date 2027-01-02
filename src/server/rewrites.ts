@@ -4150,10 +4150,12 @@ function genericForward(
 			// a site's own redirect would be followed
 			let target: URL;
 			try {
-				target =
-					'redirect' in extensionVerdict
-						? new URL(extensionVerdict.redirect, url.url)
-						: Object.assign(new URL(url.url), { protocol: 'https:' });
+				if ('redirect' in extensionVerdict) {
+					target = new URL(extensionVerdict.redirect, url.url);
+				} else {
+					target = new URL(url.url);
+					target.protocol = 'https:';
+				}
 			} catch (error) {
 				return Response.error();
 			}
