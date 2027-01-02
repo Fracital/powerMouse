@@ -36026,4 +36026,58 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4728_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u64 = 0x4728_4728;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let valid_snips = [
+			"function f(n) { let s = 25; for (let i = 0; i < n; i++) s += i + 24; return s; }",
+			"function f(x) { const inc = y => x + y + 24; return inc(4728); }",
+			"function f(a, b) { try { if (b === 0) throw 27; return a / b; } catch (e) { return e; } }",
+			"function f(a) { const [x, y] = a; return (x || 24) + (y || 25); }",
+			"function f(n) { return (n & 31) === 9 ? n + 4728 : n + 27; }",
+			"function f(x) { switch (x % 3) { case 0: return 33; case 1: return 66; default: return 99; } }",
+			"function f(n) { let b = 27n; return Number(b + BigInt(n)); }",
+			"function f(n) { let arr = new Int32Array(32); arr[6] = n; return arr[6]; }",
+		];
+		let trunc_snips = [
+			"function f(x) { return x ??=",
+			"function f( { if (27) return;",
+			"const a = [2, 8,",
+			"function f() { try { return 27; }",
+		];
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..200usize {
+			let r = next_u64();
+			let src = if i % 8 == 0 {
+				trunc_snips[(i / 8 + (r as usize)) % trunc_snips.len()].to_string()
+			} else {
+				valid_snips[(i + (r as usize)) % valid_snips.len()].to_string()
+			};
+			let name = format!("w4728_{i}");
+			match compile_js_to_wasm(&src, &name) {
+				Ok(out) => {
+					assert!(
+						out.wasm_binary.len() >= 8
+							&& out.wasm_binary[0..8]
+								== [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header on iter {i}"
+					);
+					compiled += 1;
+				}
+				Err(_) => {
+					errors += 1;
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
