@@ -11959,7 +11959,7 @@ export function installWorkerDomGlobals(
 					bytes = new Uint8Array(await res.arrayBuffer());
 				} else {
 					const text = await res.text();
-					bytes = sharedUtf8Encoder.encode(text);
+					bytes = encodeBridgeAsciiOrUtf8(text);
 				}
 			}
 

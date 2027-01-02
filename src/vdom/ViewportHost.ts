@@ -1512,11 +1512,17 @@ const SVG_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
 const SVG_CTRL_GLOBAL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]+/g;
 
 function isLazyLoadingAttr(raw: string | null | undefined): boolean {
+	if (raw === null || raw === undefined || raw.length !== 4) return false;
+	if (raw === 'lazy') return true;
+	const c0 = raw.charCodeAt(0);
+	const c1 = raw.charCodeAt(1);
+	const c2 = raw.charCodeAt(2);
+	const c3 = raw.charCodeAt(3);
 	return (
-		raw !== null &&
-		raw !== undefined &&
-		raw.length === 4 &&
-		(raw === 'lazy' || raw.toLowerCase() === 'lazy')
+		(c0 === 108 || c0 === 76) &&
+		(c1 === 97 || c1 === 65) &&
+		(c2 === 122 || c2 === 90) &&
+		(c3 === 121 || c3 === 89)
 	);
 }
 

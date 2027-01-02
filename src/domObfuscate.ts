@@ -1690,7 +1690,7 @@ export function prepareDynamicSelector(
 					attr,
 					op: op as '^=' | '$=' | '*=' | '|=',
 					value,
-					caseInsensitive: String(flag || '').toLowerCase() === 'i',
+					caseInsensitive: flag === 'i' || flag === 'I',
 				});
 				return `[${attr}]`;
 			},

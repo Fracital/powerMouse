@@ -7539,15 +7539,23 @@ export class VdomWorkerRuntime {
 		while (start <= len) {
 			const semi = meta.indexOf(';', start);
 			const end = semi === -1 ? len : semi;
-			const part = meta.slice(start, end);
-			const trimmed = part.trim();
-			if (trimmed) {
+			let s = start;
+			let e = end;
+			while (s < e && isControlWs(meta.charCodeAt(s))) s++;
+			while (e > s && isControlWs(meta.charCodeAt(e - 1))) e--;
+			if (s < e) {
 				if (
-					trimmed.length === 6 &&
-					(trimmed === 'base64' || trimmed.toLowerCase() === 'base64')
+					e - s === 6 &&
+					(meta.charCodeAt(s) | 32) === 98 &&
+					(meta.charCodeAt(s + 1) | 32) === 97 &&
+					(meta.charCodeAt(s + 2) | 32) === 115 &&
+					(meta.charCodeAt(s + 3) | 32) === 101 &&
+					meta.charCodeAt(s + 4) === 54 &&
+					meta.charCodeAt(s + 5) === 52
 				) {
 					isBase64 = true;
 				} else {
+					const part = meta.slice(start, end);
 					contentType = contentType ? `${contentType};${part}` : part;
 				}
 			}

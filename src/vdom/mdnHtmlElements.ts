@@ -1444,10 +1444,36 @@ export class VirtualHTMLElement extends VirtualElement {
 	get draggable(): boolean {
 		const raw = this.getAttribute('draggable');
 		if (raw !== null) {
-			if (raw === 'true') return true;
-			if (raw === 'false') return false;
-			if (raw.length === 4 && raw.toLowerCase() === 'true') return true;
-			if (raw.length === 5 && raw.toLowerCase() === 'false') return false;
+			const len = raw.length;
+			if (len === 4) {
+				if (raw === 'true') return true;
+				const c0 = raw.charCodeAt(0);
+				const c1 = raw.charCodeAt(1);
+				const c2 = raw.charCodeAt(2);
+				const c3 = raw.charCodeAt(3);
+				if (
+					(c0 === 116 || c0 === 84) &&
+					(c1 === 114 || c1 === 82) &&
+					(c2 === 117 || c2 === 85) &&
+					(c3 === 101 || c3 === 69)
+				)
+					return true;
+			} else if (len === 5) {
+				if (raw === 'false') return false;
+				const c0 = raw.charCodeAt(0);
+				const c1 = raw.charCodeAt(1);
+				const c2 = raw.charCodeAt(2);
+				const c3 = raw.charCodeAt(3);
+				const c4 = raw.charCodeAt(4);
+				if (
+					(c0 === 102 || c0 === 70) &&
+					(c1 === 97 || c1 === 65) &&
+					(c2 === 108 || c2 === 76) &&
+					(c3 === 115 || c3 === 83) &&
+					(c4 === 101 || c4 === 69)
+				)
+					return false;
+			}
 		}
 		if (this.localName === 'img') return true;
 		if (this.localName === 'a' && this.hasAttribute('href')) return true;
@@ -1461,14 +1487,42 @@ export class VirtualHTMLElement extends VirtualElement {
 	get contentEditable(): string {
 		const raw = this.getAttribute('contenteditable');
 		if (raw === null) return 'inherit';
-		if (raw === '' || raw === 'true') return 'true';
-		if (raw === 'false') return 'false';
-		if (raw === 'plaintext-only') return 'plaintext-only';
+		if (raw === '') return 'true';
 		const len = raw.length;
-		if (len === 4 && raw.toLowerCase() === 'true') return 'true';
-		if (len === 5 && raw.toLowerCase() === 'false') return 'false';
-		if (len === 14 && raw.toLowerCase() === 'plaintext-only')
+		if (len === 4) {
+			if (raw === 'true') return 'true';
+			const c0 = raw.charCodeAt(0);
+			const c1 = raw.charCodeAt(1);
+			const c2 = raw.charCodeAt(2);
+			const c3 = raw.charCodeAt(3);
+			if (
+				(c0 === 116 || c0 === 84) &&
+				(c1 === 114 || c1 === 82) &&
+				(c2 === 117 || c2 === 85) &&
+				(c3 === 101 || c3 === 69)
+			)
+				return 'true';
+		} else if (len === 5) {
+			if (raw === 'false') return 'false';
+			const c0 = raw.charCodeAt(0);
+			const c1 = raw.charCodeAt(1);
+			const c2 = raw.charCodeAt(2);
+			const c3 = raw.charCodeAt(3);
+			const c4 = raw.charCodeAt(4);
+			if (
+				(c0 === 102 || c0 === 70) &&
+				(c1 === 97 || c1 === 65) &&
+				(c2 === 108 || c2 === 76) &&
+				(c3 === 115 || c3 === 83) &&
+				(c4 === 101 || c4 === 69)
+			)
+				return 'false';
+		} else if (
+			len === 14 &&
+			(raw === 'plaintext-only' || raw.toLowerCase() === 'plaintext-only')
+		) {
 			return 'plaintext-only';
+		}
 		return 'inherit';
 	}
 
