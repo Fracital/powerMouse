@@ -31047,4 +31047,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4639_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x4639_4639;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let sels = [
+            ".doc:is(.lead, .body) > p:where(:first-child, :last-child)",
+            ":root, :host(.serif)",
+            "p::first-letter, blockquote::before",
+            "#w4639 [lang=\"en\"]:not(.draft)",
+            ".eof-unclosed",
+            "/* comment only */",
+        ];
+        let decls = [
+            "color: var(--prose, #222); max-width: calc(65ch + 2rem);",
+            "background: url('/img/doc.jpg?w=4639') no-repeat;",
+            "content: '\\2600 \\1f680'; font-family: Georgia, serif;",
+            "display: block; margin-block: clamp(8px, 2vw, 24px);",
+            "transform: translateY(calc(var(--y, 0) * 1px));",
+        ];
+        for i in 0..200usize {
+            let s = next_u64();
+            let d = next_u64();
+            let r1 = sels[(i + (s as usize)) % sels.len()];
+            let d1 = decls[(i + (d as usize)) % decls.len()];
+            let css = match i % 5 {
+                0 => format!("{r1} {{ {d1} }}"),
+                1 => format!("@media (min-width: {}px) {{ {r1} {{ {d1} }} }}", 600 + (i % 600)),
+                2 => format!("@keyframes z{i} {{ from {{ opacity: 0.1; }} to {{ opacity: 1; }} }}"),
+                3 => format!("@layer base {{ {r1} {{ {d1} }} }}"),
+                _ => {
+                    let full = format!("{r1} {{ {d1} }}");
+                    let cut = ((s as usize) % (full.len() + 1)).min(full.len());
+                    full[..cut].to_string()
+                }
+            };
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
