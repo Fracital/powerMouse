@@ -740,8 +740,10 @@ export function siteBetween(
 
 /** the more distant of two sites ('none' counts as the closest) */
 function widestSite(a: string, b: Site): Site {
-	const order: Site[] = ['none', 'same-origin', 'same-site', 'cross-site'];
-	return order[Math.max(order.indexOf(a as Site), order.indexOf(b))];
+	if (a === 'cross-site' || b === 'cross-site') return 'cross-site';
+	if (a === 'same-site' || b === 'same-site') return 'same-site';
+	if (a === 'same-origin' || b === 'same-origin') return 'same-origin';
+	return 'none';
 }
 
 const FETCH_METADATA = [

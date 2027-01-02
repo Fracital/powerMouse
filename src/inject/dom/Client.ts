@@ -1723,7 +1723,9 @@ export default class DocumentClient extends Client {
 		return this.#noPolicies() ? [] : this.#pagePolicies();
 	}
 	#pagePolicies(): { policy: Policy; browser: string; self: URL }[] {
-		const texts = [...this.policyTexts, ...this.#metaTexts()];
+		const metas = this.#metaTexts();
+		const texts =
+			metas.length === 0 ? this.policyTexts : [...this.policyTexts, ...metas];
 		if (this.#parsedPolicies?.count !== texts.length) {
 			const own: { policy: Policy; browser: string; self: URL }[] = [];
 			for (const [browser, page, disposition] of texts)

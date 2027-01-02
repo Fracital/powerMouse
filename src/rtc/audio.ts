@@ -696,7 +696,15 @@ export class AudioSender {
 		this.#squares += power(samples);
 		this.#count += samples.length;
 		const narrow = this.#down.push(samples);
-		const law = payload.name.toUpperCase() === 'PCMA' ? 'PCMA' : 'PCMU';
+		const pName = payload.name;
+		const law =
+			pName === 'PCMA'
+				? 'PCMA'
+				: pName === 'PCMU'
+					? 'PCMU'
+					: pName.length === 4 && pName.toUpperCase() === 'PCMA'
+						? 'PCMA'
+						: 'PCMU';
 		const frame = rate === 16000 ? G722_FRAME : G711_FRAME;
 		const pcm = this.#pcm.subarray(0, frame);
 		for (let at = 0; at < narrow.length;) {
