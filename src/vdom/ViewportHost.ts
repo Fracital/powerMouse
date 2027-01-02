@@ -1427,6 +1427,16 @@ function isLazyLoadingAttr(raw: string | null | undefined): boolean {
 }
 
 function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
+	if (
+		compact.length < 11 ||
+		(compact.charCodeAt(0) | 32) !== 100 ||
+		(compact.charCodeAt(1) | 32) !== 97 ||
+		(compact.charCodeAt(2) | 32) !== 116 ||
+		(compact.charCodeAt(3) | 32) !== 97 ||
+		compact.charCodeAt(4) !== 58
+	) {
+		return false;
+	}
 	if (!SAFE_DATA_IMAGE_RE.test(compact)) return false;
 	if (
 		compact.length < 18 ||

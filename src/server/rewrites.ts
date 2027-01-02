@@ -9457,6 +9457,7 @@ export function registerRewrites(
 	// a blob: script or stylesheet a script the worker rewrites names (a
 	// static import of a module the page made): routed the same way, by the
 	// page's URL, as the worker holds no Blob of the page's
+	const BLOB_UUID_RE = /^blob:[^/]+\/\/[^/]+\/[\da-f-]{36}$/;
 	setBlobRoute((kind, href, given) => {
 		const script =
 			kind === 'js:generic'
@@ -9469,7 +9470,7 @@ export function registerRewrites(
 							? 'workletModule'
 							: undefined;
 		if (!script && kind !== 'css') return null;
-		if (!/^blob:[^/]+\/\/[^/]+\/[\da-f-]{36}$/.test(given)) return null;
+		if (!given.startsWith('blob:') || !BLOB_UUID_RE.test(given)) return null;
 		const blobKind =
 			script === 'workletModule'
 				? 'worklet'
