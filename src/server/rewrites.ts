@@ -1206,10 +1206,18 @@ export async function siteDeparture(
 		const refused = url && hopRefusal(known, url, frame, start);
 		if (refused) return { refused };
 	}
+	let chainPolicies: [unknown, boolean][] | undefined;
+	if (known) {
+		const kp = known.policies;
+		chainPolicies = new Array(kp.length);
+		for (let i = 0; i < kp.length; i++) {
+			chainPolicies[i] = [kp[i].policy, kp[i].parent];
+		}
+	}
 	const chain: SiteArrival['chain'] = known
 		? {
 				start,
-				policies: known.policies.map(({ policy, parent }) => [policy, parent]),
+				policies: chainPolicies!,
 			}
 		: undefined;
 	if (chain && known) {

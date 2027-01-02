@@ -5271,9 +5271,27 @@ export function installWorkerDomGlobals(
 		let hVal: string;
 		try {
 			const computed = styleEngine.getComputedStyle(node);
-			const pos = computed.getPropertyValue('position').trim().toLowerCase();
-			const isFixed = pos === 'fixed';
-			const isRootAbs = pos === 'absolute' && isRootChild;
+			const rawPos = computed.getPropertyValue('position');
+			let isFixed = false;
+			let isRootAbs = false;
+			switch (rawPos) {
+				case 'fixed':
+					isFixed = true;
+					break;
+				case 'absolute':
+					isRootAbs = isRootChild;
+					break;
+				case 'static':
+				case 'relative':
+				case 'sticky':
+					return geom;
+				default: {
+					const pos = rawPos.trim().toLowerCase();
+					isFixed = pos === 'fixed';
+					isRootAbs = pos === 'absolute' && isRootChild;
+					break;
+				}
+			}
 			if (!isFixed && !isRootAbs) return geom;
 			wVal = computed.getPropertyValue('width').trim().toLowerCase();
 			hVal = computed.getPropertyValue('height').trim().toLowerCase();
@@ -9346,11 +9364,12 @@ export function installWorkerDomGlobals(
 		}
 
 		getAllResponseHeaders(): string {
-			const lines: string[] = [];
+			if (this.responseHeaders.size === 0) return '';
+			let out = '';
 			for (const [k, v] of this.responseHeaders) {
-				lines.push(`${k}: ${v}`);
+				out += `${k}: ${v}\r\n`;
 			}
-			return lines.length > 0 ? `${lines.join('\r\n')}\r\n` : '';
+			return out;
 		}
 
 		overrideMimeType(_mime: string): void {

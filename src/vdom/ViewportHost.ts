@@ -1251,7 +1251,7 @@ export function filterHoistableFontFaces(
 	skipUnresolvedHttp = false,
 ): string {
 	if (!fontFacesCss) return '';
-	const keptRules: string[] = [];
+	let keptRules = '';
 	const len = fontFacesCss.length;
 	let pos = 0;
 	while (pos < len) {
@@ -1282,7 +1282,7 @@ export function filterHoistableFontFaces(
 		const body = fontFacesCss.slice(openBrace + 1, depth === 0 ? i - 1 : i);
 		pos = i;
 		const decls = parseDeclarations(body);
-		const keptDecls: string[] = [];
+		let keptDecls = '';
 		let hasValidSrc = false;
 		for (let di = 0; di < decls.length; di++) {
 			const d = decls[di];
@@ -1293,25 +1293,24 @@ export function filterHoistableFontFaces(
 					(!skipUnresolvedHttp || !UNRESOLVED_FONT_HTTP_URL_RE.test(sanitized))
 				) {
 					hasValidSrc = true;
-					keptDecls.push(
-						d.important
-							? `src: ${sanitized} !important;`
-							: `src: ${sanitized};`,
-					);
+					const part = d.important
+						? `src: ${sanitized} !important;`
+						: `src: ${sanitized};`;
+					keptDecls = keptDecls ? `${keptDecls} ${part}` : part;
 				}
 			} else {
-				keptDecls.push(
-					d.important
-						? `${d.property}: ${d.value} !important;`
-						: `${d.property}: ${d.value};`,
-				);
+				const part = d.important
+					? `${d.property}: ${d.value} !important;`
+					: `${d.property}: ${d.value};`;
+				keptDecls = keptDecls ? `${keptDecls} ${part}` : part;
 			}
 		}
 		if (hasValidSrc) {
-			keptRules.push(`@font-face { ${keptDecls.join(' ')} }`);
+			const rule = `@font-face { ${keptDecls} }`;
+			keptRules = keptRules ? `${keptRules}\n${rule}` : rule;
 		}
 	}
-	return keptRules.join('\n');
+	return keptRules;
 }
 
 interface ParsedHoistedFontFace {
