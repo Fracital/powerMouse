@@ -422,7 +422,12 @@ export class ChromeEvent {
 				answer(
 					cb,
 					Array.isArray(ids)
-						? all.filter((rule) => ids.includes(rule.id))
+						? ids.length < 8
+							? all.filter((rule) => ids.includes(rule.id))
+							: (() => {
+									const want = new Set(ids);
+									return all.filter((rule) => want.has(rule.id));
+								})()
 						: all,
 				);
 			},

@@ -2141,7 +2141,12 @@ export class ExtensionRegistry {
 		const loaded = this.#found(id);
 		const before = loaded.errors.length;
 		loaded.errors = ids
-			? loaded.errors.filter((error) => !ids.includes(error.id))
+			? ids.length < 8
+				? loaded.errors.filter((error) => !ids.includes(error.id))
+				: (() => {
+						const drop = new Set(ids);
+						return loaded.errors.filter((error) => !drop.has(error.id));
+					})()
 			: [];
 		if (loaded.errors.length !== before) this.#errorsChanged(loaded);
 	}
@@ -2999,10 +3004,14 @@ export class ExtensionRegistry {
 				return undefined;
 			case 'configureWorld': {
 				const world = (args[0] ?? {}) as Record<string, unknown>;
-				loaded.worlds = [
-					...loaded.worlds.filter((other) => other.worldId !== world.worldId),
-					world,
-				];
+				const worldId = world.worldId;
+				const next: Record<string, unknown>[] = [];
+				for (let i = 0; i < loaded.worlds.length; i++) {
+					const other = loaded.worlds[i];
+					if (other.worldId !== worldId) next.push(other);
+				}
+				next.push(world);
+				loaded.worlds = next;
 				await extensionState.put(id, 'userScriptWorlds', loaded.worlds);
 				return undefined;
 			}
