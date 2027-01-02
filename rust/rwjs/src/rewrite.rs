@@ -644,7 +644,13 @@ fn devtools_comment(text: &str) -> Option<(&str, &str)> {
 }
 
 fn is_data_url(value: &str) -> bool {
-	value.len() >= 5 && value.as_bytes()[..5].eq_ignore_ascii_case(b"data:")
+	let b = value.as_bytes();
+	b.len() >= 5
+		&& (b[0] | 32) == b'd'
+		&& (b[1] | 32) == b'a'
+		&& (b[2] | 32) == b't'
+		&& (b[3] | 32) == b'a'
+		&& b[4] == b':'
 }
 
 pub fn js_whitespace(c: char) -> bool {
