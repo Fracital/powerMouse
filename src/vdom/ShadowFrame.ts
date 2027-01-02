@@ -95,6 +95,8 @@ import {
 	type OpenTcpStreamFn,
 } from './wsHandoff';
 
+const EMPTY_BYTES = new Uint8Array(0);
+
 export type {
 	WorkerDialogHandler as SyncDialogHandler,
 	WorkerDialogRequest as SyncDialogRequest,
@@ -4263,7 +4265,7 @@ export class ShadowFrame {
 							const verdict = await verifyReadyBundle(
 								marker,
 								snap.entry.payload,
-								pendingSsrStateBytes ?? new Uint8Array(0),
+								pendingSsrStateBytes ?? EMPTY_BYTES,
 							);
 							if (!verdict.ok) {
 								this.rejectedReadyReason = verdict.reason;

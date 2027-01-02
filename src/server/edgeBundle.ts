@@ -48,6 +48,7 @@ const DEFAULT_CACHE_TTL_MS = 60_000;
 const DEFAULT_HTML_TTL_MS = 15_000;
 const MAX_REDIRECT_HTML_ENTRIES = 16;
 const SWEEP_INTERVAL_MS = 5_000;
+const EMPTY_BYTES = new Uint8Array(0);
 const DEFAULT_MAX_ENTRIES = 512;
 const DEFAULT_MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_WAIT_TIMEOUT_MS = 600;
@@ -1578,7 +1579,7 @@ export class SwEdgeBundleManager {
 				const verdict = await verifyReadyBundle(
 					marker,
 					snap.entry.payload,
-					pendingSsrStateBytes ?? new Uint8Array(0),
+					pendingSsrStateBytes ?? EMPTY_BYTES,
 				);
 				if (!verdict.ok) {
 					pendingSsrState = null;

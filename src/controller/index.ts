@@ -424,6 +424,7 @@ const HEX_BYTES = Array.from({ length: 256 }, (_, i) =>
 );
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
+const EMPTY_BYTES = new Uint8Array(0);
 const BCP47_LANG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
 
 function buildAcceptLanguage(): string {
@@ -7826,7 +7827,7 @@ export class StompController extends EventTarget {
 					statusText: res.statusText ?? '',
 					url: currentUrl.href,
 					headers: responseHeaders,
-					body: new Uint8Array(0),
+					body: EMPTY_BYTES,
 					bodyStream: res.body,
 				};
 			}
@@ -7863,7 +7864,7 @@ export class StompController extends EventTarget {
 										settled = true;
 										signal.removeEventListener('abort', onAbort);
 										if (chunks.length === 0) {
-											resolve(new Uint8Array(0));
+											resolve(EMPTY_BYTES);
 										} else if (chunks.length === 1) {
 											resolve(chunks[0]!);
 										} else {
@@ -7916,7 +7917,7 @@ export class StompController extends EventTarget {
 			) {
 				rawBytes = new Uint8Array(await (res.body as Blob).arrayBuffer());
 			} else {
-				rawBytes = new Uint8Array(0);
+				rawBytes = EMPTY_BYTES;
 			}
 
 			emitRequestLog(res.status, rawBytes.byteLength, currentUrl.href);
@@ -7987,7 +7988,7 @@ export class StompController extends EventTarget {
 			statusText: 'Too Many Redirects',
 			url: currentUrl.href,
 			headers: {},
-			body: new Uint8Array(0),
+			body: EMPTY_BYTES,
 		};
 	}
 	async #shadowFetch(

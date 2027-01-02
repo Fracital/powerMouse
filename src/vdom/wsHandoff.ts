@@ -58,7 +58,7 @@ export function encodeHandoffWireFrame(
 }
 
 export function encodeClosePayload(code?: number, reason?: string): Uint8Array {
-	if (code === undefined) return new Uint8Array(0);
+	if (code === undefined) return EMPTY_BYTES;
 	const reasonBytes = reason ? textEncoder.encode(reason) : EMPTY_BYTES;
 	const out = new Uint8Array(2 + reasonBytes.byteLength);
 	const c = code & 0xffff;

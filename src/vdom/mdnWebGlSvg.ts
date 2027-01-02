@@ -23,6 +23,7 @@ const IS_LITTLE_ENDIAN =
 	new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
 const SCRATCH_F32_BYTES = new Uint8Array(4);
 const SCRATCH_F32_VIEW = new DataView(SCRATCH_F32_BYTES.buffer);
+const EMPTY_BYTES = new Uint8Array(0);
 
 function readFloat32LE(data: Uint8Array, pos: number): number {
 	SCRATCH_F32_BYTES[0] = data[pos];
@@ -677,7 +678,7 @@ export class VirtualWebGLBuffer extends VirtualWebGLObject {
 	}
 	_target = 0;
 	_usage: number = GL_CONSTANTS.STATIC_DRAW;
-	_data: Uint8Array = new Uint8Array(0);
+	_data: Uint8Array = EMPTY_BYTES;
 }
 
 export class VirtualWebGLRenderbuffer extends VirtualWebGLObject {
@@ -688,7 +689,7 @@ export class VirtualWebGLRenderbuffer extends VirtualWebGLObject {
 	_height = 0;
 	_internalFormat: number = GL_CONSTANTS.RGBA4;
 	_samples = 0;
-	_pixels: Uint8Array = new Uint8Array(0);
+	_pixels: Uint8Array = EMPTY_BYTES;
 }
 
 export interface VirtualWebGLTextureLevel {
@@ -2031,7 +2032,7 @@ export class VirtualWebGLRenderingContext {
 			}
 			buf._data = new Uint8Array(Math.trunc(sizeOrData));
 		} else if (sizeOrData === null) {
-			buf._data = new Uint8Array(0);
+			buf._data = EMPTY_BYTES;
 		} else if (ArrayBuffer.isView(sizeOrData)) {
 			const elemBytes =
 				'BYTES_PER_ELEMENT' in sizeOrData

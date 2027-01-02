@@ -74,6 +74,8 @@ function clonePureJson(value: unknown): unknown {
 	}
 	return out;
 }
+const EMPTY_BYTES = new Uint8Array(0);
+
 import {
 	buildSsrNodeMap,
 	installHeapSuspendRuntime,
@@ -7029,7 +7031,7 @@ export class VdomWorkerRuntime {
 									rawBody.byteOffset,
 									rawBody.byteLength,
 								)
-							: new Uint8Array(0);
+							: EMPTY_BYTES;
 			const rawHeaders =
 				rawResult.headers && typeof rawResult.headers === 'object'
 					? (rawResult.headers as Record<string, string>)
@@ -7099,7 +7101,7 @@ export class VdomWorkerRuntime {
 						: 'OK',
 				url: typeof rawResult.url === 'string' ? rawResult.url : '',
 				headers: rawHeaders,
-				body: new Uint8Array(0),
+				body: EMPTY_BYTES,
 				bodyStream,
 			});
 			return;
@@ -13529,7 +13531,7 @@ export class VdomWorkerRuntime {
 			this.send(
 				WIRE_OP.MUTATIONS,
 				this.useWireProtocol
-					? new Uint8Array(0)
+					? EMPTY_BYTES
 					: { tabId: this.tabId, mode: 'sab', count },
 				'STOMP_MUTATIONS',
 			);
