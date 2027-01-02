@@ -249,7 +249,15 @@ async function process(
 				const loc = response.headers.get('location');
 				if (loc !== null) {
 					void response.body?.cancel().catch(ignore);
-					const method = (init.method ?? 'GET').toUpperCase();
+					const rawMethod = init.method ?? 'GET';
+					const method =
+						rawMethod === 'GET' ||
+						rawMethod === 'POST' ||
+						rawMethod === 'HEAD' ||
+						rawMethod === 'PUT' ||
+						rawMethod === 'OPTIONS'
+							? rawMethod
+							: rawMethod.toUpperCase();
 					if (
 						(status === 303 && method !== 'GET' && method !== 'HEAD') ||
 						((status === 301 || status === 302) && method === 'POST')

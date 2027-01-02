@@ -76,7 +76,15 @@ export function syncRelay(
 	const target = new URL(real);
 	const page = client.url.url;
 	const init = data.init;
-	const method = (init.method ?? 'GET').toUpperCase();
+	const rawMethod = init.method ?? 'GET';
+	const method =
+		rawMethod === 'GET' ||
+		rawMethod === 'POST' ||
+		rawMethod === 'HEAD' ||
+		rawMethod === 'PUT' ||
+		rawMethod === 'OPTIONS'
+			? rawMethod
+			: rawMethod.toUpperCase();
 	const cross = target.origin !== page.origin;
 	const credentials = init.credentials === 'include';
 	const partitionKey = partitionSite(client.partition) ?? undefined;

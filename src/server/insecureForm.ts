@@ -32,7 +32,15 @@ const FORM_RESPONSE_INIT: ResponseInit = {
 export async function formFields(
 	request: Request,
 ): Promise<[string, string][] | null> {
-	const verb = request.method.toUpperCase();
+	const rawVerb = request.method;
+	const verb =
+		rawVerb === 'GET' ||
+		rawVerb === 'POST' ||
+		rawVerb === 'HEAD' ||
+		rawVerb === 'PUT' ||
+		rawVerb === 'OPTIONS'
+			? rawVerb
+			: rawVerb.toUpperCase();
 	if (verb === 'GET' || verb === 'HEAD') return [];
 	const type = request.headers.get('content-type') ?? '';
 	const semi = type.indexOf(';');

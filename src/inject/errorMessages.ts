@@ -23,9 +23,6 @@ import { LazyMap } from './ownCollections';
 const ITERATOR = Symbol.iterator;
 const NativeProxy = Proxy;
 
-/** the shapes a value is iterated in (./accessFailures.ts ITERATE) */
-const SHAPES = ['of', 'spread', 'args', 'array', 'assign'];
-
 export function messageOf(error: unknown): string {
 	try {
 		const message =
@@ -116,7 +113,14 @@ export default class ErrorMessages {
 	 */
 	iterate(value: unknown, shape: unknown, partial: unknown): unknown {
 		const name = String(shape);
-		if (!SHAPES.includes(name)) return value;
+		if (
+			name !== 'of' &&
+			name !== 'spread' &&
+			name !== 'args' &&
+			name !== 'array' &&
+			name !== 'assign'
+		)
+			return value;
 		try {
 			if (
 				value !== null &&

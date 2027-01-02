@@ -337,11 +337,16 @@ const json = (text: string): boolean => {
 const FETCH_ONLY = [")]}'", '{}&&', 'for(;;);', 'while(1);'];
 function fetchOnly(text: string): boolean {
 	const len = text.length;
+	let start = 0;
+	while (start < len && isWsAt(text, start)) start++;
+	if (start >= len) return false;
+	const c0 = text.charCodeAt(start) | 32;
 	for (let p = 0; p < FETCH_ONLY.length; p++) {
 		const target = FETCH_ONLY[p];
+		if (c0 !== target.charCodeAt(0)) continue;
 		const tlen = target.length;
-		let j = 0;
-		let ti = 0;
+		let j = 1;
+		let ti = start + 1;
 		while (j < tlen && ti < len) {
 			while (ti < len && isWsAt(text, ti)) ti++;
 			if (ti >= len) break;

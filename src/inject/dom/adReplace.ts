@@ -222,8 +222,36 @@ export function createAdReplace(
 		return raw && deobfuscateAttr ? deobfuscateAttr(arg[0], raw) : raw;
 	};
 
-	const tagOf = (el: Element): string =>
-		String(Reflect.apply(natives.tagName, el, []) || '').toUpperCase();
+	const tagOf = (el: Element): string => {
+		const raw = String(Reflect.apply(natives.tagName, el, []) || '');
+		switch (raw) {
+			case 'DIV':
+			case 'SPAN':
+			case 'A':
+			case 'IMG':
+			case 'IFRAME':
+			case 'SCRIPT':
+			case 'STYLE':
+			case 'P':
+			case 'LI':
+			case 'UL':
+			case 'SECTION':
+			case 'HEADER':
+			case 'FOOTER':
+			case 'NAV':
+			case 'MAIN':
+			case 'ASIDE':
+			case 'INS':
+			case 'VIDEO':
+			case 'CANVAS':
+			case 'INPUT':
+			case 'BUTTON':
+			case '':
+				return raw;
+			default:
+				return raw.toUpperCase();
+		}
+	};
 
 	const parentOf = (el: Element): Element | null =>
 		Reflect.apply(natives.parentElement, el, []) as Element | null;

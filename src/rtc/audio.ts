@@ -44,12 +44,6 @@ const OPUS_STEP = 120;
 /** the Opus frame this side sends: 20 ms */
 const FRAME_US = 20000;
 const OPUS_FRAME = 960;
-/**
- * The rates WebCodecs' Opus encoder takes as they are; any other is made
- * 48 kHz here first (src/rtc/resample.ts: the encoder's own conversion
- * held each frame 10 to 40 ms)
- */
-const OPUS_RATES = [8000, 12000, 16000, 24000, 48000];
 /** frames an encoder that leaves silence out must have skipped before its time is moved on */
 const DTX_RESUME = 5;
 /**
@@ -594,7 +588,12 @@ export class AudioSender {
 					if (this.#encoder === encoder) this.#restart();
 				},
 			});
-			const resample = !OPUS_RATES.includes(rate);
+			const resample =
+				rate !== 8000 &&
+				rate !== 12000 &&
+				rate !== 16000 &&
+				rate !== 24000 &&
+				rate !== 48000;
 			encoder.configure({
 				codec: 'opus',
 				sampleRate: resample ? 48000 : rate,
