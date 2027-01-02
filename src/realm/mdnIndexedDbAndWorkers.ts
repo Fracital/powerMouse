@@ -135,6 +135,12 @@ function containsPreservedValue(
 }
 
 function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
+	if (typeof value === 'function' || typeof value === 'symbol') {
+		throw createDOMException(
+			'Failed to execute clone: value could not be cloned.',
+			'DataCloneError',
+		);
+	}
 	if (value === null || value === undefined || typeof value !== 'object') {
 		return value;
 	}
@@ -148,7 +154,18 @@ function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	) {
 		try {
 			return structuredClone(value);
-		} catch {
+		} catch (err) {
+			if (
+				err &&
+				typeof err === 'object' &&
+				(err as { name?: unknown }).name === 'DataCloneError'
+			) {
+				throw createDOMException(
+					(err as { message?: string }).message ||
+						'Failed to execute clone: value could not be cloned.',
+					'DataCloneError',
+				);
+			}
 			// Fall through to manual clone for values containing unsupported internals.
 		}
 	}

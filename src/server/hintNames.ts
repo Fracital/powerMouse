@@ -159,11 +159,7 @@ function evictAcceptChCache(): void {
 }
 
 function asciiLower(s: string): string {
-	for (let i = 0; i < s.length; i++) {
-		const c = s.charCodeAt(i);
-		if (c >= 65 && c <= 90) return s.toLowerCase();
-	}
-	return s;
+	return s.toLowerCase();
 }
 
 export function parseAcceptCH(value: string): string[] | null {
