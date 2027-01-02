@@ -1137,12 +1137,22 @@ const IMPORTANT_SUFFIX_RE = /\s*!\s*important\s*$/i;
 function isValidFontFaceUrl(rawUrl: string): boolean {
 	const compact = stripAsciiControlAndSpace(rawUrl);
 	if (!compact) return false;
+	const c0 = compact.charCodeAt(0);
 	if (
-		compact.charCodeAt(0) === 47 ||
-		compact.startsWith('https:') ||
-		compact.startsWith('http:')
+		c0 === 47 ||
+		(c0 === 104 && (compact.startsWith('https:') || compact.startsWith('http:')))
 	) {
 		return true;
+	}
+	if (c0 === 100 && compact.startsWith('data:')) {
+		return compact !== 'data:,' && VALID_DATA_FONT_RE.test(compact);
+	}
+	if (c0 === 98 && compact.startsWith('blob:')) {
+		return (
+			compact.startsWith('https://', 5) ||
+			compact.startsWith('http://', 5) ||
+			compact.startsWith('null/', 5)
+		);
 	}
 	const lower = compact.toLowerCase();
 	const lc0 = lower.charCodeAt(0);
@@ -1596,6 +1606,25 @@ function isSafeUrlAttrValue(raw: string): boolean {
 		if (ch === 47 || ch === 63 || ch === 35) return true;
 	}
 	if (!sawColon) return true;
+	const c0 = compact.charCodeAt(0);
+	if (
+		(c0 === 109 && compact.startsWith('mailto:')) ||
+		(c0 === 116 && compact.startsWith('tel:'))
+	) {
+		return true;
+	}
+	if (c0 === 98 && compact.startsWith('blob:')) {
+		if (
+			compact.startsWith('https://', 5) ||
+			compact.startsWith('http://', 5) ||
+			compact.startsWith('null/', 5)
+		) {
+			return true;
+		}
+	}
+	if (c0 === 100 && compact.startsWith('data:')) {
+		return isSafeDataImageUrl(compact, trimmed);
+	}
 	const lower = compact.toLowerCase();
 	const lc0 = lower.charCodeAt(0);
 	if (

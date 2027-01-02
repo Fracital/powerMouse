@@ -1067,6 +1067,19 @@ export class VirtualIDBCursor {
 		}
 		const pk = this.#entries[this.#index].primaryKey;
 		if (this.#store.keyPath !== null) {
+			const extracted = extractKeyByPath(value, this.#store.keyPath);
+			if (!extracted.found || !isValidIDBKey(extracted.key)) {
+				throw createDOMException(
+					'Evaluating the object store key path did not yield a valid key.',
+					'DataError',
+				);
+			}
+			if (compareIDBKeys(extracted.key, pk) !== 0) {
+				throw createDOMException(
+					'The key evaluated from the value does not match the cursor primary key.',
+					'DataError',
+				);
+			}
 			return this.#store.put(value);
 		}
 		return this.#store.put(value, pk);
