@@ -454,20 +454,19 @@ export function selectSrcsetCandidate(
 	return null;
 }
 
-/**
- * Safely JSON-clone arbitrary JS values with circular-reference protection,
- * stripping functions, symbols, and non-serializable DOM/host objects.
- */
-export function safeJsonClone(
+const NOT_PLAIN_JSON = Symbol('notPlainJson');
+
+function clonePlainJson(
 	value: unknown,
-	maxDepth = 8,
+	maxDepth: number,
 	seen?: WeakSet<object>,
 ): unknown {
 	if (value === null || value === undefined) return value;
 	const t = typeof value;
 	if (t === 'boolean' || t === 'string') return value;
 	if (t === 'number') return Number.isFinite(value) ? value : null;
-	if (t === 'function' || t === 'symbol' || t === 'bigint') return undefined;
+	if (t === 'bigint') return NOT_PLAIN_JSON;
+	if (t === 'function' || t === 'symbol') return undefined;
 	if (maxDepth <= 0) return undefined;
 
 	const obj = value as object;
@@ -489,15 +488,24 @@ export function safeJsonClone(
 	const isArr = Array.isArray(obj);
 	if (!isArr) {
 		if (obj instanceof Date) {
+			if (Object.prototype.hasOwnProperty.call(rec, 'toJSON')) {
+				return NOT_PLAIN_JSON;
+			}
 			const ts = obj.getTime();
 			return Number.isFinite(ts) && Math.abs(ts) <= 8.64e15
 				? obj.toISOString()
 				: null;
 		}
+		if ('toJSON' in rec) return NOT_PLAIN_JSON;
 		const tag = Object.prototype.toString.call(obj);
 		if (tag !== '[object Object]') {
 			return undefined;
 		}
+	} else if (
+		Object.getPrototypeOf(obj) !== Array.prototype ||
+		'toJSON' in rec
+	) {
+		return NOT_PLAIN_JSON;
 	}
 
 	let added = false;
@@ -520,6 +528,7 @@ export function safeJsonClone(
 					out[i] = Number.isFinite(item) ? item : null;
 					continue;
 				}
+				if (it === 'bigint') return NOT_PLAIN_JSON;
 				if (it !== 'object') {
 					out[i] = null;
 					continue;
@@ -529,7 +538,8 @@ export function safeJsonClone(
 					seen.add(obj);
 					added = true;
 				}
-				const cloned = safeJsonClone(item, maxDepth - 1, seen);
+				const cloned = clonePlainJson(item, maxDepth - 1, seen);
+				if (cloned === NOT_PLAIN_JSON) return NOT_PLAIN_JSON;
 				out[i] = cloned === undefined ? null : cloned;
 			}
 			return out;
@@ -557,6 +567,8 @@ export function safeJsonClone(
 					cloned = propVal;
 				} else if (pt === 'number') {
 					cloned = Number.isFinite(propVal) ? propVal : null;
+				} else if (pt === 'bigint') {
+					return NOT_PLAIN_JSON;
 				} else if (pt !== 'object') {
 					continue;
 				} else {
@@ -565,7 +577,8 @@ export function safeJsonClone(
 						seen.add(obj);
 						added = true;
 					}
-					cloned = safeJsonClone(propVal, maxDepth - 1, seen);
+					cloned = clonePlainJson(propVal, maxDepth - 1, seen);
+					if (cloned === NOT_PLAIN_JSON) return NOT_PLAIN_JSON;
 					if (cloned === undefined) continue;
 				}
 			}
@@ -584,6 +597,21 @@ export function safeJsonClone(
 	} finally {
 		if (added) seen!.delete(obj);
 	}
+}
+
+/**
+ * Safely JSON-clone arbitrary JS values with circular-reference protection,
+ * stripping functions, symbols, and non-serializable DOM/host objects.
+ */
+export function safeJsonClone(
+	value: unknown,
+	maxDepth = 8,
+	seen?: WeakSet<object>,
+): unknown {
+	const cloned = clonePlainJson(value, maxDepth, seen);
+	if (cloned !== NOT_PLAIN_JSON) return cloned;
+	const serialized = JSON.stringify(value);
+	return serialized === undefined ? undefined : JSON.parse(serialized);
 }
 
 function readStorageEntries(
@@ -1089,7 +1117,12 @@ export async function renderPageServerSide(
 			} catch {
 				continue;
 			}
-			const cloned = safeJsonClone(val);
+			let cloned: unknown;
+			try {
+				cloned = safeJsonClone(val);
+			} catch {
+				continue;
+			}
 			if (cloned !== undefined) {
 				globals[key] = cloned;
 			}
