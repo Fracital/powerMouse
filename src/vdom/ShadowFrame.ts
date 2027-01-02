@@ -3814,7 +3814,7 @@ export class ShadowFrame {
 			this.lastAdblockEnabled = adblockEnabled;
 			this.lastAdblockScript = adblockScript;
 			const initHeaders = init?.headers;
-			this.sendToWorker(WIRE_OP.CUSTOM, {
+			const navMsg: Record<string, unknown> = {
 				kind: 'REMOTE_NAVIGATE',
 				type: 'REMOTE_NAVIGATE',
 				tabId: this.tabId,
@@ -3825,8 +3825,9 @@ export class ShadowFrame {
 				contentType:
 					initHeaders?.['content-type'] ?? initHeaders?.['Content-Type'],
 				adblockEnabled,
-				...(adblockScript ? { adblockScript } : {}),
-			});
+			};
+			if (adblockScript) navMsg.adblockScript = adblockScript;
+			this.sendToWorker(WIRE_OP.CUSTOM, navMsg);
 			return;
 		}
 		if (!this.fetchHtml && !this.edgeBundleClient) {
@@ -7891,8 +7892,8 @@ export class ShadowFrame {
 				headers,
 				body,
 				signal: reqAbort.signal,
-				...(wantStream ? { stream: true } : {}),
-			} as Parameters<WorkerBinaryFetchFn>[1];
+			} as Parameters<WorkerBinaryFetchFn>[1] & { stream?: boolean };
+			if (wantStream) reqInit.stream = true;
 			let binReqPromise: Promise<Awaited<ReturnType<WorkerBinaryFetchFn>>>;
 			if (wantStream && this.fetchBinaryResource) {
 				// Bypass the image/asset fetch queue for page-initiated fetch()/XHR so
@@ -9258,17 +9259,18 @@ export class ShadowFrame {
 							WIRE_OP.INIT,
 							this.buildInitPayload(originOf(snapUrl) || childOrigin),
 						);
-						sendRemoteChild(WIRE_OP.CUSTOM, {
+						const navPayload: Record<string, unknown> = {
 							kind: 'REMOTE_NAVIGATE',
 							type: 'REMOTE_NAVIGATE',
 							tabId: returnTabId,
 							url: snapUrl,
 							childFrame: true,
-							...(this.urlValue && this.urlValue !== 'about:blank'
-								? { referer: this.urlValue }
-								: {}),
 							initialCookies: snapCookies,
-						});
+						};
+						if (this.urlValue && this.urlValue !== 'about:blank') {
+							navPayload.referer = this.urlValue;
+						}
+						sendRemoteChild(WIRE_OP.CUSTOM, navPayload);
 					}
 				}
 			} else if (

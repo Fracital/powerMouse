@@ -4851,12 +4851,13 @@ export class StompController extends EventTarget {
 		const ask = this.#init.onPermissionRequest;
 		if (!ask) return null;
 		try {
-			const answer = await ask({
+			const req: Parameters<typeof ask>[0] = {
 				origin: info.origin,
 				permission: info.permission,
 				frame: this.#clients.frame(info.client),
-				...(info.client ? { client: info.client } : {}),
-			});
+			};
+			if (info.client) req.client = info.client;
+			const answer = await ask(req);
 			return typeof answer === 'boolean' ? answer : null;
 		} catch (error) {
 			return null;
@@ -4890,8 +4891,11 @@ export class StompController extends EventTarget {
 			reducedTransparency: query('(prefers-reduced-transparency: reduce)')
 				? 'reduce'
 				: 'no-preference',
-			...(viewport ? { viewport, top: true } : {}),
 		};
+		if (viewport) {
+			report.viewport = viewport;
+			report.top = true;
+		}
 		try {
 			this.serviceworker.postMessage({ [CLIENT_HINTS]: report });
 		} catch (error) {
@@ -4980,14 +4984,19 @@ export class StompController extends EventTarget {
 		// service worker, where the engine is, so the worker is asked here,
 		// beside the question for the cookies (one more message each way,
 		// no wait of its own). A yes refuses the socket; no answer does not
+		const socketReq: {
+			url: string;
+			source: string;
+			client?: string;
+		} = {
+			url: url.href,
+			source: origin && origin[1] !== 'null' ? origin[1] : '',
+		};
+		if (client) socketReq.client = client;
 		const blocked =
 			this.#adblock || this.#dnrExtensions.size || this.#extensionHub.any
 				? rpc
-						.call('socket', {
-							url: url.href,
-							source: origin && origin[1] !== 'null' ? origin[1] : '',
-							...(client ? { client } : {}),
-						})
+						.call('socket', socketReq)
 						.catch(() => false)
 				: false;
 		// HSTS (src/server/hsts.ts): a ws: URL of a host the socket's
@@ -5057,13 +5066,19 @@ export class StompController extends EventTarget {
 			!this.#rpc
 		)
 			return true;
+		const wtSocketReq: {
+			url: string;
+			source: string;
+			type: 'webtransport';
+			client?: string;
+		} = {
+			url: url.href,
+			source: origin === 'null' ? '' : origin,
+			type: 'webtransport',
+		};
+		if (client) wtSocketReq.client = client;
 		const blocked = await this.#rpc
-			.call('socket', {
-				url: url.href,
-				source: origin === 'null' ? '' : origin,
-				type: 'webtransport',
-				...(client ? { client } : {}),
-			})
+			.call('socket', wtSocketReq)
 			.catch(() => false);
 		return !blocked;
 	};

@@ -11289,11 +11289,12 @@ export class VdomWorkerRuntime {
 
 	private recordRealmDebugEvent(event: MembraneDebugEvent): void {
 		if (event.direction !== 'realm-to-host') return;
-		this.lastRealmError = {
+		const realmErr: { realmId: string; message: string; stack?: string } = {
 			realmId: event.realmId,
 			message: event.message,
-			...(event.stack ? { stack: event.stack } : {}),
 		};
+		if (event.stack) realmErr.stack = event.stack;
+		this.lastRealmError = realmErr;
 	}
 
 	private reportGuestScriptError(err: unknown, filename?: string): void {
