@@ -110,10 +110,12 @@ export function routeHTML(
 	if (resource.url.protocol === 'javascript:') {
 		const source = resource.url.href.slice('javascript:'.length);
 		let body = source;
-		try {
-			body = decodeURIComponent(source);
-		} catch (error) {
-			// not percent-encoded
+		if (source.includes('%')) {
+			try {
+				body = decodeURIComponent(source);
+			} catch (error) {
+				// not percent-encoded
+			}
 		}
 		// its functions' text is never written into a URL: kept by the inject
 		// when it rewrites the URL, otherwise they read as rewritten
