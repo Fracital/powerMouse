@@ -41094,4 +41094,55 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave5509_async_gen_optchain_nullish_destr_static_err_fuzz() {
+		let mut state: u64 = 0x5509_5509;
+		let mut next = || {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		};
+		let good = [
+			"var f{i} = (g?.q?.a ?? {v});",
+			"async function arc{i}(x) {{ return await x?.arc?.(); }}",
+			"function* g{i}() {{ yield {v}; yield* [509, 510]; }}",
+			"class W{i} {{ static x = {v}; #v = 55; get v() {{ return this.#v + W{i}.x; }} }}",
+			"var {{ a = {v}, ...rest }} = obj; var [b, , c = 550] = arr;",
+			"var fn{i} = async (q) => (q?.arc?.() ?? (await Promise.resolve({v})));",
+		];
+		let bad = [
+			"async function (",
+			"var x = (a?.b ?? );",
+			"class {{ static = ; }}",
+			"function* g() {{ yield* ; }}",
+		];
+		let mut lowered = 0usize;
+		let mut total = 0usize;
+		for i in 0..200usize {
+			let v = (next() % 1000) as usize;
+			let src = if i % 5 == 4 {
+				bad[(next() as usize) % bad.len()]
+					.replace("{i}", &i.to_string())
+					.replace("{v}", &v.to_string())
+			} else {
+				good[i % good.len()]
+					.replace("{i}", &i.to_string())
+					.replace("{v}", &v.to_string())
+			};
+			total += 1;
+			match lower_compartment_script(&src, (i & 1) != 0) {
+				LowerResult::Lowered(out) => {
+					lowered += 1;
+					if i % 5 != 4 {
+						assert!(!out.is_empty(), "empty lowered output on iter {i}");
+					}
+				}
+				LowerResult::Bailout(_reason) => {}
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
