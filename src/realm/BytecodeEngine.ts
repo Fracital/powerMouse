@@ -227,6 +227,9 @@ function tokenize(src: string): Token[] {
 				}
 				i++;
 			}
+			if (i + 1 >= n) {
+				throw new SyntaxError('Unterminated block comment');
+			}
 			i += 2;
 			col += 2;
 			continue;

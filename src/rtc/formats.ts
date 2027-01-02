@@ -49,7 +49,7 @@ export function stackFormats(template: string): Formats | null {
 			if (!map || payloads.has(pt)) continue;
 			const slash1 = map.indexOf('/');
 			const name = slash1 === -1 ? map : map.slice(0, slash1);
-			if (NOT_CARRIED.has(name.toLowerCase())) continue;
+			if (NOT_CARRIED.size > 0 && NOT_CARRIED.has(name.toLowerCase())) continue;
 			let clock = '';
 			let channels = '';
 			if (slash1 !== -1) {

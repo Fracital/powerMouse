@@ -4,6 +4,7 @@
 // tracked timers/microtasks/rAF with deterministic cancellation on dispose,
 // and virtual CSP enforcement.
 
+import { FALLBACK } from '../csp';
 import { codeAllows, type CodeItem } from '../cspJudge';
 import { sourcesMatch } from '../cspSources';
 
@@ -1317,13 +1318,25 @@ export class RealmEnvironment {
 				: undefined;
 
 		return (req: CSPCheckRequest): boolean => {
-			const effectiveSources =
-				getDirective(req.directive) ??
-				(req.directive === 'script-src-elem' ||
-				req.directive === 'script-src-attr'
-					? getDirective('script-src')
-					: undefined) ??
-				getDirective('default-src');
+			let effectiveSources: string[] | undefined;
+			const chain = Object.prototype.hasOwnProperty.call(
+				FALLBACK,
+				req.directive,
+			)
+				? FALLBACK[req.directive]
+				: undefined;
+			if (chain) {
+				for (let i = 0; i < chain.length; i++) {
+					const found = getDirective(chain[i]);
+					if (found) {
+						effectiveSources = found;
+						break;
+					}
+				}
+			} else {
+				effectiveSources =
+					getDirective(req.directive) ?? getDirective('default-src');
+			}
 			if (!effectiveSources) return true;
 
 			const selfUrl = this.location.internalUrl;

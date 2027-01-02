@@ -293,5 +293,8 @@ export function rewriteLinkHeader(
 }
 
 export function isStandardHeader(header: string) {
-	return standardHeaderMap.has(header.toLowerCase());
+	return (
+		standardHeaderMap.has(header) ||
+		standardHeaderMap.has(header.toLowerCase())
+	);
 }
