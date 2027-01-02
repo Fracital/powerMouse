@@ -268,16 +268,8 @@ export function markOwnInjector(markup: string): void {
 	const len = markup.length;
 	const hash = markupHash(markup);
 	const had = ownInjectorMarkup.has(hash);
-	const oldestBefore =
-		!had && ownInjectorMarkup.size >= MAX_OWN_INJECTOR_MARKUP
-			? ownInjectorMarkup.values().next().value
-			: undefined;
-	if (had) ownInjectorMarkup.delete(hash);
-	else if (ownInjectorMarkup.size >= MAX_OWN_INJECTOR_MARKUP) {
-		const oldest = ownInjectorMarkup.values().next().value;
-		if (oldest !== undefined) ownInjectorMarkup.delete(oldest);
-	}
 	if (had) {
+		ownInjectorMarkup.delete(hash);
 		const prevLen = ownInjectorHashLengths.get(hash);
 		if (prevLen !== undefined && prevLen !== len) {
 			removeInjectorLength(prevLen);
@@ -285,11 +277,15 @@ export function markOwnInjector(markup: string): void {
 		}
 		ownInjectorHashLengths.delete(hash);
 	} else {
-		if (oldestBefore !== undefined) {
-			const oldLen = ownInjectorHashLengths.get(oldestBefore);
-			if (oldLen !== undefined) {
-				removeInjectorLength(oldLen);
-				ownInjectorHashLengths.delete(oldestBefore);
+		if (ownInjectorMarkup.size >= MAX_OWN_INJECTOR_MARKUP) {
+			const oldest = ownInjectorMarkup.values().next().value;
+			if (oldest !== undefined) {
+				ownInjectorMarkup.delete(oldest);
+				const oldLen = ownInjectorHashLengths.get(oldest);
+				if (oldLen !== undefined) {
+					removeInjectorLength(oldLen);
+					ownInjectorHashLengths.delete(oldest);
+				}
 			}
 		}
 		addInjectorLength(len);
