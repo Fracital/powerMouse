@@ -5553,6 +5553,12 @@ function parseLeftMediaRange(s: string): [string, string, string] | null {
 	return [s.slice(0, featEnd), op, s.slice(i).trim()];
 }
 
+const RIGHT_MEDIA_RANGE_RE = /^(.+?)\s*(<=|>=|<|>|=)\s*([a-z-]+)$/;
+const DOUBLE_MEDIA_RANGE_RE =
+	/^(.+?)\s*(<=|>=|<|>)\s*([a-z-]+)\s*(<=|>=|<|>)\s*(.+)$/;
+const MEDIA_TYPE_PREFIX_RE =
+	/^(?:all|screen|print|speech|tty|tv|braille)(?=\s|$)/;
+
 function parseRightMediaRange(s: string): [string, string, string] | null {
 	const len = s.length;
 	let i = len;
@@ -5594,7 +5600,7 @@ function parseRightMediaRange(s: string): [string, string, string] | null {
 	for (let j = 0; j < valEnd; j++) {
 		const c = s.charCodeAt(j);
 		if (c === 60 || c === 62 || c === 61) {
-			const m = /^(.+?)\s*(<=|>=|<|>|=)\s*([a-z-]+)$/.exec(s);
+			const m = RIGHT_MEDIA_RANGE_RE.exec(s);
 			return m ? [m[3], m[2], m[1].trim()] : null;
 		}
 	}
@@ -5627,7 +5633,7 @@ function evaluateMediaFeature(
 	) {
 		// MQ Level 4 double-bounded range: e.g. 600px <= width <= 1200px
 		const doubleRange = hasTwoMediaAngleOps(inner)
-			? /^(.+?)\s*(<=|>=|<|>)\s*([a-z-]+)\s*(<=|>=|<|>)\s*(.+)$/.exec(inner)
+			? DOUBLE_MEDIA_RANGE_RE.exec(inner)
 			: null;
 		if (doubleRange) {
 			const leftVal = doubleRange[1].trim();
@@ -5899,9 +5905,7 @@ function evaluateSingleMedia(query: string, env: MediaQueryEnv): boolean {
 	// entire media query, whereas `not (<condition>)` negates just that condition.
 	const notRest = stripLeadingMediaKeyword(withoutOnly, 'not', false);
 	if (notRest !== null) {
-		const mediaTypePrefix =
-			/^(all|screen|print|speech|tty|tv|braille)(?=\s|$)/.exec(notRest);
-		if (mediaTypePrefix) {
+		if (MEDIA_TYPE_PREFIX_RE.test(notRest)) {
 			return evaluateMediaCondition(notRest, env) === false;
 		}
 	}
@@ -9617,8 +9621,12 @@ export class ScopedStyleEngine {
 					: rawBoxSizing;
 				if (
 					resolvedBoxSizing === 'border-box' ||
-					(resolvedBoxSizing !== 'content-box' &&
-						resolvedBoxSizing.trim().toLowerCase() === 'border-box')
+					(resolvedBoxSizing.length >= 10 &&
+						resolvedBoxSizing !== 'content-box' &&
+						(resolvedBoxSizing.length === 10
+							? (resolvedBoxSizing.charCodeAt(0) | 32) === 98 &&
+								resolvedBoxSizing.toLowerCase() === 'border-box'
+							: resolvedBoxSizing.trim().toLowerCase() === 'border-box'))
 				) {
 					return formatComputedPx(borderBox);
 				}

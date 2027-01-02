@@ -2108,8 +2108,12 @@ function hitTestSubtreeElements(
 			if (
 				rawVisibility.length >= 6 &&
 				rawVisibility !== 'visible' &&
+				rawVisibility !== 'collapse' &&
 				(rawVisibility === 'hidden' ||
-					rawVisibility.trim().toLowerCase() === 'hidden')
+					(rawVisibility.length === 6
+						? (rawVisibility.charCodeAt(0) | 32) === 104 &&
+							rawVisibility.toLowerCase() === 'hidden'
+						: rawVisibility.trim().toLowerCase() === 'hidden'))
 			) {
 				continue;
 			}
@@ -7677,15 +7681,20 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			const node = stack.pop()!;
 			if (node.nodeType === 1) {
 				const el = node as VirtualElement;
-				if (
-					isFormControlTag(el.localName) &&
-					!(
-						el.localName === 'input' &&
-						(el.getAttribute('type') ?? 'text').toLowerCase() === 'image'
-					) &&
-					el.form === this
-				) {
-					out.push(el);
+				if (isFormControlTag(el.localName)) {
+					let isImageInput = false;
+					if (el.localName === 'input') {
+						const rawType = el.getAttribute('type');
+						isImageInput =
+							rawType !== null &&
+							rawType.length === 5 &&
+							(rawType === 'image' ||
+								((rawType.charCodeAt(0) | 32) === 105 &&
+									rawType.toLowerCase() === 'image'));
+					}
+					if (!isImageInput && el.form === this) {
+						out.push(el);
+					}
 				}
 				const children = el._childNodes;
 				for (let i = children.length - 1; i >= 0; i--) {
@@ -9349,8 +9358,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				const rawPos = this.style.getPropertyValue('position');
 				if (
 					rawPos.length >= 8 &&
+					rawPos !== 'relative' &&
 					(rawPos === 'absolute' ||
-						rawPos.trim().toLowerCase() === 'absolute') &&
+						(rawPos.length === 8
+							? (rawPos.charCodeAt(0) | 32) === 97 &&
+								rawPos.toLowerCase() === 'absolute'
+							: rawPos.trim().toLowerCase() === 'absolute')) &&
 					(this.parentNode === this._ownerDocument?.body ||
 						this.parentNode === this._ownerDocument?.documentElement)
 				) {
@@ -9372,8 +9385,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				const rawPos = this.style.getPropertyValue('position');
 				if (
 					rawPos.length >= 8 &&
+					rawPos !== 'relative' &&
 					(rawPos === 'absolute' ||
-						rawPos.trim().toLowerCase() === 'absolute') &&
+						(rawPos.length === 8
+							? (rawPos.charCodeAt(0) | 32) === 97 &&
+								rawPos.toLowerCase() === 'absolute'
+							: rawPos.trim().toLowerCase() === 'absolute')) &&
 					(this.parentNode === this._ownerDocument?.body ||
 						this.parentNode === this._ownerDocument?.documentElement)
 				) {
@@ -16846,15 +16863,20 @@ export class VirtualRadioNodeList implements Iterable<VirtualElement> {
 		const items = this._getItems();
 		for (let i = 0; i < items.length; i++) {
 			const el = items[i];
-			if (
-				el.localName === 'input' &&
-				(el.getAttribute('type') ?? 'text').toLowerCase() === 'radio' &&
-				el.checked
-			) {
-				const rawVal = (el as unknown as { value?: unknown }).value;
-				return rawVal !== undefined && rawVal !== null
-					? String(rawVal)
-					: (el.getAttribute('value') ?? 'on');
+			if (el.localName === 'input' && el.checked) {
+				const rawType = el.getAttribute('type');
+				if (
+					rawType !== null &&
+					rawType.length === 5 &&
+					(rawType === 'radio' ||
+						((rawType.charCodeAt(0) | 32) === 114 &&
+							rawType.toLowerCase() === 'radio'))
+				) {
+					const rawVal = (el as unknown as { value?: unknown }).value;
+					return rawVal !== undefined && rawVal !== null
+						? String(rawVal)
+						: (el.getAttribute('value') ?? 'on');
+				}
 			}
 		}
 		return '';
@@ -16866,10 +16888,17 @@ export class VirtualRadioNodeList implements Iterable<VirtualElement> {
 		let matched = false;
 		for (let i = 0; i < items.length; i++) {
 			const el = items[i];
-			if (
-				el.localName === 'input' &&
-				(el.getAttribute('type') ?? 'text').toLowerCase() === 'radio'
-			) {
+			if (el.localName === 'input') {
+				const rawType = el.getAttribute('type');
+				if (
+					rawType === null ||
+					rawType.length !== 5 ||
+					(rawType !== 'radio' &&
+						((rawType.charCodeAt(0) | 32) !== 114 ||
+							rawType.toLowerCase() !== 'radio'))
+				) {
+					continue;
+				}
 				if (matched) {
 					el.checked = false;
 					continue;

@@ -463,8 +463,9 @@ export function buildBareResponseFromEntry(
 
 	const isEmpty =
 		method === 'HEAD' ||
+		method === 'head' ||
 		(method.length === 4 &&
-			method !== 'POST' &&
+			(method.charCodeAt(0) | 32) === 104 &&
 			method.toUpperCase() === 'HEAD') ||
 		isEmptyStatus(safeStatus);
 	let body: Uint8Array<ArrayBuffer> | undefined;

@@ -2692,9 +2692,8 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				rawMethod === 'POST' ||
 				rawMethod === 'post' ||
 				(rawMethod !== null &&
-					rawMethod !== 'GET' &&
-					rawMethod !== 'get' &&
 					rawMethod.length === 4 &&
+					(rawMethod.charCodeAt(0) | 32) === 112 &&
 					rawMethod.toUpperCase() === 'POST')
 					? 'POST'
 					: 'GET';
