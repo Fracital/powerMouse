@@ -63,6 +63,18 @@ const isHopByHop = (lower: string): boolean =>
 	lower === 'te';
 
 const textEncoder = new TextEncoder();
+
+function encodeAsciiOrUtf8(s: string): Uint8Array {
+	const len = s.length;
+	if (len > 128) return textEncoder.encode(s);
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c > 127) return textEncoder.encode(s);
+		out[i] = c;
+	}
+	return out;
+}
 const textDecoder = new TextDecoder();
 
 export interface TransparentHttpOptions {
@@ -313,7 +325,7 @@ function buildConnectPacket(
 	host: string,
 	port: number,
 ): Uint8Array {
-	const hostBytes = textEncoder.encode(host);
+	const hostBytes = encodeAsciiOrUtf8(host);
 	const payload = new Uint8Array(3 + hostBytes.byteLength);
 	payload[0] = STREAM_HTTP;
 	writeU16LE(payload, 1, port);
@@ -612,7 +624,7 @@ async function prepareBody(body: BodyInit | null): Promise<PreparedBody> {
 		return { send: bytes, retry: bytes, contentType: null };
 	}
 	if (typeof body === 'string') {
-		const bytes = textEncoder.encode(body);
+		const bytes = encodeAsciiOrUtf8(body);
 		return {
 			send: bytes,
 			retry: body,

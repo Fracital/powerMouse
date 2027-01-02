@@ -430,15 +430,36 @@ function cleanHostname(rawHost: string): {
 }
 
 function isValidHost(host: string): boolean {
-	if (!host || !host.includes('.')) return false;
-	const labels = host.split('.');
-	if (labels.length < 2) return false;
-	for (const label of labels) {
-		if (!label || label.length > 63) return false;
-		if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) return false;
+	const len = host.length;
+	if (!len) return false;
+	let labels = 0;
+	let labelLen = 0;
+	let labelAllAlpha = true;
+	let lastChar = 0;
+	for (let i = 0; i <= len; i++) {
+		const c = i < len ? host.charCodeAt(i) : 46;
+		if (c === 46) {
+			if (labelLen === 0 || labelLen > 63 || lastChar === 45) return false;
+			labels++;
+			if (i < len) {
+				labelLen = 0;
+				labelAllAlpha = true;
+				lastChar = 0;
+			}
+			continue;
+		}
+		const isAlpha = c >= 97 && c <= 122;
+		const isDigit = c >= 48 && c <= 57;
+		if (labelLen === 0) {
+			if (!isAlpha && !isDigit) return false;
+		} else if (!isAlpha && !isDigit && c !== 45) {
+			return false;
+		}
+		if (!isAlpha) labelAllAlpha = false;
+		labelLen++;
+		lastChar = c;
 	}
-	const tld = labels[labels.length - 1];
-	return /^[a-z]{2,24}$/.test(tld);
+	return labels >= 2 && labelAllAlpha && labelLen >= 2 && labelLen <= 24;
 }
 
 function buildSuggestedUrl(

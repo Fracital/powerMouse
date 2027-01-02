@@ -577,13 +577,11 @@ function toArray(css: string | null): number[] {
 			return [r, g, b, a];
 		}
 		const hex = css.slice(1);
-		const full =
-			len < 3
-				? hex
-						.split('')
-						.map((char) => char + char)
-						.join('')
-				: hex;
+		let full = hex;
+		if (len < 3) {
+			full = '';
+			for (let i = 0; i < hex.length; i++) full += hex[i] + hex[i];
+		}
 		const value = (at: number) => parseInt(full.slice(at, at + 2), 16);
 		return [value(0), value(2), value(4), full.length === 8 ? value(6) : 255];
 	}

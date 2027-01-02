@@ -40,6 +40,18 @@ const MAX_WISP_DATA_CHUNK = 61440;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+function encodeAsciiOrUtf8(s: string): Uint8Array {
+	const len = s.length;
+	if (len > 128) return textEncoder.encode(s);
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c > 127) return textEncoder.encode(s);
+		out[i] = c;
+	}
+	return out;
+}
+
 const ignore = () => {};
 const EMPTY_BYTES = new Uint8Array(0);
 const HTTP_STATUS_RE = /^HTTP\/1\.[01]\s+(\d{3})\b/;
@@ -387,7 +399,7 @@ function makeConnectPacket(
 	host: string,
 	port: number,
 ): Uint8Array {
-	const hb = textEncoder.encode(host);
+	const hb = encodeAsciiOrUtf8(host);
 	const payload = new Uint8Array(3 + hb.byteLength);
 	payload[0] = streamType;
 	writeU16LE(payload, 1, port);
@@ -583,7 +595,7 @@ function createSocks5Handshake(
 			addr = ipv6;
 		} else {
 			atyp = 0x03;
-			const hb = textEncoder.encode(targetHost);
+			const hb = encodeAsciiOrUtf8(targetHost);
 			if (hb.byteLength > 255) throw new RangeError('SOCKS5 hostname too long');
 			addr = new Uint8Array(1 + hb.byteLength);
 			addr[0] = hb.byteLength;
@@ -688,7 +700,7 @@ function createSocks4Handshake(
 				return out;
 			}
 			// SOCKS4a: 0.0.0.1 + NUL-terminated hostname
-			const hostBytes = textEncoder.encode(targetHost);
+			const hostBytes = encodeAsciiOrUtf8(targetHost);
 			const out = new Uint8Array(
 				8 + userBytes.byteLength + 1 + hostBytes.byteLength + 1,
 			);
@@ -741,7 +753,7 @@ export function buildHttpConnectRequest(
 		req += `Proxy-Authorization: Basic ${token}\r\n`;
 	}
 	req += '\r\n';
-	return textEncoder.encode(req);
+	return encodeAsciiOrUtf8(req);
 }
 
 function findHeaderEnd(buf: Uint8Array): number {
