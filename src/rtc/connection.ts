@@ -534,11 +534,21 @@ function parseServers(config: ConnectionConfig): Server[] {
 	const servers: Server[] = [];
 	for (const server of config.iceServers)
 		for (const url of server.urls) {
-			const parsed = /^(stuns?|turns?):([^?]+)(?:\?(.*))?$/.exec(url);
-			if (!parsed) continue;
-			const scheme = parsed[1];
+			const colon = url.indexOf(':');
+			if (colon === -1) continue;
+			const scheme = url.slice(0, colon);
+			if (
+				scheme !== 'stun' &&
+				scheme !== 'stuns' &&
+				scheme !== 'turn' &&
+				scheme !== 'turns'
+			)
+				continue;
+			const q = url.indexOf('?', colon + 1);
+			let host = q === -1 ? url.slice(colon + 1) : url.slice(colon + 1, q);
+			if (!host) continue;
+			const query = q === -1 ? '' : url.slice(q + 1);
 			const tls = scheme === 'turns' || scheme === 'stuns';
-			let host = parsed[2];
 			let port = tls ? 5349 : 3478;
 			const at = host.lastIndexOf(':');
 			if (at !== -1 && !host.endsWith(']')) {
@@ -551,7 +561,7 @@ function parseServers(config: ConnectionConfig): Server[] {
 				url,
 				relay,
 				transport:
-					tls || (relay && /(?:^|&)transport=tcp(?:&|$)/.test(parsed[3] ?? ''))
+					tls || (relay && /(?:^|&)transport=tcp(?:&|$)/.test(query))
 						? 'tcp'
 						: 'udp',
 				tls,

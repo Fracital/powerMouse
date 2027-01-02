@@ -385,8 +385,7 @@ export class VideoSender {
 	configure(payloads: Payload[]) {
 		const payload = payloads.find(sendable) ?? null;
 		if (payload === this.#payload) return;
-		if (payload && this.#payload && samePayload(payload, this.#payload))
-			return;
+		if (payload && this.#payload && samePayload(payload, this.#payload)) return;
 		this.#payload = payload;
 		this.#codec = payload && videoCodec(payload);
 		this.#restart();
@@ -502,14 +501,18 @@ export class VideoSender {
 	 */
 	#temporal(layer: Layer, codec: string): number {
 		const mode = this.#unmoded()
-			? /^(vp8|vp09)/.test(codec) && 'T3'
+			? (codec.startsWith('vp8') || codec.startsWith('vp09')) && 'T3'
 			: (this.#layers.length > 1 && codec.startsWith('avc1.')
 					? this.#layers[0]
 					: layer
 				).limits.mode;
-		return layer.flat
-			? 1
-			: Math.min(3, Number(/T(\d)/.exec(mode || '')?.[1] ?? 1));
+		if (layer.flat || !mode) return 1;
+		const t = mode.indexOf('T');
+		if (t === -1) return 1;
+		const d = mode.charCodeAt(t + 1) - 48;
+		if (d >= 0 && d <= 9) return d < 3 ? d : 3;
+		const m = /T(\d)/.exec(mode);
+		return m ? Math.min(3, Number(m[1])) : 1;
 	}
 
 	/** a layer goes out as a stream without a rid: the first, to a peer that takes no simulcast */
@@ -552,7 +555,11 @@ export class VideoSender {
 		// VP9 and AV1 have no simulcast without a mode: Chrome sends the
 		// first encoding alone (VP9's as spatial layers in one stream,
 		// measured)
-		if (this.#unmoded() && /^(vp09|av01)/.test(this.#codec ?? ''))
+		const codec = this.#codec ?? '';
+		if (
+			this.#unmoded() &&
+			(codec.startsWith('vp09') || codec.startsWith('av01'))
+		)
 			return layers[0].limits.active ? [layers[0]] : [];
 		// what the peer takes: the layers it named, or the first alone
 		if (this.#accepted !== null) {
@@ -603,9 +610,7 @@ export class VideoSender {
 			}
 			ordered = [a, b, c];
 		} else {
-			ordered = layers
-				.slice()
-				.sort((a, b) => b.limits.scale - a.limits.scale);
+			ordered = layers.slice().sort((a, b) => b.limits.scale - a.limits.scale);
 		}
 		const limit = most < n ? most : n;
 		const out: Layer[] = [];
