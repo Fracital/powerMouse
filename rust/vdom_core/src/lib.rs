@@ -47049,6 +47049,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6568_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6568_6568;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<dialog open><h3>w6568</h3><form method=\"dialog\"><button>ok</button></form></dialog>",
+			"<div data-e=\"&#xDD08;&#xDD78;&#xDFFF;&#x110178;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00ff}\u{260f}\u{1f33e}\"></div>",
+			"<template shadowrootmode=\"closed\"><slot name=\"s6568\"></slot></template><dialog open><p>68</p></dialog>",
+			"<svg><defs><clipPath id=\"c6568\"/></defs><foreignObject><math><mi>u</mi></math></foreignObject></svg>",
+			"<script>const m=\"</script><style></style>\";</script><style>button{content:\"</style>\"}</style>",
+			"<textarea><cite>raw6568</cite></textarea><title>t6568</title><xmp><img alt=\"x6568\"></xmp>",
+			"<input value=\"open&#x27",
+			"</dialog",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
