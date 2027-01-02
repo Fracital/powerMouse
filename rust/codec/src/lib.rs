@@ -36,8 +36,8 @@ pub const SEAL: usize = ROOM / 4 * 3;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-const SIX_LUT: [u8; 128] = {
-	let mut table = [0xFFu8; 128];
+const SIX_LUT: [u8; 256] = {
+	let mut table = [0xFFu8; 256];
 	let mut i = 0;
 	while i < 64 {
 		table[ALPHABET[i] as usize] = i as u8;
@@ -49,11 +49,7 @@ const SIX_LUT: [u8; 128] = {
 /// a character's six bits, or 0xFF for one outside the alphabet
 #[inline]
 const fn six(character: u8) -> u8 {
-	if character < 128 {
-		SIX_LUT[character as usize]
-	} else {
-		0xFF
-	}
+	SIX_LUT[character as usize]
 }
 
 #[inline]
@@ -175,10 +171,10 @@ pub fn open(input: &[u8], output: &mut [u8], at: u32, a: u32, b: u32) -> Option<
 		let v2 = six(src[2]);
 		let v3 = six(src[3]);
 		seen |= v0 | v1 | v2 | v3;
-		let bits = (((v0 & 63) as u32) << 18)
-			| (((v1 & 63) as u32) << 12)
-			| (((v2 & 63) as u32) << 6)
-			| ((v3 & 63) as u32);
+		let bits = ((v0 as u32) << 18)
+			| ((v1 as u32) << 12)
+			| ((v2 as u32) << 6)
+			| (v3 as u32);
 		dst[0] = (bits >> 16) as u8 ^ stream.next();
 		dst[1] = (bits >> 8) as u8 ^ stream.next();
 		dst[2] = bits as u8 ^ stream.next();
@@ -191,7 +187,7 @@ pub fn open(input: &[u8], output: &mut [u8], at: u32, a: u32, b: u32) -> Option<
 			let v0 = six(c0);
 			let v1 = six(c1);
 			seen |= v0 | v1;
-			let bits = (((v0 & 63) as u32) << 6) | ((v1 & 63) as u32);
+			let bits = ((v0 as u32) << 6) | (v1 as u32);
 			if bits & 0x0F != 0 {
 				return None;
 			}
@@ -202,9 +198,9 @@ pub fn open(input: &[u8], output: &mut [u8], at: u32, a: u32, b: u32) -> Option<
 			let v1 = six(c1);
 			let v2 = six(c2);
 			seen |= v0 | v1 | v2;
-			let bits = (((v0 & 63) as u32) << 12)
-				| (((v1 & 63) as u32) << 6)
-				| ((v2 & 63) as u32);
+			let bits = ((v0 as u32) << 12)
+				| ((v1 as u32) << 6)
+				| (v2 as u32);
 			if bits & 0x03 != 0 {
 				return None;
 			}
