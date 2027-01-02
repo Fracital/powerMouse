@@ -7,17 +7,20 @@
  */
 
 const HTML_RE = /[&<>"']/g;
-const HTML_ENTITIES: Record<string, string> = Object.assign(
-	Object.create(null) as Record<string, string>,
-	{
-		'&': '&amp;',
-		'<': '&lt;',
-		'>': '&gt;',
-		'"': '&quot;',
-		"'": '&#39;',
-	},
-);
-const escapeChar = (c: string) => HTML_ENTITIES[c]!;
+const escapeChar = (c: string): string => {
+	switch (c) {
+		case '&':
+			return '&amp;';
+		case '<':
+			return '&lt;';
+		case '>':
+			return '&gt;';
+		case '"':
+			return '&quot;';
+		default:
+			return '&#39;';
+	}
+};
 const escapeHTML = (text: string) =>
 	!text.includes('&') &&
 	!text.includes('<') &&

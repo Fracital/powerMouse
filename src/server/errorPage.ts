@@ -30,14 +30,20 @@ export interface ErrorInfo {
 
 /** every character that could end the script element or break the literal */
 const UNSAFE = /[<>&\u2028\u2029]/g;
-const ESCAPES: Record<string, string> = Object.assign(Object.create(null), {
-	'<': '\\u003c',
-	'>': '\\u003e',
-	'&': '\\u0026',
-	'\u2028': '\\u2028',
-	'\u2029': '\\u2029',
-});
-const escapeChar = (c: string) => ESCAPES[c]!;
+const escapeChar = (c: string): string => {
+	switch (c) {
+		case '<':
+			return '\\u003c';
+		case '>':
+			return '\\u003e';
+		case '&':
+			return '\\u0026';
+		case '\u2028':
+			return '\\u2028';
+		default:
+			return '\\u2029';
+	}
+};
 const ignore = () => {};
 
 const scriptLiteral = (value: unknown) => {

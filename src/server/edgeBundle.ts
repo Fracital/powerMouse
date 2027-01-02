@@ -55,24 +55,29 @@ const DEFAULT_WAIT_TIMEOUT_MS = 600;
 const MAX_WAIT_TIMEOUT_MS = 600;
 const MANIFEST_WAIT_CAP_MS = 150;
 
-const FORWARDED_NAV_HEADERS = new Set([
-	'accept',
-	'accept-language',
-	'user-agent',
-	'referer',
-	'sec-ch-ua',
-	'sec-ch-ua-mobile',
-	'sec-ch-ua-platform',
-	'sec-ch-viewport-width',
-	'sec-ch-viewport-height',
-	'sec-ch-dpr',
-	'sec-ch-prefers-color-scheme',
-	'sec-fetch-site',
-	'sec-fetch-mode',
-	'sec-fetch-dest',
-	'sec-fetch-user',
-	'upgrade-insecure-requests',
-]);
+function isForwardedNavHeader(name: string): boolean {
+	switch (name) {
+		case 'accept':
+		case 'accept-language':
+		case 'user-agent':
+		case 'referer':
+		case 'sec-ch-ua':
+		case 'sec-ch-ua-mobile':
+		case 'sec-ch-ua-platform':
+		case 'sec-ch-viewport-width':
+		case 'sec-ch-viewport-height':
+		case 'sec-ch-dpr':
+		case 'sec-ch-prefers-color-scheme':
+		case 'sec-fetch-site':
+		case 'sec-fetch-mode':
+		case 'sec-fetch-dest':
+		case 'sec-fetch-user':
+		case 'upgrade-insecure-requests':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isEmptyStatus(status: number): boolean {
 	return status === 101 || status === 204 || status === 205 || status === 304;
@@ -1368,13 +1373,13 @@ export class SwEdgeBundleManager {
 		const seenHeaders = new Set<string>();
 		opts.requestHeaders.forEach((value, name) => {
 			if (!value) return;
-			if (FORWARDED_NAV_HEADERS.has(name)) {
+			if (isForwardedNavHeader(name)) {
 				wireHeaders.push([name, value]);
 				seenHeaders.add(name);
 				return;
 			}
 			const lower = name.toLowerCase();
-			if (FORWARDED_NAV_HEADERS.has(lower)) {
+			if (isForwardedNavHeader(lower)) {
 				wireHeaders.push([name, value]);
 				seenHeaders.add(lower);
 			}

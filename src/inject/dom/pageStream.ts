@@ -139,36 +139,41 @@ export const WRITE_MS = 250;
 const HTML = 'http://www.w3.org/1999/xhtml';
 // elements whose start tag may be written while the parser still adds to
 // them: none moves, none is a table's or a formatting element
-const OPENS = new Set([
-	'html',
-	'body',
-	'div',
-	'section',
-	'article',
-	'main',
-	'header',
-	'footer',
-	'nav',
-	'aside',
-	'ul',
-	'ol',
-	'li',
-	'dl',
-	'dd',
-	'dt',
-	'form',
-	'p',
-	'center',
-	'blockquote',
-	'figure',
-	'figcaption',
-	'details',
-	'fieldset',
-	'address',
-	'hgroup',
-	'search',
-	'menu',
-]);
+function isOpenTag(tag: string): boolean {
+	switch (tag) {
+		case 'html':
+		case 'body':
+		case 'div':
+		case 'section':
+		case 'article':
+		case 'main':
+		case 'header':
+		case 'footer':
+		case 'nav':
+		case 'aside':
+		case 'ul':
+		case 'ol':
+		case 'li':
+		case 'dl':
+		case 'dd':
+		case 'dt':
+		case 'form':
+		case 'p':
+		case 'center':
+		case 'blockquote':
+		case 'figure':
+		case 'figcaption':
+		case 'details':
+		case 'fieldset':
+		case 'address':
+		case 'hgroup':
+		case 'search':
+		case 'menu':
+			return true;
+		default:
+			return false;
+	}
+}
 // what a body can hold while a <frameset> could still replace it
 function isFramesetOk(tag: string): boolean {
 	return (
@@ -183,31 +188,36 @@ function isFramesetOk(tag: string): boolean {
 	);
 }
 // elements whose text runs to their end tag (raw text) or that never hold anything (void)
-const CLOSED_TAGS = new Set([
-	'script',
-	'style',
-	'title',
-	'textarea',
-	'xmp',
-	'iframe',
-	'noembed',
-	'noframes',
-	'area',
-	'base',
-	'br',
-	'col',
-	'embed',
-	'hr',
-	'img',
-	'input',
-	'keygen',
-	'link',
-	'meta',
-	'param',
-	'source',
-	'track',
-	'wbr',
-]);
+function isClosedTag(tag: string): boolean {
+	switch (tag) {
+		case 'script':
+		case 'style':
+		case 'title':
+		case 'textarea':
+		case 'xmp':
+		case 'iframe':
+		case 'noembed':
+		case 'noframes':
+		case 'area':
+		case 'base':
+		case 'br':
+		case 'col':
+		case 'embed':
+		case 'hr':
+		case 'img':
+		case 'input':
+		case 'keygen':
+		case 'link':
+		case 'meta':
+		case 'param':
+		case 'source':
+		case 'track':
+		case 'wbr':
+			return true;
+		default:
+			return false;
+	}
+}
 /** complete nodes copied together, then the clock is read */
 const RUN = 64;
 
@@ -517,7 +527,7 @@ export default class PageStream {
 			const name = Reflect.apply(localName, child, []) as string;
 			if (
 				Reflect.apply(namespaceURI, child, []) === HTML &&
-				CLOSED_TAGS.has(name)
+				isClosedTag(name)
 			)
 				return true;
 			// An element whose last child is a text is the parser's current
@@ -552,7 +562,7 @@ export default class PageStream {
 		if (Reflect.apply(nodeType, child, []) !== 1) return false;
 		if (Reflect.apply(namespaceURI, child, []) !== HTML) return false;
 		const name = Reflect.apply(localName, child, []) as string;
-		if (name === 'head' || !OPENS.has(name)) return false;
+		if (name === 'head' || !isOpenTag(name)) return false;
 		return this.#keeps(child, parent);
 	}
 	/**

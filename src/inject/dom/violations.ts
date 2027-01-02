@@ -357,17 +357,16 @@ export function refusedTrustedPolicy(
 }
 
 /** the Trusted Types sink members Chrome names with "execute '<member>'" (not a property set) */
-const METHOD_SINKS = new Set([
-	'insertAdjacentHTML',
-	'setHTMLUnsafe',
-	'parseHTMLUnsafe',
-	'parseFromString',
-	'createContextualFragment',
-	'write',
-	'writeln',
-	'setTimeout',
-	'setInterval',
-]);
+const isMethodSink = (member: string): boolean =>
+	member === 'insertAdjacentHTML' ||
+	member === 'setHTMLUnsafe' ||
+	member === 'parseHTMLUnsafe' ||
+	member === 'parseFromString' ||
+	member === 'createContextualFragment' ||
+	member === 'write' ||
+	member === 'writeln' ||
+	member === 'setTimeout' ||
+	member === 'setInterval';
 
 /** the exact error Chrome throws at a refused Trusted Types `sink` (src/inject/modules/TrustedTypes.ts) */
 export function trustedTypeError(
@@ -388,7 +387,7 @@ export function trustedTypeError(
 		? "execute 'setAttribute' on 'Element'"
 		: sink === 'Worker constructor'
 			? "construct 'Worker'"
-			: METHOD_SINKS.has(member)
+			: isMethodSink(member)
 				? `execute '${member}' on '${iface}'`
 				: `set the '${member}' property on '${iface}'`;
 	return new global.TypeError(
