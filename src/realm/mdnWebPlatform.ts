@@ -1242,7 +1242,7 @@ export class VirtualURLSearchParams {
 			}
 		} else if (Symbol.iterator in Object(init)) {
 			for (const pair of init as Iterable<string[]>) {
-				const arr = Array.from(pair);
+				const arr = Array.isArray(pair) ? pair : Array.from(pair);
 				if (arr.length !== 2) {
 					throw new TypeError(
 						'Failed to construct URLSearchParams: Sequence initializer must only contain pair elements.',

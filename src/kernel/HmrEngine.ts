@@ -636,14 +636,12 @@ export class HmrEngine implements KernelSubsystem {
 			return dep.exports;
 		};
 
-		const sandbox: Record<string, unknown> = {
-			...this.#baseGlobals,
-			...(options.globals ?? {}),
-			exports: nextExports,
-			module: moduleObj,
-			hot: hotApi,
-			require: requireFn,
-		};
+		const sandbox: Record<string, unknown> = { ...this.#baseGlobals };
+		if (options.globals) Object.assign(sandbox, options.globals);
+		sandbox.exports = nextExports;
+		sandbox.module = moduleObj;
+		sandbox.hot = hotApi;
+		sandbox.require = requireFn;
 		const nextCtx = createContext(sandbox, {
 			name: `hmr:${id}@${nextVersion}`,
 		});
