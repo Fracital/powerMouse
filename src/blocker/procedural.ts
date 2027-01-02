@@ -87,8 +87,22 @@ type Step = (nodes: Element[] | null, dom: Dom) => Element[];
 function select(selector: string): Step {
 	// a selector that starts with a combinator is relative to each node; a
 	// sibling combinator is asked of the parent, naming the node by its place
-	const relative = /^\s*[>+~]/.test(selector);
-	const sibling = /^\s*[+~]/.test(selector);
+	let first = 0;
+	while (first < selector.length) {
+		const c = selector.charCodeAt(first);
+		if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
+			first++;
+		} else if (c > 127) {
+			const trimmed = selector.trimStart();
+			first = selector.length - trimmed.length;
+			break;
+		} else {
+			break;
+		}
+	}
+	const c0 = first < selector.length ? selector.charCodeAt(first) : 0;
+	const sibling = c0 === 43 || c0 === 126;
+	const relative = sibling || c0 === 62;
 	return (nodes, dom) => {
 		if (nodes === null) return dom.queryAll(dom.document, selector);
 		const len = nodes.length;
@@ -180,7 +194,48 @@ function matchesAttr(arg: string): Step {
 }
 
 function upward(arg: string): Step {
-	const levels = /^\d+$/.test(arg.trim()) ? Number(arg) : null;
+	let levels: number | null = null;
+	{
+		let a = 0;
+		let b = arg.length;
+		let nonAscii = false;
+		while (a < b) {
+			const c = arg.charCodeAt(a);
+			if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11)
+				a++;
+			else if (c > 127) {
+				nonAscii = true;
+				break;
+			} else break;
+		}
+		if (!nonAscii) {
+			while (b > a) {
+				const c = arg.charCodeAt(b - 1);
+				if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11)
+					b--;
+				else if (c > 127) {
+					nonAscii = true;
+					break;
+				} else break;
+			}
+		}
+		if (nonAscii) {
+			const trimmed = arg.trim();
+			levels = /^\d+$/.test(trimmed) ? Number(trimmed) : null;
+		} else if (a < b) {
+			let n = 0;
+			let ok = true;
+			for (let i = a; i < b; i++) {
+				const d = arg.charCodeAt(i) - 48;
+				if (d < 0 || d > 9) {
+					ok = false;
+					break;
+				}
+				n = n * 10 + d;
+			}
+			if (ok) levels = n;
+		}
+	}
 	const find = (node: Element, dom: Dom): Element | null => {
 		if (levels !== null) {
 			let found: Element | null = node;

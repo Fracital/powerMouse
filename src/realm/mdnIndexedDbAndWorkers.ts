@@ -2511,12 +2511,26 @@ function normalizeCacheUrl(url: string, ignoreSearch: boolean): string {
 			: 0;
 	if (prefixLen > 0 && url.indexOf('#') === -1) {
 		const pathStart = url.indexOf('/', prefixLen);
-		if (pathStart !== -1) {
+		if (pathStart > prefixLen) {
 			let safe = true;
 			let qIdx = -1;
 			for (let i = prefixLen; i < url.length; i++) {
 				const c = url.charCodeAt(i);
-				if (c <= 32 || c >= 127 || c === 37 || c === 92) {
+				if (
+					c <= 32 ||
+					c >= 127 ||
+					c === 34 || // "
+					c === 37 || // %
+					c === 39 || // '
+					c === 60 || // <
+					c === 62 || // >
+					c === 92 || // \
+					c === 94 || // ^
+					c === 96 || // `
+					c === 123 || // {
+					c === 124 || // |
+					c === 125 // }
+				) {
 					safe = false;
 					break;
 				}
@@ -2525,6 +2539,7 @@ function normalizeCacheUrl(url: string, ignoreSearch: boolean): string {
 					if (
 						(c >= 65 && c <= 90) ||
 						c === 58 ||
+						c === 63 ||
 						c === 64 ||
 						c === 91 ||
 						c === 93
