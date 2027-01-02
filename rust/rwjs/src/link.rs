@@ -976,7 +976,9 @@ pub fn link(input: &str) -> Option<String> {
 		namespaces: Vec::new(),
 	};
 	for source in &outside {
-		head.text.push_str(&format!("import {};\n", &from(source)[5..]));
+		head.text.push_str("import ");
+		head.text.push_str(&from(source)[5..]);
+		head.text.push_str(";\n");
 	}
 	for (m, member) in members.iter().enumerate() {
 		for (local, source, imported) in &member.imports {
@@ -1018,9 +1020,9 @@ pub fn link(input: &str) -> Option<String> {
 		}
 		if !member.metas.is_empty() {
 			let meta = head.names.fresh("meta");
-			head.text.push_str(&format!(
-				"const {meta} = {{ __proto__: null, url: import.meta.url, resolve: import.meta.resolve }};\n"
-			));
+			head.text.push_str("const ");
+			head.text.push_str(&meta);
+			head.text.push_str(" = { __proto__: null, url: import.meta.url, resolve: import.meta.resolve };\n");
 			for span in &member.metas {
 				edits.push(replace(*span, meta.clone()));
 			}
@@ -1156,16 +1158,25 @@ pub fn link(input: &str) -> Option<String> {
 			return None;
 		}
 		export_names.sort();
-		let mut getters = Vec::new();
+		objects.push_str("const ");
+		objects.push_str(&name);
+		objects.push_str(" = Object.freeze(Object.defineProperty({ __proto__: null, ");
+		let mut first = true;
 		for export in &export_names {
 			if let Some(target) = linker.export(m, export, &mut Vec::new()) {
-				getters.push(format!("get {}() {{ return {}; }}", quote(export), head.read(&target)));
+				if !first {
+					objects.push_str(", ");
+				}
+				first = false;
+				let read = head.read(&target);
+				objects.push_str("get ");
+				objects.push_str(&quote(export));
+				objects.push_str("() { return ");
+				objects.push_str(&read);
+				objects.push_str("; }");
 			}
 		}
-		objects.push_str(&format!(
-			"const {name} = Object.freeze(Object.defineProperty({{ __proto__: null, {} }}, Symbol.toStringTag, {{ value: \"Module\" }}));\n",
-			getters.join(", ")
-		));
+		objects.push_str(" }, Symbol.toStringTag, { value: \"Module\" }));\n");
 		at += 1;
 	}
 
@@ -1178,7 +1189,14 @@ pub fn link(input: &str) -> Option<String> {
 		out.push('\n');
 	}
 	if !exported.is_empty() {
-		out.push_str(&format!("export {{ {} }};\n", exported.join(", ")));
+		out.push_str("export { ");
+		for (i, name) in exported.iter().enumerate() {
+			if i > 0 {
+				out.push_str(", ");
+			}
+			out.push_str(name);
+		}
+		out.push_str(" };\n");
 	}
 	for facade in facades {
 		out.push('\0');

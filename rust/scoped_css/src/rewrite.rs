@@ -2638,6 +2638,12 @@ pub fn rewrite_font_shorthand_value<'a>(
     }
     match rewrite_font_family_value(family_part, font_map) {
         Cow::Borrowed(_) => Cow::Borrowed(value),
-        Cow::Owned(rewritten) => Cow::Owned(format!("{} {}", prefix, rewritten)),
+        Cow::Owned(rewritten) => {
+            let mut out = String::with_capacity(prefix.len() + 1 + rewritten.len());
+            out.push_str(prefix);
+            out.push(' ');
+            out.push_str(&rewritten);
+            Cow::Owned(out)
+        }
     }
 }
