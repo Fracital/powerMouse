@@ -16,6 +16,7 @@ export interface Certificate {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const utf8Encoder = new TextEncoder();
 
 // --- DER ---
 
@@ -59,7 +60,7 @@ function integer(bytes: Uint8Array): Uint8Array {
 	return tlv(0x02, value[0] & 0x80 ? withLeadingZero(value) : value);
 }
 const bitString = (bytes: Uint8Array) => tlv(0x03, withLeadingZero(bytes));
-const utf8 = (text: string) => tlv(0x0c, new TextEncoder().encode(text));
+const utf8 = (text: string) => tlv(0x0c, utf8Encoder.encode(text));
 const explicit = (n: number, inner: Uint8Array) => tlv(0xa0 | n, inner);
 const VERSION_V3 = explicit(0, integer(new Uint8Array([2])));
 const nul = new Uint8Array([0x05, 0x00]);

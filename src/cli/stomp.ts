@@ -28,6 +28,8 @@ import {
 } from '../transport/localNetwork';
 import { createVirtualPage } from '../vdom/OfflineBrowser';
 
+const utf8Encoder = new TextEncoder();
+
 export {
 	discoverHolyWispRuntime,
 	getHolyWispRuntimeCandidates,
@@ -420,7 +422,7 @@ export function runScriptFile(
 	if (useCache) {
 		const cacheDir = path.resolve(cwd, options.cacheDir ?? '.stomp-cache');
 		const keyBytes = sha256Bytes(
-			new TextEncoder().encode(`${resolvedFile}\0${source}`),
+			utf8Encoder.encode(`${resolvedFile}\0${source}`),
 		);
 		const rawBase = path.basename(resolvedFile);
 		let safeBase = '';
