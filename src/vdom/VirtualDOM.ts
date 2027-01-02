@@ -6020,7 +6020,10 @@ export class VirtualStyleDeclaration {
 
 	setProperty(name: string, value: string, priority = ''): void {
 		const prop = name.startsWith('--') ? name : name.toLowerCase();
-		const prio = priority === '' ? '' : String(priority).toLowerCase();
+		const prio =
+			priority === '' || priority === 'important'
+				? priority
+				: String(priority).toLowerCase();
 		if (prio !== '' && prio !== 'important') {
 			return;
 		}
@@ -8723,7 +8726,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	insertAdjacentHTML(position: string, html: string): void {
 		const rawPos = String(position);
-		const pos = rawPos.toLowerCase();
+		const pos =
+			rawPos === 'beforebegin' ||
+			rawPos === 'afterbegin' ||
+			rawPos === 'beforeend' ||
+			rawPos === 'afterend'
+				? rawPos
+				: rawPos.toLowerCase();
 		const markup = String(html);
 		if (pos === 'beforebegin' || pos === 'afterend') {
 			if (
@@ -8770,7 +8779,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		element: VirtualElement,
 	): VirtualElement | null {
 		const rawPos = String(position);
-		const pos = rawPos.toLowerCase();
+		const pos =
+			rawPos === 'beforebegin' ||
+			rawPos === 'afterbegin' ||
+			rawPos === 'beforeend' ||
+			rawPos === 'afterend'
+				? rawPos
+				: rawPos.toLowerCase();
 		if (
 			!element ||
 			typeof element !== 'object' ||
@@ -8802,7 +8817,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	insertAdjacentText(position: string, text: string): void {
 		const rawPos = String(position);
-		const pos = rawPos.toLowerCase();
+		const pos =
+			rawPos === 'beforebegin' ||
+			rawPos === 'afterbegin' ||
+			rawPos === 'beforeend' ||
+			rawPos === 'afterend'
+				? rawPos
+				: rawPos.toLowerCase();
 		const doc = this._ownerDocument!;
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return;
@@ -10025,8 +10046,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get popover(): 'auto' | 'manual' | null {
 		if (!this.attrs?.has('popover')) return null;
-		const raw = (this.getAttribute('popover') ?? '').toLowerCase();
-		if (raw === '' || raw === 'auto') return 'auto';
+		const attr = this.getAttribute('popover') ?? '';
+		if (attr === '' || attr === 'auto') return 'auto';
+		if (attr === 'manual') return 'manual';
+		const raw = attr.toLowerCase();
+		if (raw === 'auto') return 'auto';
 		return 'manual';
 	}
 
