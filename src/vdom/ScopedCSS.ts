@@ -3459,36 +3459,41 @@ function extractFontSizeFromShorthand(shorthand: string): string | null {
 	return null;
 }
 
-const COMPUTED_LENGTH_UNITS = new Set([
-	'%',
-	'px',
-	'em',
-	'rem',
-	'pt',
-	'pc',
-	'in',
-	'cm',
-	'mm',
-	'q',
-	'vw',
-	'vh',
-	'dvw',
-	'dvh',
-	'svw',
-	'svh',
-	'lvw',
-	'lvh',
-	'vi',
-	'vb',
-	'vmin',
-	'vmax',
-	'dvmin',
-	'dvmax',
-	'svmin',
-	'svmax',
-	'lvmin',
-	'lvmax',
-]);
+function isComputedLengthUnit(unit: string): boolean {
+	switch (unit) {
+		case '%':
+		case 'px':
+		case 'em':
+		case 'rem':
+		case 'pt':
+		case 'pc':
+		case 'in':
+		case 'cm':
+		case 'mm':
+		case 'q':
+		case 'vw':
+		case 'vh':
+		case 'dvw':
+		case 'dvh':
+		case 'svw':
+		case 'svh':
+		case 'lvw':
+		case 'lvh':
+		case 'vi':
+		case 'vb':
+		case 'vmin':
+		case 'vmax':
+		case 'dvmin':
+		case 'dvmax':
+		case 'svmin':
+		case 'svmax':
+		case 'lvmin':
+		case 'lvmax':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function parseDecimalSlice(s: string, end: number, allowPlus: boolean): number {
 	if (end <= 0) return Number.NaN;
@@ -7469,7 +7474,7 @@ function parseComputedLengthPx(
 		return Number.isFinite(val) ? val : null;
 	}
 	const unit = raw.slice(i, end).toLowerCase();
-	if (!COMPUTED_LENGTH_UNITS.has(unit)) return null;
+	if (!isComputedLengthUnit(unit)) return null;
 	const factor = resolveComputedUnitFactor(unit, ctx);
 	if (factor === null) return null;
 	const val = num * factor;

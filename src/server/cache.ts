@@ -1536,7 +1536,7 @@ export class HttpCache {
 		await this.flushDeferred();
 		const cache = await this.open();
 		if (!cache) return;
-		const encodedOrigin = encodeURIComponent(origin);
+		const encodedOrigin = encodeSitePart(origin);
 		const encodedLen = encodedOrigin.length;
 		for (const request of await cache.keys().catch(() => [])) {
 			const reqUrl = request.url;

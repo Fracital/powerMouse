@@ -5,6 +5,9 @@
 // until a page script accesses an API.
 
 import { encodeBase64 } from '../base64';
+
+const MEDIA_URL_NONCE = Math.random().toString(36).slice(2, 10);
+let mediaUrlSeq = 0;
 import {
 	createNotificationClass,
 	createReportingObserverClass,
@@ -7031,7 +7034,7 @@ export function installWorkerGraphicsMediaApis(
 							typeof crypto !== 'undefined' &&
 							typeof crypto.randomUUID === 'function'
 								? crypto.randomUUID()
-								: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+								: `${MEDIA_URL_NONCE}-${(++mediaUrlSeq).toString(36)}`;
 						const blobUrl = `blob:${originPart}/${uuid}`;
 						revokedObjectUrls.delete(blobUrl);
 						return registerMediaSourceObjectUrl(obj, blobUrl);

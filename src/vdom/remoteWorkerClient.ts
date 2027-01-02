@@ -35,6 +35,8 @@ function resolveWireOpcode(obj: Record<string, unknown>): WireOpcode {
 }
 
 const REMOTE_SESSION_STORAGE_KEY = 'stomp-remote-session-id';
+const SESSION_ID_NONCE = Math.random().toString(36).slice(2, 10);
+let sessionIdSeq = 0;
 let fallbackSessionId: string | null = null;
 
 function generateSessionId(): string {
@@ -46,9 +48,9 @@ function generateSessionId(): string {
 			return crypto.randomUUID();
 		}
 	} catch {
-		// fall back to Math.random
+		// fall back to counter nonce
 	}
-	return `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+	return `rw-${SESSION_ID_NONCE}-${(++sessionIdSeq).toString(36)}`;
 }
 
 function isValidRemoteSessionId(value: string): boolean {

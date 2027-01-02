@@ -6314,8 +6314,32 @@ export class StompController extends EventTarget {
 					} else if (aKey === 'httponly') {
 						httpOnly = true;
 					} else if (aKey === 'samesite') {
-						const s = aVal.toLowerCase();
-						if (s === 'strict' || s === 'none' || s === 'lax') sameSite = s;
+						const len = aVal.length;
+						if (
+							len === 3 &&
+							(aVal.charCodeAt(0) | 32) === 108 &&
+							(aVal.charCodeAt(1) | 32) === 97 &&
+							(aVal.charCodeAt(2) | 32) === 120
+						)
+							sameSite = 'lax';
+						else if (
+							len === 4 &&
+							(aVal.charCodeAt(0) | 32) === 110 &&
+							(aVal.charCodeAt(1) | 32) === 111 &&
+							(aVal.charCodeAt(2) | 32) === 110 &&
+							(aVal.charCodeAt(3) | 32) === 101
+						)
+							sameSite = 'none';
+						else if (
+							len === 6 &&
+							(aVal.charCodeAt(0) | 32) === 115 &&
+							(aVal.charCodeAt(1) | 32) === 116 &&
+							(aVal.charCodeAt(2) | 32) === 114 &&
+							(aVal.charCodeAt(3) | 32) === 105 &&
+							(aVal.charCodeAt(4) | 32) === 99 &&
+							(aVal.charCodeAt(5) | 32) === 116
+						)
+							sameSite = 'strict';
 					}
 				}
 				const key = `${domain}\0${path}\0${name}`;
