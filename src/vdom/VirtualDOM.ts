@@ -2035,6 +2035,10 @@ function hitTestSubtreeElements(
 			const rawDisplay = child.style.getPropertyValue('display');
 			if (
 				rawDisplay.length >= 4 &&
+				rawDisplay !== 'block' &&
+				rawDisplay !== 'flex' &&
+				rawDisplay !== 'inline' &&
+				rawDisplay !== 'grid' &&
 				(rawDisplay === 'none' || rawDisplay.trim().toLowerCase() === 'none')
 			) {
 				continue;
@@ -2043,6 +2047,7 @@ function hitTestSubtreeElements(
 			const rawPointerEvents = child.style.getPropertyValue('pointer-events');
 			if (
 				rawPointerEvents.length >= 4 &&
+				rawPointerEvents !== 'auto' &&
 				(rawPointerEvents === 'none' ||
 					rawPointerEvents.trim().toLowerCase() === 'none')
 			) {
@@ -2051,6 +2056,7 @@ function hitTestSubtreeElements(
 			const rawVisibility = child.style.getPropertyValue('visibility');
 			if (
 				rawVisibility.length >= 6 &&
+				rawVisibility !== 'visible' &&
 				(rawVisibility === 'hidden' ||
 					rawVisibility.trim().toLowerCase() === 'hidden')
 			) {
@@ -9032,6 +9038,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			const raw = el.style.getPropertyValue('display');
 			if (raw.length < 4) return false;
 			if (raw === 'flex' || raw === 'inline-flex') return true;
+			if (
+				raw === 'block' ||
+				raw === 'none' ||
+				raw === 'inline' ||
+				raw === 'inline-block' ||
+				raw === 'grid'
+			) {
+				return false;
+			}
 			const d = raw.trim().toLowerCase();
 			return d === 'flex' || d === 'inline-flex';
 		};
@@ -12651,8 +12666,11 @@ function parseOrigin(url: string): string {
 	}
 }
 
+const NON_WS_TEXT_RE = /[^\t\n\v\f\r \u00a0\ufeff]/;
+
 function hasNonWhitespaceText(s: string): boolean {
 	const len = s.length;
+	if (len > 16) return NON_WS_TEXT_RE.test(s);
 	for (let i = 0; i < len; i++) {
 		const c = s.charCodeAt(i);
 		if (c > 0x20 && c !== 0xa0 && c !== 0xfeff) return true;
