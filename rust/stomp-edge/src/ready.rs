@@ -1180,7 +1180,7 @@ fn new_style_node(css: &str, src: &str, media: Option<&str>) -> Handle {
     });
     let absolutized = absolutize_css_urls(css, src);
     // A literal "</style" in the sheet would end the element early.
-    let safe = if !absolutized.as_bytes().contains(&b'<') {
+    let safe = if !absolutized.contains("</style") && !absolutized.contains("</STYLE") {
         absolutized
     } else {
         absolutized

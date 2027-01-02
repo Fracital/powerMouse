@@ -874,12 +874,6 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
                     let bytes = raw_nonce.as_bytes();
                     let unescaped = if !bytes.contains(&b'&') {
                         raw_nonce.to_owned()
-                    } else if raw_nonce.contains("&amp;") {
-                        raw_nonce
-                            .replace("&amp;", "&")
-                            .replace("&quot;", "\"")
-                            .replace("&#39;", "'")
-                            .replace("&apos;", "'")
                     } else {
                         let mut out = String::with_capacity(raw_nonce.len());
                         let mut start = 0usize;
@@ -887,7 +881,9 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
                         while idx < bytes.len() {
                             if bytes[idx] == b'&' {
                                 let rest = &bytes[idx..];
-                                let (len, repl): (usize, &str) = if rest.starts_with(b"&quot;") {
+                                let (len, repl): (usize, &str) = if rest.starts_with(b"&amp;") {
+                                    (5, "&")
+                                } else if rest.starts_with(b"&quot;") {
                                     (6, "\"")
                                 } else if rest.starts_with(b"&#39;") {
                                     (5, "'")

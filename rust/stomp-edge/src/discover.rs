@@ -547,24 +547,15 @@ fn unescape_html_attr(raw: &str) -> Cow<'_, str> {
     if !bytes.contains(&b'&') {
         return Cow::Borrowed(raw);
     }
-    if raw.contains("&amp;") {
-        return Cow::Owned(raw
-            .replace("&amp;", "&")
-            .replace("&#38;", "&")
-            .replace("&#x26;", "&")
-            .replace("&#X26;", "&")
-            .replace("&quot;", "\"")
-            .replace("&#34;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'"));
-    }
     let mut out = String::with_capacity(raw.len());
     let mut start = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'&' {
             let rest = &bytes[i..];
-            let (len, repl): (usize, &str) = if rest.starts_with(b"&#38;") {
+            let (len, repl): (usize, &str) = if rest.starts_with(b"&amp;") {
+                (5, "&")
+            } else if rest.starts_with(b"&#38;") {
                 (5, "&")
             } else if rest.starts_with(b"&#x26;") || rest.starts_with(b"&#X26;") {
                 (6, "&")

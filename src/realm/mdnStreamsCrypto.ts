@@ -97,11 +97,13 @@ function clonePlainData<T>(
 			const freshBuf = clonePlainDataBuffer(value.buffer as ArrayBuffer, map);
 			const view = isDataView
 				? new DataView(freshBuf, byteOffset, byteLength)
-				: new ((value as unknown as Uint8Array).constructor as new (
-						buf: ArrayBuffer,
-						byteOffset: number,
-						length: number,
-					) => ArrayBufferView)(freshBuf, byteOffset, length);
+				: new (
+						(value as unknown as Uint8Array).constructor as new (
+							buf: ArrayBuffer,
+							byteOffset: number,
+							length: number,
+						) => ArrayBufferView
+					)(freshBuf, byteOffset, length);
 			map.set(value, view);
 			return view as unknown as T;
 		}
@@ -1950,9 +1952,10 @@ export class VirtualCrypto {
 // VirtualMessageEvent, VirtualMessagePort, VirtualMessageChannel
 // ---------------------------------------------------------------------------
 
+const HEX_CHARS = '0123456789abcdef';
 const UUID_HEX_BYTE: string[] = new Array(256);
 for (let i = 0; i < 256; i++) {
-	UUID_HEX_BYTE[i] = i.toString(16).padStart(2, '0');
+	UUID_HEX_BYTE[i] = HEX_CHARS[i >>> 4] + HEX_CHARS[i & 15];
 }
 
 export class VirtualMessageEvent<T = unknown> {
