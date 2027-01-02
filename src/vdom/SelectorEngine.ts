@@ -680,17 +680,39 @@ class SelectorParser {
 		} else if (isIdentStartCode(firstCode) || firstCode === 92) {
 			const rawTag = this.readIdent();
 			compound.rawTag = rawTag;
-			compound.tag =
-				rawTag === 'div' ||
-				rawTag === 'span' ||
-				rawTag === 'a' ||
-				rawTag === 'p' ||
-				rawTag === 'li' ||
-				rawTag === 'img' ||
-				rawTag === 'section' ||
-				rawTag === 'input'
-					? rawTag
-					: rawTag.toLowerCase();
+			switch (rawTag) {
+				case 'div':
+				case 'span':
+				case 'a':
+				case 'p':
+				case 'li':
+				case 'ul':
+				case 'ol':
+				case 'img':
+				case 'svg':
+				case 'path':
+				case 'section':
+				case 'article':
+				case 'header':
+				case 'footer':
+				case 'nav':
+				case 'main':
+				case 'aside':
+				case 'form':
+				case 'input':
+				case 'button':
+				case 'label':
+				case 'select':
+				case 'textarea':
+				case 'table':
+				case 'tr':
+				case 'td':
+					compound.tag = rawTag;
+					break;
+				default:
+					compound.tag = rawTag.toLowerCase();
+					break;
+			}
 			matchedAny = true;
 		}
 
@@ -2059,6 +2081,36 @@ function isSimpleLowerLang(s: string): boolean {
 	return false;
 }
 
+function normalizeInputType(rawType: string): string {
+	switch (rawType) {
+		case 'text':
+		case 'search':
+		case 'url':
+		case 'tel':
+		case 'email':
+		case 'password':
+		case 'number':
+		case 'hidden':
+		case 'range':
+		case 'color':
+		case 'checkbox':
+		case 'radio':
+		case 'file':
+		case 'submit':
+		case 'image':
+		case 'reset':
+		case 'button':
+		case 'date':
+		case 'month':
+		case 'week':
+		case 'time':
+		case 'datetime-local':
+			return rawType;
+		default:
+			return rawType.toLowerCase();
+	}
+}
+
 function isReadWriteElement(el: SelectorElement): boolean {
 	const tag = el.localName;
 	if (tag === 'textarea') {
@@ -2067,33 +2119,8 @@ function isReadWriteElement(el: SelectorElement): boolean {
 	if (tag === 'input') {
 		if (isDisabledElement(el) || el.hasAttribute('readonly')) return false;
 		const rawType = el.getAttribute('type');
-		if (
-			rawType === null ||
-			rawType === 'text' ||
-			rawType === 'search' ||
-			rawType === 'url' ||
-			rawType === 'tel' ||
-			rawType === 'email' ||
-			rawType === 'password' ||
-			rawType === 'number'
-		) {
-			return true;
-		}
-		if (
-			rawType === 'hidden' ||
-			rawType === 'range' ||
-			rawType === 'color' ||
-			rawType === 'checkbox' ||
-			rawType === 'radio' ||
-			rawType === 'file' ||
-			rawType === 'submit' ||
-			rawType === 'image' ||
-			rawType === 'reset' ||
-			rawType === 'button'
-		) {
-			return false;
-		}
-		const type = rawType.toLowerCase();
+		if (rawType === null) return true;
+		const type = normalizeInputType(rawType);
 		return (
 			type !== 'hidden' &&
 			type !== 'range' &&
@@ -2330,8 +2357,7 @@ function matchPseudo(
 					typeof live.type === 'string'
 						? live.type
 						: (el.getAttribute('type') ?? '');
-				if (rawType === 'checkbox' || rawType === 'radio') return true;
-				const lower = rawType.toLowerCase();
+				const lower = normalizeInputType(rawType);
 				return lower === 'checkbox' || lower === 'radio';
 			}
 			return false;
@@ -2480,10 +2506,41 @@ function matchPseudo(
 						resolved = attr;
 						break;
 					}
-					const lower = attr.trim().toLowerCase();
-					if (lower === 'ltr' || lower === 'rtl') {
-						resolved = lower;
-						break;
+					let s = 0;
+					let e = attr.length;
+					while (
+						s < e &&
+						(attr.charCodeAt(s) === 32 ||
+							(attr.charCodeAt(s) >= 9 && attr.charCodeAt(s) <= 13))
+					)
+						s++;
+					while (
+						e > s &&
+						(attr.charCodeAt(e - 1) === 32 ||
+							(attr.charCodeAt(e - 1) >= 9 && attr.charCodeAt(e - 1) <= 13))
+					)
+						e--;
+					if (
+						(s < attr.length && attr.charCodeAt(s) > 127) ||
+						(e > 0 && attr.charCodeAt(e - 1) > 127)
+					) {
+						const lower = attr.trim().toLowerCase();
+						if (lower === 'ltr' || lower === 'rtl') {
+							resolved = lower;
+							break;
+						}
+					} else if (e - s === 3) {
+						const c0 = attr.charCodeAt(s) | 32;
+						const c1 = attr.charCodeAt(s + 1) | 32;
+						const c2 = attr.charCodeAt(s + 2) | 32;
+						if (c0 === 108 && c1 === 116 && c2 === 114) {
+							resolved = 'ltr';
+							break;
+						}
+						if (c0 === 114 && c1 === 116 && c2 === 108) {
+							resolved = 'rtl';
+							break;
+						}
 					}
 				}
 				cur = cur.parentElement;
@@ -2592,13 +2649,7 @@ function matchPseudo(
 			if (tag === 'input') {
 				const rawType = el.getAttribute('type');
 				if (!rawType || rawType === 'text') return false;
-				if (rawType === 'checkbox' || rawType === 'radio') {
-					return el.hasAttribute('checked');
-				}
-				const type =
-					rawType === 'submit' || rawType === 'image'
-						? rawType
-						: rawType.toLowerCase();
+				const type = normalizeInputType(rawType);
 				if (type === 'checkbox' || type === 'radio') {
 					return el.hasAttribute('checked');
 				}
@@ -2699,27 +2750,17 @@ function matchPseudo(
 			if (tag !== 'input' && tag !== 'textarea') return false;
 			if (tag === 'input') {
 				const rawType = el.getAttribute('type') ?? 'text';
+				const type = normalizeInputType(rawType);
 				if (
-					rawType !== 'text' &&
-					rawType !== 'search' &&
-					rawType !== 'url' &&
-					rawType !== 'tel' &&
-					rawType !== 'email' &&
-					rawType !== 'password' &&
-					rawType !== 'number'
+					type !== 'text' &&
+					type !== 'search' &&
+					type !== 'url' &&
+					type !== 'tel' &&
+					type !== 'email' &&
+					type !== 'password' &&
+					type !== 'number'
 				) {
-					const type = rawType.toLowerCase();
-					if (
-						type !== 'text' &&
-						type !== 'search' &&
-						type !== 'url' &&
-						type !== 'tel' &&
-						type !== 'email' &&
-						type !== 'password' &&
-						type !== 'number'
-					) {
-						return false;
-					}
+					return false;
 				}
 			}
 			const placeholder = el.getAttribute('placeholder');
@@ -2751,25 +2792,51 @@ function matchPseudo(
 			const tag = el.localName;
 			if (tag === 'textarea') return true;
 			if (tag === 'input') {
-				const rawType = (
-					el.getAttribute('type') ??
-					(el as { type?: string }).type ??
-					'text'
-				).toLowerCase();
-				return (
-					rawType === 'text' ||
-					rawType === 'search' ||
-					rawType === 'url' ||
-					rawType === 'tel' ||
-					rawType === 'email' ||
-					rawType === 'password' ||
-					rawType === 'number' ||
-					rawType === 'date' ||
-					rawType === 'month' ||
-					rawType === 'week' ||
-					rawType === 'time' ||
-					rawType === 'datetime-local'
-				);
+				const rawType =
+					el.getAttribute('type') ?? (el as { type?: string }).type ?? 'text';
+				switch (rawType) {
+					case 'text':
+					case 'search':
+					case 'url':
+					case 'tel':
+					case 'email':
+					case 'password':
+					case 'number':
+					case 'date':
+					case 'month':
+					case 'week':
+					case 'time':
+					case 'datetime-local':
+						return true;
+					case 'hidden':
+					case 'range':
+					case 'color':
+					case 'checkbox':
+					case 'radio':
+					case 'file':
+					case 'submit':
+					case 'image':
+					case 'reset':
+					case 'button':
+						return false;
+					default: {
+						const lower = rawType.toLowerCase();
+						return (
+							lower === 'text' ||
+							lower === 'search' ||
+							lower === 'url' ||
+							lower === 'tel' ||
+							lower === 'email' ||
+							lower === 'password' ||
+							lower === 'number' ||
+							lower === 'date' ||
+							lower === 'month' ||
+							lower === 'week' ||
+							lower === 'time' ||
+							lower === 'datetime-local'
+						);
+					}
+				}
 			}
 			const ce = el.getAttribute('contenteditable');
 			if (ce !== null) {
