@@ -1543,16 +1543,16 @@ function isSafeUrlAttrValue(raw: string): boolean {
 		return true;
 	}
 	// Relative URL: no colon before the first '/', '?', or '#'.
-	const colonIdx = compact.indexOf(':');
-	if (colonIdx === -1) return true;
-	const slashIdx = compact.indexOf('/');
-	const queryIdx = compact.indexOf('?');
-	const hashIdx = compact.indexOf('#');
-	let firstDelim = compact.length;
-	if (slashIdx !== -1 && slashIdx < firstDelim) firstDelim = slashIdx;
-	if (queryIdx !== -1 && queryIdx < firstDelim) firstDelim = queryIdx;
-	if (hashIdx !== -1 && hashIdx < firstDelim) firstDelim = hashIdx;
-	if (colonIdx > firstDelim) return true;
+	let sawColon = false;
+	for (let i = 0; i < compact.length; i++) {
+		const ch = compact.charCodeAt(i);
+		if (ch === 58) {
+			sawColon = true;
+			break;
+		}
+		if (ch === 47 || ch === 63 || ch === 35) return true;
+	}
+	if (!sawColon) return true;
 	const lower = compact.toLowerCase();
 	if (
 		lower.startsWith('http:') ||

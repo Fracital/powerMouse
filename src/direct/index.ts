@@ -2152,9 +2152,21 @@ class DirectLoaderImpl implements DirectLoader {
 			if (r0 === 106 && isJavascriptScheme(raw)) {
 				return;
 			}
-			if (r0 === 100 || r0 === 98) {
-				const head = raw.length > 5 ? raw.slice(0, 5).toLowerCase() : raw.toLowerCase();
-				if (head === 'data:' || head === 'blob:') {
+			if (
+				(r0 === 100 || r0 === 98) &&
+				raw.length >= 5 &&
+				raw.charCodeAt(4) === 58
+			) {
+				if (
+					(r0 === 100 &&
+						(raw.charCodeAt(1) | 32) === 97 &&
+						(raw.charCodeAt(2) | 32) === 116 &&
+						(raw.charCodeAt(3) | 32) === 97) ||
+					(r0 === 98 &&
+						(raw.charCodeAt(1) | 32) === 108 &&
+						(raw.charCodeAt(2) | 32) === 111 &&
+						(raw.charCodeAt(3) | 32) === 98)
+				) {
 					return;
 				}
 			}

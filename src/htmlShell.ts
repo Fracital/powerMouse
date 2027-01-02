@@ -34,6 +34,11 @@ import {
 
 const LT_RE = /</g;
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
+const HEX_CHARS = '0123456789abcdef';
+const HEX_BYTE: string[] = new Array(256);
+for (let c = 0; c < 256; c++) {
+	HEX_BYTE[c] = HEX_CHARS[c >> 4] + HEX_CHARS[c & 15];
+}
 const GAP_TEXT_RE = /[<\u007f-￿]/g;
 const GAP_TEXT_TEST_RE = /[<\u007f-￿]/;
 let libraryDecls = '';
@@ -47,10 +52,10 @@ function safeJson(value: unknown): string {
 function escapeGapText(value: string): string {
 	const json = JSON.stringify(value);
 	return GAP_TEXT_TEST_RE.test(json)
-		? json.replace(
-				GAP_TEXT_RE,
-				(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-			)
+		? json.replace(GAP_TEXT_RE, (c) => {
+				const code = c.charCodeAt(0);
+				return '\\u' + HEX_BYTE[code >>> 8] + HEX_BYTE[code & 255];
+			})
 		: json;
 }
 

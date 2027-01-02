@@ -5766,7 +5766,21 @@ function stripCssImportant(val: string): { value: string; important: boolean } {
 	const bang = val.lastIndexOf('!');
 	if (bang < 0) return { value: val, important: false };
 	const after = val.slice(bang + 1).trim();
-	if (after.length !== 9 || after.toLowerCase() !== 'important') {
+	if (
+		after.length !== 9 ||
+		(after !== 'important' &&
+			!(
+				(after.charCodeAt(0) | 32) === 105 &&
+				(after.charCodeAt(1) | 32) === 109 &&
+				(after.charCodeAt(2) | 32) === 112 &&
+				(after.charCodeAt(3) | 32) === 111 &&
+				(after.charCodeAt(4) | 32) === 114 &&
+				(after.charCodeAt(5) | 32) === 116 &&
+				(after.charCodeAt(6) | 32) === 97 &&
+				(after.charCodeAt(7) | 32) === 110 &&
+				(after.charCodeAt(8) | 32) === 116
+			))
+	) {
 		return { value: val, important: false };
 	}
 	return { value: val.slice(0, bang).trim(), important: true };
@@ -10196,7 +10210,24 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const attrs = this.attrs;
 		if (attrs) {
 			const hv = attrs.get('hidden');
-			if (hv !== undefined && hv.toLowerCase() !== 'until-found') {
+			if (
+				hv !== undefined &&
+				(hv.length !== 11 ||
+					(hv !== 'until-found' &&
+						!(
+							(hv.charCodeAt(0) | 32) === 117 &&
+							(hv.charCodeAt(1) | 32) === 110 &&
+							(hv.charCodeAt(2) | 32) === 116 &&
+							(hv.charCodeAt(3) | 32) === 105 &&
+							(hv.charCodeAt(4) | 32) === 108 &&
+							hv.charCodeAt(5) === 45 &&
+							(hv.charCodeAt(6) | 32) === 102 &&
+							(hv.charCodeAt(7) | 32) === 111 &&
+							(hv.charCodeAt(8) | 32) === 117 &&
+							(hv.charCodeAt(9) | 32) === 110 &&
+							(hv.charCodeAt(10) | 32) === 100
+						)))
+			) {
 				return true;
 			}
 			if (this.localName === 'dialog' && !attrs.has('open')) {

@@ -9349,14 +9349,14 @@ export class ScopedStyleEngine {
 					(prevChar === 112 && (lastChar === 116 || lastChar === 99)) ||
 					(prevChar === 105 && lastChar === 110) ||
 					((prevChar === 99 || prevChar === 109) && lastChar === 109);
+				const f0 = lowerLen > 0 ? lower.charCodeAt(0) : 0;
 				if (
-					lower.includes('rem') ||
+					hasAbsUnit ||
 					lower.includes('em') ||
-					lower.startsWith('calc(') ||
-					lower.startsWith('min(') ||
-					lower.startsWith('max(') ||
-					lower.startsWith('clamp(') ||
-					hasAbsUnit
+					(f0 === 99 &&
+						(lower.startsWith('calc(') || lower.startsWith('clamp('))) ||
+					(f0 === 109 &&
+						(lower.startsWith('min(') || lower.startsWith('max(')))
 				) {
 					const { rootPx, selfPx } = ensureFontSizes();
 					const px = parseComputedLengthPx(lower, {
