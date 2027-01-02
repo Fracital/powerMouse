@@ -334,16 +334,19 @@ class StageIndex {
 		for (const entry of this.pending) this.place(entry);
 		this.pending = [];
 		this.frequency.clear();
-		for (const list of this.ngrams.values()) list.sort(entryOrder);
+		for (const list of this.ngrams.values())
+			if (list.length > 1) list.sort(entryOrder);
 		this.table = new IntTable(this.ngrams);
 		this.ngrams.clear();
-		for (const list of this.requestDomains.values()) list.sort(entryOrder);
-		for (const list of this.initiatorDomains.values()) list.sort(entryOrder);
+		for (const list of this.requestDomains.values())
+			if (list.length > 1) list.sort(entryOrder);
+		for (const list of this.initiatorDomains.values())
+			if (list.length > 1) list.sort(entryOrder);
 		this.requestTable = new IntTable(this.requestDomains);
 		this.initiatorTable = new IntTable(this.initiatorDomains);
 		this.requestDomains.clear();
 		this.initiatorDomains.clear();
-		this.fallback.sort(entryOrder);
+		if (this.fallback.length > 1) this.fallback.sort(entryOrder);
 	}
 }
 
@@ -1253,10 +1256,9 @@ export class ExtensionMatcher {
 		if (!found.modify.length) return [];
 		const allow = p.maxAllow.get(this.id);
 		const floor = allow ? allow.priority : 0;
-		return found.modify
-			.filter((entry) => entry.priority > floor)
-			.sort(entryOrder)
-			.map((entry) => this.modifyAction(entry));
+		const matching = found.modify.filter((entry) => entry.priority > floor);
+		if (matching.length > 1) matching.sort(entryOrder);
+		return matching.map((entry) => this.modifyAction(entry));
 	}
 
 	/**

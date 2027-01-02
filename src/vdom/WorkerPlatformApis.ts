@@ -2049,8 +2049,11 @@ export function installWorkerPlatformApis(
 							}
 							return { blobUrl: targetBlobUrl, blobMap: newBlobMap };
 						} catch (err) {
-							for (const key of Object.keys(newBlobMap)) {
-								if (blobUrlsByModuleUrl.get(key) === newBlobMap[key]) {
+							for (const key in newBlobMap) {
+								if (
+									Object.prototype.hasOwnProperty.call(newBlobMap, key) &&
+									blobUrlsByModuleUrl.get(key) === newBlobMap[key]
+								) {
 									blobUrlsByModuleUrl.delete(key);
 								}
 							}

@@ -1662,7 +1662,11 @@ export default class DocumentClient extends Client {
 		} catch (error) {
 			// a document being torn down
 		}
-		return [...this.#appliedMetas.values()].flat();
+		const out: PolicyText[] = [];
+		for (const texts of this.#appliedMetas.values()) {
+			for (let i = 0; i < texts.length; i++) out.push(texts[i]);
+		}
+		return out;
 	}
 	/**
 	 * The page's text of the policy the browser reports as `text` (a

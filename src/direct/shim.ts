@@ -923,9 +923,8 @@ export function installDirectShim(
 		});
 		const respHeaders = new win.Headers();
 		const rawHeaders = res.headers;
-		const headerKeys = Object.keys(rawHeaders);
-		for (let i = 0; i < headerKeys.length; i++) {
-			const hk = headerKeys[i]!;
+		for (const hk in rawHeaders) {
+			if (!Object.prototype.hasOwnProperty.call(rawHeaders, hk)) continue;
 			try {
 				respHeaders.append(hk, rawHeaders[hk]!);
 			} catch {
@@ -1067,7 +1066,10 @@ export function installDirectShim(
 
 		getAllResponseHeaders(): string {
 			let out = '';
-			for (const k of Object.keys(this.respHeaders)) {
+			for (const k in this.respHeaders) {
+				if (!Object.prototype.hasOwnProperty.call(this.respHeaders, k)) {
+					continue;
+				}
 				out += `${k}: ${this.respHeaders[k]}\r\n`;
 			}
 			return out;

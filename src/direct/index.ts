@@ -575,7 +575,8 @@ function normalizeHeaders(
 		return { headers, setCookies };
 	}
 	const rec = raw as Record<string, string | string[]>;
-	for (const k of Object.keys(rec)) {
+	for (const k in rec) {
+		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
 		const val = rec[k];
 		if (val === undefined) continue;
 		if (
@@ -2876,7 +2877,11 @@ export function createWorkerGtag(options: WorkerGtagOptions): WorkerGtag {
 			en: name,
 			dl: cfg.docLocation,
 		});
-		for (const k of Object.keys(params)) q.set(`ep.${k}`, String(params[k]));
+		for (const k in params) {
+			if (Object.prototype.hasOwnProperty.call(params, k)) {
+				q.set(`ep.${k}`, String(params[k]));
+			}
+		}
 		const url = `${endpoint}?${q.toString()}`;
 		if (options.loader) {
 			void options.loader.prefetch([url], 'raw').catch(() => {});
