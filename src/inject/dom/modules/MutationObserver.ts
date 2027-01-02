@@ -582,17 +582,33 @@ function run<T>(write: Write, callback: () => T): T {
 		drain();
 		writes.pop();
 		const outer = writes[writes.length - 1];
-		if (write.records.size) {
-			for (const [observer, records] of inOrder([...write.records])) {
-				const shaped = shapeWrite(states.get(observer)!, write, records);
-				for (const record of shaped) settled.add(record);
+		if (write.records.size === 1) {
+			const entry = write.records.entries().next().value!;
+			const observer = entry[0];
+			const shaped = shapeWrite(states.get(observer)!, write, entry[1]);
+			for (let i = 0; i < shaped.length; i++) settled.add(shaped[i]);
+			if (outer) {
+				let list = outer.records.get(observer);
+				if (!list) {
+					list = [];
+					outer.records.set(observer, list);
+				}
+				for (let i = 0; i < shaped.length; i++) list.push(shaped[i]);
+			} else enqueue(observer, shaped);
+		} else if (write.records.size) {
+			const ordered = inOrder([...write.records]);
+			for (let i = 0; i < ordered.length; i++) {
+				const entry = ordered[i];
+				const observer = entry[0];
+				const shaped = shapeWrite(states.get(observer)!, write, entry[1]);
+				for (let j = 0; j < shaped.length; j++) settled.add(shaped[j]);
 				if (outer) {
 					let list = outer.records.get(observer);
 					if (!list) {
 						list = [];
 						outer.records.set(observer, list);
 					}
-					for (const record of shaped) list.push(record);
+					for (let j = 0; j < shaped.length; j++) list.push(shaped[j]);
 				} else enqueue(observer, shaped);
 			}
 		}

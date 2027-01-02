@@ -485,13 +485,19 @@ export function tokenize(source: string): Token[] {
 type Edit = [start: number, end: number, text: string];
 
 function applyEdits(source: string, edits: Edit[]): string {
-	if (!edits.length) return source;
+	const n = edits.length;
+	if (!n) return source;
+	if (n === 1) {
+		const e = edits[0];
+		return source.slice(0, e[0]) + e[2] + source.slice(e[1]);
+	}
 	edits.sort((a, b) => a[0] - b[0]);
 	let out = '';
 	let at = 0;
-	for (const [start, end, text] of edits) {
-		out += source.slice(at, start) + text;
-		at = end;
+	for (let i = 0; i < n; i++) {
+		const e = edits[i];
+		out += source.slice(at, e[0]) + e[2];
+		at = e[1];
 	}
 	return out + source.slice(at);
 }
@@ -801,7 +807,10 @@ export function worldModule(source: string, url: string): string {
 			const from = tokens[at + 1];
 			if (!from || from.kind !== 's') continue;
 			const dep = dependency(stringValue(from));
-			for (const [name, local] of locals) bindings.push([dep, name, local]);
+			for (let i = 0; i < locals.length; i++) {
+				const l = locals[i];
+				bindings.push([dep, l[0], l[1]]);
+			}
 			index = remove(index, attributesEnd(at + 1));
 			continue;
 		}
@@ -826,10 +835,16 @@ export function worldModule(source: string, url: string): string {
 			const [pairs, close] = braced(index + 1);
 			if (tokens[close + 1]?.text === 'from') {
 				const dep = dependency(stringValue(tokens[close + 2]));
-				for (const [name, alias] of pairs) reexports.push([dep, name, alias]);
+				for (let i = 0; i < pairs.length; i++) {
+					const p = pairs[i];
+					reexports.push([dep, p[0], p[1]]);
+				}
 				index = remove(index, attributesEnd(close + 2));
 			} else {
-				for (const [name, alias] of pairs) exports.set(alias, name);
+				for (let i = 0; i < pairs.length; i++) {
+					const p = pairs[i];
+					exports.set(p[1], p[0]);
+				}
 				index = remove(index, close);
 			}
 			continue;

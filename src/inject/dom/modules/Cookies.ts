@@ -691,7 +691,10 @@ export class CookiesModule extends Module<DocumentClient> {
 			if (this.#writes) {
 				const now = Date.now();
 				if (Array.isArray(outcomes))
-					for (const [id, stored] of outcomes) this.#wrote(id, stored, now);
+					for (let i = 0; i < outcomes.length; i++) {
+						const o = outcomes[i];
+						this.#wrote(o[0], o[1], now);
+					}
 				else {
 					const cookie = this.#parse(value, now);
 					if (cookie) this.#wrote(cookie.id, cookie, now);
@@ -705,7 +708,10 @@ export class CookiesModule extends Module<DocumentClient> {
 			) {
 				if (outcomes.length) {
 					view.cached = undefined;
-					for (const [id, stored] of outcomes) {
+					for (let j = 0; j < outcomes.length; j++) {
+						const o = outcomes[j];
+						const id = o[0];
+						const stored = o[1];
 						for (let i = view.known.length - 1; i >= 0; i--) {
 							if (view.known[i]!.id === id) view.known.splice(i, 1);
 						}

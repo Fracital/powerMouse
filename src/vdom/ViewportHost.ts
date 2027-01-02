@@ -3129,9 +3129,12 @@ export class ViewportHost {
 					true,
 				],
 			];
-			for (const [type, fn, passive, capture] of docListeners) {
-				const useCapture = Boolean(capture);
-				const listenerOpts = passive
+			for (let i = 0; i < docListeners.length; i++) {
+				const entry = docListeners[i];
+				const type = entry[0];
+				const fn = entry[1];
+				const useCapture = Boolean(entry[3]);
+				const listenerOpts = entry[2]
 					? { capture: useCapture, passive: true }
 					: useCapture;
 				this.hostDoc.addEventListener(type, fn, listenerOpts);

@@ -495,11 +495,15 @@ export default class ReadbackModule extends Module<DocumentClient> {
 			const list = restores!;
 			restores = null;
 			hiddenMutation(() => {
-				for (const [script, source, rewritten] of list)
-					if (nativeText(script) === rewritten) {
+				for (let i = 0; i < list.length; i++) {
+					const entry = list[i];
+					const script = entry[0];
+					const source = entry[1];
+					if (nativeText(script) === entry[2]) {
 						client.scriptText(script, source);
 						sources.set(script, { written: source, rewritten: source });
 					}
+				}
 			});
 		};
 		const isPreamble = (that: unknown, value: unknown): boolean => {

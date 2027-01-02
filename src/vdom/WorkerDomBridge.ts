@@ -6514,9 +6514,11 @@ export function installWorkerDomGlobals(
 				observed &&
 				typeof customEl.attributeChangedCallback === 'function'
 			) {
-				for (const [attrName, attrVal] of initialAttrs) {
+				for (let i = 0; i < initialAttrs.length; i++) {
+					const attr = initialAttrs[i];
+					const attrName = attr[0];
 					if (observed.has(attrName)) {
-						customEl.attributeChangedCallback.call(el, attrName, null, attrVal);
+						customEl.attributeChangedCallback.call(el, attrName, null, attr[1]);
 					}
 				}
 			}
