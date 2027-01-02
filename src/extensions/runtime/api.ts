@@ -1085,29 +1085,33 @@ async function inject(
 			const ctxId = typeof m.ctx === 'string' ? m.ctx : String(m.ctx);
 			if (!left.delete(ctxId)) return;
 			const rawFrameId = Number(m.frameId);
-			results.push({
+			const row: { frameId: number; documentId: string; result?: unknown } = {
 				frameId: Number.isInteger(rawFrameId) ? rawFrameId : 0,
 				documentId: ctxId,
-				...(m.error === undefined ? { result: m.result } : {}),
-			});
+			};
+			if (m.error === undefined) row.result = m.result;
+			results.push(row);
 			if (!left.size) finish();
 		});
 		const timer = natives.setTimeout(finish, 10_000);
-		ctx.post({
+		const msg: Record<string, unknown> & { t: string } = {
 			t: 'exec',
 			id,
 			from: ctx.id,
 			tabId: target.tabId,
 			frames,
-			...(prepared
-				? {
-						route: prepared.route,
-						key: prepared.key,
-						world: source.world ?? 'ISOLATED',
-					}
-				: {}),
-			...(css ? { css: cssText, cssKey: css.key, remove: !!css.remove } : {}),
-		});
+		};
+		if (prepared) {
+			msg.route = prepared.route;
+			msg.key = prepared.key;
+			msg.world = source.world ?? 'ISOLATED';
+		}
+		if (css) {
+			msg.css = cssText;
+			msg.cssKey = css.key;
+			msg.remove = !!css.remove;
+		}
+		ctx.post(msg);
 	});
 }
 

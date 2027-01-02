@@ -1179,18 +1179,18 @@ export class ExtensionMatcher {
 	private modifyAction(entry: Entry): DnrAction {
 		const rule = entry.rule;
 		const ruleset = entry.ruleset;
-		return {
+		const action: DnrAction = {
 			type: 'modifyHeaders',
 			extensionId: this.id,
 			rulesetId: ruleset.id,
 			ruleId: rule.id,
 			priority: rule.priority,
 			rank: ruleset.rank,
-			...(rule.requestHeaders ? { requestHeaders: rule.requestHeaders } : {}),
-			...(rule.responseHeadersToModify
-				? { responseHeaders: rule.responseHeadersToModify }
-				: {}),
 		};
+		if (rule.requestHeaders) action.requestHeaders = rule.requestHeaders;
+		if (rule.responseHeadersToModify)
+			action.responseHeaders = rule.responseHeadersToModify;
+		return action;
 	}
 
 	/** the found modifyHeaders entries, kept for getModifyHeaders after getAction */
