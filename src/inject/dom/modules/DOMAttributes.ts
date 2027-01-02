@@ -2582,8 +2582,6 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				});
 		};
 
-		const validMethods = ['GET', 'POST'];
-
 		this.formHook = (element) => {
 			element.restoreAttributesOG('action');
 
@@ -2637,10 +2635,17 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				return;
 			}
 
-			const methodIndex = validMethods.indexOf(
-				element.getAttribute('method')?.toUpperCase() || '',
-			);
-			const method = validMethods[methodIndex === -1 ? 0 : methodIndex];
+			const rawMethod = element.getAttribute('method');
+			const method =
+				rawMethod === 'POST' ||
+				rawMethod === 'post' ||
+				(rawMethod !== null &&
+					rawMethod !== 'GET' &&
+					rawMethod !== 'get' &&
+					rawMethod.length === 4 &&
+					rawMethod.toUpperCase() === 'POST')
+					? 'POST'
+					: 'GET';
 
 			switch (method) {
 				case 'GET':

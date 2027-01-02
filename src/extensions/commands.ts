@@ -119,8 +119,13 @@ const formatShortcut = (
 ): string =>
 	`${ctrl ? 'Ctrl+' : ''}${alt ? 'Alt+' : ''}${command ? 'Command+' : ''}${shift ? 'Shift+' : ''}${key}`;
 
+function asciiUpperChar(ch: string): string {
+	const c = ch.charCodeAt(0);
+	return c >= 97 && c <= 122 ? String.fromCharCode(c - 32) : ch;
+}
+
 function keyName(token: string): string | null {
-	if (isAsciiAlnum(token)) return token.toUpperCase();
+	if (isAsciiAlnum(token)) return asciiUpperChar(token);
 	const lower = token.toLowerCase();
 	return ALIASES[lower] ?? NAMED_KEY_MAP[lower] ?? null;
 }
@@ -257,7 +262,7 @@ export function shortcutOfKey(event: KeyLike): string {
 	}
 	if (!key && code) key = CODES[code] ?? '';
 	if (!key && typeof event.key === 'string' && isAsciiAlnum(event.key))
-		key = event.key.toUpperCase();
+		key = asciiUpperChar(event.key);
 	if (!key || MEDIA_KEY_SET.has(key)) return '';
 	return formatShortcut(ctrl, alt, command, shift, key);
 }

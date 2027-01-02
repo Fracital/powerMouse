@@ -1781,16 +1781,20 @@ export default class WebRTCStack {
 						'InvalidStateError',
 					);
 				let badTone = false;
+				let hasLower = false;
 				for (let i = 0; i < tones.length; i++) {
 					const c = tones.charCodeAt(i);
-					if (!(
-						(c >= 48 && c <= 57) ||
-						(c >= 65 && c <= 68) ||
-						(c >= 97 && c <= 100) ||
-						c === 35 ||
-						c === 42 ||
-						c === 44
-					)) {
+					if (c >= 97 && c <= 100) {
+						hasLower = true;
+					} else if (
+						!(
+							(c >= 48 && c <= 57) ||
+							(c >= 65 && c <= 68) ||
+							c === 35 ||
+							c === 42 ||
+							c === 44
+						)
+					) {
 						badTone = true;
 						break;
 					}
@@ -1803,7 +1807,7 @@ export default class WebRTCStack {
 				// Blink clamps them as signed numbers: 2 ** 31 and up is the least
 				state.duration = Math.min(Math.max(duration | 0, 40), 6000);
 				state.gap = Math.min(Math.max(gap | 0, 30), 6000);
-				state.buffer = tones.toUpperCase();
+				state.buffer = hasLower ? tones.toUpperCase() : tones;
 				if (!state.buffer || state.scheduled) return;
 				state.scheduled = true;
 				soon(() => playTones(this));

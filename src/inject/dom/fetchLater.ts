@@ -91,10 +91,22 @@ export function fetchLater(
 			throw new global.TypeError(
 				failed("fetchLater doesn't support body with unknown length."),
 			);
-		const method = String(
+		const rawMethod = String(
 			init?.method ?? (request ? Reflect.get(request, 'method') : 'GET'),
-		).toUpperCase();
-		if (method === 'GET' || method === 'HEAD')
+		);
+		const isGetOrHead =
+			rawMethod === 'GET' ||
+			rawMethod === 'HEAD' ||
+			rawMethod === 'get' ||
+			rawMethod === 'head' ||
+			(rawMethod !== 'POST' &&
+				rawMethod !== 'PUT' &&
+				rawMethod !== 'DELETE' &&
+				rawMethod !== 'OPTIONS' &&
+				rawMethod !== 'PATCH' &&
+				((rawMethod.length === 3 && rawMethod.toUpperCase() === 'GET') ||
+					(rawMethod.length === 4 && rawMethod.toUpperCase() === 'HEAD')));
+		if (isGetOrHead)
 			throw new global.TypeError(
 				failed('Request with GET/HEAD method cannot have body.'),
 			);

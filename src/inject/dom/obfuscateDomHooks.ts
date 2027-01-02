@@ -73,7 +73,8 @@ const SVG_URL_RE = /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi;
 const KEBAB_RE = /-([a-z])/g;
 
 function kebabReplacer(_: string, ch: string): string {
-	return ch.toUpperCase();
+	const c = ch.charCodeAt(0);
+	return c >= 97 && c <= 122 ? String.fromCharCode(c - 32) : ch;
 }
 
 function transformSvgUrlAttr(
