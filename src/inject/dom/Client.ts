@@ -3058,14 +3058,25 @@ export default class DocumentClient extends Client {
 	): NestedEmbedder | null {
 		if (!this.hostIsolated) return null;
 		const facts = this.isolationFacts;
+		// only a document that has the permission can pass it on
+		if (facts.includes('p')) {
+			const delegated = allowDelegates(allow, src);
+			const out: NestedEmbedder = {
+				origin: this.url.url.origin,
+				coep: facts.includes('c'),
+				group: facts.includes('g'),
+				delegates: delegated.delegates,
+				credentialless,
+				apart: facts.includes('d'),
+			};
+			if (delegated.origins !== undefined) out.origins = delegated.origins;
+			return out;
+		}
 		return {
 			origin: this.url.url.origin,
 			coep: facts.includes('c'),
 			group: facts.includes('g'),
-			// only a document that has the permission can pass it on
-			...(facts.includes('p')
-				? allowDelegates(allow, src)
-				: { delegates: 'none' as const }),
+			delegates: 'none',
 			credentialless,
 			apart: facts.includes('d'),
 		};

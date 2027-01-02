@@ -625,7 +625,8 @@ export default class ServiceWorkerObjects {
 				snapshot.navigationPreload = result as NavigationPreloadState;
 				return undefined;
 			}
-			return { ...(result as NavigationPreloadState) };
+			const state = result as NavigationPreloadState;
+			return { enabled: state.enabled, headerValue: state.headerValue };
 		};
 		const proto = Manager.prototype;
 		this.hook(proto, 'enable', brand, { call: (that) => run(that, 'enable') });

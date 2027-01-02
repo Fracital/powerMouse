@@ -1052,11 +1052,10 @@ export default class WebRTCStack {
 					const own: CodecCapability = {
 						mimeType: codec.mimeType,
 						clockRate: codec.clockRate,
-						...(codec.channels !== undefined && { channels: codec.channels }),
-						...(codec.sdpFmtpLine !== undefined && {
-							sdpFmtpLine: codec.sdpFmtpLine,
-						}),
 					};
+					if (codec.channels !== undefined) own.channels = codec.channels;
+					if (codec.sdpFmtpLine !== undefined)
+						own.sdpFmtpLine = codec.sdpFmtpLine;
 					const key = JSON.stringify(own);
 					if (seen.has(key)) continue;
 					seen.add(key);

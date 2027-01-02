@@ -688,13 +688,14 @@ export function identityFlow({
 			const listed: IdentityChooserAccount[] = [];
 			for (let i = 0; i < shown.length; i++) {
 				const { id, name, email } = shown[i];
-				put(listed, i, {
+				const entry: IdentityChooserAccount = {
 					name: name ?? email ?? id,
 					email: email ?? '',
 					signUp: !shown[i].returning,
-					...(privacyPolicy === undefined ? {} : { privacyPolicy }),
-					...(termsOfService === undefined ? {} : { termsOfService }),
-				});
+				};
+				if (privacyPolicy !== undefined) entry.privacyPolicy = privacyPolicy;
+				if (termsOfService !== undefined) entry.termsOfService = termsOfService;
+				put(listed, i, entry);
 			}
 			let picked: unknown = IDENTITY_GONE;
 			if (!asked.ended)
