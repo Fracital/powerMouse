@@ -372,7 +372,12 @@ function isDimensionAttrUnitRange(
 		const b = s.charCodeAt(start + 1) | 32;
 		const c = s.charCodeAt(start + 2) | 32;
 		const d = s.charCodeAt(start + 3) | 32;
-		return a === 118 && b === 109 && (c === 105 || c === 97) && (c === 105 ? d === 110 : d === 120);
+		return (
+			a === 118 &&
+			b === 109 &&
+			(c === 105 || c === 97) &&
+			(c === 105 ? d === 110 : d === 120)
+		);
 	}
 	return false;
 }
@@ -486,7 +491,19 @@ export function syncIframePresentationAttribute(
 	value: string | null,
 	explicitInlineStyle?: string | null,
 ): void {
+	const attrLen = attrName.length;
+	if (attrLen !== 5 && attrLen !== 6 && attrLen !== 9 && attrLen !== 11) {
+		return;
+	}
 	const lower = attrName.toLowerCase();
+	if (
+		lower !== 'width' &&
+		lower !== 'height' &&
+		lower !== 'frameborder' &&
+		lower !== 'scrolling'
+	) {
+		return;
+	}
 	const inlineStyle = (
 		explicitInlineStyle ??
 		targetEl.getAttribute?.('style') ??
@@ -714,7 +731,9 @@ export class WidgetPostMessageRelay {
 			if (params.targetFrameName !== undefined) {
 				env.targetFrameName = params.targetFrameName;
 			}
-			this.sendEnvelope(env as unknown as Parameters<typeof this.sendEnvelope>[0]);
+			this.sendEnvelope(
+				env as unknown as Parameters<typeof this.sendEnvelope>[0],
+			);
 		} catch (err) {
 			this.detachPortIds(portIds, false);
 			throw err;
@@ -923,10 +942,13 @@ export class WidgetPostMessageRelay {
 					direction,
 					nodeId,
 				} as {
-					-readonly [K in keyof WidgetPortMessageEnvelope]: WidgetPortMessageEnvelope[K];
+					-readonly [
+						K in keyof WidgetPortMessageEnvelope
+					]: WidgetPortMessageEnvelope[K];
 				};
 				if (targetNodeId !== undefined) env.targetNodeId = targetNodeId;
-				if (targetFrameName !== undefined) env.targetFrameName = targetFrameName;
+				if (targetFrameName !== undefined)
+					env.targetFrameName = targetFrameName;
 				env.portId = portId;
 				env.data = safeCloneWidgetPayload(ev?.data);
 				env.portIds = nestedPortIds;
@@ -1022,7 +1044,9 @@ export class WidgetPostMessageRelay {
 			if (rec.targetFrameName !== undefined) {
 				env.targetFrameName = rec.targetFrameName;
 			}
-			this.sendEnvelope(env as unknown as Parameters<typeof this.sendEnvelope>[0]);
+			this.sendEnvelope(
+				env as unknown as Parameters<typeof this.sendEnvelope>[0],
+			);
 		}
 	}
 }

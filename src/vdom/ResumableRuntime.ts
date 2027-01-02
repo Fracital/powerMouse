@@ -255,9 +255,12 @@ export function parseViewportRequestHeaders(
 ): SsrViewportConfig {
 	const out: SsrViewportConfig = { ...DEFAULT_SSR_VIEWPORT };
 	for (const [rawKey, rawVal] of headers) {
+		if (rawKey.length < 3) continue;
+		const k0 = rawKey.charCodeAt(0) | 32;
+		if (k0 !== 120 && k0 !== 115 && k0 !== 100) continue;
 		const key = rawKey.toLowerCase();
-		const val = rawVal.trim();
 		if (key === 'x-stomp-viewport') {
+			const val = rawVal.trim();
 			let start = 0;
 			for (;;) {
 				const semi = val.indexOf(';', start);
@@ -305,7 +308,7 @@ export function parseViewportRequestHeaders(
 				start = semi + 1;
 			}
 		} else if (key === 'x-stomp-screen') {
-			const dims = parseDimsPair(val);
+			const dims = parseDimsPair(rawVal.trim());
 			if (dims) {
 				const sw = dims[0];
 				const sh = dims[1];
@@ -315,32 +318,32 @@ export function parseViewportRequestHeaders(
 				}
 			}
 		} else if (key === 'sec-ch-viewport-width') {
-			const w = Number(val);
+			const w = Number(rawVal.trim());
 			if (Number.isFinite(w) && w >= 100 && w <= 16384) {
 				out.width = Math.round(w);
 			}
 		} else if (key === 'sec-ch-viewport-height') {
-			const h = Number(val);
+			const h = Number(rawVal.trim());
 			if (Number.isFinite(h) && h >= 100 && h <= 16384) {
 				out.height = Math.round(h);
 			}
 		} else if (key === 'sec-ch-dpr' || key === 'dpr') {
-			const d = Number(val);
+			const d = Number(rawVal.trim());
 			if (Number.isFinite(d) && d > 0 && d <= 8) {
 				out.dpr = d;
 			}
 		} else if (key === 'sec-ch-prefers-color-scheme') {
-			const scheme = val.toLowerCase();
+			const scheme = rawVal.trim().toLowerCase();
 			if (scheme === 'dark' || scheme === 'light') {
 				out.colorScheme = scheme;
 			}
 		} else if (key === 'sec-ch-prefers-reduced-motion') {
-			const motion = val.toLowerCase();
+			const motion = rawVal.trim().toLowerCase();
 			if (motion === 'reduce' || motion === 'no-preference') {
 				out.reducedMotion = motion;
 			}
 		} else if (key === 'sec-ch-prefers-reduced-transparency') {
-			const transparency = val.toLowerCase();
+			const transparency = rawVal.trim().toLowerCase();
 			if (transparency === 'reduce' || transparency === 'no-preference') {
 				out.prefersReducedTransparency = transparency;
 			}
@@ -789,7 +792,8 @@ export async function renderPageServerSide(
 		dpr: optVp?.dpr ?? DEFAULT_SSR_VIEWPORT.dpr,
 	};
 	if (optVp) {
-		if (optVp.screenWidth !== undefined) viewport.screenWidth = optVp.screenWidth;
+		if (optVp.screenWidth !== undefined)
+			viewport.screenWidth = optVp.screenWidth;
 		if (optVp.screenHeight !== undefined)
 			viewport.screenHeight = optVp.screenHeight;
 		if (optVp.colorScheme) viewport.colorScheme = optVp.colorScheme;

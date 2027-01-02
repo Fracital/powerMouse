@@ -3864,7 +3864,10 @@ function matchXPathNodeTest(node: VirtualNode, test: string): boolean {
 	if (test === '*') return true;
 	const colonIdx = test.indexOf(':');
 	const local = colonIdx >= 0 ? test.slice(colonIdx + 1) : test;
-	return node.localName === local.toLowerCase();
+	return (
+		node.localName.length === local.length &&
+		(node.localName === local || node.localName === local.toLowerCase())
+	);
 }
 
 function unquoteXPathLiteral(raw: string): string {
@@ -6678,15 +6681,19 @@ export function installWorkerDomGlobals(
 			sandboxKey === null || ALLOW_SAME_ORIGIN_RE.test(sandboxKey);
 		const hasSrcdoc = srcdocKey !== null;
 		const rawSrc = srcKey ? srcKey.trim() : '';
-		const rawSrcLower = rawSrc.toLowerCase();
-		const isBlankOrSrcdoc =
-			hasSrcdoc ||
-			!rawSrc ||
-			rawSrcLower === 'about:blank' ||
-			rawSrcLower.startsWith('about:blank#') ||
-			rawSrcLower.startsWith('about:blank?') ||
-			rawSrcLower === 'about:srcdoc' ||
-			rawSrcLower.startsWith('javascript:');
+		let isBlankOrSrcdoc = hasSrcdoc || !rawSrc;
+		if (!isBlankOrSrcdoc) {
+			const c0 = rawSrc.charCodeAt(0) | 32;
+			if (c0 === 97 || c0 === 106) {
+				const rawSrcLower = rawSrc.toLowerCase();
+				isBlankOrSrcdoc =
+					rawSrcLower === 'about:blank' ||
+					rawSrcLower.startsWith('about:blank#') ||
+					rawSrcLower.startsWith('about:blank?') ||
+					rawSrcLower === 'about:srcdoc' ||
+					rawSrcLower.startsWith('javascript:');
+			}
+		}
 		const parsed =
 			!hasSrcdoc && rawSrc ? parseUrlSafe(rawSrc, currentUrl) : null;
 		const effectiveUrl = hasSrcdoc

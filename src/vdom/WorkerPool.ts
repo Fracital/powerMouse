@@ -287,17 +287,23 @@ export function extractSchemefulSite(url: string): string {
 	if (!url || typeof url !== 'string') return 'null';
 	const trimmed = url.trim();
 	if (!trimmed || trimmed === 'null') return 'null';
-	const lower = trimmed.toLowerCase();
-	if (
-		lower === 'about:blank' ||
-		lower === 'about:srcdoc' ||
-		lower.startsWith('data:') ||
-		lower.startsWith('javascript:') ||
-		lower.startsWith('vbscript:')
-	) {
-		return 'null';
+	const c0 = trimmed.charCodeAt(0) | 32;
+	let target = trimmed;
+	if (c0 === 97 || c0 === 100 || c0 === 106 || c0 === 118 || c0 === 98) {
+		const lower = trimmed.toLowerCase();
+		if (
+			lower === 'about:blank' ||
+			lower === 'about:srcdoc' ||
+			lower.startsWith('data:') ||
+			lower.startsWith('javascript:') ||
+			lower.startsWith('vbscript:')
+		) {
+			return 'null';
+		}
+		if (c0 === 98 && lower.startsWith('blob:')) {
+			target = trimmed.slice(5);
+		}
 	}
-	const target = lower.startsWith('blob:') ? trimmed.slice(5) : trimmed;
 	let scheme: string;
 	let rawHost: string;
 	const fastOrigin =
@@ -311,7 +317,9 @@ export function extractSchemefulSite(url: string): string {
 		if (rawAuthority.charCodeAt(0) === 91) {
 			const closeBracket = rawAuthority.indexOf(']');
 			rawHost =
-				closeBracket !== -1 ? rawAuthority.slice(0, closeBracket + 1) : rawAuthority;
+				closeBracket !== -1
+					? rawAuthority.slice(0, closeBracket + 1)
+					: rawAuthority;
 		} else {
 			const colonAt = rawAuthority.lastIndexOf(':');
 			rawHost = colonAt !== -1 ? rawAuthority.slice(0, colonAt) : rawAuthority;
