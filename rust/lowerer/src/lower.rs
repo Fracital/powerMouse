@@ -506,31 +506,57 @@ fn has_unclosed_delimiter(body: &str) -> bool {
 	depth_paren > 0 || depth_brace > 0 || depth_bracket > 0
 }
 
-fn classify_parse_error(msg: &str, body: &str, err_offset: Option<usize>) -> &'static str {
-	let lower = msg.to_ascii_lowercase();
-	if lower.contains("unterminated template") || lower.contains("template") && lower.contains("unterminated") {
-		return "unterminated-template";
+fn contains_ci(haystack: &str, needle_lower: &[u8]) -> bool {
+	let hay = haystack.as_bytes();
+	let nlen = needle_lower.len();
+	if nlen == 0 {
+		return true;
 	}
-	if lower.contains("unterminated string") {
-		if let Some(off) = err_offset {
-			if body.as_bytes().get(off) == Some(&b'`')
-				|| body[..off.min(body.len())].rfind('`').is_some_and(|p| {
-					let q = body[..off.min(body.len())].rfind(['"', '\'']);
-					q.is_none_or(|qp| p > qp)
-				})
-			{
-				return "unterminated-template";
-			}
+	if hay.len() < nlen {
+		return false;
+	}
+	let first = needle_lower[0];
+	let last = hay.len() - nlen;
+	let mut i = 0;
+	while i <= last {
+		if hay[i].to_ascii_lowercase() == first && hay[i..i + nlen].eq_ignore_ascii_case(needle_lower) {
+			return true;
 		}
-		return "unterminated-string";
+		i += 1;
 	}
-	if lower.contains("unterminated regular expression") || lower.contains("unterminated regexp") {
-		return "unterminated-regex";
+	false
+}
+
+fn classify_parse_error(msg: &str, body: &str, err_offset: Option<usize>) -> &'static str {
+	if contains_ci(msg, b"unterminated") {
+		if contains_ci(msg, b"template") {
+			return "unterminated-template";
+		}
+		if contains_ci(msg, b"unterminated string") {
+			if let Some(off) = err_offset {
+				if body.as_bytes().get(off) == Some(&b'`')
+					|| body[..off.min(body.len())].rfind('`').is_some_and(|p| {
+						let q = body[..off.min(body.len())].rfind(['"', '\'']);
+						q.is_none_or(|qp| p > qp)
+					})
+				{
+					return "unterminated-template";
+				}
+			}
+			return "unterminated-string";
+		}
+		if contains_ci(msg, b"unterminated regular expression")
+			|| contains_ci(msg, b"unterminated regexp")
+		{
+			return "unterminated-regex";
+		}
+		if contains_ci(msg, b"unterminated multi-line comment")
+			|| contains_ci(msg, b"unterminated comment")
+		{
+			return "unterminated-comment";
+		}
 	}
-	if lower.contains("unterminated multi-line comment") || lower.contains("unterminated comment") {
-		return "unterminated-comment";
-	}
-	if lower.contains("import") || lower.contains("export") {
+	if contains_ci(msg, b"import") || contains_ci(msg, b"export") {
 		return "esm-syntax";
 	}
 	// Check if body starts with import/export keyword (when OXC reports a generic syntax error)
@@ -540,10 +566,10 @@ fn classify_parse_error(msg: &str, body: &str, err_offset: Option<usize>) -> &'s
 	{
 		return "esm-syntax";
 	}
-	if lower.contains("unexpected end of file")
-		|| lower.contains("expected `)`")
-		|| lower.contains("expected `}`")
-		|| lower.contains("expected `]`")
+	if contains_ci(msg, b"unexpected end of file")
+		|| contains_ci(msg, b"expected `)`")
+		|| contains_ci(msg, b"expected `}`")
+		|| contains_ci(msg, b"expected `]`")
 		|| has_unclosed_delimiter(body)
 	{
 		return "unclosed-delimiter";
