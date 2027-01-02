@@ -251,7 +251,7 @@ export default class ReflectionModule extends Module<Client> {
 					if (sz === 1) {
 						lazy.values().next().value!();
 					} else if (sz > 1) {
-						for (const resolve of [...lazy.values()]) resolve();
+						for (const resolve of lazy.values()) resolve();
 					}
 				}
 				let descriptors = Reflect.apply(target, that, args) as Record<

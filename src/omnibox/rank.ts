@@ -456,7 +456,10 @@ export function frecentSites(
 				visits: 1,
 			});
 	}
-	return [...byPage.values()].sort(
+	const pageCount = byPage.size;
+	if (pageCount === 0) return [];
+	if (pageCount === 1) return [byPage.values().next().value!];
+	return Array.from(byPage.values()).sort(
 		(a, b) => b.frecency - a.frecency || b.lastAt - a.lastAt,
 	);
 }
@@ -532,10 +535,19 @@ export function rankAndGroup(
 		bucket.push(r);
 	}
 	// Rows arrive best first, so a group's first row is its best; order the groups by it.
-	for (const [kind, list] of [...byKind.entries()].sort(
-		(a, b) => b[1][0].score - a[1][0].score,
-	))
-		groups.push({ key: kind, rows: list });
+	const kindCount = byKind.size;
+	if (kindCount === 1) {
+		const entry = byKind.entries().next().value!;
+		groups.push({ key: entry[0], rows: entry[1] });
+	} else if (kindCount > 1) {
+		const entries = Array.from(byKind.entries()).sort(
+			(a, b) => b[1][0].score - a[1][0].score,
+		);
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			groups.push({ key: entry[0], rows: entry[1] });
+		}
+	}
 	const flat: Suggestion[] = [];
 	for (let i = 0; i < groups.length; i++) {
 		const gr = groups[i].rows;

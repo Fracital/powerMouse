@@ -1126,8 +1126,18 @@ export class ExtensionHub {
 
 	/** tell the slots which channels to relay: the enabled extensions' */
 	#tellBridges(only?: MessagePort) {
-		const open = [...this.#extensions.keys()];
-		for (const port of only ? [only] : this.#bridges) {
+		if (!only && this.#bridges.size === 0) return;
+		const open =
+			this.#extensions.size === 0 ? [] : Array.from(this.#extensions.keys());
+		if (only) {
+			try {
+				only.postMessage({ open });
+			} catch {
+				this.#bridges.delete(only);
+			}
+			return;
+		}
+		for (const port of this.#bridges) {
 			try {
 				port.postMessage({ open });
 			} catch {

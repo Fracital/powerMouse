@@ -1654,7 +1654,7 @@ export function alarmsApi(ctx: Context) {
 		}),
 		clear: m((name = '') => clear(String(name))),
 		clearAll: m(() => {
-			for (const name of [...alarms.keys()]) clear(name);
+			for (const name of alarms.keys()) clear(name);
 			return true;
 		}),
 		onAlarm: ctx.event('alarms.onAlarm').api,

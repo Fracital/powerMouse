@@ -1942,9 +1942,14 @@ export class ExtensionRegistry {
 
 	async list(): Promise<ExtensionInfo[]> {
 		await this.ready();
-		return [...this.#loaded.values()]
-			.sort((a, b) => a.record.installedAt - b.record.installedAt)
-			.map((loaded) => this.info(loaded));
+		const size = this.#loaded.size;
+		if (size === 0) return [];
+		if (size === 1) return [this.info(this.#loaded.values().next().value!)];
+		const arr = Array.from(this.#loaded.values());
+		arr.sort((a, b) => a.record.installedAt - b.record.installedAt);
+		const out: ExtensionInfo[] = new Array(arr.length);
+		for (let i = 0; i < arr.length; i++) out[i] = this.info(arr[i]);
+		return out;
 	}
 
 	async infoOf(id: string): Promise<ExtensionInfo | null> {

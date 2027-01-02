@@ -3844,8 +3844,16 @@ export default class WebRTCStack {
 					return channelChecked(init);
 				});
 				// an id another channel of the connection has
-				if (options.id !== null)
-					for (const other of [...state.created, ...state.channels.values()]) {
+				if (options.id !== null) {
+					for (let i = 0; i < state.created.length; i++) {
+						const its = channelStates.get(state.created[i])!;
+						if (its.id === options.id && its.readyState !== 'closed')
+							throw domException(
+								`${context}: RTCDataChannel creation failed`,
+								'OperationError',
+							);
+					}
+					for (const other of state.channels.values()) {
 						const its = channelStates.get(other)!;
 						if (its.id === options.id && its.readyState !== 'closed')
 							throw domException(
@@ -3853,6 +3861,7 @@ export default class WebRTCStack {
 								'OperationError',
 							);
 					}
+				}
 				const channel = new MockDataChannel(
 					state,
 					-1,

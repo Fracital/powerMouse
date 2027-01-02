@@ -1132,8 +1132,15 @@ export class DnrEngine {
 	 * A main frame that committed in no known tab is `tabId`'s (its document
 	 * said so): the matches held for it go to the tab, as at a commit
 	 */
+	#extensionIds(): string[] {
+		const sz = this.extensions.size;
+		if (sz === 0) return [];
+		if (sz === 1) return [this.extensions.keys().next().value!];
+		return Array.from(this.extensions.keys());
+	}
+
 	onMainFramePlaced(tabId: number, held: string) {
-		this.tracker.onMainFrameCommitted(tabId, [...this.extensions.keys()], {
+		this.tracker.onMainFrameCommitted(tabId, this.#extensionIds(), {
 			held,
 		});
 	}
@@ -1148,7 +1155,7 @@ export class DnrEngine {
 		const main = commit.parent === null;
 		const tabId = commit.tabId ?? TAB_ID_NONE;
 		if (main && tabId !== TAB_ID_NONE)
-			this.tracker.onMainFrameCommitted(tabId, [...this.extensions.keys()]);
+			this.tracker.onMainFrameCommitted(tabId, this.#extensionIds());
 		if (!this.extensions.size) return;
 		let p: Params | null = null;
 		let withHeaders: Params | null = null;
