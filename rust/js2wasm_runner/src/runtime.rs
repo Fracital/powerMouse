@@ -998,11 +998,10 @@ pub fn format_ecma_f64(n: f64) -> String {
 		out.push('e');
 		if e >= 0 {
 			out.push('+');
-			out.push_str(&e.to_string());
 		} else {
 			out.push('-');
-			out.push_str(&(-e).to_string());
 		}
+		push_usize_dec(&mut out, e.unsigned_abs() as usize);
 	}
 	out
 }
@@ -1091,14 +1090,28 @@ fn push_usize_dec(out: &mut String, mut n: usize) {
 	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
 }
 
+#[inline]
+fn push_u8_dec(out: &mut String, v: u8) {
+	if v >= 100 {
+		out.push((b'0' + v / 100) as char);
+		out.push((b'0' + (v / 10) % 10) as char);
+		out.push((b'0' + v % 10) as char);
+	} else if v >= 10 {
+		out.push((b'0' + v / 10) as char);
+		out.push((b'0' + v % 10) as char);
+	} else {
+		out.push((b'0' + v) as char);
+	}
+}
+
 fn encode_bytes_json(bytes: &[u8]) -> String {
-	let mut out = String::with_capacity(bytes.len() * 3 + 2);
+	let mut out = String::with_capacity(bytes.len() * 4 + 2);
 	out.push('[');
-	for (i, b) in bytes.iter().enumerate() {
+	for (i, &b) in bytes.iter().enumerate() {
 		if i > 0 {
 			out.push(',');
 		}
-		out.push_str(&b.to_string());
+		push_u8_dec(&mut out, b);
 	}
 	out.push(']');
 	out

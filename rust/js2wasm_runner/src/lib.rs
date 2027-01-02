@@ -17,6 +17,32 @@ pub mod wasm_engine;
 
 use std::cell::RefCell;
 
+#[inline]
+fn format_err_pair(name: &str, msg: &str) -> String {
+	let mut out = String::with_capacity(name.len() + 2 + msg.len());
+	out.push_str(name);
+	out.push_str(": ");
+	out.push_str(msg);
+	out
+}
+
+#[inline]
+fn push_u32_dec(out: &mut String, mut n: u32) {
+	if n == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 10];
+	let mut pos = 10usize;
+	while n > 0 {
+		pos -= 1;
+		buf[pos] = b'0' + (n % 10) as u8;
+		n /= 10;
+	}
+	// SAFETY: buf[pos..10] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..10]) });
+}
+
 pub use coro::{
 	CallId, CoroId, CoroScheduler, CoroSession, CoroStatus, PendingHostCall, ResumeResult,
 	SuspendReason, TrapHandle, coro_await_host, coro_current, coro_sleep_ms, coro_spawn,
@@ -996,7 +1022,7 @@ impl Js2wasmSession {
 		let rc = self.eval_raw(WEBASSEMBLY_PRELUDE_JS, "internal:webassembly.js")?;
 		if rc != 0 {
 			let msg = match &self.host.error {
-				Some(e) => format!("{}: {}", e.name, e.message),
+				Some(e) => format_err_pair(&e.name, &e.message),
 				None => format!("WebAssembly prelude trapped with code {rc}"),
 			};
 			return Err(msg);
@@ -1103,7 +1129,7 @@ impl Js2wasmSession {
 		let trapped = self.vmctx.trapped.load(Ordering::Acquire);
 		if trapped != 0 {
 			let msg = match &self.host.error {
-				Some(e) => format!("{}: {}", e.name, e.message),
+				Some(e) => format_err_pair(&e.name, &e.message),
 				None if trapped == TRAP_TERMINATED => {
 					"TerminationError: execution terminated".to_owned()
 				}
@@ -1189,7 +1215,7 @@ impl Js2wasmSession {
 				if err_name.is_some() || err_msg.is_some() {
 					let n = err_name.unwrap_or_else(|| "Error".to_owned());
 					let m = err_msg.unwrap_or_default();
-					let base = if m.is_empty() { n } else { format!("{n}: {m}") };
+					let base = if m.is_empty() { n } else { format_err_pair(&n, &m) };
 					return Some(if let Some(st) = err_stack {
 						if st.contains(&base) { st } else { format!("{base}\n{st}") }
 					} else {
@@ -1197,7 +1223,17 @@ impl Js2wasmSession {
 					});
 				}
 				if !keys.is_empty() {
-					return Some(format!("[object Object keys={}]", keys.join(",")));
+					let cap = 21 + keys.iter().map(|k| k.len() + 1).sum::<usize>();
+					let mut out = String::with_capacity(cap);
+					out.push_str("[object Object keys=");
+					for (i, k) in keys.iter().enumerate() {
+						if i > 0 {
+							out.push(',');
+						}
+						out.push_str(k);
+					}
+					out.push(']');
+					return Some(out);
 				}
 			}
 		}
@@ -1359,7 +1395,16 @@ impl Js2wasmSession {
 			if tidx >= m.table_base {
 				let off = (tidx - m.table_base) as usize;
 				if let Some((name, line, col, _)) = m.func_debug.get(off) {
-					return Some(format!("{name} ({}:{line}:{col})", m.script_url));
+					let mut out = String::with_capacity(name.len() + m.script_url.len() + 24);
+					out.push_str(name);
+					out.push_str(" (");
+					out.push_str(&m.script_url);
+					out.push(':');
+					push_u32_dec(&mut out, *line);
+					out.push(':');
+					push_u32_dec(&mut out, *col);
+					out.push(')');
+					return Some(out);
 				}
 			}
 		}
@@ -1632,7 +1677,14 @@ impl Js2wasmSession {
 			(params, body)
 		};
 		let kw = if is_async { "async function" } else { "function" };
-		let src = format!("globalThis.__rw_fn_ret = ({kw}({params}) {{\n{body}\n}});");
+		let mut src = String::with_capacity(32 + kw.len() + params.len() + body.len());
+		src.push_str("globalThis.__rw_fn_ret = (");
+		src.push_str(kw);
+		src.push('(');
+		src.push_str(&params);
+		src.push_str(") {\n");
+		src.push_str(&body);
+		src.push_str("\n});");
 		let saved_global_env = {
 			let o = runtime::HDR_GLOBAL_ENV;
 			self.host.mem_backing.get(o..o + 4).map(|s| s.to_vec())
@@ -1695,7 +1747,7 @@ impl Js2wasmSession {
 			self.host
 				.error
 				.as_ref()
-				.map(|e| format!("{}: {}", e.name, e.message))
+				.map(|e| format_err_pair(&e.name, &e.message))
 				.or_else(|| Some(format!("trap {trapped}")))
 		} else {
 			None
@@ -1774,7 +1826,7 @@ impl Js2wasmSession {
 			});
 		}
 		if let Some(err) = &self.host.error {
-			self.last_error_utf8 = format!("{}: {}", err.name, err.message).into_bytes();
+			self.last_error_utf8 = format_err_pair(&err.name, &err.message).into_bytes();
 		}
 		if self.host.oom_poisoned {
 			self.release_oom_backing();
@@ -1900,7 +1952,7 @@ impl Js2wasmSession {
 				});
 			}
 			let msg = match &self.host.error {
-				Some(err) => format!("{}: {}", err.name, err.message),
+				Some(err) => format_err_pair(&err.name, &err.message),
 				None => format!("call_global '{name}' trapped with code {trapped}"),
 			};
 			self.last_error_utf8 = msg.as_bytes().to_vec();
@@ -2006,7 +2058,7 @@ pub unsafe extern "C" fn js2wasm_runner_run(
 					b.binary_flat.extend_from_slice(frame);
 				}
 				b.error_utf8 = match exec.error {
-					Some(err) => format!("{}: {}", err.name, err.message).into_bytes(),
+					Some(err) => format_err_pair(&err.name, &err.message).into_bytes(),
 					None => Vec::new(),
 				};
 			});
