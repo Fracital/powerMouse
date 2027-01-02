@@ -227,18 +227,33 @@ export function isExternalUrl(raw: string): boolean {
 	}
 	const trimmed = raw.trim();
 	if (!trimmed) return false;
-	const lower = trimmed.toLowerCase();
+	const first = trimmed.charCodeAt(0);
+	if (first === 35) return false;
+	const t0 = first | 32;
 	if (
-		lower.startsWith('blob:') ||
-		lower.startsWith('data:') ||
-		lower.startsWith('about:') ||
-		lower.startsWith('javascript:') ||
-		lower.startsWith('mailto:') ||
-		lower.startsWith('tel:') ||
-		lower.startsWith('sms:') ||
-		lower.startsWith('#')
+		t0 === 97 ||
+		t0 === 98 ||
+		t0 === 100 ||
+		t0 === 106 ||
+		t0 === 109 ||
+		t0 === 115 ||
+		t0 === 116
 	) {
-		return false;
+		const colon = trimmed.indexOf(':');
+		if (colon >= 3 && colon <= 10) {
+			const scheme = trimmed.slice(0, colon).toLowerCase();
+			if (
+				scheme === 'blob' ||
+				scheme === 'data' ||
+				scheme === 'about' ||
+				scheme === 'javascript' ||
+				scheme === 'mailto' ||
+				scheme === 'tel' ||
+				scheme === 'sms'
+			) {
+				return false;
+			}
+		}
 	}
 	return true;
 }

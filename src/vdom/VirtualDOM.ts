@@ -8134,8 +8134,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'style' && this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		if (!this.attrs || !this.attrs.has(key)) return;
-		const prev = this.attrs.get(key)!;
+		if (!this.attrs) return;
+		const prev = this.attrs.get(key);
+		if (prev === undefined) return;
 		if (key === 'popover' && this._popoverOpen) {
 			this._forceHidePopover(true);
 		}
