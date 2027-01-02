@@ -333,16 +333,25 @@ export class AudioSender {
 	get sending(): { pt: number; bitrate: number } | null {
 		const payload = this.#payload;
 		if (!payload) return null;
-		const name = payload.name.toLowerCase();
-		const limit = Number(payload.parameters.maxaveragebitrate);
-		const bitrate =
-			name !== 'opus'
-				? 64000
-				: limit >= 6000 && limit <= 510000
+		const rawName = payload.name;
+		const isOpus =
+			rawName === 'opus' ||
+			rawName === 'OPUS' ||
+			(rawName.length === 4 &&
+				(rawName.charCodeAt(0) | 32) === 111 &&
+				(rawName.charCodeAt(1) | 32) === 112 &&
+				(rawName.charCodeAt(2) | 32) === 117 &&
+				(rawName.charCodeAt(3) | 32) === 115);
+		let bitrate = 64000;
+		if (isOpus) {
+			const limit = Number(payload.parameters.maxaveragebitrate);
+			bitrate =
+				limit >= 6000 && limit <= 510000
 					? limit
 					: payload.parameters.stereo === '1'
 						? 64000
 						: 32000;
+		}
 		return { pt: payload.pt, bitrate };
 	}
 
@@ -475,10 +484,30 @@ export class AudioSender {
 		)
 			this.#restart();
 		this.#expected = data.timestamp + duration;
-		const name = payload.name.toLowerCase();
-		if (name === 'opus') this.#opus(data, payload, duration);
-		else if (name === 'g722') this.#narrow(data, payload, duration, 16000);
-		else this.#narrow(data, payload, duration, 8000);
+		const rawName = payload.name;
+		if (
+			rawName === 'opus' ||
+			rawName === 'OPUS' ||
+			(rawName.length === 4 &&
+				(rawName.charCodeAt(0) | 32) === 111 &&
+				(rawName.charCodeAt(1) | 32) === 112 &&
+				(rawName.charCodeAt(2) | 32) === 117 &&
+				(rawName.charCodeAt(3) | 32) === 115)
+		) {
+			this.#opus(data, payload, duration);
+		} else if (
+			rawName === 'g722' ||
+			rawName === 'G722' ||
+			(rawName.length === 4 &&
+				(rawName.charCodeAt(0) | 32) === 103 &&
+				rawName.charCodeAt(1) === 55 &&
+				rawName.charCodeAt(2) === 50 &&
+				rawName.charCodeAt(3) === 50)
+		) {
+			this.#narrow(data, payload, duration, 16000);
+		} else {
+			this.#narrow(data, payload, duration, 8000);
+		}
 	}
 
 	#opus(data: AudioData, payload: Payload, duration: number) {

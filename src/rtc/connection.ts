@@ -1083,20 +1083,16 @@ export class Connection {
 			state.receiver.configure(payloads);
 		// what the wire's payload types are, for the streams' counts: G.722
 		// is stamped at 8000 Hz whatever the stack counts it at
-		this.#stats.payloads(
-			new Map(
-				payloads.map((payload) => {
-					const name = payload.name.toLowerCase();
-					return [
-						payload.pt,
-						{
-							clock: name === 'g722' ? 8000 : payload.clock,
-							sound: name !== 'telephone-event' && name !== 'cn' && name !== 'red',
-						},
-					];
-				}),
-			),
-		);
+		const payloadMap = new Map<number, { clock: number; sound: boolean }>();
+		for (let i = 0; i < payloads.length; i++) {
+			const payload = payloads[i];
+			const name = payload.name.toLowerCase();
+			payloadMap.set(payload.pt, {
+				clock: name === 'g722' ? 8000 : payload.clock,
+				sound: name !== 'telephone-event' && name !== 'cn' && name !== 'red',
+			});
+		}
+		this.#stats.payloads(payloadMap);
 		this.#activate(state);
 	}
 
