@@ -43336,4 +43336,56 @@ mod tests {
 			assert_eq!(parsed.payload, s.as_bytes());
 		}
 	}
+
+	#[test]
+	fn wire_200_wave5771_manifest_path_json_headers_lz4_ws_fuzz() {
+		let mut state: u64 = 0x5771_5771;
+		let mut next = || {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		};
+		for i in 0..200usize {
+			let n = next();
+			let s = format!("w5771_{i}_{n:x}_arc");
+			let v = WireValue::Object(std::collections::BTreeMap::from([
+				("k".to_string(), WireValue::String(s.clone())),
+				("n".to_string(), WireValue::Int32((n & 0x7fff_ffff) as i32)),
+				("f".to_string(), WireValue::Bool((i & 1) == 0)),
+			]));
+			let compress = (i % 3) == 0;
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &v, i as u16, compress)
+				.expect("encode wire frame");
+			let decoded = decode_wire_message(&frame).expect("decode wire frame");
+			assert_eq!(decoded.opcode, WIRE_OP_CUSTOM);
+			assert_eq!(decoded.seq, i as u16);
+
+			let mut corrupted = frame.clone();
+			if !corrupted.is_empty() {
+				let idx = (n as usize) % corrupted.len();
+				corrupted[idx] ^= 0x58;
+				let _ = decode_wire_message(&corrupted);
+			}
+			let trunc = (n as usize) % (frame.len() + 1);
+			let _ = decode_wire_message(&frame[..trunc]);
+
+			let ws_fin = (i & 1) == 0;
+			let ws_mask = if (i & 2) == 0 {
+				Some([
+					(n & 0xff) as u8,
+					((n >> 8) & 0xff) as u8,
+					((n >> 16) & 0xff) as u8,
+					((n >> 24) & 0xff) as u8,
+				])
+			} else {
+				None
+			};
+			let ws = ws_encode_frame(ws_fin, 1, s.as_bytes(), ws_mask);
+			let (parsed, _consumed) = ws_parse_frame(&ws)
+				.expect("parse ws frame")
+				.expect("complete ws frame");
+			assert_eq!(parsed.payload, s.as_bytes());
+		}
+	}
 }
