@@ -2575,7 +2575,12 @@ pub extern "C" fn js2wasm_session_clear_trap(sess: *mut Js2wasmSession) {
 						unsafe { cb(s.host.user_data, 3, line_msg.as_ptr(), line_msg.len()) };
 					}
 				} else {
-					let line_msg = format!("[rw-watchdog] frame #{u}/{mb} (module not in s.modules)");
+					let mut line_msg = String::with_capacity(88);
+					line_msg.push_str("[rw-watchdog] frame #");
+					push_u64_dec(&mut line_msg, u as u64);
+					line_msg.push('/');
+					push_u64_dec(&mut line_msg, mb as u64);
+					line_msg.push_str(" (module not in s.modules)");
 					unsafe { cb(s.host.user_data, 3, line_msg.as_ptr(), line_msg.len()) };
 				}
 			}

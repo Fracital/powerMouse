@@ -1234,7 +1234,14 @@ impl WasmRuntime {
 				vmctx,
 				inst_id,
 				func,
-				|| format!("table={table_id} idx={index}"),
+				|| {
+					let mut msg = String::with_capacity(51);
+					msg.push_str("table=");
+					crate::push_u64_dec(&mut msg, table_id as u64);
+					msg.push_str(" idx=");
+					crate::push_u64_dec(&mut msg, index);
+					msg
+				},
 				arg_elems,
 			)
 		}
@@ -1651,7 +1658,14 @@ impl WasmRuntime {
 				vmctx,
 				inst_id,
 				func,
-				|| format!("inst={inst_id} export={export_name}"),
+				|| {
+					let mut msg = String::with_capacity(33 + export_name.len());
+					msg.push_str("inst=");
+					crate::push_u64_dec(&mut msg, inst_id as u64);
+					msg.push_str(" export=");
+					msg.push_str(export_name);
+					msg
+				},
 				arg_elems,
 			)
 		}
@@ -1747,14 +1761,20 @@ impl WasmRuntime {
 				let label = label();
 				if let Some(trap) = err.downcast_ref::<Trap>() {
 					let (name, msg) = match trap {
-						Trap::OutOfFuel => (
-							"RuntimeError".to_owned(),
-							format!("wasm trap: all fuel consumed by WebAssembly ({label})"),
-						),
-						Trap::Interrupt => (
-							"TerminationError".to_owned(),
-							format!("wasm trap: execution interrupted by epoch deadline ({label})"),
-						),
+						Trap::OutOfFuel => {
+							let mut msg = String::with_capacity(46 + label.len());
+							msg.push_str("wasm trap: all fuel consumed by WebAssembly (");
+							msg.push_str(&label);
+							msg.push(')');
+							("RuntimeError".to_owned(), msg)
+						}
+						Trap::Interrupt => {
+							let mut msg = String::with_capacity(53 + label.len());
+							msg.push_str("wasm trap: execution interrupted by epoch deadline (");
+							msg.push_str(&label);
+							msg.push(')');
+							("TerminationError".to_owned(), msg)
+						}
 						other => (
 							"RuntimeError".to_owned(),
 							format!("wasm trap: {other} ({label})"),
