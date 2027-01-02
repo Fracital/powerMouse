@@ -22520,6 +22520,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4172_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4172_4172;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><aside><details><summary>w4172</summary><template shadowrootmode=\"closed\"><slot name=\"s4172\"></slot></template></details></aside></main>",
+			"<abbr data-m4172=\"&#xD83D;&#xDE09;&#xFE00;&amp;&lt;&gt;&quot;&apos;\" data-n4172=\"\u{05c0}\u{2b50}\u{1f62e}\">4172</abbr>",
+			"<input type=\"color\" value=\"#4172ff\" list=\"colors4172\"/>",
+			"<svg><g transform=\"rotate(45)\"><polygon points=\"5,0 10,10 0,10\" fill=\"purple\"/></g></svg>",
+			"<script>const r4172=\"</script><style></style>\";</script><style>abbr{content:\"</style>\"}</style>",
+			"<figure><img src=\"//cdn4172.example/i.webp\" decoding=\"async\" loading=\"eager\"/><figcaption>fc</figcaption></figure><title>t4172</title>",
+			"<input type=\"color\" list=\"open&#x4172",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
