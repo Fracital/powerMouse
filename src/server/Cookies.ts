@@ -1874,8 +1874,20 @@ class KeptJar implements JarDB {
 
 /** the domain a cookie's id names (cookieID), or undefined */
 function domainOfID(id: string): string | undefined {
+	const sep = id.indexOf('@@');
+	if (sep >= 2 && id.charCodeAt(0) === 34 && id.charCodeAt(sep - 1) === 34) {
+		let plain = true;
+		for (let i = 1; i < sep - 1; i++) {
+			const c = id.charCodeAt(i);
+			if (c < 32 || c === 34 || c === 92 || c >= 127) {
+				plain = false;
+				break;
+			}
+		}
+		if (plain) return id.slice(1, sep - 1);
+	}
 	try {
-		const domain: unknown = JSON.parse(id.slice(0, id.indexOf('@@')));
+		const domain: unknown = JSON.parse(id.slice(0, sep));
 		return typeof domain === 'string' ? domain : undefined;
 	} catch (error) {
 		return undefined;

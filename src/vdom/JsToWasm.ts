@@ -428,10 +428,10 @@ let cachedMemBuf: ArrayBufferLike | null = null;
 let cachedMemU8: Uint8Array | null = null;
 const tzOffsetCache = new Map<number, number>();
 function cachedTimezoneOffset(ms: number): number {
-	const bucket = Math.floor((Number.isFinite(ms) ? ms : Date.now()) / 1_800_000);
+	const bucket = Math.floor((Number.isFinite(ms) ? ms : Date.now()) / 900_000);
 	const hit = tzOffsetCache.get(bucket);
 	if (hit !== undefined) return hit;
-	const off = new Date(bucket * 1_800_000).getTimezoneOffset();
+	const off = new Date(bucket * 900_000).getTimezoneOffset();
 	if (tzOffsetCache.size >= 256) {
 		const oldest = tzOffsetCache.keys().next().value;
 		if (oldest !== undefined) tzOffsetCache.delete(oldest);
