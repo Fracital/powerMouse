@@ -32,6 +32,21 @@ use crate::shape::{
 use crate::source::{Utf16Offsets, function_mark, push_quoted, quote, quote_wrapped, source_key};
 use std::fmt::Write as _;
 
+fn push_usize(out: &mut String, mut n: usize) {
+	if n == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	while n > 0 {
+		i -= 1;
+		buf[i] = b'0' + (n % 10) as u8;
+		n /= 10;
+	}
+	out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+}
+
 /// What a node's place says about it, handed from the parent to the next
 /// expression visited
 #[derive(Clone, Copy, Default)]
@@ -1495,7 +1510,15 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 					self.cx = Cx::default();
 					return self.under(true, |walker| walker.visit_expression(&a.right));
 				}
-				let write = self.setter(|slot, value| format!("{slot} {operator} {value}"));
+				let write = self.setter(|slot, value| {
+					let mut s = String::with_capacity(slot.len() + operator.len() + value.len() + 2);
+					s.push_str(slot);
+					s.push(' ');
+					s.push_str(operator);
+					s.push(' ');
+					s.push_str(value);
+					s
+				});
 				let head = self.set1_head(a.span.start, name, self.slice(id.span), write);
 				self.wrap(a.span, String::new(), ")".into());
 				self.replace(a.span.start, a.right.span().start, head);
@@ -1527,7 +1550,15 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 					self.cx = Cx::default();
 					return self.under(true, |walker| walker.visit_expression(&a.right));
 				}
-				let write = self.setter(|slot, value| format!("{slot} {operator} {value}"));
+				let write = self.setter(|slot, value| {
+					let mut s = String::with_capacity(slot.len() + operator.len() + value.len() + 2);
+					s.push_str(slot);
+					s.push(' ');
+					s.push_str(operator);
+					s.push(' ');
+					s.push_str(value);
+					s
+				});
 				let mut seq = self.seq(a.span, "set2");
 				self.seq_operand(&mut seq, m.object());
 				self.seq_key(&mut seq, m);
@@ -1633,7 +1664,15 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	fn update(&mut self, u: &UpdateExpression<'a>) {
 		let operator = u.operator.as_str();
 		let write = |slot: &str, _: &str| {
-			if u.prefix { format!("{operator}{slot}") } else { format!("{slot}{operator}") }
+			let mut s = String::with_capacity(operator.len() + slot.len());
+			if u.prefix {
+				s.push_str(operator);
+				s.push_str(slot);
+			} else {
+				s.push_str(slot);
+				s.push_str(operator);
+			}
+			s
 		};
 		// a `)` where the `++` stood takes a `(` on the next line as a call
 		let end = if !u.prefix && self.joins_next_line(u.span.end) { ";" } else { "" };
@@ -1644,8 +1683,11 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				if !self.shapes.routes(name) {
 					return;
 				}
-				let head = self.set1_head(u.span.start, name, self.slice(id.span), self.setter(write));
-				self.replace(u.span.start, u.span.end, format!("{head}undefined){end}"));
+				let mut head = self.set1_head(u.span.start, name, self.slice(id.span), self.setter(write));
+				head.reserve(10 + end.len());
+				head.push_str("undefined)");
+				head.push_str(end);
+				self.replace(u.span.start, u.span.end, head);
 			}
 			target => {
 				let Some(member) = target.as_member_expression() else {
@@ -1827,13 +1869,24 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let write = self.setter(|slot, value| format!("{slot} = {value}"));
 		let mut assignments = Vec::new();
 		for (index, (span, shorthand)) in sites.iter().enumerate() {
-			let temp = format!("{access}l{index}");
-			let renamed = if *shorthand { format!("location: {temp}") } else { temp.clone() };
+			let mut temp = String::with_capacity(access.len() + 8);
+			temp.push_str(access);
+			temp.push('l');
+			push_usize(&mut temp, index);
+			let mut head = self.set1_head(0, "location", "location", write.clone());
+			head.reserve(temp.len() + 1);
+			head.push_str(&temp);
+			head.push(')');
+			assignments.push(head);
+			let renamed = if *shorthand {
+				let mut s = String::with_capacity(10 + temp.len());
+				s.push_str("location: ");
+				s.push_str(&temp);
+				s
+			} else {
+				temp
+			};
 			self.replace(span.start, span.end, renamed);
-			assignments.push(format!(
-				"{}{temp})",
-				self.set1_head(0, "location", "location", write.clone()),
-			));
 		}
 		assignments
 	}
@@ -1853,18 +1906,60 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let api = self.api();
 		let (open, close) = if assign { ("(", ")") } else { ("", "") };
 		match spec {
-			None => format!("{open}{moved} = {source}{close}"),
-			Some(spec) if iterates(spec) => format!(
-				"{open}{moved} = {api}.pattern({api}.iter({source}, {}, {}), {}){close}",
-				quote(if assign { "assign" } else { "array" }),
-				quote(source),
-				spec_text(spec, &|key| quote(key))
-			),
-			Some(spec) => format!(
-				"{open}{moved} = {api}.pattern({source}, {}, {}){close}",
-				spec_text(spec, &|key| quote(key)),
-				quote(&format!("{open}{page}={source}{close}"))
-			),
+			None => {
+				let mut out = String::with_capacity(open.len() + moved.len() + 3 + source.len() + close.len());
+				out.push_str(open);
+				out.push_str(moved);
+				out.push_str(" = ");
+				out.push_str(source);
+				out.push_str(close);
+				out
+			}
+			Some(spec) if iterates(spec) => {
+				let kind = if assign { "assign" } else { "array" };
+				let mut out = String::with_capacity(
+					open.len() + moved.len() + api.len() * 2 + source.len() * 2 + kind.len() + close.len() + 48,
+				);
+				out.push_str(open);
+				out.push_str(moved);
+				out.push_str(" = ");
+				out.push_str(api);
+				out.push_str(".pattern(");
+				out.push_str(api);
+				out.push_str(".iter(");
+				out.push_str(source);
+				out.push_str(", \"");
+				out.push_str(kind);
+				out.push_str("\", \"");
+				push_quoted(&mut out, source);
+				out.push_str("\"), ");
+				push_spec_text(&mut out, spec, &push_quoted);
+				out.push(')');
+				out.push_str(close);
+				out
+			}
+			Some(spec) => {
+				let mut out = String::with_capacity(
+					open.len() * 2 + moved.len() + api.len() + page.len() + source.len() * 2 + close.len() * 2 + 48,
+				);
+				out.push_str(open);
+				out.push_str(moved);
+				out.push_str(" = ");
+				out.push_str(api);
+				out.push_str(".pattern(");
+				out.push_str(source);
+				out.push_str(", ");
+				push_spec_text(&mut out, spec, &push_quoted);
+				out.push_str(", \"");
+				out.push_str(open);
+				push_quoted(&mut out, page);
+				out.push('=');
+				push_quoted(&mut out, source);
+				out.push_str(close);
+				out.push_str("\")");
+				out.push_str(close);
+				out
+			}
 		}
 	}
 
@@ -1933,7 +2028,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				self.visit_formal_parameter(param);
 				continue;
 			}
-			let temp = format!("{access}a{index}");
+			let mut temp = String::with_capacity(access.len() + 8);
+			temp.push_str(access);
+			temp.push('a');
+			push_usize(&mut temp, index);
 			let span = target.span();
 			let page = self.slice(span);
 			let moved = self.moved_pattern(target, &rests);
@@ -1944,7 +2042,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 					self.replace(span.start, span.end, temp.clone());
 					self.cx = Cx::default();
 					self.under(false, |walker| walker.visit_expression(default));
-					temp.clone()
+					temp
 				}
 				// a later one: the default is taken in the rest, in order
 				Some(default) => {
@@ -1952,16 +2050,31 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 						walker.cx = Cx::default();
 						walker.under(true, |walker| walker.visit_expression(default));
 					});
-					self.replace(span.start, default.span().end, format!("{temp} = void 0"));
-					format!("{temp} === void 0 ? {right} : {temp}")
+					let mut init = String::with_capacity(temp.len() + 9);
+					init.push_str(&temp);
+					init.push_str(" = void 0");
+					self.replace(span.start, default.span().end, init);
+					let mut s = String::with_capacity(temp.len() * 2 + right.len() + 18);
+					s.push_str(&temp);
+					s.push_str(" === void 0 ? ");
+					s.push_str(&right);
+					s.push_str(" : ");
+					s.push_str(&temp);
+					s
 				}
 				None => {
 					self.replace(span.start, span.end, temp.clone());
-					temp.clone()
+					temp
 				}
 			};
 			let declarator = self.moved_declarator(&moved, page, &source, spec.as_deref(), false);
-			slots.push(format!("{access}p{}: {declarator}", slots.len()));
+			let mut slot = String::with_capacity(access.len() + 10 + declarator.len());
+			slot.push_str(access);
+			slot.push('p');
+			push_usize(&mut slot, slots.len());
+			slot.push_str(": ");
+			slot.push_str(&declarator);
+			slots.push(slot);
 		}
 		if slots.is_empty() {
 			return;
@@ -2011,7 +2124,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				self.visit_formal_parameter(param);
 				continue;
 			}
-			let temp = format!("{access}a{index}");
+			let mut temp = String::with_capacity(access.len() + 8);
+			temp.push_str(access);
+			temp.push('a');
+			push_usize(&mut temp, index);
 			let span = target.span();
 			let page = self.slice(span);
 			if spec.is_some() && default.is_none_or(|default| !mentioned(default, &names)) {
@@ -2039,8 +2155,16 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 						walker.cx = Cx::default();
 						walker.under(true, |walker| walker.visit_expression(default));
 					});
-					self.replace(span.start, default.span().end, format!("{temp} = void 0"));
-					let source = format!("{temp} === void 0 ? {right} : {temp}");
+					let mut init = String::with_capacity(temp.len() + 9);
+					init.push_str(&temp);
+					init.push_str(" = void 0");
+					self.replace(span.start, default.span().end, init);
+					let mut source = String::with_capacity(temp.len() * 2 + right.len() + 18);
+					source.push_str(&temp);
+					source.push_str(" === void 0 ? ");
+					source.push_str(&right);
+					source.push_str(" : ");
+					source.push_str(&temp);
 					hoisted.push(self.moved_declarator(&moved, page, &source, spec.as_deref(), false));
 				}
 			}
@@ -2054,7 +2178,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			if spec.is_none() && (names.is_empty() || !mentions_pattern(argument, &names)) {
 				self.visit_formal_parameter_rest(rest);
 			} else {
-				let temp = format!("{access}a{}", params.items.len());
+				let mut temp = String::with_capacity(access.len() + 8);
+				temp.push_str(access);
+				temp.push('a');
+				push_usize(&mut temp, params.items.len());
 				let span = argument.span();
 				let page = self.slice(span);
 				let moved = self.moved_pattern(argument, &rests);
@@ -2062,7 +2189,21 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				hoisted.push(self.moved_declarator(&moved, page, &temp, spec.as_deref(), false));
 			}
 		}
-		if hoisted.is_empty() { String::new() } else { format!("var {};", hoisted.join(", ")) }
+		if hoisted.is_empty() {
+			String::new()
+		} else {
+			let cap = 5 + hoisted.iter().map(|s| s.len() + 2).sum::<usize>();
+			let mut out = String::with_capacity(cap);
+			out.push_str("var ");
+			for (i, h) in hoisted.iter().enumerate() {
+				if i > 0 {
+					out.push_str(", ");
+				}
+				out.push_str(h);
+			}
+			out.push(';');
+			out
+		}
 	}
 
 	/// a parameter list walked as it is (what the walk does not rewrite),
@@ -2117,7 +2258,18 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			return Some(if assignments.is_empty() {
 				declaration
 			} else {
-				format!("{{{declaration}{};}}", assignments.join(";"))
+				let cap = 3 + declaration.len() + assignments.iter().map(|s| s.len() + 1).sum::<usize>();
+				let mut out = String::with_capacity(cap);
+				out.push('{');
+				out.push_str(&declaration);
+				for (i, a) in assignments.iter().enumerate() {
+					if i > 0 {
+						out.push(';');
+					}
+					out.push_str(a);
+				}
+				out.push_str(";}");
+				out
 			});
 		}
 		let target = left.as_assignment_target()?;
@@ -2364,8 +2516,12 @@ impl<'a> Walker<'a, '_, '_> {
 			let assignments = std::mem::take(&mut walker.loop_assignments);
 			if !it.r#await && walker.shapes.prints_helper(&it.right) {
 				let head = walker.head(it.right.span().start, "iter");
-				let source = quote(walker.slice(inner_span(&it.right)));
-				walker.wrap(it.right.span(), head, format!(", \"of\", {source})"));
+				let slice = walker.slice(inner_span(&it.right));
+				let mut tail = String::with_capacity(slice.len() + 10);
+				tail.push_str(", \"of\", \"");
+				push_quoted(&mut tail, slice);
+				tail.push_str("\")");
+				walker.wrap(it.right.span(), head, tail);
 				walker.operand(&it.right);
 			} else {
 				walker.cx = Cx::default();
@@ -2394,9 +2550,13 @@ impl<'a> Walker<'a, '_, '_> {
 				let page = self.slice(span);
 				let moved = self.moved_pattern(&param.pattern, &rests);
 				self.replace(span.start, span.end, temp.clone());
-				let declaration = format!("let {};", self.moved_declarator(&moved, page, &temp, Some(&spec), false));
+				let decl_body = self.moved_declarator(&moved, page, &temp, Some(&spec), false);
+				let mut wrap_open = String::with_capacity(6 + decl_body.len());
+				wrap_open.push_str("{let ");
+				wrap_open.push_str(&decl_body);
+				wrap_open.push(';');
 				let open = it.body.span.start;
-				self.replace(open, open + 1, format!("{{{declaration}"));
+				self.replace(open, open + 1, wrap_open);
 				// (the clause's scope is its block's: `catch_enter`)
 				return walk::walk_block_statement(self, &it.body);
 			}
