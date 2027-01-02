@@ -2024,31 +2024,67 @@ fn format_px_number(px: f64) -> String {
     let normalized = if rounded == 0.0 { 0.0 } else { rounded };
     if normalized.fract() == 0.0 {
         let v = normalized as i64;
-        if v > i64::MIN && v <= i64::MAX {
-            let mut buf = [0u8; 24];
-            let mut pos = 22usize;
-            buf[22] = b'p';
-            buf[23] = b'x';
-            let neg = v < 0;
-            let mut n = if neg { (-(v as i128)) as u64 } else { v as u64 };
-            if n == 0 {
+        let mut buf = [0u8; 24];
+        let mut pos = 22usize;
+        buf[22] = b'p';
+        buf[23] = b'x';
+        let neg = v < 0;
+        let mut n = v.unsigned_abs();
+        if n == 0 {
+            pos -= 1;
+            buf[pos] = b'0';
+        } else {
+            while n > 0 {
                 pos -= 1;
-                buf[pos] = b'0';
-            } else {
-                while n > 0 {
-                    pos -= 1;
-                    buf[pos] = b'0' + (n % 10) as u8;
-                    n /= 10;
-                }
+                buf[pos] = b'0' + (n % 10) as u8;
+                n /= 10;
             }
-            if neg {
-                pos -= 1;
-                buf[pos] = b'-';
-            }
-            // SAFETY: buf[pos..24] contains only ASCII digits, optional '-', and "px".
-            return unsafe { std::str::from_utf8_unchecked(&buf[pos..24]) }.to_owned();
         }
-        format!("{}px", v)
+        if neg {
+            pos -= 1;
+            buf[pos] = b'-';
+        }
+        // SAFETY: buf[pos..24] contains only ASCII digits, optional '-', and "px".
+        unsafe { std::str::from_utf8_unchecked(&buf[pos..24]) }.to_owned()
+    } else if normalized.abs() < 1e9 {
+        let neg = normalized < 0.0;
+        let scaled = (normalized.abs() * 10000.0 + 0.5) as u64;
+        let mut int_part = scaled / 10000;
+        let mut frac = scaled % 10000;
+        let mut buf = [0u8; 32];
+        let mut pos = 30usize;
+        buf[30] = b'p';
+        buf[31] = b'x';
+        if frac != 0 {
+            let mut digits = 4usize;
+            while frac % 10 == 0 {
+                frac /= 10;
+                digits -= 1;
+            }
+            for _ in 0..digits {
+                pos -= 1;
+                buf[pos] = b'0' + (frac % 10) as u8;
+                frac /= 10;
+            }
+            pos -= 1;
+            buf[pos] = b'.';
+        }
+        if int_part == 0 {
+            pos -= 1;
+            buf[pos] = b'0';
+        } else {
+            while int_part > 0 {
+                pos -= 1;
+                buf[pos] = b'0' + (int_part % 10) as u8;
+                int_part /= 10;
+            }
+        }
+        if neg {
+            pos -= 1;
+            buf[pos] = b'-';
+        }
+        // SAFETY: buf[pos..32] contains only ASCII digits, optional '-' and '.', and "px".
+        unsafe { std::str::from_utf8_unchecked(&buf[pos..32]) }.to_owned()
     } else {
         let mut s = format!("{:.4}", normalized);
         let new_len = s.trim_end_matches('0').trim_end_matches('.').len();

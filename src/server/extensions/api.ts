@@ -35,7 +35,12 @@ declare const self: ServiceWorkerGlobalScope;
 export function errorText(error: unknown): string {
 	if (error instanceof ExtensionError)
 		return `[ext:${error.code}] ${error.message}`;
-	return error instanceof Error ? error.message : String(error);
+	if (error instanceof Error) return error.message;
+	try {
+		return String(error);
+	} catch {
+		return 'Unknown error';
+	}
 }
 
 /** a controller's command */

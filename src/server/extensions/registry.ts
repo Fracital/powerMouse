@@ -1519,7 +1519,19 @@ export class ExtensionRegistry {
 		for (const loaded of this.#loaded.values()) {
 			if (loaded.pinned !== null) pinned.push(loaded);
 		}
-		if (pinned.length > 1) pinned.sort((a, b) => a.pinned! - b.pinned!);
+		if (pinned.length > 1) {
+			let sorted = true;
+			let prev = pinned[0].pinned!;
+			for (let i = 1; i < pinned.length; i++) {
+				const cur = pinned[i].pinned!;
+				if (cur < prev) {
+					sorted = false;
+					break;
+				}
+				prev = cur;
+			}
+			if (!sorted) pinned.sort((a, b) => a.pinned! - b.pinned!);
+		}
 		const out: string[] = new Array(pinned.length);
 		for (let i = 0; i < pinned.length; i++) out[i] = pinned[i].record.id;
 		return out;

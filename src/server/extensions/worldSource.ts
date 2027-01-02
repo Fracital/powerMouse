@@ -490,7 +490,17 @@ function applyEdits(source: string, edits: Edit[]): string {
 		const e = edits[0];
 		return source.slice(0, e[0]) + e[2] + source.slice(e[1]);
 	}
-	edits.sort((a, b) => a[0] - b[0]);
+	let sorted = true;
+	let prevStart = edits[0][0];
+	for (let i = 1; i < n; i++) {
+		const curStart = edits[i][0];
+		if (curStart < prevStart) {
+			sorted = false;
+			break;
+		}
+		prevStart = curStart;
+	}
+	if (!sorted) edits.sort((a, b) => a[0] - b[0]);
 	let out = '';
 	let at = 0;
 	for (let i = 0; i < n; i++) {

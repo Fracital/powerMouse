@@ -1435,9 +1435,17 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						}
 						None => {
 							if self.lexical_scope == 0 {
-								format!(
-									"var {decl_name} = (globalThis.{decl_name} = {closure_expr});"
-								)
+								let mut s = String::with_capacity(
+									decl_name.len() * 2 + closure_expr.len() + 24,
+								);
+								s.push_str("var ");
+								s.push_str(decl_name);
+								s.push_str(" = (globalThis.");
+								s.push_str(decl_name);
+								s.push_str(" = ");
+								s.push_str(&closure_expr);
+								s.push_str(");");
+								s
 							} else {
 								let mut s =
 									String::with_capacity(decl_name.len() + closure_expr.len() + 8);
@@ -1664,12 +1672,21 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 							f_scope,
 							Some(f_scope),
 						);
+						let mut text = String::with_capacity(
+							init_text.len() + test_text.len() + update_text.len() + body_text.len() + 12,
+						);
+						text.push_str("for (");
+						text.push_str(&init_text);
+						text.push_str("; ");
+						text.push_str(&test_text);
+						text.push_str("; ");
+						text.push_str(&update_text);
+						text.push_str(") ");
+						text.push_str(&body_text);
 						self.patches.push(Patch {
 							start: for_stmt.span.start as usize,
 							end: for_stmt.span.end as usize,
-							text: format!(
-								"for ({init_text}; {test_text}; {update_text}) {body_text}"
-							),
+							text,
 						});
 						return;
 					}

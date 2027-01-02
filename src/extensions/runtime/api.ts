@@ -606,7 +606,6 @@ function extractRgbBody(css: string): string | null {
 	return null;
 }
 
-const RGB_SEP_RE = /[,\s/]+/;
 
 function toArray(css: string | null): number[] {
 	if (!css) return [0, 0, 0, 0];
@@ -673,21 +672,34 @@ function toArray(css: string | null): number[] {
 		}
 	}
 	if (useFallback) {
-		const raw = body.split(RGB_SEP_RE);
 		p0 = 0;
 		p1 = 0;
 		p2 = 0;
 		p3 = undefined;
 		count = 0;
-		for (let i = 0; i < raw.length; i++) {
-			const tok = raw[i];
-			if (!tok) continue;
-			const n = Number(tok);
-			if (count === 0) p0 = n;
-			else if (count === 1) p1 = n;
-			else if (count === 2) p2 = n;
-			else if (count === 3) p3 = n;
-			count++;
+		let start = -1;
+		for (let i = 0; i <= body.length; i++) {
+			const c = i < body.length ? body.charCodeAt(i) : 32;
+			if (
+				c === 32 ||
+				c === 44 ||
+				c === 47 ||
+				c === 9 ||
+				c === 10 ||
+				c === 13
+			) {
+				if (start !== -1) {
+					const n = Number(body.slice(start, i));
+					if (count === 0) p0 = n;
+					else if (count === 1) p1 = n;
+					else if (count === 2) p2 = n;
+					else if (count === 3) p3 = n;
+					count++;
+					start = -1;
+				}
+			} else if (start === -1) {
+				start = i;
+			}
 		}
 	}
 	return [p0, p1, p2, p3 === undefined ? 255 : Math.round(p3 * 255)];

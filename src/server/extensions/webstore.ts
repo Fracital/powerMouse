@@ -149,8 +149,15 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 	info.hostPermissions = hosts;
 	if (iconKeys.length) {
 		const sizes = new Array<number>(iconKeys.length);
-		for (let i = 0; i < iconKeys.length; i++) sizes[i] = Number(iconKeys[i]);
-		sizes.sort((a, b) => a - b);
+		let sorted = true;
+		let prev = -Infinity;
+		for (let i = 0; i < iconKeys.length; i++) {
+			const sz = Number(iconKeys[i]);
+			if (sz < prev) sorted = false;
+			prev = sz;
+			sizes[i] = sz;
+		}
+		if (!sorted && sizes.length > 1) sizes.sort((a, b) => a - b);
 		const icons = new Array<{ size: number; url: string }>(sizes.length);
 		for (let i = 0; i < sizes.length; i++) {
 			const size = sizes[i];
