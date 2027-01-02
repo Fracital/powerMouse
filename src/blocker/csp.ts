@@ -130,12 +130,20 @@ function isSingleSpaced(trimmed: string): boolean {
 	return trimmed.indexOf('  ') === -1 && !/[\t\n\r\f\v]/.test(trimmed);
 }
 
+function joinSpaces(parts: string[]): string {
+	const len = parts.length;
+	if (len === 0) return '';
+	let out = parts[0]!;
+	for (let i = 1; i < len; i++) out += ' ' + parts[i]!;
+	return out;
+}
+
 function formatNormalizedDirective(
 	trimmed: string,
 	parts: string[],
 	singleSpaced: boolean,
 ): string {
-	return singleSpaced ? trimmed : parts.join(' ');
+	return singleSpaced ? trimmed : joinSpaces(parts);
 }
 
 /** `directives` (the crate's comma-joined policies) reduced to what the proxy can apply, or null */
@@ -174,7 +182,7 @@ export function carriedCsp(directives: string): string | null {
 				name = parts[0].toLowerCase();
 				if (isRefusedDirective(name)) continue;
 				if (isPlainDirective(name)) {
-					const formatted = parts.join(' ');
+					const formatted = joinSpaces(parts);
 					safe = safe ? `${safe}; ${formatted}` : formatted;
 					continue;
 				}
@@ -289,7 +297,7 @@ export function withWorkerSource(policies: string, source: string): string {
 				named = parts;
 			}
 			if (name !== 'worker-src') {
-				const formatted = parts.join(' ');
+				const formatted = joinSpaces(parts);
 				rest = rest ? `${rest}; ${formatted}` : formatted;
 			}
 		}
