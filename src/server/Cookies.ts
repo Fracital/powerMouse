@@ -52,6 +52,21 @@ async function turnJar(): Promise<void> {
 	}
 }
 
+const ISO_SECOND_CACHE_MAX = 256;
+const isoSecondCache = new Map<number, string>();
+function cachedIsoString(ms: number): string {
+	if (ms % 1000 !== 0) return new Date(ms).toISOString();
+	let iso = isoSecondCache.get(ms);
+	if (iso !== undefined) return iso;
+	iso = new Date(ms).toISOString();
+	if (isoSecondCache.size >= ISO_SECOND_CACHE_MAX) {
+		const oldest = isoSecondCache.keys().next().value;
+		if (oldest !== undefined) isoSecondCache.delete(oldest);
+	}
+	isoSecondCache.set(ms, iso);
+	return iso;
+}
+
 export function fastHostnameOf(origin: string): string {
 	return fastCanonicalHost(origin) ?? new URL(origin).hostname;
 }
@@ -1368,7 +1383,7 @@ export default class Cookies {
 					!Number.isFinite(cookie.expires) ||
 					Math.abs(cookie.expires) > 8.64e15
 						? null
-						: new Date(cookie.expires).toISOString(),
+						: cachedIsoString(cookie.expires),
 				secure: cookie.secure,
 				httpOnly: cookie.httpOnly,
 				sameSite: cookie.sameSite,

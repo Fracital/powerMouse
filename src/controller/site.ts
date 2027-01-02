@@ -40,7 +40,14 @@ function allowedOrigins(): string[] {
 		'meta[name="stomp-allowed-origins"]',
 	);
 	const content = meta?.content;
-	const listed = content ? content.split(/\s+/).filter(Boolean) : [];
+	const rawListed = content ? content.split(/\s+/) : [];
+	let listed = rawListed;
+	for (let i = 0; i < rawListed.length; i++) {
+		if (!rawListed[i]) {
+			listed = rawListed.filter(Boolean);
+			break;
+		}
+	}
 	if (listed.length) return listed;
 	const ref = document.referrer;
 	if (!ref || !ref.includes(':')) return [];

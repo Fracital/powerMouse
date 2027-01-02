@@ -85,7 +85,11 @@ function listedOrigins(): string[] {
 	);
 	const content = meta?.content;
 	if (!content) return [];
-	return content.split(/\s+/).filter(Boolean);
+	const parts = content.split(/\s+/);
+	for (let i = 0; i < parts.length; i++) {
+		if (!parts[i]) return parts.filter(Boolean);
+	}
+	return parts;
 }
 
 /**

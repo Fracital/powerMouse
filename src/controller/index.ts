@@ -90,6 +90,21 @@ import { isUrlLike, urlLike } from '../StompURL';
 import { startCarrierHost, useCarrierHost } from '../transport/carrierClient';
 import { constructTransport, resolveHttp3 } from '../transport/construct';
 import { jarChanged, serveJar } from '../transport/jarServer';
+
+const ISO_SECOND_CACHE_MAX = 256;
+const isoSecondCache = new Map<number, string>();
+function cachedIsoString(ms: number): string {
+	if (ms % 1000 !== 0) return new Date(ms).toISOString();
+	let iso = isoSecondCache.get(ms);
+	if (iso !== undefined) return iso;
+	iso = new Date(ms).toISOString();
+	if (isoSecondCache.size >= ISO_SECOND_CACHE_MAX) {
+		const oldest = isoSecondCache.keys().next().value;
+		if (oldest !== undefined) isoSecondCache.delete(oldest);
+	}
+	isoSecondCache.set(ms, iso);
+	return iso;
+}
 import {
 	HolyWispControlClient,
 	isLoopbackHost,
@@ -6156,7 +6171,7 @@ export class StompController extends EventTarget {
 						typeof rec.expires === 'number' &&
 						Number.isFinite(rec.expires) &&
 						Math.abs(rec.expires) <= 8.64e15
-							? new Date(rec.expires).toISOString()
+							? cachedIsoString(rec.expires)
 							: null,
 					secure: Boolean(rec.secure),
 					httpOnly: Boolean(rec.httpOnly),
@@ -6282,7 +6297,7 @@ export class StompController extends EventTarget {
 								expiresMs = Number.isFinite(rawExpires)
 									? Math.min(rawExpires, 8.64e15)
 									: 8.64e15;
-								expires = new Date(expiresMs).toISOString();
+								expires = cachedIsoString(expiresMs);
 							}
 						}
 					} else if (aKey === 'expires' && aVal && !expired && !expires) {
@@ -6291,7 +6306,7 @@ export class StompController extends EventTarget {
 							if (ms <= now) expired = true;
 							else {
 								expiresMs = Math.min(ms, 8.64e15);
-								expires = new Date(expiresMs).toISOString();
+								expires = cachedIsoString(expiresMs);
 							}
 						}
 					} else if (aKey === 'secure') {

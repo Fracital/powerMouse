@@ -2565,6 +2565,7 @@ function normalizeCacheUrl(url: string, ignoreSearch: boolean): string {
 		}
 	}
 	const parsed = new URL(url);
+	parsed.hash = '';
 	if (ignoreSearch) {
 		parsed.search = '';
 	}
