@@ -46,6 +46,63 @@ export const HINT_FEATURES: Record<string, string> = Object.fromEntries(
 );
 Object.setPrototypeOf(HINT_FEATURES, null);
 
+export function hintFeature(name: string): string | undefined {
+	switch (name) {
+		case 'device-memory':
+		case 'sec-ch-device-memory':
+			return 'ch-device-memory';
+		case 'dpr':
+		case 'sec-ch-dpr':
+			return 'ch-dpr';
+		case 'viewport-width':
+		case 'sec-ch-viewport-width':
+			return 'ch-viewport-width';
+		case 'sec-ch-viewport-height':
+			return 'ch-viewport-height';
+		case 'width':
+		case 'sec-ch-width':
+			return 'ch-width';
+		case 'rtt':
+			return 'ch-rtt';
+		case 'downlink':
+			return 'ch-downlink';
+		case 'ect':
+			return 'ch-ect';
+		case 'sec-ch-ua':
+			return 'ch-ua';
+		case 'sec-ch-ua-arch':
+			return 'ch-ua-arch';
+		case 'sec-ch-ua-platform':
+			return 'ch-ua-platform';
+		case 'sec-ch-ua-model':
+			return 'ch-ua-model';
+		case 'sec-ch-ua-mobile':
+			return 'ch-ua-mobile';
+		case 'sec-ch-ua-full-version':
+			return 'ch-ua-full-version';
+		case 'sec-ch-ua-platform-version':
+			return 'ch-ua-platform-version';
+		case 'sec-ch-ua-bitness':
+			return 'ch-ua-bitness';
+		case 'sec-ch-ua-full-version-list':
+			return 'ch-ua-full-version-list';
+		case 'sec-ch-ua-wow64':
+			return 'ch-ua-wow64';
+		case 'sec-ch-ua-form-factors':
+			return 'ch-ua-form-factors';
+		case 'sec-ch-prefers-color-scheme':
+			return 'ch-prefers-color-scheme';
+		case 'sec-ch-prefers-reduced-motion':
+			return 'ch-prefers-reduced-motion';
+		case 'sec-ch-prefers-reduced-transparency':
+			return 'ch-prefers-reduced-transparency';
+		case 'save-data':
+			return 'ch-save-data';
+		default:
+			return undefined;
+	}
+}
+
 /** the hints every request carries unless a policy forbids them */
 export const SENT_BY_DEFAULT = new Set([
 	'sec-ch-ua',
@@ -135,7 +192,7 @@ export const SUBRESOURCE_HINT_ORDER = [
 	'sec-ch-width',
 ];
 
-export const isHintName = (name: string) => HINT_FEATURES[name] !== undefined;
+export const isHintName = (name: string) => hintFeature(name) !== undefined;
 
 /**
  * An Accept-CH value (or a meta's content): a structured list of tokens,

@@ -5,6 +5,7 @@ import type { ClientHintsReport } from '../transport/messages';
 import { normalizeHeadlessBrand, type UserAgentIdentity } from '../userAgent';
 import {
 	HINT_FEATURES,
+	hintFeature,
 	isEnabledForAll,
 	isHintName,
 	isSentByDefault,
@@ -1368,7 +1369,7 @@ export function applyMeta(doc: HintsDocument, markup: string) {
 	}
 	for (const [hint, origins] of delegate) {
 		doc.enabled.add(hint);
-		const feature = HINT_FEATURES[hint];
+		const feature = hintFeature(hint)!;
 		// the delegation overrides the header's allowlist for the feature:
 		// its own origin and the named ones
 		const list: Allowlist = { all: false, self: true, origins };
@@ -1539,7 +1540,7 @@ export async function applyClientHints(
 	for (let i = 0; i < candidates.length; i++) {
 		const name = candidates[i];
 		if (!isSentByDefault(name) && !enabled.has(name)) continue;
-		if (!allows(HINT_FEATURES[name])) continue;
+		if (!allows(hintFeature(name)!)) continue;
 		if (uaOff && name.startsWith('sec-ch-ua')) continue;
 		let value: string | null;
 		switch (name) {
@@ -1692,7 +1693,7 @@ async function requestHints(
 			if (main && allowlistMatches(list, main.origin, parentOrigin))
 				for (let i = 0; i < HINT_NAMES.length; i++) {
 					const hint = HINT_NAMES[i];
-					if (HINT_FEATURES[hint] === feature) enabled.add(hint);
+					if (hintFeature(hint) === feature) enabled.add(hint);
 				}
 		return {
 			enabled,

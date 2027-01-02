@@ -10,21 +10,34 @@ function detuneToRatio(detune: number): number {
 	return detune === 0 ? 1 : Math.exp(detune * DETUNE_SCALE);
 }
 
-const DOM_EXCEPTION_CODES: Readonly<Record<string, number>> = {
-	IndexSizeError: 1,
-	NotFoundError: 8,
-	NotSupportedError: 9,
-	InvalidStateError: 11,
-	SyntaxError: 12,
-	InvalidModificationError: 13,
-	InvalidAccessError: 15,
-	SecurityError: 18,
-	NetworkError: 19,
-	AbortError: 20,
-	DataCloneError: 25,
-	OperationError: 0,
-};
-Object.setPrototypeOf(DOM_EXCEPTION_CODES, null);
+function domExceptionCode(name: string): number {
+	switch (name) {
+		case 'IndexSizeError':
+			return 1;
+		case 'NotFoundError':
+			return 8;
+		case 'NotSupportedError':
+			return 9;
+		case 'InvalidStateError':
+			return 11;
+		case 'SyntaxError':
+			return 12;
+		case 'InvalidModificationError':
+			return 13;
+		case 'InvalidAccessError':
+			return 15;
+		case 'SecurityError':
+			return 18;
+		case 'NetworkError':
+			return 19;
+		case 'AbortError':
+			return 20;
+		case 'DataCloneError':
+			return 25;
+		default:
+			return 0;
+	}
+}
 
 export class VirtualAudioRtcDOMException extends Error {
 	readonly code: number;
@@ -32,7 +45,7 @@ export class VirtualAudioRtcDOMException extends Error {
 	constructor(message = '', name = 'Error') {
 		super(message);
 		this.name = name;
-		this.code = DOM_EXCEPTION_CODES[name] ?? 0;
+		this.code = domExceptionCode(name);
 	}
 }
 

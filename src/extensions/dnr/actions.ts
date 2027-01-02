@@ -4,7 +4,7 @@
 // web_request_api_helpers.cc (ModifyRequestHeadersForAction,
 // ModifyResponseHeadersForAction and the conflicts between them).
 
-import { REQUEST_APPEND_DELIMITERS } from './indexRule';
+import { requestAppendDelimiter } from './indexRule';
 import type { IndexedHeader, IndexedTransform } from './indexRule';
 import type { DnrAction } from './types';
 
@@ -302,7 +302,7 @@ export function applyRequestHeaders(
 			const current = headers.get(header);
 			const value =
 				current !== null && info.operation === 'append'
-					? `${current}${REQUEST_APPEND_DELIMITERS[header]}${info.value}`
+					? `${current}${requestAppendDelimiter(header)}${info.value}`
 					: info.value!;
 			headers.set(header, value);
 			set.add(header);

@@ -943,40 +943,74 @@ export class VirtualWebGLTransformFeedback extends VirtualWebGLObject {
 // Lightweight GLSL Declaration Parser
 // ---------------------------------------------------------------------------
 
-const GLSL_TYPE_MAP: Record<string, number> = {
-	float: GL_CONSTANTS.FLOAT,
-	vec2: GL_CONSTANTS.FLOAT_VEC2,
-	vec3: GL_CONSTANTS.FLOAT_VEC3,
-	vec4: GL_CONSTANTS.FLOAT_VEC4,
-	int: GL_CONSTANTS.INT,
-	ivec2: GL_CONSTANTS.INT_VEC2,
-	ivec3: GL_CONSTANTS.INT_VEC3,
-	ivec4: GL_CONSTANTS.INT_VEC4,
-	uint: GL_CONSTANTS.UNSIGNED_INT,
-	uvec2: GL2_CONSTANTS.UNSIGNED_INT_VEC2,
-	uvec3: GL2_CONSTANTS.UNSIGNED_INT_VEC3,
-	uvec4: GL2_CONSTANTS.UNSIGNED_INT_VEC4,
-	bool: GL_CONSTANTS.BOOL,
-	bvec2: GL_CONSTANTS.BOOL_VEC2,
-	bvec3: GL_CONSTANTS.BOOL_VEC3,
-	bvec4: GL_CONSTANTS.BOOL_VEC4,
-	mat2: GL_CONSTANTS.FLOAT_MAT2,
-	mat3: GL_CONSTANTS.FLOAT_MAT3,
-	mat4: GL_CONSTANTS.FLOAT_MAT4,
-	mat2x3: GL2_CONSTANTS.FLOAT_MAT2x3,
-	mat2x4: GL2_CONSTANTS.FLOAT_MAT2x4,
-	mat3x2: GL2_CONSTANTS.FLOAT_MAT3x2,
-	mat3x4: GL2_CONSTANTS.FLOAT_MAT3x4,
-	mat4x2: GL2_CONSTANTS.FLOAT_MAT4x2,
-	mat4x3: GL2_CONSTANTS.FLOAT_MAT4x3,
-	sampler2D: GL_CONSTANTS.SAMPLER_2D,
-	samplerCube: GL_CONSTANTS.SAMPLER_CUBE,
-	sampler3D: GL2_CONSTANTS.SAMPLER_3D,
-	sampler2DArray: GL2_CONSTANTS.SAMPLER_2D_ARRAY,
-	isampler2D: GL2_CONSTANTS.INT_SAMPLER_2D,
-	usampler2D: GL2_CONSTANTS.UNSIGNED_INT_SAMPLER_2D,
-};
-Object.setPrototypeOf(GLSL_TYPE_MAP, null);
+function glslTypeOf(name: string): number | undefined {
+	switch (name) {
+		case 'float':
+			return GL_CONSTANTS.FLOAT;
+		case 'vec2':
+			return GL_CONSTANTS.FLOAT_VEC2;
+		case 'vec3':
+			return GL_CONSTANTS.FLOAT_VEC3;
+		case 'vec4':
+			return GL_CONSTANTS.FLOAT_VEC4;
+		case 'int':
+			return GL_CONSTANTS.INT;
+		case 'ivec2':
+			return GL_CONSTANTS.INT_VEC2;
+		case 'ivec3':
+			return GL_CONSTANTS.INT_VEC3;
+		case 'ivec4':
+			return GL_CONSTANTS.INT_VEC4;
+		case 'uint':
+			return GL_CONSTANTS.UNSIGNED_INT;
+		case 'uvec2':
+			return GL2_CONSTANTS.UNSIGNED_INT_VEC2;
+		case 'uvec3':
+			return GL2_CONSTANTS.UNSIGNED_INT_VEC3;
+		case 'uvec4':
+			return GL2_CONSTANTS.UNSIGNED_INT_VEC4;
+		case 'bool':
+			return GL_CONSTANTS.BOOL;
+		case 'bvec2':
+			return GL_CONSTANTS.BOOL_VEC2;
+		case 'bvec3':
+			return GL_CONSTANTS.BOOL_VEC3;
+		case 'bvec4':
+			return GL_CONSTANTS.BOOL_VEC4;
+		case 'mat2':
+			return GL_CONSTANTS.FLOAT_MAT2;
+		case 'mat3':
+			return GL_CONSTANTS.FLOAT_MAT3;
+		case 'mat4':
+			return GL_CONSTANTS.FLOAT_MAT4;
+		case 'mat2x3':
+			return GL2_CONSTANTS.FLOAT_MAT2x3;
+		case 'mat2x4':
+			return GL2_CONSTANTS.FLOAT_MAT2x4;
+		case 'mat3x2':
+			return GL2_CONSTANTS.FLOAT_MAT3x2;
+		case 'mat3x4':
+			return GL2_CONSTANTS.FLOAT_MAT3x4;
+		case 'mat4x2':
+			return GL2_CONSTANTS.FLOAT_MAT4x2;
+		case 'mat4x3':
+			return GL2_CONSTANTS.FLOAT_MAT4x3;
+		case 'sampler2D':
+			return GL_CONSTANTS.SAMPLER_2D;
+		case 'samplerCube':
+			return GL_CONSTANTS.SAMPLER_CUBE;
+		case 'sampler3D':
+			return GL2_CONSTANTS.SAMPLER_3D;
+		case 'sampler2DArray':
+			return GL2_CONSTANTS.SAMPLER_2D_ARRAY;
+		case 'isampler2D':
+			return GL2_CONSTANTS.INT_SAMPLER_2D;
+		case 'usampler2D':
+			return GL2_CONSTANTS.UNSIGNED_INT_SAMPLER_2D;
+		default:
+			return undefined;
+	}
+}
 
 function stripBlockComments(src: string, first: number): string {
 	let out = '';
@@ -1098,7 +1132,7 @@ function parseGlslDeclarations(
 		/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\s*\[\s*(\d+)\s*\])?\s*;/g;
 	let uMatch: RegExpExecArray | null;
 	while ((uMatch = uniformRe.exec(cleaned)) !== null) {
-		const type = GLSL_TYPE_MAP[uMatch[1]];
+		const type = glslTypeOf(uMatch[1]);
 		if (type !== undefined) {
 			const size = uMatch[3] ? Math.max(1, Number.parseInt(uMatch[3], 10)) : 1;
 			uniforms.push({
@@ -1115,7 +1149,7 @@ function parseGlslDeclarations(
 			/(?:layout\s*\(\s*location\s*=\s*(\d+)\s*\)\s*)?\b(?:attribute|in)\s+(?:(?:lowp|mediump|highp)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\s*\[\s*(\d+)\s*\])?\s*;/g;
 		let aMatch: RegExpExecArray | null;
 		while ((aMatch = attribRe.exec(cleaned)) !== null) {
-			const type = GLSL_TYPE_MAP[aMatch[2]];
+			const type = glslTypeOf(aMatch[2]);
 			if (type !== undefined) {
 				const size = aMatch[4]
 					? Math.max(1, Number.parseInt(aMatch[4], 10))

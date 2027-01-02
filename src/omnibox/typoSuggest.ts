@@ -89,40 +89,50 @@ const KNOWN_TLDS = new Set([
 	'eu',
 ]);
 
-const TLD_TYPOS: Record<string, string> = {
-	cmo: 'com',
-	ocm: 'com',
-	con: 'com',
-	cim: 'com',
-	xom: 'com',
-	vom: 'com',
-	cpm: 'com',
-	clm: 'com',
-	ckm: 'com',
-	comm: 'com',
-	coom: 'com',
-	comn: 'com',
-	omc: 'com',
-	oi: 'io',
-	ip: 'io',
-	ioo: 'io',
-	iio: 'io',
-	ogr: 'org',
-	rog: 'org',
-	orgg: 'org',
-	prg: 'org',
-	otg: 'org',
-	nte: 'net',
-	ent: 'net',
-	nett: 'net',
-	nrt: 'net',
-	vt: 'tv',
-	tvv: 'tv',
-	gfit: 'gift',
-	giift: 'gift',
-	la: 'al',
-};
-Object.setPrototypeOf(TLD_TYPOS, null);
+function fixTldTypo(tld: string): string | undefined {
+	switch (tld) {
+		case 'cmo':
+		case 'ocm':
+		case 'con':
+		case 'cim':
+		case 'xom':
+		case 'vom':
+		case 'cpm':
+		case 'clm':
+		case 'ckm':
+		case 'comm':
+		case 'coom':
+		case 'comn':
+		case 'omc':
+			return 'com';
+		case 'oi':
+		case 'ip':
+		case 'ioo':
+		case 'iio':
+			return 'io';
+		case 'ogr':
+		case 'rog':
+		case 'orgg':
+		case 'prg':
+		case 'otg':
+			return 'org';
+		case 'nte':
+		case 'ent':
+		case 'nett':
+		case 'nrt':
+			return 'net';
+		case 'vt':
+		case 'tvv':
+			return 'tv';
+		case 'gfit':
+		case 'giift':
+			return 'gift';
+		case 'la':
+			return 'al';
+		default:
+			return undefined;
+	}
+}
 
 export interface TypoSuggestion {
 	/** Suggested full URL (e.g. `https://krunk.io/`). */
@@ -350,7 +360,7 @@ function splitInput(raw: string): {
 		const segMatch = suffix.match(/^\/([a-z]{2,6})($|[/?#].*)/i);
 		if (segMatch) {
 			const seg = segMatch[1].toLowerCase();
-			if (KNOWN_TLDS.has(seg) || seg in TLD_TYPOS) {
+			if (KNOWN_TLDS.has(seg) || fixTldTypo(seg) !== undefined) {
 				rawHost = `${rawHost}.${seg}`;
 				suffix = segMatch[2] || '';
 			}
@@ -488,7 +498,7 @@ function cleanHostname(rawHost: string): {
 	const dot = h.lastIndexOf('.');
 	if (dot !== -1) {
 		const last = h.slice(dot + 1);
-		const replacement = TLD_TYPOS[last];
+		const replacement = fixTldTypo(last);
 		if (replacement) {
 			h = `${h.slice(0, dot + 1)}${replacement}`;
 			fixedTld = true;

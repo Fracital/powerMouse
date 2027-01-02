@@ -4633,37 +4633,61 @@ function isSameDocumentHashLink(
 	}
 }
 
-const LEGACY_KEY_CODES: Record<string, number> = {
-	Backspace: 8,
-	Tab: 9,
-	Enter: 13,
-	Shift: 16,
-	Control: 17,
-	Alt: 18,
-	Pause: 19,
-	CapsLock: 20,
-	Escape: 27,
-	Esc: 27,
-	' ': 32,
-	Spacebar: 32,
-	PageUp: 33,
-	PageDown: 34,
-	End: 35,
-	Home: 36,
-	ArrowLeft: 37,
-	Left: 37,
-	ArrowUp: 38,
-	Up: 38,
-	ArrowRight: 39,
-	Right: 39,
-	ArrowDown: 40,
-	Down: 40,
-	Insert: 45,
-	Delete: 46,
-	Del: 46,
-	Meta: 91,
-};
-Object.setPrototypeOf(LEGACY_KEY_CODES, null);
+function legacyKeyCodeOf(key: string): number | undefined {
+	switch (key) {
+		case 'Backspace':
+			return 8;
+		case 'Tab':
+			return 9;
+		case 'Enter':
+			return 13;
+		case 'Shift':
+			return 16;
+		case 'Control':
+			return 17;
+		case 'Alt':
+			return 18;
+		case 'Pause':
+			return 19;
+		case 'CapsLock':
+			return 20;
+		case 'Escape':
+		case 'Esc':
+			return 27;
+		case ' ':
+		case 'Spacebar':
+			return 32;
+		case 'PageUp':
+			return 33;
+		case 'PageDown':
+			return 34;
+		case 'End':
+			return 35;
+		case 'Home':
+			return 36;
+		case 'ArrowLeft':
+		case 'Left':
+			return 37;
+		case 'ArrowUp':
+		case 'Up':
+			return 38;
+		case 'ArrowRight':
+		case 'Right':
+			return 39;
+		case 'ArrowDown':
+		case 'Down':
+			return 40;
+		case 'Insert':
+			return 45;
+		case 'Delete':
+		case 'Del':
+			return 46;
+		case 'Meta':
+			return 91;
+		default:
+			return undefined;
+	}
+}
 
 function deriveLegacyKeyCode(
 	key: string | undefined,
@@ -4677,7 +4701,7 @@ function deriveLegacyKeyCode(
 			if (c >= 65 && c <= 90) return c;
 			if (c >= 48 && c <= 57) return c;
 		}
-		const legacy = LEGACY_KEY_CODES[key];
+		const legacy = legacyKeyCodeOf(key);
 		if (legacy !== undefined) {
 			return legacy;
 		}

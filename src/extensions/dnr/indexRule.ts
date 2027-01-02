@@ -492,30 +492,36 @@ export const isValidHeaderName = (name: string) => TOKEN.test(name);
 export const isValidHeaderValue = (value: string) => !/[\0\r\n]/.test(value);
 
 /** kDNRRequestHeaderAppendAllowList: the request headers append may touch, and the delimiter it joins with */
-export const REQUEST_APPEND_DELIMITERS: Record<string, string> = {
-	accept: ', ',
-	'accept-encoding': ', ',
-	'accept-language': ', ',
-	'access-control-request-headers': ', ',
-	'cache-control': ', ',
-	connection: ', ',
-	'content-language': ', ',
-	cookie: '; ',
-	forwarded: ', ',
-	'if-match': ', ',
-	'if-none-match': ', ',
-	'keep-alive': ', ',
-	range: ', ',
-	te: ', ',
-	trailer: ', ',
-	'transfer-encoding': ', ',
-	upgrade: ', ',
-	'user-agent': ' ',
-	via: ', ',
-	'want-digest': ', ',
-	'x-forwarded-for': ', ',
-};
-Object.setPrototypeOf(REQUEST_APPEND_DELIMITERS, null);
+export function requestAppendDelimiter(header: string): string | undefined {
+	switch (header) {
+		case 'cookie':
+			return '; ';
+		case 'user-agent':
+			return ' ';
+		case 'accept':
+		case 'accept-encoding':
+		case 'accept-language':
+		case 'access-control-request-headers':
+		case 'cache-control':
+		case 'connection':
+		case 'content-language':
+		case 'forwarded':
+		case 'if-match':
+		case 'if-none-match':
+		case 'keep-alive':
+		case 'range':
+		case 'te':
+		case 'trailer':
+		case 'transfer-encoding':
+		case 'upgrade':
+		case 'via':
+		case 'want-digest':
+		case 'x-forwarded-for':
+			return ', ';
+		default:
+			return undefined;
+	}
+}
 
 const isAscii = (text: string) => !/[^\0-\x7f]/.test(text);
 
@@ -686,7 +692,7 @@ function validateModifyHeaders(
 		if (
 			request &&
 			info.operation === 'append' &&
-			REQUEST_APPEND_DELIMITERS[info.header.toLowerCase()] === undefined
+			requestAppendDelimiter(info.header.toLowerCase()) === undefined
 		)
 			return 'ERROR_APPEND_INVALID_REQUEST_HEADER';
 		if (info.value !== undefined) {
