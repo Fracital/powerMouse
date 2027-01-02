@@ -16,6 +16,10 @@ import {
 	type Svc,
 } from './records';
 
+const DIGIT_LUT: string[] = Array.from({ length: 100 }, (_, i) =>
+	i < 10 ? '0' + i : '' + i,
+);
+
 /** video RTP time: 90 kHz, units a microsecond */
 const VIDEO_UNITS = 0.09;
 /**
@@ -193,7 +197,7 @@ export function videoCodec(payload: Payload): string | null {
 			)
 				return null;
 			const depth = profile === 2 ? '10' : '08';
-			return `av01.${profile}.${level < 10 ? '0' + level : '' + level}M.${depth}`;
+			return `av01.${profile}.${DIGIT_LUT[level]}M.${depth}`;
 		}
 		default:
 			return null;

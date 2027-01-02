@@ -2264,13 +2264,13 @@ function parseDateInputValue(raw: string): number {
 	return d.getTime();
 }
 
+const DIGIT_LUT: string[] = Array.from({ length: 100 }, (_, i) =>
+	i < 10 ? '0' + i : '' + i,
+);
+
 function formatDateInputValue(d: Date): string {
 	const year = String(d.getUTCFullYear()).padStart(4, '0');
-	const m = d.getUTCMonth() + 1;
-	const dom = d.getUTCDate();
-	const month = m < 10 ? '0' + m : '' + m;
-	const day = dom < 10 ? '0' + dom : '' + dom;
-	return `${year}-${month}-${day}`;
+	return `${year}-${DIGIT_LUT[d.getUTCMonth() + 1]}-${DIGIT_LUT[d.getUTCDate()]}`;
 }
 
 export class VirtualHTMLInputElement extends VirtualHTMLElement {

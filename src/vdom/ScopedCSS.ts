@@ -336,6 +336,18 @@ function isCssSpaceCode(c: number): boolean {
 	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
 }
 
+function isDefinedAt(s: string, i: number): boolean {
+	return (
+		(s.charCodeAt(i) | 32) === 100 &&
+		(s.charCodeAt(i + 1) | 32) === 101 &&
+		(s.charCodeAt(i + 2) | 32) === 102 &&
+		(s.charCodeAt(i + 3) | 32) === 105 &&
+		(s.charCodeAt(i + 4) | 32) === 110 &&
+		(s.charCodeAt(i + 5) | 32) === 101 &&
+		(s.charCodeAt(i + 6) | 32) === 100
+	);
+}
+
 function isHexDigitCode(c: number): boolean {
 	return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
 }
@@ -1621,7 +1633,7 @@ function rewriteDefinedPseudo(selectorText: string): string {
 				if (
 					j + 8 <= len &&
 					selectorText.charCodeAt(j) === 58 &&
-					selectorText.slice(j + 1, j + 8).toLowerCase() === 'defined'
+					isDefinedAt(selectorText, j + 1)
 				) {
 					let k = j + 8;
 					while (k < len && isCssSpaceCode(selectorText.charCodeAt(k))) k++;
@@ -1637,10 +1649,7 @@ function rewriteDefinedPseudo(selectorText: string): string {
 				}
 			}
 			// Match standalone `:defined`
-			if (
-				i + 8 <= len &&
-				selectorText.slice(i + 1, i + 8).toLowerCase() === 'defined'
-			) {
+			if (i + 8 <= len && isDefinedAt(selectorText, i + 1)) {
 				const nextCode = i + 8 < len ? selectorText.charCodeAt(i + 8) : 0;
 				if (!isIdentCharCode(nextCode)) {
 					parts.push(
@@ -2613,7 +2622,11 @@ function namespaceCustomPropertiesInContainerPrelude(
 		if (
 			(c | 32) === 115 &&
 			i + 6 <= len &&
-			prelude.slice(i, i + 6).toLowerCase() === 'style(' &&
+			(prelude.charCodeAt(i + 1) | 32) === 116 &&
+			(prelude.charCodeAt(i + 2) | 32) === 121 &&
+			(prelude.charCodeAt(i + 3) | 32) === 108 &&
+			(prelude.charCodeAt(i + 4) | 32) === 101 &&
+			prelude.charCodeAt(i + 5) === 40 &&
 			(i === 0 || !isIdentCharCode(prelude.charCodeAt(i - 1)))
 		) {
 			const bodyStart = i + 6;

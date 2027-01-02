@@ -68,12 +68,15 @@ function oid(dotted: string): Uint8Array {
 	}
 	return tlv(0x06, new Uint8Array(bytes));
 }
+const DIGIT_LUT: string[] = Array.from({ length: 100 }, (_, i) =>
+	i < 10 ? '0' + i : '' + i,
+);
+
 function utcTime(at: number): Uint8Array {
 	const d = new Date(at);
-	const two = (n: number) => (n < 10 ? '0' + n : '' + n);
-	const text = `${two(d.getUTCFullYear() % 100)}${two(d.getUTCMonth() + 1)}${two(
-		d.getUTCDate(),
-	)}${two(d.getUTCHours())}${two(d.getUTCMinutes())}${two(d.getUTCSeconds())}Z`;
+	const text = `${DIGIT_LUT[d.getUTCFullYear() % 100]}${DIGIT_LUT[d.getUTCMonth() + 1]}${
+		DIGIT_LUT[d.getUTCDate()]
+	}${DIGIT_LUT[d.getUTCHours()]}${DIGIT_LUT[d.getUTCMinutes()]}${DIGIT_LUT[d.getUTCSeconds()]}Z`;
 	return tlv(0x17, new TextEncoder().encode(text));
 }
 
