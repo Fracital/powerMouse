@@ -1208,7 +1208,9 @@ export function relyingPartyGuard({
 			}
 			return text;
 		};
-		const result = call([through(args[0], path, pin), ...args.slice(1)]);
+		const nextArgs = args.slice();
+		nextArgs[0] = through(args[0], path, pin);
+		const result = call(nextArgs);
 		// (the browser reads the options during the call)
 		if ((!keptValid && !keptNetwork) || !(result instanceof PagePromise))
 			return result;

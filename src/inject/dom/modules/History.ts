@@ -514,9 +514,10 @@ export default class HistoryModule extends Module<DocumentClient> {
 				if (that !== navigation || !args.length)
 					return Reflect.apply(target, that, args);
 				const key = `${args[0]}`;
-				return visibleIndex(key) >= 0
-					? Reflect.apply(target, that, [key, ...args.slice(1)])
-					: failed('Invalid key');
+				if (visibleIndex(key) < 0) return failed('Invalid key');
+				const next = args.slice();
+				next[0] = key;
+				return Reflect.apply(target, that, next);
 			},
 		);
 		// A traversal to an entry outside the run is not heard of in this

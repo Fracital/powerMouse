@@ -44,18 +44,18 @@ function patchPostArgs(args: unknown[]): unknown[] {
 	if (args.length < 2) return args;
 	const second = args[1];
 	if (typeof second === 'string') {
-		return [args[0], '*', ...args.slice(2)];
+		const next = args.slice();
+		next[1] = '*';
+		return next;
 	}
 	if (
 		second &&
 		typeof second === 'object' &&
 		'targetOrigin' in (second as Record<string, unknown>)
 	) {
-		return [
-			args[0],
-			{ ...(second as Record<string, unknown>), targetOrigin: '*' },
-			...args.slice(2),
-		];
+		const next = args.slice();
+		next[1] = { ...(second as Record<string, unknown>), targetOrigin: '*' };
+		return next;
 	}
 	return args;
 }

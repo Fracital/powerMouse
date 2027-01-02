@@ -1,19 +1,19 @@
 import { routeBinary, routeRefused, routeXHR } from '../../routeURL';
 import StompURL, { urlLike } from '../../StompURL';
-import { fastCanonicalOrigin } from '../../urlShape';
 import {
 	ABORT_HEADER,
 	BYTES_MARKER,
 	CORS_MARKER,
+	isProxyMetric,
 	JAR_MARKER,
 	OPAQUE_COPY_HEADER,
 	OPAQUE_HEADER,
 	OPAQUE_MARKER,
-	isProxyMetric,
 	RESPONSE_TYPE_HEADER,
 	siteMetrics,
 	TIMING_ONLY_MARKER,
 } from '../../transport/messages';
+import { fastCanonicalOrigin } from '../../urlShape';
 import Client from '../Client';
 import Module from '../Module';
 import { failsToParse, withStack } from '../nativeErrors';
@@ -406,11 +406,9 @@ const JAR_LEAD = `${JAR_MARKER};desc="`;
 export function jarChanges(response: Response): string[] {
 	try {
 		const headers = Reflect.apply(nativeResponseHeaders, response, []);
-		const timing = Reflect.apply(
-			nativeHeadersGet,
-			headers,
-			['server-timing'],
-		) as string | null;
+		const timing = Reflect.apply(nativeHeadersGet, headers, [
+			'server-timing',
+		]) as string | null;
 		if (timing === null) return [];
 		const at = timing.lastIndexOf(JAR_LEAD);
 		if (at === -1) return [];
@@ -497,11 +495,9 @@ function hasMetricName(value: string, mark: string): boolean {
 function hasMark(response: Response, mark: string): boolean {
 	try {
 		const headers = Reflect.apply(nativeResponseHeaders, response, []);
-		const timing = Reflect.apply(
-			nativeHeadersGet,
-			headers,
-			['server-timing'],
-		) as string | null;
+		const timing = Reflect.apply(nativeHeadersGet, headers, [
+			'server-timing',
+		]) as string | null;
 		return timing !== null && hasMetricName(timing, mark);
 	} catch (error) {
 		return false;
@@ -661,12 +657,11 @@ export default class FetchModule extends Module<Client> {
 				// a URL that does not parse: the browser's own SyntaxError, which
 				// names the URL as the page wrote it
 				const text = String(args[0]);
-				if (failsToParse(client, text))
-					return Reflect.construct(
-						target,
-						[text, ...args.slice(1)],
-						newTarget || target,
-					);
+				if (failsToParse(client, text)) {
+					const next = args.slice();
+					next[0] = text;
+					return Reflect.construct(target, next, newTarget || target);
+				}
 				const url = client.encodingParse(text, client.baseHref);
 
 				// one a worker's policy refuses fails as the browser fails it
@@ -675,16 +670,11 @@ export default class FetchModule extends Module<Client> {
 				// it: `withCredentials` is what makes the request one with
 				// credentials (cookies to another origin)
 				const resource = new StompURL(url, client.url);
-				const result = Reflect.construct(
-					target,
-					[
-						requestRefused(client, 'connect-src', url, 1, false)
-							? routeRefused(resource, true)
-							: routeBinary(resource),
-						...args.slice(1),
-					],
-					newTarget || target,
-				);
+				const next = args.slice();
+				next[0] = requestRefused(client, 'connect-src', url, 1, false)
+					? routeRefused(resource, true)
+					: routeBinary(resource);
+				const result = Reflect.construct(target, next, newTarget || target);
 
 				eventSourceURLs.set(result, url.toString());
 				reportOnly(client, url, 1);
@@ -787,7 +777,9 @@ export default class FetchModule extends Module<Client> {
 						"Failed to execute 'redirect' on 'Response': Invalid URL",
 					);
 				}
-				return Reflect.apply(target, that, [location, ...args.slice(1)]);
+				const next = args.slice();
+				next[0] = location;
+				return Reflect.apply(target, that, next);
 			},
 		);
 
@@ -954,16 +946,17 @@ export default class FetchModule extends Module<Client> {
 					request = new PageRequest(request, overrideInit);
 				}
 				if (request) {
-					url = new URL(
-						Reflect.apply(nativeRequestURL, request, []) as string,
-					);
+					url = new URL(Reflect.apply(nativeRequestURL, request, []) as string);
 					init = request;
 				} else {
 					// a URL that does not parse: the browser's own rejection, which
 					// names the URL as the page wrote it
 					const text = String(args[0]);
-					if (args.length && failsToParse(client, text))
-						return await Reflect.apply(target, that, [text, ...args.slice(1)]);
+					if (args.length && failsToParse(client, text)) {
+						const next = args.slice();
+						next[0] = text;
+						return await Reflect.apply(target, that, next);
+					}
 					url = new URL(text, client.baseHref);
 					// a URL with credentials is no request: the browser's own
 					// TypeError, which the route (it has none) would not get

@@ -699,9 +699,12 @@ export default class PermissionsModule extends Module<DocumentClient> {
 				// the browser checks the arguments first
 				if (typeof args[0] !== 'function')
 					return Reflect.apply(target, that, args);
-				run(that, args, (success, failure) =>
-					Reflect.apply(target, that, [success, failure, ...args.slice(2)]),
-				);
+				run(that, args, (success, failure) => {
+					const next = args.slice();
+					next[0] = success;
+					next[1] = failure;
+					Reflect.apply(target, that, next);
+				});
 			}),
 		});
 		// a watch's id is handed out at once: the browser's comes later
@@ -716,10 +719,10 @@ export default class PermissionsModule extends Module<DocumentClient> {
 				watches.set(id, null);
 				run(that, args, (success, failure) => {
 					if (!watches.has(id)) return;
-					watches.set(
-						id,
-						Reflect.apply(target, that, [success, failure, ...args.slice(2)]),
-					);
+					const next = args.slice();
+					next[0] = success;
+					next[1] = failure;
+					watches.set(id, Reflect.apply(target, that, next));
 				});
 				return id;
 			}),

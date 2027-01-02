@@ -119,7 +119,6 @@ const nativeRecord = {
 	oldValue: recordGetter('oldValue'),
 };
 
-
 const recordType = (record: MutationRecord): string =>
 	Reflect.apply(nativeRecord.type, record, []) as string;
 const recordTarget = (record: MutationRecord): Node =>
@@ -184,7 +183,9 @@ function inOrder<T>(entries: [MutationObserver, T][]): [MutationObserver, T][] {
 			prev = cur;
 		}
 		if (!sorted) {
-			entries.sort(([a], [b]) => states.get(a)!.created - states.get(b)!.created);
+			entries.sort(
+				([a], [b]) => states.get(a)!.created - states.get(b)!.created,
+			);
 		}
 	}
 	return entries;
@@ -867,28 +868,26 @@ export default class MutationObserverModule extends Module<DocumentClient> {
 						? Reflect.construct(target, args, newTarget)
 						: Reflect.apply(target, that, args);
 				const callback = args[0] as Function;
+				const nextArgs = args.slice();
+				nextArgs[0] = function (
+					this: MutationObserver,
+					records: MutationRecord[],
+					self: MutationObserver,
+				) {
+					const state = states.get(self);
+					if (!state) return;
+					const shaped = shapeLoose(state, visible(records));
+					if (!shaped.length) return;
+					if (!state.queue.length) {
+						Reflect.apply(state.callback, self, [shaped, self]);
+						return;
+					}
+					for (let i = 0; i < shaped.length; i++) state.queue.push(shaped[i]);
+					deliver(self);
+				};
 				const observer: MutationObserver = Reflect.construct(
 					target,
-					[
-						function (
-							this: MutationObserver,
-							records: MutationRecord[],
-							self: MutationObserver,
-						) {
-							const state = states.get(self);
-							if (!state) return;
-							const shaped = shapeLoose(state, visible(records));
-							if (!shaped.length) return;
-							if (!state.queue.length) {
-								Reflect.apply(state.callback, self, [shaped, self]);
-								return;
-							}
-							for (let i = 0; i < shaped.length; i++)
-								state.queue.push(shaped[i]);
-							deliver(self);
-						},
-						...args.slice(1),
-					],
+					nextArgs,
 					newTarget,
 				);
 				states.set(observer, {

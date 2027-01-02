@@ -1406,10 +1406,9 @@ export function obfuscateDomHooks(
 					list.add(obfTok(String(tokens[0])));
 					return;
 				}
-				const obf: string[] = [];
 				for (let i = 0; i < tokens.length; i++)
-					obf.push(obfTok(String(tokens[i])));
-				list.add(...obf);
+					tokens[i] = obfTok(String(tokens[i]));
+				list.add(...tokens);
 			},
 			remove(this: DOMTokenList, ...tokens: string[]) {
 				const list = unwrapList(this);
@@ -1417,10 +1416,9 @@ export function obfuscateDomHooks(
 					list.remove(obfTok(String(tokens[0])));
 					return;
 				}
-				const obf: string[] = [];
 				for (let i = 0; i < tokens.length; i++)
-					obf.push(obfTok(String(tokens[i])));
-				list.remove(...obf);
+					tokens[i] = obfTok(String(tokens[i]));
+				list.remove(...tokens);
 			},
 			contains(this: DOMTokenList, token: string) {
 				return unwrapList(this).contains(obfTok(String(token)));
@@ -2129,10 +2127,11 @@ export function obfuscateDomHooks(
 			(target, that, args) => {
 				const type = String(args[1] ?? '');
 				const isHtml = type === 'text/html' || type === 'application/xhtml+xml';
-				const nextArgs =
-					isHtml && typeof args[0] === 'string'
-						? [obfuscateHTMLTags(args[0], key), ...args.slice(1)]
-						: args;
+				let nextArgs = args;
+				if (isHtml && typeof args[0] === 'string') {
+					nextArgs = args.slice();
+					nextArgs[0] = obfuscateHTMLTags(args[0], key);
+				}
 				const doc = Reflect.apply(target, that, nextArgs);
 				if (isHtml || type === 'image/svg+xml') obfuscateParsedDoc(doc);
 				return doc;
@@ -2143,10 +2142,11 @@ export function obfuscateDomHooks(
 		global.Document.parseHTMLUnsafe = proxyModule.wrapFunction(
 			global.Document.parseHTMLUnsafe,
 			(target, that, args) => {
-				const nextArgs =
-					typeof args[0] === 'string'
-						? [obfuscateHTMLTags(args[0], key), ...args.slice(1)]
-						: args;
+				let nextArgs = args;
+				if (typeof args[0] === 'string') {
+					nextArgs = args.slice();
+					nextArgs[0] = obfuscateHTMLTags(args[0], key);
+				}
 				const doc = Reflect.apply(target, that, nextArgs);
 				obfuscateParsedDoc(doc);
 				return doc;
