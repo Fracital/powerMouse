@@ -1029,9 +1029,15 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			}
 			SuperKey::Computed(k) => {
 				let read = self.super_computed_read();
-				self.replace(span.start, k.span().start, format!("{head}{read}"));
+				let mut open = String::with_capacity(head.len() + read.len());
+				open.push_str(&head);
+				open.push_str(&read);
+				self.replace(span.start, k.span().start, open);
 				self.operand(k);
-				self.replace(k.span().end, span.end, format!("))){after}"));
+				let mut tail = String::with_capacity(3 + after.len());
+				tail.push_str(")))");
+				tail.push_str(&after);
+				self.replace(k.span().end, span.end, tail);
 			}
 			SuperKey::Leave => {}
 		}
@@ -2707,7 +2713,10 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 									&& self.require_shadowed == 0
 								{
 									let api = self.api();
-									self.replace(id.span.start, id.span.end, format!("{api}.require"));
+									let mut out = String::with_capacity(api.len() + 8);
+									out.push_str(api);
+									out.push_str(".require");
+									self.replace(id.span.start, id.span.end, out);
 								} else if self.options.config.passes.globals
 									&& self.options.config.passes.safe_globals
 									&& self.shapes.routes(name)
@@ -2776,7 +2785,13 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 					quote(&self.options.params.url)
 				};
 				let head = match &i.options {
-					None => format!("{}{base}, ", self.head(i.span.start, "import")),
+					None => {
+						let mut h = self.head(i.span.start, "import");
+						h.reserve(base.len() + 2);
+						h.push_str(&base);
+						h.push_str(", ");
+						h
+					}
 					// the options pick the route and the browser checks
 					// them, so the import stays the page's own, given the
 					// routed URL: the specifier first, then the options
@@ -3038,7 +3053,11 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 						self.under(true, |walker| walker.visit_expression(body));
 					} else {
 						// the body becomes a block that returns it
-						self.wrap(body.span(), format!("{{{hoisted}return "), ";}".into());
+						let mut open = String::with_capacity(8 + hoisted.len());
+						open.push('{');
+						open.push_str(&hoisted);
+						open.push_str("return ");
+						self.wrap(body.span(), open, ";}".into());
 						self.under(false, |walker| walker.visit_expression(body));
 					}
 				}
@@ -3528,7 +3547,11 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 			&& self.shapes.routes(name)
 		{
 			// `({ location } = o)`: written out, with the reference
-			let text = format!("{name}: {}", self.ref1(0, name, self.slice(it.binding.span)));
+			let ref1 = self.ref1(0, name, self.slice(it.binding.span));
+			let mut text = String::with_capacity(name.len() + 2 + ref1.len());
+			text.push_str(name);
+			text.push_str(": ");
+			text.push_str(&ref1);
 			self.replace(it.binding.span.start, it.binding.span.end, text);
 		}
 		if let Some(init) = &it.init {

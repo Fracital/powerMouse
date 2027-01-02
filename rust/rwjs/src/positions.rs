@@ -33,7 +33,7 @@
 
 use edits::{Positions, push_vlq};
 
-use crate::source::quote;
+use crate::source::push_quoted;
 
 /// the length of `text` in UTF-16 units
 pub fn utf16_len(text: &str) -> u32 {
@@ -110,7 +110,15 @@ const CALL_TAIL: &str = ");";
 
 /// what the map statement writes ahead of the map
 fn statement_head(api: &str, url: &str, key: &str) -> String {
-	format!("{api}?.pos({},{},{FUNCTION_HEAD}", quote(url), quote(key))
+	let mut out = String::with_capacity(api.len() + url.len() + key.len() + 12 + FUNCTION_HEAD.len());
+	out.push_str(api);
+	out.push_str("?.pos(\"");
+	push_quoted(&mut out, url);
+	out.push_str("\",\"");
+	push_quoted(&mut out, key);
+	out.push_str("\",");
+	out.push_str(FUNCTION_HEAD);
+	out
 }
 
 fn quoted_len(text: &str) -> usize {

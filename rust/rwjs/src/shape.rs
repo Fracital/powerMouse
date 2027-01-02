@@ -584,7 +584,25 @@ impl<'c> Shapes<'c> {
 			PropertyKey::NumericLiteral(n) => {
 				// the key as JavaScript spells the number
 				if n.value.fract() == 0.0 && n.value.abs() < 9_007_199_254_740_992.0 {
-					format!("{}", n.value as i64)
+					let v = n.value as i64;
+					let mut buf = [0u8; 20];
+					let mut i = buf.len();
+					let mut u = v.unsigned_abs();
+					if u == 0 {
+						i -= 1;
+						buf[i] = b'0';
+					} else {
+						while u > 0 {
+							i -= 1;
+							buf[i] = b'0' + (u % 10) as u8;
+							u /= 10;
+						}
+						if v < 0 {
+							i -= 1;
+							buf[i] = b'-';
+						}
+					}
+					std::str::from_utf8(&buf[i..]).unwrap().to_owned()
 				} else {
 					n.value.to_js_string()
 				}
