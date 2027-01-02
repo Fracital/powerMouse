@@ -257,6 +257,7 @@ function parseDataUrl(url: string): [string, string, string] | null {
 function fastUrlHost(url: string): string {
 	const fast = fastCanonicalHost(url);
 	if (fast !== null) return fast;
+	if (!url.includes(':')) return '';
 	try {
 		return new URL(url).hostname;
 	} catch {

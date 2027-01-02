@@ -743,17 +743,19 @@ export function hiddenMove<T>(target: Node, node: Node, callback: () => T): T {
 	}
 }
 
-const PROPERTY_ATTRIBUTES: Record<string, string> = {
-	httpEquiv: 'http-equiv',
-	htmlFor: 'for',
-	className: 'class',
-};
-
 /** the attribute a reflecting property writes */
-export const propertyAttribute = (property: string): string =>
-	Object.hasOwn(PROPERTY_ATTRIBUTES, property)
-		? PROPERTY_ATTRIBUTES[property]
-		: property.toLowerCase();
+export const propertyAttribute = (property: string): string => {
+	switch (property) {
+		case 'httpEquiv':
+			return 'http-equiv';
+		case 'htmlFor':
+			return 'for';
+		case 'className':
+			return 'class';
+		default:
+			return property.toLowerCase();
+	}
+};
 
 export default class MutationObserverModule extends Module<DocumentClient> {
 	apply() {
