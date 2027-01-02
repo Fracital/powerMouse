@@ -310,7 +310,9 @@ function clonePlain(
 	return out;
 }
 
-function cloneSourceRules(rules: Rule[]): Rule[] {
+export function cloneSourceRules(rules: Rule[]): Rule[] {
 	const fast = clonePlain(rules, 0, null);
-	return fast !== PLAIN_CLONE_FALLBACK ? (fast as Rule[]) : structuredClone(rules);
+	return fast !== PLAIN_CLONE_FALLBACK
+		? (fast as Rule[])
+		: structuredClone(rules);
 }

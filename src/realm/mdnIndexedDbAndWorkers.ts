@@ -1778,28 +1778,48 @@ export class VirtualIDBObjectStore {
 		return req;
 	}
 
+	#rangeBounds(range: VirtualIDBKeyRange | null): [number, number] {
+		const records = this.#data.records;
+		const len = records.length;
+		if (len === 0 || !range) return [0, len];
+		let lo = 0;
+		if (range.lower !== undefined) {
+			let hi = len;
+			while (lo < hi) {
+				const mid = (lo + hi) >>> 1;
+				const cmp = compareIDBKeys(records[mid].key, range.lower);
+				if (range.lowerOpen ? cmp <= 0 : cmp < 0) lo = mid + 1;
+				else hi = mid;
+			}
+		}
+		let hi = len;
+		if (range.upper !== undefined) {
+			let rlo = lo;
+			while (rlo < hi) {
+				const mid = (rlo + hi) >>> 1;
+				const cmp = compareIDBKeys(records[mid].key, range.upper);
+				if (range.upperOpen ? cmp >= 0 : cmp > 0) hi = mid;
+				else rlo = mid + 1;
+			}
+		}
+		return [lo, hi];
+	}
+
 	getAll(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
 		const range = normalizeQueryRange(query);
 		const limit = normalizeIDBCount(count);
 		const req = new VirtualIDBRequest<unknown[]>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
-			if (range && limit > 0) {
-				const records = this.#data.records;
-				const out: unknown[] = [];
-				for (let i = 0; i < records.length; i++) {
-					const r = records[i];
-					if (range.includes(r.key)) {
-						out.push(cloneValue(r.value));
-						if (out.length >= limit) break;
-					}
-				}
-				return out;
+			const [start, end] = this.#rangeBounds(range);
+			const total = end - start;
+			if (total <= 0) return [];
+			const take = limit > 0 && limit < total ? limit : total;
+			const records = this.#data.records;
+			const out = new Array<unknown>(take);
+			for (let i = 0; i < take; i++) {
+				out[i] = cloneValue(records[start + i].value);
 			}
-			const matched = range
-				? this.#data.records.filter((r) => range.includes(r.key))
-				: this.#data.records;
-			const limited = limit > 0 ? matched.slice(0, limit) : matched;
-			return limited.map((r) => cloneValue(r.value));
+			return out;
 		});
 		return req;
 	}
@@ -1809,23 +1829,16 @@ export class VirtualIDBObjectStore {
 		const limit = normalizeIDBCount(count);
 		const req = new VirtualIDBRequest<unknown[]>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
-			if (range && limit > 0) {
-				const records = this.#data.records;
-				const out: unknown[] = [];
-				for (let i = 0; i < records.length; i++) {
-					const r = records[i];
-					if (range.includes(r.key)) {
-						out.push(cloneValue(r.key));
-						if (out.length >= limit) break;
-					}
-				}
-				return out;
+			const [start, end] = this.#rangeBounds(range);
+			const total = end - start;
+			if (total <= 0) return [];
+			const take = limit > 0 && limit < total ? limit : total;
+			const records = this.#data.records;
+			const out = new Array<unknown>(take);
+			for (let i = 0; i < take; i++) {
+				out[i] = cloneValue(records[start + i].key);
 			}
-			const matched = range
-				? this.#data.records.filter((r) => range.includes(r.key))
-				: this.#data.records;
-			const limited = limit > 0 ? matched.slice(0, limit) : matched;
-			return limited.map((r) => cloneValue(r.key));
+			return out;
 		});
 		return req;
 	}
@@ -1884,10 +1897,10 @@ export class VirtualIDBObjectStore {
 		}
 		const req = new VirtualIDBRequest<undefined>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
+			const [start, end] = this.#rangeBounds(range);
+			if (end <= start) return undefined;
 			this.transaction._ensureStoreSnapshot(this.#data.name);
-			this.#data.records = this.#data.records.filter(
-				(r) => !range.includes(r.key),
-			);
+			this.#data.records.splice(start, end - start);
 			return undefined;
 		});
 		return req;
@@ -1909,12 +1922,8 @@ export class VirtualIDBObjectStore {
 		const req = new VirtualIDBRequest<number>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
 			if (!range) return this.#data.records.length;
-			const records = this.#data.records;
-			let total = 0;
-			for (let i = 0; i < records.length; i++) {
-				if (range.includes(records[i].key)) total++;
-			}
-			return total;
+			const [start, end] = this.#rangeBounds(range);
+			return end > start ? end - start : 0;
 		});
 		return req;
 	}

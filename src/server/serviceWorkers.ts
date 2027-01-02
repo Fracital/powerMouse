@@ -29,7 +29,6 @@ import type {
 	WorkerType,
 } from '../serviceWorkerTypes';
 import { openStoreDB } from '../storeDB';
-import { fastPathnameOf } from '../urlShape';
 import { receiveBody, sendBody } from '../transport/bodyPort';
 import {
 	postToPort,
@@ -38,7 +37,7 @@ import {
 	SW_RPC,
 } from '../transport/messages';
 import { RpcHelper } from '../transport/rpc';
-import { fastCanonicalOrigin } from '../urlShape';
+import { fastCanonicalOrigin, fastPathnameOf } from '../urlShape';
 import { browserMajor } from './clientHints';
 import { workerPolicies } from './contentPolicies';
 import type { JarCookie } from './Cookies';
@@ -617,11 +616,20 @@ export class ServiceWorkers {
 				),
 			);
 			const db = await this.#open();
-			for (const id of [...this.#controlled.keys()])
+			let stale: string[] | null = null;
+			for (const id of this.#controlled.keys()) {
 				if (!live.has(id)) {
+					if (stale === null) stale = [id];
+					else stale.push(id);
+				}
+			}
+			if (stale !== null) {
+				for (let i = 0; i < stale.length; i++) {
+					const id = stale[i];
 					this.#controlled.delete(id);
 					await db.delete('controlled', id);
 				}
+			}
 		})();
 		const clear = () => {
 			if (this.#pruning === pending) this.#pruning = undefined;
