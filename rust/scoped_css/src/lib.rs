@@ -28200,4 +28200,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4177_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4177_4177;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4177:focus { outline-offset: 2px; border-color: var(--bd-4177, teal); }",
+            "@media (prefers-reduced-motion: no-preference) { .b4177 { background: url(\"https://cdn.example/4177.avif\"); } }",
+            "@keyframes kf4177 { from { opacity: 0.3; } to { opacity: 1; } }",
+            "@layer theme { .c4177::marker { content: \"\\05c0\\2b50\"; } }",
+            "/* unclosed comment 4177",
+            ".eof4177 { background: url('eof4177",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4177-{i} {{ gap: 0.75rem;")
+            } else {
+                format!("{r1} {r2} .w4177-{i} {{ overflow-x: auto; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
