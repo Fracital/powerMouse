@@ -106,13 +106,13 @@ pub fn strip_comments(css: &str) -> std::borrow::Cow<'_, str> {
             }
             let mut end = i + 2;
             let mut found = false;
-            while end + 1 < len {
-                if bytes[end] == b'*' && bytes[end + 1] == b'/' {
-                    i = end + 2;
+            while let Some(star) = find_byte(bytes, end, b'*') {
+                if star + 1 < len && bytes[star + 1] == b'/' {
+                    i = star + 2;
                     found = true;
                     break;
                 }
-                end += 1;
+                end = star + 1;
             }
             if !found {
                 i = len;
