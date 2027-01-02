@@ -1012,6 +1012,18 @@ export class BridgeTransitionEvent extends VirtualEvent {
 }
 
 function normalizeDataTransferFormat(format: string): string {
+	switch (format) {
+		case 'text':
+		case 'text/plain':
+			return 'text/plain';
+		case 'url':
+		case 'text/uri-list':
+			return 'text/uri-list';
+		case 'text/html':
+		case 'application/json':
+		case 'files':
+			return format;
+	}
 	const lower = String(format).trim().toLowerCase();
 	if (lower === 'text') return 'text/plain';
 	if (lower === 'url') return 'text/uri-list';

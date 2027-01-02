@@ -122,22 +122,39 @@ function normalizeServerUrl(url: string): string {
 	return (end === trimmed.length ? trimmed : trimmed.slice(0, end)) || '/vault';
 }
 
-const SIMPLE_HOST_RE = /^(?:https?:\/\/)?([a-z0-9.-]+)(?:\/|$)/;
-
 function extractHost(urlOrHost: string): string {
 	const raw = urlOrHost.trim().toLowerCase();
 	if (!raw) return '';
-	const match = SIMPLE_HOST_RE.exec(raw);
-	if (match) {
-		const host = match[1];
-		const dot = host.lastIndexOf('.');
-		if (
-			dot > 0 &&
-			host.charCodeAt(dot + 1) >= 97 &&
-			host.charCodeAt(0) !== 46 &&
-			host.indexOf('..') === -1
-		)
-			return host;
+	let start = 0;
+	if (raw.charCodeAt(0) === 104 && raw.startsWith('http')) {
+		if (raw.startsWith('https://')) start = 8;
+		else if (raw.startsWith('http://')) start = 7;
+	}
+	let i = start;
+	let dot = -1;
+	let prevDot = false;
+	const len = raw.length;
+	let ok = true;
+	while (i < len) {
+		const c = raw.charCodeAt(i);
+		if (c === 47) break;
+		if (c === 46) {
+			if (i === start || prevDot) {
+				ok = false;
+				break;
+			}
+			dot = i;
+			prevDot = true;
+		} else if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45) {
+			prevDot = false;
+		} else {
+			ok = false;
+			break;
+		}
+		i++;
+	}
+	if (ok && dot > start && dot + 1 < i && raw.charCodeAt(dot + 1) >= 97) {
+		return start === 0 && i === len ? raw : raw.slice(start, i);
 	}
 	try {
 		const parsed = raw.includes('://')
