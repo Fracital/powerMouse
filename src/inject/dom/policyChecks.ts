@@ -11,7 +11,7 @@
 // client's members are what is left in the bundle: each says what it does
 // when the part cannot be had (it refuses, or a report is lost).
 import {
-	BLOB_COPY_SET,
+	isBlobCopyDirective,
 	governing,
 	governsWorkerRequests,
 	trustedTypesRequired,
@@ -957,7 +957,7 @@ export const policyChecks = {
 			return null;
 		}
 		if (url.protocol === 'data:') return url.href;
-		if (url.protocol === 'blob:' && !BLOB_COPY_SET.has(directive))
+		if (url.protocol === 'blob:' && !isBlobCopyDirective(directive))
 			return proxyBlobURL(url.href);
 		const blocked =
 			url.protocol === 'blob:'

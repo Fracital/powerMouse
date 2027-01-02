@@ -202,7 +202,7 @@ function sourceMatchesFacts(source: string, f: UrlFacts): boolean {
 	}
 	if (c0 === 39) {
 		// 'self' (case-insensitive)
-		if (len === 6 && source.toLowerCase() === "'self'") {
+		if (len === 6 && (source === "'self'" || source.toLowerCase() === "'self'")) {
 			if (f.selfOrigin === 'null') return false;
 			// the page's own host and port by WebSocket too (CSP3 §6.7.2.6)
 			if (

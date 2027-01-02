@@ -81,7 +81,23 @@ const NETWORK = [
 	'priority',
 ];
 
-const NETWORK_SET = new Set(NETWORK);
+function isNetworkHeader(name: string): boolean {
+	switch (name) {
+		case 'sec-fetch-site':
+		case 'sec-fetch-mode':
+		case 'sec-fetch-user':
+		case 'sec-fetch-dest':
+		case 'sec-fetch-storage-access':
+		case 'referer':
+		case 'accept-encoding':
+		case 'accept-language':
+		case 'cookie':
+		case 'priority':
+			return true;
+		default:
+			return false;
+	}
+}
 
 // a CORS preflight, which the network stack builds whole (measured, Chrome
 // 152 to 157): no client hints, no cache fields, Sec-Fetch-Mode before
@@ -301,7 +317,7 @@ export function chromeOrderedHeaders(
 		// anything else, before the network stack's fields
 		if (fields.size > 0) {
 			for (const name of fields.keys())
-				if (!NETWORK_SET.has(name)) takeHeader(fields, out, name);
+				if (!isNetworkHeader(name)) takeHeader(fields, out, name);
 		}
 	} else {
 		// Blink sets Origin in its map for a CORS load an element starts (a
@@ -321,7 +337,7 @@ export function chromeOrderedHeaders(
 			if (hint) hasHint = true;
 			if (
 				isOwn(own, name) ||
-				(!NETWORK_SET.has(name) &&
+				(!isNetworkHeader(name) &&
 					name !== 'origin' &&
 					name !== 'accept' &&
 					name !== 'user-agent' &&

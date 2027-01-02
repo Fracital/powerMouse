@@ -246,7 +246,11 @@ export function governing(
 		if (effective === 'worker-src') {
 			for (let j = 0; j < sources.length; j++) {
 				const source = sources[j];
-				if (source.length === 16 && source.toLowerCase() === "'strict-dynamic'")
+				if (
+					source.length === 16 &&
+					(source === "'strict-dynamic'" ||
+						source.toLowerCase() === "'strict-dynamic'")
+				)
 					return null;
 			}
 		}
@@ -267,7 +271,15 @@ export const BLOB_COPIES = [
 	'connect-src',
 ];
 
-export const BLOB_COPY_SET: ReadonlySet<string> = new Set(BLOB_COPIES);
+export const isBlobCopyDirective = (directive: string): boolean =>
+	directive === 'object-src' ||
+	directive === 'font-src' ||
+	directive === 'img-src' ||
+	directive === 'media-src' ||
+	directive === 'style-src' ||
+	directive === 'script-src' ||
+	directive === 'worker-src' ||
+	directive === 'connect-src';
 
 /** the schemes whose URLs name no host: the browser judges their sources as written */
 export const LOCAL = /^(data|blob|filesystem|mediastream):$/i;
@@ -335,7 +347,7 @@ export function browserSources(
 	// which no worker sees): the browser lets them through wherever the page
 	// lets any load through, and the inject refuses the page's own blob:
 	// loads that its policy refuses
-	const mayAddBlob = directive !== undefined && BLOB_COPY_SET.has(directive);
+	const mayAddBlob = directive !== undefined && isBlobCopyDirective(directive);
 	let addBlob = false;
 	for (let i = 0; i < sources.length; i++) {
 		const lower = sources[i].toLowerCase();
@@ -430,7 +442,11 @@ export function browserPolicy(
 		if (!sources) continue;
 		// (one that allows nothing is the browser's as written: it refuses
 		// the proxy's own URLs too, and its <base> or form with them)
-		const none = sources.every((source) => source.toLowerCase() === "'none'");
+		const none = sources.every(
+			(source) =>
+				source.length === 6 &&
+				(source === "'none'" || source.toLowerCase() === "'none'"),
+		);
 		// but for a report-only form-action, whose refusal the inject reports
 		// once, as natively (src/inject/dom/modules/NavigationHint.ts): the
 		// browser's copy refused the form's route three times over, and
@@ -489,7 +505,11 @@ export function trustedTypesRequired(
 		if (
 			policy.directives
 				.get('require-trusted-types-for')
-				?.some((source) => source.toLowerCase() === "'script'")
+				?.some(
+					(source) =>
+						source.length === 8 &&
+						(source === "'script'" || source.toLowerCase() === "'script'"),
+				)
 		) {
 			if (policy.disposition === 'enforce') return 'enforce';
 			found = 'report';
@@ -915,7 +935,9 @@ export function browserEvaluates(texts: string[]): boolean {
 				governed !== null &&
 				!governed.sources.some(
 					(source) =>
-						source.length === 13 && source.toLowerCase() === "'unsafe-eval'",
+						source.length === 13 &&
+						(source === "'unsafe-eval'" ||
+							source.toLowerCase() === "'unsafe-eval'"),
 				)
 			);
 		}),

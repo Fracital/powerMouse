@@ -23,7 +23,6 @@ import {
 	policyNonce,
 	REFUSED_URL,
 	scriptFacts,
-	WORKER_DIRECTIVES,
 	type HopPolicy,
 	type Policy,
 	type ScriptFacts,
@@ -792,14 +791,12 @@ const rendererHas = new Set<string>();
  * own is not the HTTP cache's to answer (the browser's own, for what its
  * memory cache holds, are dropped before)
  */
-const OWN_CONDITIONALS = [
-	'if-none-match',
-	'if-modified-since',
-	'if-match',
-	'if-unmodified-since',
-	'if-range',
-];
-const OWN_COND_SET = new Set(OWN_CONDITIONALS);
+const isOwnConditional = (name: string): boolean =>
+	name === 'if-none-match' ||
+	name === 'if-modified-since' ||
+	name === 'if-match' ||
+	name === 'if-unmodified-since' ||
+	name === 'if-range';
 let fpSeededSet: Set<string> | null = null;
 function evictMapBatch<K, V>(map: Map<K, V>, cap: number): void {
 	const count = Math.max(1, cap >> 3);
@@ -3539,7 +3536,7 @@ function genericForward(
 		if (!navigation && (!context?.internal || granted !== null)) {
 			const directive = directiveOf(destination);
 			const isWorkerDir =
-				directive !== null && WORKER_DIRECTIVE_SET.has(directive);
+				directive !== null && isWorkerDirective(directive);
 			// (a blob: worker is known by its creator once one of its
 			// requests was looked up)
 			if (
@@ -4700,7 +4697,7 @@ function genericForward(
 				name.charCodeAt(0) === 105 &&
 				name.charCodeAt(1) === 102 &&
 				name.charCodeAt(2) === 45 &&
-				OWN_COND_SET.has(name)
+				isOwnConditional(name)
 			) {
 				hasOwnConditional = true;
 				break;
@@ -7286,7 +7283,22 @@ const actedOn = (name: string): boolean => {
 	return true;
 };
 /** the worker's own Server-Timing marks, which the inject reads */
-const WORKER_DIRECTIVE_SET = new Set(WORKER_DIRECTIVES);
+function isWorkerDirective(directive: string): boolean {
+	switch (directive) {
+		case 'connect-src':
+		case 'img-src':
+		case 'font-src':
+		case 'media-src':
+		case 'object-src':
+		case 'worker-src':
+		case 'manifest-src':
+		case 'script-src-elem':
+		case 'style-src-elem':
+			return true;
+		default:
+			return false;
+	}
+}
 const isOwnMark = (metric: string): boolean =>
 	metric === TAO_MARKER || metric === OPAQUE_MARKER || metric === AWAY_MARKER;
 
