@@ -117,6 +117,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 		const upgradedImage = (routed: string, page: string): string => {
 			// (a kind with its marks, src/memoryMark.ts and src/sri.ts)
 			if (!/\/binary(?:;[^/]*)?\//.test(routed)) return page;
+			if (!page || page.indexOf(':') === -1) return page;
 			try {
 				const verdict = client
 					.getModule(MixedContentModule)

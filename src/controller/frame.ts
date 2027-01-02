@@ -300,15 +300,18 @@ else if (window === window.parent) {
 					// the site pool: the slots' origins, which frame one another's
 					// documents (a frame of another site in a page), as the proxy
 					// origin's and the host's do
-					const slots = (init.sitePool ? init.sitePool.origins : [])
-						.map((origin) => {
-							try {
-								return new URL(origin).origin;
-							} catch (error) {
-								return '';
-							}
-						})
-						.filter((origin) => origin && origin !== location.origin);
+					const slots: string[] = [];
+					const rawOrigins = init.sitePool ? init.sitePool.origins : [];
+					for (let i = 0; i < rawOrigins.length; i++) {
+						const raw = rawOrigins[i];
+						if (!raw || raw.indexOf(':') === -1) continue;
+						try {
+							const origin = new URL(raw).origin;
+							if (origin && origin !== location.origin) slots.push(origin);
+						} catch (error) {
+							// skip invalid pool origin
+						}
+					}
 					// the descriptor goes to the controller as it is: it hosts the
 					// transport in its worker (or in this frame, `host: 'page'`)
 					const controllerOptions: ConstructorParameters<

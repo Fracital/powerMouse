@@ -273,7 +273,8 @@ export default class VisitedModule extends Module<DocumentClient> {
 					} else {
 						if (!push || !Reflect.apply(hashChange, event, [])) return;
 						const page = unrouteURL(client, routed);
-						if (page === null || page === routed) return;
+						if (page === null || page === routed || page.indexOf(':') === -1)
+							return;
 						real = new URL(page);
 					}
 				} catch (error) {

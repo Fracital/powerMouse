@@ -224,6 +224,7 @@ export default class FramingModule extends Module<DocumentClient> {
 							}
 							return '';
 						}
+						if (referrer.indexOf(':') === -1) return '';
 						const url = new URL(referrer);
 						const p = url.protocol;
 						if (

@@ -570,10 +570,18 @@ export default class ResourceTimingModule extends Module<Client> {
 				} catch (error) {
 					// this entry alone
 				}
-				const urls =
-					pending.length === 1
-						? [routedName(pending[0])]
-						: [...new Set(pending.map(routedName))];
+				let urls: string[];
+				if (pending.length === 1) {
+					urls = [routedName(pending[0])];
+				} else if (pending.length <= 16) {
+					urls = [];
+					for (let i = 0; i < pending.length; i++) {
+						const name = routedName(pending[i]);
+						if (!urls.includes(name)) urls.push(name);
+					}
+				} else {
+					urls = [...new Set(pending.map(routedName))];
+				}
 				try {
 					const answer = this.askKeptLoads(urls);
 					if (Array.isArray(answer))
