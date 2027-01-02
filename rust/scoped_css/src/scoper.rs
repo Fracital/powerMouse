@@ -405,8 +405,8 @@ fn resolve_color_scheme_dual_depth(
             if depth == 0 {
                 if let Some(comma_idx) = comma {
                     let fb_raw = &value[comma_idx + 1..j];
-                    let lead_ws = fb_raw.len() - fb_raw.trim_start().len();
-                    let fb_trimmed = fb_raw[lead_ws..].trim_end();
+                    let lead_ws = fb_raw.len() - fb_raw.trim_ascii_start().len();
+                    let fb_trimmed = fb_raw[lead_ws..].trim_ascii_end();
                     let fb_start = comma_idx + 1 + lead_ws;
                     let fb_end = fb_start + fb_trimmed.len();
                     let (sub_dual, sub_rewritten) =

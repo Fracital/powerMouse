@@ -98,7 +98,7 @@ fn is_classic_executable_script(script: &Handle) -> bool {
     let Some(raw_type) = attr_of(script, "type") else {
         return true;
     };
-    let t = raw_type.split(';').next().unwrap_or("").trim();
+    let t = raw_type.split(';').next().unwrap_or("").trim_ascii();
     match t.len() {
         0 => true,
         12 => t.eq_ignore_ascii_case("text/jscript"),
@@ -559,7 +559,7 @@ fn collect_matching_nodes(
     all: bool,
 ) -> Vec<u32> {
     let mut out = Vec::new();
-    let trimmed = selector.trim();
+    let trimmed = selector.trim_ascii();
     if trimmed.is_empty() {
         return out;
     }
@@ -581,7 +581,7 @@ fn collect_matching_nodes(
 
 fn node_matches_selector_list(node: &Handle, selector_list: &str) -> bool {
     for part in selector_list.split(',') {
-        let sel = part.trim();
+        let sel = part.trim_ascii();
         if sel.is_empty() {
             continue;
         }

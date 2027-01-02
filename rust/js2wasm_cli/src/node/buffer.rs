@@ -137,7 +137,7 @@ const B64URL_LUT: [u8; 256] = {
 
 #[inline]
 fn hex_byte_len(s: &str) -> usize {
-	let t = s.trim().as_bytes();
+	let t = s.trim_ascii().as_bytes();
 	if t.len() % 2 != 0 {
 		return 0;
 	}
@@ -150,7 +150,7 @@ fn hex_byte_len(s: &str) -> usize {
 
 #[inline]
 fn base64_byte_len(s: &str) -> usize {
-	let t = s.trim().as_bytes();
+	let t = s.trim_ascii().as_bytes();
 	if t.is_empty() || t.len() % 4 != 0 {
 		return 0;
 	}
@@ -176,7 +176,10 @@ fn base64_byte_len(s: &str) -> usize {
 
 #[inline]
 fn base64url_byte_len(s: &str) -> usize {
-	let t = s.trim().trim_end_matches('=').as_bytes();
+	let mut t = s.trim_ascii().as_bytes();
+	while t.last() == Some(&b'=') {
+		t = &t[..t.len() - 1];
+	}
 	if t.is_empty() {
 		return 0;
 	}

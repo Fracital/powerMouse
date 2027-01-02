@@ -502,18 +502,33 @@ fn contains_ci_10(hay: &[u8], needle_lower: &[u8; 10]) -> bool {
 }
 
 fn is_supported_picture_type(mime: &str) -> bool {
-    let t = mime.split_once(';').map_or(mime, |(head, _)| head).trim();
-    match t.len() {
-        0 => true,
-        9 => t.eq_ignore_ascii_case("image/png") || t.eq_ignore_ascii_case("image/jpg") || t.eq_ignore_ascii_case("image/gif") || t.eq_ignore_ascii_case("image/bmp"),
-        10 => {
-            t.eq_ignore_ascii_case("image/avif")
-                || t.eq_ignore_ascii_case("image/webp")
-                || t.eq_ignore_ascii_case("image/apng")
-                || t.eq_ignore_ascii_case("image/jpeg")
+    let t = mime
+        .split_once(';')
+        .map_or(mime, |(head, _)| head)
+        .trim_ascii()
+        .as_bytes();
+    if t.is_empty() {
+        return true;
+    }
+    if t.len() < 9 || !t[..6].eq_ignore_ascii_case(b"image/") {
+        return false;
+    }
+    let sub = &t[6..];
+    match sub.len() {
+        3 => {
+            sub.eq_ignore_ascii_case(b"png")
+                || sub.eq_ignore_ascii_case(b"jpg")
+                || sub.eq_ignore_ascii_case(b"gif")
+                || sub.eq_ignore_ascii_case(b"bmp")
         }
-        12 => t.eq_ignore_ascii_case("image/x-icon"),
-        13 => t.eq_ignore_ascii_case("image/svg+xml"),
+        4 => {
+            sub.eq_ignore_ascii_case(b"avif")
+                || sub.eq_ignore_ascii_case(b"webp")
+                || sub.eq_ignore_ascii_case(b"apng")
+                || sub.eq_ignore_ascii_case(b"jpeg")
+        }
+        6 => sub.eq_ignore_ascii_case(b"x-icon"),
+        7 => sub.eq_ignore_ascii_case(b"svg+xml"),
         _ => false,
     }
 }
