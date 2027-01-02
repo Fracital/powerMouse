@@ -17,6 +17,24 @@ use oxc::span::{GetSpan, SourceType, Span};
 
 use crate::json::push_json_str;
 
+#[inline]
+fn push_u32(out: &mut String, mut n: u32) {
+	let mut buf = [0u8; 10];
+	let mut pos = 10usize;
+	if n == 0 {
+		pos -= 1;
+		buf[pos] = b'0';
+	} else {
+		while n > 0 {
+			pos -= 1;
+			buf[pos] = b'0' + (n % 10) as u8;
+			n /= 10;
+		}
+	}
+	// SAFETY: buf[pos..10] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..10]) });
+}
+
 #[path = "compiler_w3.rs"]
 pub(crate) mod compiler_w3;
 #[path = "async_gen.rs"]
@@ -1375,7 +1393,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			if shadows_local {
 				let id = self.next_coro_rename_id;
 				self.next_coro_rename_id += 1;
-				let hidden = format!("\x01c{}_{}", id, name);
+				let mut hidden = String::with_capacity(name.len() + 14);
+				hidden.push_str("\x01c");
+				push_u32(&mut hidden, id);
+				hidden.push('_');
+				hidden.push_str(name);
 				self.ensure_slot(plan_idx, &hidden);
 				renames.push((name.clone(), hidden.clone()));
 				self.cur_coro_renames
@@ -1405,7 +1427,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			let id = self.next_coro_rename_id;
 			self.next_coro_rename_id += 1;
-			let hidden = format!("\x01c{}_{}", id, name);
+			let mut hidden = String::with_capacity(name.len() + 14);
+			hidden.push_str("\x01c");
+			push_u32(&mut hidden, id);
+			hidden.push('_');
+			hidden.push_str(name);
 			self.ensure_slot(plan_idx, &hidden);
 			renames.push((name.clone(), hidden.clone()));
 			self.cur_coro_renames.push((plan_idx, name.clone(), hidden));
@@ -2372,7 +2398,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Statement::WithStatement(w) => {
 				self.collect_expr(&w.object, plan_idx, None);
-				let wname = format!("\x01with_{}", w.span.start);
+				let mut wname = String::with_capacity(16);
+				wname.push_str("\x01with_");
+				push_u32(&mut wname, w.span.start);
 				self.ensure_slot(plan_idx, &wname);
 				self.plans[plan_idx]
 					.captured_by_child
@@ -2733,7 +2761,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			self.collect_expr(&heritage.expression, plan_idx, None);
 		}
 		let super_slot_name = if cls.heritage.is_some() {
-			let sname = format!("\x01super_{}", cls.span.start);
+			let mut sname = String::with_capacity(17);
+			sname.push_str("\x01super_");
+			push_u32(&mut sname, cls.span.start);
 			self.ensure_slot(plan_idx, &sname);
 			self.plans[plan_idx]
 				.captured_by_child
@@ -2813,7 +2843,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					} else {
 						match &m.key {
 							PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
-							PropertyKey::PrivateIdentifier(id) => format!("#{}", id.name.as_str()),
+							PropertyKey::PrivateIdentifier(id) => {
+								let s = id.name.as_str();
+								let mut out = String::with_capacity(s.len() + 1);
+								out.push('#');
+								out.push_str(s);
+								out
+							}
 							_ => "<method>".to_owned(),
 						}
 					};
@@ -2910,11 +2946,19 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		while let Some(s_id) = scope {
 			let ps = &self.private_scopes[s_id];
 			if ps.names.contains(name) {
-				return format!("\x01#{}#{}", s_id, name);
+				let mut out = String::with_capacity(name.len() + 14);
+				out.push_str("\x01#");
+				push_u32(&mut out, s_id as u32);
+				out.push('#');
+				out.push_str(name);
+				return out;
 			}
 			scope = ps.parent;
 		}
-		format!("\x01#{}", name)
+		let mut out = String::with_capacity(name.len() + 2);
+		out.push_str("\x01#");
+		out.push_str(name);
+		out
 	}
 
 	fn resolve_lex_only(&self, mut cur_lex: Option<usize>, name: &str) -> Option<(u32, u32)> {
@@ -14446,7 +14490,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				let l_wobj = ctx.cb.add_local(T_I64);
 				self.emit_expr(&w.object, ctx)?;
 				ctx.cb.local_set(l_wobj);
-				let wname = format!("\x01with_{}", w.span.start);
+				let mut wname = String::with_capacity(16);
+				wname.push_str("\x01with_");
+				push_u32(&mut wname, w.span.start);
 				if let Some((depth, slot)) =
 					self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, &wname)
 				{
@@ -17441,7 +17487,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			self.emit_expr(&heritage.expression, ctx)?;
 			ctx.cb.local_set(l_s);
 
-			let sname = format!("\x01super_{}", cls.span.start);
+			let mut sname = String::with_capacity(17);
+			sname.push_str("\x01super_");
+			push_u32(&mut sname, cls.span.start);
 			if let Some((depth, slot)) =
 				self.resolve_var_in_ctx(ctx.plan_idx, ctx.cur_lex_scope, &sname)
 			{

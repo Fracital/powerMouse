@@ -71,7 +71,21 @@ fn key_char(mut a: u32, mut b: u32, c: char) -> (u32, u32) {
 
 /// the key the two hashes make: 42 bits in nine base-36 digits
 fn key_text(a: u32, b: u32) -> String {
-	format!("{:0>7}{:0>2}", base36(a), base36(b % 1296))
+	const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+	let mut buf = [b'0'; 9];
+	let mut x = a;
+	for i in (0..7).rev() {
+		buf[i] = DIGITS[(x % 36) as usize];
+		x /= 36;
+		if x == 0 {
+			break;
+		}
+	}
+	let y = b % 1296;
+	buf[7] = DIGITS[(y / 36) as usize];
+	buf[8] = DIGITS[(y % 36) as usize];
+	// SAFETY: DIGITS contains only ASCII bytes.
+	unsafe { String::from_utf8_unchecked(buf.to_vec()) }
 }
 
 /// one code unit `c` into the key's two hashes
@@ -149,9 +163,18 @@ pub fn holder_statement_into(out: &mut String, api: &str, key: &str, text: &str)
 			present[byte as usize] = true;
 		}
 	}
-	let mut subs: Vec<char> =
-		STAND_INS.iter().filter(|code| !present[**code as usize]).take(CARRIED.len()).map(|code| *code as char).collect();
-	if subs.len() < CARRIED.len() {
+	let mut subs = ['\0'; CARRIED.len()];
+	let mut count = 0usize;
+	for &code in &STAND_INS {
+		if !present[code as usize] {
+			subs[count] = code as char;
+			count += 1;
+			if count == CARRIED.len() {
+				break;
+			}
+		}
+	}
+	if count < CARRIED.len() {
 		// (the private use characters the text holds are looked for only here)
 		let mut held = vec![false; (PRIVATE_USE.end() - PRIVATE_USE.start() + 1) as usize];
 		for c in text.chars() {
@@ -159,16 +182,21 @@ pub fn holder_statement_into(out: &mut String, api: &str, key: &str, text: &str)
 				held[(u32::from(c) - PRIVATE_USE.start()) as usize] = true;
 			}
 		}
-		subs.extend(
-			PRIVATE_USE
-				.filter(|code| !held[(code - PRIVATE_USE.start()) as usize])
-				.take(CARRIED.len() - subs.len())
-				.filter_map(char::from_u32),
-		);
+		for code in PRIVATE_USE {
+			if !held[(code - PRIVATE_USE.start()) as usize] {
+				if let Some(ch) = char::from_u32(code) {
+					subs[count] = ch;
+					count += 1;
+					if count == CARRIED.len() {
+						break;
+					}
+				}
+			}
+		}
 	}
-	let Ok(subs) = subs.try_into() else {
+	if count < CARRIED.len() {
 		return false;
-	};
+	}
 	holder_with(out, api, key, text, subs);
 	true
 }

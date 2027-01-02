@@ -669,7 +669,10 @@ pub unsafe extern "C" fn js2wasm_session_pump(sess: *mut Session, max_microtasks
 }
 
 fn format_node_error(name: &str, message: &str, filename: &str) -> String {
-	if message.contains(&format!("{name}:")) {
+	let mb = message.as_bytes();
+	let nb = name.as_bytes();
+	let nlen = nb.len();
+	if mb.len() > nlen && (0..mb.len() - nlen).any(|i| mb[i + nlen] == b':' && &mb[i..i + nlen] == nb) {
 		return message.to_owned();
 	}
 	format!("Uncaught {name}: {message}\n    at {filename}:1:1")

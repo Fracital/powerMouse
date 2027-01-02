@@ -862,7 +862,26 @@ impl<'s> LiftCtx<'s> {
 		parent_lexical_scope: usize,
 		_parent_active_lifted: Option<usize>,
 	) -> (String, String) {
-		let fn_id = format!("{}#fn{}", self.script_id, self.fn_seq);
+		let mut fn_id = String::with_capacity(self.script_id.len() + 14);
+		fn_id.push_str(&self.script_id);
+		fn_id.push_str("#fn");
+		{
+			let mut buf = [0u8; 20];
+			let mut pos = 20usize;
+			let mut n = self.fn_seq;
+			if n == 0 {
+				pos -= 1;
+				buf[pos] = b'0';
+			} else {
+				while n > 0 {
+					pos -= 1;
+					buf[pos] = b'0' + (n % 10) as u8;
+					n /= 10;
+				}
+			}
+			// SAFETY: buf[pos..20] contains only ASCII digits.
+			fn_id.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
+		}
 		self.fn_seq += 1;
 		self.fn_ids.push(fn_id.clone());
 
