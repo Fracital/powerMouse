@@ -527,23 +527,29 @@ export class VideoSender {
 	 * the smallest first (WebRTC's limit by resolution, measured above)
 	 */
 	#sendable(): Layer[] {
-		if (this.#layers.length === 1)
-			return this.#layers.filter((layer) => layer.limits.active);
+		const layers = this.#layers;
+		if (layers.length === 1) {
+			return layers[0].limits.active ? [layers[0]] : [];
+		}
 		// VP9 and AV1 have no simulcast without a mode: Chrome sends the
 		// first encoding alone (VP9's as spatial layers in one stream,
 		// measured)
 		if (this.#unmoded() && /^(vp09|av01)/.test(this.#codec ?? ''))
-			return this.#layers[0].limits.active ? [this.#layers[0]] : [];
+			return layers[0].limits.active ? [layers[0]] : [];
 		// what the peer takes: the layers it named, or the first alone
 		if (this.#accepted !== null) {
 			const accepted = this.#accepted;
-			if (!accepted.length)
-				return this.#layers[0].limits.active ? [this.#layers[0]] : [];
-			const taken = this.#layers.filter((layer) =>
-				accepted.includes(layer.limits.rid),
-			);
-			if (taken.length < this.#layers.length)
-				return taken.filter((layer) => layer.limits.active);
+			if (!accepted.length) return layers[0].limits.active ? [layers[0]] : [];
+			let matched = 0;
+			const active: Layer[] = [];
+			for (let i = 0; i < layers.length; i++) {
+				const layer = layers[i];
+				if (accepted.includes(layer.limits.rid)) {
+					matched++;
+					if (layer.limits.active) active.push(layer);
+				}
+			}
+			if (matched < layers.length) return active;
 		}
 		// the limit counts every layer, on or not (a 640x360 track whose
 		// middle layer is off sends its smallest alone, measured)

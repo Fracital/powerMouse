@@ -2678,7 +2678,7 @@ export class Connection {
 					break;
 				}
 				case 'addMedia': {
-					const result = this.#control({
+					const mediaCmd: Record<string, string | number> = {
 						op: 'media',
 						kind: request.kind,
 						dir: request.direction,
@@ -2688,9 +2688,10 @@ export class Connection {
 						// the stack names the section's source after its track
 						// (the RTCP CNAME): the connection's one name
 						track: this.#cname,
-						// simulcast: the layers the offer names
-						...(request.rids?.length ? { rids: request.rids.join(',') } : {}),
-					});
+					};
+					// simulcast: the layers the offer names
+					if (request.rids?.length) mediaCmd.rids = request.rids.join(',');
+					const result = this.#control(mediaCmd);
 					if (result.error) throw result.error;
 					const added = this.#addMedia(
 						Number(result.index),
