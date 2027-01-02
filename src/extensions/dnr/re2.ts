@@ -2654,7 +2654,13 @@ export function matchSpans(
 		if (!own) {
 			let cached = spanRegexCache.get(re);
 			if (!cached) {
-				cached = new RegExp(re.source, re.flags.replace(/[dgy]/g, '') + 'd');
+				const rawFlags = re.flags;
+				let flags = '';
+				for (let i = 0; i < rawFlags.length; i++) {
+					const c = rawFlags.charCodeAt(i);
+					if (c !== 100 && c !== 103 && c !== 121) flags += rawFlags[i];
+				}
+				cached = new RegExp(re.source, flags + 'd');
 				spanRegexCache.set(re, cached);
 			}
 			execRe = cached;

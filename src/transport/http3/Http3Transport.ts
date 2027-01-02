@@ -291,12 +291,12 @@ interface DnsH3 {
 	ttl: number;
 }
 
-const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_0X: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_0X[i] = `0x${'0123456789abcdef'[i >>> 4]}${'0123456789abcdef'[i & 15]}`;
 const hex = (reason: number) =>
 	(reason & 0xff) === reason
-		? `0x${HEX_LUT[reason]}`
+		? HEX_0X[reason]!
 		: `0x${reason.toString(16).padStart(2, '0')}`;
 
 /** where an origin's requests go when HTTP/3 does not take them (the verbose log) */

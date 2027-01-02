@@ -88,9 +88,11 @@ export declare type AdditionalFilter = (
 const CHARSET_PARAM_RE = /;\s*charset\s*=\s*("[^"]*"|[^;\s]*)/i;
 const MIME_ESSENCE_RE = /^[^\s/]+\/[^\s/]+$/;
 const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"?$/;
-const PCT_HEX = Array.from({ length: 128 }, (_, i) =>
-	`%${(i + 0x80).toString(16).toUpperCase()}`,
-);
+const PCT_HEX: string[] = new Array(128);
+for (let i = 0; i < 128; i++) {
+	const b = i + 0x80;
+	PCT_HEX[i] = `%${'0123456789ABCDEF'[b >>> 4]}${'0123456789ABCDEF'[b & 15]}`;
+}
 
 function escapeHighBytes(value: string): string {
 	let last = 0;

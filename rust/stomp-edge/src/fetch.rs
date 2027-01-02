@@ -574,8 +574,10 @@ impl HttpFetcher {
         if let Ok(ip) = host.parse::<IpAddr>() {
             let addr = SocketAddr::new(ip, port);
             if !self.check_egress(&addr) {
-                return Err(FetchError::EgressBlocked(format!(
-                    "{host} is a blocked address"
+                return Err(FetchError::EgressBlocked(host_err(
+                    "",
+                    host,
+                    " is a blocked address",
                 )));
             }
             return Ok(vec![addr]);
@@ -623,8 +625,10 @@ impl HttpFetcher {
             .filter(|addr| self.check_egress(addr))
             .collect();
         if allowed_addrs.is_empty() {
-            return Err(FetchError::EgressBlocked(format!(
-                "{host} resolved only to blocked addresses"
+            return Err(FetchError::EgressBlocked(host_err(
+                "",
+                host,
+                " resolved only to blocked addresses",
             )));
         }
         // Prefer IPv4 addresses first so broken/blackholed IPv6 on dual-stack hosts

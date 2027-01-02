@@ -31,6 +31,9 @@ import {
 	zeroKey,
 } from './VaultCrypto';
 
+const CIPHER_SEARCH_META_RE = /[.*+?^${}()|[\]\\]/;
+const CIPHER_SEARCH_META_RE_G = /[.*+?^${}()|[\]\\]/g;
+
 export class VaultTwoFactorRequiredError extends Error {
 	readonly providers: string[];
 	constructor(
@@ -979,7 +982,12 @@ export class VaultClient {
 			}
 		}
 		if (isAscii) {
-			asciiRe = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+			asciiRe = new RegExp(
+				CIPHER_SEARCH_META_RE.test(q)
+					? q.replace(CIPHER_SEARCH_META_RE_G, '\\$&')
+					: q,
+				'i',
+			);
 		}
 		const matchField = (s: string): boolean => {
 			if (asciiRe === null) return s.toLowerCase().includes(q);

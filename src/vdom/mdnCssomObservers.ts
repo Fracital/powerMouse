@@ -1891,8 +1891,12 @@ function evaluateSupportsCondition(raw: string): boolean {
 }
 
 const CSS_HEX_ESC: string[] = new Array(128);
-for (let c = 0; c < 128; c++) {
-	CSS_HEX_ESC[c] = '\\' + c.toString(16) + ' ';
+for (let c = 0; c < 16; c++) {
+	CSS_HEX_ESC[c] = `\\${'0123456789abcdef'[c]} `;
+}
+for (let c = 16; c < 128; c++) {
+	CSS_HEX_ESC[c] =
+		`\\${'0123456789abcdef'[c >>> 4]}${'0123456789abcdef'[c & 15]} `;
 }
 
 export const VirtualCSS = {

@@ -1027,10 +1027,29 @@ fn run_js_on_coro(src: &str, url: &str) -> Result<String, String> {
 			.checked_add(seg.bytes.len())
 			.ok_or_else(|| "data segment offset overflow".to_owned())?;
 		if end > host.mem_backing.len() {
-			return Err(format!(
-				"data segment [{start}..{end}] exceeds initial memory {}",
-				host.mem_backing.len()
-			));
+			let mem_len = host.mem_backing.len();
+			let mut msg = String::with_capacity(96);
+			let push_usize = |out: &mut String, mut n: usize| {
+				if n == 0 {
+					out.push('0');
+					return;
+				}
+				let mut buf = [0u8; 20];
+				let mut pos = 20usize;
+				while n > 0 {
+					pos -= 1;
+					buf[pos] = b'0' + (n % 10) as u8;
+					n /= 10;
+				}
+				out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
+			};
+			msg.push_str("data segment [");
+			push_usize(&mut msg, start);
+			msg.push_str("..");
+			push_usize(&mut msg, end);
+			msg.push_str("] exceeds initial memory ");
+			push_usize(&mut msg, mem_len);
+			return Err(msg);
 		}
 		host.mem_backing[start..end].copy_from_slice(&seg.bytes);
 	}

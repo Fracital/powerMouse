@@ -51,7 +51,16 @@ function testOf(arg: string, whole = false): Test {
 		if (regex) {
 			let compiled: RegExp | null = null;
 			try {
-				compiled = new RegExp(regex[1], regex[2].replace(/[gy]/g, ''));
+				const rawFlags = regex[2];
+				let cleanFlags = rawFlags;
+				if (rawFlags.indexOf('g') !== -1 || rawFlags.indexOf('y') !== -1) {
+					cleanFlags = '';
+					for (let i = 0; i < rawFlags.length; i++) {
+						const c = rawFlags.charCodeAt(i);
+						if (c !== 103 && c !== 121) cleanFlags += rawFlags[i];
+					}
+				}
+				compiled = new RegExp(regex[1], cleanFlags);
 			} catch (error) {
 				compiled = null;
 			}
