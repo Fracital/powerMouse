@@ -1007,9 +1007,20 @@ export class UnifiedHostsTable {
 				}
 			}
 		}
-		return Array.from(seen.values()).sort((a, b) =>
-			a.host.localeCompare(b.host),
-		);
+		const sz = seen.size;
+		if (sz === 0) return [];
+		if (sz === 1) return [seen.values().next().value!];
+		const out = new Array<UnifiedHostRecord>(sz);
+		let oi = 0;
+		let sorted = true;
+		for (const rec of seen.values()) {
+			if (oi > 0 && out[oi - 1].host.localeCompare(rec.host) > 0) {
+				sorted = false;
+			}
+			out[oi++] = rec;
+		}
+		if (!sorted) out.sort((a, b) => a.host.localeCompare(b.host));
+		return out;
 	}
 
 	toRecord(): Record<string, string> {

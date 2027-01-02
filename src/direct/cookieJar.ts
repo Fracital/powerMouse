@@ -410,13 +410,20 @@ export class DirectCookieJar {
 		}
 
 		if (!matched) return out;
-		matched.sort((a, b) => b.path.length - a.path.length);
-		let sortedOut = '';
-		for (let i = 0; i < matched.length; i++) {
+		if (matched.length > 1) {
+			let sorted = true;
+			for (let i = 1; i < matched.length; i++) {
+				if (matched[i].path.length > matched[i - 1].path.length) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) matched.sort((a, b) => b.path.length - a.path.length);
+		}
+		let sortedOut = `${matched[0].name}=${matched[0].value}`;
+		for (let i = 1; i < matched.length; i++) {
 			const c = matched[i];
-			sortedOut = sortedOut
-				? `${sortedOut}; ${c.name}=${c.value}`
-				: `${c.name}=${c.value}`;
+			sortedOut += `; ${c.name}=${c.value}`;
 		}
 		return sortedOut;
 	}

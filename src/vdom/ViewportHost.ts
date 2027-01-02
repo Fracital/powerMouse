@@ -1140,7 +1140,8 @@ function isValidFontFaceUrl(rawUrl: string): boolean {
 	const c0 = compact.charCodeAt(0);
 	if (
 		c0 === 47 ||
-		(c0 === 104 && (compact.startsWith('https:') || compact.startsWith('http:')))
+		(c0 === 104 &&
+			(compact.startsWith('https:') || compact.startsWith('http:')))
 	) {
 		return true;
 	}
@@ -1374,7 +1375,6 @@ interface ParsedHoistedFontFace {
 	src: string;
 	descriptors: FontFaceDescriptors;
 }
-
 
 function unquoteCssFontName(raw: string): string {
 	const trimmed = raw.trim();
@@ -1975,7 +1975,11 @@ function resolveDualColorScheme(
 				else if (t === 'dark') hasDark = true;
 				else return raw;
 			}
-			return hasLight && hasDark ? (hasOnly ? `only ${hostScheme}` : hostScheme) : raw;
+			return hasLight && hasDark
+				? hasOnly
+					? `only ${hostScheme}`
+					: hostScheme
+				: raw;
 		}
 		if (isAsciiSpace(code)) {
 			sawSpace = true;
@@ -4172,7 +4176,9 @@ export class ViewportHost {
 		if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
 		this.addObservedLayoutNodeId(nodeId);
 		this.dirtyLayoutNodeIds.add(nodeId);
-		if (this.observedLayoutNodeIds.size <= MAX_OBSERVED_LAYOUT_READS_PER_FRAME) {
+		if (
+			this.observedLayoutNodeIds.size <= MAX_OBSERVED_LAYOUT_READS_PER_FRAME
+		) {
 			this.priorityLayoutNodeIds.add(nodeId);
 		}
 		if (!this.renderBlocked && (this.geometryCache || this.onLayoutSync)) {
@@ -5351,7 +5357,9 @@ export class ViewportHost {
 			const pLen = prop.length;
 			const isWs = (idx: number): boolean => {
 				const c = raw.charCodeAt(idx);
-				return c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(raw[idx]));
+				return (
+					c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(raw[idx]))
+				);
 			};
 			let pos = 0;
 			while (pos < len) {
@@ -5655,9 +5663,7 @@ export class ViewportHost {
 		if (this.detachedMediaNodes.has(id)) {
 			this.detachedMediaNodes.delete(id);
 		}
-		if (
-			this.detachedMediaNodes.size >= ViewportHost.MAX_DETACHED_MEDIA_NODES
-		) {
+		if (this.detachedMediaNodes.size >= ViewportHost.MAX_DETACHED_MEDIA_NODES) {
 			let drop = Math.max(1, ViewportHost.MAX_DETACHED_MEDIA_NODES >> 3);
 			for (const oldestKey of this.detachedMediaNodes.keys()) {
 				this.disposeDetachedMediaEntry(oldestKey);
@@ -5802,14 +5808,12 @@ export class ViewportHost {
 					ok = i > schemeEnd;
 					break;
 				}
-				if (
-					!(
-						(c >= 97 && c <= 122) ||
-						(c >= 48 && c <= 57) ||
-						c === 46 ||
-						c === 45
-					)
-				) {
+				if (!(
+					(c >= 97 && c <= 122) ||
+					(c >= 48 && c <= 57) ||
+					c === 46 ||
+					c === 45
+				)) {
 					break;
 				}
 				i++;
@@ -7643,14 +7647,14 @@ export class ViewportHost {
 								? editable.selectionEnd
 								: null;
 						const safeOutValue =
-						this.namespaceCustomProps &&
-						this.svgNodeIds.has(cmd.nodeId) &&
-						isSvgCssVarAttr(attrLower) &&
-						cmd.value.indexOf('--') >= 0 &&
-						cmd.value.indexOf('(') >= 0
-							? namespaceCustomPropertiesInValue(cmd.value, this.cssPrefix)
-							: cmd.value;
-					node.setAttribute(outName, safeOutValue);
+							this.namespaceCustomProps &&
+							this.svgNodeIds.has(cmd.nodeId) &&
+							isSvgCssVarAttr(attrLower) &&
+							cmd.value.indexOf('--') >= 0 &&
+							cmd.value.indexOf('(') >= 0
+								? namespaceCustomPropertiesInValue(cmd.value, this.cssPrefix)
+								: cmd.value;
+						node.setAttribute(outName, safeOutValue);
 						if (prevVal !== undefined && editable.value !== prevVal) {
 							try {
 								editable.value = prevVal;
@@ -9020,10 +9024,7 @@ export class ViewportHost {
 				if (!bgColor && !bgImage) {
 					const shorthand = get('background').trim();
 					if (shorthand) {
-						if (
-							shorthand.indexOf('(') !== -1 &&
-							BG_IMAGE_RE.test(shorthand)
-						) {
+						if (shorthand.indexOf('(') !== -1 && BG_IMAGE_RE.test(shorthand)) {
 							bgImage = shorthand;
 						} else {
 							bgColor = shorthand;
@@ -9151,12 +9152,7 @@ export class ViewportHost {
 			} else if (this.sheets.size === 1) {
 				orderedIds = [this.sheets.keys().next().value as number];
 			} else {
-				orderedIds = new Array<number>(this.sheets.size);
-				let idIdx = 0;
-				for (const id of this.sheets.keys()) {
-					orderedIds[idIdx++] = id;
-				}
-				orderedIds.sort((a, b) => {
+				const cmp = (a: number, b: number) => {
 					if (a === b) return 0;
 					// Host reset sheet (0) always comes first; cosmetic sheets (< 0) last.
 					if (a === 0) return -1;
@@ -9164,7 +9160,17 @@ export class ViewportHost {
 					if (a < 0 && b >= 0) return 1;
 					if (b < 0 && a >= 0) return -1;
 					return a - b;
-				});
+				};
+				orderedIds = new Array<number>(this.sheets.size);
+				let idIdx = 0;
+				let sorted = true;
+				for (const id of this.sheets.keys()) {
+					if (idIdx > 0 && cmp(id, orderedIds[idIdx - 1]) < 0) {
+						sorted = false;
+					}
+					orderedIds[idIdx++] = id;
+				}
+				if (!sorted) orderedIds.sort(cmp);
 			}
 			const constructed: CSSStyleSheet[] = [];
 			for (const id of orderedIds) {
@@ -9836,7 +9842,8 @@ export class ViewportHost {
 						: typeof el.type === 'string'
 							? el.type
 							: null;
-				let isBtnSubmit = rawType === null || rawType === '' || rawType === 'submit';
+				let isBtnSubmit =
+					rawType === null || rawType === '' || rawType === 'submit';
 				if (!isBtnSubmit && rawType !== null) {
 					let s = 0;
 					let e = rawType.length;

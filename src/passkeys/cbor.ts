@@ -136,20 +136,43 @@ function writeValue(w: CborBuf, value: CBORValue): void {
 			spans[idx++] = [ks, ke, w.pos];
 		}
 		const total = w.pos - base;
-		const tmp = w.buf.slice(base, w.pos);
-		w.pos = base;
-		spans.sort((a, c) => {
+		const cmpSpan = (
+			a: [number, number, number],
+			c: [number, number, number],
+			buf: Uint8Array,
+			off: number,
+		) => {
 			const la = a[1] - a[0];
 			const lc = c[1] - c[0];
 			if (la !== lc) return la - lc;
-			const sa = a[0] - base;
-			const sc = c[0] - base;
+			const sa = a[0] - off;
+			const sc = c[0] - off;
 			for (let i = 0; i < la; i++) {
-				const d = tmp[sa + i] - tmp[sc + i];
+				const d = buf[sa + i] - buf[sc + i];
 				if (d !== 0) return d;
 			}
 			return 0;
-		});
+		};
+		let sorted = true;
+		for (let i = 1; i < spans.length; i++) {
+			if (cmpSpan(spans[i], spans[i - 1], w.buf, 0) < 0) {
+				sorted = false;
+				break;
+			}
+		}
+		if (sorted) {
+			const n = spans.length;
+			const headLen = n < 24 ? 1 : n < 256 ? 2 : n < 65536 ? 3 : 5;
+			w.ensure(headLen);
+			w.buf.copyWithin(base + headLen, base, base + total);
+			w.pos = base;
+			w.writeHead(5, n);
+			w.pos = base + headLen + total;
+			return;
+		}
+		const tmp = w.buf.slice(base, w.pos);
+		w.pos = base;
+		spans.sort((a, c) => cmpSpan(a, c, tmp, base));
 		w.writeHead(5, spans.length);
 		w.ensure(total);
 		for (let i = 0; i < spans.length; i++) {

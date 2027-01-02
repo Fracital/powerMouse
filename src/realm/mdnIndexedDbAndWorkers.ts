@@ -1286,11 +1286,28 @@ function buildCursorEntries(
 	const filtered = range
 		? entries.filter((e) => range.includes(e.key))
 		: entries.slice();
-	filtered.sort((a, b) => {
-		const kCmp = compareIDBKeys(a.key, b.key);
-		if (kCmp !== 0) return kCmp;
-		return compareIDBKeys(a.primaryKey, b.primaryKey);
-	});
+	if (filtered.length > 1) {
+		let sorted = true;
+		for (let i = 1; i < filtered.length; i++) {
+			const prev = filtered[i - 1];
+			const curr = filtered[i];
+			const kCmp = compareIDBKeys(curr.key, prev.key);
+			if (
+				kCmp < 0 ||
+				(kCmp === 0 && compareIDBKeys(curr.primaryKey, prev.primaryKey) < 0)
+			) {
+				sorted = false;
+				break;
+			}
+		}
+		if (!sorted) {
+			filtered.sort((a, b) => {
+				const kCmp = compareIDBKeys(a.key, b.key);
+				if (kCmp !== 0) return kCmp;
+				return compareIDBKeys(a.primaryKey, b.primaryKey);
+			});
+		}
+	}
 	const isUnique = direction === 'nextunique' || direction === 'prevunique';
 	const result = isUnique ? [] : filtered;
 	if (isUnique) {
@@ -1651,7 +1668,10 @@ export class VirtualIDBObjectStore {
 				const records = this.#data.records;
 				const rec = { key: recordKey, value: cloned };
 				const rLen = records.length;
-				if (rLen === 0 || compareIDBKeys(records[rLen - 1].key, recordKey) <= 0) {
+				if (
+					rLen === 0 ||
+					compareIDBKeys(records[rLen - 1].key, recordKey) <= 0
+				) {
 					records.push(rec);
 				} else {
 					let lo = 0;

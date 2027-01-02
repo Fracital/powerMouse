@@ -1425,8 +1425,18 @@ export class VirtualURLSearchParams {
 	}
 
 	sort(): void {
-		if (this.#entries.length > 1) {
-			this.#entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+		const entries = this.#entries;
+		if (entries.length > 1) {
+			let sorted = true;
+			for (let i = 1; i < entries.length; i++) {
+				if (entries[i][0] < entries[i - 1][0]) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) {
+				entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+			}
 		}
 		this.#notify();
 	}

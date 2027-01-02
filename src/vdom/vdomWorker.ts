@@ -17,6 +17,108 @@ import {
 import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
 import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
+import {
+	buildSsrNodeMap,
+	installHeapSuspendRuntime,
+	liftScopesForSuspend,
+	resumeHeap,
+	stampSsrNodeIds,
+	suspendHeap,
+	type ResumeHeapResult,
+	type SerializedHeapSnapshot,
+} from './HeapSuspend';
+import { initJs2Wasm } from './js2wasmLoader';
+import {
+	VirtualFocusEvent,
+	VirtualInputEvent,
+	VirtualKeyboardEvent,
+	VirtualMouseEvent,
+	VirtualPointerEvent,
+	VirtualSubmitEvent,
+	VirtualUIEvent,
+	VirtualWheelEvent,
+} from './mdnEvents';
+import { setDocumentDialogModalHook } from './mdnHtmlElements';
+import {
+	LayoutGeometryCache,
+	MUTATION_OP,
+	MutationRing,
+	type MutationCommand,
+} from './MutationRing';
+import { markNative } from './nativeSpoof';
+import {
+	evaluateMediaQuery as evaluateCssMediaQuery,
+	ScopedStyleEngine,
+	type MediaQueryEnv,
+} from './ScopedCSS';
+import { initScopedCssWasm } from './scopedCssWasm';
+import { initVdomCoreWasm } from './vdomCoreWasm';
+import type { ForwardedViewportEvent } from './ViewportHost';
+import {
+	markVirtualEventTrusted,
+	serializeChildren,
+	serializeNode,
+	setDocumentPopoverHook,
+	setDocumentReconnectHooks,
+	VirtualCustomEvent,
+	VirtualDocument,
+	VirtualElement,
+	VirtualEvent,
+	VirtualEventTarget,
+	VirtualNode,
+	VirtualShadowRoot,
+	VirtualToggleEvent,
+	type DocumentMutationEvent,
+	type VirtualGeometryMetrics,
+} from './VirtualDOM';
+import {
+	decodeWireFrame,
+	isWireFrame,
+	sendWireFrame,
+	SYNC_DIALOG_HEADER_BYTES,
+	SYNC_DIALOG_IDX_RESULT_LEN,
+	SYNC_DIALOG_IDX_STATE,
+	SYNC_DIALOG_STATE,
+	SYNC_LAYOUT_HEADER_BYTES,
+	SYNC_LAYOUT_IDX_LEN,
+	SYNC_LAYOUT_IDX_STATE,
+	SYNC_LAYOUT_STATE,
+	WIRE_HEADER_BYTES,
+	WIRE_OP,
+	type WireEncodeOptions,
+	type WireMessageTarget,
+	type WireOpcode,
+} from './WireProtocol';
+import {
+	bindWorkerDomToRealm,
+	BridgeAnimationEvent,
+	BridgeClipboardEvent,
+	BridgeDataTransfer,
+	BridgeDragEvent,
+	BridgeTransitionEvent,
+	type HostScreenMetadata,
+	type WorkerBinaryFetchFn,
+	type WorkerBinaryFetchResult,
+	type WorkerDialogHandler,
+	type WorkerDialogRequest,
+	type WorkerDomBridgeHandle,
+	type WorkerNavigateInfo,
+	type WorkerOpenRequest,
+	type WorkerWebSocketBridge,
+} from './WorkerDomBridge';
+import {
+	reemitMediaHostState,
+	type WorkerMediaBridge,
+} from './WorkerGraphicsMediaApis';
+import {
+	isWidgetBridgeEnvelope,
+	isWidgetPortLike,
+	matchesTargetOrigin,
+	parsePostMessageArgs,
+	safeCloneWidgetPayload,
+	WIDGET_BRIDGE_KIND,
+	WidgetPostMessageRelay,
+} from './workerWidgetBridge';
 
 const SYNTAX_ERR_RE = /SyntaxError|Unexpected/i;
 const TIMEOUT_RE = /Script execution timed out/i;
@@ -124,109 +226,6 @@ function encodeWorkerAsciiOrUtf8(text: string): Uint8Array {
 	}
 	return getWorkerTextEncoder().encode(text);
 }
-
-import {
-	buildSsrNodeMap,
-	installHeapSuspendRuntime,
-	liftScopesForSuspend,
-	resumeHeap,
-	stampSsrNodeIds,
-	suspendHeap,
-	type ResumeHeapResult,
-	type SerializedHeapSnapshot,
-} from './HeapSuspend';
-import { initJs2Wasm } from './js2wasmLoader';
-import {
-	VirtualFocusEvent,
-	VirtualInputEvent,
-	VirtualKeyboardEvent,
-	VirtualMouseEvent,
-	VirtualPointerEvent,
-	VirtualSubmitEvent,
-	VirtualUIEvent,
-	VirtualWheelEvent,
-} from './mdnEvents';
-import { setDocumentDialogModalHook } from './mdnHtmlElements';
-import {
-	LayoutGeometryCache,
-	MUTATION_OP,
-	MutationRing,
-	type MutationCommand,
-} from './MutationRing';
-import { markNative } from './nativeSpoof';
-import {
-	evaluateMediaQuery as evaluateCssMediaQuery,
-	ScopedStyleEngine,
-	type MediaQueryEnv,
-} from './ScopedCSS';
-import { initScopedCssWasm } from './scopedCssWasm';
-import { initVdomCoreWasm } from './vdomCoreWasm';
-import type { ForwardedViewportEvent } from './ViewportHost';
-import {
-	markVirtualEventTrusted,
-	serializeChildren,
-	serializeNode,
-	setDocumentPopoverHook,
-	setDocumentReconnectHooks,
-	VirtualCustomEvent,
-	VirtualDocument,
-	VirtualElement,
-	VirtualEvent,
-	VirtualEventTarget,
-	VirtualNode,
-	VirtualShadowRoot,
-	VirtualToggleEvent,
-	type DocumentMutationEvent,
-	type VirtualGeometryMetrics,
-} from './VirtualDOM';
-import {
-	decodeWireFrame,
-	isWireFrame,
-	sendWireFrame,
-	SYNC_DIALOG_HEADER_BYTES,
-	SYNC_DIALOG_IDX_RESULT_LEN,
-	SYNC_DIALOG_IDX_STATE,
-	SYNC_DIALOG_STATE,
-	SYNC_LAYOUT_HEADER_BYTES,
-	SYNC_LAYOUT_IDX_LEN,
-	SYNC_LAYOUT_IDX_STATE,
-	SYNC_LAYOUT_STATE,
-	WIRE_HEADER_BYTES,
-	WIRE_OP,
-	type WireEncodeOptions,
-	type WireMessageTarget,
-	type WireOpcode,
-} from './WireProtocol';
-import {
-	bindWorkerDomToRealm,
-	BridgeAnimationEvent,
-	BridgeClipboardEvent,
-	BridgeDataTransfer,
-	BridgeDragEvent,
-	BridgeTransitionEvent,
-	type HostScreenMetadata,
-	type WorkerBinaryFetchFn,
-	type WorkerBinaryFetchResult,
-	type WorkerDialogHandler,
-	type WorkerDialogRequest,
-	type WorkerDomBridgeHandle,
-	type WorkerNavigateInfo,
-	type WorkerOpenRequest,
-	type WorkerWebSocketBridge,
-} from './WorkerDomBridge';
-import {
-	reemitMediaHostState,
-	type WorkerMediaBridge,
-} from './WorkerGraphicsMediaApis';
-import {
-	isWidgetBridgeEnvelope,
-	isWidgetPortLike,
-	matchesTargetOrigin,
-	parsePostMessageArgs,
-	safeCloneWidgetPayload,
-	WIDGET_BRIDGE_KIND,
-	WidgetPostMessageRelay,
-} from './workerWidgetBridge';
 
 export interface MessagePortLike extends WireMessageTarget {
 	postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -843,7 +842,10 @@ function isExecutableScriptType(typeAttr: string | null): boolean {
 	return isClassicJsMime(trimmed);
 }
 
-function matchScriptTypeEssence(typeAttr: string | null, expected: string): boolean {
+function matchScriptTypeEssence(
+	typeAttr: string | null,
+	expected: string,
+): boolean {
 	if (typeAttr === null) return false;
 	let s = 0;
 	let e = typeAttr.length;
@@ -4315,8 +4317,7 @@ function wrapCssWithMedia(cssText: string, mediaAttr: string): string {
 	const media = mediaAttr.trim();
 	if (
 		!media ||
-		(media.length === 3 &&
-			(media === 'all' || media.toLowerCase() === 'all'))
+		(media.length === 3 && (media === 'all' || media.toLowerCase() === 'all'))
 	)
 		return cssText;
 	return `@media ${media} {\n${cssText}\n}`;
@@ -4671,7 +4672,10 @@ function isControlWs(c: number): boolean {
 	);
 }
 
-function isSubmitOrImage(raw: string, allowEmptyOrSubmitOnly: boolean): boolean {
+function isSubmitOrImage(
+	raw: string,
+	allowEmptyOrSubmitOnly: boolean,
+): boolean {
 	let s = 0;
 	let e = raw.length;
 	while (s < e && isControlWs(raw.charCodeAt(s))) s++;
@@ -10710,7 +10714,11 @@ export class VdomWorkerRuntime {
 		const blockingSheetPromises: Promise<void>[] = [];
 		let cachedBaseHost: string | undefined;
 		const adTrackerHostOf = (href: string): string => {
-			if (href.length > 0 && href.charCodeAt(0) === 47 && href.charCodeAt(1) !== 47) {
+			if (
+				href.length > 0 &&
+				href.charCodeAt(0) === 47 &&
+				href.charCodeAt(1) !== 47
+			) {
 				if (cachedBaseHost === undefined) {
 					try {
 						cachedBaseHost = new URL(this.url).hostname;
@@ -10735,14 +10743,12 @@ export class VdomWorkerRuntime {
 					if (c === 47 || c === 63 || c === 35 || c === 58) break;
 					if (c >= 65 && c <= 90) {
 						hasUpper = true;
-					} else if (
-						!(
-							(c >= 97 && c <= 122) ||
-							(c >= 48 && c <= 57) ||
-							c === 45 ||
-							c === 46
-						)
-					) {
+					} else if (!(
+						(c >= 97 && c <= 122) ||
+						(c >= 48 && c <= 57) ||
+						c === 45 ||
+						c === 46
+					)) {
 						valid = false;
 						break;
 					}
@@ -11204,7 +11210,16 @@ export class VdomWorkerRuntime {
 					scopes[longest],
 				);
 				if (firstMatched !== null) return firstMatched;
-				matchedScopes.sort((a, b) => b.length - a.length);
+				if (matchedScopes.length > 1) {
+					let sorted = true;
+					for (let i = 1; i < matchedScopes.length; i++) {
+						if (matchedScopes[i].length > matchedScopes[i - 1].length) {
+							sorted = false;
+							break;
+						}
+					}
+					if (!sorted) matchedScopes.sort((a, b) => b.length - a.length);
+				}
 				for (let i = 0; i < matchedScopes.length; i++) {
 					const scope = matchedScopes[i];
 					if (scope === longest) continue;
@@ -12894,11 +12909,12 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				this.flushMutations();
-				const iframeNavInfo: Parameters<VdomWorkerRuntime['emitNavigate']>[1] = {
-					method,
-					target: targetAttr,
-					targetNodeId: namedIframe.nodeId,
-				};
+				const iframeNavInfo: Parameters<VdomWorkerRuntime['emitNavigate']>[1] =
+					{
+						method,
+						target: targetAttr,
+						targetNodeId: namedIframe.nodeId,
+					};
 				if (body !== undefined) iframeNavInfo.body = body;
 				if (contentType !== undefined) iframeNavInfo.contentType = contentType;
 				this.emitNavigate(targetUrl, iframeNavInfo);
