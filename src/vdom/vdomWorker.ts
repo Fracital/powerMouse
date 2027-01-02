@@ -4859,28 +4859,86 @@ function readOptionValue(opt: VirtualElement): string {
 	return opt.textContent.trim();
 }
 
+function eqTrimmedAsciiLower(raw: string, lower: string): boolean {
+	let s = 0;
+	let e = raw.length;
+	while (s < e && isControlWs(raw.charCodeAt(s))) s++;
+	while (e > s && isControlWs(raw.charCodeAt(e - 1))) e--;
+	const len = lower.length;
+	if (e - s !== len) return false;
+	for (let i = 0; i < len; i++) {
+		const c = raw.charCodeAt(s + i);
+		const tc = lower.charCodeAt(i);
+		if (c !== tc && (c < 65 || c > 90 || c + 32 !== tc)) return false;
+	}
+	return true;
+}
+
+function isNonBlockingMedia(media: string): boolean {
+	let s = 0;
+	let e = media.length;
+	while (s < e && isControlWs(media.charCodeAt(s))) s++;
+	while (e > s && isControlWs(media.charCodeAt(e - 1))) e--;
+	const n = e - s;
+	if (n === 5) {
+		const c0 = media.charCodeAt(s);
+		if (c0 !== 112 && c0 !== 80) return false;
+		return (
+			(media.charCodeAt(s + 1) | 32) === 114 &&
+			(media.charCodeAt(s + 2) | 32) === 105 &&
+			(media.charCodeAt(s + 3) | 32) === 110 &&
+			(media.charCodeAt(s + 4) | 32) === 116
+		);
+	}
+	if (n === 6) {
+		return (
+			(media.charCodeAt(s) | 32) === 115 &&
+			(media.charCodeAt(s + 1) | 32) === 112 &&
+			(media.charCodeAt(s + 2) | 32) === 101 &&
+			(media.charCodeAt(s + 3) | 32) === 101 &&
+			(media.charCodeAt(s + 4) | 32) === 99 &&
+			(media.charCodeAt(s + 5) | 32) === 104
+		);
+	}
+	if (n === 7) {
+		return (
+			(media.charCodeAt(s) | 32) === 110 &&
+			(media.charCodeAt(s + 1) | 32) === 111 &&
+			(media.charCodeAt(s + 2) | 32) === 116 &&
+			media.charCodeAt(s + 3) === 32 &&
+			(media.charCodeAt(s + 4) | 32) === 97 &&
+			(media.charCodeAt(s + 5) | 32) === 108 &&
+			(media.charCodeAt(s + 6) | 32) === 108
+		);
+	}
+	return false;
+}
+
 function isSearchTextArea(el: VirtualElement): boolean {
 	if (el.localName !== 'textarea') return false;
-	const rows = (el.getAttribute('rows') ?? '').trim();
-	if (rows === '1') return true;
-	const role = (el.getAttribute('role') ?? '').trim().toLowerCase();
-	if (role === 'combobox' || role === 'searchbox') return true;
-	const enterKeyHint = (el.getAttribute('enterkeyhint') ?? '')
-		.trim()
-		.toLowerCase();
+	const rows = el.getAttribute('rows');
+	if (rows !== null && eqTrimmedAsciiLower(rows, '1')) return true;
+	const role = el.getAttribute('role');
 	if (
-		enterKeyHint === 'search' ||
-		enterKeyHint === 'go' ||
-		enterKeyHint === 'send'
-	) {
+		role !== null &&
+		(eqTrimmedAsciiLower(role, 'combobox') ||
+			eqTrimmedAsciiLower(role, 'searchbox'))
+	)
 		return true;
-	}
-	const name = (el.getAttribute('name') ?? '').trim().toLowerCase();
-	if (name === 'q') return true;
-	const id = (el.getAttribute('id') ?? '').trim().toLowerCase();
-	if (id === 'sb_form_q') return true;
-	const type = (el.getAttribute('type') ?? '').trim().toLowerCase();
-	if (type === 'search') return true;
+	const enterKeyHint = el.getAttribute('enterkeyhint');
+	if (
+		enterKeyHint !== null &&
+		(eqTrimmedAsciiLower(enterKeyHint, 'search') ||
+			eqTrimmedAsciiLower(enterKeyHint, 'go') ||
+			eqTrimmedAsciiLower(enterKeyHint, 'send'))
+	)
+		return true;
+	const name = el.getAttribute('name');
+	if (name !== null && eqTrimmedAsciiLower(name, 'q')) return true;
+	const id = el.getAttribute('id');
+	if (id !== null && eqTrimmedAsciiLower(id, 'sb_form_q')) return true;
+	const type = el.getAttribute('type');
+	if (type !== null && eqTrimmedAsciiLower(type, 'search')) return true;
 	return false;
 }
 
@@ -10650,7 +10708,7 @@ export class VdomWorkerRuntime {
 			const linkEl = links[i];
 			const sheetPromise = this.maybeLoadStylesheetLink(linkEl, generation);
 			if (sheetPromise) {
-				const media = (linkEl.getAttribute('media') ?? '').trim().toLowerCase();
+				const media = linkEl.getAttribute('media');
 				const href = (linkEl.getAttribute('href') ?? '').trim();
 				const relLower = (linkEl.getAttribute('rel') ?? '')
 					.trim()
@@ -10659,9 +10717,7 @@ export class VdomWorkerRuntime {
 					relLower === 'alternate' || hasRelToken(relLower, 'alternate');
 				const isDisabled = linkEl.hasAttribute('disabled');
 				if (
-					media !== 'print' &&
-					media !== 'speech' &&
-					media !== 'not all' &&
+					(media === null || !isNonBlockingMedia(media)) &&
 					!isAlternate &&
 					!isDisabled &&
 					!isNonBlockingAdTrackerSheet(href)

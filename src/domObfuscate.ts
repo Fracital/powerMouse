@@ -10,19 +10,21 @@ const CACHE_LIMIT = 16384;
 const SEL_CACHE_LIMIT = 4096;
 const KEY_CACHE_LIMIT = 8;
 const EMPTY_FILTERS: DynamicAttrFilter[] = [];
-const CSS_BS_RE = /\\/g;
-const CSS_DQ_RE = /"/g;
-const CSS_SQ_RE = /'/g;
-
 function formatCssQuoted(value: string, quote: '"' | "'"): string {
-	if (!value.includes('\\') && !value.includes(quote)) {
-		return `${quote}${value}${quote}`;
+	const qCode = quote === '"' ? 34 : 39;
+	const len = value.length;
+	let out = quote;
+	let last = 0;
+	for (let i = 0; i < len; i++) {
+		const c = value.charCodeAt(i);
+		if (c === 92 || c === qCode) {
+			out += value.slice(last, i) + (c === 92 ? '\\\\' : `\\${quote}`);
+			last = i + 1;
+		}
 	}
-	const escaped =
-		quote === '"'
-			? value.replace(CSS_BS_RE, '\\\\').replace(CSS_DQ_RE, '\\"')
-			: value.replace(CSS_BS_RE, '\\\\').replace(CSS_SQ_RE, "\\'");
-	return `${quote}${escaped}${quote}`;
+	return last === 0
+		? `${quote}${value}${quote}`
+		: `${out}${value.slice(last)}${quote}`;
 }
 
 interface KeyState {
