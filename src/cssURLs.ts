@@ -64,10 +64,12 @@ function restoreValue(url: string, asWritten = false): string | null {
 	// the browser percent-encodes the quotes of a serialised url() token
 	const token = url.slice(hashi + 1);
 	let decoded = token;
-	try {
-		decoded = decodeURIComponent(token);
-	} catch (error) {
-		// not percent-encoded
+	if (token.indexOf('%') !== -1) {
+		try {
+			decoded = decodeURIComponent(token);
+		} catch (error) {
+			// not percent-encoded
+		}
 	}
 	return asWritten ? decoded : serializeCSSURL(decoded);
 }
@@ -116,10 +118,12 @@ export function originalOf(
 	const hash = target.indexOf('#url(');
 	if (hash === -1) return null;
 	let token = target.slice(hash + 1);
-	try {
-		token = decodeURIComponent(token);
-	} catch (error) {
-		// not percent-encoded
+	if (token.indexOf('%') !== -1) {
+		try {
+			token = decodeURIComponent(token);
+		} catch (error) {
+			// not percent-encoded
+		}
 	}
 	const match = ORIGINAL_URL_RE.exec(token);
 	return match ? { url: match[2], token } : null;

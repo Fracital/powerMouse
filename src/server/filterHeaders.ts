@@ -341,14 +341,16 @@ export function filterResponseHeaders(
 
 /** the parameters of a header value, split at each `;` outside quotes */
 function parameters(value: string): string[] {
+	if (value.indexOf(';') === -1) return [value];
 	const parts: string[] = [];
 	let quoted = false;
 	let from = 0;
-	for (let i = 0; i < value.length; i++) {
-		const ch = value[i];
-		if (ch === '\\' && quoted) i++;
-		else if (ch === '"') quoted = !quoted;
-		else if (ch === ';' && !quoted) {
+	const len = value.length;
+	for (let i = 0; i < len; i++) {
+		const ch = value.charCodeAt(i);
+		if (ch === 92 && quoted) i++;
+		else if (ch === 34) quoted = !quoted;
+		else if (ch === 59 && !quoted) {
 			parts.push(value.slice(from, i));
 			from = i + 1;
 		}
