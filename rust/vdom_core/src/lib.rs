@@ -51689,6 +51689,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave7444_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x7444_7444;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<form><fieldset><legend>w7444</legend><select><option selected>44</option></select></fieldset></form>",
+			"<div data-e=\"&#xD096;&#xDFD9;&#xDFFF;&#x1103D9;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{0123}\u{2633}\u{1f362}\"></div>",
+			"<template shadowrootmode=\"closed\"><slot name=\"s7444\"></slot></template><details><summary>44</summary></details>",
+			"<svg><defs><linearGradient id=\"lg7444\"/></defs><foreignObject><math><mtext>m</mtext></math></foreignObject></svg>",
+			"<script>const t=\"</script><style></style>\";</script><style>form{content:\"</style>\"}</style>",
+			"<textarea><cite>raw7444</cite></textarea><title>t7444</title><noscript><img alt=\"n7444\"></noscript>",
+			"<input value=\"open&#x3b",
+			"</fieldset",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
