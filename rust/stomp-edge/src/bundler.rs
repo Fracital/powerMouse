@@ -387,11 +387,24 @@ fn has_strict_inline_style_csp(headers: &[(String, String)]) -> bool {
         if let Some(active) = style_elem_dir.or(style_dir).or(default_dir) {
             const UNSAFE_INLINE: &[u8] = b"'unsafe-inline'";
             let ab = active.as_bytes();
-            let has_unsafe_inline = ab.len() >= UNSAFE_INLINE.len()
-                && (0..=ab.len() - UNSAFE_INLINE.len()).any(|i| {
-                    ab[i] == b'\''
-                        && ab[i..i + UNSAFE_INLINE.len()].eq_ignore_ascii_case(UNSAFE_INLINE)
-                });
+            let has_unsafe_inline = if ab.len() >= UNSAFE_INLINE.len() {
+                let mut found = false;
+                let mut off = 0usize;
+                while let Some(rel) = active[off..].find('\'') {
+                    let i = off + rel;
+                    if i + UNSAFE_INLINE.len() <= ab.len()
+                        && ab[i + 1..i + UNSAFE_INLINE.len()]
+                            .eq_ignore_ascii_case(&UNSAFE_INLINE[1..])
+                    {
+                        found = true;
+                        break;
+                    }
+                    off = i + 1;
+                }
+                found
+            } else {
+                false
+            };
             if !has_unsafe_inline {
                 return true;
             }
@@ -437,6 +450,14 @@ fn ascii_lower_cow(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+const AUTH_STOP: [bool; 256] = {
+    let mut t = [false; 256];
+    t[b'/' as usize] = true;
+    t[b'?' as usize] = true;
+    t[b'#' as usize] = true;
+    t
+};
+
 fn origin_of(url: &str) -> Option<(&'static str, std::borrow::Cow<'_, str>, u16)> {
     let rest = url
         .strip_prefix("https://")
@@ -446,7 +467,7 @@ fn origin_of(url: &str) -> Option<(&'static str, std::borrow::Cow<'_, str>, u16)
         .2
         .as_bytes()
         .iter()
-        .position(|&c| c == b'/' || c == b'?' || c == b'#')
+        .position(|&c| AUTH_STOP[c as usize])
         .unwrap_or(rest.2.len());
     let authority = &rest.2[..authority_end];
     let hostport = authority
@@ -1108,14 +1129,10 @@ where
     let is_html = if doc_resp.content_type.is_empty() {
         true
     } else {
+        const HTML_U32: u32 = u32::from_le_bytes(*b"html");
         let cb = doc_resp.content_type.as_bytes();
-        cb.len() >= 4
-            && (0..=cb.len() - 4).any(|i| {
-                (cb[i] | 32) == b'h'
-                    && (cb[i + 1] | 32) == b't'
-                    && (cb[i + 2] | 32) == b'm'
-                    && (cb[i + 3] | 32) == b'l'
-            })
+        cb.windows(4)
+            .any(|w| (u32::from_le_bytes([w[0], w[1], w[2], w[3]]) | 0x2020_2020) == HTML_U32)
     };
 
     if ws_pending == 0 && doc_final_url != req.url {
