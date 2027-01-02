@@ -2201,11 +2201,54 @@ function stripAsciiWhitespaceAndNewlines(raw: string): string {
 const DATE_INPUT_RE = /^(\d{4,})-(\d{2})-(\d{2})$/;
 
 function parseDateInputValue(raw: string): number {
-	const m = DATE_INPUT_RE.exec(raw);
-	if (!m) return Number.NaN;
-	const year = Number(m[1]);
-	const month = Number(m[2]);
-	const day = Number(m[3]);
+	let year: number;
+	let month: number;
+	let day: number;
+	if (
+		raw.length === 10 &&
+		raw.charCodeAt(4) === 45 &&
+		raw.charCodeAt(7) === 45
+	) {
+		const y0 = raw.charCodeAt(0) - 48;
+		const y1 = raw.charCodeAt(1) - 48;
+		const y2 = raw.charCodeAt(2) - 48;
+		const y3 = raw.charCodeAt(3) - 48;
+		const m0 = raw.charCodeAt(5) - 48;
+		const m1 = raw.charCodeAt(6) - 48;
+		const d0 = raw.charCodeAt(8) - 48;
+		const d1 = raw.charCodeAt(9) - 48;
+		if (
+			y0 < 0 ||
+			y0 > 9 ||
+			y1 < 0 ||
+			y1 > 9 ||
+			y2 < 0 ||
+			y2 > 9 ||
+			y3 < 0 ||
+			y3 > 9 ||
+			m0 < 0 ||
+			m0 > 9 ||
+			m1 < 0 ||
+			m1 > 9 ||
+			d0 < 0 ||
+			d0 > 9 ||
+			d1 < 0 ||
+			d1 > 9
+		) {
+			return Number.NaN;
+		}
+		year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
+		month = m0 * 10 + m1;
+		day = d0 * 10 + d1;
+	} else if (raw.length >= 10) {
+		const m = DATE_INPUT_RE.exec(raw);
+		if (!m) return Number.NaN;
+		year = Number(m[1]);
+		month = Number(m[2]);
+		day = Number(m[3]);
+	} else {
+		return Number.NaN;
+	}
 	if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) {
 		return Number.NaN;
 	}
@@ -5482,34 +5525,42 @@ function isSupportedMediaCodec(essence: string, codec: string): boolean {
 		return PLAYABLE_AUDIO_CODECS_MP4_RE.test(codec);
 	}
 	if (essence === 'video/webm') {
+		if (codec === 'vp8' || codec === 'vp9' || codec === 'vp09' || codec === 'av1' || codec === 'av01' || codec === 'opus' || codec === 'vorbis') return true;
 		return (
 			PLAYABLE_VIDEO_CODECS_WEBM_RE.test(codec) ||
 			PLAYABLE_AUDIO_CODECS_WEBM_RE.test(codec)
 		);
 	}
 	if (essence === 'audio/webm') {
+		if (codec === 'opus' || codec === 'vorbis') return true;
 		return PLAYABLE_AUDIO_CODECS_WEBM_RE.test(codec);
 	}
 	if (essence === 'video/ogg') {
+		if (codec === 'theora' || codec === 'vp8' || codec === 'vorbis' || codec === 'opus' || codec === 'flac') return true;
 		return (
 			PLAYABLE_VIDEO_CODECS_OGG_RE.test(codec) ||
 			PLAYABLE_AUDIO_CODECS_OGG_RE.test(codec)
 		);
 	}
 	if (essence === 'audio/ogg') {
+		if (codec === 'vorbis' || codec === 'opus' || codec === 'flac') return true;
 		return PLAYABLE_AUDIO_CODECS_OGG_RE.test(codec);
 	}
 	if (essence === 'audio/wav' || essence === 'audio/wave') {
+		if (codec === '1' || codec === '3' || codec === 'pcm') return true;
 		return PLAYABLE_AUDIO_CODECS_WAV_RE.test(codec);
 	}
 	if (essence === 'audio/mpeg' || essence === 'audio/mp3') {
+		if (codec === 'mp3' || codec === 'mpeg') return true;
 		return PLAYABLE_AUDIO_CODECS_MPEG_RE.test(codec);
 	}
 	if (essence === 'audio/aac') {
+		if (codec === 'aac' || codec === 'mp4a') return true;
 		return PLAYABLE_AUDIO_CODECS_AAC_RE.test(codec);
 	}
 	if (essence === 'audio/flac') {
-		return PLAYABLE_AUDIO_CODECS_FLAC_RE.test(codec);
+		if (codec === 'flac') return true;
+		return codec.length === 4 && PLAYABLE_AUDIO_CODECS_FLAC_RE.test(codec);
 	}
 	return false;
 }

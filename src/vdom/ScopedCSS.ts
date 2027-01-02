@@ -3808,7 +3808,10 @@ function pruneLegacyFontFaceSrc(rawValue: string): string {
 		for (let i = 0; i < n; i++) {
 			const part = modern[i]!;
 			if (
-				LOCAL_FONT_FACE_CANDIDATE_RE.test(part) ||
+				(part.length >= 6 &&
+					(part.charCodeAt(0) | 32) === 108 &&
+					(part.startsWith('local(') ||
+						LOCAL_FONT_FACE_CANDIDATE_RE.test(part))) ||
 				WOFF2_FONT_FACE_CANDIDATE_RE.test(part)
 			) {
 				out = out ? `${out}, ${part}` : part;

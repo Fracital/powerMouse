@@ -90,7 +90,28 @@ interface InstalledProperty {
 	previous: PropertyDescriptor | undefined;
 }
 
-const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+function hasUrlScheme(s: string): boolean {
+	const len = s.length;
+	if (len < 2) return false;
+	const c0 = s.charCodeAt(0) | 32;
+	if (c0 < 97 || c0 > 122) return false;
+	for (let i = 1; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 58) return true;
+		const low = c | 32;
+		if (
+			(low >= 97 && low <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 43 ||
+			c === 45 ||
+			c === 46
+		) {
+			continue;
+		}
+		return false;
+	}
+	return false;
+}
 
 function resolveSafeUrlAndOrigin(
 	rawUrl: string,
@@ -101,7 +122,7 @@ function resolveSafeUrlAndOrigin(
 
 	let parsedUrl: URL | null = null;
 	if (trimmedUrl) {
-		if (HAS_SCHEME_RE.test(trimmedUrl)) {
+		if (hasUrlScheme(trimmedUrl)) {
 			try {
 				parsedUrl = new URL(trimmedUrl);
 			} catch {

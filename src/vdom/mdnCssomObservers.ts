@@ -24,7 +24,13 @@ import {
 // Helpers: CSS property name normalization and rect math
 // ---------------------------------------------------------------------------
 
-const VENDOR_PREFIX_RE = /^(webkit|moz|ms|o)-/;
+function hasVendorPrefix(kebab: string): boolean {
+	const c0 = kebab.charCodeAt(0);
+	if (c0 === 119) return kebab.startsWith('webkit-');
+	if (c0 === 109) return kebab.startsWith('moz-') || kebab.startsWith('ms-');
+	if (c0 === 111) return kebab.charCodeAt(1) === 45;
+	return false;
+}
 const IMPORTANT_END_RE = /!important$/i;
 const MAX_CSS_NAME_CACHE_SIZE = 512;
 const camelToKebabCache = new Map<string, string>();
@@ -56,7 +62,7 @@ export function camelToKebabCSS(name: string): string {
 	const result =
 		name.charCodeAt(0) !== 45 &&
 		name.indexOf('-') === -1 &&
-		VENDOR_PREFIX_RE.test(kebab)
+		hasVendorPrefix(kebab)
 			? `-${kebab}`
 			: kebab;
 	if (name.length <= 128) {

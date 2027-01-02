@@ -4059,7 +4059,6 @@ export class ShadowFrame {
 					}
 					return out;
 				};
-				const MAX_AGE_INT_RE = /^-?\d+$/;
 				const extractVisibleCookiePairs = (setCookies: string[]): string[] => {
 					const pairs: string[] = [];
 					const nowMs = Date.now();
