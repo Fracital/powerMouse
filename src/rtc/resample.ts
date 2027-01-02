@@ -77,10 +77,7 @@ export class Resampler {
 			if (srcOffset === 0 && input.length === frames) {
 				plane.set(input, this.#length);
 			} else {
-				const dstOffset = this.#length;
-				for (let i = 0; i < frames; i++) {
-					plane[dstOffset + i] = input[srcOffset + i];
-				}
+				plane.set(input.subarray(srcOffset, srcOffset + frames), this.#length);
 			}
 		}
 		this.#length += frames;

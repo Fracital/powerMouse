@@ -100,26 +100,31 @@ export class ComfortNoise {
 	}
 
 	#gauss(): number {
-		// Box-Muller over an inline xorshift generator, keeping the spare sin sample
+		// Marsaglia polar over an inline xorshift generator, keeping the spare sample
 		if (this.#hasSpare) {
 			this.#hasSpare = false;
 			return this.#spare;
 		}
 		let x = this.#seed;
-		x ^= x << 13;
-		x ^= x >>> 17;
-		x ^= x << 5;
-		const u1 = ((x >>> 0) + 1) / 4294967297;
-		x ^= x << 13;
-		x ^= x >>> 17;
-		x ^= x << 5;
+		let u: number;
+		let v: number;
+		let s: number;
+		do {
+			x ^= x << 13;
+			x ^= x >>> 17;
+			x ^= x << 5;
+			u = ((x >>> 0) + 1) / 2147483648.5 - 1;
+			x ^= x << 13;
+			x ^= x >>> 17;
+			x ^= x << 5;
+			v = ((x >>> 0) + 1) / 2147483648.5 - 1;
+			s = u * u + v * v;
+		} while (s >= 1 || s === 0);
 		this.#seed = x >>> 0;
-		const u2 = (this.#seed + 1) / 4294967297;
-		const r = Math.sqrt(-2 * Math.log(u1));
-		const angle = 2 * Math.PI * u2;
-		this.#spare = r * Math.sin(angle);
+		const mul = Math.sqrt((-2 * Math.log(s)) / s);
+		this.#spare = v * mul;
 		this.#hasSpare = true;
-		return r * Math.cos(angle);
+		return u * mul;
 	}
 
 	/** `frames` samples of the noise, between -1 and 1 */
