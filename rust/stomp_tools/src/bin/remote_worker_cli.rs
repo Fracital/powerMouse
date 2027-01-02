@@ -901,7 +901,12 @@ fn run_trace(opts: &TraceOpts) -> ExitCode {
 										let kind_str = tf
 											.kind
 											.as_deref()
-											.map(|k| format!(" kind={k}"))
+											.map(|k| {
+												let mut s = String::with_capacity(6 + k.len());
+												s.push_str(" kind=");
+												s.push_str(k);
+												s
+											})
 											.unwrap_or_default();
 										let lz4_str = if tf.compressed { " lz4" } else { "" };
 										println!(

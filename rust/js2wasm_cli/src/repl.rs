@@ -286,12 +286,20 @@ pub fn handle_dot_command(
 					.map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '$' { c } else { '_' })
 					.collect();
 				let ident = if ident.is_empty() || ident.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-					format!("_{ident}")
+					let mut s = String::with_capacity(1 + ident.len());
+					s.push('_');
+					s.push_str(&ident);
+					s
 				} else {
 					ident
 				};
 				let escaped = serde_json::to_string(arg).unwrap_or_else(|_| format!("\"{arg}\""));
-				let stmt = format!("const {ident} = require({escaped});");
+				let mut stmt = String::with_capacity(19 + ident.len() + escaped.len());
+				stmt.push_str("const ");
+				stmt.push_str(&ident);
+				stmt.push_str(" = require(");
+				stmt.push_str(&escaped);
+				stmt.push_str(");");
 				let res = session.eval(&stmt, "REPL");
 				if let Some(e) = &res.error {
 					let _ = writeln!(out, "Failed to load module '{arg}': {e}");

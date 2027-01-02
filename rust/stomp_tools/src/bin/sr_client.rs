@@ -321,14 +321,37 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 						encode_png_rgba(png_w, png_h, &raw)?
 					}
 					"raw" => encode_png_rgba(png_w, png_h, data)?,
-					other => return Err(format!("unsupported PAINT_FRAME codec: {other}")),
+					other => {
+						let mut msg = String::with_capacity(31 + other.len());
+						msg.push_str("unsupported PAINT_FRAME codec: ");
+						msg.push_str(other);
+						return Err(msg);
+					}
 				};
 
 				fs::create_dir_all(&opts.out_dir)
 					.map_err(|e| format!("create_dir_all {:?} failed: {e}", opts.out_dir))?;
-				let out_path = opts
-					.out_dir
-					.join(format!("{}-{}.png", opts.prefix, frame_id));
+				let mut fname = String::with_capacity(opts.prefix.len() + 25);
+				fname.push_str(&opts.prefix);
+				fname.push('-');
+				{
+					let mut v = frame_id as u64;
+					if v == 0 {
+						fname.push('0');
+					} else {
+						let mut buf = [0u8; 20];
+						let mut i = 20usize;
+						while v > 0 {
+							i -= 1;
+							buf[i] = b'0' + (v % 10) as u8;
+							v /= 10;
+						}
+						// SAFETY: buf[i..20] contains only ASCII digits.
+						fname.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..20]) });
+					}
+				}
+				fname.push_str(".png");
+				let out_path = opts.out_dir.join(fname);
 				fs::write(&out_path, &png_bytes)
 					.map_err(|e| format!("write {:?} failed: {e}", out_path))?;
 
