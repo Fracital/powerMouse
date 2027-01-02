@@ -51,16 +51,26 @@ const CREDENTIALS = 'x-stomp-credentials';
 const PART = 'x-stomp-part';
 /** the headers an entry carries for the cache alone */
 const OWN = [STORED_AT, SIZE, VARY, VARY_ALL, CREDENTIALS, PART];
-const SKIP_304 = new Set([
-	'content-length',
-	'content-type',
-	'content-range',
-	'transfer-encoding',
-	'set-cookie',
-	'content-security-policy',
-	'content-security-policy-report-only',
-	...OWN,
-]);
+function isSkip304Header(name: string): boolean {
+	switch (name) {
+		case 'content-length':
+		case 'content-type':
+		case 'content-range':
+		case 'transfer-encoding':
+		case 'set-cookie':
+		case 'content-security-policy':
+		case 'content-security-policy-report-only':
+		case STORED_AT:
+		case SIZE:
+		case VARY:
+		case VARY_ALL:
+		case CREDENTIALS:
+		case PART:
+			return true;
+		default:
+			return false;
+	}
+}
 /** statuses that are never kept: no content, a part, a confirmation, a challenge */
 const isNeverKept = (s: number): boolean =>
 	s === 204 || s === 206 || s === 304 || s === 401 || s === 407;
@@ -1338,7 +1348,7 @@ export class HttpCache {
 		// (confirmed now: its age is the 304's, none when it says none)
 		headers.delete('age');
 		for (const [name, value] of notModified) {
-			if (SKIP_304.has(name)) continue;
+			if (isSkip304Header(name)) continue;
 			headers.set(name, value);
 		}
 		headers.delete('set-cookie');
@@ -1802,8 +1812,7 @@ export class MemoryCache {
 		const control = parseCacheControl(headers.get('cache-control'));
 		if (control.has('no-store') || alwaysRevalidated(headers)) return false;
 		const vary = headers.get('vary') || '';
-		if (vary === '*' || (vary && vary.includes('*') && vary.trim() === '*'))
-			return false;
+		if (hasVaryStar(vary)) return false;
 		const lifetime = freshnessLifetime(headers);
 		if (lifetime === null || lifetime <= 0) return false;
 		const rawLength = headers.get('content-length');

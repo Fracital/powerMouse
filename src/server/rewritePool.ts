@@ -234,7 +234,7 @@ export class RewritePool {
 		let member = queued ? this.#pickIdle() : this.#pick();
 		if (!member) {
 			if (!queued || !this.#hasAlive()) return null;
-			// Small external scripts/styles (<= 16 KB) take < 1 ms in WASM; fall back
+			// Small external scripts/styles (<= 64 KB) take < 1 ms in WASM; fall back
 			// to the SW thread immediately instead of waiting ~150-200 ms behind
 			// large bundles.
 			if (size > 0 && size <= INLINE_FALLBACK_MAX_BYTES && wait === undefined)
@@ -324,7 +324,7 @@ export class RewritePool {
 		omitHolder = false,
 	): Promise<Blob | string | RewriteBytesLazy | null> {
 		// Bail before handOver() detaches the buffer when no worker is ready or
-		// a tiny <= 16 KB script will run inline on the SW thread immediately.
+		// a tiny <= 64 KB script will run inline on the SW thread immediately.
 		if (
 			!this.#hasAlive() ||
 			(!this.#pickIdle() &&

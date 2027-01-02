@@ -5243,20 +5243,25 @@ export interface VirtualMediaRecorderOptions {
 	bitsPerSecond?: number;
 }
 
-const SUPPORTED_MEDIA_RECORDER_MIME_TYPES = new Set([
-	'',
-	'audio/webm',
-	'audio/webm;codecs=opus',
-	'audio/ogg',
-	'audio/ogg;codecs=opus',
-	'audio/mp4',
-	'video/webm',
-	'video/webm;codecs=vp8',
-	'video/webm;codecs=vp9',
-	'video/webm;codecs=vp8,opus',
-	'video/webm;codecs=vp9,opus',
-	'video/mp4',
-]);
+function isSupportedMediaRecorderMime(mime: string): boolean {
+	switch (mime) {
+		case '':
+		case 'audio/webm':
+		case 'audio/webm;codecs=opus':
+		case 'audio/ogg':
+		case 'audio/ogg;codecs=opus':
+		case 'audio/mp4':
+		case 'video/webm':
+		case 'video/webm;codecs=vp8':
+		case 'video/webm;codecs=vp9':
+		case 'video/webm;codecs=vp8,opus':
+		case 'video/webm;codecs=vp9,opus':
+		case 'video/mp4':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isAsciiWs(c: number): boolean {
 	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
@@ -5305,9 +5310,7 @@ export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
 	onstop: ((event: VirtualAudioRtcEvent) => void) | null = null;
 
 	static isTypeSupported(mimeType: string): boolean {
-		return SUPPORTED_MEDIA_RECORDER_MIME_TYPES.has(
-			normalizeMimeForCheck(mimeType),
-		);
+		return isSupportedMediaRecorderMime(normalizeMimeForCheck(mimeType));
 	}
 
 	constructor(

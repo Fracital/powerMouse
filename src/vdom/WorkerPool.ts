@@ -366,16 +366,16 @@ export function extractSchemefulSite(url: string): string {
 	}
 	const secondDot = host.lastIndexOf('.', lastDot - 1);
 	if (secondDot === -1) return `${scheme}//${host}`;
-	const tld = host.slice(lastDot + 1);
-	const sld = host.slice(secondDot + 1, lastDot);
+	const lastTwo = host.slice(secondDot + 1);
 	if (
-		MULTI_PART_PUBLIC_SUFFIXES.has(`${sld}.${tld}`) ||
-		(tld.length === 2 && isCcSecondLevelLabel(sld))
+		MULTI_PART_PUBLIC_SUFFIXES.has(lastTwo) ||
+		(host.length - lastDot === 3 &&
+			isCcSecondLevelLabel(host.slice(secondDot + 1, lastDot)))
 	) {
 		const thirdDot = host.lastIndexOf('.', secondDot - 1);
 		return `${scheme}//${thirdDot === -1 ? host : host.slice(thirdDot + 1)}`;
 	}
-	return `${scheme}//${host.slice(secondDot + 1)}`;
+	return `${scheme}//${lastTwo}`;
 }
 
 function normalizeSiteKey(siteOrUrl: string): string {
