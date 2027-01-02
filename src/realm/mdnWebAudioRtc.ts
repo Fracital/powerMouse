@@ -4178,7 +4178,16 @@ export class VirtualRTCIceCandidate {
 
 		const trimmed = this.candidate.trim();
 		if (trimmed.startsWith('candidate:')) {
-			const parts = trimmed.slice('candidate:'.length).split(/\s+/);
+			const parts: string[] = [];
+			const len = trimmed.length;
+			let i = 10;
+			while (i < len) {
+				while (i < len && trimmed.charCodeAt(i) <= 32) i++;
+				if (i >= len) break;
+				const s = i;
+				while (i < len && trimmed.charCodeAt(i) > 32) i++;
+				parts.push(trimmed.slice(s, i));
+			}
 			if (parts.length >= 8) {
 				foundation = parts[0] || null;
 				component = parts[1] === '1' ? 'rtp' : parts[1] === '2' ? 'rtcp' : null;

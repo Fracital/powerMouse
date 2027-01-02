@@ -428,7 +428,6 @@ const documentViewGetter = Reflect.getOwnPropertyDescriptor(
  * copy starts one of those four. A full HTML entity decoder gave the same
  * text, with the decode tables of every named entity in each frame.
  */
-const ESCAPED = /&(amp|lt|gt|nbsp);/g;
 /** a script that names itself (`//# sourceURL=`) */
 const NAMED = /^\/\/[#@]\s*sourceURL=/m;
 const CLOSE_SCRIPT_RE = /<\/script/gi;
@@ -453,18 +452,6 @@ function isJavascriptURL(url: string): boolean {
 	}
 	return k === JS_SCHEME.length;
 }
-function unescapeEntity(name: string): string {
-	switch (name) {
-		case 'amp':
-			return '&';
-		case 'lt':
-			return '<';
-		case 'gt':
-			return '>';
-		default:
-			return '\u00a0';
-	}
-}
 function isAboutBlankHref(href: string): boolean {
 	if (!href.startsWith('about:blank')) return false;
 	if (href.length === 11) return true;
@@ -473,9 +460,40 @@ function isAboutBlankHref(href: string): boolean {
 }
 
 function unescapeText(text: string): string {
-	return text.indexOf('&') === -1
-		? text
-		: text.replace(ESCAPED, (_, name: string) => unescapeEntity(name));
+	let amp = text.indexOf('&');
+	if (amp === -1) return text;
+	const len = text.length;
+	let out = '';
+	let start = 0;
+	while (amp !== -1) {
+		let rep = '';
+		let end = 0;
+		if (amp + 3 < len) {
+			const c1 = text.charCodeAt(amp + 1);
+			if (c1 === 108 && text.charCodeAt(amp + 2) === 116 && text.charCodeAt(amp + 3) === 59) {
+				rep = '<';
+				end = amp + 4;
+			} else if (c1 === 103 && text.charCodeAt(amp + 2) === 116 && text.charCodeAt(amp + 3) === 59) {
+				rep = '>';
+				end = amp + 4;
+			} else if (amp + 4 < len && c1 === 97 && text.charCodeAt(amp + 2) === 109 && text.charCodeAt(amp + 3) === 112 && text.charCodeAt(amp + 4) === 59) {
+				rep = '&';
+				end = amp + 5;
+			} else if (amp + 5 < len && c1 === 110 && text.charCodeAt(amp + 2) === 98 && text.charCodeAt(amp + 3) === 115 && text.charCodeAt(amp + 4) === 112 && text.charCodeAt(amp + 5) === 59) {
+				rep = '\u00a0';
+				end = amp + 6;
+			}
+		}
+		if (end !== 0) {
+			if (amp > start) out += text.slice(start, amp);
+			out += rep;
+			start = end;
+			amp = text.indexOf('&', start);
+		} else {
+			amp = text.indexOf('&', amp + 1);
+		}
+	}
+	return start === 0 ? text : start < len ? out + text.slice(start) : out;
 }
 
 /**

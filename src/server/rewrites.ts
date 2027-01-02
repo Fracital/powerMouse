@@ -7409,16 +7409,72 @@ function keptHeaders(headers: Headers): Headers {
  * inject reads back (siteMetrics in messages.ts); a quoted description's
  * text is left as it is
  */
+function isServerTimingWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
 function escapeSiteMetrics(headers: Headers) {
 	const value = headers.get('server-timing');
-	if (value?.includes('stomp-'))
-		headers.set(
-			'server-timing',
-			value.replace(
-				/("(?:[^"\\]|\\.)*")|((?:^|,)\s*stomp-)/g,
-				(all, quoted, start) => quoted ?? `${start}!`,
-			),
-		);
+	if (!value || !value.includes('stomp-')) return;
+	const len = value.length;
+	let out = '';
+	let start = 0;
+	let i = 0;
+	while (i < len) {
+		const c = value.charCodeAt(i);
+		if (c === 34) {
+			i++;
+			while (i < len) {
+				const q = value.charCodeAt(i);
+				if (q === 92 && i + 1 < len) {
+					i += 2;
+					continue;
+				}
+				i++;
+				if (q === 34) break;
+			}
+			continue;
+		}
+		if (
+			(i === 0 || c === 44) &&
+			(c === 44 || isServerTimingWs(c) || c === 115)
+		) {
+			let j = c === 44 ? i + 1 : i;
+			while (j < len && isServerTimingWs(value.charCodeAt(j))) j++;
+			if (
+				j + 6 <= len &&
+				value.charCodeAt(j) === 115 &&
+				value.charCodeAt(j + 1) === 116 &&
+				value.charCodeAt(j + 2) === 111 &&
+				value.charCodeAt(j + 3) === 109 &&
+				value.charCodeAt(j + 4) === 112 &&
+				value.charCodeAt(j + 5) === 45
+			) {
+				const at = j + 6;
+				if (at > start) out += value.slice(start, at);
+				out += '!';
+				start = at;
+				i = at;
+				continue;
+			}
+		}
+		i++;
+	}
+	if (start !== 0) {
+		headers.set('server-timing', start < len ? out + value.slice(start) : out);
+	}
 }
 
 /** whether a Server-Timing value has the worker's mark `mark` */

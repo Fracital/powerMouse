@@ -557,20 +557,43 @@ export function allowDelegates(
 			continue;
 		delegates = 'none';
 		const rest = allow.slice(nEnd, e).trim();
-		const items = rest ? rest.split(/\s+/) : ["'src'"];
-		for (let i = 0; i < items.length; i++) {
-			const item = items[i];
-			if (item === '*') delegates = 'any';
-			else if (item === "'self'") {
-				if (delegates === 'none') delegates = 'self';
-			} else if (item === "'src'") {
-				if (src !== null) origins.push(src);
-			} else if (item !== "'none'" && item.indexOf(':') !== -1)
-				try {
-					origins.push(new URL(item).origin);
-				} catch (error) {
-					// not an origin: nobody
+		if (!rest) {
+			if (src !== null) origins.push(src);
+		} else {
+			let hasNonAsciiWs = false;
+			const rlen = rest.length;
+			for (let k = 0; k < rlen; k++) {
+				if (rest.charCodeAt(k) >= 127) {
+					hasNonAsciiWs = true;
+					break;
 				}
+			}
+			const handleItem = (item: string) => {
+				if (item === '*') delegates = 'any';
+				else if (item === "'self'") {
+					if (delegates === 'none') delegates = 'self';
+				} else if (item === "'src'") {
+					if (src !== null) origins.push(src);
+				} else if (item !== "'none'" && item.indexOf(':') !== -1)
+					try {
+						origins.push(new URL(item).origin);
+					} catch (error) {
+						// not an origin: nobody
+					}
+			};
+			if (hasNonAsciiWs) {
+				const items = rest.split(/\s+/);
+				for (let i = 0; i < items.length; i++) handleItem(items[i]);
+			} else {
+				let i = 0;
+				while (i < rlen) {
+					while (i < rlen && rest.charCodeAt(i) <= 32) i++;
+					if (i >= rlen) break;
+					const s = i;
+					while (i < rlen && rest.charCodeAt(i) > 32) i++;
+					handleItem(rest.slice(s, i));
+				}
+			}
 		}
 		break;
 	}
