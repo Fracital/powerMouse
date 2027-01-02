@@ -243,12 +243,13 @@ function generateVirtualUuid(): string {
 }
 
 function cloneBytes(data: ArrayBuffer | ArrayBufferView): Uint8Array {
-	if (data instanceof ArrayBuffer) {
-		return new Uint8Array(data.slice(0));
-	}
-	return new Uint8Array(
-		data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+	const out = new Uint8Array(data.byteLength);
+	out.set(
+		data instanceof ArrayBuffer
+			? new Uint8Array(data)
+			: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
 	);
+	return out;
 }
 
 let cachedUtf8Encoder: TextEncoder | null | undefined;
@@ -1852,8 +1853,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					const freq =
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
-							: this.frequency._getValueAtTime(t) *
-								detuneToRatio(detuneVal);
+							: this.frequency._getValueAtTime(t) * detuneToRatio(detuneVal);
 					if (freq !== prevFreq) {
 						prevFreq = freq;
 						phasorReady = false;
@@ -1914,8 +1914,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					const freq =
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
-							: this.frequency._getValueAtTime(t) *
-								detuneToRatio(detuneVal);
+							: this.frequency._getValueAtTime(t) * detuneToRatio(detuneVal);
 					let p = phase % twoPi;
 					if (p < 0) p += twoPi;
 					mono[i] = p <= halfTwoPi ? 1 : -1;
@@ -1951,8 +1950,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					const freq =
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
-							: this.frequency._getValueAtTime(t) *
-								detuneToRatio(detuneVal);
+							: this.frequency._getValueAtTime(t) * detuneToRatio(detuneVal);
 					const cyc = (phase * invTwoPi) % 1;
 					const norm = cyc < 0 ? cyc + 1 : cyc;
 					mono[i] = 2 * norm - 1;
@@ -1989,8 +1987,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					const freq =
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
-							: this.frequency._getValueAtTime(t) *
-								detuneToRatio(detuneVal);
+							: this.frequency._getValueAtTime(t) * detuneToRatio(detuneVal);
 					const cyc = (phase * invTwoPi) % 1;
 					const norm = cyc < 0 ? cyc + 1 : cyc;
 					mono[i] =
@@ -2053,8 +2050,7 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 					const freq =
 						detuneVal === 0
 							? this.frequency._getValueAtTime(t)
-							: this.frequency._getValueAtTime(t) *
-								detuneToRatio(detuneVal);
+							: this.frequency._getValueAtTime(t) * detuneToRatio(detuneVal);
 					let sum = 0;
 					if (len > 1) {
 						const c1 = Math.cos(phase);
@@ -2932,8 +2928,7 @@ function computeBiquadCoeffs(
 	const safeQ = Number.isFinite(q) ? Math.max(1e-4, q) : 1e-4;
 	const alpha = sinW0 / (2 * safeQ);
 	const safeGainDb = Number.isFinite(gainDb) ? gainDb : 0;
-	const a =
-		safeGainDb === 0 ? 1 : Math.exp(safeGainDb * (Math.LN10 / 40));
+	const a = safeGainDb === 0 ? 1 : Math.exp(safeGainDb * (Math.LN10 / 40));
 
 	let b0 = 1;
 	let b1 = 0;

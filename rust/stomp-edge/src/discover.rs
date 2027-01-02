@@ -831,7 +831,8 @@ pub fn discover_embedded_media_urls(html: &[u8], doc_url: &str, max_urls: usize)
                 && !lower.contains(".json")
             {
                 if let Some(resolved) = resolve_http_url(&base, &raw) {
-                    if seen.insert(resolved.clone()) {
+                    if !seen.contains(resolved.as_str()) {
+                        seen.insert(resolved.clone());
                         out.push(resolved);
                     }
                 }
@@ -952,7 +953,8 @@ pub fn discover_link_header_subresources(
             };
             if let Some(et) = entry_type {
                 if let Some(resolved) = resolve_http_url(&base, raw_url) {
-                    if seen.insert(resolved.clone()) {
+                    if !seen.contains(resolved.as_str()) {
+                        seen.insert(resolved.clone());
                         out.push(DiscoveredResource {
                             entry_type: et,
                             url: resolved,
@@ -1851,7 +1853,8 @@ fn parse_image_set_items(
             if out.len() < max_items && (flags & (FLAG_ICONS | FLAG_FONTS)) != 0 {
                 if let Some(resolved) = resolve_http_url(base, raw_str) {
                     if let Some(et) = classify_css_url_asset_with_context(&resolved, flags, true) {
-                        if seen.insert(resolved.clone()) {
+                        if !seen.contains(resolved.as_str()) {
+                            seen.insert(resolved.clone());
                             out.push(DiscoveredResource {
                                 entry_type: et,
                                 url: resolved,
@@ -1889,7 +1892,8 @@ fn parse_image_set_items(
                 if out.len() < max_items && (flags & (FLAG_ICONS | FLAG_FONTS)) != 0 {
                     if let Some(resolved) = resolve_http_url(base, &u) {
                         if let Some(et) = classify_css_url_asset_with_context(&resolved, flags, true) {
-                            if seen.insert(resolved.clone()) {
+                            if !seen.contains(resolved.as_str()) {
+                                seen.insert(resolved.clone());
                                 out.push(DiscoveredResource {
                                     entry_type: et,
                                     url: resolved,
@@ -1934,7 +1938,8 @@ pub fn discover_css_subresources(
                     seen: &mut HashSet<String>,
                     entry_type: u8,
                     url: String| {
-        if out.len() < max_items && seen.insert(url.clone()) {
+        if out.len() < max_items && !seen.contains(url.as_str()) {
+            seen.insert(url.clone());
             out.push(DiscoveredResource {
                 entry_type,
                 url,

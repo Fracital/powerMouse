@@ -67,12 +67,13 @@ export type VirtualEventListener =
 	| { handleEvent(event: VirtualEventLike): void };
 
 function toUint8ArrayCopy(data: ArrayBuffer | ArrayBufferView): Uint8Array {
-	if (data instanceof ArrayBuffer) {
-		return new Uint8Array(data.slice(0));
-	}
-	return new Uint8Array(
-		data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+	const out = new Uint8Array(data.byteLength);
+	out.set(
+		data instanceof ArrayBuffer
+			? new Uint8Array(data)
+			: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
 	);
+	return out;
 }
 
 function concatUint8Arrays(chunks: readonly Uint8Array[]): Uint8Array {
@@ -958,10 +959,7 @@ function cloneValueInternal(
 		const map = new Map();
 		memo.set(value, map);
 		for (const [k, v] of value.entries()) {
-			map.set(
-				cloneValueInternal(k, memo),
-				cloneValueInternal(v, memo),
-			);
+			map.set(cloneValueInternal(k, memo), cloneValueInternal(v, memo));
 		}
 		return map;
 	}
@@ -1543,7 +1541,8 @@ const HostURL = globalThis.URL;
 
 const HEX_LOWER_BYTE: string[] = new Array(256);
 for (let i = 0; i < 256; i++)
-	HEX_LOWER_BYTE[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
+	HEX_LOWER_BYTE[i] =
+		'0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 export class VirtualURL {
 	static #defaultObjectURLRegistry = new VirtualObjectURLRegistry('null');
@@ -1779,7 +1778,6 @@ export interface VirtualBlobPropertyBag {
 	type?: string;
 	endings?: 'transparent' | 'native';
 }
-
 
 export class VirtualBlob {
 	readonly #bytes: Uint8Array;
@@ -2372,7 +2370,11 @@ function parseMultipartFormData(
 	while (pos <= rawLen) {
 		const nextDelim = raw.indexOf(delimiter, pos);
 		let pEnd = nextDelim === -1 ? rawLen : nextDelim;
-		if (pEnd - pos >= 2 && raw.charCodeAt(pos) === 45 && raw.charCodeAt(pos + 1) === 45)
+		if (
+			pEnd - pos >= 2 &&
+			raw.charCodeAt(pos) === 45 &&
+			raw.charCodeAt(pos + 1) === 45
+		)
 			break;
 		let pStart = pos;
 		if (
@@ -2392,54 +2394,51 @@ function parseMultipartFormData(
 			const headerBlock = raw.slice(pStart, sep);
 			const bodyText = raw.slice(sep + 4, pEnd);
 
-		let name: string | null = null;
-		let filename: string | null = null;
-		let partContentType = 'text/plain';
-		let linePos = 0;
-		const headerLen = headerBlock.length;
-		while (linePos <= headerLen) {
-			const nextCrLf = headerBlock.indexOf('\r\n', linePos);
-			const lineEnd = nextCrLf === -1 ? headerLen : nextCrLf;
-			const colon = headerBlock.indexOf(':', linePos);
-			const validColon = colon !== -1 && colon < lineEnd;
-			const line = validColon ? headerBlock.slice(linePos, lineEnd) : '';
-			const relColon = validColon ? colon - linePos : -1;
-			linePos = nextCrLf === -1 ? headerLen + 1 : nextCrLf + 2;
-			if (!validColon) continue;
-			let hName: string;
-			if (relColon === 19) {
-				const rawName = line.slice(0, 19);
-				hName =
-					rawName === 'content-disposition'
-						? rawName
-						: rawName.toLowerCase();
-			} else if (relColon === 12) {
-				const rawName = line.slice(0, 12);
-				hName =
-					rawName === 'content-type' ? rawName : rawName.toLowerCase();
-			} else {
-				hName = line.slice(0, relColon).trim().toLowerCase();
+			let name: string | null = null;
+			let filename: string | null = null;
+			let partContentType = 'text/plain';
+			let linePos = 0;
+			const headerLen = headerBlock.length;
+			while (linePos <= headerLen) {
+				const nextCrLf = headerBlock.indexOf('\r\n', linePos);
+				const lineEnd = nextCrLf === -1 ? headerLen : nextCrLf;
+				const colon = headerBlock.indexOf(':', linePos);
+				const validColon = colon !== -1 && colon < lineEnd;
+				const line = validColon ? headerBlock.slice(linePos, lineEnd) : '';
+				const relColon = validColon ? colon - linePos : -1;
+				linePos = nextCrLf === -1 ? headerLen + 1 : nextCrLf + 2;
+				if (!validColon) continue;
+				let hName: string;
+				if (relColon === 19) {
+					const rawName = line.slice(0, 19);
+					hName =
+						rawName === 'content-disposition' ? rawName : rawName.toLowerCase();
+				} else if (relColon === 12) {
+					const rawName = line.slice(0, 12);
+					hName = rawName === 'content-type' ? rawName : rawName.toLowerCase();
+				} else {
+					hName = line.slice(0, relColon).trim().toLowerCase();
+				}
+				const hVal = line.slice(relColon + 1).trim();
+				if (hName === 'content-disposition') {
+					const nameMatch = MP_NAME_RE.exec(hVal);
+					if (nameMatch) name = nameMatch[1];
+					const fileMatch = MP_FILE_RE.exec(hVal);
+					if (fileMatch) filename = fileMatch[1];
+				} else if (hName === 'content-type') {
+					partContentType = hVal;
+				}
 			}
-			const hVal = line.slice(relColon + 1).trim();
-			if (hName === 'content-disposition') {
-				const nameMatch = MP_NAME_RE.exec(hVal);
-				if (nameMatch) name = nameMatch[1];
-				const fileMatch = MP_FILE_RE.exec(hVal);
-				if (fileMatch) filename = fileMatch[1];
-			} else if (hName === 'content-type') {
-				partContentType = hVal;
+			if (name !== null) {
+				if (filename !== null) {
+					form.append(
+						name,
+						new VirtualFile([bodyText], filename, { type: partContentType }),
+					);
+				} else {
+					form.append(name, bodyText);
+				}
 			}
-		}
-		if (name !== null) {
-			if (filename !== null) {
-				form.append(
-					name,
-					new VirtualFile([bodyText], filename, { type: partContentType }),
-				);
-			} else {
-				form.append(name, bodyText);
-			}
-		}
 		}
 		if (nextDelim === -1) break;
 		pos = nextDelim + delimLen;
