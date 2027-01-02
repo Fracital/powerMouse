@@ -1192,13 +1192,14 @@ export function hookErrorReport(data: unknown): HookErrorInfo | null {
 		typeof message !== 'string'
 	)
 		return null;
-	return {
+	const result: HookErrorInfo = {
 		phase,
 		url,
 		message,
-		...(typeof kind === 'string' ? { kind } : {}),
-		...(typeof stack === 'string' ? { stack } : {}),
 	};
+	if (typeof kind === 'string') result.kind = kind;
+	if (typeof stack === 'string') result.stack = stack;
+	return result;
 }
 
 /** the run of the worker named by a STANDBY_DECLINED message, or null for any other message */

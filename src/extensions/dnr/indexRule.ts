@@ -461,6 +461,7 @@ const isAscii = (text: string) => !/[^\0-\x7f]/.test(text);
 
 /** GURL validity, as near as WHATWG parsing gets */
 export function parseUrl(text: string): URL | null {
+	if (!text.includes(':')) return null;
 	try {
 		return new URL(text);
 	} catch {

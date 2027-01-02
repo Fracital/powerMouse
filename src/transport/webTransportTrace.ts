@@ -66,8 +66,10 @@ export function originOf(url: string | URL): string {
 		const fast = fastCanonicalOrigin(url);
 		if (fast !== null) return fast;
 	}
+	const raw = String(url);
+	if (!raw.includes(':')) return '(not a URL)';
 	try {
-		return new URL(String(url)).origin;
+		return new URL(raw).origin;
 	} catch {
 		return '(not a URL)';
 	}

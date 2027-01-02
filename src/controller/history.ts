@@ -1429,7 +1429,7 @@ export async function answerRun(
 			const history = historyOf(win, run);
 			history.arrival = { state: op.state, from: history.document };
 			const url = history.topEntryAt(op.state)?.url;
-			return { done, state: history.state(), ...(url ? { url } : {}) };
+			return url ? { done, state: history.state(), url } : { done, state: history.state() };
 		}
 		case 'leave':
 			// (done: the run still has a state; one replaced has none left when

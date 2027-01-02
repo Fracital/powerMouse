@@ -750,6 +750,7 @@ export class DnrEngine {
 		request: TestMatchRequestDetails,
 	): Promise<{ matchedRules: MatchedRule[] }> {
 		const valid = (url: string) => {
+			if (!url.includes(':')) return false;
 			try {
 				new URL(url);
 				return true;
@@ -1252,6 +1253,7 @@ const actionGreaterTuple = (a: DnrAction, b: DnrAction) =>
 function originOf(url: string): string {
 	const fast = fastCanonicalOrigin(url);
 	if (fast !== null) return fast;
+	if (!url.includes(':')) return 'null';
 	try {
 		return new URL(url).origin;
 	} catch {

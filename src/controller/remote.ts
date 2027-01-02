@@ -885,60 +885,57 @@ export class RemoteController extends EventTarget {
 		// how this page was loaded, for the page it shows again (hostReload.ts)
 		const reloaded = hostReload();
 		this.#ready = Promise.all([reloaded, frameReadyPromise, idReady])
-			.then(([mode]) =>
-				this.#rpc.call('init', {
-					...(mode ? { hostReload: mode } : {}),
+			.then(([mode]) => {
+				const initMsg: Record<string, unknown> = {
 					codec: init.codec,
 					userAgent: init.userAgent,
 					directory: this.directory,
 					id: this.id,
-					...(this.profile ? { profile: this.profile } : {}),
-					...(this.profile && init.freshProfile ? { freshProfile: true } : {}),
 					transport: init.transport,
 					openTab: !!init.onOpen,
-					...(init.cache === false ? { cache: false } : {}),
 					requestLog: !!init.onRequest,
-					...((init.debugTransport ?? debugTransportStored())
-						? { debugTransport: true }
-						: {}),
-					...(init.onPermissionRequest ? { permissionPrompt: true } : {}),
-					...(init.fedcmTesting ? { fedcmTesting: true } : {}),
-					...(init.passkeys
-						? {
-								passkeys: {
-									uv: init.passkeys.userVerification === true,
-									testing: init.passkeys.testing === true,
-								},
-							}
-						: {}),
-					...(init.allowInvalidJs === false ? { allowInvalidJs: false } : {}),
-					...(init.membrane === false ? { membrane: false } : {}),
-					...(init.serviceWorkers === false ? { serviceWorkers: false } : {}),
-					...(init.serviceWorkerTimeout !== undefined
-						? { serviceWorkerTimeout: init.serviceWorkerTimeout }
-						: {}),
-					...(init.serviceWorkerEventDelay !== undefined
-						? { serviceWorkerEventDelay: init.serviceWorkerEventDelay }
-						: {}),
-					...(init.rewriteWorkers !== undefined
-						? { rewriteWorkers: init.rewriteWorkers }
-						: {}),
-					...(init.rewriteTimeout !== undefined
-						? { rewriteTimeout: init.rewriteTimeout }
-						: {}),
-					...(init.rules ? { rules: init.rules } : {}),
-					...(init.assets ? { assets: init.assets } : {}),
-					...(init.adblock !== undefined ? { adblock: init.adblock } : {}),
-					...(init.adblockLists ? { adblockLists: init.adblockLists } : {}),
-					...(init.obfuscateDom !== undefined
-						? { obfuscateDom: init.obfuscateDom }
-						: {}),
-					...(init.names ? { names: init.names } : {}),
-					...(init.hooks ? { hooks: init.hooks } : {}),
-					...(init.errorPage ? { errorPage: init.errorPage } : {}),
-					...(init.sitePool ? { sitePool: init.sitePool } : {}),
-				}),
-			)
+				};
+				if (mode) initMsg.hostReload = mode;
+				if (this.profile) {
+					initMsg.profile = this.profile;
+					if (init.freshProfile) initMsg.freshProfile = true;
+				}
+				if (init.cache === false) initMsg.cache = false;
+				if (init.debugTransport ?? debugTransportStored())
+					initMsg.debugTransport = true;
+				if (init.onPermissionRequest) initMsg.permissionPrompt = true;
+				if (init.fedcmTesting) initMsg.fedcmTesting = true;
+				if (init.passkeys)
+					initMsg.passkeys = {
+						uv: init.passkeys.userVerification === true,
+						testing: init.passkeys.testing === true,
+					};
+				if (init.allowInvalidJs === false) initMsg.allowInvalidJs = false;
+				if (init.membrane === false) initMsg.membrane = false;
+				if (init.serviceWorkers === false) initMsg.serviceWorkers = false;
+				if (init.serviceWorkerTimeout !== undefined)
+					initMsg.serviceWorkerTimeout = init.serviceWorkerTimeout;
+				if (init.serviceWorkerEventDelay !== undefined)
+					initMsg.serviceWorkerEventDelay = init.serviceWorkerEventDelay;
+				if (init.rewriteWorkers !== undefined)
+					initMsg.rewriteWorkers = init.rewriteWorkers;
+				if (init.rewriteTimeout !== undefined)
+					initMsg.rewriteTimeout = init.rewriteTimeout;
+				if (init.rules) initMsg.rules = init.rules;
+				if (init.assets) initMsg.assets = init.assets;
+				if (init.adblock !== undefined) initMsg.adblock = init.adblock;
+				if (init.adblockLists) initMsg.adblockLists = init.adblockLists;
+				if (init.obfuscateDom !== undefined)
+					initMsg.obfuscateDom = init.obfuscateDom;
+				if (init.names) initMsg.names = init.names;
+				if (init.hooks) initMsg.hooks = init.hooks;
+				if (init.errorPage) initMsg.errorPage = init.errorPage;
+				if (init.sitePool) initMsg.sitePool = init.sitePool;
+				return this.#rpc.call(
+					'init',
+					initMsg as unknown as never,
+				);
+			})
 			.then(
 				({ config, stale, carrier, sites }) => {
 					this.#slots = Array.isArray(sites) ? sites : [];
@@ -1247,12 +1244,10 @@ export class RemoteController extends EventTarget {
 		const index = this.#frameIndex(element);
 		const origin = this.#slotOf(element);
 		if (index !== -1)
-			await this.#rpc.call('frameActivated', {
-				index,
-				token,
-				nested,
-				...(origin ? { origin } : {}),
-			});
+			await this.#rpc.call(
+				'frameActivated',
+				origin ? { index, token, nested, origin } : { index, token, nested },
+			);
 	}
 	/** @internal */
 	async frameCommand(
@@ -1264,12 +1259,21 @@ export class RemoteController extends EventTarget {
 		const index = this.#frameIndex(element);
 		if (index === -1) return false;
 		const origin = this.#slotOf(element);
-		return this.#rpc.call('frameCommand', {
+		const payload: Record<string, unknown> = {
 			index,
 			command,
-			...(origin ? { origin } : {}),
-			...(routed ? { routed } : {}),
-		});
+		};
+		if (origin) payload.origin = origin;
+		if (routed) payload.routed = routed;
+		return this.#rpc.call(
+			'frameCommand',
+			payload as unknown as {
+				index: number;
+				command: FrameCommand;
+				origin?: string;
+				routed?: string;
+			},
+		);
 	}
 	/** @internal the site pool: an op on run `run` of `element`'s frame's history, for the agent of `origin` (FrameBound.frameHistory) */
 	async frameHistory(

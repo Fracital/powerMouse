@@ -535,6 +535,7 @@ export function parseOrigin(origin: string | null | undefined): string | null {
 	if (!origin || origin === 'null') return null;
 	const fast = fastCanonicalHost(origin);
 	if (fast !== null) return fast;
+	if (!origin.includes(':')) return null;
 	try {
 		const url = new URL(origin);
 		// chrome-extension is a standard scheme to Chrome, its origin the extension id;
@@ -1161,7 +1162,7 @@ export class ExtensionMatcher {
 					p.element === ELEMENT_WEBTRANSPORT
 				)
 					return null;
-				if (target === null) return null;
+				if (target === null || !target.includes(':')) return null;
 				let href: string;
 				try {
 					href = new URL(target).href;
@@ -1354,6 +1355,7 @@ export function topHostOf(request: DnrRequest): string {
 	if (request.type === 'main_frame') {
 		const fast = fastCanonicalHost(request.url);
 		if (fast !== null) return fast;
+		if (!request.url.includes(':')) return '';
 		try {
 			return new URL(request.url).hostname;
 		} catch {
