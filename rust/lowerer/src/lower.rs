@@ -29343,4 +29343,45 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave4037_async_gen_optchain_nullish_destr_static_err_fuzz() {
+		let mut state: u32 = 0x4037_4037;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..50 {
+			let a = (next() % 3209) + 1;
+			let b = (next() % 2713) + 1;
+			let programs = [
+				format!("async function ag4037_{i}(g) {{ return (await g?.h?.i) ?? {a}; }}"),
+				format!("function* gen4037_{i}(h) {{ yield h ?? {a}; yield {b} * 1907; }}"),
+				format!("class S4037_{i} {{ static #t = {a}; static {{ this.#t += {b}; }} static get() {{ return S4037_{i}.#t; }} }}"),
+				if i % 4 == 0 {
+					format!("async function bad4037_{i}({{ x = {a} }} = ) {{ return await x?.(")
+				} else {
+					format!("function d4037_{i}({{ x = {a}, y = {b} }} = {{}}) {{ return (x ?? 0) + (y ?? 1657); }}")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				match lower_compartment_script(src, (i & 1) != 0) {
+					LowerResult::Lowered(out) => {
+						assert!(!out.is_empty(), "empty output for {i}_{idx}: {src}");
+						lowered += 1;
+					}
+					LowerResult::Bailout(reason) => {
+						assert!(!reason.is_empty(), "empty bail reason for {i}_{idx}: {src}");
+					}
+				}
+				total += 1;
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
