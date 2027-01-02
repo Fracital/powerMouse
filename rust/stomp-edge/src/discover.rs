@@ -151,7 +151,7 @@ pub fn parse_color_scheme_hint(headers: &[(String, String)]) -> Option<&'static 
 
 /// Parse an HTML5 `srcset` attribute into `(url, width_opt, density_opt)` candidates,
 /// preserving commas inside URLs (e.g. `/cdn-cgi/image/w=800,q=80/https://example.com/a.jpg 800w`).
-fn parse_srcset_candidates(srcset: &str) -> Vec<(String, Option<f32>, Option<f32>)> {
+fn parse_srcset_candidates(srcset: &str) -> Vec<(&str, Option<f32>, Option<f32>)> {
     let bytes = srcset.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -172,7 +172,7 @@ fn parse_srcset_candidates(srcset: &str) -> Vec<(String, Option<f32>, Option<f32
         if raw_url.ends_with(',') {
             let trimmed = raw_url.trim_end_matches(',');
             if !trimmed.is_empty() {
-                out.push((trimmed.to_owned(), None, Some(1.0)));
+                out.push((trimmed, None, Some(1.0)));
             }
             continue;
         }
@@ -223,7 +223,7 @@ fn parse_srcset_candidates(srcset: &str) -> Vec<(String, Option<f32>, Option<f32
         if w_opt.is_none() && x_opt.is_none() {
             x_opt = Some(1.0);
         }
-        out.push((raw_url.to_owned(), w_opt, x_opt));
+        out.push((raw_url, w_opt, x_opt));
     }
     out
 }
@@ -330,8 +330,8 @@ pub fn select_srcset_candidate_with_sizes(
     viewport: ViewportHints,
     color_scheme: &str,
 ) -> Option<String> {
-    let mut width_candidates: Vec<(f32, String)> = Vec::new();
-    let mut density_candidates: Vec<(f32, String)> = Vec::new();
+    let mut width_candidates: Vec<(f32, &str)> = Vec::new();
+    let mut density_candidates: Vec<(f32, &str)> = Vec::new();
 
     for (url, w_opt, x_opt) in parse_srcset_candidates(srcset) {
         if let Some(w) = w_opt {
@@ -348,18 +348,18 @@ pub fn select_srcset_candidate_with_sizes(
             .unwrap_or(viewport.width as f32);
         let target_w = css_w * viewport.dpr.max(1.0);
         if let Some((_, url)) = width_candidates.iter().find(|(w, _)| *w >= target_w) {
-            return Some(url.clone());
+            return Some((*url).to_owned());
         }
-        return width_candidates.last().map(|(_, u)| u.clone());
+        return width_candidates.last().map(|(_, u)| (*u).to_owned());
     }
 
     if !density_candidates.is_empty() {
         density_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
         let target_x = viewport.dpr.max(1.0);
         if let Some((_, url)) = density_candidates.iter().find(|(x, _)| *x >= target_x) {
-            return Some(url.clone());
+            return Some((*url).to_owned());
         }
-        return density_candidates.last().map(|(_, u)| u.clone());
+        return density_candidates.last().map(|(_, u)| (*u).to_owned());
     }
 
     None
@@ -1631,7 +1631,7 @@ fn strip_css_comments(css: &str) -> Cow<'_, str> {
 
 /// Extract the URL argument from `url(...)` starting at `start` (pointing just after `url(`).
 /// Returns `(extracted_url, next_index_after_close_paren)`.
-fn extract_css_url_arg(s: &str, start: usize) -> Option<(String, usize)> {
+fn extract_css_url_arg(s: &str, start: usize) -> Option<(&str, usize)> {
     let bytes = s.as_bytes();
     let mut i = start;
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -1651,7 +1651,7 @@ fn extract_css_url_arg(s: &str, start: usize) -> Option<(String, usize)> {
                 i += 1;
             }
         }
-        let val = s[val_start..i].to_owned();
+        let val = &s[val_start..i];
         while i < bytes.len() && bytes[i] != b')' {
             i += 1;
         }
@@ -1661,7 +1661,7 @@ fn extract_css_url_arg(s: &str, start: usize) -> Option<(String, usize)> {
         while i < bytes.len() && bytes[i] != b')' {
             i += 1;
         }
-        let val = s[val_start..i].trim().to_owned();
+        let val = s[val_start..i].trim();
         Some((val, (i + 1).min(bytes.len())))
     }
 }
@@ -1897,7 +1897,7 @@ fn parse_image_set_items(
         {
             if let Some((u, next_i)) = extract_css_url_arg(clean, i + 4) {
                 if out.len() < max_items && (flags & (FLAG_ICONS | FLAG_FONTS)) != 0 {
-                    if let Some(resolved) = resolve_http_url(base, &u) {
+                    if let Some(resolved) = resolve_http_url(base, u) {
                         if let Some(et) = classify_css_url_asset_with_context(&resolved, flags, true) {
                             if !seen.contains(resolved.as_str()) {
                                 seen.insert(resolved.clone());
@@ -1998,7 +1998,7 @@ pub fn discover_css_subresources(
                     while j < bytes.len() && bytes[j] != q {
                         j += 1;
                     }
-                    raw_url = Some(clean[start..j].to_owned());
+                    raw_url = Some(&clean[start..j]);
                     if j < bytes.len() {
                         j += 1;
                     }
@@ -2012,7 +2012,7 @@ pub fn discover_css_subresources(
                 }
                 if (flags & FLAG_CSS) != 0 {
                     if let Some(u) = raw_url {
-                        if let Some(resolved) = resolve_http_url(&base, &u) {
+                        if let Some(resolved) = resolve_http_url(&base, u) {
                             push_res(&mut out, &mut seen, ENTRY_CSS, resolved);
                         }
                     }
@@ -2046,7 +2046,7 @@ pub fn discover_css_subresources(
                         while k + 4 <= block_bytes.len() {
                             if block_bytes[k..k + 4].eq_ignore_ascii_case(b"url(") {
                                 if let Some((u, next_k)) = extract_css_url_arg(block, k + 4) {
-                                    if let Some(resolved) = resolve_http_url(&base, &u) {
+                                    if let Some(resolved) = resolve_http_url(&base, u) {
                                         let end = resolved.find(['?', '#']).unwrap_or(resolved.len());
                                         let path = resolved[..end].as_bytes();
                                         let ends_ci = |sfx: &[u8]| {
@@ -2117,7 +2117,7 @@ pub fn discover_css_subresources(
             let in_img_ctx = current_css_prop(&clean, decl_start, i)
                 .is_some_and(|p| is_image_css_property(&p));
             if let Some((u, next_i)) = extract_css_url_arg(&clean, i + 4) {
-                if let Some(resolved) = resolve_http_url(&base, &u) {
+                if let Some(resolved) = resolve_http_url(&base, u) {
                     if let Some(et) = classify_css_url_asset_with_context(&resolved, flags, in_img_ctx) {
                         push_res(&mut out, &mut seen, et, resolved);
                     }
