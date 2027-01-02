@@ -16,6 +16,8 @@ import type {
 	StompRewriterOutput,
 } from './StompRealm';
 
+const STRIP_COMMENTS_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
+
 function isEnumNumericLiteral(value: string): boolean {
 	const len = value.length;
 	if (len === 0) return false;
@@ -2694,7 +2696,7 @@ class TsxTransformer {
 
 	private stripCommentsOnly(code: string): string {
 		if (code.indexOf('/') === -1) return code;
-		return code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+		return code.replace(STRIP_COMMENTS_RE, '');
 	}
 
 	private cleanJsxText(raw: string): string {

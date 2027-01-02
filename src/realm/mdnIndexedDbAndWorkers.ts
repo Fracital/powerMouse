@@ -44,6 +44,7 @@ function normalizeOrigin(originOrUrl: string): string {
 	if (!raw) return 'null';
 	const fast = fastCanonicalOrigin(raw);
 	if (fast !== null) return fast;
+	if (raw.indexOf(':') === -1) return raw.toLowerCase();
 	try {
 		const parsed = new URL(raw);
 		return parsed.origin;

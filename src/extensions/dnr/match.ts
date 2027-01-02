@@ -598,6 +598,44 @@ function matchHeaderPattern(text: string, pattern: string): boolean {
 			return tLen >= tailLen && text.endsWith(pattern.slice(1));
 		}
 	}
+	if (pattern.indexOf('?') === -1) {
+		let ti = 0;
+		let pi = 0;
+		let starPi = -1;
+		let starTi = 0;
+		let steps = 0;
+		const stepLimit = (tLen + pLen + 1) * 8;
+		while (ti < tLen && steps < stepLimit) {
+			steps++;
+			if (pi < pLen) {
+				const pc = pattern.charCodeAt(pi);
+				if (pc === 42) {
+					while (pi < pLen && pattern.charCodeAt(pi) === 42) pi++;
+					if (pi === pLen) return true;
+					starPi = pi;
+					starTi = ti;
+					continue;
+				}
+				const isEsc = pc === 92 && pi + 1 < pLen;
+				const lit = isEsc ? pattern.charCodeAt(pi + 1) : pc;
+				if (text.charCodeAt(ti) === lit) {
+					ti++;
+					pi += isEsc ? 2 : 1;
+					continue;
+				}
+			}
+			if (starPi !== -1) {
+				pi = starPi;
+				ti = ++starTi;
+				continue;
+			}
+			return false;
+		}
+		if (steps < stepLimit) {
+			while (pi < pLen && pattern.charCodeAt(pi) === 42) pi++;
+			return pi === pLen;
+		}
+	}
 	// Tokenize escapes once so DP works in a single flat Uint8Array row.
 	const kinds = new Uint8Array(pLen);
 	const codes = new Uint16Array(pLen);

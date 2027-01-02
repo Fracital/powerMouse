@@ -2,7 +2,16 @@
 // and content-script globs, compiled once each. Ported from STicks
 // (src/match.ts).
 
-const SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp', 'file']);
+function isMatchScheme(s: string): boolean {
+	return (
+		s === 'https' ||
+		s === 'http' ||
+		s === 'wss' ||
+		s === 'ws' ||
+		s === 'ftp' ||
+		s === 'file'
+	);
+}
 const ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
 const ALL_URLS_RE = /^(https?|wss?|ftp|file):\/\//;
 const PATTERN_RE = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)$/;
@@ -35,7 +44,7 @@ export function patternToRegExp(pattern: string): RegExp | null {
 	if (pattern === '<all_urls>') result = ALL_URLS_RE;
 	else {
 		const parts = PATTERN_RE.exec(pattern);
-		if (parts && (parts[1] === '*' || SCHEMES.has(parts[1]))) {
+		if (parts && (parts[1] === '*' || isMatchScheme(parts[1]))) {
 			const scheme = parts[1] === '*' ? 'https?|wss?' : escape(parts[1]);
 			const host = parts[2].toLowerCase();
 			let hostRe: string | null;
