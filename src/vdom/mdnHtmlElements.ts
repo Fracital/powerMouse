@@ -711,7 +711,7 @@ export function serializeFormSubmission(
 			const boundary = `----StompFormBoundary${Math.random().toString(36).slice(2, 14)}`;
 			let body = '';
 			for (const [k, v] of entries) {
-				const safeName = k.indexOf('"') === -1 ? k : k.replaceAll('"', '%22');
+				const safeName = k.indexOf('"') === -1 ? k : k.replace(/"/g, '%22');
 				body += `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"\r\n\r\n${v}\r\n`;
 			}
 			body += `--${boundary}--\r\n`;

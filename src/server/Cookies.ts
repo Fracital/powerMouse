@@ -520,7 +520,7 @@ export function parseCookie(
 							? header.slice(0, cr)
 							: header.slice(0, cr < lf ? cr : lf);
 			}
-			if (header.includes('\0')) header = header.replaceAll('\0', ' ');
+			if (header.includes('\0')) header = header.replace(/\0/g, ' ');
 			if (/[\x80-\xff]/.test(header)) {
 				const text = utf8Text(header);
 				if (text === null) bytes = true;
