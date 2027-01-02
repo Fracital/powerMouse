@@ -22800,6 +22800,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4214_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4214_4214;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4214\" data-p='q' selected>",
+			"</div>",
+			"<script>var w='</scr'+'ipt>';switch(1){case 1:break;}</script>",
+			"<style>.w4214>i::after{content:\"</style>\";margin:0}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&apos;&none;</textarea>",
+			"<!-- c4214 --!> -- >",
+			"<svg><foreignObject><section>4214</section></foreignObject></svg>",
+			"<template shadowrootmode=open><small>p</small></template>",
+			"<table frame=void><thead><tr><th>k</th></tr></thead></table>",
+			"<p unquoted=r/s==t inert>",
+			"&#0;&#x0;&#xDC00;&#x110000;&pound;&bogus;",
+			"<![CDATA[raw<4214>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"url\" value=\"&quot;r&apos;s&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
