@@ -1028,7 +1028,7 @@ pub(crate) struct Compiler<'s, 'a> {
 	fn_bodies_ast: Vec<FnBodyRef<'a>>,
 	fn_params_ast: Vec<Option<&'a FormalParameters<'a>>>,
 	fn_span_to_plan: HashMap<(u32, u32), usize>,
-	inlineable_fns: HashMap<(usize, String), usize>,
+	inlineable_fns: HashMap<usize, HashMap<String, usize>>,
 	global_aliases: HashSet<(usize, String)>,
 	ctor_inst_fields: HashMap<usize, Vec<&'a PropertyDefinition<'a>>>,
 	ctor_has_super: HashSet<usize>,
@@ -3272,7 +3272,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				updates: u32,
 			}
 
-			fn visit_stmts<'a>(stmts: &'a [Statement<'a>], info: &mut HashMap<String, VarWriteInfo<'a>>) {
+			fn visit_stmts<'a>(stmts: &'a [Statement<'a>], info: &mut HashMap<&'a str, VarWriteInfo<'a>>) {
 				for s in stmts {
 					visit_stmt(s, info);
 				}
@@ -3364,11 +3364,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			fn mark_binding_unknown<'a>(
 				pat: &'a BindingPattern<'a>,
-				info: &mut HashMap<String, VarWriteInfo<'a>>,
+				info: &mut HashMap<&'a str, VarWriteInfo<'a>>,
 			) {
 				match pat {
 					BindingPattern::BindingIdentifier(id) => {
-						let e = info.entry(id.name.as_str().to_owned()).or_default();
+						let e = info.entry(id.name.as_str()).or_default();
 						e.decl_count += 1;
 						e.has_uninit_decl = true;
 					}
@@ -3402,11 +3402,11 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			fn mark_assign_target_unknown<'a>(
 				target: &'a AssignmentTarget<'a>,
-				info: &mut HashMap<String, VarWriteInfo<'a>>,
+				info: &mut HashMap<&'a str, VarWriteInfo<'a>>,
 			) {
 				match target {
 					AssignmentTarget::AssignmentTargetIdentifier(id) => {
-						info.entry(id.name.as_str().to_owned())
+						info.entry(id.name.as_str())
 							.or_default()
 							.has_uninit_decl = true;
 					}
@@ -3436,7 +3436,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						for prop in &obj.properties {
 							match prop {
 								AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-									info.entry(p.binding.name.as_str().to_owned())
+									info.entry(p.binding.name.as_str())
 										.or_default()
 										.has_uninit_decl = true;
 									if let Some(init) = &p.init {
@@ -3462,7 +3462,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 			fn mark_assign_target_maybe_default_unknown<'a>(
 				target: &'a AssignmentTargetMaybeDefault<'a>,
-				info: &mut HashMap<String, VarWriteInfo<'a>>,
+				info: &mut HashMap<&'a str, VarWriteInfo<'a>>,
 			) {
 				match target {
 					AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(wd) => {
@@ -3477,12 +3477,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 			}
 
-			fn visit_stmt<'a>(stmt: &'a Statement<'a>, info: &mut HashMap<String, VarWriteInfo<'a>>) {
+			fn visit_stmt<'a>(stmt: &'a Statement<'a>, info: &mut HashMap<&'a str, VarWriteInfo<'a>>) {
 				match stmt {
 					Statement::VariableDeclaration(decl) => {
 						for d in &decl.declarations {
 							if let BindingPattern::BindingIdentifier(id) = &d.id {
-								let e = info.entry(id.name.as_str().to_owned()).or_default();
+								let e = info.entry(id.name.as_str()).or_default();
 								e.decl_count += 1;
 								if let Some(init) = &d.init {
 									e.assigns.push(init);
@@ -3500,14 +3500,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 					Statement::ClassDeclaration(c) => {
 						if let Some(id) = &c.id {
-							let e = info.entry(id.name.as_str().to_owned()).or_default();
+							let e = info.entry(id.name.as_str()).or_default();
 							e.decl_count += 1;
 							e.has_uninit_decl = true;
 						}
 					}
 					Statement::FunctionDeclaration(f) => {
 						if let Some(id) = &f.id {
-							let e = info.entry(id.name.as_str().to_owned()).or_default();
+							let e = info.entry(id.name.as_str()).or_default();
 							e.decl_count += 1;
 							e.has_uninit_decl = true;
 						}
@@ -3526,7 +3526,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 					Statement::ForStatement(f) => {
 						if let Some((loop_var, _)) = match_canonical_for(f) {
-							let e = info.entry(loop_var.to_owned()).or_default();
+							let e = info.entry(loop_var).or_default();
 							e.decl_count += 1;
 							e.canonical_for_count += 1;
 							// Only visit body (init/test/update are canonical for loop_var)
@@ -3537,7 +3537,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 									ForStatementInit::VariableDeclaration(decl) => {
 										for d in &decl.declarations {
 											if let BindingPattern::BindingIdentifier(id) = &d.id {
-												let e = info.entry(id.name.as_str().to_owned()).or_default();
+												let e = info.entry(id.name.as_str()).or_default();
 												e.decl_count += 1;
 												if let Some(init_e) = &d.init {
 													e.assigns.push(init_e);
@@ -3634,14 +3634,14 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 			}
 
-			fn visit_expr<'a>(expr: &'a Expression<'a>, info: &mut HashMap<String, VarWriteInfo<'a>>) {
+			fn visit_expr<'a>(expr: &'a Expression<'a>, info: &mut HashMap<&'a str, VarWriteInfo<'a>>) {
 				match expr {
 					Expression::ParenthesizedExpression(p) => visit_expr(&p.expression, info),
 					Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => {}
 					Expression::AssignmentExpression(a) => {
 						match &a.left {
 							AssignmentTarget::AssignmentTargetIdentifier(id) => {
-								let e = info.entry(id.name.as_str().to_owned()).or_default();
+								let e = info.entry(id.name.as_str()).or_default();
 								if a.operator == AssignmentOperator::Assign {
 									e.assigns.push(&a.right);
 								} else {
@@ -3656,7 +3656,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					}
 					Expression::UpdateExpression(u) => match &u.argument {
 						SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-							info.entry(id.name.as_str().to_owned()).or_default().updates += 1;
+							info.entry(id.name.as_str()).or_default().updates += 1;
 						}
 						SimpleAssignmentTarget::StaticMemberExpression(me) => {
 							visit_expr(&me.object, info);
@@ -3801,13 +3801,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 			}
 
-			let mut info: HashMap<String, VarWriteInfo<'a>> = HashMap::new();
+			let mut info: HashMap<&'a str, VarWriteInfo<'a>> = HashMap::new();
 			visit_stmts(stmts, &mut info);
 
 			let mut promoted: HashMap<String, PromotedSlotKind> = HashMap::new();
 			for _iter in 0..4 {
 				let mut changed = false;
-				for (name, wi) in &info {
+				for (&name, wi) in &info {
 					if excluded.contains(name) || !self.plans[plan_idx].slots.contains_key(name) {
 						continue;
 					}
@@ -3838,7 +3838,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						&& all_i32_assigns
 						&& (wi.canonical_for_count > 0 || !wi.assigns.is_empty())
 					{
-						promoted.insert(name.clone(), PromotedSlotKind::I32);
+						promoted.insert(name.to_owned(), PromotedSlotKind::I32);
 						changed = true;
 						continue;
 					}
@@ -3856,13 +3856,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					let all_num_assigns = wi
 						.assigns
 						.iter()
-						.all(|e| Self::is_known_numeric_expr_with(e, &promoted, Some(name.as_str()), &self.inlineable_fns, plan_idx));
+						.all(|e| Self::is_known_numeric_expr_with(e, &promoted, Some(name), &self.inlineable_fns, plan_idx));
 					let all_num_compounds = wi.compounds.iter().all(|(op, e)| {
 						*op != AssignmentOperator::Addition
-							|| Self::is_known_numeric_expr_with(e, &promoted, Some(name.as_str()), &self.inlineable_fns, plan_idx)
+							|| Self::is_known_numeric_expr_with(e, &promoted, Some(name), &self.inlineable_fns, plan_idx)
 					});
 					if has_num_init && all_num_assigns && all_num_compounds {
-						promoted.insert(name.clone(), PromotedSlotKind::F64);
+						promoted.insert(name.to_owned(), PromotedSlotKind::F64);
 						changed = true;
 						continue;
 					}
@@ -3903,7 +3903,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							.iter()
 							.all(|(op, _)| *op == AssignmentOperator::Addition)
 					{
-						promoted.insert(name.clone(), PromotedSlotKind::StringBuilder);
+						promoted.insert(name.to_owned(), PromotedSlotKind::StringBuilder);
 						changed = true;
 					}
 				}
@@ -3959,7 +3959,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				if Self::is_inlineable_expr(ret_expr, &param_set, &mut node_count)
 					&& node_count <= 16
 				{
-					self.inlineable_fns.insert((parent_idx, fn_name), child_idx);
+					self.inlineable_fns.entry(parent_idx).or_default().insert(fn_name, child_idx);
 				}
 			}
 		}
@@ -4030,7 +4030,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		expr: &Expression<'_>,
 		promoted: &HashMap<String, PromotedSlotKind>,
 		self_name: Option<&str>,
-		inlineable_fns: &HashMap<(usize, String), usize>,
+		inlineable_fns: &HashMap<usize, HashMap<String, usize>>,
 		plan_idx: usize,
 	) -> bool {
 		match expr {
@@ -4080,7 +4080,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					return true;
 				}
 				if let Expression::Identifier(id) = &call.callee
-					&& inlineable_fns.contains_key(&(plan_idx, id.name.as_str().to_owned()))
+					&& inlineable_fns
+						.get(&plan_idx)
+						.is_some_and(|m| m.contains_key(id.name.as_str()))
 					&& call.arguments.iter().all(|a| {
 						a.as_expression().is_some_and(|e| {
 							Self::is_known_numeric_expr_with(e, promoted, self_name, inlineable_fns, plan_idx)
@@ -12730,13 +12732,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							ctx.cb.i64_const(VAL_UNDEF).local_set(l_prop);
 						}
 					} else {
-						let key_name: String = match &prop.key {
-							PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
+						let key_name: std::borrow::Cow<'_, str> = match &prop.key {
+							PropertyKey::StaticIdentifier(id) => std::borrow::Cow::Borrowed(id.name.as_str()),
 							PropertyKey::StringLiteral(s) => {
-								s.value.as_str().unwrap_or_default().to_owned()
+								std::borrow::Cow::Borrowed(s.value.as_str().unwrap_or_default())
 							}
-							PropertyKey::NumericLiteral(n) => n.value.to_string(),
-							_ => String::new(),
+							PropertyKey::NumericLiteral(n) => std::borrow::Cow::Owned(n.value.to_string()),
+							_ => std::borrow::Cow::Borrowed(""),
 						};
 						let key_ptr = self.intern_string(&key_name);
 						ctx.cb
@@ -13083,13 +13085,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							ctx.cb.i64_const(VAL_UNDEF).local_set(l_val);
 						}
 					} else {
-						let key_name: String = match &p.name {
-							PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
+						let key_name: std::borrow::Cow<'_, str> = match &p.name {
+							PropertyKey::StaticIdentifier(id) => std::borrow::Cow::Borrowed(id.name.as_str()),
 							PropertyKey::StringLiteral(s) => {
-								s.value.as_str().unwrap_or_default().to_owned()
+								std::borrow::Cow::Borrowed(s.value.as_str().unwrap_or_default())
 							}
-							PropertyKey::NumericLiteral(n) => n.value.to_string(),
-							_ => String::new(),
+							PropertyKey::NumericLiteral(n) => std::borrow::Cow::Owned(n.value.to_string()),
+							_ => std::borrow::Cow::Borrowed(""),
 						};
 						let key_ptr = self.intern_string(&key_name);
 						if track_rest {
@@ -14970,10 +14972,29 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			}
 			Expression::RegExpLiteral(re) => {
 				let pat_str = re.regex.pattern.text.as_str();
-				let flags_str = re.regex.flags.to_string();
-				let flags_mask = parse_regexp_flags(&flags_str);
+				let mut fbuf = [0u8; 8];
+				let mut flen = 0usize;
+				let flags = re.regex.flags;
+				for (flag, ch) in [
+					(RegExpFlags::D, b'd'),
+					(RegExpFlags::G, b'g'),
+					(RegExpFlags::I, b'i'),
+					(RegExpFlags::M, b'm'),
+					(RegExpFlags::S, b's'),
+					(RegExpFlags::U, b'u'),
+					(RegExpFlags::V, b'v'),
+					(RegExpFlags::Y, b'y'),
+				] {
+					if flags.contains(flag) {
+						fbuf[flen] = ch;
+						flen += 1;
+					}
+				}
+				// SAFETY: fbuf[..flen] contains only ASCII flag letters.
+				let flags_str = unsafe { std::str::from_utf8_unchecked(&fbuf[..flen]) };
+				let flags_mask = parse_regexp_flags(flags_str);
 				let pat_ptr = self.intern_string(pat_str);
-				let flags_ptr = self.intern_string(&flags_str);
+				let flags_ptr = self.intern_string(flags_str);
 				ctx.cb
 					.i32_const(pat_ptr as i32)
 					.i32_const(flags_ptr as i32)
@@ -15555,13 +15576,13 @@ impl<'s, 'a> Compiler<'s, 'a> {
 									ctx.cb.op(OP_DROP);
 								}
 							} else {
-								let key_name: String = match &prop.key {
-									PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
+								let key_name: std::borrow::Cow<'_, str> = match &prop.key {
+									PropertyKey::StaticIdentifier(id) => std::borrow::Cow::Borrowed(id.name.as_str()),
 									PropertyKey::StringLiteral(s) => {
-										s.value.as_str().unwrap_or_default().to_owned()
+										std::borrow::Cow::Borrowed(s.value.as_str().unwrap_or_default())
 									}
-									PropertyKey::NumericLiteral(n) => n.value.to_string(),
-									_ => String::new(),
+									PropertyKey::NumericLiteral(n) => std::borrow::Cow::Owned(n.value.to_string()),
+									_ => std::borrow::Cow::Borrowed(""),
 								};
 								let key_ptr = self.intern_string(&key_name);
 								ctx.cb.local_get(l_obj).i32_const(key_ptr as i32);
@@ -17450,16 +17471,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 					ctx.cb.call(self.fn_obj_set).op(OP_DROP);
 				}
 			} else {
-				let key_name: String = match &p.key {
-					PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
+				let key_name: std::borrow::Cow<'_, str> = match &p.key {
+					PropertyKey::StaticIdentifier(id) => std::borrow::Cow::Borrowed(id.name.as_str()),
 					PropertyKey::PrivateIdentifier(id) => {
-						self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope)
+						std::borrow::Cow::Owned(self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope))
 					}
 					PropertyKey::StringLiteral(s) => {
-						s.value.as_str().unwrap_or_default().to_owned()
+						std::borrow::Cow::Borrowed(s.value.as_str().unwrap_or_default())
 					}
-					PropertyKey::NumericLiteral(n) => n.value.to_string(),
-					_ => String::new(),
+					PropertyKey::NumericLiteral(n) => std::borrow::Cow::Owned(n.value.to_string()),
+					_ => std::borrow::Cow::Borrowed(""),
 				};
 				let key_ptr = self.intern_string(&key_name);
 				ctx.cb.local_get(ctx.l_this).i32_const(key_ptr as i32);
@@ -17694,16 +17715,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 						ctx.cb.op(OP_DROP);
 					}
 				} else {
-					let key_name: String = match &m.key {
-						PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
+					let key_name: std::borrow::Cow<'_, str> = match &m.key {
+						PropertyKey::StaticIdentifier(id) => std::borrow::Cow::Borrowed(id.name.as_str()),
 						PropertyKey::PrivateIdentifier(id) => {
-							self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope)
+							std::borrow::Cow::Owned(self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope))
 						}
 						PropertyKey::StringLiteral(s) => {
-							s.value.as_str().unwrap_or_default().to_owned()
+							std::borrow::Cow::Borrowed(s.value.as_str().unwrap_or_default())
 						}
-						PropertyKey::NumericLiteral(n) => n.value.to_string(),
-						_ => String::new(),
+						PropertyKey::NumericLiteral(n) => std::borrow::Cow::Owned(n.value.to_string()),
+						_ => std::borrow::Cow::Borrowed(""),
 					};
 					let key_ptr = self.intern_string(&key_name);
 					ctx.cb
@@ -17757,16 +17778,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 							ctx.cb.call(self.fn_obj_set).op(OP_DROP);
 						}
 					} else {
-						let key_name: String = match &p.key {
-							PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
+						let key_name: std::borrow::Cow<'_, str> = match &p.key {
+							PropertyKey::StaticIdentifier(id) => std::borrow::Cow::Borrowed(id.name.as_str()),
 							PropertyKey::PrivateIdentifier(id) => {
-								self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope)
+								std::borrow::Cow::Owned(self.resolve_private_key(id.name.as_str(), ctx.cur_priv_scope))
 							}
 							PropertyKey::StringLiteral(s) => {
-								s.value.as_str().unwrap_or_default().to_owned()
+								std::borrow::Cow::Borrowed(s.value.as_str().unwrap_or_default())
 							}
-							PropertyKey::NumericLiteral(n) => n.value.to_string(),
-							_ => String::new(),
+							PropertyKey::NumericLiteral(n) => std::borrow::Cow::Owned(n.value.to_string()),
+							_ => std::borrow::Cow::Borrowed(""),
 						};
 						let key_ptr = self.intern_string(&key_name);
 						ctx.cb.local_get(target_local).i32_const(key_ptr as i32);
@@ -18850,7 +18871,8 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			&& let Expression::Identifier(id) = &call.callee
 			&& let Some(&child_idx) = self
 				.inlineable_fns
-				.get(&(ctx.plan_idx, id.name.as_str().to_owned()))
+				.get(&ctx.plan_idx)
+				.and_then(|m| m.get(id.name.as_str()))
 		{
 			let ret_expr = match self.fn_bodies_ast[child_idx] {
 				FnBodyRef::Expr(e) => Some(e),

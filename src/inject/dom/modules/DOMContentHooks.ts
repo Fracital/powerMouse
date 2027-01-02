@@ -560,14 +560,15 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 					rewriteSVGScript(element, willConnect),
 				);
 		};
+		const isTrimWs = (c: number) => c === 32 || (c >= 9 && c <= 13);
 		const isImportMapType = (raw: string | null): boolean => {
 			if (raw === null || raw.length < 9) return false;
 			if (raw === 'importmap') return true;
 			const len = raw.length;
 			let s = 0;
 			let e = len;
-			while (s < e && raw.charCodeAt(s) <= 32) s++;
-			while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+			while (s < e && isTrimWs(raw.charCodeAt(s))) s++;
+			while (e > s && isTrimWs(raw.charCodeAt(e - 1))) e--;
 			if (
 				(s < len && raw.charCodeAt(s) > 127) ||
 				(e > 0 && raw.charCodeAt(e - 1) > 127)

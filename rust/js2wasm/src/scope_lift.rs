@@ -1766,9 +1766,8 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						let mut text = String::with_capacity(
 							96 + f_var.len() + parent_expr.len() + right_text.len() + body_text.len(),
 						);
-						let it_str = f_scope.to_string();
 						text.push_str("for (const __it_");
-						text.push_str(&it_str);
+						push_usize_dec(&mut text, f_scope);
 						text.push_str(" in ");
 						text.push_str(&right_text);
 						text.push_str(") {\nconst ");
@@ -1781,13 +1780,13 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 							text.push_str(", ");
 							text.push_str(id.name.as_str());
 							text.push_str(": __it_");
-							text.push_str(&it_str);
+							push_usize_dec(&mut text, f_scope);
 							text.push_str(" };\n");
 						} else if let Some(lhs) = lhs {
 							text.push_str(" };\n(");
 							text.push_str(&lhs);
 							text.push_str(" = __it_");
-							text.push_str(&it_str);
+							push_usize_dec(&mut text, f_scope);
 							text.push_str(");\n");
 						}
 						text.push_str(&body_text);
@@ -1861,13 +1860,12 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						let mut text = String::with_capacity(
 							104 + f_var.len() + parent_expr.len() + right_text.len() + body_text.len(),
 						);
-						let it_str = f_scope.to_string();
 						text.push_str("for ");
 						if for_of.r#await {
 							text.push_str("await ");
 						}
 						text.push_str("(const __it_");
-						text.push_str(&it_str);
+						push_usize_dec(&mut text, f_scope);
 						text.push_str(" of ");
 						text.push_str(&right_text);
 						text.push_str(") {\nconst ");
@@ -1880,13 +1878,13 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 							text.push_str(", ");
 							text.push_str(id.name.as_str());
 							text.push_str(": __it_");
-							text.push_str(&it_str);
+							push_usize_dec(&mut text, f_scope);
 							text.push_str(" };\n");
 						} else if let Some(lhs) = lhs {
 							text.push_str(" };\n(");
 							text.push_str(&lhs);
 							text.push_str(" = __it_");
-							text.push_str(&it_str);
+							push_usize_dec(&mut text, f_scope);
 							text.push_str(");\n");
 						}
 						text.push_str(&body_text);

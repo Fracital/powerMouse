@@ -134,11 +134,7 @@ const tierOf = (word: string, text: string): number => {
 	return 0.5;
 };
 
-function scoreFolded(
-	fq: string,
-	words: string[] | null,
-	text: string,
-): number {
+function scoreFolded(fq: string, words: string[] | null, text: string): number {
 	const ft = fold(text);
 	if (!ft) return 0;
 	if (words === null || words.length === 1) return tierOf(fq, ft);
@@ -475,9 +471,25 @@ export function frecentSites(
 	const pageCount = byPage.size;
 	if (pageCount === 0) return [];
 	if (pageCount === 1) return [byPage.values().next().value!];
-	return Array.from(byPage.values()).sort(
-		(a, b) => b.frecency - a.frecency || b.lastAt - a.lastAt,
-	);
+	const pages: FrecentSite[] = new Array(pageCount);
+	let pi = 0;
+	let sorted = true;
+	for (const site of byPage.values()) {
+		if (pi > 0) {
+			const prev = pages[pi - 1];
+			if (
+				site.frecency > prev.frecency ||
+				(site.frecency === prev.frecency && site.lastAt > prev.lastAt)
+			) {
+				sorted = false;
+			}
+		}
+		pages[pi++] = site;
+	}
+	if (!sorted) {
+		pages.sort((a, b) => b.frecency - a.frecency || b.lastAt - a.lastAt);
+	}
+	return pages;
 }
 
 export interface RankOptions {
@@ -528,7 +540,16 @@ export function rankAndGroup(
 		seen.add(c.id);
 		kept.push(c);
 	}
-	kept.sort((a, b) => b.score - a.score);
+	if (kept.length > 1) {
+		let sorted = true;
+		for (let i = 1; i < kept.length; i++) {
+			if (kept[i].score > kept[i - 1].score) {
+				sorted = false;
+				break;
+			}
+		}
+		if (!sorted) kept.sort((a, b) => b.score - a.score);
+	}
 	const perKind = new Map<SuggestionKind, number>();
 	const rows: Suggestion[] = [];
 	for (const c of kept) {
@@ -550,19 +571,9 @@ export function rankAndGroup(
 		}
 		bucket.push(r);
 	}
-	// Rows arrive best first, so a group's first row is its best; order the groups by it.
-	const kindCount = byKind.size;
-	if (kindCount === 1) {
-		const entry = byKind.entries().next().value!;
-		groups.push({ key: entry[0], rows: entry[1] });
-	} else if (kindCount > 1) {
-		const entries = Array.from(byKind.entries()).sort(
-			(a, b) => b[1][0].score - a[1][0].score,
-		);
-		for (let i = 0; i < entries.length; i++) {
-			const entry = entries[i];
-			groups.push({ key: entry[0], rows: entry[1] });
-		}
+	// Rows arrive best first, so a group's first row is its best; Map insertion order matches score order.
+	for (const [key, bucket] of byKind) {
+		groups.push({ key, rows: bucket });
 	}
 	const flat: Suggestion[] = [];
 	for (let i = 0; i < groups.length; i++) {
