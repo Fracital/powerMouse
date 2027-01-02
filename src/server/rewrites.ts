@@ -7342,7 +7342,10 @@ function extractOwnMarks(serverTiming: string): string {
 			serverTiming.charCodeAt(idx - 1) === 44 ||
 			serverTiming.charCodeAt(idx - 1) <= 32
 		) {
-			const metric = serverTiming.slice(idx, end).trim();
+			let mEnd = end;
+			while (mEnd > idx && isServerTimingWs(serverTiming.charCodeAt(mEnd - 1)))
+				mEnd--;
+			const metric = serverTiming.slice(idx, mEnd);
 			if (isOwnMark(metric)) marks = marks ? `${marks}, ${metric}` : metric;
 		}
 		if (comma === -1) break;
@@ -7395,7 +7398,10 @@ function keptHeaders(headers: Headers): Headers {
 			}
 			const comma = serverTiming.indexOf(',', idx);
 			const end = comma === -1 ? len : comma;
-			out.append('server-timing', serverTiming.slice(idx, end).trim());
+			let mEnd = end;
+			while (mEnd > idx && isServerTimingWs(serverTiming.charCodeAt(mEnd - 1)))
+				mEnd--;
+			out.append('server-timing', serverTiming.slice(idx, mEnd));
 			break;
 		}
 	}

@@ -10,6 +10,7 @@ import { deferred } from './deferred';
 import type FragmentModule from './modules/Fragment';
 
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
+const NONCE_STRIP_TEST_RE = /[^\w+/=-]/;
 const LT_RE = /</g;
 
 /**
@@ -50,7 +51,7 @@ export function javascriptDocument(
 	const safeRoute = routeJson.includes('<')
 		? routeJson.replace(LT_RE, '\\u003c')
 		: routeJson;
-	return `<!doctype html><script${nonce ? ` nonce="${nonce.replace(NONCE_STRIP_RE, '')}"` : ''}>location.replace(${safeRoute})</script>`;
+	return `<!doctype html><script${nonce ? ` nonce="${NONCE_STRIP_TEST_RE.test(nonce) ? nonce.replace(NONCE_STRIP_RE, '') : nonce}"` : ''}>location.replace(${safeRoute})</script>`;
 }
 
 /**

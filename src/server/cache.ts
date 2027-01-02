@@ -208,6 +208,22 @@ function splitCacheControl(value: string): string[] {
 	return parts;
 }
 
+function isCacheControlWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
 export function parseCacheControl(value: string | null): Map<string, string> {
 	if (!value) return EMPTY_CACHE_CONTROL;
 	const cacheable = value.length <= CACHE_CONTROL_CACHE_KEY_MAX;
@@ -218,15 +234,23 @@ export function parseCacheControl(value: string | null): Map<string, string> {
 	const directives = new Map<string, string>();
 	for (const part of splitCacheControl(value)) {
 		const eq = part.indexOf('=');
-		const name = (eq === -1 ? part : part.slice(0, eq)).trim();
-		if (!name) continue;
-		let val = eq === -1 ? '' : part.slice(eq + 1).trim();
-		if (val.length > 0 && (val[0] === '"' || val[val.length - 1] === '"')) {
-			let start = 0;
-			let end = val.length;
-			if (val[0] === '"') start++;
-			if (end > start && val[end - 1] === '"') end--;
-			val = val.slice(start, end);
+		let ns = 0;
+		let ne = eq === -1 ? part.length : eq;
+		while (ns < ne && isCacheControlWs(part.charCodeAt(ns))) ns++;
+		while (ne > ns && isCacheControlWs(part.charCodeAt(ne - 1))) ne--;
+		if (ns >= ne) continue;
+		const name = part.slice(ns, ne);
+		let val = '';
+		if (eq !== -1) {
+			let vs = eq + 1;
+			let ve = part.length;
+			while (vs < ve && isCacheControlWs(part.charCodeAt(vs))) vs++;
+			while (ve > vs && isCacheControlWs(part.charCodeAt(ve - 1))) ve--;
+			if (vs < ve) {
+				if (part.charCodeAt(vs) === 34) vs++;
+				if (ve > vs && part.charCodeAt(ve - 1) === 34) ve--;
+				if (vs < ve) val = part.slice(vs, ve);
+			}
 		}
 		let key: string;
 		switch (name) {

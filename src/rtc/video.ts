@@ -218,7 +218,12 @@ export function sendable(payload: Payload): boolean {
 	if (videoCodec(payload) === null) return false;
 	const pName = payload.name;
 	const isH264 =
-		pName === 'H264' || (pName.length === 4 && pName.toUpperCase() === 'H264');
+		pName === 'H264' ||
+		(pName.length === 4 &&
+			(pName.charCodeAt(0) | 32) === 104 &&
+			pName.charCodeAt(1) === 50 &&
+			pName.charCodeAt(2) === 54 &&
+			pName.charCodeAt(3) === 52);
 	return !isH264 || payload.parameters['packetization-mode'] === '1';
 }
 
@@ -1047,7 +1052,10 @@ export class VideoReceiver {
 		const codec = payload
 			? videoCodec(payload)
 			: frame.codec === 'VP8' ||
-				  (frame.codec.length === 3 && frame.codec.toUpperCase() === 'VP8')
+				  (frame.codec.length === 3 &&
+						(frame.codec.charCodeAt(0) | 32) === 118 &&
+						(frame.codec.charCodeAt(1) | 32) === 112 &&
+						frame.codec.charCodeAt(2) === 56)
 				? 'vp8'
 				: null;
 		if (!codec) return;

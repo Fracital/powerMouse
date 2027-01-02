@@ -183,7 +183,11 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 					}
 					maxAge = parsed;
 				} else {
-					const unesc = value.slice(vStart, vEnd).replace(UNESCAPE_RE, '$1');
+					const bs = value.indexOf('\\', vStart);
+					const unesc =
+						bs !== -1 && bs < vEnd
+							? value.slice(vStart, vEnd).replace(UNESCAPE_RE, '$1')
+							: value.slice(vStart, vEnd);
 					if (!isAsciiDigits(unesc)) return null;
 					maxAge = Math.min(Number(unesc), MAX_AGE_SECONDS);
 				}

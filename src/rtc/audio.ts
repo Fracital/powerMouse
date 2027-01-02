@@ -779,7 +779,11 @@ export class AudioSender {
 				? 'PCMA'
 				: pName === 'PCMU'
 					? 'PCMU'
-					: pName.length === 4 && pName.toUpperCase() === 'PCMA'
+					: pName.length === 4 &&
+						  (pName.charCodeAt(0) | 32) === 112 &&
+						  (pName.charCodeAt(1) | 32) === 99 &&
+						  (pName.charCodeAt(2) | 32) === 109 &&
+						  (pName.charCodeAt(3) | 32) === 97
 						? 'PCMA'
 						: 'PCMU';
 		const frame = rate === 16000 ? G722_FRAME : G711_FRAME;

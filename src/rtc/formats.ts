@@ -26,6 +26,29 @@ export interface Formats {
  * order, and its `a=extmap` lines as `id:uri` entries. null for an offer
  * without audio or video (a browser that would not make one).
  */
+function isFormatsWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function trimmedSlice(s: string, start: number): string {
+	let end = s.length;
+	while (start < end && isFormatsWs(s.charCodeAt(start))) start++;
+	while (end > start && isFormatsWs(s.charCodeAt(end - 1))) end--;
+	return s.slice(start, end);
+}
+
 export function stackFormats(template: string): Formats | null {
 	const codecs: string[] = [];
 	const exts: string[] = [];
@@ -36,13 +59,13 @@ export function stackFormats(template: string): Formats | null {
 		const maps = new Map<string, string>();
 		for (const value of all(media.attributes, 'rtpmap')) {
 			const at = value.indexOf(' ');
-			if (at !== -1) maps.set(value.slice(0, at), value.slice(at + 1).trim());
+			if (at !== -1) maps.set(value.slice(0, at), trimmedSlice(value, at + 1));
 		}
 		const parameters = new Map<string, string>();
 		for (const value of all(media.attributes, 'fmtp')) {
 			const at = value.indexOf(' ');
 			if (at !== -1)
-				parameters.set(value.slice(0, at), value.slice(at + 1).trim());
+				parameters.set(value.slice(0, at), trimmedSlice(value, at + 1));
 		}
 		for (const pt of media.formats) {
 			const map = maps.get(pt);

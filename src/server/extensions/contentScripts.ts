@@ -392,7 +392,10 @@ const ISOLATED_CHROME_RE =
  * script runs gets it from the runtime (entry.ts inWorld).
  */
 export const isolatedSource = (source: string) =>
-	source.includes('chrome')
+	source.includes('chrome') &&
+	(source.includes('window') ||
+		source.includes('self') ||
+		source.includes('globalThis'))
 		? source.replace(ISOLATED_CHROME_RE, '$1chrome')
 		: source;
 
