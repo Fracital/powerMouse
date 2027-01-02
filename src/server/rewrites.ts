@@ -7819,6 +7819,9 @@ const nextTask = () =>
 
 const TOKEN_ALPHABET =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const TOKEN_CHAR_CODES = Uint8Array.from(TOKEN_ALPHABET, (c) =>
+	c.charCodeAt(0),
+);
 const TOKEN_RANDOM_SCRATCH = new Uint8Array(22);
 
 /**
@@ -7851,9 +7854,33 @@ function streamMarkup(
 	 */
 	told: ((segment: string) => HeadTold | null) | null = null,
 ): string {
-	crypto.getRandomValues(TOKEN_RANDOM_SCRATCH);
-	let token = '';
-	for (let i = 0; i < 22; i++) token += TOKEN_ALPHABET[TOKEN_RANDOM_SCRATCH[i] & 63];
+	const r = TOKEN_RANDOM_SCRATCH;
+	crypto.getRandomValues(r);
+	const c = TOKEN_CHAR_CODES;
+	const token = String.fromCharCode(
+		c[r[0] & 63],
+		c[r[1] & 63],
+		c[r[2] & 63],
+		c[r[3] & 63],
+		c[r[4] & 63],
+		c[r[5] & 63],
+		c[r[6] & 63],
+		c[r[7] & 63],
+		c[r[8] & 63],
+		c[r[9] & 63],
+		c[r[10] & 63],
+		c[r[11] & 63],
+		c[r[12] & 63],
+		c[r[13] & 63],
+		c[r[14] & 63],
+		c[r[15] & 63],
+		c[r[16] & 63],
+		c[r[17] & 63],
+		c[r[18] & 63],
+		c[r[19] & 63],
+		c[r[20] & 63],
+		c[r[21] & 63],
+	);
 	const reader = read.rest!;
 	const decoder = read.decoder;
 	let total = read.bytes;

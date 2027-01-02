@@ -461,8 +461,14 @@ class ShardedTransport implements ProxyTransport {
 		this.#options = [given, ...rest];
 		this.#resolver =
 			typeof given.ech_dns === 'string' ? given.ech_dns : undefined;
-		this.#remotes = Array.from({ length: plan.count }, () => null);
-		this.#meters = Array.from({ length: plan.count }, () => new Meter());
+		const remotes = new Array<Remote | null>(plan.count);
+		const meters = new Array<Meter>(plan.count);
+		for (let i = 0; i < plan.count; i++) {
+			remotes[i] = null;
+			meters[i] = new Meter();
+		}
+		this.#remotes = remotes;
+		this.#meters = meters;
 		this.#localLoad = new Saturation((saturated) => this.load(0, saturated));
 		this.#local = new Transport(
 			{
