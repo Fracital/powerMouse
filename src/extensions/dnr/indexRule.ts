@@ -239,8 +239,23 @@ export type IndexResult =
 // are refused.
 
 const RESOURCE_TYPES = new Set(Object.keys(ELEMENT_TYPES));
-const REQUEST_METHODS = new Set(Object.keys(METHODS));
-const ACTION_TYPES = new Set(Object.keys(ACTION_RANK));
+const isRequestMethod = (m: string) =>
+	m === 'get' ||
+	m === 'post' ||
+	m === 'head' ||
+	m === 'put' ||
+	m === 'delete' ||
+	m === 'options' ||
+	m === 'patch' ||
+	m === 'connect' ||
+	m === 'other';
+const isActionType = (t: string) =>
+	t === 'block' ||
+	t === 'allow' ||
+	t === 'redirect' ||
+	t === 'modifyHeaders' ||
+	t === 'upgradeScheme' ||
+	t === 'allowAllRequests';
 const isHeaderOperation = (op: string) =>
 	op === 'append' || op === 'set' || op === 'remove';
 const isDomainType = (t: string) => t === 'firstParty' || t === 'thirdParty';
@@ -377,7 +392,7 @@ export function checkSchema(value: unknown): asserts value is Rule {
 			condition,
 			key,
 			'condition',
-			(entry) => REQUEST_METHODS.has(entry as string),
+			(entry) => isRequestMethod(entry as string),
 			'RequestMethod',
 		);
 	if (condition.domainType !== undefined)
@@ -392,7 +407,7 @@ export function checkSchema(value: unknown): asserts value is Rule {
 		optList(condition, key, 'condition', checkHeaderInfo, 'HeaderInfo');
 	const action = rule.action as Record<string, unknown>;
 	expect(
-		ACTION_TYPES.has(action.type as string),
+		isActionType(action.type as string),
 		'action.type',
 		'RuleActionType',
 	);

@@ -5922,10 +5922,14 @@ export class ViewportHost {
 		addedKeyframes?: string[],
 	): void {
 		if (this.disposed) return;
-		const filterFonts =
-			addedFonts && addedFonts.length > 0
-				? addedFonts.map((f) => f.toLowerCase())
-				: null;
+		let filterFonts: string[] | null = null;
+		if (addedFonts && addedFonts.length > 0) {
+			const len = addedFonts.length;
+			filterFonts = new Array<string>(len);
+			for (let i = 0; i < len; i++) {
+				filterFonts[i] = addedFonts[i].toLowerCase();
+			}
+		}
 		const filterKeyframes =
 			addedKeyframes && addedKeyframes.length > 0 ? addedKeyframes : null;
 		const hasFilter = Boolean(filterFonts || filterKeyframes);
@@ -6192,13 +6196,16 @@ export class ViewportHost {
 			}
 		}
 		const parsed = parseSrcsetCandidates(rawValue);
-		const candidates: ResolvedSrcsetCandidate[] = parsed.map(
-			({ rawToken, desc }) => ({
+		const pLen = parsed.length;
+		const candidates: ResolvedSrcsetCandidate[] = new Array(pLen);
+		for (let i = 0; i < pLen; i++) {
+			const { rawToken, desc } = parsed[i];
+			candidates[i] = {
 				rawToken,
 				absUrl: this.resolveAbsUrl(rawToken),
 				desc,
-			}),
-		);
+			};
+		}
 		if (this.loadAssetBlobUrl) {
 			const dpr = this.mediaEnv?.dpr ?? this.lastReportedViewportDpr ?? 1;
 			let targetWidth =
