@@ -77,6 +77,39 @@ import type { Frame, StompController } from './index';
 
 /** the sessionStorage name a tab's history is kept under */
 const KEPT_PREFIX = 'just-call:';
+const NOT_PLAIN_STATE = Symbol('not-plain-state');
+function clonePlainState(value: unknown, depth: number): unknown {
+	if (value === null || value === undefined) return value;
+	const t = typeof value;
+	if (t === 'boolean' || t === 'string') return value;
+	if (t === 'number')
+		return Number.isFinite(value) ? (value === 0 ? 0 : value) : null;
+	if (t !== 'object') return undefined;
+	if (depth >= 16) return NOT_PLAIN_STATE;
+	if (Array.isArray(value)) {
+		const out = new Array(value.length);
+		for (let i = 0; i < value.length; i++) {
+			const c = clonePlainState(value[i], depth + 1);
+			if (c === NOT_PLAIN_STATE) return NOT_PLAIN_STATE;
+			out[i] = c === undefined ? null : c;
+		}
+		return out;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return NOT_PLAIN_STATE;
+	const out: Record<string, unknown> = {};
+	const keys = Object.keys(value);
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		const c = clonePlainState(
+			(value as Record<string, unknown>)[k],
+			depth + 1,
+		);
+		if (c === NOT_PLAIN_STATE) return NOT_PLAIN_STATE;
+		if (c !== undefined) out[k] = c;
+	}
+	return out;
+}
 /** how long a frame may take to show the call page */
 const PAGE_WAIT_MS = 10_000;
 /** how long the worker holds a stop for a call whose request did not come yet (EARLY_STOP_MS in src/server/rewrites.ts) */
@@ -785,10 +818,15 @@ export class CalledFrame {
 							} else if (t === 'number') {
 								state = Number.isFinite(raw) ? (raw === 0 ? 0 : raw) : null;
 							} else if (t === 'object') {
-								try {
-									state = JSON.parse(JSON.stringify(raw) ?? 'null');
-								} catch (error) {
-									// a state JSON cannot carry: kept for this visit only
+								const fast = clonePlainState(raw, 0);
+								if (fast !== NOT_PLAIN_STATE) {
+									state = fast;
+								} else {
+									try {
+										state = JSON.parse(JSON.stringify(raw) ?? 'null');
+									} catch (error) {
+										// a state JSON cannot carry: kept for this visit only
+									}
 								}
 							}
 						}

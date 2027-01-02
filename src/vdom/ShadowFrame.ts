@@ -6526,17 +6526,16 @@ export class ShadowFrame {
 					version: '1.0.0',
 					manifest_version: 3,
 				});
+				const manifestArg: Record<string, unknown> = {
+					id: extId,
+					manifest: manifestJson,
+					localizedName: extName,
+				};
+				if (info.iconUrl) manifestArg.iconUrl = info.iconUrl;
 				const beginRes = await this.onWebStoreApi(
 					'webstorePrivate',
 					'beginInstallWithManifest3',
-					[
-						{
-							id: extId,
-							manifest: manifestJson,
-							localizedName: extName,
-							...(info.iconUrl ? { iconUrl: info.iconUrl } : {}),
-						},
-					],
+					[manifestArg],
 				);
 				if (beginRes?.error) return;
 				const doneRes = await this.onWebStoreApi(

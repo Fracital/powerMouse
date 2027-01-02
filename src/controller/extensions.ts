@@ -2097,11 +2097,11 @@ export class ExtensionHub {
 					boolean?,
 				];
 				if (update && !ext.notifications.has(id)) return false;
-				const notification = {
-					...(update ? ext.notifications.get(id) : {}),
-					...options,
-					id,
-				} as ExtensionNotification;
+				const notification = (
+					update
+						? { ...ext.notifications.get(id), ...options, id }
+						: { ...options, id }
+				) as ExtensionNotification;
 				if (
 					typeof notification.iconUrl === 'string' &&
 					!notification.iconUrl.startsWith('data:') &&
@@ -3146,6 +3146,7 @@ export interface MenuOptions {
 function restrictedURL(url: string): boolean {
 	const fastHost = fastCanonicalHost(url);
 	if (fastHost !== null) return fastHost === STORE_SITE;
+	if (!url || url.indexOf(':') === -1) return true;
 	try {
 		const parsed = new URL(url);
 		return (

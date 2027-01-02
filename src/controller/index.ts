@@ -6194,11 +6194,9 @@ export class StompController extends EventTarget {
 				return undefined;
 			}
 			const host = parsed.hostname;
-			const defaultPath = (() => {
-				const p = parsed.pathname || '/';
-				const slash = p.lastIndexOf('/');
-				return slash > 0 ? p.slice(0, slash) : '/';
-			})();
+			const p = parsed.pathname || '/';
+			const slash = p.lastIndexOf('/');
+			const defaultPath = slash > 0 ? p.slice(0, slash) : '/';
 			const list = Array.isArray(command.setCookie)
 				? command.setCookie
 				: [command.setCookie];
@@ -7335,7 +7333,7 @@ export class StompController extends EventTarget {
 				headers.push(['user-agent', ua]);
 			}
 			let refUrl: URL | null = null;
-			if (reqInit?.referer) {
+			if (reqInit?.referer && reqInit.referer.indexOf(':') !== -1) {
 				try {
 					const parsedRef = new URL(reqInit.referer);
 					if (
@@ -8147,7 +8145,7 @@ export class StompController extends EventTarget {
 	 * with zero handshake RTT.
 	 */
 	prewarmShadowWebSocket(wsUrl: string, origin?: string, ttlMs = 45_000): void {
-		if (this.#closed || !wsUrl) return;
+		if (this.#closed || !wsUrl || wsUrl.indexOf(':') === -1) return;
 		let parsedWs: URL;
 		try {
 			parsedWs = new URL(wsUrl);
@@ -8450,6 +8448,7 @@ export class StompController extends EventTarget {
 		): Promise<string> => {
 			if (!this.isReady && !this.directOnly) return '';
 			await pendingCookieWrite;
+			if (!url || url.indexOf(':') === -1) return '';
 			let parsed: URL;
 			try {
 				parsed = new URL(url);
@@ -8481,7 +8480,13 @@ export class StompController extends EventTarget {
 			entryUrl: string,
 			setCookies: string[],
 		): Promise<void> => {
-			if (!setCookies.length || (!this.isReady && !this.directOnly)) return;
+			if (
+				!setCookies.length ||
+				(!this.isReady && !this.directOnly) ||
+				!entryUrl ||
+				entryUrl.indexOf(':') === -1
+			)
+				return;
 			let parsedEntry: URL;
 			try {
 				parsedEntry = new URL(entryUrl);
@@ -8810,7 +8815,11 @@ export class StompController extends EventTarget {
 									? shadowRef.url
 									: currentPageUrl;
 							try {
-								if (activePageUrl && activePageUrl !== 'about:blank') {
+								if (
+									activePageUrl &&
+									activePageUrl !== 'about:blank' &&
+									activePageUrl.indexOf(':') !== -1
+								) {
 									pageOrigin =
 										fastCanonicalOrigin(activePageUrl) ??
 										new URL(activePageUrl).origin;
@@ -9366,11 +9375,13 @@ export class StompController extends EventTarget {
 									}
 									applyCosmeticCss(rules.join('\n'));
 									let pagePath = '';
-									try {
-										const u = new URL(nextUrl);
-										pagePath = u.pathname + u.search;
-									} catch {
-										// Invalid URL leaves pagePath empty for :matches-path().
+									if (nextUrl && nextUrl.indexOf(':') !== -1) {
+										try {
+											const u = new URL(nextUrl);
+											pagePath = u.pathname + u.search;
+										} catch {
+											// Invalid URL leaves pagePath empty for :matches-path().
+										}
 									}
 									(
 										shadowRef as {
@@ -9640,11 +9651,15 @@ export class StompController extends EventTarget {
 	#forgetShadowLocalStorage(origin: string): void {
 		let normOrigin = fastCanonicalOrigin(origin);
 		if (normOrigin === null) {
-			try {
-				normOrigin = new URL(origin).origin;
-			} catch {
-				// Keep raw origin string if not parseable.
+			if (!origin || origin.indexOf(':') === -1) {
 				normOrigin = origin;
+			} else {
+				try {
+					normOrigin = new URL(origin).origin;
+				} catch {
+					// Keep raw origin string if not parseable.
+					normOrigin = origin;
+				}
 			}
 		}
 		this.#loadShadowLocalStorage();
@@ -11392,6 +11407,7 @@ export function fastLowerHost(raw: string): string | null {
 			if (lastFirst >= 97 && lastFirst <= 122) return raw.slice(start, end);
 		}
 	}
+	if (!raw || raw.indexOf(':') === -1) return null;
 	try {
 		return new URL(raw).hostname;
 	} catch {

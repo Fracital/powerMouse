@@ -457,15 +457,17 @@ export function registerExtensionsDomain(
 					);
 				}
 				const res = await manager.reload(extensionId);
-				return {
+				const out: {
+					extensionId: string;
+					reloaded: boolean;
+					version?: string;
+				} = {
 					extensionId,
 					reloaded: res?.reloaded ?? true,
-					...(res?.version !== undefined
-						? { version: res.version }
-						: ext.version !== undefined
-							? { version: ext.version }
-							: {}),
 				};
+				const version = res?.version ?? ext.version;
+				if (version !== undefined) out.version = version;
+				return out;
 			},
 			evaluateInExtensionRealm: async (params) => {
 				const extensionId = requireExtensionId(

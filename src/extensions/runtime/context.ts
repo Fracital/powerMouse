@@ -59,14 +59,41 @@ export const messageOf = (error: unknown) =>
 		? String((error as Error).message)
 		: String(error);
 
-/** a copy, as Chrome serializes messages and storage */
-export const copy = <T>(value: T): T => {
-	if (value === undefined || value === null) return value;
+const clonePlain = (value: unknown, depth: number): unknown => {
+	if (value === null || value === undefined) return value;
 	const t = typeof value;
 	if (t === 'boolean' || t === 'string') return value;
-	if (t === 'number') {
-		return (Number.isFinite(value) ? (value === 0 ? 0 : value) : null) as T;
+	if (t === 'number')
+		return Number.isFinite(value) ? (value === 0 ? 0 : value) : null;
+	if (t !== 'object') return undefined;
+	if (depth >= 16) return NOT_PLAIN;
+	if (Array.isArray(value)) {
+		const out = new Array(value.length);
+		for (let i = 0; i < value.length; i++) {
+			const c = clonePlain(value[i], depth + 1);
+			if (c === NOT_PLAIN) return NOT_PLAIN;
+			out[i] = c === undefined ? null : c;
+		}
+		return out;
 	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return NOT_PLAIN;
+	const out: Record<string, unknown> = {};
+	const keys = Object.keys(value);
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		const c = clonePlain((value as Record<string, unknown>)[k], depth + 1);
+		if (c === NOT_PLAIN) return NOT_PLAIN;
+		if (c !== undefined) out[k] = c;
+	}
+	return out;
+};
+const NOT_PLAIN = Symbol('not-plain');
+
+/** a copy, as Chrome serializes messages and storage */
+export const copy = <T>(value: T): T => {
+	const fast = clonePlain(value, 0);
+	if (fast !== NOT_PLAIN) return fast as T;
 	return natives.JSON.parse(natives.JSON.stringify(value) ?? 'null') as T;
 };
 
