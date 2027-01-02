@@ -1301,7 +1301,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		is_top_level: bool,
 	) -> usize {
 		let id = self.plans.len();
-		let mut slots = HashMap::new();
+		let mut slots = HashMap::with_capacity(params.len());
 		for p in &params {
 			if !slots.contains_key(p) {
 				let next = slots.len() as u32;
@@ -1460,8 +1460,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn alloc_lex_scope(&mut self, head_names: &[String], body_names: &[String]) -> usize {
-		let mut slots: HashMap<String, u32> = HashMap::new();
-		let mut head_slots = Vec::new();
+		let mut slots: HashMap<String, u32> =
+			HashMap::with_capacity(head_names.len() + body_names.len());
+		let mut head_slots = Vec::with_capacity(head_names.len());
 		for n in head_names {
 			if !slots.contains_key(n) {
 				let idx = slots.len() as u32;

@@ -2999,16 +2999,34 @@ class BridgeTrustedTypePolicyFactory {
 		_elementNS?: string | null,
 		_attrNS?: string | null,
 	): string | null {
-		const attr = String(attribute).toLowerCase();
-		if (attr.charCodeAt(0) === 111 && attr.charCodeAt(1) === 110) {
-			return 'TrustedScript';
-		}
-		const tag = String(tagName).toLowerCase();
-		if (tag === 'script' && attr === 'src') return 'TrustedScriptURL';
-		if (tag === 'iframe' && attr === 'srcdoc') return 'TrustedHTML';
-		if (tag === 'embed' && attr === 'src') return 'TrustedScriptURL';
-		if (tag === 'object' && (attr === 'data' || attr === 'codebase')) {
-			return 'TrustedScriptURL';
+		const rawAttr = String(attribute);
+		const aLen = rawAttr.length;
+		if (aLen >= 2) {
+			if (
+				(rawAttr.charCodeAt(0) | 32) === 111 &&
+				(rawAttr.charCodeAt(1) | 32) === 110
+			) {
+				return 'TrustedScript';
+			}
+			if (aLen !== 3 && aLen !== 4 && aLen !== 6 && aLen !== 8) {
+				return null;
+			}
+			const attr = rawAttr.toLowerCase();
+			if (
+				attr !== 'src' &&
+				attr !== 'srcdoc' &&
+				attr !== 'data' &&
+				attr !== 'codebase'
+			) {
+				return null;
+			}
+			const tag = String(tagName).toLowerCase();
+			if (tag === 'script' && attr === 'src') return 'TrustedScriptURL';
+			if (tag === 'iframe' && attr === 'srcdoc') return 'TrustedHTML';
+			if (tag === 'embed' && attr === 'src') return 'TrustedScriptURL';
+			if (tag === 'object' && (attr === 'data' || attr === 'codebase')) {
+				return 'TrustedScriptURL';
+			}
 		}
 		return null;
 	}
@@ -3022,21 +3040,32 @@ class BridgeTrustedTypePolicyFactory {
 		if (prop.charCodeAt(0) === 111 && prop.charCodeAt(1) === 110) {
 			return 'TrustedScript';
 		}
-		if (prop === 'innerHTML' || prop === 'outerHTML') return 'TrustedHTML';
-		const tag = String(tagName).toLowerCase();
-		if (tag === 'iframe' && prop === 'srcdoc') return 'TrustedHTML';
-		if (tag === 'script' && prop === 'src') return 'TrustedScriptURL';
-		if (
-			tag === 'script' &&
-			(prop === 'text' || prop === 'textContent' || prop === 'innerText')
-		) {
-			return 'TrustedScript';
+		switch (prop) {
+			case 'innerHTML':
+			case 'outerHTML':
+				return 'TrustedHTML';
+			case 'srcdoc':
+				return String(tagName).toLowerCase() === 'iframe'
+					? 'TrustedHTML'
+					: null;
+			case 'src': {
+				const tag = String(tagName).toLowerCase();
+				return tag === 'script' || tag === 'embed' ? 'TrustedScriptURL' : null;
+			}
+			case 'text':
+			case 'textContent':
+			case 'innerText':
+				return String(tagName).toLowerCase() === 'script'
+					? 'TrustedScript'
+					: null;
+			case 'data':
+			case 'codeBase':
+				return String(tagName).toLowerCase() === 'object'
+					? 'TrustedScriptURL'
+					: null;
+			default:
+				return null;
 		}
-		if (tag === 'embed' && prop === 'src') return 'TrustedScriptURL';
-		if (tag === 'object' && (prop === 'data' || prop === 'codeBase')) {
-			return 'TrustedScriptURL';
-		}
-		return null;
 	}
 }
 
@@ -4809,16 +4838,19 @@ function installBridgeIdlHandler(proto: object, eventName: string): void {
 function normalizeFetchHeaders(
 	headersInit?: HeadersInit,
 ): Record<string, string> {
-	const byLower = new Map<string, [string, string]>();
 	if (!headersInit) return {};
+	if (typeof Headers === 'function' && headersInit instanceof Headers) {
+		const out: Record<string, string> = Object.create(null);
+		headersInit.forEach((v, k) => {
+			out[k] = v;
+		});
+		return out;
+	}
+	const byLower = new Map<string, [string, string]>();
 	const put = (k: string, v: string) => {
 		byLower.set(k.toLowerCase(), [k, v]);
 	};
-	if (typeof Headers === 'function' && headersInit instanceof Headers) {
-		headersInit.forEach((v, k) => {
-			put(k, v);
-		});
-	} else if (Array.isArray(headersInit)) {
+	if (Array.isArray(headersInit)) {
 		for (const pair of headersInit) {
 			if (Array.isArray(pair) && pair.length >= 2) {
 				put(String(pair[0]), String(pair[1]));
@@ -6695,16 +6727,26 @@ export function installWorkerDomGlobals(
 		const hasSrcdoc = srcdocKey !== null;
 		const rawSrc = srcKey ? srcKey.trim() : '';
 		let isBlankOrSrcdoc = hasSrcdoc || !rawSrc;
-		if (!isBlankOrSrcdoc) {
+		if (!isBlankOrSrcdoc && rawSrc.length >= 11) {
 			const c0 = rawSrc.charCodeAt(0) | 32;
 			if (c0 === 97 || c0 === 106) {
-				const rawSrcLower = rawSrc.toLowerCase();
-				isBlankOrSrcdoc =
-					rawSrcLower === 'about:blank' ||
-					rawSrcLower.startsWith('about:blank#') ||
-					rawSrcLower.startsWith('about:blank?') ||
-					rawSrcLower === 'about:srcdoc' ||
-					rawSrcLower.startsWith('javascript:');
+				if (
+					rawSrc === 'about:blank' ||
+					rawSrc === 'about:srcdoc' ||
+					rawSrc.startsWith('about:blank#') ||
+					rawSrc.startsWith('about:blank?') ||
+					rawSrc.startsWith('javascript:')
+				) {
+					isBlankOrSrcdoc = true;
+				} else {
+					const rawSrcLower = rawSrc.toLowerCase();
+					isBlankOrSrcdoc =
+						rawSrcLower === 'about:blank' ||
+						rawSrcLower.startsWith('about:blank#') ||
+						rawSrcLower.startsWith('about:blank?') ||
+						rawSrcLower === 'about:srcdoc' ||
+						rawSrcLower.startsWith('javascript:');
+				}
 			}
 		}
 		const parsed =

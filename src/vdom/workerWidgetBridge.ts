@@ -541,20 +541,14 @@ export function syncIframePresentationAttribute(
 	}
 
 	if (lower === 'scrolling') {
-		const trimmed = String(value ?? '')
-			.trim()
-			.toLowerCase();
-		if (value === null || trimmed === '' || trimmed === 'auto') {
+		const isAutoOrEmpty = value === null || value === '' || value === 'auto';
+		const trimmed = isAutoOrEmpty ? '' : String(value).trim().toLowerCase();
+		if (isAutoOrEmpty || trimmed === '' || trimmed === 'auto') {
 			const explicitHasOverflow =
 				explicitInlineStyle !== undefined &&
 				explicitInlineStyle !== null &&
-				(() => {
-					const lowerStyle = explicitInlineStyle.toLowerCase();
-					return (
-						lowerStyle.indexOf('overflow') !== -1 &&
-						INLINE_OVERFLOW_RE.test(lowerStyle)
-					);
-				})();
+				inlineStyle.indexOf('overflow') !== -1 &&
+				INLINE_OVERFLOW_RE.test(inlineStyle);
 			if (!explicitHasOverflow) {
 				targetEl.style.removeProperty?.('overflow');
 			}

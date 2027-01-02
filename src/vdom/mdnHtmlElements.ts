@@ -515,7 +515,15 @@ export function collectFormEntries(
 		const name = el.getAttribute('name') ?? '';
 
 		if (tag === 'input') {
-			const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+			const rawType = el.getAttribute('type');
+			const type = !rawType
+				? 'text'
+				: isKnownInputType(rawType)
+					? rawType
+					: (() => {
+							const lower = rawType.toLowerCase();
+							return isKnownInputType(lower) ? lower : 'text';
+						})();
 			if (type === 'image') {
 				if (el === submitter) {
 					entries.push([name ? `${name}.x` : 'x', '0']);
@@ -1538,7 +1546,12 @@ export class VirtualHTMLElement extends VirtualElement {
 	}
 
 	get dir(): string {
-		const raw = (this.getAttribute('dir') ?? '').toLowerCase();
+		const attr = this.getAttribute('dir');
+		if (!attr) return '';
+		if (isValidDirValue(attr)) return attr;
+		const len = attr.length;
+		if (len !== 3 && len !== 4) return '';
+		const raw = attr.toLowerCase();
 		return isValidDirValue(raw) ? raw : '';
 	}
 
@@ -2577,7 +2590,10 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	indeterminate = false;
 
 	get type(): string {
-		const raw = (this.getAttribute('type') ?? 'text').toLowerCase();
+		const attr = this.getAttribute('type');
+		if (!attr) return 'text';
+		if (isKnownInputType(attr)) return attr;
+		const raw = attr.toLowerCase();
 		return isKnownInputType(raw) ? raw : 'text';
 	}
 
@@ -3639,7 +3655,12 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	private _validity: VirtualValidityState | null = null;
 
 	get type(): string {
-		const raw = (this.getAttribute('type') ?? 'submit').toLowerCase();
+		const attr = this.getAttribute('type');
+		if (!attr) return 'submit';
+		if (attr === 'reset' || attr === 'button' || attr === 'submit') return attr;
+		const len = attr.length;
+		if (len !== 5 && len !== 6) return 'submit';
+		const raw = attr.toLowerCase();
 		if (raw === 'reset' || raw === 'button' || raw === 'submit') return raw;
 		return 'submit';
 	}
@@ -3691,7 +3712,18 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	}
 
 	get formEnctype(): string {
-		const raw = (this.getAttribute('formenctype') ?? '').toLowerCase();
+		const attr = this.getAttribute('formenctype');
+		if (!attr) return '';
+		const len = attr.length;
+		if (len !== 10 && len !== 19 && len !== 33) return '';
+		if (
+			attr === 'application/x-www-form-urlencoded' ||
+			attr === 'multipart/form-data' ||
+			attr === 'text/plain'
+		) {
+			return attr;
+		}
+		const raw = attr.toLowerCase();
 		if (
 			raw === 'application/x-www-form-urlencoded' ||
 			raw === 'multipart/form-data' ||
@@ -3707,7 +3739,12 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	}
 
 	get formMethod(): string {
-		const raw = (this.getAttribute('formmethod') ?? '').toLowerCase();
+		const attr = this.getAttribute('formmethod');
+		if (!attr) return '';
+		const len = attr.length;
+		if (len !== 3 && len !== 4 && len !== 6) return '';
+		if (attr === 'get' || attr === 'post' || attr === 'dialog') return attr;
+		const raw = attr.toLowerCase();
 		if (raw === 'get' || raw === 'post' || raw === 'dialog') return raw;
 		return '';
 	}
