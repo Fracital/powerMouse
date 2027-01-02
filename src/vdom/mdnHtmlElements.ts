@@ -86,16 +86,14 @@ function hasUrlScheme(value: string): boolean {
 	if (colon <= 0) return false;
 	for (let i = 1; i < colon; i++) {
 		const c = value.charCodeAt(i);
-		if (
-			!(
-				(c >= 65 && c <= 90) ||
-				(c >= 97 && c <= 122) ||
-				(c >= 48 && c <= 57) ||
-				c === 43 ||
-				c === 45 ||
-				c === 46
-			)
-		) {
+		if (!(
+			(c >= 65 && c <= 90) ||
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 43 ||
+			c === 45 ||
+			c === 46
+		)) {
 			return false;
 		}
 	}
@@ -535,7 +533,10 @@ export function collectFormEntries(
 			if (type === 'checkbox' || type === 'radio') {
 				if (!el.checked) continue;
 				const rawVal = el.getAttribute('value');
-				entries.push([name, rawVal !== null ? String(el.value) : el.value || 'on']);
+				entries.push([
+					name,
+					rawVal !== null ? String(el.value) : el.value || 'on',
+				]);
 				continue;
 			}
 			if (type === 'file') {
@@ -656,7 +657,8 @@ FORM_URLENCODED_SAFE[0x5f] = 1; // _
 
 const FORM_URLENCODED_PCT = new Array<string>(256);
 for (let i = 0; i < 256; i++)
-	FORM_URLENCODED_PCT[i] = `%${'0123456789ABCDEF'[i >>> 4]}${'0123456789ABCDEF'[i & 15]}`;
+	FORM_URLENCODED_PCT[i] =
+		`%${'0123456789ABCDEF'[i >>> 4]}${'0123456789ABCDEF'[i & 15]}`;
 
 function encodeFormComponent(str: string): string {
 	const len = str.length;
@@ -1067,7 +1069,9 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	}
 
 	remove(...tokens: string[]): void {
-		if (tokens.length === 1) {
+		const tLen = tokens.length;
+		if (tLen === 0) return;
+		if (tLen === 1) {
 			const token = this.validateToken(tokens[0]);
 			const current = this.getTokens();
 			const idx = current.indexOf(token);
@@ -1078,12 +1082,36 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 			return;
 		}
 		const current = this.getTokens();
+		const cLen = current.length;
+		if (tLen <= 4) {
+			const validated = new Array<string>(tLen);
+			for (let i = 0; i < tLen; i++)
+				validated[i] = this.validateToken(tokens[i]);
+			let next: string[] | null = null;
+			for (let i = 0; i < cLen; i++) {
+				const cur = current[i];
+				let drop = false;
+				for (let j = 0; j < tLen; j++) {
+					if (cur === validated[j]) {
+						drop = true;
+						break;
+					}
+				}
+				if (drop) {
+					if (next === null) next = current.slice(0, i);
+				} else if (next !== null) {
+					next.push(cur);
+				}
+			}
+			if (next !== null) this.setTokens(next);
+			return;
+		}
 		const removeSet = new Set<string>();
 		for (const raw of tokens) {
 			removeSet.add(this.validateToken(raw));
 		}
 		const next = current.filter((t) => !removeSet.has(t));
-		if (next.length !== current.length) this.setTokens(next);
+		if (next.length !== cLen) this.setTokens(next);
 	}
 
 	toggle(token: string, force?: boolean): boolean {
@@ -2617,8 +2645,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 					? Number(maxAttr)
 					: 100;
 			const maxVal = maxParsed < minVal ? minVal : maxParsed;
-			const defVal =
-				maxVal < minVal ? minVal : minVal + (maxVal - minVal) / 2;
+			const defVal = maxVal < minVal ? minVal : minVal + (maxVal - minVal) / 2;
 			const trimmed = raw.trim();
 			const n = trimmed ? Number(trimmed) : Number.NaN;
 			if (!Number.isFinite(n)) return String(defVal);
@@ -2739,7 +2766,11 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		this.value = Number.isNaN(ms) ? '' : formatDateInputValue(val);
 	}
 
-	private _stepBy(direction: 1 | -1, method: 'stepUp' | 'stepDown', n: number): void {
+	private _stepBy(
+		direction: 1 | -1,
+		method: 'stepUp' | 'stepDown',
+		n: number,
+	): void {
 		const t = this.type;
 		if (t !== 'number' && t !== 'range') {
 			throw new DOMException(
@@ -2770,14 +2801,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		let minHasNonWs = false;
 		for (let k = 0; k < minRaw.length; k++) {
 			const c = minRaw.charCodeAt(k);
-			if (
-				c === 32 ||
-				c === 9 ||
-				c === 10 ||
-				c === 13 ||
-				c === 12 ||
-				c === 11
-			) {
+			if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
 				continue;
 			}
 			minHasNonWs = c >= 128 ? minRaw.trim().length > 0 : true;
@@ -2787,14 +2811,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		let maxHasNonWs = false;
 		for (let k = 0; k < maxRaw.length; k++) {
 			const c = maxRaw.charCodeAt(k);
-			if (
-				c === 32 ||
-				c === 9 ||
-				c === 10 ||
-				c === 13 ||
-				c === 12 ||
-				c === 11
-			) {
+			if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
 				continue;
 			}
 			maxHasNonWs = c >= 128 ? maxRaw.trim().length > 0 : true;
@@ -5130,10 +5147,11 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 		item(index: number): VirtualHTMLOptionElement | null;
 		namedItem(name: string): VirtualHTMLOptionElement | null;
 	} {
-		const list = this._getOptionsInternal().slice() as VirtualHTMLOptionElement[] & {
-			item(index: number): VirtualHTMLOptionElement | null;
-			namedItem(name: string): VirtualHTMLOptionElement | null;
-		};
+		const list =
+			this._getOptionsInternal().slice() as VirtualHTMLOptionElement[] & {
+				item(index: number): VirtualHTMLOptionElement | null;
+				namedItem(name: string): VirtualHTMLOptionElement | null;
+			};
 		Object.defineProperty(list, 'item', {
 			value(index: number): VirtualHTMLOptionElement | null {
 				const raw = Number(index);
@@ -5580,9 +5598,7 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 
 	get willValidate(): boolean {
 		return (
-			!isFormControlDisabled(this) &&
-			!this.readOnly &&
-			!isInsideDatalist(this)
+			!isFormControlDisabled(this) && !this.readOnly && !isInsideDatalist(this)
 		);
 	}
 
@@ -5848,7 +5864,16 @@ function isSupportedMediaCodec(essence: string, codec: string): boolean {
 		return PLAYABLE_AUDIO_CODECS_MP4_RE.test(codec);
 	}
 	if (essence === 'video/webm') {
-		if (codec === 'vp8' || codec === 'vp9' || codec === 'vp09' || codec === 'av1' || codec === 'av01' || codec === 'opus' || codec === 'vorbis') return true;
+		if (
+			codec === 'vp8' ||
+			codec === 'vp9' ||
+			codec === 'vp09' ||
+			codec === 'av1' ||
+			codec === 'av01' ||
+			codec === 'opus' ||
+			codec === 'vorbis'
+		)
+			return true;
 		return (
 			PLAYABLE_VIDEO_CODECS_WEBM_RE.test(codec) ||
 			PLAYABLE_AUDIO_CODECS_WEBM_RE.test(codec)
@@ -5859,7 +5884,14 @@ function isSupportedMediaCodec(essence: string, codec: string): boolean {
 		return PLAYABLE_AUDIO_CODECS_WEBM_RE.test(codec);
 	}
 	if (essence === 'video/ogg') {
-		if (codec === 'theora' || codec === 'vp8' || codec === 'vorbis' || codec === 'opus' || codec === 'flac') return true;
+		if (
+			codec === 'theora' ||
+			codec === 'vp8' ||
+			codec === 'vorbis' ||
+			codec === 'opus' ||
+			codec === 'flac'
+		)
+			return true;
 		return (
 			PLAYABLE_VIDEO_CODECS_OGG_RE.test(codec) ||
 			PLAYABLE_AUDIO_CODECS_OGG_RE.test(codec)
@@ -6762,7 +6794,10 @@ export class VirtualHTMLTableSectionElement extends VirtualHTMLElement {
 		const children = this._childNodes;
 		for (let i = 0; i < children.length; i++) {
 			const child = children[i];
-			if (child.nodeType === 1 && (child as VirtualElement).localName === 'tr') {
+			if (
+				child.nodeType === 1 &&
+				(child as VirtualElement).localName === 'tr'
+			) {
 				out.push(child as VirtualHTMLTableRowElement);
 			}
 		}
@@ -7786,7 +7821,8 @@ export class VirtualHTMLMeterElement extends VirtualHTMLElement {
 		const maxVal = this.max;
 		const parsed = this.readFloatAttr('high');
 		if (parsed === null) return maxVal;
-		const clamped = parsed < minVal ? minVal : parsed > maxVal ? maxVal : parsed;
+		const clamped =
+			parsed < minVal ? minVal : parsed > maxVal ? maxVal : parsed;
 		const lowVal = this.low;
 		return clamped < lowVal ? lowVal : clamped;
 	}
@@ -7827,7 +7863,11 @@ Object.defineProperty(VirtualHTMLMeterElement.prototype, 'value', {
 		const raw = this.getAttribute('value');
 		const parsed = raw === null ? NaN : Number.parseFloat(raw);
 		const candidate = Number.isFinite(parsed) ? parsed : 0;
-		return candidate < minVal ? minVal : candidate > maxVal ? maxVal : candidate;
+		return candidate < minVal
+			? minVal
+			: candidate > maxVal
+				? maxVal
+				: candidate;
 	},
 	set(this: VirtualHTMLMeterElement, val: number): void {
 		const next = Number(val);
@@ -7972,7 +8012,9 @@ export class VirtualHTMLLabelElement extends VirtualHTMLElement {
 	}
 
 	get form(): VirtualHTMLFormElement | null {
-		const ctrl = this.control as { form?: VirtualHTMLFormElement | null } | null;
+		const ctrl = this.control as {
+			form?: VirtualHTMLFormElement | null;
+		} | null;
 		return ctrl?.form ?? null;
 	}
 
@@ -8379,7 +8421,8 @@ export class VirtualHTMLTitleElement extends VirtualHTMLElement {
 	}
 
 	set text(value: string) {
-		this.textContent = value === null || value === undefined ? '' : String(value);
+		this.textContent =
+			value === null || value === undefined ? '' : String(value);
 	}
 }
 

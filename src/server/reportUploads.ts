@@ -172,8 +172,21 @@ function sorted(value: unknown, depth = 0): unknown {
 	}
 	if (typeof value !== 'object' || value === null) return value;
 	const out: Record<string, unknown> = Object.create(null);
-	for (const key of Object.keys(value).sort())
+	const keys = Object.keys(value);
+	if (keys.length > 1) {
+		let isSorted = true;
+		for (let i = 1; i < keys.length; i++) {
+			if (keys[i] < keys[i - 1]) {
+				isSorted = false;
+				break;
+			}
+		}
+		if (!isSorted) keys.sort();
+	}
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
 		out[key] = sorted((value as Record<string, unknown>)[key], depth + 1);
+	}
 	return out;
 }
 

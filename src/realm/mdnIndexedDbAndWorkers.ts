@@ -2224,7 +2224,6 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 						? err
 						: createDOMException(String(err), 'UnknownError');
 				const reqPrevented = request._reject(error);
-				this.#error = error;
 				const txErrEvent = new VirtualEvent('error', { cancelable: true });
 				this.dispatchEvent(txErrEvent);
 				if (
