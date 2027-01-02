@@ -264,17 +264,22 @@ export function nestedMark(
 	let sandboxed = '';
 	if (sandbox !== null) {
 		const tokens: string[] = [];
+		let ti = 0;
+		let sorted = true;
 		for (const token of sandbox) {
-			tokens.push(token.startsWith('allow-') ? token.slice(6) : token);
+			const t = token.startsWith('allow-') ? token.slice(6) : token;
+			if (ti > 0 && t < tokens[ti - 1]) sorted = false;
+			tokens.push(t);
+			ti++;
 		}
-		if (tokens.length === 0) {
+		if (ti === 0) {
 			sandboxed = '/~';
-		} else if (tokens.length === 1) {
+		} else if (ti === 1) {
 			sandboxed = `/~${tokens[0]}`;
 		} else {
-			tokens.sort();
+			if (!sorted) tokens.sort();
 			let joined = tokens[0];
-			for (let i = 1; i < tokens.length; i++) joined += '.' + tokens[i];
+			for (let i = 1; i < ti; i++) joined += '.' + tokens[i];
 			sandboxed = `/~${joined}`;
 		}
 	}

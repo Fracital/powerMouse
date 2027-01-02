@@ -401,20 +401,24 @@ impl Conn {
 		}
 	}
 
-	fn fmt_usize(mut n: usize, buf: &mut [u8; 20]) -> &str {
-	if n == 0 {
-		buf[19] = b'0';
-		return "0";
+	fn fmt_usize(n: usize, buf: &mut [u8; 20]) -> &str {
+		Self::fmt_u64(n as u64, buf)
 	}
-	let mut pos = 20usize;
-	while n > 0 {
-		pos -= 1;
-		buf[pos] = b'0' + (n % 10) as u8;
-		n /= 10;
+
+	fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &str {
+		if n == 0 {
+			buf[19] = b'0';
+			return "0";
+		}
+		let mut pos = 20usize;
+		while n > 0 {
+			pos -= 1;
+			buf[pos] = b'0' + (n % 10) as u8;
+			n /= 10;
+		}
+		// SAFETY: buf[pos..20] contains only ASCII digits.
+		unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) }
 	}
-	// SAFETY: buf[pos..20] contains only ASCII digits.
-	unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) }
-}
 
 /// `send` and `recv`: the simulcast layers each way, by rid
 	fn announce_one(&mut self, index: usize, send: &str, recv: &str) {
@@ -804,8 +808,9 @@ impl Conn {
 				self.push(record);
 			}
 			Event::ChannelClose(id) => {
-				let index = self.index_of(id).to_string();
-				self.event(&[("ev", "channel_close"), ("index", &index)]);
+				let mut idx_buf = [0u8; 20];
+				let index = Self::fmt_usize(self.index_of(id), &mut idx_buf);
+				self.event(&[("ev", "channel_close"), ("index", index)]);
 			}
 			Event::Closed => {
 				// the cause the peer gave, if it ended the association with an
@@ -841,20 +846,21 @@ impl Conn {
 			}
 			Event::MediaChanged(changed) => {
 				if let Some(index) = self.medias.iter().position(|m| m.mid == Some(changed.mid)) {
-					let index = index.to_string();
+					let mut idx_buf = [0u8; 20];
+					let index = Self::fmt_usize(index, &mut idx_buf);
 					let direction = changed.direction.to_string();
-					self.event(&[("ev", "media_changed"), ("index", &index), ("dir", &direction)]);
+					self.event(&[("ev", "media_changed"), ("index", index), ("dir", &direction)]);
 				}
 			}
 			Event::MediaData(data) => {
 				if let Some(index) = self.medias.iter().position(|m| m.mid == Some(data.mid)) {
 					// the stream's descriptors so far, by its rid
-					let rid = data.rid.map(|rid| rid.to_string());
+					let rid_ref = data.rid.as_deref();
 					let described = &mut self.medias[index].described;
-					let at = match described.iter().position(|(r, _)| *r == rid) {
+					let at = match described.iter().position(|(r, _)| r.as_deref() == rid_ref) {
 						Some(at) => at,
 						None => {
-							described.push((rid, dd::Track::default()));
+							described.push((rid_ref.map(str::to_owned), dd::Track::default()));
 							described.len() - 1
 						}
 					};
@@ -867,13 +873,14 @@ impl Conn {
 			// the peer lost a picture: the host's encoder makes a keyframe
 			Event::KeyframeRequest(request) => {
 				if let Some(index) = self.medias.iter().position(|m| m.mid == Some(request.mid)) {
-					let index = index.to_string();
-					let rid = request.rid.map(|rid| rid.to_string()).unwrap_or_default();
+					let mut idx_buf = [0u8; 20];
+					let index = Self::fmt_usize(index, &mut idx_buf);
+					let rid = request.rid.as_deref().unwrap_or("");
 					let kind = match request.kind {
 						KeyframeRequestKind::Pli => "pli",
 						KeyframeRequestKind::Fir => "fir",
 					};
-					self.event(&[("ev", "keyframe"), ("index", &index), ("rid", &rid), ("kind", kind)]);
+					self.event(&[("ev", "keyframe"), ("index", index), ("rid", rid), ("kind", kind)]);
 				}
 			}
 			// what the path carries, for the host's encoders to share
@@ -881,30 +888,34 @@ impl Conn {
 				estimate,
 				can_probe,
 			}) => {
-				let bps = estimate.as_u64().to_string();
+				let mut bps_buf = [0u8; 20];
+				let bps = Self::fmt_u64(estimate.as_u64(), &mut bps_buf);
 				self.event(&[
 					("ev", "bitrate"),
 					("kind", "twcc"),
-					("bps", &bps),
+					("bps", bps),
 					("probe", if can_probe { "1" } else { "0" }),
 				]);
 			}
 			Event::EgressBitrateEstimate(BweKind::Remb { estimate, mid }) => {
 				if let Some(index) = self.medias.iter().position(|m| m.mid == Some(mid)) {
-					let bps = estimate.as_u64().to_string();
-					let index = index.to_string();
-					self.event(&[("ev", "bitrate"), ("kind", "remb"), ("bps", &bps), ("index", &index)]);
+					let mut bps_buf = [0u8; 20];
+					let bps = Self::fmt_u64(estimate.as_u64(), &mut bps_buf);
+					let mut idx_buf = [0u8; 20];
+					let index = Self::fmt_usize(index, &mut idx_buf);
+					self.event(&[("ev", "bitrate"), ("kind", "remb"), ("bps", bps), ("index", index)]);
 				}
 			}
 			// a stream the peer stopped or started sending: the track's mute
 			Event::StreamPaused(paused) => {
 				if let Some(index) = self.medias.iter().position(|m| m.mid == Some(paused.mid)) {
-					let index = index.to_string();
-					let rid = paused.rid.map(|rid| rid.to_string()).unwrap_or_default();
+					let mut idx_buf = [0u8; 20];
+					let index = Self::fmt_usize(index, &mut idx_buf);
+					let rid = paused.rid.as_deref().unwrap_or("");
 					self.event(&[
 						("ev", "paused"),
-						("index", &index),
-						("rid", &rid),
+						("index", index),
+						("rid", rid),
 						("paused", if paused.paused { "1" } else { "0" }),
 					]);
 				}
@@ -939,8 +950,9 @@ impl Conn {
 				self.channels.push(None);
 				self.configs.push(Some(config));
 				self.to_add.push(index);
-				let index = index.to_string();
-				self.result(&[("index", &index)]);
+				let mut idx_buf = [0u8; 20];
+				let index = Self::fmt_usize(index, &mut idx_buf);
+				self.result(&[("index", index)]);
 			}
 			"media" => {
 				let kind = match field(fields, "kind") {
@@ -975,8 +987,9 @@ impl Conn {
 					described: Vec::new(),
 				});
 				self.media_to_add.push(index);
-				let index = index.to_string();
-				self.result(&[("index", &index)]);
+				let mut idx_buf = [0u8; 20];
+				let index = Self::fmt_usize(index, &mut idx_buf);
+				self.result(&[("index", index)]);
 			}
 			// the next offer states it; an answer takes it from the
 			// `dir<n>` fields of `remote_offer`

@@ -282,10 +282,20 @@ async function createMemoryDB<T>(
 		return s;
 	};
 
-	const sortedEntries = (store: MemStoreState) =>
-		Array.from(store.records.values()).sort((a, b) =>
-			compareIDBKeys(a.key, b.key),
-		);
+	const sortedEntries = (store: MemStoreState) => {
+		const sz = store.records.size;
+		if (sz === 0) return [];
+		if (sz === 1) return [store.records.values().next().value!];
+		const arr = new Array<{ key: unknown; value: unknown }>(sz);
+		let i = 0;
+		let sorted = true;
+		for (const rec of store.records.values()) {
+			if (i > 0 && compareIDBKeys(rec.key, arr[i - 1].key) < 0) sorted = false;
+			arr[i++] = rec;
+		}
+		if (!sorted) arr.sort((a, b) => compareIDBKeys(a.key, b.key));
+		return arr;
+	};
 
 	const putRecord = (
 		store: MemStoreState,
@@ -345,10 +355,24 @@ async function createMemoryDB<T>(
 				out.push({ key: entry.key, value: entry.value, idxKey });
 			}
 		}
-		out.sort((a, b) => {
-			const cmp = compareIDBKeys(a.idxKey, b.idxKey);
-			return cmp !== 0 ? cmp : compareIDBKeys(a.key, b.key);
-		});
+		if (out.length > 1) {
+			let sorted = true;
+			for (let i = 1; i < out.length; i++) {
+				const prev = out[i - 1];
+				const curr = out[i];
+				const cmp = compareIDBKeys(curr.idxKey, prev.idxKey);
+				if (cmp < 0 || (cmp === 0 && compareIDBKeys(curr.key, prev.key) < 0)) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) {
+				out.sort((a, b) => {
+					const cmp = compareIDBKeys(a.idxKey, b.idxKey);
+					return cmp !== 0 ? cmp : compareIDBKeys(a.key, b.key);
+				});
+			}
+		}
 		return out;
 	};
 
@@ -437,16 +461,32 @@ async function createMemoryDB<T>(
 				return undefined;
 			},
 			async getAll(query?: unknown, count?: number) {
-				const out = sortedEntries(s)
-					.filter((e) => matchKeyRange(e.key, query))
-					.map((e) => e.value);
-				return sliceCount(out, count);
+				if (count === 0) return [];
+				const limit = count !== undefined && count > 0 ? count : Infinity;
+				const entries = sortedEntries(s);
+				const out: unknown[] = [];
+				for (let i = 0; i < entries.length; i++) {
+					const e = entries[i];
+					if (matchKeyRange(e.key, query)) {
+						out.push(e.value);
+						if (out.length >= limit) break;
+					}
+				}
+				return out;
 			},
 			async getAllKeys(query?: unknown, count?: number) {
-				const out = sortedEntries(s)
-					.filter((e) => matchKeyRange(e.key, query))
-					.map((e) => e.key);
-				return sliceCount(out, count);
+				if (count === 0) return [];
+				const limit = count !== undefined && count > 0 ? count : Infinity;
+				const entries = sortedEntries(s);
+				const out: unknown[] = [];
+				for (let i = 0; i < entries.length; i++) {
+					const e = entries[i];
+					if (matchKeyRange(e.key, query)) {
+						out.push(e.key);
+						if (out.length >= limit) break;
+					}
+				}
+				return out;
 			},
 			async count(query?: unknown) {
 				let n = 0;
