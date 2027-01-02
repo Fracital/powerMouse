@@ -31,7 +31,6 @@ function hasVendorPrefix(kebab: string): boolean {
 	if (c0 === 111) return kebab.charCodeAt(1) === 45;
 	return false;
 }
-const IMPORTANT_END_RE = /!important$/i;
 const MAX_CSS_NAME_CACHE_SIZE = 512;
 const camelToKebabCache = new Map<string, string>();
 const kebabToCamelCache = new Map<string, string>();
@@ -178,20 +177,23 @@ interface StoredCSSProperty {
 	priority: string;
 }
 
-const STYLE_DECL_METHODS_AND_PROPS = new Set<string | symbol>([
-	'cssText',
-	'length',
-	'parentRule',
-	'cssFloat',
-	'item',
-	'getPropertyValue',
-	'getPropertyPriority',
-	'setProperty',
-	'removeProperty',
-	'constructor',
-	Symbol.iterator,
-	Symbol.toStringTag,
-]);
+function isStyleDeclMethodOrProp(prop: string): boolean {
+	switch (prop) {
+		case 'cssText':
+		case 'length':
+		case 'parentRule':
+		case 'cssFloat':
+		case 'item':
+		case 'getPropertyValue':
+		case 'getPropertyPriority':
+		case 'setProperty':
+		case 'removeProperty':
+		case 'constructor':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const IMPORTANT_VALUE_END_RE = /!\s*important$/i;
 
@@ -227,7 +229,7 @@ export class VirtualCSSStyleDeclaration {
 					const val = Reflect.get(target, prop, target);
 					return typeof val === 'function' ? val.bind(target) : val;
 				}
-				if (prop.startsWith('_') || STYLE_DECL_METHODS_AND_PROPS.has(prop)) {
+				if (prop.startsWith('_') || isStyleDeclMethodOrProp(prop)) {
 					const val = Reflect.get(target, prop, target);
 					return typeof val === 'function' ? val.bind(target) : val;
 				}
@@ -253,10 +255,19 @@ export class VirtualCSSStyleDeclaration {
 					target.removeProperty(kebab);
 				} else {
 					const raw = String(value).trim();
+					const rLen = raw.length;
 					if (
-						raw.length >= 10 &&
-						raw.charCodeAt(raw.length - 10) === 33 &&
-						(raw.endsWith('!important') || IMPORTANT_END_RE.test(raw))
+						rLen >= 10 &&
+						raw.charCodeAt(rLen - 10) === 33 &&
+						(raw.charCodeAt(rLen - 9) | 32) === 105 &&
+						(raw.charCodeAt(rLen - 8) | 32) === 109 &&
+						(raw.charCodeAt(rLen - 7) | 32) === 112 &&
+						(raw.charCodeAt(rLen - 6) | 32) === 111 &&
+						(raw.charCodeAt(rLen - 5) | 32) === 114 &&
+						(raw.charCodeAt(rLen - 4) | 32) === 116 &&
+						(raw.charCodeAt(rLen - 3) | 32) === 97 &&
+						(raw.charCodeAt(rLen - 2) | 32) === 110 &&
+						(raw.charCodeAt(rLen - 1) | 32) === 116
 					) {
 						const val = raw.slice(0, -10).trim();
 						target.setProperty(kebab, val, 'important');
@@ -268,7 +279,7 @@ export class VirtualCSSStyleDeclaration {
 			},
 			has(target, prop) {
 				if (typeof prop === 'symbol') return Reflect.has(target, prop);
-				if (STYLE_DECL_METHODS_AND_PROPS.has(prop)) return true;
+				if (isStyleDeclMethodOrProp(prop)) return true;
 				if (isArrayIndexProp(prop)) {
 					return Number(prop) < target.length;
 				}
@@ -314,9 +325,10 @@ export class VirtualCSSStyleDeclaration {
 	get cssText(): string {
 		let out = '';
 		for (const [prop, entry] of this._props) {
-			const suffix = entry.priority === 'important' ? ' !important' : '';
-			const part = `${prop}: ${entry.value}${suffix};`;
-			out = out === '' ? part : `${out} ${part}`;
+			if (out !== '') out += ' ';
+			out += prop + ': ' + entry.value;
+			if (entry.priority === 'important') out += ' !important';
+			out += ';';
 		}
 		return out;
 	}
