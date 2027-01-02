@@ -27600,4 +27600,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4087_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4087_4087;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4087:defined { content-visibility: auto; text-overflow: ellipsis; }",
+            "@media (grid: 0) { .b4087 { background: url(\"https://cdn.example/4087.svg\"); } }",
+            "@keyframes kf4087 { from { box-shadow: 0 0 0 #000; } to { box-shadow: 0 4px 8px #000; } }",
+            "@layer base { .c4087::after { content: \"\\04d0\\2a60\"; } }",
+            "/* unclosed comment 4087",
+            ".eof4087 { background: url('eof4087",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4087-{i} {{ white-space: pre-wrap;")
+            } else {
+                format!("{r1} {r2} .w4087-{i} {{ word-break: break-word; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
