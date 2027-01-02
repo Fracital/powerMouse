@@ -3083,7 +3083,7 @@ function getCompiledUrlMatch(pattern: string): RegExp | null {
 			const path =
 				rawPath.indexOf('*') === -1
 					? escapePatternPart(rawPath)
-					: rawPath.split('*').map(escapePatternPart).join('.*');
+					: escapePatternPart(rawPath).replace(/\*/g, '.*');
 			re = new RegExp(`^${scheme}:\\/\\/${host}(?::\\d+)?${path}$`);
 		}
 		if (urlMatchRegexCache.size >= URL_MATCH_CACHE_MAX) {
