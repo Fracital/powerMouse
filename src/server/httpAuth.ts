@@ -170,6 +170,7 @@ const hex = (bytes: Uint8Array) => {
 };
 
 function quote(text: string): string {
+	if (text.indexOf('"') === -1 && text.indexOf('\\') === -1) return `"${text}"`;
 	let last = 0;
 	let out = '"';
 	const len = text.length;

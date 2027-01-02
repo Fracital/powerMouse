@@ -1349,6 +1349,8 @@ function userAgentValues(): Promise<UAValues | null> {
 }
 
 const sfString = (value: string) => {
+	if (value.indexOf('"') === -1 && value.indexOf('\\') === -1)
+		return `"${value}"`;
 	const len = value.length;
 	let out = '"';
 	let start = 0;
@@ -1605,7 +1607,9 @@ async function requestHints(
 		// its parent's delegate-ch for what the attribute does not name; a
 		// feature in it is the container's to decide, and turns on its hints
 		// when it names the main frame's origin
-		const container = new Map(parent?.delegated ?? []);
+		const container = parent?.delegated?.size
+			? new Map(parent.delegated)
+			: new Map();
 		for (const [feature, list] of parseAllowAttribute(
 			context.allow ?? '',
 			origin,
