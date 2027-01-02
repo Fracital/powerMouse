@@ -4558,7 +4558,7 @@ export function scopeCSS(
 					rule.name === 'keyframes' ||
 					rule.name === '-webkit-keyframes'
 				) {
-					const name = unquoteFontFamily(rule.prelude.trim());
+					const name = unquoteFontFamily(rule.prelude);
 					if (name) {
 						keyframes.set(name, `${prefix}-${name}`);
 					}
@@ -4751,7 +4751,7 @@ export function scopeCSS(
 				rule.name === 'keyframes' ||
 				rule.name === '-webkit-keyframes'
 			) {
-				const rawName = unquoteFontFamily(rule.prelude.trim());
+				const rawName = unquoteFontFamily(rule.prelude);
 				const mapped = keyframes.get(rawName) ?? rawName;
 				let rawBlock = rewriteCssUrls(
 					rule.rawBlock ?? '',
@@ -4937,27 +4937,15 @@ export function scopeCSS(
 				const line = `${head} { ${body} }`;
 				out = out ? `${out}\n${line}` : line;
 			} else if (rule.rawBlock !== null) {
-				let prelude = rule.prelude;
-				if (namespaceCustomProps && rule.name === 'property') {
-					let pStart = 0;
-					const pLen = prelude.length;
-					while (
-						pStart < pLen &&
-						(prelude.charCodeAt(pStart) === 32 ||
-							(prelude.charCodeAt(pStart) >= 9 &&
-								prelude.charCodeAt(pStart) <= 13))
-					) {
-						pStart++;
-					}
-					const isCustom =
-						pStart < pLen && prelude.charCodeAt(pStart) > 127
-							? prelude.trim().startsWith('--')
-							: pStart + 1 < pLen &&
-								prelude.charCodeAt(pStart) === 45 &&
-								prelude.charCodeAt(pStart + 1) === 45;
-					if (isCustom) {
-						prelude = namespaceCustomPropertyName(prelude.trim(), prefix);
-					}
+				let trimmedPrelude = rule.prelude.trim();
+				if (
+					namespaceCustomProps &&
+					rule.name === 'property' &&
+					trimmedPrelude.length >= 2 &&
+					trimmedPrelude.charCodeAt(0) === 45 &&
+					trimmedPrelude.charCodeAt(1) === 45
+				) {
+					trimmedPrelude = namespaceCustomPropertyName(trimmedPrelude, prefix);
 				}
 				let rawBlock = rewriteCssUrls(rule.rawBlock, options.baseUrl, resolver);
 				if (namespaceCustomProps) {
@@ -4966,7 +4954,6 @@ export function scopeCSS(
 				if (scopeViewportUnits) {
 					rawBlock = scopeViewportUnitsInValue(rawBlock);
 				}
-				const trimmedPrelude = prelude.trim();
 				const atRuleCss = trimmedPrelude
 					? `@${rule.name} ${trimmedPrelude} { ${rawBlock} }`
 					: `@${rule.name} { ${rawBlock} }`;
