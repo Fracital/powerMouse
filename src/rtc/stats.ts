@@ -366,10 +366,10 @@ export class TransportStats {
 			foundation: fields.foundation,
 			protocol: lowerProtocol(fields.protocol),
 			usernameFragment: ufrag,
-			...(url && { url }),
-			...(relayProtocol && { relayProtocol }),
 			line: line.startsWith('candidate:') ? line : `candidate:${line}`,
 		};
+		if (url) candidate.url = url;
+		if (relayProtocol) candidate.relayProtocol = relayProtocol;
 		this.#locals.push(candidate);
 		if (base !== null) this.#bases.set(base, candidate);
 	}
@@ -717,7 +717,7 @@ export class TransportStats {
 		for (const pair of this.#pairs.values()) if (pair.listed) pairs.push(pair);
 		const hello = this.#hello;
 		const selected = this.#selected ? pairs.indexOf(this.#selected) : -1;
-		return {
+		const out: Record<string, unknown> = {
 			locals: this.#locals.map(({ remote: _, ...candidate }) => candidate),
 			// a remote candidate is told with its pairs
 			remotes: this.#remotes
@@ -736,11 +736,12 @@ export class TransportStats {
 			selectedChanges: this.#selectedChanges,
 			iceRole: this.#iceRole,
 			dtlsRole: this.#dtlsRole,
-			...(hello && {
-				tlsVersion: hello.version.toString(16).toUpperCase().padStart(4, '0'),
-				dtlsCipher: CIPHERS[hello.cipher],
-				...(hello.srtp !== null && { srtpCipher: SRTP_PROFILES[hello.srtp] }),
-			}),
 		};
+		if (hello) {
+			out.tlsVersion = hello.version.toString(16).toUpperCase().padStart(4, '0');
+			out.dtlsCipher = CIPHERS[hello.cipher];
+			if (hello.srtp !== null) out.srtpCipher = SRTP_PROFILES[hello.srtp];
+		}
+		return out as unknown as TransportReport;
 	}
 }

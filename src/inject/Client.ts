@@ -2116,7 +2116,7 @@ export default class Client {
 			? this.directory.slice(this.scope.length)
 			: '';
 		const id = rawId.endsWith('/') ? rawId.slice(0, -1) : rawId;
-		return {
+		const ctx: HookContext = {
 			url: this.url.toString(),
 			origin: this.url.url.origin,
 			isTop: false,
@@ -2127,9 +2127,10 @@ export default class Client {
 					: 'worker',
 			phase,
 			names: this.names,
-			...(id ? { frameId: id } : {}),
 			window: this.global,
 		};
+		if (id) ctx.frameId = id;
+		return ctx;
 	}
 	/** a document posts the report to the host; a worker has nobody to tell */
 	protected reportHookError(_info: HookErrorInfo): void {}

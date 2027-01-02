@@ -5023,15 +5023,20 @@ export class StompController extends EventTarget {
 			}
 		}
 		// no jar answer: a handshake without cookies
-		const cookie = rpc
-			.call('cookies', {
-				op: 'get',
-				url: target.href,
-				header: true,
-				...(origin ? { initiator: origin[1] } : {}),
-				...(marked ? { partitionKey: marked[1] } : {}),
-			})
-			.catch(() => null);
+		const cookieQuery: {
+			op: 'get';
+			url: string;
+			header: true;
+			initiator?: string;
+			partitionKey?: string;
+		} = {
+			op: 'get',
+			url: target.href,
+			header: true,
+		};
+		if (origin) cookieQuery.initiator = origin[1];
+		if (marked) cookieQuery.partitionKey = marked[1];
+		const cookie = rpc.call('cookies', cookieQuery).catch(() => null);
 		if (await blocked) throw new Error(HANDSHAKE_REFUSED);
 		const jar = await cookie;
 		return typeof jar === 'string' && jar
@@ -6287,21 +6292,34 @@ export class StompController extends EventTarget {
 						hostOnly,
 					});
 					this.#directCookieCreated.set(key, created);
+					const cookieVal: {
+						id: string;
+						name: string;
+						value: string;
+						domain: string;
+						hostOnly: boolean;
+						path: string;
+						secure: boolean;
+						httpOnly: boolean;
+						sameSite: typeof sameSite;
+						created: number;
+						expires?: number;
+					} = {
+						id,
+						name,
+						value,
+						domain,
+						hostOnly,
+						path,
+						secure,
+						httpOnly,
+						sameSite,
+						created,
+					};
+					if (expiresMs !== undefined) cookieVal.expires = expiresMs;
 					ops.push({
 						op: 'put',
-						value: {
-							id,
-							name,
-							value,
-							domain,
-							hostOnly,
-							path,
-							secure,
-							httpOnly,
-							sameSite,
-							created,
-							...(expiresMs !== undefined ? { expires: expiresMs } : {}),
-						},
+						value: cookieVal,
 					});
 					// Enforce Chrome's 180-cookie per-domain cap (evicting expired,
 					// then non-Secure and oldest inserted).
@@ -6788,50 +6806,9 @@ export class StompController extends EventTarget {
 		const init = this.#init;
 		const config = this.config;
 		const hooks = config.hooks;
-		return {
+		const payload: Record<string, unknown> = {
 			id: this.id,
 			codec: config.codec,
-			...(config.userAgent !== undefined
-				? { userAgent: config.userAgent }
-				: {}),
-			...(config.cache === false ? { cache: false } : {}),
-			...(config.allowInvalidJs === false ? { allowInvalidJs: false } : {}),
-			...(config.membrane === false ? { membrane: false } : {}),
-			...(config.serviceWorkers === false ? { serviceWorkers: false } : {}),
-			...(config.rewriter ? { rewriter: config.rewriter } : {}),
-			...(config.serviceWorkerTimeout
-				? { serviceWorkerTimeout: config.serviceWorkerTimeout }
-				: {}),
-			...(config.serviceWorkerEventDelay
-				? { serviceWorkerEventDelay: config.serviceWorkerEventDelay }
-				: {}),
-			...(config.fetchTimeout ? { fetchTimeout: config.fetchTimeout } : {}),
-			...(config.navigationHintWait
-				? { navigationHintWait: config.navigationHintWait }
-				: {}),
-			...(config.assets ? { assets: config.assets } : {}),
-			// a slot's documents are framed where this controller's are
-			...(config.frameAncestors?.length
-				? { frameAncestors: config.frameAncestors }
-				: {}),
-			...(config.openTab ? { openTab: true } : {}),
-			// just call stomp: the slot's worker serves the call page and
-			// answers the calls of the hub's dialed frames (content slots)
-			...(config.dialing === true ? { dialing: true } : {}),
-			...(config.requestLog ? { requestLog: true } : {}),
-			...(config.errorPage ? { errorPage: config.errorPage } : {}),
-			...(config.names ? { names: config.names } : {}),
-			...(hooks
-				? {
-						hooks: {
-							init: {
-								...(hooks.pre ? { pre: { source: hooks.pre } } : {}),
-								...(hooks.post ? { post: { source: hooks.post } } : {}),
-							},
-							...(hooks.workers ? { workers: true } : {}),
-						},
-					}
-				: {}),
 			adblock: this.#adblock ? (init.adblock ?? true) : false,
 			rules: this.#rules,
 			shields: this.#shields.all(),
@@ -6845,6 +6822,39 @@ export class StompController extends EventTarget {
 					? this.#hostReloaded.mode
 					: null,
 		};
+		if (config.userAgent !== undefined) payload.userAgent = config.userAgent;
+		if (config.cache === false) payload.cache = false;
+		if (config.allowInvalidJs === false) payload.allowInvalidJs = false;
+		if (config.membrane === false) payload.membrane = false;
+		if (config.serviceWorkers === false) payload.serviceWorkers = false;
+		if (config.rewriter) payload.rewriter = config.rewriter;
+		if (config.serviceWorkerTimeout)
+			payload.serviceWorkerTimeout = config.serviceWorkerTimeout;
+		if (config.serviceWorkerEventDelay)
+			payload.serviceWorkerEventDelay = config.serviceWorkerEventDelay;
+		if (config.fetchTimeout) payload.fetchTimeout = config.fetchTimeout;
+		if (config.navigationHintWait)
+			payload.navigationHintWait = config.navigationHintWait;
+		if (config.assets) payload.assets = config.assets;
+		// a slot's documents are framed where this controller's are
+		if (config.frameAncestors?.length)
+			payload.frameAncestors = config.frameAncestors;
+		if (config.openTab) payload.openTab = true;
+		// just call stomp: the slot's worker serves the call page and
+		// answers the calls of the hub's dialed frames (content slots)
+		if (config.dialing === true) payload.dialing = true;
+		if (config.requestLog) payload.requestLog = true;
+		if (config.errorPage) payload.errorPage = config.errorPage;
+		if (config.names) payload.names = config.names;
+		if (hooks) {
+			const hInit: { pre?: { source: string }; post?: { source: string } } = {};
+			if (hooks.pre) hInit.pre = { source: hooks.pre };
+			if (hooks.post) hInit.post = { source: hooks.post };
+			const hObj: { init: typeof hInit; workers?: true } = { init: hInit };
+			if (hooks.workers) hObj.workers = true;
+			payload.hooks = hObj;
+		}
+		return payload as unknown as Partial<ControllerInit>;
 	}
 	/** @internal watch a frame element's geometry (one a frame adopted) */
 	watchGeometry(element: HTMLIFrameElement) {
@@ -7062,9 +7072,9 @@ export class StompController extends EventTarget {
 				cached: extra?.cached === true,
 				bytes,
 				frame: null,
-				...(extra?.error ? { error: extra.error } : {}),
-				...(extra?.kind ? { kind: extra.kind } : {}),
 			};
+			if (extra?.error) event.error = extra.error;
+			if (extra?.kind) event.kind = extra.kind;
 			if (reqInit?.onRequest) {
 				reqInit.onRequest(event);
 			} else {
@@ -9670,20 +9680,17 @@ export class StompController extends EventTarget {
 	}
 
 	#directManagementInfo(info: ExtensionInfo): Record<string, unknown> {
-		return {
+		const out: Record<string, unknown> = {
 			description: info.description ?? '',
-			...(info.enabled ? {} : { disabledReason: 'unknown' }),
 			enabled: info.enabled,
 			homepageUrl:
 				info.homepageUrl ??
 				`https://chromewebstore.google.com/detail/${info.id}`,
 			hostPermissions: info.hostPermissions ?? [],
-			...(info.iconUrl ? { icons: [{ size: 128, url: info.iconUrl }] } : {}),
 			id: info.id,
 			installType: 'normal',
 			isApp: false,
 			mayDisable: !info.policy,
-			...(info.enabled ? {} : { mayEnable: !info.policy }),
 			name: info.name,
 			offlineEnabled: false,
 			optionsUrl: info.optionsUrl ?? '',
@@ -9694,6 +9701,12 @@ export class StompController extends EventTarget {
 			version: info.version ?? '1.0.0',
 			versionName: info.version ?? '',
 		};
+		if (!info.enabled) {
+			out.disabledReason = 'unknown';
+			out.mayEnable = !info.policy;
+		}
+		if (info.iconUrl) out.icons = [{ size: 128, url: info.iconUrl }];
+		return out;
 	}
 
 	#emitDirectWebStoreEvent(event: string, detail: unknown): void {

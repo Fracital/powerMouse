@@ -323,11 +323,12 @@ export function submitAimed(
 		} catch (error) {
 			return method === 'post';
 		}
-		return !!client.navigateWindow?.(named, destination.href, 'href', {
-			...(submission ? { submission } : {}),
-			source,
-			user,
-		});
+		return !!client.navigateWindow?.(
+			named,
+			destination.href,
+			'href',
+			submission ? { submission, source, user } : { source, user },
+		);
 	}
 	// the copy of the form that window submits, or the ask of a window of
 	// another slot
@@ -469,12 +470,13 @@ export function locationAcross(
 	const send = (initiator?: AcrossInitiator) => {
 		if (sent) return;
 		sent = true;
-		navigateAcross(client, window, {
-			kind: 'location',
-			url,
-			replace,
-			...(initiator ? { initiator } : {}),
-		});
+		navigateAcross(
+			client,
+			window,
+			initiator
+				? { kind: 'location', url, replace, initiator }
+				: { kind: 'location', url, replace },
+		);
 	};
 	if (!voucher) return send();
 	// bounded: a worker that does not answer delays nothing for long

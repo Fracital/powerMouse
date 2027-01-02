@@ -617,13 +617,26 @@ export function standIn(
 						HWM_ONE,
 					)
 				: part === 0
-					? new realm.ReadableStream({
-							...(session.datagramBytes ? { type: 'bytes' } : {}),
-							start,
-							pull: () =>
-								session.live?.pull() ??
-								new Promise<void>((resolve) => (session.pending = resolve)),
-						})
+					? new realm.ReadableStream(
+							session.datagramBytes
+								? {
+										type: 'bytes',
+										start,
+										pull: () =>
+											session.live?.pull() ??
+											new Promise<void>(
+												(resolve) => (session.pending = resolve),
+											),
+									}
+								: {
+										start,
+										pull: () =>
+											session.live?.pull() ??
+											new Promise<void>(
+												(resolve) => (session.pending = resolve),
+											),
+									},
+						)
 					: new realm.ReadableStream({ start }, HWM_ONE));
 	};
 
