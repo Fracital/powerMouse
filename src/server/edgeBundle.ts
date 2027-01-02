@@ -840,28 +840,57 @@ function extractCspScriptNonce(
 				const dLen = dir.length;
 				if (dLen > 16 && dir.charCodeAt(15) === 32) {
 					if (
-						dir.startsWith('script-src-elem') ||
-						dir.slice(0, 15).toLowerCase() === 'script-src-elem'
+						(dir.charCodeAt(0) | 32) === 115 &&
+						(dir.charCodeAt(1) | 32) === 99 &&
+						(dir.charCodeAt(2) | 32) === 114 &&
+						(dir.charCodeAt(3) | 32) === 105 &&
+						(dir.charCodeAt(4) | 32) === 112 &&
+						(dir.charCodeAt(5) | 32) === 116 &&
+						dir.charCodeAt(6) === 45 &&
+						(dir.charCodeAt(7) | 32) === 115 &&
+						(dir.charCodeAt(8) | 32) === 114 &&
+						(dir.charCodeAt(9) | 32) === 99 &&
+						dir.charCodeAt(10) === 45 &&
+						(dir.charCodeAt(11) | 32) === 101 &&
+						(dir.charCodeAt(12) | 32) === 108 &&
+						(dir.charCodeAt(13) | 32) === 101 &&
+						(dir.charCodeAt(14) | 32) === 109
 					) {
 						const match = CSP_NONCE_RE.exec(dir);
 						if (match?.[1]) return match[1].trim();
 					}
 				} else if (dLen > 11 && dir.charCodeAt(10) === 32) {
-					if (scriptDir === null) {
-						const head = dir.slice(0, 10);
-						if (head === 'script-src' || head.toLowerCase() === 'script-src') {
-							scriptDir = dir;
-						}
+					if (
+						scriptDir === null &&
+						(dir.charCodeAt(0) | 32) === 115 &&
+						(dir.charCodeAt(1) | 32) === 99 &&
+						(dir.charCodeAt(2) | 32) === 114 &&
+						(dir.charCodeAt(3) | 32) === 105 &&
+						(dir.charCodeAt(4) | 32) === 112 &&
+						(dir.charCodeAt(5) | 32) === 116 &&
+						dir.charCodeAt(6) === 45 &&
+						(dir.charCodeAt(7) | 32) === 115 &&
+						(dir.charCodeAt(8) | 32) === 114 &&
+						(dir.charCodeAt(9) | 32) === 99
+					) {
+						scriptDir = dir;
 					}
 				} else if (dLen > 12 && dir.charCodeAt(11) === 32) {
-					if (defaultDir === null) {
-						const head = dir.slice(0, 11);
-						if (
-							head === 'default-src' ||
-							head.toLowerCase() === 'default-src'
-						) {
-							defaultDir = dir;
-						}
+					if (
+						defaultDir === null &&
+						(dir.charCodeAt(0) | 32) === 100 &&
+						(dir.charCodeAt(1) | 32) === 101 &&
+						(dir.charCodeAt(2) | 32) === 102 &&
+						(dir.charCodeAt(3) | 32) === 97 &&
+						(dir.charCodeAt(4) | 32) === 117 &&
+						(dir.charCodeAt(5) | 32) === 108 &&
+						(dir.charCodeAt(6) | 32) === 116 &&
+						dir.charCodeAt(7) === 45 &&
+						(dir.charCodeAt(8) | 32) === 115 &&
+						(dir.charCodeAt(9) | 32) === 114 &&
+						(dir.charCodeAt(10) | 32) === 99
+					) {
+						defaultDir = dir;
 					}
 				}
 			}

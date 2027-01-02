@@ -440,16 +440,35 @@ function isAdContainerId(id: string): boolean {
 		return (
 			len >= 10 &&
 			(id.charCodeAt(1) | 32) === 105 &&
-			(id.startsWith('div-gpt-ad') ||
-				id.slice(0, 10).toLowerCase() === 'div-gpt-ad')
+			(id.charCodeAt(2) | 32) === 118 &&
+			id.charCodeAt(3) === 45 &&
+			(id.charCodeAt(4) | 32) === 103 &&
+			(id.charCodeAt(5) | 32) === 112 &&
+			(id.charCodeAt(6) | 32) === 116 &&
+			id.charCodeAt(7) === 45 &&
+			(id.charCodeAt(8) | 32) === 97 &&
+			(id.charCodeAt(9) | 32) === 100
 		);
 	}
 	if (c0 === 103) {
 		return (
 			len >= 17 &&
 			(id.charCodeAt(1) | 32) === 111 &&
-			(id.startsWith('google_ads_iframe') ||
-				id.slice(0, 17).toLowerCase() === 'google_ads_iframe')
+			(id.charCodeAt(2) | 32) === 111 &&
+			(id.charCodeAt(3) | 32) === 103 &&
+			(id.charCodeAt(4) | 32) === 108 &&
+			(id.charCodeAt(5) | 32) === 101 &&
+			id.charCodeAt(6) === 95 &&
+			(id.charCodeAt(7) | 32) === 97 &&
+			(id.charCodeAt(8) | 32) === 100 &&
+			(id.charCodeAt(9) | 32) === 115 &&
+			id.charCodeAt(10) === 95 &&
+			(id.charCodeAt(11) | 32) === 105 &&
+			(id.charCodeAt(12) | 32) === 102 &&
+			(id.charCodeAt(13) | 32) === 114 &&
+			(id.charCodeAt(14) | 32) === 97 &&
+			(id.charCodeAt(15) | 32) === 109 &&
+			(id.charCodeAt(16) | 32) === 101
 		);
 	}
 	return false;

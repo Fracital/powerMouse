@@ -3236,12 +3236,21 @@ export class ViewportHost {
 						if (prop) {
 							let val = decls.slice(colon + 1, end).trim();
 							let prio = '';
+							const vLen = val.length;
 							if (
-								val.length >= 10 &&
-								val.charCodeAt(val.length - 10) === 33 &&
-								val.slice(val.length - 10).toLowerCase() === '!important'
+								vLen >= 10 &&
+								val.charCodeAt(vLen - 10) === 33 &&
+								(val.charCodeAt(vLen - 9) | 32) === 105 &&
+								(val.charCodeAt(vLen - 8) | 32) === 109 &&
+								(val.charCodeAt(vLen - 7) | 32) === 112 &&
+								(val.charCodeAt(vLen - 6) | 32) === 111 &&
+								(val.charCodeAt(vLen - 5) | 32) === 114 &&
+								(val.charCodeAt(vLen - 4) | 32) === 116 &&
+								(val.charCodeAt(vLen - 3) | 32) === 97 &&
+								(val.charCodeAt(vLen - 2) | 32) === 110 &&
+								(val.charCodeAt(vLen - 1) | 32) === 116
 							) {
-								val = val.slice(0, val.length - 10).trim();
+								val = val.slice(0, vLen - 10).trim();
 								prio = 'important';
 							}
 							st.setProperty(prop, val, prio);
