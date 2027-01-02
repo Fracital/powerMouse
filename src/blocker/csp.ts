@@ -76,14 +76,19 @@ function shellRuns(parts: string[]): boolean {
 	let hasSelf = false;
 	for (let i = 1; i < parts.length; i++) {
 		const s = parts[i];
-		if (STRICT.test(s)) return false;
-		if (s === '*') {
+		if (s.charCodeAt(0) === 39) {
+			if (STRICT.test(s)) return false;
+			if (s === "'unsafe-inline'") hasInline = true;
+			else if (s === "'unsafe-eval'") hasEval = true;
+			else if (s === "'self'") hasSelf = true;
+			else {
+				const lower = s.toLowerCase();
+				if (lower === "'unsafe-inline'") hasInline = true;
+				else if (lower === "'unsafe-eval'") hasEval = true;
+				else if (lower === "'self'") hasSelf = true;
+			}
+		} else if (s === '*') {
 			hasSelf = true;
-		} else {
-			const lower = s.toLowerCase();
-			if (lower === "'unsafe-inline'") hasInline = true;
-			else if (lower === "'unsafe-eval'") hasEval = true;
-			else if (lower === "'self'") hasSelf = true;
 		}
 	}
 	return hasInline && hasEval && hasSelf;

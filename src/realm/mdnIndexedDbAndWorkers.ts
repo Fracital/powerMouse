@@ -2486,12 +2486,19 @@ function toVirtualRequest(
 	if (input instanceof Request) {
 		return input.clone();
 	}
-	const raw = input instanceof URL ? input.href : String(input);
+	if (input instanceof URL) {
+		return new Request(input.href);
+	}
+	const raw = String(input);
 	let resolved = raw;
-	try {
-		resolved = new URL(raw, baseOrigin).href;
-	} catch {
-		// Leave as-is for Request constructor to validate.
+	if (raw.startsWith('https://') || raw.startsWith('http://')) {
+		resolved = raw;
+	} else {
+		try {
+			resolved = new URL(raw, baseOrigin).href;
+		} catch {
+			// Leave as-is for Request constructor to validate.
+		}
 	}
 	return new Request(resolved);
 }

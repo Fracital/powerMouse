@@ -285,18 +285,33 @@ export const isBlobCopyDirective = (directive: string): boolean =>
 export const LOCAL = /^(data|blob|filesystem|mediastream):$/i;
 export function isLocalScheme(value: string): boolean {
 	const len = value.length;
-	if (
-		(len !== 5 && len !== 11 && len !== 12) ||
-		value.charCodeAt(len - 1) !== 58
-	)
-		return false;
-	const lower = value.toLowerCase();
-	return (
-		lower === 'data:' ||
-		lower === 'blob:' ||
-		lower === 'filesystem:' ||
-		lower === 'mediastream:'
-	);
+	if (len === 0 || value.charCodeAt(len - 1) !== 58) return false;
+	switch (len) {
+		case 5: {
+			const c0 = value.charCodeAt(0) | 32;
+			if (c0 === 100) {
+				return (
+					(value.charCodeAt(1) | 32) === 97 &&
+					(value.charCodeAt(2) | 32) === 116 &&
+					(value.charCodeAt(3) | 32) === 97
+				);
+			}
+			if (c0 === 98) {
+				return (
+					(value.charCodeAt(1) | 32) === 108 &&
+					(value.charCodeAt(2) | 32) === 111 &&
+					(value.charCodeAt(3) | 32) === 98
+				);
+			}
+			return false;
+		}
+		case 11:
+			return value.toLowerCase() === 'filesystem:';
+		case 12:
+			return value.toLowerCase() === 'mediastream:';
+		default:
+			return false;
+	}
 }
 export const SCHEME = /^[a-z][a-z0-9+.-]*:$/i;
 export function isScheme(value: string): boolean {
