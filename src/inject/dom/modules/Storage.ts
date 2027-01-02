@@ -24,6 +24,15 @@ import { hold, onLeave, othersHold, StampStore } from '../stampHolders';
 import type { StorageAccessTaken } from '../storageAccess';
 import SyncModule, { beaconInURL, WRITE_BUDGET } from './Sync';
 
+function jsonKeyArray(key: string): string {
+	for (let i = 0; i < key.length; i++) {
+		const c = key.charCodeAt(i);
+		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+			return JSON.stringify([key]);
+	}
+	return `["${key}"]`;
+}
+
 /**
  * Chrome's quota for a store: 5 MiB of key and value lengths, in UTF-16 code
  * units, per origin (measured in Chrome 152: a value of 5242879 characters
@@ -241,7 +250,7 @@ export default class StorageModule extends Module<DocumentClient> {
 					fetch(new URL('getAll', routeOf(directory)), {
 						method: 'POST',
 						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify([keyOf(directory)]),
+						body: jsonKeyArray(keyOf(directory)),
 					}),
 				),
 			)
@@ -1052,7 +1061,7 @@ export default class StorageModule extends Module<DocumentClient> {
 				fetch(new URL(`${dirOf(directory)}getSmall`, location.href), {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify([keyOf(directory)]),
+					body: jsonKeyArray(keyOf(directory)),
 				})
 					.then((response) => (response.ok ? response.json() : null))
 					.then((answer) => {
