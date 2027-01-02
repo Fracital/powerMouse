@@ -144,7 +144,10 @@ pub fn jit_execute_with_callbacks(
 			.get(imp.type_idx as usize)
 			.ok_or_else(|| format!("import {}::{} bad type idx {}", imp.module, imp.name, imp.type_idx))?;
 		let sig = build_signature(&jit, ft);
-		let sym = format!("{}::{}", imp.module, imp.name);
+		let mut sym = String::with_capacity(imp.module.len() + 2 + imp.name.len());
+		sym.push_str(&imp.module);
+		sym.push_str("::");
+		sym.push_str(&imp.name);
 		let id = jit
 			.declare_function(&sym, Linkage::Import, &sig)
 			.map_err(|e| format!("declare import {sym}: {e}"))?;

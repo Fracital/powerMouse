@@ -5,7 +5,10 @@ use regex::Regex;
 use crate::value::JsVal;
 
 pub fn assertion_error(msg: &str) -> String {
-	format!("AssertionError [ERR_ASSERTION]: {msg}")
+	let mut out = String::with_capacity(32 + msg.len());
+	out.push_str("AssertionError [ERR_ASSERTION]: ");
+	out.push_str(msg);
+	out
 }
 
 pub fn make_assertion_error(
@@ -44,7 +47,14 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"strictEqual" => {
 			if !a.deep_strict_equal(&b) {
 				let m = msg.unwrap_or_else(|| {
-					format!("Expected values to be strictly equal:\n+ {}\n- {}", a.inspect(2, 0), b.inspect(2, 0))
+					let ai = a.inspect(2, 0);
+					let bi = b.inspect(2, 0);
+					let mut out = String::with_capacity(48 + ai.len() + bi.len());
+					out.push_str("Expected values to be strictly equal:\n+ ");
+					out.push_str(&ai);
+					out.push_str("\n- ");
+					out.push_str(&bi);
+					out
 				});
 				return Err(assertion_error(&m));
 			}
@@ -59,14 +69,30 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"equal" => {
 			if !a.loose_equal(&b) {
-				let m = msg.unwrap_or_else(|| format!("{} == {}", a.inspect(2, 0), b.inspect(2, 0)));
+				let m = msg.unwrap_or_else(|| {
+					let ai = a.inspect(2, 0);
+					let bi = b.inspect(2, 0);
+					let mut out = String::with_capacity(4 + ai.len() + bi.len());
+					out.push_str(&ai);
+					out.push_str(" == ");
+					out.push_str(&bi);
+					out
+				});
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)
 		}
 		"notEqual" => {
 			if a.loose_equal(&b) {
-				let m = msg.unwrap_or_else(|| format!("{} != {}", a.inspect(2, 0), b.inspect(2, 0)));
+				let m = msg.unwrap_or_else(|| {
+					let ai = a.inspect(2, 0);
+					let bi = b.inspect(2, 0);
+					let mut out = String::with_capacity(4 + ai.len() + bi.len());
+					out.push_str(&ai);
+					out.push_str(" != ");
+					out.push_str(&bi);
+					out
+				});
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)
@@ -74,7 +100,14 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"deepStrictEqual" | "deepEqual" => {
 			if !a.deep_strict_equal(&b) {
 				let m = msg.unwrap_or_else(|| {
-					format!("Expected values to be strictly deep-equal:\n+ {}\n- {}", a.inspect(2, 0), b.inspect(2, 0))
+					let ai = a.inspect(2, 0);
+					let bi = b.inspect(2, 0);
+					let mut out = String::with_capacity(53 + ai.len() + bi.len());
+					out.push_str("Expected values to be strictly deep-equal:\n+ ");
+					out.push_str(&ai);
+					out.push_str("\n- ");
+					out.push_str(&bi);
+					out
 				});
 				return Err(assertion_error(&m));
 			}

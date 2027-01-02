@@ -116,9 +116,15 @@ fn compute_script_key(src_attr: &str, inline_code: &str, page: &Url) -> String {
     let trimmed = src_attr.trim();
     if !trimmed.is_empty() {
         if let Some(resolved) = resolve_attr_url(page, trimmed) {
-            return format!("url:{resolved}");
+            let mut out = String::with_capacity(4 + resolved.len());
+            out.push_str("url:");
+            out.push_str(&resolved);
+            return out;
         }
-        return format!("url:{trimmed}");
+        let mut out = String::with_capacity(4 + trimmed.len());
+        out.push_str("url:");
+        out.push_str(trimmed);
+        return out;
     }
     let trimmed = inline_code.trim();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;

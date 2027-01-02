@@ -2165,7 +2165,16 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			})
 			.and_then(|entry| entry.value.value.as_str())
 			.unwrap_or("");
-		let asked = format!("{}:{kind}{specifier}", kind.encode_utf16().count());
+		let kind_utf16_len = if kind.is_ascii() {
+			kind.len()
+		} else {
+			kind.encode_utf16().count()
+		};
+		let mut asked = String::with_capacity(kind.len() + specifier.len() + 12);
+		let _ = write!(asked, "{kind_utf16_len}");
+		asked.push(':');
+		asked.push_str(kind);
+		asked.push_str(specifier);
 		match self.route(ROUTE_IMPORT, &asked) {
 			Some(routed) => self.replace(source.span.start, source.span.end, quote(&routed)),
 			None => self.decline(Decline::Route),

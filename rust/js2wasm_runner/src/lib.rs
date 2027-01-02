@@ -961,6 +961,18 @@ impl Js2wasmSession {
 				let gc_log = std::env::var("JS2WASM_GC_LOG").map(|v| v == "1").unwrap_or(false);
 				if st.freed_bytes >= 4 << 20 || gc_log {
 					if gc_log {
+						use std::fmt::Write as _;
+						let mut tags = String::with_capacity(64);
+						let mut first = true;
+						for (t, &b) in st.freed_small_tags_bytes.iter().enumerate() {
+							if b > 0 {
+								if !first {
+									tags.push(',');
+								}
+								first = false;
+								let _ = write!(tags, "{t}:{}({}B)", st.freed_small_tags_cnt[t], b);
+							}
+						}
 						eprintln!(
 							"[gc] freed={}B live={}B heap={}B hist=[<=80:{}({}B), <=512:{}({}B), <4K:{}({}B), <=64K:{}({}B), >64K:{}({}B)] tags={}",
 							st.freed_bytes,
@@ -971,7 +983,7 @@ impl Js2wasmSession {
 							st.freed_hist_cnt[2], st.freed_hist_bytes[2],
 							st.freed_hist_cnt[3], st.freed_hist_bytes[3],
 							st.freed_hist_cnt[4], st.freed_hist_bytes[4],
-							st.freed_small_tags_bytes.iter().enumerate().filter(|&(_, &b)| b > 0).map(|(t, &b)| format!("{t}:{}({}B)", st.freed_small_tags_cnt[t], b)).collect::<Vec<_>>().join(","),
+							tags,
 						);
 					} else {
 						eprintln!(
