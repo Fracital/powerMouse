@@ -926,10 +926,11 @@ export function registerNetworkRuntimeDomains(
 					return {};
 				},
 				releaseObjectGroup: (params) => {
-					if (typeof params.objectGroup === 'string') {
-						for (const [id, entry] of remoteObjects.entries()) {
-							if (entry.group === params.objectGroup) {
-								remoteObjects.delete(id);
+					const group = params.objectGroup;
+					if (typeof group === 'string') {
+						for (const entry of remoteObjects) {
+							if (entry[1].group === group) {
+								remoteObjects.delete(entry[0]);
 							}
 						}
 					}

@@ -1266,12 +1266,32 @@ unsafe fn log_mem_event(
 	host.mem_warn_mask |= bit;
 	let heap_ptr = unsafe { read_mem_u32(vmctx, HDR_HEAP_PTR) }.unwrap_or(0);
 	let stack = unsafe { format_js_stack_compact(vmctx, 10) };
-	let msg = format!(
-		"[rw-mem] {tag} old_pages={old_pages} ({}MB) delta={delta} new_pages={new_pages} ({}MB) max_pages={max_pages} ({}MB) heap_ptr=0x{heap_ptr:x} stack={stack}",
-		old_pages / 16,
-		new_pages / 16,
-		max_pages / 16,
-	);
+	let mut msg = String::with_capacity(tag.len() + stack.len() + 144);
+	msg.push_str("[rw-mem] ");
+	msg.push_str(tag);
+	msg.push_str(" old_pages=");
+	push_usize_dec(&mut msg, old_pages as usize);
+	msg.push_str(" (");
+	push_usize_dec(&mut msg, (old_pages / 16) as usize);
+	msg.push_str("MB) delta=");
+	if delta < 0 {
+		msg.push('-');
+		push_usize_dec(&mut msg, delta.unsigned_abs() as usize);
+	} else {
+		push_usize_dec(&mut msg, delta as usize);
+	}
+	msg.push_str(" new_pages=");
+	push_usize_dec(&mut msg, new_pages as usize);
+	msg.push_str(" (");
+	push_usize_dec(&mut msg, (new_pages / 16) as usize);
+	msg.push_str("MB) max_pages=");
+	push_usize_dec(&mut msg, max_pages as usize);
+	msg.push_str(" (");
+	push_usize_dec(&mut msg, (max_pages / 16) as usize);
+	msg.push_str("MB) heap_ptr=0x");
+	push_usize_hex(&mut msg, heap_ptr as usize);
+	msg.push_str(" stack=");
+	msg.push_str(&stack);
 	if let Some(cb) = host.bindings.rw_log.or(host.log_cb) {
 		let ud = host.binding_user_data();
 		unsafe { cb(ud, 3, msg.as_ptr(), msg.len()) };
@@ -1576,24 +1596,6 @@ pub unsafe extern "C" fn rt_trap(vmctx: *mut VmContext, code: i32) {
 			message: msg,
 			loc_idx: -1,
 		});
-	}
-}
-
-fn push_usize_dec(out: &mut String, mut n: usize) {
-	let mut buf = [0u8; 20];
-	let mut pos = buf.len();
-	if n == 0 {
-		pos -= 1;
-		buf[pos] = b'0';
-	} else {
-		while n > 0 {
-			pos -= 1;
-			buf[pos] = b'0' + (n % 10) as u8;
-			n /= 10;
-		}
-	}
-	if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
-		out.push_str(s);
 	}
 }
 

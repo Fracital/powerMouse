@@ -191,26 +191,6 @@ function getChildren(node: VirtualNodeAdapter): VirtualNodeAdapter[] {
 	return Array.isArray(raw) ? raw.slice() : copyArrayLike(raw);
 }
 
-function getAttributeEntries(
-	node: VirtualNodeAdapter,
-): Array<[string, string]> {
-	const attrs = node.attributes;
-	if (!attrs) return [];
-	if (Array.isArray(attrs)) return attrs.slice();
-	if (attrs instanceof Map) {
-		const out: Array<[string, string]> = new Array(attrs.size);
-		let idx = 0;
-		for (const entry of attrs.entries()) out[idx++] = entry;
-		return out;
-	}
-	if (
-		typeof (attrs as Iterable<[string, string]>)[Symbol.iterator] === 'function'
-	) {
-		return Array.from(attrs as Iterable<[string, string]>);
-	}
-	return Object.entries(attrs as Record<string, string>);
-}
-
 function getAttributeValue(
 	node: VirtualNodeAdapter,
 	name: string,
@@ -219,11 +199,60 @@ function getAttributeValue(
 		const val = node.getAttribute(name);
 		return val === undefined ? null : val;
 	}
-	const nameLen = name.length;
+	const attrs = node.attributes;
+	if (!attrs) return null;
+	if (attrs instanceof Map) {
+		const exact = attrs.get(name);
+		if (exact !== undefined) return exact;
+		const lower = name.toLowerCase();
+		if (lower !== name) {
+			const lowerVal = attrs.get(lower);
+			if (lowerVal !== undefined) return lowerVal;
+		}
+		const nameLen = name.length;
+		for (const entry of attrs) {
+			const k = entry[0];
+			if (k.length === nameLen && (k === lower || k.toLowerCase() === lower))
+				return entry[1];
+		}
+		return null;
+	}
+	if (Array.isArray(attrs)) {
+		const nameLen = name.length;
+		const lower = name.toLowerCase();
+		for (let i = 0; i < attrs.length; i++) {
+			const entry = attrs[i];
+			const k = entry[0];
+			if (k.length === nameLen && (k === lower || k.toLowerCase() === lower))
+				return entry[1];
+		}
+		return null;
+	}
+	if (
+		typeof (attrs as Iterable<[string, string]>)[Symbol.iterator] === 'function'
+	) {
+		const nameLen = name.length;
+		const lower = name.toLowerCase();
+		for (const entry of attrs as Iterable<[string, string]>) {
+			const k = entry[0];
+			if (k.length === nameLen && (k === lower || k.toLowerCase() === lower))
+				return entry[1];
+		}
+		return null;
+	}
+	const rec = attrs as Record<string, string>;
+	if (HAS_OWN.call(rec, name)) return rec[name];
 	const lower = name.toLowerCase();
-	for (const [k, v] of getAttributeEntries(node)) {
-		if (k.length === nameLen && (k === lower || k.toLowerCase() === lower))
-			return v;
+	if (lower !== name && HAS_OWN.call(rec, lower)) return rec[lower];
+	const nameLen = name.length;
+	for (const k in rec) {
+		if (
+			HAS_OWN.call(rec, k) &&
+			k.length === nameLen &&
+			k.toLowerCase() === lower
+		) {
+			return rec[k];
+		}
 	}
 	return null;
 }
@@ -299,10 +328,36 @@ function serializeNodeHTML(node: VirtualNodeAdapter): string {
 		return out;
 	}
 	const tag = (node.localName ?? node.nodeName).toLowerCase();
-	const entries = getAttributeEntries(node);
+	const rawAttrs = node.attributes;
 	let attrs = '';
-	for (let i = 0; i < entries.length; i++) {
-		attrs += ` ${entries[i][0]}="${escapeAttr(String(entries[i][1]))}"`;
+	if (rawAttrs) {
+		if (Array.isArray(rawAttrs)) {
+			for (let i = 0; i < rawAttrs.length; i++) {
+				const entry = rawAttrs[i];
+				const v = entry[1];
+				attrs += ` ${entry[0]}="${escapeAttr(typeof v === 'string' ? v : String(v))}"`;
+			}
+		} else if (rawAttrs instanceof Map) {
+			for (const entry of rawAttrs) {
+				const v = entry[1];
+				attrs += ` ${entry[0]}="${escapeAttr(typeof v === 'string' ? v : String(v))}"`;
+			}
+		} else if (
+			typeof (rawAttrs as Iterable<[string, string]>)[Symbol.iterator] ===
+			'function'
+		) {
+			for (const entry of rawAttrs as Iterable<[string, string]>) {
+				const v = entry[1];
+				attrs += ` ${entry[0]}="${escapeAttr(typeof v === 'string' ? v : String(v))}"`;
+			}
+		} else {
+			const rec = rawAttrs as Record<string, string>;
+			for (const k in rec) {
+				if (!HAS_OWN.call(rec, k)) continue;
+				const v = rec[k];
+				attrs += ` ${k}="${escapeAttr(typeof v === 'string' ? v : String(v))}"`;
+			}
+		}
 	}
 	const children = getChildren(node);
 	let childrenHTML = '';
@@ -341,7 +396,6 @@ function parseDeclarations(cssText: string): Record<string, string> {
 	}
 	return out;
 }
-
 
 function isCssWs(c: number): boolean {
 	return (
@@ -703,10 +757,44 @@ export function registerDomCssDomains(
 	): CDPNode => {
 		const nodeId = ensureNodeId(node);
 		const children = getChildren(node);
-		const attrs = getAttributeEntries(node);
-		const flatAttrs: string[] = [];
-		for (const [k, v] of attrs) {
-			flatAttrs.push(k, String(v));
+		const rawAttrs = node.attributes;
+		let flatAttrs: string[];
+		if (!rawAttrs) {
+			flatAttrs = [];
+		} else if (Array.isArray(rawAttrs)) {
+			flatAttrs = new Array(rawAttrs.length * 2);
+			for (let i = 0; i < rawAttrs.length; i++) {
+				const entry = rawAttrs[i];
+				const v = entry[1];
+				const base = i * 2;
+				flatAttrs[base] = entry[0];
+				flatAttrs[base + 1] = typeof v === 'string' ? v : String(v);
+			}
+		} else if (rawAttrs instanceof Map) {
+			flatAttrs = new Array(rawAttrs.size * 2);
+			let idx = 0;
+			for (const entry of rawAttrs) {
+				const v = entry[1];
+				flatAttrs[idx++] = entry[0];
+				flatAttrs[idx++] = typeof v === 'string' ? v : String(v);
+			}
+		} else if (
+			typeof (rawAttrs as Iterable<[string, string]>)[Symbol.iterator] ===
+			'function'
+		) {
+			flatAttrs = [];
+			for (const entry of rawAttrs as Iterable<[string, string]>) {
+				const v = entry[1];
+				flatAttrs.push(entry[0], typeof v === 'string' ? v : String(v));
+			}
+		} else {
+			const rec = rawAttrs as Record<string, string>;
+			flatAttrs = [];
+			for (const k in rec) {
+				if (!HAS_OWN.call(rec, k)) continue;
+				const v = rec[k];
+				flatAttrs.push(k, typeof v === 'string' ? v : String(v));
+			}
 		}
 		const out: CDPNode = {
 			nodeId,

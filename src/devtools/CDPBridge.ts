@@ -462,9 +462,10 @@ export class CDPBridge {
 	}
 
 	listSessions(): CDPSessionInfo[] {
-		const out: CDPSessionInfo[] = [];
-		for (const [sessionId, targetId] of this.sessions.entries()) {
-			out.push({ sessionId, targetId });
+		const out: CDPSessionInfo[] = new Array(this.sessions.size);
+		let idx = 0;
+		for (const entry of this.sessions) {
+			out[idx++] = { sessionId: entry[0], targetId: entry[1] };
 		}
 		return out;
 	}
