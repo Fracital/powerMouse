@@ -18,6 +18,35 @@ import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
 import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
 
+const SYNTAX_ERR_RE = /SyntaxError|Unexpected/i;
+const TIMEOUT_RE = /Script execution timed out/i;
+const ESM_ERR_RE =
+	/Cannot use import statement outside a module|Unexpected token 'export'/i;
+
+function isHttpOrHttpsUrl(s: string): boolean {
+	const len = s.length;
+	if (len < 7) return false;
+	if (
+		(s.charCodeAt(0) | 32) !== 104 ||
+		(s.charCodeAt(1) | 32) !== 116 ||
+		(s.charCodeAt(2) | 32) !== 116 ||
+		(s.charCodeAt(3) | 32) !== 112
+	) {
+		return false;
+	}
+	const c4 = s.charCodeAt(4);
+	if (c4 === 58) {
+		return s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+	}
+	return (
+		len >= 8 &&
+		(c4 | 32) === 115 &&
+		s.charCodeAt(5) === 58 &&
+		s.charCodeAt(6) === 47 &&
+		s.charCodeAt(7) === 47
+	);
+}
+
 function isAdTrackerDomain(host: string): boolean {
 	switch (host) {
 		case 'doubleclick.net':
@@ -11253,7 +11282,7 @@ export class VdomWorkerRuntime {
 						resolved &&
 						!this.moduleCache.has(resolved) &&
 						!this.modulePending.has(resolved) &&
-						/^https?:\/\//i.test(resolved)
+						isHttpOrHttpsUrl(resolved)
 					) {
 						void this.preloadResource(resolved, 'script');
 					}
@@ -12199,7 +12228,7 @@ export class VdomWorkerRuntime {
 			if (
 				usedLiftedCode &&
 				((err instanceof Error && err.name === 'SyntaxError') ||
-					/SyntaxError|Unexpected/i.test(message))
+					(message.length >= 10 && SYNTAX_ERR_RE.test(message)))
 			) {
 				try {
 					this.realm.evaluate(`${classicCode}\n;undefined;`);
@@ -12209,13 +12238,12 @@ export class VdomWorkerRuntime {
 						retryErr instanceof Error
 							? retryErr.message
 							: String(retryErr ?? 'Script error');
-					if (/Script execution timed out/i.test(retryMessage)) {
+					if (retryMessage.length >= 25 && TIMEOUT_RE.test(retryMessage)) {
 						this.ssrBudgetExceeded = true;
 						this.onSsrBudgetExceeded?.();
 					} else if (
-						/Cannot use import statement outside a module|Unexpected token 'export'/i.test(
-							retryMessage,
-						) &&
+						retryMessage.length >= 23 &&
+						ESM_ERR_RE.test(retryMessage) &&
 						hasTopLevelEsmSyntax(code)
 					) {
 						shouldRetryAsModule = true;
@@ -12223,13 +12251,12 @@ export class VdomWorkerRuntime {
 						this.reportGuestScriptError(retryErr, filename);
 					}
 				}
-			} else if (/Script execution timed out/i.test(message)) {
+			} else if (message.length >= 25 && TIMEOUT_RE.test(message)) {
 				this.ssrBudgetExceeded = true;
 				this.onSsrBudgetExceeded?.();
 			} else if (
-				/Cannot use import statement outside a module|Unexpected token 'export'/i.test(
-					message,
-				) &&
+				message.length >= 23 &&
+				ESM_ERR_RE.test(message) &&
 				hasTopLevelEsmSyntax(code)
 			) {
 				shouldRetryAsModule = true;

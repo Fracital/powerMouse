@@ -8,6 +8,9 @@ import {
 } from '../realm/mdnIndexedDbAndWorkers';
 import { fastCanonicalOrigin } from '../urlShape';
 
+const INLINE_BORDER_RE = /(?:^|;)\s*border(?:-width|-style)?\s*:/;
+const INLINE_OVERFLOW_RE = /(?:^|;)\s*overflow\s*:/;
+
 export const WIDGET_BRIDGE_KIND = {
 	FRAME_POST_MESSAGE: 'WIDGET_FRAME_POST_MESSAGE',
 	PORT_MESSAGE: 'WIDGET_PORT_MESSAGE',
@@ -505,9 +508,9 @@ export function syncIframePresentationAttribute(
 	}
 
 	if (lower === 'frameborder') {
-		const hasExplicitBorder = /(?:^|;)\s*border(?:-width|-style)?\s*:/.test(
-			inlineStyle,
-		);
+		const hasExplicitBorder =
+			inlineStyle.indexOf('border') !== -1 &&
+			INLINE_BORDER_RE.test(inlineStyle);
 		if (hasExplicitBorder) return;
 		const trimmed = String(value ?? '')
 			.trim()
@@ -528,13 +531,21 @@ export function syncIframePresentationAttribute(
 			const explicitHasOverflow =
 				explicitInlineStyle !== undefined &&
 				explicitInlineStyle !== null &&
-				/(?:^|;)\s*overflow\s*:/.test(explicitInlineStyle.toLowerCase());
+				(() => {
+					const lowerStyle = explicitInlineStyle.toLowerCase();
+					return (
+						lowerStyle.indexOf('overflow') !== -1 &&
+						INLINE_OVERFLOW_RE.test(lowerStyle)
+					);
+				})();
 			if (!explicitHasOverflow) {
 				targetEl.style.removeProperty?.('overflow');
 			}
 			return;
 		}
-		const hasExplicitOverflow = /(?:^|;)\s*overflow\s*:/.test(inlineStyle);
+		const hasExplicitOverflow =
+			inlineStyle.indexOf('overflow') !== -1 &&
+			INLINE_OVERFLOW_RE.test(inlineStyle);
 		if (hasExplicitOverflow) return;
 		if (trimmed === 'no') {
 			targetEl.style.setProperty('overflow', 'hidden');

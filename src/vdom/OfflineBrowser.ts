@@ -17,6 +17,8 @@ import {
 	VirtualEvent,
 } from './VirtualDOM';
 
+const CSS_IMPORT_OR_ESCAPE_RE = /@(?:import|\\)/i;
+
 export interface VirtualFetchResponse {
 	ok: boolean;
 	status: number;
@@ -110,7 +112,11 @@ export async function createVirtualPage(
 	): Promise<void> => {
 		if (depth > 8) return;
 		// Load @import sheets before the importing sheet so CSS cascade order matches spec.
-		if (transport && /@(?:import|\\)/i.test(cssText)) {
+		if (
+			transport &&
+			cssText.indexOf('@') !== -1 &&
+			CSS_IMPORT_OR_ESCAPE_RE.test(cssText)
+		) {
 			const preScoped = scopeCSS(cssText, {
 				instanceId,
 				baseUrl,

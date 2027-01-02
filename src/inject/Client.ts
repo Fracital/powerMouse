@@ -1392,7 +1392,14 @@ export default class Client {
 		// about:blank inherited, which is the ancestor's)
 		let blank = false;
 		try {
-			blank = /^about:blank([?#]|$)/.test(this.global.location.href);
+			const href = this.global.location.href;
+			blank =
+				href.length >= 11 &&
+				href.charCodeAt(0) === 97 &&
+				href.startsWith('about:blank') &&
+				(href.length === 11 ||
+					href.charCodeAt(11) === 63 ||
+					href.charCodeAt(11) === 35);
 		} catch (error) {
 			// a window being torn down: as the ancestor
 		}

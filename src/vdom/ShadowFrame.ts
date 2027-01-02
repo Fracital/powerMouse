@@ -15,6 +15,31 @@ import {
 	type ReadyStatePayload,
 } from '../readyStateWire';
 import { fastCanonicalOrigin } from '../urlShape';
+
+const FONT_EXT_RE = /\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i;
+const GSTATIC_FONT_RE = /^https?:\/\/fonts\.gstatic\.com\//i;
+
+function isFontAsset(mime: string, href: string): boolean {
+	if (
+		mime.length >= 5 &&
+		(mime.charCodeAt(0) | 32) === 102 &&
+		(mime.charCodeAt(1) | 32) === 111 &&
+		(mime.charCodeAt(2) | 32) === 110 &&
+		(mime.charCodeAt(3) | 32) === 116 &&
+		mime.charCodeAt(4) === 47
+	) {
+		return true;
+	}
+	if (FONT_EXT_RE.test(href)) return true;
+	if (
+		href.length >= 26 &&
+		((href.charCodeAt(7) | 32) === 102 || (href.charCodeAt(8) | 32) === 102) &&
+		GSTATIC_FONT_RE.test(href)
+	) {
+		return true;
+	}
+	return false;
+}
 import {
 	buildBrowserIdentityHeaders,
 	ClientCacheManifest,
@@ -5959,14 +5984,7 @@ export class ShadowFrame {
 			);
 			const blobUrl = URL.createObjectURL(blob);
 			this.setActiveBlobUrl(targetHref, blobUrl);
-			if (
-				mime.startsWith('font/') ||
-				(mime.length >= 5 &&
-					(mime.charCodeAt(0) | 32) === 102 &&
-					/^font\//i.test(mime)) ||
-				/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
-				/^https?:\/\/fonts\.gstatic\.com\//i.test(targetHref)
-			) {
+			if (isFontAsset(mime, targetHref)) {
 				this.pinnedBlobUrls.add(targetHref);
 			}
 			this.assetBlobCache.set(targetHref, Promise.resolve(blobUrl));
@@ -6158,14 +6176,7 @@ export class ShadowFrame {
 									),
 								);
 								this.setActiveBlobUrl(targetHref, blobUrl);
-								if (
-									contentType.startsWith('font/') ||
-									(contentType.length >= 5 &&
-										(contentType.charCodeAt(0) | 32) === 102 &&
-										/^font\//i.test(contentType)) ||
-									/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
-									/^https?:\/\/fonts\.gstatic\.com\//i.test(targetHref)
-								) {
+								if (isFontAsset(contentType, targetHref)) {
 									this.pinnedBlobUrls.add(targetHref);
 								}
 								this.evictActiveBlobUrlsIfNeeded();

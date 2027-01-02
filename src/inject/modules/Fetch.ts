@@ -921,7 +921,7 @@ export default class FetchModule extends Module<Client> {
 						() => null,
 						(error: unknown) => error,
 					)) as Error | null;
-					if (/Illegal invocation$/.test(String(refusal?.message)))
+					if (String(refusal?.message).endsWith('Illegal invocation'))
 						return await Reflect.apply(target, that, args);
 				}
 				let init: RequestInit;
