@@ -6272,6 +6272,16 @@ function createDatasetProxy(element: VirtualElement): Record<string, string> {
 	});
 }
 
+function isCssIdentCharCode(c: number): boolean {
+	return (
+		(c >= 97 && c <= 122) ||
+		(c >= 65 && c <= 90) ||
+		(c >= 48 && c <= 57) ||
+		c === 95 ||
+		c === 45
+	);
+}
+
 function stripCssComments(raw: string): string {
 	if (!raw.includes('/*')) return raw;
 	let out = '';
@@ -6301,7 +6311,7 @@ function stripCssComments(raw: string): string {
 			(raw.charCodeAt(i - 3) | 32) === 117 &&
 			(raw.charCodeAt(i - 2) | 32) === 114 &&
 			(raw.charCodeAt(i - 1) | 32) === 108 &&
-			(i === 3 || !/[a-zA-Z0-9_-]/.test(raw[i - 4]))
+			(i === 3 || !isCssIdentCharCode(raw.charCodeAt(i - 4)))
 		) {
 			let j = i + 1;
 			while (j < len && raw.charCodeAt(j) <= 32) j++;

@@ -728,6 +728,7 @@ const SAFE_TAGS = new Set([
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
 
+const BG_IMAGE_RE = /url\(|gradient\(/i;
 const STOMP_BASE_HEADER_RE = /^\s*\/\*@vdom-base:([^*]*(?:\*(?!\/)[^*]*)*)\*\//;
 const STOMP_SR_HEADER_RE = /^\s*\/\*@vdom-sr:(\d+)\*\//;
 
@@ -8819,7 +8820,10 @@ export class ViewportHost {
 				if (!bgColor && !bgImage) {
 					const shorthand = get('background').trim();
 					if (shorthand) {
-						if (/url\(|gradient\(/i.test(shorthand)) {
+						if (
+							shorthand.indexOf('(') !== -1 &&
+							BG_IMAGE_RE.test(shorthand)
+						) {
 							bgImage = shorthand;
 						} else {
 							bgColor = shorthand;

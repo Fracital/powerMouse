@@ -189,6 +189,8 @@ export function documentIsolates(
  * `origin`, be cross-origin isolated. Without either the default allowlist
  * (`self`) does.
  */
+const COI_MEMBER_RE = /^\s*cross-origin-isolated\s*(?:=\s*(.*?))?\s*$/;
+
 export function policyAllowsSelf(
 	permissionsPolicy: string | null,
 	featurePolicy: string | null,
@@ -202,9 +204,8 @@ export function policyAllowsSelf(
 		// `=*`, `=()`, `=self`; the last member of the name wins
 		let allowlist: string | null = null;
 		for (const member of permissionsPolicy.split(',')) {
-			const match = /^\s*cross-origin-isolated\s*(?:=\s*(.*?))?\s*$/.exec(
-				member,
-			);
+			if (!member.includes('cross-origin-isolated')) continue;
+			const match = COI_MEMBER_RE.exec(member);
 			if (match) allowlist = match[1] ?? '*';
 		}
 		if (allowlist !== null) {
