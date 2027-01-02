@@ -97,10 +97,39 @@ const isAsciiDigits = (value: string): boolean => {
 };
 const PRAGMA_NO_CACHE_RE = /(?:^|,)\s*no-cache\s*(?:,|$)/i;
 const COOKIE_WORD_RE = /\bcookie\b/i;
-const VARY_STAR_RE = /(?:^|,)\s*\*\s*(?:,|$)/;
-const hasVaryStar = (vary: string): boolean =>
-	vary === '*' || (vary.includes('*') && VARY_STAR_RE.test(vary));
-const CONTENT_RANGE_RE = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i;
+function isCacheWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+function hasVaryStar(vary: string): boolean {
+	if (vary === '*') return true;
+	const len = vary.length;
+	let pos = 0;
+	while (pos < len) {
+		const idx = vary.indexOf('*', pos);
+		if (idx === -1) return false;
+		let left = idx - 1;
+		while (left >= 0 && isCacheWs(vary.charCodeAt(left))) left--;
+		if (left < 0 || vary.charCodeAt(left) === 44) {
+			let right = idx + 1;
+			while (right < len && isCacheWs(vary.charCodeAt(right))) right++;
+			if (right === len || vary.charCodeAt(right) === 44) return true;
+		}
+		pos = idx + 1;
+	}
+	return false;
+}
 const ASKED_RANGE_RE = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i;
 const BACKGROUND_TASK = { priority: 'background' as const };
 const ignore = () => {};
@@ -429,11 +458,50 @@ export function contentRange(value: string | null): Part | null {
 			}
 		}
 	}
-	const said = CONTENT_RANGE_RE.exec(value);
-	if (!said) return null;
-	const from = Number(said[1]);
-	const to = Number(said[2]);
-	const size = Number(said[3]);
+	let p = 0;
+	while (p < len && isCacheWs(value.charCodeAt(p))) p++;
+	if (
+		p + 6 > len ||
+		(value.charCodeAt(p) | 32) !== 98 ||
+		(value.charCodeAt(p + 1) | 32) !== 121 ||
+		(value.charCodeAt(p + 2) | 32) !== 116 ||
+		(value.charCodeAt(p + 3) | 32) !== 101 ||
+		(value.charCodeAt(p + 4) | 32) !== 115
+	)
+		return null;
+	p += 5;
+	const wsStart = p;
+	while (p < len && isCacheWs(value.charCodeAt(p))) p++;
+	if (p === wsStart) return null;
+	const s1 = p;
+	while (p < len) {
+		const c = value.charCodeAt(p);
+		if (c < 48 || c > 57) break;
+		p++;
+	}
+	if (p === s1 || p >= len || value.charCodeAt(p) !== 45) return null;
+	const e1 = p++;
+	const s2 = p;
+	while (p < len) {
+		const c = value.charCodeAt(p);
+		if (c < 48 || c > 57) break;
+		p++;
+	}
+	if (p === s2 || p >= len || value.charCodeAt(p) !== 47) return null;
+	const e2 = p++;
+	const s3 = p;
+	while (p < len) {
+		const c = value.charCodeAt(p);
+		if (c < 48 || c > 57) break;
+		p++;
+	}
+	if (p === s3) return null;
+	const e3 = p;
+	while (p < len && isCacheWs(value.charCodeAt(p))) p++;
+	if (p !== len) return null;
+	const from = Number(value.slice(s1, e1));
+	const to = Number(value.slice(s2, e2));
+	const size = Number(value.slice(s3, e3));
 	return Number.isSafeInteger(from) &&
 		Number.isSafeInteger(to) &&
 		Number.isSafeInteger(size) &&

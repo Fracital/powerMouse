@@ -40,7 +40,33 @@ function cloneToFreshArrayBuffer(
 	return out;
 }
 
-function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
+function clonePlainDataBuffer(
+	buf: ArrayBuffer,
+	map: WeakMap<object, unknown>,
+): ArrayBuffer {
+	if (map.has(buf)) return map.get(buf) as ArrayBuffer;
+	const copy = buf.slice(0);
+	map.set(buf, copy);
+	return copy;
+}
+
+function detachPlainDataBuffer(buf: ArrayBuffer): void {
+	if ((buf as ArrayBuffer & { detached?: boolean }).detached === true) return;
+	const transferable = buf as ArrayBuffer & {
+		transfer?: (newByteLength?: number) => ArrayBuffer;
+	};
+	if (typeof transferable.transfer === 'function') {
+		transferable.transfer();
+	} else if (typeof globalThis.structuredClone === 'function') {
+		globalThis.structuredClone(buf, { transfer: [buf] });
+	}
+}
+
+function clonePlainData<T>(
+	value: T,
+	seen?: WeakMap<object, unknown>,
+	transferred?: Set<ArrayBuffer>,
+): T {
 	if (value === null || typeof value !== 'object') {
 		return value;
 	}
@@ -54,9 +80,30 @@ function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
 		return new RegExp(value.source, value.flags) as unknown as T;
 	}
 	if (value instanceof ArrayBuffer) {
+		if (transferred && transferred.size > 0) {
+			const map = seen ?? new WeakMap<object, unknown>();
+			return clonePlainDataBuffer(value, map) as unknown as T;
+		}
 		return cloneToFreshArrayBuffer(value) as unknown as T;
 	}
 	if (ArrayBuffer.isView(value)) {
+		if (transferred && transferred.size > 0) {
+			const map = seen ?? new WeakMap<object, unknown>();
+			const isDataView = value instanceof DataView;
+			const byteOffset = value.byteOffset;
+			const byteLength = value.byteLength;
+			const length = isDataView ? 0 : (value as unknown as Uint8Array).length;
+			const freshBuf = clonePlainDataBuffer(value.buffer as ArrayBuffer, map);
+			const view = isDataView
+				? new DataView(freshBuf, byteOffset, byteLength)
+				: new ((value as unknown as Uint8Array).constructor as new (
+						buf: ArrayBuffer,
+						byteOffset: number,
+						length: number,
+					) => ArrayBufferView)(freshBuf, byteOffset, length);
+			map.set(value, view);
+			return view as unknown as T;
+		}
 		const freshBuf = cloneToFreshArrayBuffer(value);
 		if (value instanceof DataView) {
 			return new DataView(freshBuf) as unknown as T;
@@ -71,7 +118,7 @@ function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
 		const out: unknown[] = [];
 		map.set(value, out);
 		for (let i = 0; i < value.length; i++) {
-			out[i] = clonePlainData(value[i], map);
+			out[i] = clonePlainData(value[i], map, transferred);
 		}
 		return out as unknown as T;
 	}
@@ -80,7 +127,10 @@ function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
 		const out = new Map();
 		map.set(value, out);
 		for (const [k, v] of value) {
-			out.set(clonePlainData(k, map), clonePlainData(v, map));
+			out.set(
+				clonePlainData(k, map, transferred),
+				clonePlainData(v, map, transferred),
+			);
 		}
 		return out as unknown as T;
 	}
@@ -89,7 +139,7 @@ function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
 		const out = new Set();
 		map.set(value, out);
 		for (const v of value) {
-			out.add(clonePlainData(v, map));
+			out.add(clonePlainData(v, map, transferred));
 		}
 		return out as unknown as T;
 	}
@@ -100,7 +150,7 @@ function clonePlainData<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	const rec = value as Record<string, unknown>;
 	for (const key in rec) {
 		if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
-		const cloned = clonePlainData(rec[key], map);
+		const cloned = clonePlainData(rec[key], map, transferred);
 		if (key === '__proto__') {
 			Object.defineProperty(out, key, {
 				value: cloned,
@@ -2098,12 +2148,34 @@ export class VirtualMessagePort extends VirtualChannelEventTarget {
 		}
 	}
 
-	postMessage(message: unknown, transfer: VirtualMessagePort[] = []): void {
+	postMessage(
+		message: unknown,
+		transfer: Array<VirtualMessagePort | ArrayBuffer> = [],
+	): void {
 		if (this._closed || !this._peer || this._peer._closed) return;
-		const cloned = clonePlainData(message);
+		const ports: VirtualMessagePort[] = [];
+		let buffers: Set<ArrayBuffer> | undefined;
+		if (Array.isArray(transfer)) {
+			for (let i = 0; i < transfer.length; i++) {
+				const item = transfer[i];
+				if (item instanceof ArrayBuffer) {
+					if (!buffers) buffers = new Set();
+					buffers.add(item);
+				} else if (item instanceof VirtualMessagePort) {
+					ports.push(item);
+				}
+			}
+		}
+		const memo = buffers ? new WeakMap<object, unknown>() : undefined;
+		const cloned = clonePlainData(message, memo, buffers);
+		if (buffers) {
+			for (const buf of buffers) {
+				detachPlainDataBuffer(buf);
+			}
+		}
 		const ev = new VirtualMessageEvent('message', {
 			data: cloned,
-			ports: Array.isArray(transfer) ? transfer.slice() : [],
+			ports,
 		});
 		this._peer._receive(ev);
 	}

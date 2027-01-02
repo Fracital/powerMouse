@@ -24,9 +24,16 @@ function escapeJsonChar(ch: string): string {
 
 function safeJson(value: unknown): string {
 	const s = JSON.stringify(value);
-	return s === undefined
-		? 'undefined'
-		: s.replace(SAFE_JSON_RE, escapeJsonChar);
+	if (s === undefined) return 'undefined';
+	if (
+		s.indexOf('<') === -1 &&
+		s.indexOf('>') === -1 &&
+		s.indexOf('&') === -1 &&
+		s.indexOf('\u2028') === -1 &&
+		s.indexOf('\u2029') === -1
+	)
+		return s;
+	return s.replace(SAFE_JSON_RE, escapeJsonChar);
 }
 
 export function json(status: number, data: unknown): Response {

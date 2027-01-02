@@ -791,31 +791,32 @@ export interface VirtualStructuredCloneOptions {
 	transfer?: Iterable<ArrayBuffer>;
 }
 
+function detachArrayBuffer(buf: ArrayBuffer): void {
+	if ((buf as ArrayBuffer & { detached?: boolean }).detached === true) return;
+	const transferable = buf as ArrayBuffer & {
+		transfer?: (newByteLength?: number) => ArrayBuffer;
+	};
+	if (typeof transferable.transfer === 'function') {
+		transferable.transfer();
+	} else if (typeof globalThis.structuredClone === 'function') {
+		globalThis.structuredClone(buf, { transfer: [buf] });
+	}
+}
+
 function cloneArrayBuffer(
 	buf: ArrayBuffer,
 	memo: Map<unknown, unknown>,
-	transferred: Set<ArrayBuffer>,
 ): ArrayBuffer {
 	if (memo.has(buf)) {
 		return memo.get(buf) as ArrayBuffer;
 	}
-	const isTransfer = transferred.has(buf);
-	let copy: ArrayBuffer;
-	if (isTransfer) {
-		transferred.delete(buf);
-		const transferable = buf as ArrayBuffer & {
-			transfer?: (newByteLength?: number) => ArrayBuffer;
-		};
-		if (typeof transferable.transfer === 'function') {
-			copy = transferable.transfer();
-		} else if (typeof globalThis.structuredClone === 'function') {
-			copy = globalThis.structuredClone(buf, { transfer: [buf] });
-		} else {
-			copy = buf.slice(0);
-		}
-	} else {
-		copy = buf.slice(0);
+	if ((buf as ArrayBuffer & { detached?: boolean }).detached === true) {
+		throw new VirtualDOMException(
+			'Cannot clone a detached ArrayBuffer.',
+			'DataCloneError',
+		);
 	}
+	const copy = buf.slice(0);
 	memo.set(buf, copy);
 	return copy;
 }
@@ -823,7 +824,6 @@ function cloneArrayBuffer(
 function cloneValueInternal(
 	value: unknown,
 	memo: Map<unknown, unknown>,
-	transferred: Set<ArrayBuffer>,
 ): unknown {
 	if (
 		value === null ||
@@ -860,26 +860,25 @@ function cloneValueInternal(
 	}
 
 	if (value instanceof ArrayBuffer) {
-		return cloneArrayBuffer(value, memo, transferred);
+		return cloneArrayBuffer(value, memo);
 	}
 
 	if (ArrayBuffer.isView(value)) {
-		const clonedBuf = cloneArrayBuffer(
-			value.buffer as ArrayBuffer,
-			memo,
-			transferred,
-		);
+		const isDataView = value instanceof DataView;
+		const byteOffset = value.byteOffset;
+		const byteLength = value.byteLength;
+		const length = isDataView ? 0 : (value as Uint8Array).length;
+		const clonedBuf = cloneArrayBuffer(value.buffer as ArrayBuffer, memo);
 		let view: ArrayBufferView;
-		if (value instanceof DataView) {
-			view = new DataView(clonedBuf, value.byteOffset, value.byteLength);
+		if (isDataView) {
+			view = new DataView(clonedBuf, byteOffset, byteLength);
 		} else {
 			const Ctor = value.constructor as new (
 				buffer: ArrayBuffer,
 				byteOffset: number,
 				length: number,
 			) => ArrayBufferView;
-			const length = (value as Uint8Array).length;
-			view = new Ctor(clonedBuf, value.byteOffset, length);
+			view = new Ctor(clonedBuf, byteOffset, length);
 		}
 		memo.set(value, view);
 		return view;
@@ -944,7 +943,6 @@ function cloneValueInternal(
 			(err as Error & { cause?: unknown }).cause = cloneValueInternal(
 				(value as Error & { cause?: unknown }).cause,
 				memo,
-				transferred,
 			);
 		}
 		return err;
@@ -955,8 +953,8 @@ function cloneValueInternal(
 		memo.set(value, map);
 		for (const [k, v] of value.entries()) {
 			map.set(
-				cloneValueInternal(k, memo, transferred),
-				cloneValueInternal(v, memo, transferred),
+				cloneValueInternal(k, memo),
+				cloneValueInternal(v, memo),
 			);
 		}
 		return map;
@@ -966,7 +964,7 @@ function cloneValueInternal(
 		const set = new Set();
 		memo.set(value, set);
 		for (const v of value.values()) {
-			set.add(cloneValueInternal(v, memo, transferred));
+			set.add(cloneValueInternal(v, memo));
 		}
 		return set;
 	}
@@ -986,7 +984,7 @@ function cloneValueInternal(
 			const keys = Object.keys(value);
 			if (keys.length === len) {
 				for (let i = 0; i < len; i++) {
-					arr[i] = cloneValueInternal(value[i], memo, transferred);
+					arr[i] = cloneValueInternal(value[i], memo);
 				}
 				return arr;
 			}
@@ -994,12 +992,11 @@ function cloneValueInternal(
 		for (const key of Object.keys(value)) {
 			const idx = Number(key);
 			if (Number.isInteger(idx) && idx >= 0) {
-				arr[idx] = cloneValueInternal(value[idx], memo, transferred);
+				arr[idx] = cloneValueInternal(value[idx], memo);
 			} else {
 				const cloned = cloneValueInternal(
 					(value as unknown as Record<string, unknown>)[key],
 					memo,
-					transferred,
 				);
 				if (key === '__proto__') {
 					Object.defineProperty(arr, key, {
@@ -1042,7 +1039,7 @@ function cloneValueInternal(
 	const valRec = value as Record<string, unknown>;
 	for (const key in valRec) {
 		if (!Object.prototype.hasOwnProperty.call(valRec, key)) continue;
-		const cloned = cloneValueInternal(valRec[key], memo, transferred);
+		const cloned = cloneValueInternal(valRec[key], memo);
 		if (key === '__proto__') {
 			Object.defineProperty(obj, key, {
 				value: cloned,
@@ -1081,7 +1078,11 @@ export function virtualStructuredClone<T>(
 		}
 	}
 	const memo = new Map<unknown, unknown>();
-	return cloneValueInternal(value, memo, transferred) as T;
+	const cloned = cloneValueInternal(value, memo) as T;
+	for (const buf of transferred) {
+		detachArrayBuffer(buf);
+	}
+	return cloned;
 }
 
 // ---------------------------------------------------------------------------
