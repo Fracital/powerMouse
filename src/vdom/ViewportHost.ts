@@ -3356,7 +3356,7 @@ export class ViewportHost {
 		height: number,
 		dpr: number,
 	): MediaQueryEnv {
-		return {
+		const env: MediaQueryEnv = {
 			width,
 			height,
 			colorScheme: this.hostColorScheme,
@@ -3364,27 +3364,24 @@ export class ViewportHost {
 			dpr,
 			reducedMotion: this.hostReducedMotion,
 			forcedColors: this.hostForcedColors,
-			...(this.hostPrefersContrast !== undefined
-				? { prefersContrast: this.hostPrefersContrast }
-				: {}),
-			...(this.hostPrefersReducedTransparency !== undefined
-				? { prefersReducedTransparency: this.hostPrefersReducedTransparency }
-				: {}),
-			...(this.hostInvertedColors !== undefined
-				? { invertedColors: this.hostInvertedColors }
-				: {}),
-			...(this.hostColorGamut !== undefined
-				? { colorGamut: this.hostColorGamut }
-				: {}),
-			...(this.hostHover !== undefined ? { hover: this.hostHover } : {}),
-			...(this.hostAnyHover !== undefined
-				? { anyHover: this.hostAnyHover }
-				: {}),
-			...(this.hostPointer !== undefined ? { pointer: this.hostPointer } : {}),
-			...(this.hostAnyPointer !== undefined
-				? { anyPointer: this.hostAnyPointer }
-				: {}),
 		};
+		if (this.hostPrefersContrast !== undefined) {
+			env.prefersContrast = this.hostPrefersContrast;
+		}
+		if (this.hostPrefersReducedTransparency !== undefined) {
+			env.prefersReducedTransparency = this.hostPrefersReducedTransparency;
+		}
+		if (this.hostInvertedColors !== undefined) {
+			env.invertedColors = this.hostInvertedColors;
+		}
+		if (this.hostColorGamut !== undefined) {
+			env.colorGamut = this.hostColorGamut;
+		}
+		if (this.hostHover !== undefined) env.hover = this.hostHover;
+		if (this.hostAnyHover !== undefined) env.anyHover = this.hostAnyHover;
+		if (this.hostPointer !== undefined) env.pointer = this.hostPointer;
+		if (this.hostAnyPointer !== undefined) env.anyPointer = this.hostAnyPointer;
+		return env;
 	}
 
 	private markMediaAncestorsDirty(): void {
@@ -12708,11 +12705,14 @@ export class ViewportHost {
 					typeof scrollable.scrollTo === 'function'
 				) {
 					try {
-						scrollable.scrollTo({
-							...(left !== undefined ? { left } : {}),
-							...(top !== undefined ? { top } : {}),
-							behavior,
-						});
+						const scrollOpts: {
+							left?: number;
+							top?: number;
+							behavior?: string;
+						} = { behavior };
+						if (left !== undefined) scrollOpts.left = left;
+						if (top !== undefined) scrollOpts.top = top;
+						scrollable.scrollTo(scrollOpts);
 						for (const obsId of this.observedLayoutNodeIds) {
 							this.dirtyLayoutNodeIds.add(obsId);
 						}

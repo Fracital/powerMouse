@@ -127,32 +127,34 @@ function collectVersionsFromRegistrations(
 }
 
 function toCDPRegistration(reg: VirtualServiceWorkerRegistration) {
-	return {
+	const out: Record<string, unknown> = {
 		registrationId: reg.registrationId,
 		scopeURL: reg.scopeURL,
 		isDeleted: Boolean(reg.isDeleted),
-		...(reg.updateViaCache ? { updateViaCache: reg.updateViaCache } : {}),
 	};
+	if (reg.updateViaCache) out.updateViaCache = reg.updateViaCache;
+	return out;
 }
 
 function toCDPVersion(ver: VirtualServiceWorkerVersion) {
-	return {
+	const out: Record<string, unknown> = {
 		versionId: ver.versionId,
 		registrationId: ver.registrationId,
 		scriptURL: ver.scriptURL,
 		runningStatus: ver.runningStatus,
 		status: ver.status,
-		...(ver.controlledClients
-			? { controlledClients: [...ver.controlledClients] }
-			: {}),
-		...(ver.targetId ? { targetId: ver.targetId } : {}),
-		...(ver.scriptLastModified !== undefined
-			? { scriptLastModified: ver.scriptLastModified }
-			: {}),
-		...(ver.scriptResponseTime !== undefined
-			? { scriptResponseTime: ver.scriptResponseTime }
-			: {}),
 	};
+	if (ver.controlledClients) {
+		out.controlledClients = ver.controlledClients.slice();
+	}
+	if (ver.targetId) out.targetId = ver.targetId;
+	if (ver.scriptLastModified !== undefined) {
+		out.scriptLastModified = ver.scriptLastModified;
+	}
+	if (ver.scriptResponseTime !== undefined) {
+		out.scriptResponseTime = ver.scriptResponseTime;
+	}
+	return out;
 }
 
 export function registerServiceWorkerDomain(
