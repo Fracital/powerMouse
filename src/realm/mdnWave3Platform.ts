@@ -2415,8 +2415,11 @@ export class VirtualReportBody {
 
 	constructor(fields: Record<string, unknown> | null = {}) {
 		this._fields = virtualStructuredClone(fields ?? {});
-		for (const key of Object.keys(this._fields)) {
-			if (key !== 'toJSON') {
+		for (const key in this._fields) {
+			if (
+				key !== 'toJSON' &&
+				Object.prototype.hasOwnProperty.call(this._fields, key)
+			) {
 				Object.defineProperty(this, key, {
 					value: this._fields[key],
 					enumerable: true,

@@ -11306,7 +11306,8 @@ export function installWorkerDomGlobals(
 
 	const copyProtoDescriptors = (srcProto: object, destProto: object): void => {
 		const descs = Object.getOwnPropertyDescriptors(srcProto);
-		for (const key of Object.keys(descs)) {
+		for (const key in descs) {
+			if (!Object.prototype.hasOwnProperty.call(descs, key)) continue;
 			if (key === 'constructor' || key === 'cloneNode') continue;
 			if (!Object.getOwnPropertyDescriptor(destProto, key)) {
 				Object.defineProperty(destProto, key, descs[key]);
@@ -13094,7 +13095,8 @@ export function installWorkerDomGlobals(
 	markNative(BridgeURL.revokeObjectURL, 'revokeObjectURL', 1);
 	markNative(BridgeURL.parse, 'parse', 1);
 	const urlProtoDescs = Object.getOwnPropertyDescriptors(URL.prototype);
-	for (const key of Object.keys(urlProtoDescs)) {
+	for (const key in urlProtoDescs) {
+		if (!Object.prototype.hasOwnProperty.call(urlProtoDescs, key)) continue;
 		if (
 			key !== 'constructor' &&
 			!Object.getOwnPropertyDescriptor(BridgeURL.prototype, key)

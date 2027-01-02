@@ -6279,7 +6279,8 @@ const WORKER_REALM_BOOTSTRAP = `
 	if (Array.isArray(mergedNav.languages)) {
 		mergedNav.languages = Object.freeze(mergedNav.languages.slice());
 	}
-	for (const k of Object.keys(mergedNav)) {
+	for (const k in mergedNav) {
+		if (!Object.prototype.hasOwnProperty.call(mergedNav, k)) continue;
 		const v = mergedNav[k];
 		Object.defineProperty(WorkerNavigator.prototype, k, {
 			get() { return v; },
@@ -7624,7 +7625,8 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 	if (Array.isArray(mergedNav.languages)) {
 		mergedNav.languages = Object.freeze(mergedNav.languages.slice());
 	}
-	for (const k of Object.keys(mergedNav)) {
+	for (const k in mergedNav) {
+		if (!Object.prototype.hasOwnProperty.call(mergedNav, k)) continue;
 		const v = mergedNav[k];
 		Object.defineProperty(WorkerNavigator.prototype, k, {
 			get() { return v; },
