@@ -14,7 +14,6 @@
 import {
 	compileModuleSync,
 	CoreInstance,
-	MEMBERS,
 	type BufferInstance,
 	type MemberName,
 	type RouteImport,
@@ -25,8 +24,16 @@ import { instantiateWithOomRecovery, registerWasmOomReclaimer } from './oom';
 export const CORE = 'core';
 
 /** the module a name stands for: a member's is the core's, a module's its own */
-const moduleName = (name: string): string =>
-	Object.hasOwn(MEMBERS, name) ? CORE : name;
+const moduleName = (name: string): string => {
+	switch (name) {
+		case 'rewriter':
+		case 'scanner':
+		case 'suffix':
+			return CORE;
+		default:
+			return name;
+	}
+};
 
 /**
  * What a thread is handed for a module. A dedicated worker shares its

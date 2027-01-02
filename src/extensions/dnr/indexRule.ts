@@ -115,10 +115,26 @@ export function methodBit(isHttp: boolean, method: string | undefined): number {
 		case 'connect':
 			return METHOD_CONNECT;
 	}
-	const name = method.toLowerCase();
-	return name !== 'other' && Object.prototype.hasOwnProperty.call(METHODS, name)
-		? METHODS[name as RequestMethod]
-		: METHOD_OTHER_HTTP;
+	switch (method.toLowerCase()) {
+		case 'get':
+			return METHOD_GET;
+		case 'post':
+			return METHOD_POST;
+		case 'head':
+			return METHOD_HEAD;
+		case 'put':
+			return METHOD_PUT;
+		case 'delete':
+			return METHOD_DELETE;
+		case 'options':
+			return METHOD_OPTIONS;
+		case 'patch':
+			return METHOD_PATCH;
+		case 'connect':
+			return METHOD_CONNECT;
+		default:
+			return METHOD_OTHER_HTTP;
+	}
 }
 
 export const PARTY_FIRST = 1;

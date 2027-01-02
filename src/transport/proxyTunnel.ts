@@ -313,16 +313,26 @@ export function parseProxyConfig(
 		return validateWireGuard(wgCfg);
 	}
 
-	const typeMap: Record<string, TcpProxyConfig['type']> = {
-		socks5: 'socks5',
-		socks5h: 'socks5',
-		socks: 'socks5',
-		socks4: 'socks4',
-		socks4a: 'socks4a',
-		http: 'http',
-		https: 'https',
-	};
-	const type = Object.hasOwn(typeMap, scheme) ? typeMap[scheme] : undefined;
+	let type: TcpProxyConfig['type'] | undefined;
+	switch (scheme) {
+		case 'socks5':
+		case 'socks5h':
+		case 'socks':
+			type = 'socks5';
+			break;
+		case 'socks4':
+			type = 'socks4';
+			break;
+		case 'socks4a':
+			type = 'socks4a';
+			break;
+		case 'http':
+			type = 'http';
+			break;
+		case 'https':
+			type = 'https';
+			break;
+	}
 	if (!type) throw new TypeError(`Unsupported proxy scheme: ${scheme}`);
 	const host = stripBrackets(parsed.hostname);
 	if (!host) throw new TypeError(`Proxy URL missing hostname: ${input}`);
