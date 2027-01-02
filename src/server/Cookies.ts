@@ -805,7 +805,7 @@ export function storeCookie(
 	const partitioned = !!write.partitioned;
 	const key =
 		partitioned || ephemeralKey(partitionKey) ? partitionKey : undefined;
-	return {
+	const cookie = {
 		id: cookieID(domain, path, name, key !== undefined || partitioned, key),
 		name,
 		value,
@@ -815,11 +815,12 @@ export function storeCookie(
 		secure: true,
 		httpOnly: false,
 		sameSite,
-		...(partitioned ? { partitioned } : {}),
-		...(key !== undefined ? { partitionKey: key } : {}),
-		expires,
-		created: now,
-	};
+	} as JarCookie;
+	if (partitioned) cookie.partitioned = partitioned;
+	if (key !== undefined) cookie.partitionKey = key;
+	cookie.expires = expires;
+	cookie.created = now;
+	return cookie;
 }
 
 /** the domains a cookie for `host` can be stored under (the index keys to read) */

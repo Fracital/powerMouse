@@ -494,7 +494,7 @@ export interface VdomHtmlToken {
 	text?: string;
 }
 
-const SHORT_ASCII_MAX = 48;
+const SHORT_ASCII_MAX = 32;
 
 function decodeTokenSlice(buf: Uint8Array, start: number, len: number): string {
 	if (len === 0) return '';
