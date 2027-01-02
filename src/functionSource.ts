@@ -63,11 +63,15 @@ export function sourceKey(text: string, map?: number[]): string {
 			b ^= b >>> 13;
 		}
 	}
+	const s1 = (a >>> 0).toString(36);
+	const s2 = ((b >>> 0) % 1296).toString(36);
 	return (
-		(a >>> 0).toString(36).padStart(7, '0') +
-		((b >>> 0) % 1296).toString(36).padStart(2, '0')
+		(s1.length < 7 ? PAD7[7 - s1.length] + s1 : s1) +
+		(s2.length < 2 ? '0' + s2 : s2)
 	);
 }
+
+const PAD7 = ['', '0', '00', '000', '0000', '00000', '000000', '0000000'];
 
 /** the mark of a function at [start, end) of the text kept by `key` */
 export const functionMark = (key: string, start: number, end: number) =>

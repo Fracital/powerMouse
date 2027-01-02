@@ -11376,6 +11376,13 @@ function parseMaxAge(cc: string): number | null {
 	while (pos < len) {
 		const idx = cc.indexOf('max-age=', pos);
 		if (idx === -1) return null;
+		if (idx > 0) {
+			const prev = cc.charCodeAt(idx - 1);
+			if (prev !== 32 && prev !== 9 && prev !== 44 && prev !== 59) {
+				pos = idx + 8;
+				continue;
+			}
+		}
 		let i = idx + 8;
 		const start = i;
 		while (i < len) {

@@ -2329,7 +2329,17 @@ const DIGIT_LUT: string[] = Array.from({ length: 100 }, (_, i) =>
 );
 
 function formatDateInputValue(d: Date): string {
-	const year = String(d.getUTCFullYear()).padStart(4, '0');
+	const y = d.getUTCFullYear();
+	const year =
+		y >= 1000
+			? String(y)
+			: y >= 100
+				? '0' + y
+				: y >= 10
+					? '00' + y
+					: y >= 0
+						? '000' + y
+						: String(y).padStart(4, '0');
 	return `${year}-${DIGIT_LUT[d.getUTCMonth() + 1]}-${DIGIT_LUT[d.getUTCDate()]}`;
 }
 

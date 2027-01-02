@@ -1688,7 +1688,7 @@ function supportsPropertyValue(property: string, value: string): boolean {
 	}
 	if (
 		!KNOWN_CSS_PROPERTIES.has(lowerProp) &&
-		!KNOWN_CSS_PROPERTIES.has(unprefixed)
+		(unprefixed === lowerProp || !KNOWN_CSS_PROPERTIES.has(unprefixed))
 	) {
 		return false;
 	}
