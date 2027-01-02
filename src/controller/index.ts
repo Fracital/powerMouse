@@ -7451,15 +7451,33 @@ export class StompController extends EventTarget {
 			);
 		}
 		const methodUpper = fastUpperMethod(reqInit?.method ?? 'GET');
-		const destLower = (reqInit?.fetchDest ?? '').toLowerCase();
-		const isCacheableStatic =
+		const rawDest = reqInit?.fetchDest;
+		let isCacheableStatic = false;
+		if (
 			methodUpper === 'GET' &&
 			!reqInit?.body &&
 			!reqInit?.stream &&
-			(destLower === 'script' ||
-				destLower === 'style' ||
-				destLower === 'font' ||
-				destLower === 'image');
+			rawDest
+		) {
+			const destLen = rawDest.length;
+			if (destLen === 4 || destLen === 5 || destLen === 6) {
+				if (
+					rawDest === 'script' ||
+					rawDest === 'style' ||
+					rawDest === 'font' ||
+					rawDest === 'image'
+				) {
+					isCacheableStatic = true;
+				} else {
+					const destLower = rawDest.toLowerCase();
+					isCacheableStatic =
+						destLower === 'script' ||
+						destLower === 'style' ||
+						destLower === 'font' ||
+						destLower === 'image';
+				}
+			}
+		}
 		if (isCacheableStatic && !reqInit?.internalBypassCache) {
 			const cacheKey = currentUrl.href;
 			const cached = this.#shadowMemCache.get(cacheKey);

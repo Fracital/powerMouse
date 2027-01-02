@@ -2680,7 +2680,11 @@ function matchPseudo(
 			} else if (tag === 'button') {
 				const rawTypeAttr = el.getAttribute('type');
 				if (rawTypeAttr === 'reset' || rawTypeAttr === 'button') return false;
-				if (rawTypeAttr && rawTypeAttr !== 'submit') {
+				if (
+					rawTypeAttr &&
+					rawTypeAttr !== 'submit' &&
+					(rawTypeAttr.length === 5 || rawTypeAttr.length === 6)
+				) {
 					const rawType = rawTypeAttr.toLowerCase();
 					if (rawType === 'reset' || rawType === 'button') return false;
 				}
@@ -2706,6 +2710,7 @@ function matchPseudo(
 					const rawT = cand.getAttribute('type');
 					if (!rawT || rawT === 'submit') return true;
 					if (rawT === 'reset' || rawT === 'button') return false;
+					if (rawT.length !== 5 && rawT.length !== 6) return true;
 					const t = rawT.toLowerCase();
 					return t !== 'reset' && t !== 'button';
 				}
@@ -2713,6 +2718,7 @@ function matchPseudo(
 					const rawT = cand.getAttribute('type');
 					if (!rawT || rawT === 'text') return false;
 					if (rawT === 'submit' || rawT === 'image') return true;
+					if (rawT.length !== 5 && rawT.length !== 6) return false;
 					const t = rawT.toLowerCase();
 					return t === 'submit' || t === 'image';
 				}

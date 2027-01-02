@@ -301,9 +301,14 @@ export function framesAsTabs<F extends TabFrame>(
 	const shown = () =>
 		host.frames().filter((frame) => frame.element.isConnected);
 	const byId = (id: number) => {
-		const frame = shown().find((candidate) => host.tabIdOf(candidate) === id);
-		if (!frame) throw new Error(`No tab with id: ${id}.`);
-		return frame;
+		const frames = host.frames();
+		for (let i = 0; i < frames.length; i++) {
+			const candidate = frames[i];
+			if (candidate.element.isConnected && host.tabIdOf(candidate) === id) {
+				return candidate;
+			}
+		}
+		throw new Error(`No tab with id: ${id}.`);
 	};
 	// (the worker's, kept here once asked; a counter of this hub's without it)
 	const frameIds = new Map<string, number>();

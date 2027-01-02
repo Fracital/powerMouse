@@ -642,11 +642,18 @@ export class ServiceWorkers {
 	/** the live clients (windows and workers) a registration controls */
 	async #liveControlled(record: RegistrationRecord): Promise<Client[]> {
 		const all = await self.clients.matchAll(MATCH_ALL_OPTIONS);
-		return all.filter(
-			(client) =>
-				this.#controlled.get(client.id) === recordKey(record) &&
-				!this.#emulated.has(client.id),
-		);
+		const key = recordKey(record);
+		const out: Client[] = [];
+		for (let i = 0; i < all.length; i++) {
+			const client = all[i];
+			if (
+				this.#controlled.get(client.id) === key &&
+				!this.#emulated.has(client.id)
+			) {
+				out.push(client);
+			}
+		}
+		return out;
 	}
 
 	/** a client this worker can say is of a site: windows and workers of live controllers, never an emulated worker */
@@ -1020,9 +1027,18 @@ export class ServiceWorkers {
 		}
 		const rawType = response.headers.get('content-type') ?? '';
 		const semi = rawType.indexOf(';');
-		const mime = (semi === -1 ? rawType : rawType.slice(0, semi))
-			.trim()
-			.toLowerCase();
+		const essence = semi === -1 ? rawType : rawType.slice(0, semi);
+		let mime: string;
+		switch (essence) {
+			case 'text/javascript':
+			case 'application/javascript':
+			case 'application/x-javascript':
+				mime = essence;
+				break;
+			default:
+				mime = essence.trim().toLowerCase();
+				break;
+		}
 		if (!mime) {
 			await response.body?.cancel().catch(() => {});
 			return fail('SecurityError', 'The script does not have a MIME type.');
@@ -1641,10 +1657,9 @@ export class ServiceWorkers {
 		}
 		if (op === 'records') {
 			if (!entry) return [];
-			const url = args.url === undefined ? undefined : String(args.url);
-			return entry.records.filter(
-				(item) => url === undefined || item.request.url === url,
-			);
+			if (args.url === undefined) return entry.records;
+			const url = String(args.url);
+			return entry.records.filter((item) => item.request.url === url);
 		}
 		if (op !== 'fetch') return undefined;
 		if (!fetches) this.#backgroundFetches.set(key, (fetches = new Map()));
