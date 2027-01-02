@@ -393,6 +393,11 @@ function siteOf(
 	try {
 		const from = new URL(fromStr);
 		const to = new URL(toStr);
+		// schemeful same-site: ws is http, wss is https (case-insensitive via URL.protocol)
+		if (from.protocol === 'ws:') from.protocol = 'http:';
+		else if (from.protocol === 'wss:') from.protocol = 'https:';
+		if (to.protocol === 'ws:') to.protocol = 'http:';
+		else if (to.protocol === 'wss:') to.protocol = 'https:';
 		return siteBetween(from, to);
 	} catch (error) {
 		return 'cross-site';

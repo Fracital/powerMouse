@@ -1,4 +1,5 @@
 import { HOPS_MARKER } from '../../../transport/messages';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
 import { hasProxyMetric } from '../../modules/ResourceTiming';
@@ -69,11 +70,9 @@ export default class NavigationTimingModule extends Module<DocumentClient> {
 		if (!nativeEntriesByType) return;
 		let entry: object | undefined;
 		try {
-			[entry] = Reflect.apply(
-				nativeEntriesByType,
-				client.global.performance,
-				['navigation'],
-			) as object[];
+			[entry] = Reflect.apply(nativeEntriesByType, client.global.performance, [
+				'navigation',
+			]) as object[];
 		} catch (error) {
 			// no timeline here
 		}
@@ -143,11 +142,17 @@ function navigationTiming(client: DocumentClient, entry: object) {
 							sameOrigin = b === 47 || b === 63 || b === 35;
 						}
 					}
-					foreign = sameOrigin
-						? false
-						: !beforeReal ||
-							beforeReal.indexOf(':') === -1 ||
-							new URL(beforeReal).origin !== origin;
+					if (sameOrigin) {
+						foreign = false;
+					} else if (!beforeReal || beforeReal.indexOf(':') === -1) {
+						foreign = true;
+					} else {
+						const fast = fastCanonicalOrigin(beforeReal);
+						foreign =
+							fast !== null
+								? fast !== origin
+								: new URL(beforeReal).origin !== origin;
+					}
 				}
 			} catch (error) {
 				// no previous entry to read: as the browser has it

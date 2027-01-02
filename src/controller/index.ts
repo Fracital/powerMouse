@@ -2305,7 +2305,8 @@ export class StompController extends EventTarget {
 		this.profile = useProfile(init.profile);
 		this.#fpSeed = fingerprintSeed();
 		// before anything async: a bad name is a programming error
-		validateNames(init.names, Object.getOwnPropertyNames(globalThis));
+		const globalNames = Object.getOwnPropertyNames(globalThis);
+		validateNames(init.names, globalNames);
 		if (init.userAgent !== undefined) userAgentIdentity(init.userAgent);
 		validateHooks(init.hooks);
 		if (!directOnly && !('serviceWorker' in navigator))
@@ -2545,11 +2546,9 @@ export class StompController extends EventTarget {
 			// holds (see mintClientName). The others are the host origin's own
 			// (keptHelperNames), so a STomp this one proxies does not meet them
 			names: {
-				...keptHelperNames(Object.getOwnPropertyNames(globalThis)),
+				...keptHelperNames(globalNames),
 				...init.names,
-				client:
-					init.names?.client ??
-					mintClientName(Object.getOwnPropertyNames(globalThis)),
+				client: init.names?.client ?? mintClientName(globalNames),
 			},
 		};
 		if (init.userAgent !== undefined) cfg.userAgent = init.userAgent;
