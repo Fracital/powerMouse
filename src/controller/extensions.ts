@@ -428,13 +428,21 @@ export function framesAsTabs<F extends TabFrame>(
 					onLoad,
 				});
 				frame.element.addEventListener('load', onLoad);
-				send({
+				const opener = openers.get(frame);
+				const created: {
+					e: 'created';
+					tabId: number;
+					url: string;
+					active: boolean;
+					openerTabId?: number;
+				} = {
 					e: 'created',
 					tabId,
-					url: frame.url || (openers.has(frame) ? asked!.url : ''),
+					url: frame.url || (opener !== undefined ? asked!.url : ''),
 					active: frame === host.active(),
-					...(openers.has(frame) ? { openerTabId: openers.get(frame) } : {}),
-				});
+				};
+				if (opener !== undefined) created.openerTabId = opener;
+				send(created);
 			}
 		for (const [frame, state] of seen)
 			if (!nowSet.has(frame)) {
@@ -577,16 +585,16 @@ export function framesAsTabs<F extends TabFrame>(
 			const active = host.active() ?? shown()[0] ?? null;
 			return shown().map((frame) => {
 				const state = seen.get(frame);
-				return {
+				const opener = openers.get(frame);
+				const item: HubTab = {
 					id: host.tabIdOf(frame),
 					url: frame.url ?? '',
 					title: frame.title ?? '',
 					active: frame === active,
-					...(state && state.client && !state.complete
-						? { status: 'loading' as const }
-						: {}),
-					...(openers.has(frame) ? { openerTabId: openers.get(frame) } : {}),
 				};
+				if (state && state.client && !state.complete) item.status = 'loading';
+				if (opener !== undefined) item.openerTabId = opener;
+				return item;
 			});
 		},
 		ofClient: async (client) => {
@@ -1143,11 +1151,11 @@ export class ExtensionHub {
 			const raw = { badgeText: String(message.text ?? '') };
 			if (tabId < 0) Object.assign(ext.action, raw);
 			else ext.tabAction.set(tabId, { ...ext.tabAction.get(tabId), ...raw });
-			this.#host.notify({
-				type: 'action',
-				id: ext.info.id,
-				...(tabId < 0 ? {} : { tabId }),
-			});
+			this.#host.notify(
+				tabId < 0
+					? { type: 'action', id: ext.info.id }
+					: { type: 'action', id: ext.info.id, tabId },
+			);
 			return;
 		}
 		if (message?.t === 'bye') {
@@ -1168,12 +1176,12 @@ export class ExtensionHub {
 		}
 		if (message?.t !== 'hub') return;
 		const reply = (value: unknown, error?: string) =>
-			this.#post(ext, {
-				t: 'hubr',
-				id: message.id,
-				to: message.from,
-				...(error === undefined ? { value } : { error }),
-			});
+			this.#post(
+				ext,
+				error === undefined
+					? { t: 'hubr', id: message.id, to: message.from, value }
+					: { t: 'hubr', id: message.id, to: message.from, error },
+			);
 		try {
 			reply(
 				await this.#contextCall(
@@ -1272,12 +1280,12 @@ export class ExtensionHub {
 	#broadcast(name: string, args: unknown[], permission?: string, url?: string) {
 		for (const ext of this.#extensions.values())
 			if (!permission || ext.info.permissions.includes(permission))
-				this.#post(ext, {
-					t: 'event',
-					name,
-					args,
-					...(url === undefined ? {} : { url }),
-				});
+				this.#post(
+					ext,
+					url === undefined
+						? { t: 'event', name, args }
+						: { t: 'event', name, args, url },
+				);
 	}
 
 	#navigation(
@@ -1448,10 +1456,12 @@ export class ExtensionHub {
 						if (frame.tabId === tabId) this.#subframes.delete(key);
 					for (const [key, frame] of this.#failedFrames)
 						if (frame.tabId === tabId) this.#failedFrames.delete(key);
-					await this.#updated(tabId, {
-						status: 'loading',
-						...(before?.url === event.url ? {} : { url: event.url }),
-					});
+					await this.#updated(
+						tabId,
+						before?.url === event.url
+							? { status: 'loading' }
+							: { status: 'loading', url: event.url },
+					);
 					this.#webNavigation(
 						'onCommitted',
 						this.#navigation(tabId, 0, event.url, documentId, {
@@ -1648,7 +1658,8 @@ export class ExtensionHub {
 	}
 
 	#tabObject(tab: HubTab, index: number): Record<string, unknown> {
-		return {
+		const state = this.#tabState.get(tab.id);
+		const obj: Record<string, unknown> = {
 			id: tab.id,
 			index,
 			windowId: 1,
@@ -1663,16 +1674,15 @@ export class ExtensionHub {
 			// an extension's page is at chrome-extension://, as Chrome lists it
 			url: displayExtensionURL(tab.url),
 			title: tab.title,
-			...(this.#tabState.get(tab.id)?.icon
-				? { favIconUrl: displayExtensionURL(this.#tabState.get(tab.id)!.icon!) }
-				: {}),
-			status: this.#tabState.get(tab.id)?.status ?? tab.status ?? 'complete',
+			status: state?.status ?? tab.status ?? 'complete',
 			incognito: false,
 			width: innerWidth,
 			height: innerHeight,
 			groupId: -1,
 			selected: tab.active,
 		};
+		if (state?.icon) obj.favIconUrl = displayExtensionURL(state.icon);
+		return obj;
 	}
 
 	async #tabs(): Promise<Record<string, unknown>[]> {
@@ -1839,11 +1849,11 @@ export class ExtensionHub {
 					if (key in patch) (raw as Record<string, unknown>)[key] = patch[key];
 				if (tabId === null) Object.assign(ext.action, raw);
 				else ext.tabAction.set(tabId, { ...ext.tabAction.get(tabId), ...raw });
-				this.#host.notify({
-					type: 'action',
-					id: ext.info.id,
-					...(tabId === null ? {} : { tabId }),
-				});
+				this.#host.notify(
+					tabId === null
+						? { type: 'action', id: ext.info.id }
+						: { type: 'action', id: ext.info.id, tabId },
+				);
 				return undefined;
 			}
 			case 'action.get': {
@@ -2471,20 +2481,17 @@ export class ExtensionHub {
 			tabId === null
 				? ''
 				: String((await this.#tab(tabId).catch(() => null))?.url ?? '');
-		const info = await this.command<ExtensionInfo>({
-			op: 'siteAccess',
-			id,
-			access,
-			...(url ? { url } : {}),
-		});
+		const info = await this.command<ExtensionInfo>(
+			url
+				? { op: 'siteAccess', id, access, url }
+				: { op: 'siteAccess', id, access },
+		);
 		await this.refresh();
 		if (tabId !== null && access !== 'click' && ext.blockedTabs.delete(tabId))
 			this.#post(ext, { t: 'unblock', tabId });
-		this.#host.notify({
-			type: 'action',
-			id,
-			...(tabId === null ? {} : { tabId }),
-		});
+		this.#host.notify(
+			tabId === null ? { type: 'action', id } : { type: 'action', id, tabId },
+		);
 		return info;
 	}
 
@@ -2502,15 +2509,14 @@ export class ExtensionHub {
 		const ext = this.#found(id);
 		const info = ext.info;
 		const tabId = options.tabId ?? null;
-		const entries: ExtensionMenuEntry[] = [
-			{
-				type: 'item',
-				command: 'home',
-				label: info.name,
-				enabled: !!info.homepageUrl,
-				...(info.homepageUrl ? { url: info.homepageUrl } : {}),
-			},
-		];
+		const homeEntry: ExtensionMenuEntry = {
+			type: 'item',
+			command: 'home',
+			label: info.name,
+			enabled: !!info.homepageUrl,
+		};
+		if (info.homepageUrl) homeEntry.url = info.homepageUrl;
+		const entries: ExtensionMenuEntry[] = [homeEntry];
 		const items = this.#actionItems(ext);
 		if (items.length) entries.push({ type: 'separator' }, ...items);
 		entries.push({ type: 'separator' });
@@ -2735,11 +2741,10 @@ export class ExtensionHub {
 					);
 				const info: Record<string, unknown> = {
 					menuItemId: item.id,
-					...(item.parentId !== undefined && item.parentId !== null
-						? { parentMenuItemId: item.parentId }
-						: {}),
 					editable: false,
 				};
+				if (item.parentId !== undefined && item.parentId !== null)
+					info.parentMenuItemId = item.parentId;
 				const type = String(item.type ?? 'normal');
 				if (type === 'checkbox' || type === 'radio') {
 					const was = item.checked === true;
@@ -3347,15 +3352,20 @@ function tidyMenu(entries: ExtensionMenuEntry[]): ExtensionMenuEntry[] {
 			(!out.length || out.at(-1)!.type === 'separator')
 		)
 			continue;
-		out.push(
-			entry.type === 'separator'
-				? entry
-				: {
-						enabled: true,
-						...entry,
-						...(entry.children ? { children: tidyMenu(entry.children) } : {}),
-					},
-		);
+		if (entry.type === 'separator') out.push(entry);
+		else {
+			const next: ExtensionMenuEntry = {
+				type: entry.type,
+				enabled: entry.enabled !== undefined ? entry.enabled : true,
+			};
+			if (entry.command !== undefined) next.command = entry.command;
+			if (entry.label !== undefined) next.label = entry.label;
+			if (entry.checked !== undefined) next.checked = entry.checked;
+			if (entry.url !== undefined) next.url = entry.url;
+			if (entry.menuItemId !== undefined) next.menuItemId = entry.menuItemId;
+			if (entry.children) next.children = tidyMenu(entry.children);
+			out.push(next);
+		}
 	}
 	while (out.at(-1)?.type === 'separator') out.pop();
 	return out;
@@ -3499,10 +3509,6 @@ export async function installCommand(
 	options: InstallOptions | null = {},
 ): Promise<{ command: ExtensionCommand; transfer: Transferable[] }> {
 	const opts = options ?? {};
-	const common = {
-		...(opts.enabled !== undefined ? { enabled: opts.enabled } : {}),
-		...(opts.policy ? { policy: true } : {}),
-	};
 	if (typeof source === 'string') {
 		const text = source.trim();
 		if (!text)
@@ -3510,10 +3516,10 @@ export async function installCommand(
 				'bad-source',
 				'An empty string names no extension.',
 			);
-		return {
-			command: { op: 'install', webStore: text, ...common },
-			transfer: [],
-		};
+		const command: ExtensionCommand = { op: 'install', webStore: text };
+		if (opts.enabled !== undefined) command.enabled = opts.enabled;
+		if (opts.policy) command.policy = true;
+		return { command, transfer: [] };
 	}
 	if (
 		source instanceof ArrayBuffer ||
@@ -3523,15 +3529,11 @@ export async function installCommand(
 		const bytes = await bytesOf(source);
 		const filename =
 			opts.filename ?? (source instanceof File ? source.name : undefined);
-		return {
-			command: {
-				op: 'install',
-				bytes,
-				...(filename ? { filename } : {}),
-				...common,
-			},
-			transfer: [bytes],
-		};
+		const command: ExtensionCommand = { op: 'install', bytes };
+		if (filename) command.filename = filename;
+		if (opts.enabled !== undefined) command.enabled = opts.enabled;
+		if (opts.policy) command.policy = true;
+		return { command, transfer: [bytes] };
 	}
 	const files: Record<string, ArrayBuffer> = Object.create(null);
 	let folder: string | undefined;
@@ -3562,14 +3564,13 @@ export async function installCommand(
 			'bad-source',
 			"install() takes a .crx or .zip (bytes, Blob or File), a Web Store id or URL, or an unpacked extension's files.",
 		);
+	const command: ExtensionCommand = { op: 'install', files };
+	if (opts.filename) command.filename = opts.filename;
+	if (folder) command.path = folder;
+	if (opts.enabled !== undefined) command.enabled = opts.enabled;
+	if (opts.policy) command.policy = true;
 	return {
-		command: {
-			op: 'install',
-			files,
-			...(opts.filename ? { filename: opts.filename } : {}),
-			...(folder ? { path: folder } : {}),
-			...common,
-		},
+		command,
 		transfer: Object.values(files),
 	};
 }
@@ -3940,11 +3941,11 @@ export class Extensions {
 
 	/** clear its errors, or those of the ids given */
 	async clearErrors(id: string, ids?: number[]): Promise<void> {
-		await this.#backend.command({
-			op: 'clearErrors',
-			id,
-			...(ids ? { ids: [...ids] } : {}),
-		});
+		await this.#backend.command(
+			ids
+				? { op: 'clearErrors', id, ids: ids.slice() }
+				: { op: 'clearErrors', id },
+		);
 	}
 
 	/** Collect errors on or off (off for a packed extension, on for an unpacked one until set) */
