@@ -154,27 +154,22 @@ function encodeAsciiOrUtf8(text: string): Uint8Array<ArrayBuffer> {
 }
 const PRF_PREFIX = encoder.encode('WebAuthn PRF\0');
 
-const B64_URL_RE = /[+/]|=+$/g;
-const toB64UrlChar = (match: string): string =>
-	match === '+' ? '-' : match === '/' ? '_' : '';
-
-const B64_STD_RE = /[-_]/g;
-const toB64StdChar = (match: string): string => (match === '-' ? '+' : '/');
-
 export function toBase64URL(value: ArrayBuffer | Uint8Array): string {
-	const b64 = encodeBase64(bytes(value));
-	return b64.indexOf('+') === -1 &&
-		b64.indexOf('/') === -1 &&
-		b64.indexOf('=') === -1
-		? b64
-		: b64.replace(B64_URL_RE, toB64UrlChar);
+	let b64 = encodeBase64(bytes(value));
+	let end = b64.length;
+	while (end > 0 && b64.charCodeAt(end - 1) === 61) end--;
+	if (end !== b64.length) b64 = b64.slice(0, end);
+	if (b64.indexOf('+') !== -1) b64 = b64.replaceAll('+', '-');
+	if (b64.indexOf('/') !== -1) b64 = b64.replaceAll('/', '_');
+	return b64;
 }
 
 function fromBase64URL(text: string): Uint8Array {
-	const normalized =
-		text.indexOf('-') === -1 && text.indexOf('_') === -1
-			? text
-			: text.replace(B64_STD_RE, toB64StdChar);
+	let normalized = text;
+	if (normalized.indexOf('-') !== -1)
+		normalized = normalized.replaceAll('-', '+');
+	if (normalized.indexOf('_') !== -1)
+		normalized = normalized.replaceAll('_', '/');
 	return decodeBase64(normalized);
 }
 
