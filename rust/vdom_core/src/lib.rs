@@ -22456,6 +22456,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4160_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4160_4160;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><article><header><h3>w4160</h3></header><template shadowrootmode=\"closed\" shadowrootdelegatesfocus><slot name=\"s4160\"></slot></template></article></main>",
+			"<span data-m4160=\"&#xD83D;&#xDE0A;&#xFC00;&amp;&lt;&gt;&quot;&apos;\" data-n4160=\"\u{05a0}\u{2b30}\u{1f618}\">4160</span>",
+			"<form action=\"/w4160\" enctype=\"multipart/form-data\"><input type=\"file\" accept=\"image/*\" multiple/></form>",
+			"<svg><g stroke-dasharray=\"4 2\"><circle cx=\"12\" cy=\"12\" r=\"9\" fill=\"none\" stroke=\"teal\"/></g></svg>",
+			"<script>const r4160=\"</script><textarea></textarea>\";</script><style>form{content:\"</style>\"}</style>",
+			"<object data=\"//cdn4160.example/o\" type=\"text/plain\">fb</object><title>t4160</title>",
+			"<input type=\"file\" accept=\"open&#x4160",
+			"</object",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
