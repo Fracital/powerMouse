@@ -22296,6 +22296,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4130_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4130_4130;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><aside><nav><section><h3>w4130</h3></section><template shadowrootmode=\"open\"><slot name=\"s4130\"></slot></template></nav></aside></article>",
+			"<span data-m4130=\"&#xD83D;&#xDE04;&#xF700;&amp;&lt;&gt;&quot;&apos;\" data-n4130=\"\u{0550}\u{2ae0}\u{1f527}\">4130</span>",
+			"<search><form role=\"search\"><input type=\"search\" enterkeyhint=\"search\" placeholder=\"find\"/></form></search>",
+			"<svg><defs><marker id=\"mk4130\" markerWidth=\"8\" markerHeight=\"8\"><path d=\"M0 0 L8 4 L0 8 Z\"/></marker></defs></svg>",
+			"<script>const r4130=\"</script><textarea></textarea>\";</script><style>search{content:\"</style>\"}</style>",
+			"<iframe srcdoc=\"<p>w4130</p>\" allow=\"fullscreen\"></iframe><title>t4130</title>",
+			"<input type=\"search\" placeholder=\"open&#x4130",
+			"</marker",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
