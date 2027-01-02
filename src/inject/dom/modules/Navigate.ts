@@ -1,5 +1,4 @@
 import { SITE_RUNS } from '../../../config';
-import { fastCanonicalOrigin } from '../../../urlShape';
 import {
 	ACTIVATED,
 	CLIENT_ID,
@@ -12,6 +11,7 @@ import {
 	TAB_LOAD,
 	type TabLoad,
 } from '../../../transport/messages';
+import { fastCanonicalOrigin } from '../../../urlShape';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
 import { activationState, markActivation, noteInput } from '../activation';
@@ -371,9 +371,9 @@ export default class NavigateModule extends Module<DocumentClient> {
 			let touch: string | null = null;
 			for (const link of links) {
 				const attrRel = link.getAttribute('rel') ?? '';
+				if (attrRel.length < 4) continue;
 				let isIcon = false;
 				switch (attrRel) {
-					case '':
 					case 'stylesheet':
 					case 'preload':
 					case 'preconnect':
@@ -584,10 +584,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 						if (!(seen & SEEN_DECLARED)) {
 							const target = Reflect.apply(recordTarget, record, []);
 							const parent = Reflect.apply(parentNode, target, []);
-							if (
-								parent &&
-								DECLARED.test(Reflect.apply(nodeName, parent, []))
-							)
+							if (parent && DECLARED.test(Reflect.apply(nodeName, parent, [])))
 								seen |= SEEN_DECLARED;
 						}
 					} else {
@@ -605,11 +602,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 								record,
 								[],
 							);
-							const addedLength: number = Reflect.apply(
-								listLength,
-								added,
-								[],
-							);
+							const addedLength: number = Reflect.apply(listLength, added, []);
 							for (let i = 0; i < addedLength; i++) {
 								const node = added[i];
 								if (Reflect.apply(nodeType, node, []) !== 1) continue;
@@ -633,10 +626,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 							);
 							for (let i = 0; i < removedLength; i++) {
 								const node = removed[i];
-								if (
-									Reflect.apply(nodeType, node, []) === 1 &&
-									declares(node)
-								) {
+								if (Reflect.apply(nodeType, node, []) === 1 && declares(node)) {
 									seen |= SEEN_DECLARED;
 									break;
 								}

@@ -1266,10 +1266,7 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				const rawSrc = element.getAttribute('src');
 				if (rawSrc !== null && rawSrc !== '' && shouldRewriteScript(element)) {
 					element.setAttributeOG('src', rawSrc);
-					const url = moduleClient.encodingParse(
-						rawSrc,
-						moduleClient.baseHref,
-					);
+					const url = moduleClient.encodingParse(rawSrc, moduleClient.baseHref);
 					// the page's own script-src refuses this external script: it
 					// does not load, the browser fires 'error', and the inject
 					// reports it (src/csp.ts). A script the page inserts through the
@@ -1453,7 +1450,11 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 								resource.url,
 							),
 						);
-					else if (hasRelToken(relAttr.toLowerCase(), 'modulepreload'))
+					else if (
+						relAttr.length >= 13 &&
+						(relAttr === 'modulepreload' ||
+							hasRelToken(relAttr.toLowerCase(), 'modulepreload'))
+					)
 						placeLoad(
 							element,
 							'href',
@@ -2348,21 +2349,18 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					}),
 					// `el.style = text` is a write of its cssText
 					set: descriptor.set
-						? proxyModule.wrapFunction(
-								descriptor.set,
-								(target, that, args) => {
-									const declaration = Reflect.apply(get, that, []);
-									if (!declaration || typeof declaration !== 'object')
-										return Reflect.apply(target, that, args);
-									owners.set(declaration, that as Element);
-									// the browser forwards the write to cssText's setter,
-									// which routes it too: written past it, routed once
-									Reflect.apply(cssTextSet, declaration, [
-										rewriteCssText(args[0]),
-									]);
-									afterWrite(declaration);
-								},
-							)
+						? proxyModule.wrapFunction(descriptor.set, (target, that, args) => {
+								const declaration = Reflect.apply(get, that, []);
+								if (!declaration || typeof declaration !== 'object')
+									return Reflect.apply(target, that, args);
+								owners.set(declaration, that as Element);
+								// the browser forwards the write to cssText's setter,
+								// which routes it too: written past it, routed once
+								Reflect.apply(cssTextSet, declaration, [
+									rewriteCssText(args[0]),
+								]);
+								afterWrite(declaration);
+							})
 						: undefined,
 				});
 			}
