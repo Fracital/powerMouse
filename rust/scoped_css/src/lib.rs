@@ -44840,4 +44840,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave6423_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x6423_6423;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".w6423-a:is(.h, .i):where(:not([hidden])) { margin: calc(100svi - var(--g6423, 8rem)); }",
+            "@media (inverted-colors: none) { .w6423-b { background: url(\"https://example.test/6423.svg\"); } }",
+            "@keyframes k6423 { from { opacity: 0.2; } to { opacity: 0.8; } }",
+            "@supports (overscroll-behavior: none) { .w6423-c::cue { content: \"\\00E3 \\26D4\"; } }",
+            ".bad\\:3[title=\"</style>\" i][data-o= { padding: var(--p, calc(127vw + 1rem)); }",
+            "/* unclosed </style> .skip { display: flow-root; }",
+            ".eof[data-u=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w6423-{i} {{ padding: calc(var(--p, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w6423-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
