@@ -7556,13 +7556,21 @@ function lookupRawFromNode(
 		if (val !== undefined) {
 			const trimmed = val.trim();
 			const len = trimmed.length;
-			if (len === 7 || len === 5) {
-				const lower = trimmed.toLowerCase();
-				if (lower === 'inherit') {
+			if (len === 7) {
+				if (
+					trimmed === 'inherit' ||
+					((trimmed.charCodeAt(0) | 32) === 105 &&
+						trimmed.toLowerCase() === 'inherit')
+				) {
 					cur = cur.parent;
 					continue;
 				}
-				if (lower === 'unset') {
+			} else if (len === 5) {
+				if (
+					trimmed === 'unset' ||
+					((trimmed.charCodeAt(0) | 32) === 117 &&
+						trimmed.toLowerCase() === 'unset')
+				) {
 					if (!inheritable) {
 						if (key === 'display') return 'inline';
 						return Object.prototype.hasOwnProperty.call(CSS_INITIAL_VALUES, key)
@@ -9258,16 +9266,25 @@ export class ScopedStyleEngine {
 					})
 				: rawLh;
 			const trimmed = resolvedRaw.trim();
-			const lower = trimmed.toLowerCase();
-			if (
-				!lower ||
-				lower === 'normal' ||
-				lower === 'initial' ||
-				lower === 'unset' ||
-				lower === 'revert'
-			) {
+			const trimLen = trimmed.length;
+			if (trimLen === 0) {
 				return 'normal';
 			}
+			if (trimLen >= 5 && trimLen <= 7) {
+				const fc = trimmed.charCodeAt(0) | 32;
+				if (fc === 110 || fc === 105 || fc === 117 || fc === 114) {
+					const kw = trimmed.toLowerCase();
+					if (
+						kw === 'normal' ||
+						kw === 'initial' ||
+						kw === 'unset' ||
+						kw === 'revert'
+					) {
+						return 'normal';
+					}
+				}
+			}
+			const lower = trimmed.toLowerCase();
 			const { rootPx, selfPx, byNode } = ensureFontSizes();
 			// Unitless number inherits as a multiplier and resolves against this
 			// element's own computed font-size.

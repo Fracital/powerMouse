@@ -2353,24 +2353,32 @@ function parseMultipartFormData(
 		let name: string | null = null;
 		let filename: string | null = null;
 		let partContentType = 'text/plain';
-		for (const line of headerBlock.split('\r\n')) {
-			const colon = line.indexOf(':');
-			if (colon === -1) continue;
+		let linePos = 0;
+		const headerLen = headerBlock.length;
+		while (linePos <= headerLen) {
+			const nextCrLf = headerBlock.indexOf('\r\n', linePos);
+			const lineEnd = nextCrLf === -1 ? headerLen : nextCrLf;
+			const colon = headerBlock.indexOf(':', linePos);
+			const validColon = colon !== -1 && colon < lineEnd;
+			const line = validColon ? headerBlock.slice(linePos, lineEnd) : '';
+			const relColon = validColon ? colon - linePos : -1;
+			linePos = nextCrLf === -1 ? headerLen + 1 : nextCrLf + 2;
+			if (!validColon) continue;
 			let hName: string;
-			if (colon === 19) {
+			if (relColon === 19) {
 				const rawName = line.slice(0, 19);
 				hName =
 					rawName === 'content-disposition'
 						? rawName
 						: rawName.toLowerCase();
-			} else if (colon === 12) {
+			} else if (relColon === 12) {
 				const rawName = line.slice(0, 12);
 				hName =
 					rawName === 'content-type' ? rawName : rawName.toLowerCase();
 			} else {
-				hName = line.slice(0, colon).trim().toLowerCase();
+				hName = line.slice(0, relColon).trim().toLowerCase();
 			}
-			const hVal = line.slice(colon + 1).trim();
+			const hVal = line.slice(relColon + 1).trim();
 			if (hName === 'content-disposition') {
 				const nameMatch = MP_NAME_RE.exec(hVal);
 				if (nameMatch) name = nameMatch[1];

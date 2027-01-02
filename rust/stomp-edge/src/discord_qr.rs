@@ -234,7 +234,10 @@ pub fn pre_dial_discord_qr(
         .map_err(|e| format!("rsa oaep decrypt failed: {e}"))?;
     let digest = Sha256::digest(&decrypted);
     let proof = B64_URL.encode(digest);
-    let proof_msg = format!("{{\"op\":\"nonce_proof\",\"proof\":\"{proof}\"}}");
+    let mut proof_msg = String::with_capacity(32 + proof.len());
+    proof_msg.push_str("{\"op\":\"nonce_proof\",\"proof\":\"");
+    proof_msg.push_str(&proof);
+    proof_msg.push_str("\"}");
     conn.send_text(&proof_msg)?;
 
     // 4. Read pending_remote_init -> fingerprint
@@ -247,13 +250,33 @@ pub fn pre_dial_discord_qr(
         .filter(|s| !s.is_empty() && s.len() <= 80)
         .ok_or_else(|| "missing fingerprint".to_owned())?;
 
-    let ra_url = format!("https://discord.com/ra/{fingerprint}");
+    let mut ra_url = String::with_capacity(23 + fingerprint.len());
+    ra_url.push_str("https://discord.com/ra/");
+    ra_url.push_str(&fingerprint);
     let qr_svg =
         encode_qr_svg(&ra_url).ok_or_else(|| "failed to encode QR version 5-L".to_owned())?;
 
-    let preauth_frame = format!(
-        "{{\"op\":\"pending_remote_init\",\"fingerprint\":\"{fingerprint}\",\"heartbeat_interval\":{heartbeat_ms},\"stomp_preauth\":true}}"
-    );
+    let mut preauth_frame = String::with_capacity(112 + fingerprint.len());
+    preauth_frame.push_str("{\"op\":\"pending_remote_init\",\"fingerprint\":\"");
+    preauth_frame.push_str(&fingerprint);
+    preauth_frame.push_str("\",\"heartbeat_interval\":");
+    {
+        let mut n = heartbeat_ms;
+        if n == 0 {
+            preauth_frame.push('0');
+        } else {
+            let mut buf = [0u8; 20];
+            let mut pos = 20usize;
+            while n > 0 {
+                pos -= 1;
+                buf[pos] = b'0' + (n % 10) as u8;
+                n /= 10;
+            }
+            // SAFETY: buf[pos..20] contains only ASCII digits.
+            preauth_frame.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
+        }
+    }
+    preauth_frame.push_str(",\"stomp_preauth\":true}");
     let seeded = vec![WsFrame {
         opcode: WS_OP_TEXT,
         payload: preauth_frame.into_bytes(),

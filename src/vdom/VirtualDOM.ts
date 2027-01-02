@@ -15526,7 +15526,6 @@ function decodeEntities(text: string, isAttr = false): string {
 	return lastCopy < len ? out + text.slice(lastCopy) : out;
 }
 
-const ESCAPE_ATTR_NEEDS_RE = /[&"<>\u00a0]/;
 
 function escapeText(text: string): string {
 	if (
@@ -15555,7 +15554,15 @@ function escapeText(text: string): string {
 }
 
 function escapeAttr(value: string): string {
-	if (!ESCAPE_ATTR_NEEDS_RE.test(value)) return value;
+	if (
+		!value.includes('&') &&
+		!value.includes('"') &&
+		!value.includes('<') &&
+		!value.includes('>') &&
+		!value.includes('\u00a0')
+	) {
+		return value;
+	}
 	const len = value.length;
 	let out = '';
 	let last = 0;

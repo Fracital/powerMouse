@@ -554,7 +554,10 @@ pub fn compile_into_jit_with_opts(
 			.get(imp.type_idx as usize)
 			.ok_or_else(|| format!("import {}::{} bad type idx {}", imp.module, imp.name, imp.type_idx))?;
 		let sig = build_signature(&jit, ft);
-		let sym = format!("{}::{}", imp.module, imp.name);
+		let mut sym = String::with_capacity(imp.module.len() + 2 + imp.name.len());
+		sym.push_str(&imp.module);
+		sym.push_str("::");
+		sym.push_str(&imp.name);
 		let id = jit
 			.declare_function(&sym, Linkage::Import, &sig)
 			.map_err(|e| format!("declare import {sym}: {e}"))?;
@@ -571,7 +574,24 @@ pub fn compile_into_jit_with_opts(
 			.get(type_idx as usize)
 			.ok_or_else(|| format!("func {i} bad type idx {type_idx}"))?;
 		let sig = build_signature(&jit, ft);
-		let sym = format!("wasm_fn_{i}");
+		let mut sym = String::with_capacity(16);
+		sym.push_str("wasm_fn_");
+		{
+			let mut n = i;
+			if n == 0 {
+				sym.push('0');
+			} else {
+				let mut buf = [0u8; 20];
+				let mut pos = 20usize;
+				while n > 0 {
+					pos -= 1;
+					buf[pos] = b'0' + (n % 10) as u8;
+					n /= 10;
+				}
+				// SAFETY: buf[pos..20] contains only ASCII digits.
+				sym.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
+			}
+		}
 		let id = jit
 			.declare_function(&sym, Linkage::Local, &sig)
 			.map_err(|e| format!("declare {sym}: {e}"))?;
@@ -933,7 +953,10 @@ pub fn compile_single_lazy_func_bounded(
 			.get(imp.type_idx as usize)
 			.ok_or_else(|| format!("import {}::{} bad type idx {}", imp.module, imp.name, imp.type_idx))?;
 		let sig = build_signature(&jit, ft);
-		let sym = format!("{}::{}", imp.module, imp.name);
+		let mut sym = String::with_capacity(imp.module.len() + 2 + imp.name.len());
+		sym.push_str(&imp.module);
+		sym.push_str("::");
+		sym.push_str(&imp.name);
 		let id = jit
 			.declare_function(&sym, Linkage::Import, &sig)
 			.map_err(|e| format!("declare import {sym}: {e}"))?;

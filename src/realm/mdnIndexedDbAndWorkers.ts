@@ -19,6 +19,59 @@ import { StompRealm, type StompRealmOptions } from './StompRealm';
 // Shared helpers: DOMException, cloning, origin normalization, EventTarget
 // ---------------------------------------------------------------------------
 
+function isVaryWs(code: number): boolean {
+	return (
+		code === 32 ||
+		code === 9 ||
+		code === 10 ||
+		code === 13 ||
+		code === 12 ||
+		code === 11
+	);
+}
+
+function hasVaryStar(vary: string): boolean {
+	const len = vary.length;
+	let pos = 0;
+	while (pos < len) {
+		const star = vary.indexOf('*', pos);
+		if (star === -1) return false;
+		let l = star - 1;
+		while (l >= 0) {
+			const c = vary.charCodeAt(l);
+			if (isVaryWs(c)) {
+				l--;
+				continue;
+			}
+			if (c > 127 && /\s/.test(vary[l])) {
+				l--;
+				continue;
+			}
+			break;
+		}
+		if (l < 0 || vary.charCodeAt(l) === 44) {
+			let r = star + 1;
+			while (r < len) {
+				const c = vary.charCodeAt(r);
+				if (isVaryWs(c)) {
+					r++;
+					continue;
+				}
+				if (c > 127 && /\s/.test(vary[r])) {
+					r++;
+					continue;
+				}
+				break;
+			}
+			if (r >= len || vary.charCodeAt(r) === 44) {
+				return true;
+			}
+		}
+		pos = star + 1;
+	}
+	return false;
+}
+
 const IDB_HEX_LUT = Array.from({ length: 256 }, (_, i) =>
 	i.toString(16).padStart(2, '0'),
 );
@@ -2873,55 +2926,8 @@ export class VirtualCache {
 			throw new TypeError('Cache.put does not support 206 Partial Content.');
 		}
 		const vary = response.headers.get('vary');
-		if (vary && vary.indexOf('*') !== -1) {
-			const len = vary.length;
-			let pos = 0;
-			while (pos < len) {
-				let star = vary.indexOf('*', pos);
-				if (star === -1) break;
-				let l = star - 1;
-				while (l >= 0) {
-					const c = vary.charCodeAt(l);
-					if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
-						l--;
-						continue;
-					}
-					if (c > 127) {
-						if (vary.split(',').some((token) => token.trim() === '*')) {
-							throw new TypeError('Cache.put does not support Vary: * responses.');
-						}
-						l = -1;
-						star = len;
-						break;
-					}
-					break;
-				}
-				if (star >= len) break;
-				if (l < 0 || vary.charCodeAt(l) === 44) {
-					let r = star + 1;
-					while (r < len) {
-						const c = vary.charCodeAt(r);
-						if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
-							r++;
-							continue;
-						}
-						if (c > 127) {
-							if (vary.split(',').some((token) => token.trim() === '*')) {
-								throw new TypeError('Cache.put does not support Vary: * responses.');
-							}
-							r = len;
-							star = len;
-							break;
-						}
-						break;
-					}
-					if (star >= len) break;
-					if (r >= len || vary.charCodeAt(r) === 44) {
-						throw new TypeError('Cache.put does not support Vary: * responses.');
-					}
-				}
-				pos = star + 1;
-			}
+		if (vary && hasVaryStar(vary)) {
+			throw new TypeError('Cache.put does not support Vary: * responses.');
 		}
 		const clonedResponse = response.clone();
 		const idx = this.#entries.findIndex(
