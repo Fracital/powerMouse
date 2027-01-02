@@ -115,10 +115,8 @@ export type Specificity = [number, number, number];
 const MAX_CACHE_SIZE = 2048;
 let selectorCache: Map<string, ComplexSelector[]> | null = null;
 
-const NTH_AN_B_RE = /^([+-]?\d+)?n([+-]\d+)?$/;
-const NTH_OFFSET_RE = /^[+-]\d+$/;
+const NTH_FALLBACK_RE = /^([+-]?\d*)n(?:[ \t\r\n\f]*([+-])[ \t\r\n\f]*(\d+))?$/;
 const NTH_INT_RE = /^[+-]?\d+$/;
-const WS_GLOBAL_RE = /\s+/g;
 const HAS_WS_RE = /[\t\n\f\r ]/;
 
 function isIdentStartCode(code: number): boolean {
@@ -830,8 +828,6 @@ class SelectorParser {
 	}
 }
 
-const WS_TEST_RE = /\s/;
-
 export function parseNthExpr(raw: string): NthExpr {
 	if (raw === 'odd') return { a: 2, b: 1 };
 	if (raw === 'even') return { a: 2, b: 0 };
@@ -931,37 +927,23 @@ export function parseNthExpr(raw: string): NthExpr {
 			}
 		}
 	}
-	const s = (
-		WS_TEST_RE.test(raw) ? raw.replace(WS_GLOBAL_RE, '') : raw
-	).toLowerCase();
+	const s = raw.slice(p, e).toLowerCase();
 	if (s === 'odd') return { a: 2, b: 1 };
 	if (s === 'even') return { a: 2, b: 0 };
 
-	const match = NTH_AN_B_RE.exec(s);
-	if (match) {
-		let a: number;
-		if (match[1] === undefined) {
-			a = 1;
-		} else {
-			a = Number.parseInt(match[1], 10);
-		}
-		const b = match[2] ? Number.parseInt(match[2], 10) : 0;
+	const nthMatch = NTH_FALLBACK_RE.exec(s);
+	if (nthMatch) {
+		const aStr = nthMatch[1];
+		const a =
+			aStr === '' || aStr === '+'
+				? 1
+				: aStr === '-'
+					? -1
+					: Number.parseInt(aStr, 10);
+		const b = nthMatch[2]
+			? Number.parseInt(nthMatch[2] + nthMatch[3], 10)
+			: 0;
 		return { a, b };
-	}
-
-	if (s.startsWith('-n')) {
-		const rest = s.slice(2);
-		if (!rest) return { a: -1, b: 0 };
-		if (NTH_OFFSET_RE.test(rest)) {
-			return { a: -1, b: Number.parseInt(rest, 10) };
-		}
-	}
-	if (s.startsWith('+n')) {
-		const rest = s.slice(2);
-		if (!rest) return { a: 1, b: 0 };
-		if (NTH_OFFSET_RE.test(rest)) {
-			return { a: 1, b: Number.parseInt(rest, 10) };
-		}
 	}
 
 	if (NTH_INT_RE.test(s)) {

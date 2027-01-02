@@ -57,11 +57,11 @@ import {
 	isObfuscatedNameTag,
 	isSafeFramePayload,
 	JS_MIME_TYPES,
-	LIST_IDREF_ATTRS,
+	isListIdrefAttr,
 	resolveMaybe,
 	shortSafeFrameToken,
-	SINGLE_IDREF_ATTRS,
-	SVG_URL_ATTRS,
+	isSingleIdrefAttr,
+	isSvgUrlAttr,
 	transformSvgUrlAttr,
 } from './attrs';
 import {
@@ -1453,10 +1453,10 @@ class DirectLoaderImpl implements DirectLoader {
 				if (!key) return attrFull;
 				const val = unescapeAttrVal(rawVal);
 				const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
-				if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
+				if (lower === 'id' || isSingleIdrefAttr(lower)) {
 					return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
 				}
-				if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
+				if (lower === 'class' || isListIdrefAttr(lower)) {
 					return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
 				}
 				if (
@@ -1814,14 +1814,14 @@ class DirectLoaderImpl implements DirectLoader {
 							if (
 								lower === 'id' ||
 								lower === 'slot' ||
-								SINGLE_IDREF_ATTRS.has(lower)
+								isSingleIdrefAttr(lower)
 							) {
 								return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
 							}
 							if (
 								lower === 'class' ||
 								lower === 'part' ||
-								LIST_IDREF_ATTRS.has(lower)
+								isListIdrefAttr(lower)
 							) {
 								return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
 							}
@@ -1834,7 +1834,7 @@ class DirectLoaderImpl implements DirectLoader {
 							) {
 								return ` ${name}=${q}#${obfuscateId(val.slice(1), key)}${q}`;
 							}
-							if (SVG_URL_ATTRS.has(lower) && val.includes('#')) {
+							if (isSvgUrlAttr(lower) && val.includes('#')) {
 								return ` ${name}=${q}${transformSvgUrlAttr(val, key, true)}${q}`;
 							}
 							if (

@@ -502,29 +502,34 @@ function payloadsOf(media: Media): Payloads {
 }
 
 /** the attributes of a media section that `shaped` and the renderer write by rule */
-const SHAPED = new Set([
-	'ice-ufrag',
-	'ice-pwd',
-	'ice-options',
-	'fingerprint',
-	'setup',
-	'mid',
-	'candidate',
-	'end-of-candidates',
-	'rtcp',
-	'extmap',
-	'sendrecv',
-	'sendonly',
-	'recvonly',
-	'inactive',
-	'msid',
-	'rtcp-mux',
-	'rtpmap',
-	'rtcp-fb',
-	'fmtp',
-	'ssrc',
-	'ssrc-group',
-]);
+function isShapedAttr(name: string): boolean {
+	switch (name) {
+		case 'ice-ufrag':
+		case 'ice-pwd':
+		case 'ice-options':
+		case 'fingerprint':
+		case 'setup':
+		case 'mid':
+		case 'candidate':
+		case 'end-of-candidates':
+		case 'rtcp':
+		case 'extmap':
+		case 'sendrecv':
+		case 'sendonly':
+		case 'recvonly':
+		case 'inactive':
+		case 'msid':
+		case 'rtcp-mux':
+		case 'rtpmap':
+		case 'rtcp-fb':
+		case 'fmtp':
+		case 'ssrc':
+		case 'ssrc-group':
+			return true;
+		default:
+			return false;
+	}
+}
 
 /**
  * The template's payload for a payload of the stack's: the same number
@@ -783,7 +788,7 @@ function shaped(
 			lines.push(`a=msid:${stream} ${sender.track}`);
 	lines.push('a=rtcp-mux');
 	for (const [name, value] of model.attributes) {
-		if (SHAPED.has(name)) continue;
+		if (isShapedAttr(name)) continue;
 		if (
 			offered &&
 			!offered.attributes.some(([key, said]) => key === name && said === value)
