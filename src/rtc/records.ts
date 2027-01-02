@@ -344,7 +344,7 @@ export function decodeMediaData(bytes: Uint8Array): Frame & { codec: string } {
 		};
 		at += 7 + 4 * deps.length;
 	}
-	return {
+	const frame: Frame & { codec: string } = {
 		media: bytes[0],
 		pt: bytes[1],
 		codec: CODECS[bytes[2]] ?? '',
@@ -358,8 +358,9 @@ export function decodeMediaData(bytes: Uint8Array): Frame & { codec: string } {
 		width: readU16(bytes, 21 + ridLen),
 		height: readU16(bytes, 23 + ridLen),
 		payload: bytes.subarray(at),
-		...(svc && { svc }),
 	};
+	if (svc) frame.svc = svc;
+	return frame;
 }
 
 export const text = {

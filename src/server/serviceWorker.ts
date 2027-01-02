@@ -3292,12 +3292,13 @@ async function answerLink(event: FetchEvent, scope: string): Promise<Response> {
 				: hinted === ref
 					? hint!.nested
 					: false);
-	const next = await linkStep(ref, parsed, {
+	const hop: VisitedHop & { nested: string | false } = {
 		context: state?.context ?? parsed.context,
 		nested,
 		hops: (state?.hops ?? 0) + 1,
-		...(state?.crossed && { crossed: true }),
-	});
+	};
+	if (state?.crossed) hop.crossed = true;
+	const next = await linkStep(ref, parsed, hop);
 	return new Response(null, {
 		status: 307,
 		headers: { location: ref.slots ? await onItsSlot(ref, next) : next },
@@ -3333,11 +3334,12 @@ async function linkStep(
 		`html${hop.nested ? `:nested:${ready.codec.encode(hop.nested)}` : ''}`,
 		link.url.href,
 	);
-	rememberVisitedHop(target, {
+	const remembered: VisitedHop = {
 		context: hop.context,
 		hops: hop.hops,
-		...(hop.crossed && { crossed: true }),
-	});
+	};
+	if (hop.crossed) remembered.crossed = true;
+	rememberVisitedHop(target, remembered);
 	return target;
 }
 
@@ -3572,15 +3574,13 @@ async function onItsSlot(
 	if (slot === null || slot === url.origin) return location;
 	const hop = takeVisitedHop(location);
 	if (!hop) return location;
-	const back = await onItsSlot(
-		ref,
-		await linkStep(ref, link, {
-			context: hop.context,
-			nested: hop.nested ?? false,
-			hops: hop.hops + 1,
-			...(hop.crossed && { crossed: true }),
-		}),
-	);
+	const nextHop: VisitedHop & { nested: string | false } = {
+		context: hop.context,
+		nested: hop.nested ?? false,
+		hops: hop.hops + 1,
+	};
+	if (hop.crossed) nextHop.crossed = true;
+	const back = await onItsSlot(ref, await linkStep(ref, link, nextHop));
 	const path = `${url.pathname}${url.search}`;
 	let origin: string | null = null;
 	try {

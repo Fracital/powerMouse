@@ -1299,21 +1299,16 @@ export class CalledFrame {
 							[channel.port2],
 						);
 						transferred = true;
-						heard = await until(
-							dial(
-								port,
-								{
-									routed,
-									type: how.type,
-									method: how.method ?? 'GET',
-									body: how.body ?? null,
-									referrer: sent ? on(at, sent) : '',
-									...(how.contentType && { contentType: how.contentType }),
-									...(how.policy && { policy: how.policy }),
-								},
-								attempt.signal,
-							),
-						);
+						const dialHow: Record<string, unknown> = {
+							routed,
+							type: how.type,
+							method: how.method ?? 'GET',
+							body: how.body ?? null,
+							referrer: sent ? on(at, sent) : '',
+						};
+						if (how.contentType) dialHow.contentType = how.contentType;
+						if (how.policy) dialHow.policy = how.policy;
+						heard = await until(dial(port, dialHow, attempt.signal));
 					}
 					if (!heard && at === ownOrigin()) {
 						if (

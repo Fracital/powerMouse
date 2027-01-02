@@ -183,11 +183,12 @@ export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 				if ((!title || title === last.title) && (!icon || icon === last.icon))
 					return;
 				save(
-					list.map((v) =>
-						v.id === last.id
-							? { ...v, title: title || v.title, ...(icon && { icon }) }
-							: v,
-					),
+					list.map((v) => {
+						if (v.id !== last.id) return v;
+						const next: Visit = { ...v, title: title || v.title };
+						if (icon) next.icon = icon;
+						return next;
+					}),
 				);
 				return;
 			}
@@ -195,9 +196,9 @@ export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 				id: newId(now),
 				url: entry.url,
 				title,
-				...(icon && { icon }),
 				at: now,
 			};
+			if (icon) visit.icon = icon;
 			lastByTab.set(tab, visit.id);
 			save([visit, ...list].slice(0, cap));
 		},

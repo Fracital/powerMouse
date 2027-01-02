@@ -603,13 +603,14 @@ export function calledNavigation(
 		if (kind === 'push') {
 			const removed = entries.splice(index + 1, Infinity);
 			for (let i = 0; i < removed.length; i++) gone.push(removed[i]);
-			entries.push({
+			const nextEntry: Entry = {
 				url,
 				key: uuid(),
 				id: uuid(),
 				document: ownDocument,
-				...(navState && { navState: navState.value }),
-			});
+			};
+			if (navState) nextEntry.navState = navState.value;
+			entries.push(nextEntry);
 			index++;
 			joint.index++;
 			joint.length = joint.index + 1;
@@ -628,14 +629,15 @@ export function calledNavigation(
 		} else if (kind === 'replace') {
 			const old = current();
 			gone.push(old);
-			entries[index] = {
+			const replacedEntry: Entry = {
 				url,
 				key: old.key,
 				id: uuid(),
 				document: ownDocument,
-				// (replaceState's has none, as Chrome's)
-				...(navState && { navState: navState.value }),
 			};
+			// (replaceState's has none, as Chrome's)
+			if (navState) replacedEntry.navState = navState.value;
+			entries[index] = replacedEntry;
 			state = classic;
 			client.rename(url);
 			called.moved?.('replace');

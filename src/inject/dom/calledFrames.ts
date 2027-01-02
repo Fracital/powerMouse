@@ -786,20 +786,16 @@ export function calledFrames(
 					ready = true;
 					clearTimeout(timer);
 					timer = setTimeout(() => end(null), CALL_WAIT_MS);
-					if (
-						!send(port, {
-							call: {
-								routed: want.routed,
-								type: how.type,
-								method: how.method ?? 'GET',
-								body: how.body ?? null,
-								referrer: how.referrer,
-								...(how.contentType && { contentType: how.contentType }),
-								...(how.policy && { policy: how.policy }),
-							},
-						})
-					)
-						end(null);
+					const call: Record<string, unknown> = {
+						routed: want.routed,
+						type: how.type,
+						method: how.method ?? 'GET',
+						body: how.body ?? null,
+						referrer: how.referrer,
+					};
+					if (how.contentType) call.contentType = how.contentType;
+					if (how.policy) call.policy = how.policy;
+					if (!send(port, { call })) end(null);
 					return;
 				}
 				const answer = answerOf(data);
