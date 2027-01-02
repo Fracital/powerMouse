@@ -330,7 +330,22 @@ export class VirtualCookieJar {
 			} else if (attrName === 'path' && attrVal.startsWith('/')) {
 				path = attrVal;
 			} else if (attrName === 'max-age') {
-				if (/^-?\d+$/.test(attrVal)) {
+				let isInt = attrVal.length > 0;
+				let start = 0;
+				if (isInt && attrVal.charCodeAt(0) === 45) {
+					if (attrVal.length === 1) isInt = false;
+					else start = 1;
+				}
+				if (isInt) {
+					for (let k = start; k < attrVal.length; k++) {
+						const c = attrVal.charCodeAt(k);
+						if (c < 48 || c > 57) {
+							isInt = false;
+							break;
+						}
+					}
+				}
+				if (isInt) {
 					const secs = Number(attrVal);
 					if (Number.isFinite(secs)) {
 						hasMaxAge = true;

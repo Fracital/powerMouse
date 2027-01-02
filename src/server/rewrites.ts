@@ -9344,7 +9344,17 @@ export function registerRewrites(
 	router.routes.set(new RegExp(`^/${HTTPS_ONLY_ROUTE}$`), async (request) => {
 		if (request.method !== 'POST') return new Response(null, { status: 405 });
 		const text = await request.text().catch(() => '');
-		const host = /^[0-9a-f]{32}$/.test(text) ? takeHttpsOnlyOffer(text) : null;
+		let isHex32 = text.length === 32;
+		if (isHex32) {
+			for (let i = 0; i < 32; i++) {
+				const c = text.charCodeAt(i);
+				if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) {
+					isHex32 = false;
+					break;
+				}
+			}
+		}
+		const host = isHex32 ? takeHttpsOnlyOffer(text) : null;
 		if (host) rewriter.shields?.allowHttp(host);
 		return new Response(null, {
 			status: host ? 204 : 403,
@@ -9706,7 +9716,17 @@ export function registerRewrites(
 		}
 		const inner = page.url.pathname;
 		const uuid = at ?? inner.slice(inner.lastIndexOf('/') + 1);
-		if (page.url.protocol !== 'blob:' || !/^[\da-f-]{36}$/.test(uuid))
+		let isUuid36 = uuid.length === 36;
+		if (isUuid36) {
+			for (let i = 0; i < 36; i++) {
+				const c = uuid.charCodeAt(i);
+				if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || c === 45)) {
+					isUuid36 = false;
+					break;
+				}
+			}
+		}
+		if (page.url.protocol !== 'blob:' || !isUuid36)
 			return Response.error();
 		// (a page of the proxy's own origin names it in its form, whose UUID
 		// differs: routeURL.ts setBlobOrigins)

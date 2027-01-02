@@ -799,12 +799,24 @@ function cloneArrayBuffer(
 	if (memo.has(buf)) {
 		return memo.get(buf) as ArrayBuffer;
 	}
-	const copy = buf.slice(0);
-	memo.set(buf, copy);
-	if (transferred.has(buf)) {
-		// Transfer marks the source buffer as transferred in the clone table.
+	const isTransfer = transferred.has(buf);
+	let copy: ArrayBuffer;
+	if (isTransfer) {
 		transferred.delete(buf);
+		const transferable = buf as ArrayBuffer & {
+			transfer?: (newByteLength?: number) => ArrayBuffer;
+		};
+		if (typeof transferable.transfer === 'function') {
+			copy = transferable.transfer();
+		} else if (typeof globalThis.structuredClone === 'function') {
+			copy = globalThis.structuredClone(buf, { transfer: [buf] });
+		} else {
+			copy = buf.slice(0);
+		}
+	} else {
+		copy = buf.slice(0);
 	}
+	memo.set(buf, copy);
 	return copy;
 }
 

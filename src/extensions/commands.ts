@@ -23,7 +23,11 @@ const MEDIA_KEYS = [
 	'MediaStop',
 ];
 
-const MEDIA_KEY_SET = new Set(MEDIA_KEYS);
+const isMediaKey = (key: string): boolean =>
+	key === 'MediaNextTrack' ||
+	key === 'MediaPlayPause' ||
+	key === 'MediaPrevTrack' ||
+	key === 'MediaStop';
 
 /** the keys a shortcut may end in besides A-Z and 0-9 */
 const NAMED_KEYS = [
@@ -132,7 +136,7 @@ function keyName(token: string): string | null {
 
 /** what is wrong with the parts, null when they make a shortcut */
 function problem(parts: Parts): string | null {
-	if (MEDIA_KEY_SET.has(parts.key))
+	if (isMediaKey(parts.key))
 		return parts.ctrl || parts.alt || parts.command || parts.shift
 			? SHORTCUT_ERRORS.start
 			: null;
@@ -238,7 +242,7 @@ export function shortcutOfKey(event: KeyLike): string {
 	if (!ctrl && !alt && !command) {
 		if (shift || !code) return '';
 		const mapped = CODES[code];
-		return mapped && MEDIA_KEY_SET.has(mapped) ? mapped : '';
+		return mapped && isMediaKey(mapped) ? mapped : '';
 	}
 	let key = '';
 	if (
@@ -263,7 +267,7 @@ export function shortcutOfKey(event: KeyLike): string {
 	if (!key && code) key = CODES[code] ?? '';
 	if (!key && typeof event.key === 'string' && isAsciiAlnum(event.key))
 		key = asciiUpperChar(event.key);
-	if (!key || MEDIA_KEY_SET.has(key)) return '';
+	if (!key || isMediaKey(key)) return '';
 	return formatShortcut(ctrl, alt, command, shift, key);
 }
 
