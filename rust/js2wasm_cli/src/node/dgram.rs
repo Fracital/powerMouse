@@ -110,6 +110,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			close(id);
 			Ok(JsVal::Undefined)
 		}
-		other => Err(format!("TypeError: dgram.{other} is not a function")),
+		other => Err(super::method_not_a_function("dgram", other)),
 	}
 }

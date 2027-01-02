@@ -70,6 +70,6 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				("hasSubscribers", JsVal::Bool(has)),
 			]))
 		}
-		other => Err(format!("TypeError: diagnostics_channel.{other} is not a function")),
+		other => Err(super::method_not_a_function("diagnostics_channel", other)),
 	}
 }

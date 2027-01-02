@@ -140,17 +140,23 @@ fn ebadf_err(op: &str, fd: i32) -> String {
 	msg
 }
 
+fn enoent_err(op: &str, path: &str) -> String {
+	let mut msg = String::with_capacity(45 + op.len() + path.len());
+	msg.push_str("Error: ENOENT: no such file or directory, ");
+	msg.push_str(op);
+	msg.push_str(" '");
+	msg.push_str(path);
+	msg.push('\'');
+	msg
+}
+
 pub fn rm_sync(path: &str, recursive: bool, force: bool) -> Result<(), String> {
 	let p = std::path::Path::new(path);
 	if !p.exists() {
 		if force {
 			return Ok(());
 		}
-		let mut msg = String::with_capacity(47 + path.len());
-		msg.push_str("Error: ENOENT: no such file or directory, rm '");
-		msg.push_str(path);
-		msg.push('\'');
-		return Err(msg);
+		return Err(enoent_err("rm", path));
 	}
 	if p.is_dir() {
 		if recursive {
@@ -443,7 +449,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			if exists_sync(&p) {
 				Ok(JsVal::Undefined)
 			} else {
-				Err(format!("Error: ENOENT: no such file or directory, access '{p}'"))
+				Err(enoent_err("access", &p))
 			}
 		}
 		"openSync" => {

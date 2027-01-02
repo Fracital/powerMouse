@@ -105,13 +105,36 @@ pub fn create_script(code: &str, filename: &str) -> u64 {
 	id
 }
 
+fn push_u64_dec(out: &mut String, mut v: u64) {
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut i = 20usize;
+	while v > 0 {
+		i -= 1;
+		buf[i] = b'0' + (v % 10) as u8;
+		v /= 10;
+	}
+	// SAFETY: buf[i..20] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..20]) });
+}
+
+fn invalid_script_handle(script_id: u64) -> String {
+	let mut msg = String::with_capacity(56);
+	msg.push_str("TypeError: invalid vm.Script handle ");
+	push_u64_dec(&mut msg, script_id);
+	msg
+}
+
 pub fn script_run_in_context(script_id: u64, ctx_id: u64) -> Result<JsVal, String> {
 	let (code, filename) = {
 		let s = store().lock().unwrap();
 		let sc = s
 			.scripts
 			.get(&script_id)
-			.ok_or_else(|| format!("TypeError: invalid vm.Script handle {script_id}"))?;
+			.ok_or_else(|| invalid_script_handle(script_id))?;
 		(sc.code.clone(), sc.filename.clone())
 	};
 	run_in_context(&code, ctx_id, &filename)
@@ -126,7 +149,7 @@ pub fn script_run_in_new_context(
 		let sc = s
 			.scripts
 			.get(&script_id)
-			.ok_or_else(|| format!("TypeError: invalid vm.Script handle {script_id}"))?;
+			.ok_or_else(|| invalid_script_handle(script_id))?;
 		(sc.code.clone(), sc.filename.clone())
 	};
 	run_in_new_context(&code, sandbox, &filename)
@@ -138,7 +161,7 @@ pub fn script_create_cached_data(script_id: u64) -> Result<Vec<u8>, String> {
 		let sc = s
 			.scripts
 			.get(&script_id)
-			.ok_or_else(|| format!("TypeError: invalid vm.Script handle {script_id}"))?;
+			.ok_or_else(|| invalid_script_handle(script_id))?;
 		(sc.code.clone(), sc.filename.clone())
 	};
 	let compiled = js2wasm::compile_js_to_wasm(&code, &filename)?;
@@ -308,7 +331,13 @@ pub fn run_in_context(code: &str, ctx_id: u64, filename: &str) -> Result<JsVal, 
 		s.contexts
 			.get(&ctx_id)
 			.map(|c| c.globals.clone())
-			.ok_or_else(|| format!("TypeError: The \"contextifiedObject\" argument must be an vm.Context ({ctx_id})"))?
+			.ok_or_else(|| {
+				let mut msg = String::with_capacity(89);
+				msg.push_str("TypeError: The \"contextifiedObject\" argument must be an vm.Context (");
+				push_u64_dec(&mut msg, ctx_id);
+				msg.push(')');
+				msg
+			})?
 	};
 	let mut session = Session::create();
 	for (k, v) in initial {
