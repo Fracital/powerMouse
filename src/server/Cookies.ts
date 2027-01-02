@@ -841,38 +841,46 @@ function capCookieList(
 		upper += (c.name.length + c.value.length + (c.name === '' ? 0 : 1)) * 3;
 	}
 	if (upper <= maxBytes) return cookies;
-	const encoded = cookies.map(serializeCookieBytes);
-	let total = 0;
-	for (let i = 0; i < encoded.length; i++) {
-		total += (i > 0 ? 2 : 0) + encoded[i].length;
+	const lens = new Int32Array(count);
+	let total = (count - 1) * 2;
+	for (let i = 0; i < count; i++) {
+		const c = cookies[i];
+		const partLen =
+			c.bytes || (!pastASCII(c.name) && !pastASCII(c.value))
+				? c.name.length + c.value.length + (c.name === '' ? 0 : 1)
+				: utf8ByteLength(c.name) +
+					utf8ByteLength(c.value) +
+					(c.name === '' ? 0 : 1);
+		lens[i] = partLen;
+		total += partLen;
 	}
 	if (total <= maxBytes) return cookies;
 
-	const ranked = cookies.map((cookie, index) => ({
-		cookie,
-		index,
-		len: encoded[index].length,
-	}));
-	ranked.sort(
-		(a, b) =>
-			b.cookie.path.length - a.cookie.path.length ||
-			b.cookie.domain.length - a.cookie.domain.length ||
-			b.cookie.created - a.cookie.created,
-	);
-	const keep = new Uint8Array(cookies.length);
+	const order = new Array<number>(count);
+	for (let i = 0; i < count; i++) order[i] = i;
+	order.sort((ai, bi) => {
+		const a = cookies[ai];
+		const b = cookies[bi];
+		return (
+			b.path.length - a.path.length ||
+			b.domain.length - a.domain.length ||
+			b.created - a.created
+		);
+	});
+	const keep = new Uint8Array(count);
 	let keepCount = 0;
 	let used = 0;
-	for (let i = 0; i < ranked.length; i++) {
-		const entry = ranked[i];
-		const extra = (keepCount > 0 ? 2 : 0) + entry.len;
+	for (let i = 0; i < count; i++) {
+		const idx = order[i];
+		const extra = (keepCount > 0 ? 2 : 0) + lens[idx];
 		if (used + extra > maxBytes) continue;
-		keep[entry.index] = 1;
+		keep[idx] = 1;
 		keepCount++;
 		used += extra;
 	}
 	const kept: JarCookie[] = new Array(keepCount);
 	let w = 0;
-	for (let i = 0; i < cookies.length; i++) {
+	for (let i = 0; i < count; i++) {
 		if (keep[i]) kept[w++] = cookies[i];
 	}
 	return kept;
