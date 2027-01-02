@@ -179,8 +179,21 @@ const CACHE_CONTROL_CACHE_MAX = 128;
 const CACHE_CONTROL_CACHE_KEY_MAX = 256;
 
 function splitCacheControl(value: string): string[] {
-	if (value.indexOf('"') === -1)
-		return value.indexOf(',') === -1 ? [value] : value.split(',');
+	if (value.indexOf('"') === -1) {
+		const first = value.indexOf(',');
+		if (first === -1) return [value];
+		const out: string[] = [value.slice(0, first)];
+		let start = first + 1;
+		for (;;) {
+			const next = value.indexOf(',', start);
+			if (next === -1) {
+				out.push(value.slice(start));
+				return out;
+			}
+			out.push(value.slice(start, next));
+			start = next + 1;
+		}
+	}
 	const parts: string[] = [];
 	let start = 0;
 	let inQuotes = false;
@@ -1347,9 +1360,7 @@ export class HttpCache {
 			const cache = await this.open();
 			if (!cache) return;
 			const keys = await cache.keys();
-			const walked: ([string, Listed] | null)[] = new Array(keys.length).fill(
-				null,
-			);
+			const walked: ([string, Listed] | undefined)[] = new Array(keys.length);
 			let cursor = 0;
 			const workers = Array.from(
 				{ length: Math.min(32, keys.length) },

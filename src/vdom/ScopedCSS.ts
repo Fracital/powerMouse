@@ -987,8 +987,15 @@ function parseStylesheetClean(clean: string): CSSRuleNode[] {
 
 		if (clean.charCodeAt(pos) === 64) {
 			let i = pos + 1;
-			while (i < len && isIdentCharCode(clean.charCodeAt(i))) i++;
-			const name = clean.slice(pos + 1, i).toLowerCase();
+			let hasUpper = false;
+			while (i < len) {
+				const ic = clean.charCodeAt(i);
+				if (!isIdentCharCode(ic)) break;
+				if (ic >= 65 && ic <= 90) hasUpper = true;
+				i++;
+			}
+			const rawName = clean.slice(pos + 1, i);
+			const name = hasUpper ? rawName.toLowerCase() : rawName;
 			let quote = 0;
 			let j = i;
 			while (j < len) {
@@ -8512,8 +8519,15 @@ export class ScopedStyleEngine {
 
 				if (clean.charCodeAt(pos) === 64) {
 					let i = pos + 1;
-					while (i < rangeEnd && isIdentCharCode(clean.charCodeAt(i))) i++;
-					const name = clean.slice(pos + 1, i).toLowerCase();
+					let hasUpper = false;
+					while (i < rangeEnd) {
+						const ic = clean.charCodeAt(i);
+						if (!isIdentCharCode(ic)) break;
+						if (ic >= 65 && ic <= 90) hasUpper = true;
+						i++;
+					}
+					const rawName = clean.slice(pos + 1, i);
+					const name = hasUpper ? rawName.toLowerCase() : rawName;
 					let quote = 0;
 					let j = i;
 					while (j < rangeEnd) {

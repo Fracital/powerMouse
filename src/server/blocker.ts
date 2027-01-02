@@ -410,17 +410,24 @@ export interface BlockerLike {
 
 /** the scriptlets of a document's cosmetic resources as one key (the crate writes them in any order) */
 export function scriptletKey(script: string): string {
-	if (!script.includes('\n')) return script;
-	const lines = script.split('\n');
-	for (let i = 1; i < lines.length; i++) {
-		if (lines[i] < lines[i - 1]) {
+	let nl = script.indexOf('\n');
+	if (nl === -1) return script;
+	let prev = script.slice(0, nl);
+	let start = nl + 1;
+	for (;;) {
+		nl = script.indexOf('\n', start);
+		const cur = nl === -1 ? script.slice(start) : script.slice(start, nl);
+		if (cur < prev) {
+			const lines = script.split('\n');
 			lines.sort();
 			let out = lines[0];
 			for (let j = 1; j < lines.length; j++) out += '\n' + lines[j];
 			return out;
 		}
+		if (nl === -1) return script;
+		prev = cur;
+		start = nl + 1;
 	}
-	return script;
 }
 
 /**

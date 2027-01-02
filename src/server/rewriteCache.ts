@@ -387,7 +387,7 @@ export class RewriteCache {
 		const epoch = this.#epoch;
 		return (this.#loading = (async () => {
 			const keys = await store.keys();
-			const sizes: number[] = new Array(keys.length).fill(0);
+			const sizes: number[] = new Array(keys.length);
 			let cursor = 0;
 			const workers = Array.from(
 				{ length: Math.min(32, keys.length) },

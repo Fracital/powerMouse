@@ -16836,10 +16836,17 @@ function parseHTMLInto(
 				}
 
 				const nameStart = p;
-				while (p < len && !isAttrNameStop(html.charCodeAt(p))) {
+				let attrHasUpper = false;
+				while (p < len) {
+					const ac = html.charCodeAt(p);
+					if (isAttrNameStop(ac)) break;
+					if (ac >= 65 && ac <= 90) attrHasUpper = true;
 					p++;
 				}
-				const rawAttrName = html.slice(nameStart, p).toLowerCase();
+				const rawAttrSlice = html.slice(nameStart, p);
+				const rawAttrName = attrHasUpper
+					? rawAttrSlice.toLowerCase()
+					: rawAttrSlice;
 				if (!rawAttrName) {
 					p++;
 					continue;

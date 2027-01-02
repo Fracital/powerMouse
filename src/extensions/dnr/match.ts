@@ -845,9 +845,9 @@ export interface MatcherOptions {
 
 /** per request scratch an extension's matcher fills in one pass */
 interface Found {
-	main: (Entry | null)[];
-	allowAll: (Entry | null)[];
-	regex: (Entry | null)[];
+	main: (Entry | undefined)[];
+	allowAll: (Entry | undefined)[];
+	regex: (Entry | undefined)[];
 	modify: Entry[];
 }
 
@@ -1076,9 +1076,9 @@ export class ExtensionMatcher {
 		this.epoch++;
 		const size = this.rulesets.length;
 		const found: Found = {
-			main: new Array(size).fill(null),
-			allowAll: new Array(size).fill(null),
-			regex: new Array(size).fill(null),
+			main: new Array(size),
+			allowAll: new Array(size),
+			regex: new Array(size),
 			modify: [],
 		};
 		const groups = this.groups;

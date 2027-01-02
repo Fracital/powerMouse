@@ -319,9 +319,11 @@ function parseChallenges(
 		while (i < len) {
 			while (i < len && (value.charCodeAt(i) === 44 || isWsAt(value, i))) i++;
 			const tokStart = i;
+			let tokHasUpper = false;
 			while (i < len) {
 				const c = value.charCodeAt(i);
 				if (c >= 128 || !TOKEN_CHAR[c]) break;
+				if (c >= 65 && c <= 90) tokHasUpper = true;
 				i++;
 			}
 			if (i === tokStart) {
@@ -364,12 +366,14 @@ function parseChallenges(
 						i++;
 					text = value.slice(uStart, i);
 				}
-				const name = value.slice(tokStart, tokEnd).toLowerCase();
+				const rawName = value.slice(tokStart, tokEnd);
+				const name = tokHasUpper ? rawName.toLowerCase() : rawName;
 				if (!current.params.has(name)) current.params.set(name, text);
 				continue;
 			}
+			const rawScheme = value.slice(tokStart, tokEnd);
 			current = {
-				scheme: value.slice(tokStart, tokEnd).toLowerCase(),
+				scheme: tokHasUpper ? rawScheme.toLowerCase() : rawScheme,
 				params: new Map(),
 			};
 			challenges.push(current);

@@ -3414,16 +3414,18 @@ function jsonEqual(a: unknown, b: unknown): boolean {
 		}
 		return true;
 	}
-	const aKeys = Object.keys(a as Record<string, unknown>);
-	const bKeys = Object.keys(b as Record<string, unknown>);
-	if (aKeys.length !== bKeys.length) return false;
 	const ar = a as Record<string, unknown>;
 	const br = b as Record<string, unknown>;
-	for (let i = 0; i < aKeys.length; i++) {
-		const k = aKeys[i];
-		if (k !== bKeys[i] || !jsonEqual(ar[k], br[k])) return false;
+	const aKeys = Object.keys(ar);
+	let bi = 0;
+	for (const k in br) {
+		if (!Object.prototype.hasOwnProperty.call(br, k)) continue;
+		if (bi >= aKeys.length || k !== aKeys[bi] || !jsonEqual(ar[k], br[k])) {
+			return false;
+		}
+		bi++;
 	}
-	return true;
+	return bi === aKeys.length;
 }
 
 /** the scope's one extension backend */
