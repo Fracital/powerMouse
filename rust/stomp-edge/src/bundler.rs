@@ -431,7 +431,7 @@ fn has_strict_img_data_csp(headers: &[(String, String)]) -> bool {
         }
         if let Some(active) = img_dir.or(default_dir) {
             if !active
-                .split_whitespace()
+                .split_ascii_whitespace()
                 .skip(1)
                 .any(|t| (t.len() == 5 && t.eq_ignore_ascii_case("data:")) || t == "*")
             {

@@ -2337,11 +2337,8 @@ fn is_font_size_unit(u: &str) -> bool {
 }
 
 pub fn extract_font_size_from_shorthand(shorthand: &str) -> Option<&str> {
-    for raw in shorthand.split_whitespace() {
-        if raw.is_empty() {
-            continue;
-        }
-        let candidate = match raw.find('/') {
+    for raw in shorthand.split_ascii_whitespace() {
+        let candidate = match raw.as_bytes().iter().position(|&b| b == b'/') {
             Some(idx) => &raw[..idx],
             None => raw,
         };

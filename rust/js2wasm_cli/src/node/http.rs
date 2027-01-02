@@ -311,7 +311,7 @@ where
 		Err(_) => String::from_utf8_lossy(&buf[..n]),
 	};
 	let first_line = req_text.lines().next().unwrap_or("GET / HTTP/1.1");
-	let mut parts = first_line.split_whitespace();
+	let mut parts = first_line.split_ascii_whitespace();
 	let method = parts.next().unwrap_or("GET");
 	let path = parts.next().unwrap_or("/");
 	let (status, body) = handler(method, path);
@@ -368,7 +368,7 @@ pub fn start_server_background(
 						Err(_) => String::from_utf8_lossy(&buf[..n]),
 					};
 					let first_line = req_text.lines().next().unwrap_or("GET / HTTP/1.1");
-					let mut parts = first_line.split_whitespace();
+					let mut parts = first_line.split_ascii_whitespace();
 					let method = parts.next().unwrap_or("GET");
 					let path = parts.next().unwrap_or("/");
 					let mut sess = crate::session::Session::create();

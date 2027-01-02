@@ -458,7 +458,7 @@ fn parse_http_date_unix_secs(raw: &str) -> Option<i64> {
     }
     let mut tokens = [""; 5];
     let mut n = 0usize;
-    for tok in s.split_whitespace() {
+    for tok in s.split_ascii_whitespace() {
         tokens[n] = tok;
         n += 1;
         if n == 5 {
@@ -1254,29 +1254,58 @@ fn read_http1_response_inner<R: Read>(
                 break line;
             }
         };
-        let mut status_parts = status_line.split_whitespace();
-        let http_ver = status_parts.next().unwrap_or("");
-        let http_is_11 = http_ver.eq_ignore_ascii_case("HTTP/1.1");
-        let status: u16 = status_parts
-            .next()
-            .and_then(|s| {
-                let sb = s.as_bytes();
-                if sb.len() == 3 {
-                    let c0 = sb[0].wrapping_sub(b'0');
-                    let c1 = sb[1].wrapping_sub(b'0');
-                    let c2 = sb[2].wrapping_sub(b'0');
-                    if c0 < 10 && c1 < 10 && c2 < 10 {
-                        return Some((c0 as u16) * 100 + (c1 as u16) * 10 + (c2 as u16));
+        let sb = status_line.as_bytes();
+        let (http_is_11, fast_status) = if sb.len() >= 12
+            && (sb[0] | 32) == b'h'
+            && (sb[1] | 32) == b't'
+            && (sb[2] | 32) == b't'
+            && (sb[3] | 32) == b'p'
+            && sb[4] == b'/'
+            && sb[5] == b'1'
+            && sb[6] == b'.'
+            && (sb[7] == b'1' || sb[7] == b'0')
+            && sb[8] == b' '
+            && (sb.len() == 12 || sb[12].is_ascii_whitespace())
+        {
+            let c0 = sb[9].wrapping_sub(b'0');
+            let c1 = sb[10].wrapping_sub(b'0');
+            let c2 = sb[11].wrapping_sub(b'0');
+            if c0 < 10 && c1 < 10 && c2 < 10 {
+                (sb[7] == b'1', Some((c0 as u16) * 100 + (c1 as u16) * 10 + (c2 as u16)))
+            } else {
+                (sb[7] == b'1', None)
+            }
+        } else {
+            (false, None)
+        };
+        let (http_is_11, status): (bool, u16) = if let Some(code) = fast_status {
+            (http_is_11, code)
+        } else {
+            let mut status_parts = status_line.split_ascii_whitespace();
+            let http_ver = status_parts.next().unwrap_or("");
+            let is_11 = http_ver.eq_ignore_ascii_case("HTTP/1.1");
+            let code: u16 = status_parts
+                .next()
+                .and_then(|s| {
+                    let sb = s.as_bytes();
+                    if sb.len() == 3 {
+                        let c0 = sb[0].wrapping_sub(b'0');
+                        let c1 = sb[1].wrapping_sub(b'0');
+                        let c2 = sb[2].wrapping_sub(b'0');
+                        if c0 < 10 && c1 < 10 && c2 < 10 {
+                            return Some((c0 as u16) * 100 + (c1 as u16) * 10 + (c2 as u16));
+                        }
                     }
-                }
-                s.parse().ok()
-            })
-            .ok_or_else(|| {
-                let mut msg = String::with_capacity(17 + status_line.len());
-                msg.push_str("bad status line: ");
-                msg.push_str(&status_line);
-                FetchError::ProtocolError(msg)
-            })?;
+                    s.parse().ok()
+                })
+                .ok_or_else(|| {
+                    let mut msg = String::with_capacity(17 + status_line.len());
+                    msg.push_str("bad status line: ");
+                    msg.push_str(&status_line);
+                    FetchError::ProtocolError(msg)
+                })?;
+            (is_11, code)
+        };
 
         let mut headers = Vec::with_capacity(16);
         let mut content_type = String::new();

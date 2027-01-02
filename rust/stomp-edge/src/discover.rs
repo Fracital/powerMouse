@@ -1303,31 +1303,51 @@ pub fn discover_html_subresources_with_options(
                 let rel = find_attr(attrs, "rel").unwrap_or("");
                 let media = find_attr(attrs, "media").unwrap_or("");
                 let mut rel_bits = 0u8;
-                for tok in rel.split_whitespace() {
-                    match tok.len() {
-                        4 if tok.eq_ignore_ascii_case("icon") => rel_bits |= REL_ICON,
-                        7 if tok.eq_ignore_ascii_case("preload") => rel_bits |= REL_PRELOAD,
-                        8 if tok.eq_ignore_ascii_case("manifest") => rel_bits |= REL_ICON,
-                        9 => {
-                            if tok.eq_ignore_ascii_case("alternate") {
-                                rel_bits |= REL_ALTERNATE;
-                            } else if tok.eq_ignore_ascii_case("mask-icon") {
-                                rel_bits |= REL_ICON;
+                match rel.len() {
+                    4 if rel.eq_ignore_ascii_case("icon") => rel_bits = REL_ICON,
+                    7 if rel.eq_ignore_ascii_case("preload") => rel_bits = REL_PRELOAD,
+                    8 if rel.eq_ignore_ascii_case("manifest") => rel_bits = REL_ICON,
+                    9 if rel.eq_ignore_ascii_case("alternate") => rel_bits = REL_ALTERNATE,
+                    9 if rel.eq_ignore_ascii_case("mask-icon") => rel_bits = REL_ICON,
+                    9 if rel.eq_ignore_ascii_case("canonical") => {}
+                    10 if rel.eq_ignore_ascii_case("stylesheet") => rel_bits = REL_STYLESHEET,
+                    10 if rel.eq_ignore_ascii_case("preconnect") => {}
+                    12 if rel.eq_ignore_ascii_case("dns-prefetch") => {}
+                    13 if rel.eq_ignore_ascii_case("modulepreload") => {
+                        rel_bits = REL_MODULEPRELOAD;
+                    }
+                    16 if rel.eq_ignore_ascii_case("apple-touch-icon") => rel_bits = REL_ICON,
+                    28 if rel.eq_ignore_ascii_case("apple-touch-icon-precomposed") => {
+                        rel_bits = REL_ICON;
+                    }
+                    _ => {
+                        for tok in rel.split_ascii_whitespace() {
+                            match tok.len() {
+                                4 if tok.eq_ignore_ascii_case("icon") => rel_bits |= REL_ICON,
+                                7 if tok.eq_ignore_ascii_case("preload") => rel_bits |= REL_PRELOAD,
+                                8 if tok.eq_ignore_ascii_case("manifest") => rel_bits |= REL_ICON,
+                                9 => {
+                                    if tok.eq_ignore_ascii_case("alternate") {
+                                        rel_bits |= REL_ALTERNATE;
+                                    } else if tok.eq_ignore_ascii_case("mask-icon") {
+                                        rel_bits |= REL_ICON;
+                                    }
+                                }
+                                10 if tok.eq_ignore_ascii_case("stylesheet") => {
+                                    rel_bits |= REL_STYLESHEET;
+                                }
+                                13 if tok.eq_ignore_ascii_case("modulepreload") => {
+                                    rel_bits |= REL_MODULEPRELOAD;
+                                }
+                                16 if tok.eq_ignore_ascii_case("apple-touch-icon") => {
+                                    rel_bits |= REL_ICON;
+                                }
+                                28 if tok.eq_ignore_ascii_case("apple-touch-icon-precomposed") => {
+                                    rel_bits |= REL_ICON;
+                                }
+                                _ => {}
                             }
                         }
-                        10 if tok.eq_ignore_ascii_case("stylesheet") => {
-                            rel_bits |= REL_STYLESHEET;
-                        }
-                        13 if tok.eq_ignore_ascii_case("modulepreload") => {
-                            rel_bits |= REL_MODULEPRELOAD;
-                        }
-                        16 if tok.eq_ignore_ascii_case("apple-touch-icon") => {
-                            rel_bits |= REL_ICON;
-                        }
-                        28 if tok.eq_ignore_ascii_case("apple-touch-icon-precomposed") => {
-                            rel_bits |= REL_ICON;
-                        }
-                        _ => {}
                     }
                 }
                 if (rel_bits & (REL_ALTERNATE | REL_STYLESHEET))

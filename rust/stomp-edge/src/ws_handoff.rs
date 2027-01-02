@@ -1790,12 +1790,31 @@ fn read_ws_upgrade_response<R: Read>(
     let status_line = lines
         .next()
         .ok_or_else(|| "missing ws status line".to_owned())?;
-    let mut parts = status_line.split_whitespace();
-    let _http_ver = parts.next();
-    let status_code = parts
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
+    let sb = status_line.as_bytes();
+    let status_code = if sb.len() >= 12
+        && (sb[0] | 32) == b'h'
+        && (sb[1] | 32) == b't'
+        && (sb[2] | 32) == b't'
+        && (sb[3] | 32) == b'p'
+        && sb[4] == b'/'
+        && sb[5] == b'1'
+        && sb[6] == b'.'
+        && (sb[7] == b'1' || sb[7] == b'0')
+        && sb[8] == b' '
+        && (sb.len() == 12 || sb[12].is_ascii_whitespace())
+        && sb[9].wrapping_sub(b'0') < 10
+        && sb[10].wrapping_sub(b'0') < 10
+        && sb[11].wrapping_sub(b'0') < 10
+    {
+        (sb[9] - b'0') as u16 * 100 + (sb[10] - b'0') as u16 * 10 + (sb[11] - b'0') as u16
+    } else {
+        let mut parts = status_line.split_ascii_whitespace();
+        let _http_ver = parts.next();
+        parts
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0)
+    };
     if status_code != 101 {
         let mut msg = String::with_capacity(35);
         msg.push_str("ws upgrade rejected with HTTP ");

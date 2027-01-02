@@ -587,7 +587,7 @@ fn node_matches_selector_list(node: &Handle, selector_list: &str) -> bool {
         }
         // Support simple `#id`, `.class`, `tag`, and compound `[attr]` / `tag.class` segments,
         // plus descendant chains `a b`.
-        let mut iter = sel.split_whitespace().rev();
+        let mut iter = sel.split_ascii_whitespace().rev();
         if let Some(last) = iter.next() {
             if matches_simple_compound(node, last) {
                 let Some(mut need) = iter.next() else {
