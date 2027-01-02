@@ -969,9 +969,7 @@ export function parseNthExpr(raw: string): NthExpr {
 				: aStr === '-'
 					? -1
 					: Number.parseInt(aStr, 10);
-		const b = nthMatch[2]
-			? Number.parseInt(nthMatch[2] + nthMatch[3], 10)
-			: 0;
+		const b = nthMatch[2] ? Number.parseInt(nthMatch[2] + nthMatch[3], 10) : 0;
 		return { a, b };
 	}
 
@@ -2399,10 +2397,13 @@ function matchPseudo(
 					typeof live.type === 'string'
 						? live.type
 						: (el.getAttribute('type') ?? 'text');
+				const rawLen = rawType.length;
 				const type =
 					rawType === 'checkbox' || rawType === 'radio'
 						? rawType
-						: rawType.toLowerCase();
+						: rawLen === 8 || rawLen === 5
+							? rawType.toLowerCase()
+							: '';
 				if (type === 'checkbox') {
 					return live.indeterminate === true;
 				}
@@ -2609,6 +2610,7 @@ function matchPseudo(
 			) {
 				return false;
 			}
+			const rawLen = rawType.length;
 			const type =
 				rawType === 'number' ||
 				rawType === 'range' ||
@@ -2618,7 +2620,9 @@ function matchPseudo(
 				rawType === 'time' ||
 				rawType === 'datetime-local'
 					? rawType
-					: rawType.toLowerCase();
+					: rawLen === 4 || rawLen === 5 || rawLen === 6 || rawLen === 14
+						? rawType.toLowerCase()
+						: '';
 			if (
 				type !== 'number' &&
 				type !== 'range' &&

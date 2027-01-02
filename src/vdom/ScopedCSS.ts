@@ -3447,18 +3447,22 @@ function resolveRootRelativeUnitsInMathExpr(value: string): string {
 export function resolveRootFontSizeForRem(rawValue: string): string | null {
 	const trimmed = rawValue.trim();
 	if (!trimmed) return null;
-	const lower = trimmed.toLowerCase();
-	const kwPx = rootFontSizeKeywordPx(lower);
-	if (kwPx !== undefined) {
-		return kwPx;
-	}
-	if (
-		lower === 'inherit' ||
-		lower === 'smaller' ||
-		lower === 'larger' ||
-		lower.includes('var(')
-	) {
-		return null;
+	const c0 = trimmed.charCodeAt(0);
+	let lower: string | null = null;
+	if ((c0 < 48 || c0 > 57) && c0 !== 46) {
+		lower = trimmed.toLowerCase();
+		const kwPx = rootFontSizeKeywordPx(lower);
+		if (kwPx !== undefined) {
+			return kwPx;
+		}
+		if (
+			lower === 'inherit' ||
+			lower === 'smaller' ||
+			lower === 'larger' ||
+			lower.includes('var(')
+		) {
+			return null;
+		}
 	}
 	const tLen = trimmed.length;
 	if (tLen >= 2 && trimmed.charCodeAt(tLen - 1) === 37) {
@@ -3487,10 +3491,11 @@ export function resolveRootFontSizeForRem(rawValue: string): string | null {
 	// against the 16px initial root font size so `--vdom-rem` stays a concrete length
 	// when substituted into non-font-size properties (e.g. margin/padding/outline).
 	if (
-		lower.startsWith('calc(') ||
-		lower.startsWith('min(') ||
-		lower.startsWith('max(') ||
-		lower.startsWith('clamp(')
+		lower !== null &&
+		(lower.startsWith('calc(') ||
+			lower.startsWith('min(') ||
+			lower.startsWith('max(') ||
+			lower.startsWith('clamp('))
 	) {
 		return resolveRootRelativeUnitsInMathExpr(trimmed);
 	}

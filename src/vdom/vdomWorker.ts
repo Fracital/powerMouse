@@ -4508,7 +4508,7 @@ const CSS_URL_RE = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi;
 function isStylesheetLink(el: VirtualElement): boolean {
 	if (el.localName !== 'link') return false;
 	const rel = el.getAttribute('rel');
-	if (!rel) return false;
+	if (!rel || rel.length < 10) return false;
 	if (rel === 'stylesheet') return true;
 	const lower = rel.toLowerCase().trim();
 	if (lower === 'stylesheet') return true;
@@ -4558,7 +4558,14 @@ function getPreloadLinkKind(
 ): 'script' | 'stylesheet' | null {
 	if (el.localName !== 'link') return null;
 	const rel = el.getAttribute('rel');
-	if (!rel) return null;
+	if (!rel || rel.length < 7 || rel === 'stylesheet') return null;
+	if (rel === 'modulepreload') return 'script';
+	if (rel === 'preload') {
+		const asAttr = (el.getAttribute('as') ?? '').toLowerCase().trim();
+		if (asAttr === 'script') return 'script';
+		if (asAttr === 'style') return 'stylesheet';
+		return null;
+	}
 	const lower = rel.toLowerCase().trim();
 	if (!lower.includes('preload')) return null;
 	if (lower === 'modulepreload') return 'script';
@@ -8061,7 +8068,12 @@ export class VdomWorkerRuntime {
 		const metas = this.doc.getElementsByTagName('meta');
 		for (let i = 0; i < metas.length; i++) {
 			const meta = metas[i];
-			const name = (meta.getAttribute('name') ?? '').trim().toLowerCase();
+			const rawName = meta.getAttribute('name');
+			if (!rawName || rawName.length < 11) continue;
+			const trimmedName = rawName.trim();
+			const tLen = trimmedName.length;
+			if (tLen !== 11 && tLen !== 12) continue;
+			const name = trimmedName.toLowerCase();
 			if (name === 'description' && !nextDescription) {
 				const content = (meta.getAttribute('content') ?? '').trim();
 				if (content) {
@@ -8085,7 +8097,11 @@ export class VdomWorkerRuntime {
 		if (!nextDescription) {
 			for (let i = 0; i < metas.length; i++) {
 				const meta = metas[i];
-				const prop = (meta.getAttribute('property') ?? '').trim().toLowerCase();
+				const rawProp = meta.getAttribute('property');
+				if (!rawProp || rawProp.length < 14) continue;
+				const trimmedProp = rawProp.trim();
+				if (trimmedProp.length !== 14) continue;
+				const prop = trimmedProp.toLowerCase();
 				if (prop === 'og:description') {
 					const content = (meta.getAttribute('content') ?? '').trim();
 					if (content) {
