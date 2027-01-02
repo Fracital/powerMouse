@@ -23,6 +23,20 @@ const IDB_HEX_LUT = Array.from({ length: 256 }, (_, i) =>
 	i.toString(16).padStart(2, '0'),
 );
 
+const utcStringCache = new Map<number, string>();
+function cachedUtcString(ts: number): string {
+	const sec = Math.floor(ts / 1000);
+	const hit = utcStringCache.get(sec);
+	if (hit !== undefined) return hit;
+	const str = new Date(sec * 1000).toUTCString();
+	if (utcStringCache.size >= 256) {
+		const oldest = utcStringCache.keys().next().value;
+		if (oldest !== undefined) utcStringCache.delete(oldest);
+	}
+	utcStringCache.set(sec, str);
+	return str;
+}
+
 function serializeIdList(ids: readonly number[]): string {
 	const n = ids.length;
 	if (n === 1) return `[${ids[0]}]`;
@@ -3133,7 +3147,7 @@ export class VirtualCookieStore extends VirtualEventTarget {
 		if (expires !== undefined && expires !== null) {
 			const ts = expires instanceof Date ? expires.getTime() : Number(expires);
 			if (Number.isFinite(ts) && Math.abs(ts) <= 8.64e15) {
-				header += `; Expires=${new Date(ts).toUTCString()}`;
+				header += `; Expires=${cachedUtcString(ts)}`;
 			}
 		}
 		if (sameSite) {

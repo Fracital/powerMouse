@@ -426,6 +426,19 @@ function unboxWasmValToJs(
 
 let cachedMemBuf: ArrayBufferLike | null = null;
 let cachedMemU8: Uint8Array | null = null;
+const tzOffsetCache = new Map<number, number>();
+function cachedTimezoneOffset(ms: number): number {
+	const bucket = Math.floor((Number.isFinite(ms) ? ms : Date.now()) / 1_800_000);
+	const hit = tzOffsetCache.get(bucket);
+	if (hit !== undefined) return hit;
+	const off = new Date(bucket * 1_800_000).getTimezoneOffset();
+	if (tzOffsetCache.size >= 256) {
+		const oldest = tzOffsetCache.keys().next().value;
+		if (oldest !== undefined) tzOffsetCache.delete(oldest);
+	}
+	tzOffsetCache.set(bucket, off);
+	return off;
+}
 function cachedMemoryU8(memory: WebAssembly.Memory): Uint8Array {
 	const buf = memory.buffer;
 	if (buf !== cachedMemBuf || !cachedMemU8) {
@@ -674,9 +687,7 @@ export function createVirtualDomWasmHost(
 						if (name === '__rw_tz_offset_min') {
 							f64ScratchView.setBigUint64(0, BigInt.asUintN(64, arg0), true);
 							const ms = f64ScratchView.getFloat64(0, true);
-							const offMin = Number.isFinite(ms)
-								? new Date(ms).getTimezoneOffset()
-								: new Date().getTimezoneOffset();
+							const offMin = cachedTimezoneOffset(ms);
 							return boxJsValToWasm(offMin, boundExports);
 						}
 						if (name === '__promise_drain') {

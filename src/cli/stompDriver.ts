@@ -1227,6 +1227,7 @@ export class StompContext extends SimpleEmitter {
 		const toApply = this.pendingCookies;
 		await page
 			.evaluate((list: StompCookie[]) => {
+				const utcCache = new Map<number, string>();
 				for (const c of list) {
 					let line = `${c.name}=${c.value}`;
 					if (c.path) line += `; path=${c.path}`;
@@ -1240,7 +1241,17 @@ export class StompContext extends SimpleEmitter {
 						expiresMs > 0 &&
 						expiresMs <= 8.64e15
 					) {
-						line += `; expires=${new Date(expiresMs).toUTCString()}`;
+						const sec = Math.floor(expiresMs / 1000);
+						let exp = utcCache.get(sec);
+						if (exp === undefined) {
+							exp = new Date(sec * 1000).toUTCString();
+							if (utcCache.size >= 256) {
+								const oldest = utcCache.keys().next().value;
+								if (oldest !== undefined) utcCache.delete(oldest);
+							}
+							utcCache.set(sec, exp);
+						}
+						line += `; expires=${exp}`;
 					}
 					try {
 						document.cookie = line;
