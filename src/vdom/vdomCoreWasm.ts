@@ -28,6 +28,18 @@ export const VDOM_TOK_COMMENT = 4;
 export const VDOM_TOK_DOCTYPE = 5;
 
 const textEncoder = new TextEncoder();
+
+let cachedMemBuf: ArrayBufferLike | null = null;
+let cachedMemU8: Uint8Array | null = null;
+
+function cachedMemoryU8(memory: WebAssembly.Memory): Uint8Array {
+	const buf = memory.buffer;
+	if (cachedMemBuf !== buf || cachedMemU8 === null) {
+		cachedMemBuf = buf;
+		cachedMemU8 = new Uint8Array(buf);
+	}
+	return cachedMemU8;
+}
 const textDecoder = new TextDecoder();
 
 const CURRENT_SCRIPT_URL = (() => {
@@ -477,7 +489,7 @@ export function tokenizeHtmlWasm(html: string): Uint8Array | null {
 			ptr = len > 0 ? ex.alloc(len) : 0;
 			if (len > 0 && ptr === 0) return null;
 			if (len > 0) {
-				new Uint8Array(ex.memory.buffer, ptr, len).set(bytes);
+				cachedMemoryU8(ex.memory).set(bytes, ptr);
 			}
 		}
 	}

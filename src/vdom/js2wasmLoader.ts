@@ -47,6 +47,32 @@ export interface RustLiftResult {
 }
 
 const textEncoder = new TextEncoder();
+
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return textEncoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return textEncoder.encode(text);
+}
+
+let cachedMemBuf: ArrayBufferLike | null = null;
+let cachedMemU8: Uint8Array | null = null;
+
+function cachedMemoryU8(memory: WebAssembly.Memory): Uint8Array {
+	const buf = memory.buffer;
+	if (cachedMemBuf !== buf || cachedMemU8 === null) {
+		cachedMemBuf = buf;
+		cachedMemU8 = new Uint8Array(buf);
+	}
+	return cachedMemU8;
+}
 const textDecoder = new TextDecoder();
 
 const CURRENT_SCRIPT_URL = (() => {
@@ -313,7 +339,7 @@ function writeBytes(ex: Js2WasmExports, bytes: Uint8Array): number {
 	if (ptr === 0) {
 		throw new Error(`js2wasm.wasm alloc(${bytes.byteLength}) failed`);
 	}
-	new Uint8Array(ex.memory.buffer, ptr, bytes.byteLength).set(bytes);
+	cachedMemoryU8(ex.memory).set(bytes, ptr);
 	return ptr;
 }
 
@@ -323,7 +349,7 @@ export function compileJsWithRust(
 ): RustCompileResult {
 	const ex = getExports();
 	const srcBytes = textEncoder.encode(source);
-	const urlBytes = textEncoder.encode(scriptUrl);
+	const urlBytes = encodeAsciiOrUtf8(scriptUrl);
 
 	let srcPtr = 0;
 	let urlPtr = 0;
@@ -380,7 +406,7 @@ export function liftScopesWithRust(
 
 	const ex = getExports();
 	const srcBytes = textEncoder.encode(source);
-	const idBytes = textEncoder.encode(scriptId);
+	const idBytes = encodeAsciiOrUtf8(scriptId);
 
 	let srcPtr = 0;
 	let idPtr = 0;

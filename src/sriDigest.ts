@@ -30,11 +30,24 @@ export function integrityHoldsSync(
  * names nothing valid, which anything matches
  */
 const textEncoder = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
 
 export function refusalBytes(metadata: string): Uint8Array | null {
 	if (!strongestItems(metadata).length) return null;
 	for (let n = 0; ; n++) {
-		const bytes = textEncoder.encode(n ? `/*${n}*/` : '');
+		let bytes: Uint8Array;
+		if (n === 0) {
+			bytes = EMPTY_BYTES;
+		} else {
+			const digits = String(n);
+			const dLen = digits.length;
+			bytes = new Uint8Array(dLen + 4);
+			bytes[0] = 47; // '/'
+			bytes[1] = 42; // '*'
+			for (let i = 0; i < dLen; i++) bytes[i + 2] = digits.charCodeAt(i);
+			bytes[dLen + 2] = 42; // '*'
+			bytes[dLen + 3] = 47; // '/'
+		}
 		if (!integrityHoldsSync(bytes, metadata)) return bytes;
 	}
 }

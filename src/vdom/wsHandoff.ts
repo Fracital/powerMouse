@@ -29,6 +29,20 @@ const MAX_WIRE_FRAME_BYTES = 4 * 1024 * 1024;
 const EMPTY_BYTES = new Uint8Array(0);
 
 const textEncoder = new TextEncoder();
+
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return textEncoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return textEncoder.encode(text);
+}
 const textDecoder = new TextDecoder();
 
 export type OpenTcpStreamFn = (
@@ -59,7 +73,7 @@ export function encodeHandoffWireFrame(
 
 export function encodeClosePayload(code?: number, reason?: string): Uint8Array {
 	if (code === undefined) return EMPTY_BYTES;
-	const reasonBytes = reason ? textEncoder.encode(reason) : EMPTY_BYTES;
+	const reasonBytes = reason ? encodeAsciiOrUtf8(reason) : EMPTY_BYTES;
 	const out = new Uint8Array(2 + reasonBytes.byteLength);
 	const c = code & 0xffff;
 	out[0] = (c >>> 8) & 0xff;
@@ -373,7 +387,7 @@ export function adoptWsHandoff(
 		if (typeof data === 'string') {
 			const encoded = encodeHandoffWireFrame(
 				WS_HANDOFF_OP_TEXT,
-				textEncoder.encode(data),
+				encodeAsciiOrUtf8(data),
 			);
 			targetPort.postMessage(
 				{ type: 'data', data: encoded } satisfies StreamMessage,
