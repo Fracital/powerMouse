@@ -27880,4 +27880,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4129_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4129_4129;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4129:has(> img) { display: grid; grid-template-columns: subgrid; }",
+            "@media (prefers-color-scheme: light) { .b4129 { background: url(\"https://cdn.example/4129.svg\"); } }",
+            "@keyframes kf4129 { from { opacity: 0.5; } to { opacity: 1; } }",
+            "@layer reset { .c4129::after { content: \"\\0540\\2ad0\"; } }",
+            "/* unclosed comment 4129",
+            ".eof4129 { background: url('eof4129",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4129-{i} {{ padding: 0.5rem;")
+            } else {
+                format!("{r1} {r2} .w4129-{i} {{ margin: 0 auto; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
