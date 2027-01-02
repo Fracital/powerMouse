@@ -316,7 +316,7 @@ const URL_FUNC_RE = /(?:url|-webkit-image-set|image-set)\s*\(/i;
 const URL_OR_ESC_RE = /\\|url\s*\(|image-set\s*\(/i;
 const REMAP_HINT_RE = /:(?:root|defined|host-context\()|html|body/i;
 const DEFINED_PSEUDO_HINT_RE = /:defined(?![a-z0-9_-])/i;
-const VIEWPORT_UNIT_HINT_RE = /v[whm]/i;
+const VIEWPORT_UNIT_HINT_RE = /v[whmib]/i;
 const REM_UNIT_HINT_RE = /rem/i;
 const ROOT_FONT_SIZE_KEYWORDS: Record<string, string> = Object.assign(
 	Object.create(null),

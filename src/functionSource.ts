@@ -116,7 +116,8 @@ export function holderStatement(
 		encoded = encoded.replaceAll('\u2029', subs[5]!);
 	// (an optional call of the API where a rewritten script reaches it,
 	// src/helperNames.ts accessExpression; a realm without the inject has none)
-	return `${api}?.src(${JSON.stringify(key)},${JSON.stringify(subs.join(''))},${HOLDER_HEAD}${encoded}${HOLDER_TAIL});`;
+	const subsText = subs[0] + subs[1] + subs[2] + subs[3] + subs[4] + subs[5];
+	return `${api}?.src(${JSON.stringify(key)},${JSON.stringify(subsText)},${HOLDER_HEAD}${encoded}${HOLDER_TAIL});`;
 }
 
 let here = false;

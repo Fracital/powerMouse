@@ -946,14 +946,18 @@ export function obfuscateExportParts(value: string, key: string): string {
 		if (colon < 0) return obfuscateClassList(value, key);
 		return `${obfuscateClassList(value.slice(0, colon), key)}:${obfuscateClassList(value.slice(colon + 1), key)}`;
 	}
-	return value
-		.split(',')
-		.map((entry) => {
-			const colon = entry.indexOf(':');
-			if (colon < 0) return obfuscateClassList(entry, key);
-			return `${obfuscateClassList(entry.slice(0, colon), key)}:${obfuscateClassList(entry.slice(colon + 1), key)}`;
-		})
-		.join(',');
+	const parts = value.split(',');
+	let out = '';
+	for (let i = 0; i < parts.length; i++) {
+		const entry = parts[i];
+		const colon = entry.indexOf(':');
+		const part =
+			colon < 0
+				? obfuscateClassList(entry, key)
+				: `${obfuscateClassList(entry.slice(0, colon), key)}:${obfuscateClassList(entry.slice(colon + 1), key)}`;
+		out = i === 0 ? part : `${out},${part}`;
+	}
+	return out;
 }
 
 export function deobfuscateExportParts(value: string, key: string): string {
@@ -963,14 +967,18 @@ export function deobfuscateExportParts(value: string, key: string): string {
 		if (colon < 0) return deobfuscateClassList(value, key);
 		return `${deobfuscateClassList(value.slice(0, colon), key)}:${deobfuscateClassList(value.slice(colon + 1), key)}`;
 	}
-	return value
-		.split(',')
-		.map((entry) => {
-			const colon = entry.indexOf(':');
-			if (colon < 0) return deobfuscateClassList(entry, key);
-			return `${deobfuscateClassList(entry.slice(0, colon), key)}:${deobfuscateClassList(entry.slice(colon + 1), key)}`;
-		})
-		.join(',');
+	const parts = value.split(',');
+	let out = '';
+	for (let i = 0; i < parts.length; i++) {
+		const entry = parts[i];
+		const colon = entry.indexOf(':');
+		const part =
+			colon < 0
+				? deobfuscateClassList(entry, key)
+				: `${deobfuscateClassList(entry.slice(0, colon), key)}:${deobfuscateClassList(entry.slice(colon + 1), key)}`;
+		out = i === 0 ? part : `${out},${part}`;
+	}
+	return out;
 }
 
 const RE_CSS_HEX_ESCAPE = /^[0-9a-fA-F]{1,6}[ \t\r\n\f]?/;

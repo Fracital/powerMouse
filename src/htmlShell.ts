@@ -522,17 +522,11 @@ export function libraryScripts(
 	if (!libraryDecls) {
 		// the file assigns the light library's factory, and the document bundle's
 		// deferred statements' functions, to these names (build.js)
-		libraryDecls = [
-			LIGHT_FACTORY,
-			DEFERRED_FACTORY,
-			PASSKEYS_FACTORY,
-			ACTIVATION_FACTORY,
-		]
-			.map(
-				(factory) =>
-					`Reflect.defineProperty(globalThis, ${JSON.stringify(factory)}, { writable: true, configurable: true });`,
-			)
-			.join('');
+		libraryDecls =
+			`Reflect.defineProperty(globalThis, ${JSON.stringify(LIGHT_FACTORY)}, { writable: true, configurable: true });` +
+			`Reflect.defineProperty(globalThis, ${JSON.stringify(DEFERRED_FACTORY)}, { writable: true, configurable: true });` +
+			`Reflect.defineProperty(globalThis, ${JSON.stringify(PASSKEYS_FACTORY)}, { writable: true, configurable: true });` +
+			`Reflect.defineProperty(globalThis, ${JSON.stringify(ACTIVATION_FACTORY)}, { writable: true, configurable: true });`;
 	}
 	return `<script${attribute}>${libraryDecls}</script><script${loading} src="${rewriterLibJS(url, config)}"></script>`;
 }

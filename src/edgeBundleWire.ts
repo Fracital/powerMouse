@@ -2267,12 +2267,12 @@ export function buildBrowserIdentityHeaders(
 	if (!acceptLanguage && nav) {
 		const langs = Array.isArray(nav.languages) ? nav.languages : [];
 		if (langs.length > 0) {
-			acceptLanguage = langs
-				.slice(0, 6)
-				.map((l, idx) =>
-					idx === 0 ? l : `${l};q=${Math.max(0.1, 1 - idx * 0.1).toFixed(1)}`,
-				)
-				.join(',');
+			const limit = Math.min(langs.length, 6);
+			let acc = langs[0];
+			for (let idx = 1; idx < limit; idx++) {
+				acc += `,${langs[idx]};q=${Math.max(0.1, 1 - idx * 0.1).toFixed(1)}`;
+			}
+			acceptLanguage = acc;
 		} else if (typeof nav.language === 'string' && nav.language) {
 			acceptLanguage = nav.language;
 		}
