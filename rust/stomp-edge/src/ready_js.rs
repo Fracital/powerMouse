@@ -2610,7 +2610,7 @@ pub fn capture_tier1_bundled(
         return fb(Fallback::Unsupported("bad url".into()));
     };
 
-    let mut js_map: HashMap<&str, &[u8]> = HashMap::new();
+    let mut js_map: HashMap<&str, &[u8]> = HashMap::with_capacity(bundled_js.len());
     for (req_u, final_u, b) in bundled_js {
         if b.is_empty() || b.len() > MAX_SCRIPT_BYTES {
             continue;

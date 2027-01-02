@@ -881,6 +881,57 @@ function resolveEventTarget(raw: unknown): VirtualEventTarget | null {
 	return null;
 }
 
+function fastEventKey(type: string): string {
+	switch (type) {
+		case 'click':
+		case 'input':
+		case 'change':
+		case 'submit':
+		case 'focus':
+		case 'blur':
+		case 'keydown':
+		case 'keyup':
+		case 'keypress':
+		case 'mousedown':
+		case 'mouseup':
+		case 'mousemove':
+		case 'mouseenter':
+		case 'mouseleave':
+		case 'mouseover':
+		case 'mouseout':
+		case 'pointerdown':
+		case 'pointerup':
+		case 'pointermove':
+		case 'touchstart':
+		case 'touchmove':
+		case 'touchend':
+		case 'scroll':
+		case 'resize':
+		case 'load':
+		case 'error':
+		case 'message':
+		case 'wheel':
+		case 'contextmenu':
+		case 'dblclick':
+		case 'play':
+		case 'pause':
+		case 'ended':
+		case 'timeupdate':
+		case 'canplay':
+		case 'abort':
+		case 'open':
+		case 'close':
+		case 'popstate':
+		case 'hashchange':
+		case 'beforeunload':
+		case 'unload':
+		case 'visibilitychange':
+			return type;
+		default:
+			return type.toLowerCase();
+	}
+}
+
 export class VirtualEventTarget {
 	/** @internal */
 	readonly _hasOwnListenerSlot = true;
@@ -1166,7 +1217,7 @@ export class VirtualEventTarget {
 		const handlers = this._eventHandlers;
 		const canHaveInlineAttr = this instanceof VirtualElement && this._hasOnAttr;
 		if (!handlers && !canHaveInlineAttr) return false;
-		const key = type.toLowerCase();
+		const key = fastEventKey(type);
 		if (handlers?.get(key)) return true;
 		if (canHaveInlineAttr && this.hasAttribute(`on${key}`)) {
 			return true;
@@ -1177,7 +1228,7 @@ export class VirtualEventTarget {
 	/** @internal */
 	_invokeListeners(event: VirtualEvent, phase: number): void {
 		const list = EVENT_LISTENERS_MAP.get(this)?.get(event.type);
-		const eventKey = event.type.toLowerCase();
+		const eventKey = fastEventKey(event.type);
 		let hasHandlerSlot = false;
 		if (list && phase !== EVENT_PHASE.CAPTURING_PHASE) {
 			for (let i = 0; i < list.length; i++) {
@@ -1328,7 +1379,7 @@ export class VirtualEventTarget {
 			return !event.defaultPrevented;
 		}
 		const eventType = event.type;
-		const eventKey = eventType.toLowerCase();
+		const eventKey = fastEventKey(eventType);
 		const selfIsNode = self instanceof VirtualNode;
 		const composed = event.composed;
 
@@ -6104,6 +6155,7 @@ export class VirtualStyleDeclaration {
 	}
 
 	getPropertyValue(name: string): string {
+		if (this.props.size === 0) return '';
 		const hit = this.props.get(name);
 		if (hit !== undefined) return hit.value;
 		if (name.startsWith('--')) return '';
@@ -6112,6 +6164,7 @@ export class VirtualStyleDeclaration {
 	}
 
 	getPropertyPriority(name: string): string {
+		if (this.props.size === 0) return '';
 		const hit = this.props.get(name);
 		if (hit !== undefined) return hit.important ? 'important' : '';
 		if (name.startsWith('--')) return '';
@@ -6124,8 +6177,11 @@ export class VirtualStyleDeclaration {
 	}
 
 	removeProperty(name: string): string {
-		const prop = name.startsWith('--') ? name : name.toLowerCase();
-		const prev = this.props.get(prop)?.value ?? '';
+		if (this.props.size === 0) return '';
+		const direct = this.props.get(name);
+		const prop =
+			direct !== undefined || name.startsWith('--') ? name : name.toLowerCase();
+		const prev = (direct ?? this.props.get(prop))?.value ?? '';
 		if (this.props.delete(prop)) {
 			this.cachedCssText = null;
 			this.element._onInlineStylePropChange(prop, '');

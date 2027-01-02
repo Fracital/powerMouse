@@ -1434,7 +1434,7 @@ pub(crate) fn prepare_bundled_dom(
         return Err(Fallback::TooManyNodes);
     }
 
-    let mut css_map: HashMap<&str, (&str, &[u8])> = HashMap::new();
+    let mut css_map: HashMap<&str, (&str, &[u8])> = HashMap::with_capacity(bundled_css.len());
     for (req_u, final_u, b) in bundled_css {
         if b.is_empty() || b.len() > MAX_STYLESHEET_BYTES {
             continue;

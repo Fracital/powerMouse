@@ -1008,8 +1008,9 @@ pub fn discover_html_subresources_with_options(
         res: DiscoveredResource,
     }
     let candidate_cap = max_items.max(DISCOVER_MAX_CANDIDATES);
-    let mut candidates: Vec<Candidate> = Vec::new();
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let init_cap = candidate_cap.min(64);
+    let mut candidates: Vec<Candidate> = Vec::with_capacity(init_cap);
+    let mut seen: HashMap<String, usize> = HashMap::with_capacity(init_cap);
     let mut next_order = 0usize;
     let mut i = 0;
     let len = html.len();
