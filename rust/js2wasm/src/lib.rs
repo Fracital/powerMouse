@@ -31357,4 +31357,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4134_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x4134_4134;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 3623) + 1;
+			let b = (next() % 2999) + 1;
+			let programs = [
+				format!("function cf4134_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1733 === 0) s += k; else continue; }} return s + {a}; }} cf4134_{i}({b});"),
+				format!("function cl4134_{i}(x = {a}) {{ let g = (y) => x * 1733 + y + {b}; return g(1741); }} cl4134_{i}();"),
+				format!("function tb4134_{i}() {{ let u = new Float64Array([{a}, {b}]); try {{ if ({a} > 3550) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb4134_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad4134_{i}() {{ let {{ a4134 = {a} = {{ a4134: {b} /* trunc")
+				} else {
+					format!("function ds4134_{i}() {{ let {{ a4134, b4134: bv }} = {{ a4134: {a}, b4134: {b} }}; let [d4134, e4134] = [a4134 + 1637, bv + 1657]; return d4134 * e4134; }} ds4134_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w4134_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
