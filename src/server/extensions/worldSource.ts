@@ -36,6 +36,8 @@ const isBeforeExpression = (text: string): boolean => {
 			return text === 'throw' || text === 'yield' || text === 'await';
 		case 6:
 			return text === 'return' || text === 'typeof' || text === 'delete';
+		case 7:
+			return text === 'default';
 		case 10:
 			return text === 'instanceof';
 		default:
@@ -132,6 +134,11 @@ export function tokenize(source: string): Token[] {
 	let tLen = 0;
 	/** the brace depths a template's substitution opened at */
 	const templates: number[] = [];
+	/** whether each open paren started a control-flow condition (if/while/for/with) */
+	const parens: boolean[] = [];
+	/** whether each open brace started a block (true) or an expression (false) */
+	const braceBlocks: boolean[] = [];
+	let lastCloseAllowsRe = false;
 	let braces = 0;
 	let at = 0;
 	let line = false;
@@ -222,7 +229,8 @@ export function tokenize(source: string): Token[] {
 				else if (lk === 't') allowRe = last.text.endsWith('${');
 				else if (lk === 'p') {
 					const lt = last.text;
-					allowRe = lt !== ')' && lt !== ']' && lt !== '}';
+					if (lt === ')' || lt === '}') allowRe = lastCloseAllowsRe;
+					else allowRe = lt !== ']';
 				} else allowRe = false;
 			}
 			if (allowRe) {
@@ -379,8 +387,53 @@ export function tokenize(source: string): Token[] {
 			}
 		}
 		at += step;
-		if (code === 123) braces++;
-		else if (code === 125) braces--;
+		if (code === 40) {
+			let isCond = false;
+			if (tLen > 0) {
+				const prev = tokens[tLen - 1];
+				if (prev.kind === 'n') {
+					const pt = prev.text;
+					isCond =
+						pt === 'if' ||
+						pt === 'while' ||
+						pt === 'for' ||
+						pt === 'with' ||
+						(pt === 'await' &&
+							tLen > 1 &&
+							tokens[tLen - 2].kind === 'n' &&
+							tokens[tLen - 2].text === 'for');
+				}
+			}
+			parens.push(isCond);
+		} else if (code === 41) {
+			lastCloseAllowsRe = parens.pop() ?? false;
+		} else if (code === 123) {
+			let isBlock = true;
+			if (tLen > 0) {
+				const prev = tokens[tLen - 1];
+				if (prev.kind === 'n') {
+					isBlock =
+						prev.text === 'else' ||
+						prev.text === 'do' ||
+						!isBeforeExpression(prev.text);
+				} else if (prev.kind === 't') {
+					isBlock = false;
+				} else if (prev.kind === 'p') {
+					const pt = prev.text;
+					isBlock =
+						pt === ';' ||
+						pt === '{' ||
+						pt === '}' ||
+						pt === ')' ||
+						pt === '=>';
+				}
+			}
+			braceBlocks.push(isBlock);
+			braces++;
+		} else if (code === 125) {
+			lastCloseAllowsRe = braceBlocks.pop() ?? true;
+			braces--;
+		}
 		tokens[tLen++] = {
 			kind: 'p',
 			text:
