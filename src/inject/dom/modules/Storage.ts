@@ -469,8 +469,7 @@ export default class StorageModule extends Module<DocumentClient> {
 			shadow.inflight.add(seq);
 			// every operation before the oldest in flight has landed, so a
 			// worker that started since waits for none of those
-			let base = seq;
-			for (const other of shadow.inflight) base = Math.min(base, other);
+			const base = shadow.inflight.values().next().value ?? seq;
 			if (key === null) {
 				shadow.cleared = seq;
 				for (const entry of shadow.values.values()) {

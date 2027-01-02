@@ -455,8 +455,7 @@ export class CookiesModule extends Module<DocumentClient> {
 		const cookie = this.#parse(value, now);
 		const seq = this.#seq++;
 		this.#inflight.add(seq);
-		let base = seq;
-		for (const other of this.#inflight.values()) base = Math.min(base, other);
+		const base = this.#inflight.values().next().value ?? seq;
 		if (cookie) {
 			this.#unsettled.set(cookie.id, { cookie, seq });
 			const view = this.#view;
@@ -507,8 +506,7 @@ export class CookiesModule extends Module<DocumentClient> {
 		const client = this.client;
 		const seq = this.#seq++;
 		this.#inflight.add(seq);
-		let base = seq;
-		for (const other of this.#inflight.values()) base = Math.min(base, other);
+		const base = this.#inflight.values().next().value ?? seq;
 		const url = `${routedPrefix(client)}cookies/ordered?sender=${encodeUriSafe(this.#sender)}&seq=${seq}&base=${base}`;
 		try {
 			const response = await client.routedFetch(url, {
