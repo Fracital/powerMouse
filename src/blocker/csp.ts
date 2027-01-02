@@ -23,6 +23,35 @@ const KEYWORD =
 	/^'(none|self|unsafe-inline|unsafe-eval|wasm-unsafe-eval|unsafe-hashes|strict-dynamic|report-sample|inline-speculation-rules|nonce-[^']+|sha(256|384|512)-[^']+)'$/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:$/i;
 const WS = /\s+/;
+
+function isAllowedSource(s: string): boolean {
+	switch (s) {
+		case '*':
+		case "'none'":
+		case "'self'":
+		case "'unsafe-inline'":
+		case "'unsafe-eval'":
+		case "'wasm-unsafe-eval'":
+		case "'unsafe-hashes'":
+		case "'strict-dynamic'":
+		case "'report-sample'":
+		case "'inline-speculation-rules'":
+		case 'data:':
+		case 'blob:':
+		case 'https:':
+		case 'http:':
+		case 'wss:':
+		case 'ws:':
+		case 'mediastream:':
+		case 'filesystem:':
+			return true;
+	}
+	const len = s.length;
+	if (len === 0) return false;
+	if (s.charCodeAt(0) === 39) return KEYWORD.test(s);
+	if (s.charCodeAt(len - 1) === 58) return SCHEME.test(s);
+	return false;
+}
 /** directives whose values are not source lists */
 function isPlainDirective(name: string): boolean {
 	return (
@@ -152,8 +181,7 @@ export function carriedCsp(directives: string): string | null {
 			}
 			let valid = true;
 			for (let i = 1; i < parts.length; i++) {
-				const s = parts[i];
-				if (s !== '*' && !KEYWORD.test(s) && !SCHEME.test(s)) {
+				if (!isAllowedSource(parts[i])) {
 					valid = false;
 					break;
 				}
