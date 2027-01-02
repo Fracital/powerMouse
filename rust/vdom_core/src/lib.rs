@@ -22040,6 +22040,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4082_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4082_4082;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><article><template shadowrootmode=\"closed\" shadowrootclonable><slot name=\"s4082\"></slot></template></article></main>",
+			"<i data-m4082=\"&#xD83D;&#xDE0A;&#xEF00;&amp;&lt;&gt;&quot;&apos;\" data-n4082=\"\u{04d0}\u{2a60}\u{1f464}\"></i>",
+			"<select><option value=\"4082\"><hr/></option></select><button type=\"submit\">go</button>",
+			"<svg><defs><feColorMatrix type=\"saturate\" values=\"0.5\"/></defs></svg>",
+			"<script>const r4082=\"</script><title></title>\";</script><style>i{content:\"</style>\"}</style>",
+			"<iframe srcdoc=\"<p>s4082</p>\" sandbox=\"allow-same-origin\"></iframe>",
+			"<select><option value=\"open&#x4082",
+			"</article",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
