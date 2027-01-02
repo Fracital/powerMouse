@@ -22104,6 +22104,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4094_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4094_4094;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><figure><img src=\"//cdn4094.example/a.webp\" width=\"100\" height=\"80\" alt=\"f4094\"/><figcaption>cap</figcaption></figure></main>",
+			"<q data-m4094=\"&#xD83D;&#xDE1C;&#xF100;&amp;&lt;&gt;&quot;&apos;\" data-n4094=\"\u{04f0}\u{2a80}\u{1f48e}\">quote</q>",
+			"<template shadowrootmode=\"closed\" shadowrootdelegatesfocus shadowrootslotassignment=\"named\"><slot name=\"s4094\"></slot></template>",
+			"<svg><defs><linearGradient id=\"lg4094\"><stop offset=\"0%\" stop-color=\"#000\"/></linearGradient></defs></svg>",
+			"<script>const r4094=\"</script><style></style>\";</script><style>q{content:\"</style>\"}</style>",
+			"<video poster=\"//cdn4094.example/p.png\" playsinline><track kind=\"captions\" srclang=\"en\" label=\"EN\"/></video>",
+			"<video poster=\"open&#x4094",
+			"</figcaption",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
