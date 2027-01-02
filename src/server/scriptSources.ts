@@ -51,11 +51,12 @@ let writesSincePrune = 0;
 let pruning = false;
 
 function evictMemory(keepKey?: string): void {
-	while (memoryBytes > MAX_MEMORY_BYTES && memory.size > 1) {
-		const oldest = memory.entries().next().value;
-		if (!oldest || oldest[0] === keepKey) break;
-		memory.delete(oldest[0]);
-		memoryBytes -= oldest[1].size;
+	if (memoryBytes <= MAX_MEMORY_BYTES || memory.size <= 1) return;
+	for (const [k, v] of memory) {
+		if (memoryBytes <= MAX_MEMORY_BYTES || memory.size <= 1) break;
+		if (k === keepKey) continue;
+		memory.delete(k);
+		memoryBytes -= v.size;
 	}
 }
 
@@ -149,6 +150,8 @@ export async function matchScriptSourceSlice(
 	let text: string | undefined;
 	const entry = memory.get(key);
 	if (entry) {
+		memory.delete(key);
+		memory.set(key, entry);
 		if (entry.text === undefined) {
 			let pending = entry.decoding;
 			if (!pending) {

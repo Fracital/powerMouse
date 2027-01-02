@@ -635,9 +635,10 @@ export class DnrEngine {
 			)
 		)
 			throw new Error(LIMIT_MESSAGES.invalidRulesetId(options.rulesetId));
-		return [...(installed.disabled.get(options.rulesetId) ?? [])].sort(
-			(a, b) => a - b,
-		);
+		const set = installed.disabled.get(options.rulesetId);
+		if (!set || set.size === 0) return [];
+		if (set.size === 1) return [set.values().next().value as number];
+		return [...set].sort((a, b) => a - b);
 	}
 
 	/** getAvailableStaticRuleCount */

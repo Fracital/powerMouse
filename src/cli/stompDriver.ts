@@ -1319,6 +1319,7 @@ export class StompContext extends SimpleEmitter {
 		if (filterUrls.length === 0) return out;
 		const hosts = new Set<string>();
 		for (const u of filterUrls) {
+			if (!u || u.indexOf(':') === -1) continue;
 			try {
 				hosts.add(new URL(u).hostname);
 			} catch {
