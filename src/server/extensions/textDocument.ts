@@ -169,7 +169,13 @@ const escapeChar = (ch: string) =>
 	ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : '\uFFFD';
 
 /** text as a text node's markup: a NUL reads as U+FFFD, as Chrome's text parser makes it */
-const escapeText = (text: string) => text.replace(ESC_TEXT_RE, escapeChar);
+const escapeText = (text: string) =>
+	!text.includes('&') &&
+	!text.includes('<') &&
+	!text.includes('>') &&
+	!text.includes('\0')
+		? text
+		: text.replace(ESC_TEXT_RE, escapeChar);
 
 /** the TextDecoder a Content-Type's charset names, or UTF-8 */
 function decoderOf(contentType: string | null): TextDecoder {
