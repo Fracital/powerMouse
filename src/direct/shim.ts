@@ -156,6 +156,17 @@ export interface DirectShimControl {
 	hydrateInitial(): void;
 }
 
+function isDataAttr(lower: string): boolean {
+	return (
+		lower.length >= 5 &&
+		lower.charCodeAt(0) === 100 &&
+		lower.charCodeAt(1) === 97 &&
+		lower.charCodeAt(2) === 116 &&
+		lower.charCodeAt(3) === 97 &&
+		lower.charCodeAt(4) === 45
+	);
+}
+
 const textDecoder = new TextDecoder();
 const STATE_KEY = Symbol.for('__d_st');
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -3405,13 +3416,7 @@ export function installDirectShim(
 				};
 			}
 			if (
-				lower.charCodeAt(0) === 100 &&
-				lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+				isDataAttr(lower) &&
 				!isInternalAttr(lower)
 			) {
 				return {
@@ -3508,13 +3513,7 @@ export function installDirectShim(
 		}
 		if (key) {
 			if (
-				lower.charCodeAt(0) === 100 &&
-				lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+				isDataAttr(lower) &&
 				!isInternalAttr(lower)
 			) {
 				const obf = Reflect.apply(nativeGetAttr, this, [
@@ -3532,13 +3531,7 @@ export function installDirectShim(
 		const lower = String(localName).toLowerCase();
 		if (key && (ns === null || ns === '')) {
 			if (
-				lower.charCodeAt(0) === 100 &&
-				lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+				isDataAttr(lower) &&
 				!isInternalAttr(lower)
 			) {
 				const obf = Reflect.apply(nativeGetAttrNS, this, [
@@ -3574,13 +3567,7 @@ export function installDirectShim(
 		}
 		if (
 			key &&
-			lower.charCodeAt(0) === 100 &&
-			lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+			isDataAttr(lower) &&
 			!isInternalAttr(lower)
 		) {
 			Reflect.apply(nativeRemoveAttr, this, [
@@ -3613,13 +3600,7 @@ export function installDirectShim(
 		if (
 			key &&
 			(ns === null || ns === '') &&
-			lower.charCodeAt(0) === 100 &&
-			lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+			isDataAttr(lower) &&
 			!isInternalAttr(lower)
 		) {
 			Reflect.apply(nativeRemoveAttrNS, this, [
@@ -3646,13 +3627,7 @@ export function installDirectShim(
 		elProto.hasAttribute = function (name: string) {
 			const lower = String(name).toLowerCase();
 			if (
-				lower.charCodeAt(0) === 100 &&
-				lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+				isDataAttr(lower) &&
 				!isInternalAttr(lower)
 			) {
 				if (
@@ -3670,13 +3645,7 @@ export function installDirectShim(
 			const lower = String(localName).toLowerCase();
 			if (
 				(ns === null || ns === '') &&
-				lower.charCodeAt(0) === 100 &&
-				lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+				isDataAttr(lower) &&
 				!isInternalAttr(lower)
 			) {
 				if (
@@ -3696,13 +3665,7 @@ export function installDirectShim(
 			elProto.toggleAttribute = function (name: string, force?: boolean) {
 				const lower = String(name).toLowerCase();
 				const mapped =
-					lower.charCodeAt(0) === 100 &&
-					lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+					isDataAttr(lower) &&
 					!isInternalAttr(lower)
 						? obfuscateAttrName(lower, key, '')
 						: name;
@@ -4351,13 +4314,7 @@ export function installDirectShim(
 										expanded.push(a);
 										const lower = a.toLowerCase();
 										if (
-											lower.charCodeAt(0) === 100 &&
-											lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+											isDataAttr(lower) &&
 											!isInternalAttr(lower)
 										) {
 											const mapped = obfuscateAttrName(lower, key, '');
@@ -4562,13 +4519,7 @@ export function installDirectShim(
 						expanded.push(raw);
 						const lower = raw.toLowerCase();
 						if (
-							lower.charCodeAt(0) === 100 &&
-							lower.length >= 5 &&
-				lower.charCodeAt(0) === 100 &&
-				lower.charCodeAt(1) === 97 &&
-				lower.charCodeAt(2) === 116 &&
-				lower.charCodeAt(3) === 97 &&
-				lower.charCodeAt(4) === 45 &&
+							isDataAttr(lower) &&
 							!isInternalAttr(lower)
 						) {
 							const mapped = obfuscateAttrName(lower, key, '');
