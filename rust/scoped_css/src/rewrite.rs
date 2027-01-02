@@ -174,15 +174,14 @@ fn push_escaped_url_inner(out: &mut String, s: &str) {
         push_escape_closing_style(out, s);
         return;
     }
-    let mut tmp = String::with_capacity(s.len() + 4);
-    for ch in s.chars() {
-        if ch == '"' {
-            tmp.push_str("\\\"");
-        } else {
-            tmp.push(ch);
+    let mut first = true;
+    for part in s.split('"') {
+        if !first {
+            out.push_str("\\\"");
         }
+        first = false;
+        push_escape_closing_style(out, part);
     }
-    push_escape_closing_style(out, &tmp);
 }
 
 fn emit_resolved_url_token(
