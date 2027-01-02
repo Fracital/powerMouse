@@ -700,27 +700,32 @@ export function parseCookie(
 		name.charCodeAt(0) === 95 &&
 		name.charCodeAt(1) === 95
 	) {
-		const lowerName = name.toLowerCase();
-		if (lowerName.startsWith('__secure-') && !secure) return null;
-		// (a Domain that names the IP address the cookie is for is no domain:
-		// Chrome keeps a __Host- cookie with one, measured)
-		const ipHost = isIP(host) && attribute === host;
-		if (
-			lowerName.startsWith('__host-') &&
-			(!secure ||
-				(!hostOnly && !ipHost) ||
-				(attribute !== '' && !ipHost) ||
-				path !== '/')
-		)
-			return null;
-		// __Http- and __Host-Http-: only a response's HttpOnly cookie (Chrome
-		// 157, measured: a script's write and one without HttpOnly are dropped)
-		if (
-			(lowerName.startsWith('__http-') ||
-				lowerName.startsWith('__host-http-')) &&
-			(!secure || !httpOnly)
-		)
-			return null;
+		const c2 = name.charCodeAt(2) | 32;
+		if (c2 === 115 || c2 === 104) {
+			const lowerName = name.toLowerCase();
+			if (c2 === 115) {
+				if (lowerName.startsWith('__secure-') && !secure) return null;
+			} else {
+				// (a Domain that names the IP address the cookie is for is no domain:
+				// Chrome keeps a __Host- cookie with one, measured)
+				if (lowerName.startsWith('__host-')) {
+					if (!secure || path !== '/') return null;
+					if (
+						(!hostOnly || attribute !== '') &&
+						!(attribute === host && isIP(host))
+					)
+						return null;
+				}
+				// __Http- and __Host-Http-: only a response's HttpOnly cookie (Chrome
+				// 157, measured: a script's write and one without HttpOnly are dropped)
+				if (
+					(lowerName.startsWith('__http-') ||
+						lowerName.startsWith('__host-http-')) &&
+					(!secure || !httpOnly)
+				)
+					return null;
+			}
+		}
 	}
 
 	const rawSameSite = parsed.sameSite;

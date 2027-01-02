@@ -856,9 +856,17 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 				});
 				if (!response.ok)
 					throw new Error(`${response.status} ${response.statusText}`);
-				return ((await response.json()) as JarCookie[]).filter(
-					(cookie) => !cookie.httpOnly,
-				);
+				const cookies = (await response.json()) as JarCookie[];
+				for (let i = 0; i < cookies.length; i++) {
+					if (cookies[i].httpOnly) {
+						const out = cookies.slice(0, i);
+						for (let j = i + 1; j < cookies.length; j++) {
+							if (!cookies[j].httpOnly) out.push(cookies[j]);
+						}
+						return out;
+					}
+				}
+				return cookies;
 			},
 			// in order with the worker's other writes (the jar's numbered
 			// turns, as a document's)

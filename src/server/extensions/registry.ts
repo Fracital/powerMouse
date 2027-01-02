@@ -3366,21 +3366,8 @@ export class ExtensionRegistry {
 				const out: typeof all = [];
 				for (let i = 0; i < all.length; i++) {
 					const cookie = all[i];
-					if (
-						!url &&
-						!hostPermitted(
-							loaded.granted,
-							`https://${stripLeadingDot(cookie.domain)}/`,
-						)
-					) {
-						continue;
-					}
 					if (details.name !== undefined && cookie.name !== details.name)
 						continue;
-					if (filterDomain !== undefined) {
-						const c = stripLeadingDot(cookie.domain).toLowerCase();
-						if (c !== filterDomain && !c.endsWith(dotDomain!)) continue;
-					}
 					if (details.path !== undefined && cookie.path !== details.path)
 						continue;
 					if (details.secure !== undefined && cookie.secure !== details.secure)
@@ -3390,6 +3377,19 @@ export class ExtensionRegistry {
 						cookie.session !== details.session
 					)
 						continue;
+					if (filterDomain !== undefined) {
+						const c = stripLeadingDot(cookie.domain).toLowerCase();
+						if (c !== filterDomain && !c.endsWith(dotDomain!)) continue;
+					}
+					if (
+						!url &&
+						!hostPermitted(
+							loaded.granted,
+							`https://${stripLeadingDot(cookie.domain)}/`,
+						)
+					) {
+						continue;
+					}
 					out.push(cookie);
 				}
 				return out;

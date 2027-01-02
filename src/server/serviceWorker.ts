@@ -1909,18 +1909,36 @@ function handleMessage(event: ExtendableMessageEvent) {
 				coop[3].length <= 2048
 					? (coop as OpenerFacts)
 					: undefined;
-			if (csp || opener)
+			if (csp || opener) {
+				const rawPolicies = csp?.policies ?? [];
+				const isHopPolicy = (policy: unknown): policy is HopPolicy => {
+					if (
+						!Array.isArray(policy) ||
+						typeof policy[0] !== 'string' ||
+						!Array.isArray(policy[1]) ||
+						(policy[2] !== 'enforce' && policy[2] !== 'report') ||
+						typeof policy[3] !== 'string'
+					)
+						return false;
+					const sources = policy[1];
+					for (let si = 0; si < sources.length; si++) {
+						if (typeof sources[si] !== 'string') return false;
+					}
+					return true;
+				};
+				let allValid = true;
+				for (let i = 0; i < rawPolicies.length; i++) {
+					if (!isHopPolicy(rawPolicies[i])) {
+						allValid = false;
+						break;
+					}
+				}
+				const checkedPolicies = allValid
+					? (rawPolicies as HopPolicy[])
+					: rawPolicies.filter(isHopPolicy);
 				recordNavigationChain(
 					target.href,
-					(csp?.policies ?? []).filter(
-						(policy): policy is HopPolicy =>
-							Array.isArray(policy) &&
-							typeof policy[0] === 'string' &&
-							Array.isArray(policy[1]) &&
-							policy[1].every((source) => typeof source === 'string') &&
-							(policy[2] === 'enforce' || policy[2] === 'report') &&
-							typeof policy[3] === 'string',
-					),
+					checkedPolicies,
 					Array.isArray(csp?.ancestors) &&
 						csp.ancestors.every((origin) => typeof origin === 'string')
 						? csp.ancestors
@@ -1932,6 +1950,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 						: undefined,
 					opener,
 				);
+			}
 			// carried by another site's document: the window's facts only
 			if (message.coopOnly === true) return;
 			const hint: Parameters<typeof recordNavigationHint>[1] = {
