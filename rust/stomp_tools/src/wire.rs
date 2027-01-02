@@ -29314,4 +29314,47 @@ mod tests {
 			assert_eq!(p.payload, s.as_bytes());
 		}
 	}
+
+	#[test]
+	fn wire_200_wave4077_manifest_path_json_headers_lz4_ws_fuzz() {
+		let mut state: u32 = 0x4077_4077;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let payloads = [
+			"{\"manifest_version\":3,\"name\":\"w4077\",\"paths\":[\"../a4077\",\"/b4077//c4077\",\"\\u000d\"]}",
+			"/etc/../lib/systemd?a=%2f&b=%2e%2e%2f",
+			"X-Wave-4077: ok\r\nSet-Cookie: sid=4077; Path=/v4077; SameSite=Strict; Secure; HttpOnly",
+			"https://xn--mgb2ddes.example/%CB%90?json=%7B%22hasOwnProperty%22%3A4077%7D",
+			"lz4-manifest-4077-4077-4077-4077-4077-4077-\u{04c0}\u{2a50}",
+		];
+		for i in 0..200u32 {
+			let n = next();
+			let s = payloads[(n as usize) % payloads.len()];
+			let mut m = BTreeMap::new();
+			m.insert("h".to_string(), WireValue::String(s.to_string()));
+			m.insert("n".to_string(), WireValue::Int32(n as i32));
+			m.insert("raw".to_string(), WireValue::Bytes(s.as_bytes().to_vec()));
+			let v = WireValue::Object(m);
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &v, i as u16, (i & 1) == 0).expect("enc ok");
+			let dec = decode_wire_message(&frame).expect("dec ok");
+			assert_eq!(dec.payload, v);
+			if frame.len() > 1 {
+				let cut = 1 + ((n as usize) % (frame.len() - 1));
+				assert!(decode_wire_message(&frame[..cut]).is_err());
+			}
+			let mask = if (i & 2) == 0 { Some([n as u8; 4]) } else { None };
+			let fin = (i & 4) != 0;
+			let opcode = if (i & 8) == 0 { 1 } else { 2 };
+			let ws = ws_encode_frame(fin, opcode, s.as_bytes(), mask);
+			let (p, c) = ws_parse_frame(&ws).expect("ws ok").expect("ws complete");
+			assert_eq!(c, ws.len());
+			assert_eq!(p.fin, fin);
+			assert_eq!(p.opcode, opcode);
+			assert_eq!(p.payload, s.as_bytes());
+		}
+	}
 }
