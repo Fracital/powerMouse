@@ -1258,8 +1258,8 @@ fn image_data_uri(content_type: &str, bytes: &[u8]) -> Option<String> {
     let b64_len = (bytes.len() + 2) / 3 * 4;
     let mut out = String::with_capacity(5 + raw_mime.len() + 8 + b64_len);
     out.push_str("data:");
-    for b in raw_mime.bytes() {
-        out.push(b.to_ascii_lowercase() as char);
+    for c in raw_mime.chars() {
+        out.push(c.to_ascii_lowercase());
     }
     out.push_str(";base64,");
     B64.encode_string(bytes, &mut out);

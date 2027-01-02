@@ -130,17 +130,18 @@ const MAX_CSS_IMPORT_DEPTH: u8 = 2;
 #[cfg(feature = "ready")]
 const READY_INLINE_BUDGET_MS: u64 = 90;
 
-fn is_cache_preserved_header(lower_name: &str) -> bool {
-    matches!(
-        lower_name,
-        "access-control-allow-origin"
-            | "access-control-allow-credentials"
-            | "cross-origin-resource-policy"
-            | "cache-control"
-            | "vary"
-            | "etag"
-            | "last-modified"
-    )
+fn is_cache_preserved_header(name: &str) -> bool {
+    match name.len() {
+        4 => name.eq_ignore_ascii_case("vary") || name.eq_ignore_ascii_case("etag"),
+        13 => {
+            name.eq_ignore_ascii_case("cache-control")
+                || name.eq_ignore_ascii_case("last-modified")
+        }
+        27 => name.eq_ignore_ascii_case("access-control-allow-origin"),
+        28 => name.eq_ignore_ascii_case("cross-origin-resource-policy"),
+        32 => name.eq_ignore_ascii_case("access-control-allow-credentials"),
+        _ => false,
+    }
 }
 
 /// Check Cache-Control / Vary headers and compute the effective Redis TTL clamped to
@@ -214,7 +215,7 @@ fn encode_cached_subresource(
 ) -> Vec<u8> {
     let preserved: Vec<(&str, &str)> = headers
         .iter()
-        .filter(|(k, _)| is_cache_preserved_header(&k.to_ascii_lowercase()))
+        .filter(|(k, _)| is_cache_preserved_header(k))
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .take(u16::MAX as usize)
         .collect();
@@ -364,7 +365,14 @@ fn has_strict_inline_style_csp(headers: &[(String, String)]) -> bool {
             }
         }
         if let Some(active) = style_elem_dir.or(style_dir).or(default_dir) {
-            if !active.to_ascii_lowercase().contains("'unsafe-inline'") {
+            const UNSAFE_INLINE: &[u8] = b"'unsafe-inline'";
+            let ab = active.as_bytes();
+            let has_unsafe_inline = ab.len() >= UNSAFE_INLINE.len()
+                && (0..=ab.len() - UNSAFE_INLINE.len()).any(|i| {
+                    ab[i] == b'\''
+                        && ab[i..i + UNSAFE_INLINE.len()].eq_ignore_ascii_case(UNSAFE_INLINE)
+                });
+            if !has_unsafe_inline {
                 return true;
             }
         }
@@ -993,8 +1001,18 @@ where
         emit_entry(&entry, false)
     };
 
-    let is_html = doc_resp.content_type.is_empty()
-        || doc_resp.content_type.to_ascii_lowercase().contains("html");
+    let is_html = if doc_resp.content_type.is_empty() {
+        true
+    } else {
+        let cb = doc_resp.content_type.as_bytes();
+        cb.len() >= 4
+            && (0..=cb.len() - 4).any(|i| {
+                (cb[i] | 32) == b'h'
+                    && (cb[i + 1] | 32) == b't'
+                    && (cb[i + 2] | 32) == b'm'
+                    && (cb[i + 3] | 32) == b'l'
+            })
+    };
 
     if ws_pending == 0 && doc_final_url != req.url {
         if let Some(pool) = ws_pool.as_ref() {

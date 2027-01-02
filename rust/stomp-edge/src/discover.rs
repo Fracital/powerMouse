@@ -192,17 +192,20 @@ fn parse_srcset_candidates(srcset: &str) -> Vec<(String, Option<f32>, Option<f32
         let mut w_opt = None;
         let mut x_opt = None;
         if !desc.is_empty() {
-            let first = desc.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-            if let Some(w_str) = first.strip_suffix('w') {
-                if let Ok(w) = w_str.parse::<f32>() {
-                    if w > 0.0 {
-                        w_opt = Some(w);
+            let first = desc.split_whitespace().next().unwrap_or("");
+            if first.len() > 1 {
+                let last = first.as_bytes()[first.len() - 1];
+                if last == b'w' || last == b'W' {
+                    if let Ok(w) = first[..first.len() - 1].parse::<f32>() {
+                        if w > 0.0 {
+                            w_opt = Some(w);
+                        }
                     }
-                }
-            } else if let Some(x_str) = first.strip_suffix('x') {
-                if let Ok(x) = x_str.parse::<f32>() {
-                    if x > 0.0 {
-                        x_opt = Some(x);
+                } else if last == b'x' || last == b'X' {
+                    if let Ok(x) = first[..first.len() - 1].parse::<f32>() {
+                        if x > 0.0 {
+                            x_opt = Some(x);
+                        }
                     }
                 }
             }

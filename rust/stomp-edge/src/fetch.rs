@@ -1058,7 +1058,13 @@ fn read_http1_response_inner<R: Read>(
                         }
                     }
                     17 if k.eq_ignore_ascii_case("transfer-encoding") => {
-                        if v.to_ascii_lowercase().contains("chunked") {
+                        let vb = v.as_bytes();
+                        if vb.len() >= 7
+                            && (0..=vb.len() - 7).any(|i| {
+                                (vb[i] | 32) == b'c'
+                                    && vb[i..i + 7].eq_ignore_ascii_case(b"chunked")
+                            })
+                        {
                             is_chunked = true;
                         }
                     }
@@ -1074,12 +1080,22 @@ fn read_http1_response_inner<R: Read>(
                         }
                     }
                     10 if k.eq_ignore_ascii_case("connection") => {
-                        let lv = v.to_ascii_lowercase();
-                        if lv.contains("close") {
-                            conn_close = true;
-                        }
-                        if lv.contains("keep-alive") {
-                            conn_keep_alive = true;
+                        let vb = v.as_bytes();
+                        for i in 0..vb.len() {
+                            let rem = &vb[i..];
+                            match vb[i] | 32 {
+                                b'c' if rem.len() >= 5
+                                    && rem[..5].eq_ignore_ascii_case(b"close") =>
+                                {
+                                    conn_close = true;
+                                }
+                                b'k' if rem.len() >= 10
+                                    && rem[..10].eq_ignore_ascii_case(b"keep-alive") =>
+                                {
+                                    conn_keep_alive = true;
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     _ => {}
