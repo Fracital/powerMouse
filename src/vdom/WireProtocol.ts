@@ -129,7 +129,7 @@ export interface WireMessageTarget {
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
-const SHORT_ASCII_MAX = 48;
+const SHORT_ASCII_MAX = 28;
 
 function decodeUtf8Slice(
 	bytes: Uint8Array,

@@ -2332,17 +2332,20 @@ function genericForward(
 				)) ?? null)
 			: null;
 		if (recent && (!recent.served || recentServed)) {
-			rewriter.log?.({
-				url: reportURL(url),
-				method: serverRequest.method,
-				destination: serverRequest.destination || 'fetch',
-				status: recent.status,
-				ms: Date.now() - started,
-				cached: true,
-				bytes: recent.bytes,
-				client: context?.clientId,
-				...(recentServed ? { rewriteCache: 'hit' as const } : {}),
-			});
+			if (rewriter.log) {
+				const entry: Parameters<NonNullable<typeof rewriter.log>>[0] = {
+					url: reportURL(url),
+					method: serverRequest.method,
+					destination: serverRequest.destination || 'fetch',
+					status: recent.status,
+					ms: Date.now() - started,
+					cached: true,
+					bytes: recent.bytes,
+					client: context?.clientId,
+				};
+				if (recentServed) entry.rewriteCache = 'hit';
+				rewriter.log(entry);
+			}
 			if (recentServed) {
 				// the entry cannot say how this load was delivered: the inject
 				// is told (keptLoads.ts)
@@ -3023,13 +3026,15 @@ function genericForward(
 							location,
 							hop,
 						);
-					if (returned)
-						rememberReturn(location, {
+					if (returned) {
+						const ret: Parameters<typeof rememberReturn>[1] = {
 							referrer: returned.referrer,
 							policy: returned.policy,
 							url: location,
-							...(returned.fresh ? { fresh: true } : {}),
-						});
+						};
+						if (returned.fresh) ret.fresh = true;
+						rememberReturn(location, ret);
+					}
 					if (initiated) recordNavigationInitiator(secure.href, initiated);
 					const hint = navigation ? takeNavigationHint(url.url.href) : null;
 					if (hint) recordNavigationHint(secure.href, hint);
