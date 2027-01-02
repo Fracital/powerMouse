@@ -428,22 +428,29 @@ async function coseKey(
 
 /** an ECDSA signature as WebCrypto gives it (r then s), in ASN.1 DER */
 function derSignature(raw: Uint8Array): Uint8Array {
-	const integer = (value: Uint8Array): number[] => {
-		let start = 0;
-		while (start < value.length - 1 && value[start] === 0) start++;
-		const body = [...value.subarray(start)];
-		if (body[0] & 0x80) body.unshift(0);
-		return [0x02, body.length, ...body];
-	};
 	const half = raw.length / 2;
-	const body = [
-		...integer(raw.subarray(0, half)),
-		...integer(raw.subarray(half)),
-	];
-	const out = new Uint8Array(2 + body.length);
+	let rStart = 0;
+	while (rStart < half - 1 && raw[rStart] === 0) rStart++;
+	const rPad = raw[rStart] & 0x80 ? 1 : 0;
+	const rLen = rPad + (half - rStart);
+
+	let sStart = half;
+	const sEnd = raw.length;
+	while (sStart < sEnd - 1 && raw[sStart] === 0) sStart++;
+	const sPad = raw[sStart] & 0x80 ? 1 : 0;
+	const sLen = sPad + (sEnd - sStart);
+
+	const bodyLen = 4 + rLen + sLen;
+	const out = new Uint8Array(2 + bodyLen);
 	out[0] = 0x30;
-	out[1] = body.length;
-	out.set(body, 2);
+	out[1] = bodyLen;
+	out[2] = 0x02;
+	out[3] = rLen;
+	out.set(raw.subarray(rStart, half), 4 + rPad);
+	const sAt = 4 + rLen;
+	out[sAt] = 0x02;
+	out[sAt + 1] = sLen;
+	out.set(raw.subarray(sStart, sEnd), sAt + 2 + sPad);
 	return out;
 }
 

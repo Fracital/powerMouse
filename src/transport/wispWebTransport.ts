@@ -1009,17 +1009,21 @@ function readInfo(packet: Uint8Array<ArrayBuffer>): {
 } {
 	let lanes = 1;
 	const kept: Uint8Array[] = [packet.subarray(0, 7)];
+	let total = kept[0].length;
 	let at = 7;
 	while (at + 5 <= packet.length) {
 		const length = u32(packet, at + 1);
 		const end = Math.min(packet.length, at + 5 + length);
 		if (packet[at] === LANES_EXTENSION) {
 			if (length >= 1 && at + 5 < packet.length) lanes = packet[at + 5];
-		} else kept.push(packet.subarray(at, end));
+		} else {
+			kept.push(packet.subarray(at, end));
+			total += end - at;
+		}
 		at = end;
 	}
 	if (lanes === 1) return { lanes, info: packet };
-	const info = new Uint8Array(kept.reduce((n, part) => n + part.length, 0));
+	const info = new Uint8Array(total);
 	let to = 0;
 	for (const part of kept) {
 		info.set(part, to);

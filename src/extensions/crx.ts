@@ -29,14 +29,15 @@ export interface CrxParts {
 /** an extension id: 32 letters a-p */
 export const EXTENSION_ID = /^[a-p]{32}$/;
 
+const ID_LUT: string[] = Array.from({ length: 256 }, (_, b) =>
+	String.fromCharCode(97 + (b >> 4), 97 + (b & 15)),
+);
+
 /** Chrome's id alphabet over the first 16 bytes of a hash */
 export function idFromBytes(bytes: Uint8Array): string {
 	let id = '';
 	const end = Math.min(16, bytes.length);
-	for (let i = 0; i < end; i++) {
-		const byte = bytes[i];
-		id += String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15));
-	}
+	for (let i = 0; i < end; i++) id += ID_LUT[bytes[i]];
 	return id;
 }
 
