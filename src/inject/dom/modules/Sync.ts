@@ -47,6 +47,9 @@ const URL_REQUEST = 1024 * 1024;
  * sends even when the document unloads in the task that sent it: false when
  * the URL is too long for one or the browser refused it
  */
+const SYNC_REQ_NONCE = Math.random().toString(16).slice(2);
+let syncReqSeq = 0;
+
 export function beaconInURL(url: string): boolean {
 	if (url.length > URL_REQUEST) return false;
 	try {
@@ -482,7 +485,7 @@ export default class SyncModule extends Module<DocumentClient> {
 
 		if (frozen) return deferred('syncRelay')(client, data) as SyncResponseInit;
 
-		const id = 'sync-request-' + Math.random().toString(16).slice(2);
+		const id = `sync-request-${SYNC_REQ_NONCE}-${(++syncReqSeq).toString(36)}`;
 
 		const payload = JSON.stringify({
 			id,

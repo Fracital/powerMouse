@@ -610,6 +610,9 @@ function encodeFormUrlEncoded(entries: Array<[string, string]>): string {
 	return out;
 }
 
+const FORM_BOUNDARY_NONCE = Math.random().toString(36).slice(2, 10);
+let formBoundarySeq = 0;
+
 export function serializeFormSubmission(
 	form: VirtualElement,
 	submitter?: VirtualElement | null,
@@ -710,7 +713,7 @@ export function serializeFormSubmission(
 			};
 		}
 		if (enctype === 'multipart/form-data') {
-			const boundary = `----StompFormBoundary${Math.random().toString(36).slice(2, 14)}`;
+			const boundary = `----StompFormBoundary${FORM_BOUNDARY_NONCE}${(++formBoundarySeq).toString(36)}`;
 			let body = '';
 			for (const [k, v] of entries) {
 				const safeName = k.indexOf('"') === -1 ? k : k.replace(/"/g, '%22');

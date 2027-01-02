@@ -3727,10 +3727,11 @@ export class VirtualNavigateEvent extends VirtualEvent {
 	}
 }
 
+const NAV_UUID_NONCE = Math.random().toString(36).slice(2, 8);
 let navCounter = 0;
 function nextNavUuid(): string {
 	navCounter += 1;
-	return `nav-${navCounter}-${Math.random().toString(36).slice(2, 8)}`;
+	return `nav-${NAV_UUID_NONCE}-${navCounter.toString(36)}`;
 }
 
 export class VirtualNavigation extends VirtualEventTarget {
