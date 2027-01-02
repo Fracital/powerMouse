@@ -163,12 +163,30 @@ function basic({ user, password }: Identity): string {
 }
 
 /** the Digest algorithms Chrome answers, by their lowercase name */
-const ALGORITHMS = Object.assign(Object.create(null), {
-	md5: ['MD5', (text: string) => hex(md5(utf8(text)))],
-	'md5-sess': ['MD5-sess', (text: string) => hex(md5(utf8(text)))],
-	'sha-256': ['SHA-256', sha256Hex],
-	'sha-256-sess': ['SHA-256-sess', sha256Hex],
-}) as Record<string, [string, (text: string) => string]>;
+const md5Hex = (text: string) => hex(md5(utf8(text)));
+const ALG_MD5: [string, (text: string) => string] = ['MD5', md5Hex];
+const ALG_MD5_SESS: [string, (text: string) => string] = ['MD5-sess', md5Hex];
+const ALG_SHA256: [string, (text: string) => string] = ['SHA-256', sha256Hex];
+const ALG_SHA256_SESS: [string, (text: string) => string] = [
+	'SHA-256-sess',
+	sha256Hex,
+];
+function digestAlgorithm(
+	name: string,
+): [string, (text: string) => string] | undefined {
+	switch (name) {
+		case 'md5':
+			return ALG_MD5;
+		case 'md5-sess':
+			return ALG_MD5_SESS;
+		case 'sha-256':
+			return ALG_SHA256;
+		case 'sha-256-sess':
+			return ALG_SHA256_SESS;
+		default:
+			return undefined;
+	}
+}
 
 const HEX2 = Array.from({ length: 256 }, (_, i) =>
 	i.toString(16).padStart(2, '0'),
@@ -208,7 +226,7 @@ function digest(
 ): string {
 	const { params, realm } = challenge;
 	const named = params.get('algorithm')?.toLowerCase();
-	const [algorithm, hash] = ALGORITHMS[named ?? 'md5'];
+	const [algorithm, hash] = digestAlgorithm(named ?? 'md5')!;
 	const nonce = params.get('nonce') ?? '';
 	const opaque = params.get('opaque') ?? '';
 	const qop = qopAuth(params.get('qop'));
@@ -370,7 +388,7 @@ function chooseChallenge(values: string[]): Challenge | null {
 			if (
 				params.has('realm') &&
 				params.has('nonce') &&
-				ALGORITHMS[algorithm] &&
+				digestAlgorithm(algorithm) &&
 				(qop === undefined || qopAuth(qop))
 			)
 				return { scheme, realm: params.get('realm')!, params };
@@ -448,7 +466,7 @@ export function authorizationAhead(url: URL, method: string): Sent | null {
 	found.nonceCount++;
 	if (found.digestHa1 === undefined) {
 		const named = found.challenge.params.get('algorithm')?.toLowerCase();
-		const [, hash] = ALGORITHMS[named ?? 'md5'];
+		const [, hash] = digestAlgorithm(named ?? 'md5')!;
 		found.digestHa1 = hash(
 			`${found.identity.user}:${found.challenge.realm}:${found.identity.password}`,
 		);

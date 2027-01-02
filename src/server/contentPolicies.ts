@@ -49,13 +49,33 @@ const isWsAt = (str: string, i: number): boolean => {
 const META_CSP_HINT_RE = /content-security-policy/i;
 const BODY_TAG_RE = /<body[\s>]/i;
 const ENTITY_RE = /&(#x[0-9a-f]+|#\d+|quot|amp|apos|lt|gt);/gi;
-const ENTITY_MAP: Record<string, string> = Object.assign(Object.create(null), {
-	quot: '"',
-	amp: '&',
-	apos: "'",
-	lt: '<',
-	gt: '>',
-});
+function decodeNamedEntity(ref: string): string {
+	switch (ref) {
+		case 'quot':
+			return '"';
+		case 'amp':
+			return '&';
+		case 'apos':
+			return "'";
+		case 'lt':
+			return '<';
+		case 'gt':
+			return '>';
+		default:
+			switch (ref.toLowerCase()) {
+				case 'quot':
+					return '"';
+				case 'amp':
+					return '&';
+				case 'apos':
+					return "'";
+				case 'lt':
+					return '<';
+				default:
+					return '>';
+			}
+	}
+}
 const ignore = () => {};
 const FRAME_DIRECTIVES = ['form-action', 'frame-src'];
 const FORM_DIRECTIVES = ['form-action'];
@@ -571,7 +591,7 @@ function decodeEntities(value: string): string {
 				? String.fromCodePoint(cp)
 				: '\uFFFD';
 		}
-		return ENTITY_MAP[ref] ?? ENTITY_MAP[ref.toLowerCase()];
+		return decodeNamedEntity(ref);
 	});
 }
 

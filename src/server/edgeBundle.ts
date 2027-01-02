@@ -596,17 +596,35 @@ const SCRIPT_JSON_ESCAPES: Record<string, string> = Object.assign(
 );
 const SCRIPT_JSON_UNSAFE_RE = /[<>&\u2028\u2029]/g;
 
-const HTML_ATTR_ENTITIES: Record<string, string> = Object.assign(
-	Object.create(null),
-	{
-		'&amp;': '&',
-		'&quot;': '"',
-		'&#39;': "'",
-		'&apos;': "'",
-		'&lt;': '<',
-		'&gt;': '>',
-	},
-);
+function decodeHtmlAttrEntity(entity: string): string {
+	switch (entity) {
+		case '&amp;':
+			return '&';
+		case '&quot;':
+			return '"';
+		case '&#39;':
+		case '&apos;':
+			return "'";
+		case '&lt;':
+			return '<';
+		case '&gt;':
+			return '>';
+		default:
+			switch (entity.toLowerCase()) {
+				case '&amp;':
+					return '&';
+				case '&quot;':
+					return '"';
+				case '&#39;':
+				case '&apos;':
+					return "'";
+				case '&lt;':
+					return '<';
+				default:
+					return '>';
+			}
+	}
+}
 const HTML_ATTR_ENTITY_RE = /&(?:amp|quot|#39|apos|lt|gt);/gi;
 
 const HTML_SCRIPT_SCAN_RE =
@@ -641,10 +659,7 @@ function escapeInlineScriptJson(value: unknown): string {
 
 function decodeBasicHtmlAttr(raw: string): string {
 	if (!raw.includes('&') || !raw.includes(';')) return raw;
-	return raw.replace(
-		HTML_ATTR_ENTITY_RE,
-		(m) => HTML_ATTR_ENTITIES[m.toLowerCase()]!,
-	);
+	return raw.replace(HTML_ATTR_ENTITY_RE, decodeHtmlAttrEntity);
 }
 
 const SCRIPT_ATTR_RE = new Map<string, RegExp>();

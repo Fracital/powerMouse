@@ -202,7 +202,7 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 		whole = hash < 0 ? href : href.slice(0, hash);
 		path = url.pathname;
 		query = url.search ? url.search.slice(1) : '';
-		port = Number(url.port) || DEFAULT_PORTS[url.protocol] || 0;
+		port = Number(url.port) || defaultPort(url.protocol);
 	}
 	let dotted: string | null = null;
 	let originAndPath: string | null = null;
@@ -344,16 +344,20 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 	return false;
 }
 
-const DEFAULT_PORTS: Record<string, number> = Object.assign(
-	Object.create(null) as Record<string, number>,
-	{
-		'http:': 80,
-		'https:': 443,
-		'ws:': 80,
-		'wss:': 443,
-		'ftp:': 21,
-	},
-);
+function defaultPort(protocol: string): number {
+	switch (protocol) {
+		case 'http:':
+		case 'ws:':
+			return 80;
+		case 'https:':
+		case 'wss:':
+			return 443;
+		case 'ftp:':
+			return 21;
+		default:
+			return 0;
+	}
+}
 
 type Listener = { fn: (...args: unknown[]) => unknown; options?: unknown };
 

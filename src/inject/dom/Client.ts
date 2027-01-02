@@ -453,12 +453,18 @@ function isJavascriptURL(url: string): boolean {
 	}
 	return k === JS_SCHEME.length;
 }
-const UNESCAPED: Record<string, string> = {
-	amp: '&',
-	lt: '<',
-	gt: '>',
-	nbsp: '\u00a0',
-};
+function unescapeEntity(name: string): string {
+	switch (name) {
+		case 'amp':
+			return '&';
+		case 'lt':
+			return '<';
+		case 'gt':
+			return '>';
+		default:
+			return '\u00a0';
+	}
+}
 function isAboutBlankHref(href: string): boolean {
 	if (!href.startsWith('about:blank')) return false;
 	if (href.length === 11) return true;
@@ -469,7 +475,7 @@ function isAboutBlankHref(href: string): boolean {
 function unescapeText(text: string): string {
 	return text.indexOf('&') === -1
 		? text
-		: text.replace(ESCAPED, (_, name: string) => UNESCAPED[name]!);
+		: text.replace(ESCAPED, (_, name: string) => unescapeEntity(name));
 }
 
 /**
