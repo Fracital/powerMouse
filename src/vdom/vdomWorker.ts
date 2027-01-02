@@ -7497,21 +7497,18 @@ export class VdomWorkerRuntime {
 				},
 				cleanupSignal,
 			});
-			this.send(
-				WIRE_OP.CUSTOM,
-				{
-					kind: 'FETCH_BINARY_RESOURCE',
-					type: 'FETCH_BINARY_RESOURCE',
-					tabId: this.tabId,
-					requestId,
-					url: targetHref,
-					method: init?.method ?? 'GET',
-					headers: init?.headers,
-					body: init?.body,
-					...(init?.stream ? { stream: true } : {}),
-				},
-				'STOMP_FETCH_BINARY_RESOURCE',
-			);
+			const fetchMsg: Record<string, unknown> = {
+				kind: 'FETCH_BINARY_RESOURCE',
+				type: 'FETCH_BINARY_RESOURCE',
+				tabId: this.tabId,
+				requestId,
+				url: targetHref,
+				method: init?.method ?? 'GET',
+				headers: init?.headers,
+				body: init?.body,
+			};
+			if (init?.stream) fetchMsg.stream = true;
+			this.send(WIRE_OP.CUSTOM, fetchMsg, 'STOMP_FETCH_BINARY_RESOURCE');
 		});
 	}
 
@@ -7624,8 +7621,23 @@ export class VdomWorkerRuntime {
 			c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
 		for (let i = 0; i < metas.length; i++) {
 			const meta = metas[i];
-			const eq = (meta.getAttribute('http-equiv') ?? '').trim().toLowerCase();
-			if (eq !== 'refresh') continue;
+			const rawEq = meta.getAttribute('http-equiv');
+			if (!rawEq) continue;
+			let ea = 0;
+			let eb = rawEq.length;
+			while (ea < eb && rawEq.charCodeAt(ea) <= 32) ea++;
+			while (eb > ea && rawEq.charCodeAt(eb - 1) <= 32) eb--;
+			if (
+				eb - ea !== 7 ||
+				(rawEq.charCodeAt(ea) | 32) !== 114 ||
+				(rawEq.charCodeAt(ea + 1) | 32) !== 101 ||
+				(rawEq.charCodeAt(ea + 2) | 32) !== 102 ||
+				(rawEq.charCodeAt(ea + 3) | 32) !== 114 ||
+				(rawEq.charCodeAt(ea + 4) | 32) !== 101 ||
+				(rawEq.charCodeAt(ea + 5) | 32) !== 115 ||
+				(rawEq.charCodeAt(ea + 6) | 32) !== 104
+			)
+				continue;
 			let p: { tagName?: string; parentNode?: unknown } | null =
 				meta.parentNode as { tagName?: string; parentNode?: unknown } | null;
 			let inNoscript = false;
@@ -7850,20 +7862,17 @@ export class VdomWorkerRuntime {
 		if (isJavascriptUrl(req.url)) return;
 		const popupId =
 			typeof req.popupId === 'string' && req.popupId ? req.popupId : undefined;
-		this.send(
-			WIRE_OP.CUSTOM,
-			{
-				kind: 'WINDOW_OPEN',
-				tabId: this.tabId,
-				url: req.url,
-				target: req.target,
-				features: req.features,
-				noopener: req.noopener,
-				noreferrer: req.noreferrer,
-				...(popupId ? { popupId } : {}),
-			},
-			'STOMP_WINDOW_OPEN',
-		);
+		const openMsg: Record<string, unknown> = {
+			kind: 'WINDOW_OPEN',
+			tabId: this.tabId,
+			url: req.url,
+			target: req.target,
+			features: req.features,
+			noopener: req.noopener,
+			noreferrer: req.noreferrer,
+		};
+		if (popupId) openMsg.popupId = popupId;
+		this.send(WIRE_OP.CUSTOM, openMsg, 'STOMP_WINDOW_OPEN');
 	}
 
 	private bindRealmDomBridge(): void {
@@ -8279,33 +8288,27 @@ export class VdomWorkerRuntime {
 				}
 				this.url = nextUrl;
 				this.origin = deriveOrigin(nextUrl);
-				this.send(
-					WIRE_OP.CUSTOM,
-					{
-						kind: 'URL_CHANGE',
-						type: 'URL_CHANGE',
-						tabId: this.tabId,
-						url: nextUrl,
-						...(meta?.replace ? { replace: true } : {}),
-					},
-					'STOMP_URL_CHANGE',
-				);
+				const urlMsg: Record<string, unknown> = {
+					kind: 'URL_CHANGE',
+					type: 'URL_CHANGE',
+					tabId: this.tabId,
+					url: nextUrl,
+				};
+				if (meta?.replace) urlMsg.replace = true;
+				this.send(WIRE_OP.CUSTOM, urlMsg, 'STOMP_URL_CHANGE');
 				this.emitPageMeta();
 			},
 			onCookieChange: (cookie, rawCookie) => {
 				if (this.disposed) return;
 				this.initialCookies = cookie;
-				this.send(
-					WIRE_OP.CUSTOM,
-					{
-						kind: 'COOKIE_CHANGE',
-						type: 'COOKIE_CHANGE',
-						tabId: this.tabId,
-						cookie,
-						...(rawCookie !== undefined ? { rawCookie } : {}),
-					},
-					'STOMP_COOKIE_CHANGE',
-				);
+				const cookieMsg: Record<string, unknown> = {
+					kind: 'COOKIE_CHANGE',
+					type: 'COOKIE_CHANGE',
+					tabId: this.tabId,
+					cookie,
+				};
+				if (rawCookie !== undefined) cookieMsg.rawCookie = rawCookie;
+				this.send(WIRE_OP.CUSTOM, cookieMsg, 'STOMP_COOKIE_CHANGE');
 			},
 			onAdSlot: (slot) => {
 				if (this.disposed) return;

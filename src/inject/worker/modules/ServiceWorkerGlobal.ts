@@ -1390,13 +1390,14 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 					const preloadResponse = init.preload ? preloadOf(init.id) : undefined;
 					// one the worker never reads rejects unseen
 					preloadResponse?.catch(() => {});
-					const event = new FetchEvent('fetch', {
+					const eventInit: Record<string, unknown> = {
 						request,
 						clientId: init.clientId,
 						resultingClientId: init.resultingClientId,
 						isReload: init.isReload,
-						...(preloadResponse ? { preloadResponse } : {}),
-					});
+					};
+					if (preloadResponse) eventInit.preloadResponse = preloadResponse;
+					const event = new FetchEvent('fetch', eventInit);
 					const state = fetches.get(event)!;
 					const extension = extensions.get(event)!;
 					extension.trusted = true;

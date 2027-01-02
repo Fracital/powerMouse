@@ -3846,13 +3846,21 @@ export class VirtualMediaStreamTrack extends VirtualAudioRtcEventTarget {
 		this.#muted = Boolean(opts.muted ?? false);
 		this.contentHint = String(opts.contentHint ?? '');
 		this.#constraints = { ...(opts.constraints ?? {}) };
-		this.#settings = {
-			deviceId: `virtual-${this.kind}-device`,
-			...(this.kind === 'video'
-				? { width: 1280, height: 720, frameRate: 30 }
-				: { sampleRate: 48000, channelCount: 1 }),
-			...(opts.settings ?? {}),
-		};
+		const settings: Record<string, unknown> =
+			this.kind === 'video'
+				? {
+						deviceId: `virtual-${this.kind}-device`,
+						width: 1280,
+						height: 720,
+						frameRate: 30,
+					}
+				: {
+						deviceId: `virtual-${this.kind}-device`,
+						sampleRate: 48000,
+						channelCount: 1,
+					};
+		if (opts.settings) Object.assign(settings, opts.settings);
+		this.#settings = settings;
 	}
 
 	get muted(): boolean {

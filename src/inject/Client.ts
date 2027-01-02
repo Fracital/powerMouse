@@ -1539,22 +1539,17 @@ export default class Client {
 		const client = this.routedClient();
 		if (!client) return null;
 		const token = this.#token();
-		if (
-			!client.postToWorker({
-				[INLINE_DOCUMENT]: {
-					directory: client.directory,
-					token,
-					markup,
-					url,
-					...(blob ? { blob } : {}),
-					...(isolated ? { isolated } : {}),
-					...((cross || (this as { crossCarried?: boolean }).crossCarried) && {
-						cross: true,
-					}),
-				},
-			})
-		)
-			return null;
+		const payload: Record<string, unknown> = {
+			directory: client.directory,
+			token,
+			markup,
+			url,
+		};
+		if (blob) payload.blob = blob;
+		if (isolated) payload.isolated = isolated;
+		if (cross || (this as { crossCarried?: boolean }).crossCarried)
+			payload.cross = true;
+		if (!client.postToWorker({ [INLINE_DOCUMENT]: payload })) return null;
 		const origin = client.originOf(client.global.location);
 		const encoded = new StompURL(
 			referrer,

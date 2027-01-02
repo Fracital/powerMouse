@@ -516,13 +516,27 @@ function isEntryCompatibleWithPolicy(
 		if (allowOrigin === null) return false;
 		if (allowOrigin === '*' && !opts.credentialsIncluded) {
 			// wildcard without credentials passes
-		} else if (
-			allowOrigin === opts.corsOrigin &&
-			(!opts.credentialsIncluded ||
-				getEntryHeader(entry.headers, 'access-control-allow-credentials')
-					?.trim()
-					.toLowerCase() === 'true')
-		) {
+		} else if (allowOrigin === opts.corsOrigin) {
+			if (opts.credentialsIncluded) {
+				const raw = getEntryHeader(
+					entry.headers,
+					'access-control-allow-credentials',
+				);
+				if (!raw) return false;
+				let a = 0;
+				let b = raw.length;
+				while (a < b && raw.charCodeAt(a) <= 32) a++;
+				while (b > a && raw.charCodeAt(b - 1) <= 32) b--;
+				if (
+					b - a !== 4 ||
+					(raw.charCodeAt(a) | 32) !== 116 ||
+					(raw.charCodeAt(a + 1) | 32) !== 114 ||
+					(raw.charCodeAt(a + 2) | 32) !== 117 ||
+					(raw.charCodeAt(a + 3) | 32) !== 101
+				) {
+					return false;
+				}
+			}
 			// exact origin + credentials match passes
 		} else {
 			return false;
