@@ -55,7 +55,7 @@ fn meta_to_stats(meta: &fs::Metadata) -> JsVal {
 }
 
 pub fn read_file_sync(path: &str, encoding: Option<&str>) -> Result<JsVal, String> {
-	let bytes = fs::read(path).map_err(|e| format!("Error: ENOENT/IO reading '{path}': {e}"))?;
+	let bytes = fs::read(path).map_err(|e| path_err("ENOENT/IO reading", path, &e))?;
 	match encoding {
 		Some(enc) if !enc.is_empty() && enc != "null" && enc != "undefined" => {
 			Ok(crate::node::buffer::decode_bytes(&bytes, enc))
@@ -65,7 +65,7 @@ pub fn read_file_sync(path: &str, encoding: Option<&str>) -> Result<JsVal, Strin
 }
 
 pub fn write_file_sync(path: &str, data: &[u8]) -> Result<(), String> {
-	fs::write(path, data).map_err(|e| format!("Error: IO writing '{path}': {e}"))
+	fs::write(path, data).map_err(|e| path_err("IO writing", path, &e))
 }
 
 pub fn append_file_sync(path: &str, data: &[u8]) -> Result<(), String> {
@@ -73,9 +73,9 @@ pub fn append_file_sync(path: &str, data: &[u8]) -> Result<(), String> {
 		.create(true)
 		.append(true)
 		.open(path)
-		.map_err(|e| format!("Error: IO appending '{path}': {e}"))?;
+		.map_err(|e| path_err("IO appending", path, &e))?;
 	f.write_all(data)
-		.map_err(|e| format!("Error: IO writing '{path}': {e}"))
+		.map_err(|e| path_err("IO writing", path, &e))
 }
 
 pub fn exists_sync(path: &str) -> bool {
@@ -83,20 +83,20 @@ pub fn exists_sync(path: &str) -> bool {
 }
 
 pub fn stat_sync(path: &str) -> Result<JsVal, String> {
-	let meta = fs::metadata(path).map_err(|e| format!("Error: stat '{path}': {e}"))?;
+	let meta = fs::metadata(path).map_err(|e| path_err("stat", path, &e))?;
 	Ok(meta_to_stats(&meta))
 }
 
 pub fn lstat_sync(path: &str) -> Result<JsVal, String> {
-	let meta = fs::symlink_metadata(path).map_err(|e| format!("Error: lstat '{path}': {e}"))?;
+	let meta = fs::symlink_metadata(path).map_err(|e| path_err("lstat", path, &e))?;
 	Ok(meta_to_stats(&meta))
 }
 
 pub fn readdir_sync(path: &str) -> Result<JsVal, String> {
-	let rd = fs::read_dir(path).map_err(|e| format!("Error: readdir '{path}': {e}"))?;
+	let rd = fs::read_dir(path).map_err(|e| path_err("readdir", path, &e))?;
 	let mut names = Vec::new();
 	for entry in rd {
-		let entry = entry.map_err(|e| format!("Error: readdir entry '{path}': {e}"))?;
+		let entry = entry.map_err(|e| path_err("readdir entry", path, &e))?;
 		names.push(JsVal::Str(entry.file_name().to_string_lossy().into_owned()));
 	}
 	names.sort_by(|a, b| a.as_str_lossy().cmp(&b.as_str_lossy()));
@@ -105,9 +105,9 @@ pub fn readdir_sync(path: &str) -> Result<JsVal, String> {
 
 pub fn mkdir_sync(path: &str, recursive: bool) -> Result<(), String> {
 	if recursive {
-		fs::create_dir_all(path).map_err(|e| format!("Error: mkdir '{path}': {e}"))
+		fs::create_dir_all(path).map_err(|e| path_err("mkdir", path, &e))
 	} else {
-		fs::create_dir(path).map_err(|e| format!("Error: mkdir '{path}': {e}"))
+		fs::create_dir(path).map_err(|e| path_err("mkdir", path, &e))
 	}
 }
 
@@ -209,7 +209,7 @@ pub fn open_sync(path: &str, flags: &str) -> Result<i32, String> {
 			opts.read(true);
 		}
 	}
-	let file = opts.open(path).map_err(|e| format!("Error: open '{path}': {e}"))?;
+	let file = opts.open(path).map_err(|e| path_err("open", path, &e))?;
 	let mut tbl = fd_table().lock().map_err(|_| "fd table poisoned".to_owned())?;
 	let fd = tbl.0;
 	tbl.0 += 1;

@@ -18,9 +18,31 @@ fn store() -> &'static Mutex<SocketStore> {
 	STORE.get_or_init(|| Mutex::new(SocketStore::default()))
 }
 
+fn dgram_err_target(op: &str, target: &str, e: &std::io::Error) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(16 + op.len() + target.len() + 32);
+	msg.push_str("Error: ");
+	msg.push_str(op);
+	msg.push(' ');
+	msg.push_str(target);
+	msg.push_str(": ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
+fn dgram_err(op: &str, e: &std::io::Error) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(9 + op.len() + 32);
+	msg.push_str("Error: ");
+	msg.push_str(op);
+	msg.push_str(": ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
 pub fn bind(addr: &str) -> Result<JsVal, String> {
-	let sock = UdpSocket::bind(addr).map_err(|e| format!("Error: dgram bind {addr}: {e}"))?;
-	let local = sock.local_addr().map_err(|e| format!("Error: local_addr: {e}"))?;
+	let sock = UdpSocket::bind(addr).map_err(|e| dgram_err_target("dgram bind", addr, &e))?;
+	let local = sock.local_addr().map_err(|e| dgram_err("local_addr", &e))?;
 	let mut s = store().lock().unwrap();
 	s.next_id += 1;
 	let id = s.next_id;
@@ -60,7 +82,7 @@ pub fn send_to(id: u64, msg: &[u8], target: &str) -> Result<usize, String> {
 		.get(&id)
 		.ok_or_else(|| invalid_udp_socket(id))?;
 	sock.send_to(msg, target)
-		.map_err(|e| format!("Error: dgram send_to {target}: {e}"))
+		.map_err(|e| dgram_err_target("dgram send_to", target, &e))
 }
 
 pub fn recv_from(id: u64, max_len: usize) -> Result<JsVal, String> {
@@ -72,7 +94,7 @@ pub fn recv_from(id: u64, max_len: usize) -> Result<JsVal, String> {
 	let mut buf = vec![0u8; max_len.max(1)];
 	let (n, peer) = sock
 		.recv_from(&mut buf)
-		.map_err(|e| format!("Error: dgram recv_from: {e}"))?;
+		.map_err(|e| dgram_err("dgram recv_from", &e))?;
 	buf.truncate(n);
 	Ok(JsVal::obj_from_pairs([
 		("data", JsVal::Bytes(buf)),
