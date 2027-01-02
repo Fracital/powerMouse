@@ -4592,16 +4592,19 @@ function parseExportBinding(trimmed: string): [string, string] {
 		if (trimmed.indexOf('as', asIdx + 2) === -1) {
 			return [trimmed.slice(0, asIdx).trim(), trimmed.slice(asIdx + 2).trim()];
 		}
-		const parts = trimmed.split(EXPORT_AS_RE);
-		const first = parts[0].trim();
-		const second = parts[1] !== undefined ? parts[1].trim() : first;
-		return [first, second];
+		const m = EXPORT_AS_RE.exec(trimmed);
+		if (!m) return [trimmed, trimmed];
+		return [
+			trimmed.slice(0, m.index).trim(),
+			trimmed.slice(m.index + m[0].length).trim(),
+		];
 	}
-	if (!EXPORT_AS_RE.test(trimmed)) return [trimmed, trimmed];
-	const parts = trimmed.split(EXPORT_AS_RE);
-	const first = parts[0].trim();
-	const second = parts[1] !== undefined ? parts[1].trim() : first;
-	return [first, second];
+	const m = EXPORT_AS_RE.exec(trimmed);
+	if (!m) return [trimmed, trimmed];
+	return [
+		trimmed.slice(0, m.index).trim(),
+		trimmed.slice(m.index + m[0].length).trim(),
+	];
 }
 
 function parseModuleExports(source: string): {

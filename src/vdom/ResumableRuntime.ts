@@ -378,18 +378,43 @@ export function selectSrcsetCandidate(
 	let pos = 0;
 	const len = srcset.length;
 	while (pos < len) {
-		const comma = srcset.indexOf(',', pos);
-		const end = comma === -1 ? len : comma;
-		let a = pos;
-		while (a < end && srcset.charCodeAt(a) <= 32) a++;
-		let b = end;
-		while (b > a && srcset.charCodeAt(b - 1) <= 32) b--;
-		if (a < b) {
-			let sp = a;
-			while (sp < b && srcset.charCodeAt(sp) > 32) sp++;
-			const urlStart = a;
-			const urlEnd = sp;
+		while (
+			pos < len &&
+			(srcset.charCodeAt(pos) <= 32 || srcset.charCodeAt(pos) === 44)
+		) {
+			pos++;
+		}
+		if (pos >= len) break;
+		const urlStart = pos;
+		while (pos < len && srcset.charCodeAt(pos) > 32) pos++;
+		let urlEnd = pos;
+		let hadTrailingComma = false;
+		while (urlEnd > urlStart && srcset.charCodeAt(urlEnd - 1) === 44) {
+			urlEnd--;
+			hadTrailingComma = true;
+		}
+		let sp = pos;
+		let b = pos;
+		if (!hadTrailingComma) {
+			let parenDepth = 0;
+			let dPos = pos;
+			while (dPos < len) {
+				const ch = srcset.charCodeAt(dPos);
+				if (ch === 40) {
+					parenDepth++;
+				} else if (ch === 41) {
+					if (parenDepth > 0) parenDepth--;
+				} else if (ch === 44 && parenDepth === 0) {
+					break;
+				}
+				dPos++;
+			}
+			b = dPos;
+			pos = dPos < len ? dPos + 1 : len;
 			while (sp < b && srcset.charCodeAt(sp) <= 32) sp++;
+			while (b > sp && srcset.charCodeAt(b - 1) <= 32) b--;
+		}
+		if (urlStart < urlEnd) {
 			let dEnd = sp;
 			while (dEnd < b && srcset.charCodeAt(dEnd) > 32) dEnd++;
 			let isWidth = false;
@@ -462,8 +487,6 @@ export function selectSrcsetCandidate(
 				}
 			}
 		}
-		if (comma === -1) break;
-		pos = comma + 1;
 	}
 
 	if (hasWidth) {

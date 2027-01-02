@@ -3914,8 +3914,19 @@ function matchColorFuncBody(s: string, prefix: string): string | null {
 }
 
 function splitCssColorParts(body: string): string[] {
-	if (body.indexOf(',') !== -1) {
-		return body.split(',');
+	const firstComma = body.indexOf(',');
+	if (firstComma !== -1) {
+		const out: string[] = [body.slice(0, firstComma)];
+		let start = firstComma + 1;
+		for (;;) {
+			const next = body.indexOf(',', start);
+			if (next === -1) {
+				out.push(body.slice(start));
+				return out;
+			}
+			out.push(body.slice(start, next));
+			start = next + 1;
+		}
 	}
 	const len = body.length;
 	const out: string[] = [];

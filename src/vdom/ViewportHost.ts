@@ -2311,7 +2311,8 @@ export class ViewportHost {
 	private readonly dirtyLayoutNodeIds = new Set<number>();
 	private readonly observedLayoutNodeIds = new Set<number>();
 	private observedLayoutIdsArray: number[] | null = null;
-	private readonly priorityLayoutNodeIds = new Set<number>();
+	private priorityLayoutNodeIds = new Set<number>();
+	private priorityLayoutNodeIdsSpare = new Set<number>();
 	private readonly removedLayoutNodeIds = new Set<number>();
 	private readonly lastLayoutMetrics = new Map<number, LayoutSyncEntry>();
 	private readonly failedImageRetryCounts = new Map<string, number>();
@@ -2682,7 +2683,16 @@ export class ViewportHost {
 		{ attrName: string; rawValue: string }
 	>();
 	private inFlushBatch = false;
-	private readonly pendingSourceSrcsets = new Map<
+	private pendingSourceSrcsets = new Map<
+		number,
+		{
+			node: HostDOMElementLike;
+			attrLower: string;
+			outName: string;
+			rawValue: string;
+		}
+	>();
+	private pendingSourceSrcsetsSpare = new Map<
 		number,
 		{
 			node: HostDOMElementLike;
@@ -6263,10 +6273,10 @@ export class ViewportHost {
 			}
 			return;
 		}
-		const batch = Array.from(entries);
-		entries.clear();
-		for (let i = 0; i < batch.length; i++) {
-			const item = batch[i];
+		const batch = entries;
+		this.pendingSourceSrcsets = this.pendingSourceSrcsetsSpare;
+		this.pendingSourceSrcsetsSpare = batch;
+		for (const item of batch) {
 			const nodeId = item[0];
 			const entry = item[1];
 			if (this.disposed || this.getNode(nodeId) !== entry.node) continue;
@@ -6285,6 +6295,7 @@ export class ViewportHost {
 				this.maybeFlushPopupLayout(nodeId, entry.node, entry.attrLower);
 			}
 		}
+		batch.clear();
 	}
 
 	private flushSkippedSourceSrcset(
@@ -9422,14 +9433,15 @@ export class ViewportHost {
 			this.dirtyLayoutNodeIds.delete(pid);
 			measureId(pid);
 		} else if (prioritySize > 1) {
-			const priorityBatch = Array.from(this.priorityLayoutNodeIds);
-			this.priorityLayoutNodeIds.clear();
-			for (let i = 0; i < priorityBatch.length; i++) {
-				const pid = priorityBatch[i];
+			const priorityBatch = this.priorityLayoutNodeIds;
+			this.priorityLayoutNodeIds = this.priorityLayoutNodeIdsSpare;
+			this.priorityLayoutNodeIdsSpare = priorityBatch;
+			for (const pid of priorityBatch) {
 				addMeasuredPid(pid);
 				this.dirtyLayoutNodeIds.delete(pid);
 				measureId(pid);
 			}
+			priorityBatch.clear();
 		}
 
 		if (this.observedLayoutNodeIds.size > MAX_OBSERVED_LAYOUT_READS_PER_FRAME) {

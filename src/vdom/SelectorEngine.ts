@@ -575,17 +575,26 @@ class SelectorParser {
 								: [],
 					};
 				}
-				const rawParts = arg.split(',');
 				const tags: string[] = [];
-				for (let i = 0; i < rawParts.length; i++) {
-					let t = rawParts[i].trim();
-					if (t.length >= 2) {
-						const c0 = t.charCodeAt(0);
-						if ((c0 === 34 || c0 === 39) && t.charCodeAt(t.length - 1) === c0) {
-							t = t.slice(1, -1).trim();
+				const argLen = arg.length;
+				let pos = 0;
+				while (pos <= argLen) {
+					const comma = arg.indexOf(',', pos);
+					let end = comma === -1 ? argLen : comma;
+					let start = pos;
+					while (start < end && arg.charCodeAt(start) <= 32) start++;
+					while (end > start && arg.charCodeAt(end - 1) <= 32) end--;
+					if (end - start >= 2) {
+						const c0 = arg.charCodeAt(start);
+						if ((c0 === 34 || c0 === 39) && arg.charCodeAt(end - 1) === c0) {
+							start++;
+							end--;
+							while (start < end && arg.charCodeAt(start) <= 32) start++;
+							while (end > start && arg.charCodeAt(end - 1) <= 32) end--;
 						}
 					}
-					if (t.length > 0)
+					if (start < end) {
+						const t = arg.slice(start, end);
 						tags.push(
 							t === 'en' ||
 								t === 'en-us' ||
@@ -598,6 +607,9 @@ class SelectorParser {
 								? t
 								: t.toLowerCase(),
 						);
+					}
+					if (comma === -1) break;
+					pos = comma + 1;
 				}
 				return { kind: 'lang', tags };
 			}

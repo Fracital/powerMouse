@@ -5887,22 +5887,34 @@ export function installWorkerDomGlobals(
 		return parsed;
 	};
 	if (options.initialCookies) {
-		for (const part of String(options.initialCookies).split(';')) {
-			const trimmed = part.trim();
-			if (!trimmed) continue;
-			parseCookieAssignment(fallbackCookies, trimmed);
-			try {
-				cookieJar.setCookie(trimmed, resolveCookieUrl(), false);
-			} catch {
-				// Ignore unparseable seed cookies.
-			}
-			if (hasPriorCookie && priorDoc) {
+		const raw = String(options.initialCookies);
+		const cookieUrl = resolveCookieUrl();
+		const len = raw.length;
+		let pos = 0;
+		while (pos <= len) {
+			const semi = raw.indexOf(';', pos);
+			let end = semi === -1 ? len : semi;
+			let start = pos;
+			while (start < end && raw.charCodeAt(start) <= 32) start++;
+			while (end > start && raw.charCodeAt(end - 1) <= 32) end--;
+			if (start < end) {
+				const trimmed = raw.slice(start, end);
+				parseCookieAssignment(fallbackCookies, trimmed);
 				try {
-					priorDoc.cookie = trimmed;
+					cookieJar.setCookie(trimmed, cookieUrl, false);
 				} catch {
-					// Ignore if prior document cookie setter fails.
+					// Ignore unparseable seed cookies.
+				}
+				if (hasPriorCookie && priorDoc) {
+					try {
+						priorDoc.cookie = trimmed;
+					} catch {
+						// Ignore if prior document cookie setter fails.
+					}
 				}
 			}
+			if (semi === -1) break;
+			pos = semi + 1;
 		}
 	}
 
@@ -7392,17 +7404,17 @@ export function installWorkerDomGlobals(
 						__rw_request_gc?: (mb: number) => number;
 					}
 				).__rw_request_gc;
-				const list = Array.from(pending);
-				for (let i = 0; i < list.length; i++) {
-					const el = list[i];
+				let i = 0;
+				for (const el of pending) {
 					if (el.isConnected && !upgradedElements.has(el)) {
 						upgradeElement(el, true);
 					}
 					if ((i & 31) === 31 && typeof gcHint === 'function') {
 						gcHint(144);
 					}
+					i++;
 				}
-				if (list.length >= 16 && typeof gcHint === 'function') {
+				if (i >= 16 && typeof gcHint === 'function') {
 					gcHint(144);
 				}
 			}
@@ -10565,7 +10577,8 @@ export function installWorkerDomGlobals(
 			VirtualElement,
 			ReturnType<typeof setTimeout>
 		>();
-		private readonly pendingInitialTargets = new Set<VirtualElement>();
+		private pendingInitialTargets = new Set<VirtualElement>();
+		private pendingInitialTargetsSpare = new Set<VirtualElement>();
 		private initialDeliverTimer: ReturnType<typeof setTimeout> | null = null;
 		private pendingFlushTimer: ReturnType<typeof setTimeout> | null = null;
 		private pending: IntersectionObserverEntryLike[] = [];
@@ -10824,15 +10837,15 @@ export function installWorkerDomGlobals(
 		private flushInitialDeliveries(): void {
 			this.initialDeliverTimer = null;
 			if (disposed || this.pendingInitialTargets.size === 0) return;
-			const batch = Array.from(this.pendingInitialTargets);
-			this.pendingInitialTargets.clear();
+			const batch = this.pendingInitialTargets;
+			this.pendingInitialTargets = this.pendingInitialTargetsSpare;
+			this.pendingInitialTargetsSpare = batch;
 			const rootMeasuredNow =
 				!(this.root instanceof VirtualElement) ||
 				doc._readGeometry(this.root.nodeId) !== null;
 			const delivered: BridgeIntersectionObserverEntry[] = [];
 			let cachedRootBounds: VirtualDOMRect | undefined;
-			for (let i = 0; i < batch.length; i++) {
-				const el = batch[i];
+			for (const el of batch) {
 				if (!this.targets.has(el) || this.lastStates.has(el)) continue;
 				const timer = this.pendingInitialTimers.get(el);
 				if (timer !== undefined) {
@@ -10870,6 +10883,7 @@ export function installWorkerDomGlobals(
 				});
 				delivered.push(entry);
 			}
+			batch.clear();
 			if (delivered.length > 0) {
 				for (let i = 0; i < delivered.length; i++) {
 					this.pending.push(delivered[i]);

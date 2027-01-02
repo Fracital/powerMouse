@@ -5482,10 +5482,92 @@ export class VirtualEventSource extends VirtualEventTarget {
 						break;
 					}
 					buffer += decoder.decode(value, { stream: true });
-					const lines =
-						buffer.indexOf('\r') === -1
-							? buffer.split('\n')
-							: buffer.split(/\r\n|\r|\n/);
+					if (buffer.indexOf('\r') === -1) {
+						let lineStart = 0;
+						for (;;) {
+							const nl = buffer.indexOf('\n', lineStart);
+							if (nl === -1) {
+								if (lineStart > 0) buffer = buffer.slice(lineStart);
+								break;
+							}
+							if (nl === lineStart) {
+								flushEvent();
+								lineStart = nl + 1;
+								continue;
+							}
+							if (buffer.charCodeAt(lineStart) === 58) {
+								lineStart = nl + 1;
+								continue;
+							}
+							const colonIdx = buffer.indexOf(':', lineStart);
+							const fieldEnd =
+								colonIdx === -1 || colonIdx >= nl ? nl : colonIdx;
+							const valStart =
+								fieldEnd === nl
+									? nl
+									: fieldEnd + 1 < nl && buffer.charCodeAt(fieldEnd + 1) === 32
+										? fieldEnd + 2
+										: fieldEnd + 1;
+							const fieldLen = fieldEnd - lineStart;
+							const c0 = buffer.charCodeAt(lineStart);
+							if (
+								fieldLen === 4 &&
+								c0 === 100 &&
+								buffer.charCodeAt(lineStart + 1) === 97 &&
+								buffer.charCodeAt(lineStart + 2) === 116 &&
+								buffer.charCodeAt(lineStart + 3) === 97
+							) {
+								dataLines.push(buffer.slice(valStart, nl));
+							} else if (
+								fieldLen === 5 &&
+								c0 === 101 &&
+								buffer.charCodeAt(lineStart + 1) === 118 &&
+								buffer.charCodeAt(lineStart + 2) === 101 &&
+								buffer.charCodeAt(lineStart + 3) === 110 &&
+								buffer.charCodeAt(lineStart + 4) === 116
+							) {
+								eventType = buffer.slice(valStart, nl);
+							} else if (
+								fieldLen === 2 &&
+								c0 === 105 &&
+								buffer.charCodeAt(lineStart + 1) === 100
+							) {
+								const val = buffer.slice(valStart, nl);
+								if (val.indexOf('\0') === -1) {
+									this._lastEventId = val;
+								}
+							} else if (
+								fieldLen === 5 &&
+								c0 === 114 &&
+								buffer.charCodeAt(lineStart + 1) === 101 &&
+								buffer.charCodeAt(lineStart + 2) === 116 &&
+								buffer.charCodeAt(lineStart + 3) === 114 &&
+								buffer.charCodeAt(lineStart + 4) === 121 &&
+								valStart < nl
+							) {
+								let allDigits = true;
+								for (let j = valStart; j < nl; j++) {
+									const c = buffer.charCodeAt(j);
+									if (c < 48 || c > 57) {
+										allDigits = false;
+										break;
+									}
+								}
+								if (allDigits) {
+									const parsedRetry = Number.parseInt(
+										buffer.slice(valStart, nl),
+										10,
+									);
+									if (Number.isSafeInteger(parsedRetry)) {
+										this._retryMs = parsedRetry;
+									}
+								}
+							}
+							lineStart = nl + 1;
+						}
+						continue;
+					}
+					const lines = buffer.split(/\r\n|\r|\n/);
 					buffer = lines.pop() ?? '';
 
 					for (let i = 0; i < lines.length; i++) {

@@ -4013,18 +4013,46 @@ export default class WebRTCStack {
 		 */
 		const withAdded = (sdp: string, added: PeerState['remoteCandidates']) => {
 			if (!added.length) return sdp;
-			const lines = sdp.split('\r\n');
 			const out: string[] = [];
 			let section = -1;
-			for (let at = 0; at < lines.length;) {
-				out.push(lines[at++]);
-				if (!lines[at - 1].startsWith('m=')) continue;
+			let pos = 0;
+			let hasLine = true;
+			let curLine: string;
+			const end0 = sdp.indexOf('\r\n', 0);
+			if (end0 === -1) {
+				curLine = sdp;
+				pos = sdp.length;
+			} else {
+				curLine = sdp.slice(0, end0);
+				pos = end0 + 2;
+			}
+			let isLast = end0 === -1;
+			const advance = (): void => {
+				if (isLast) {
+					hasLine = false;
+					return;
+				}
+				const next = sdp.indexOf('\r\n', pos);
+				if (next === -1) {
+					curLine = sdp.slice(pos);
+					pos = sdp.length;
+					isLast = true;
+				} else {
+					curLine = sdp.slice(pos, next);
+					pos = next + 2;
+				}
+			};
+			while (hasLine) {
+				const headLine = curLine;
+				out.push(headLine);
+				advance();
+				if (!headLine.startsWith('m=')) continue;
 				section++;
 				const head = out.length - 1;
 				const candidates: string[] = [];
 				let connection = -1;
-				for (; at < lines.length; at++) {
-					const line = lines[at];
+				while (hasLine) {
+					const line = curLine;
 					const c0 = line.charCodeAt(0);
 					if (c0 === 97) {
 						if (!line.startsWith('a=candidate:') && !line.startsWith('a=rtcp:'))
@@ -4038,6 +4066,7 @@ export default class WebRTCStack {
 					if (c0 === 97 && line.charCodeAt(2) === 99)
 						candidates.push(line.slice(2));
 					out.push(line);
+					advance();
 				}
 				let fresh = false;
 				for (const entry of added)

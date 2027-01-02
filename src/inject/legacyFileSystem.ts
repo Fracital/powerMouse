@@ -493,14 +493,27 @@ export function partitionLegacyFileSystem(
 			let decoded = '';
 			if (slash2 >= 0) {
 				const rest = rawPath.slice(slash2 + 1);
-				if (rest.indexOf('%') === -1) {
+				let pct = rest.indexOf('%');
+				if (pct === -1) {
 					decoded = rest;
 				} else {
-					const segments = rest.split('/');
-					for (let i = 0; i < segments.length; i++) {
-						if (i > 0) decoded += '/';
-						const seg = segments[i];
-						decoded += seg.includes('%') ? decodeURIComponent(seg) : seg;
+					let start = 0;
+					for (;;) {
+						const end = rest.indexOf('/', start);
+						if (start > 0) decoded += '/';
+						if (end === -1) {
+							const seg = rest.slice(start);
+							decoded += pct !== -1 ? decodeURIComponent(seg) : seg;
+							break;
+						}
+						const seg = rest.slice(start, end);
+						if (pct !== -1 && pct < end) {
+							decoded += decodeURIComponent(seg);
+							pct = rest.indexOf('%', end + 1);
+						} else {
+							decoded += seg;
+						}
+						start = end + 1;
 					}
 				}
 			}

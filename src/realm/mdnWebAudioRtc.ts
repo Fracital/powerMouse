@@ -861,17 +861,33 @@ export class VirtualPeriodicWave {
 		const rawImag = opts.imag;
 		let real: Float32Array;
 		if (rawReal) {
-			const n = rawReal.length;
-			real = new Float32Array(n);
-			for (let i = 0; i < n; i++) real[i] = rawReal[i];
+			if (
+				Array.isArray(rawReal) ||
+				(ArrayBuffer.isView(rawReal) && !(rawReal instanceof DataView))
+			) {
+				const src = rawReal as ArrayLike<number>;
+				const n = src.length;
+				real = new Float32Array(n);
+				for (let i = 0; i < n; i++) real[i] = src[i];
+			} else {
+				real = Float32Array.from(rawReal);
+			}
 		} else {
 			real = new Float32Array(2);
 		}
 		let imag: Float32Array;
 		if (rawImag) {
-			const n = rawImag.length;
-			imag = new Float32Array(n);
-			for (let i = 0; i < n; i++) imag[i] = rawImag[i];
+			if (
+				Array.isArray(rawImag) ||
+				(ArrayBuffer.isView(rawImag) && !(rawImag instanceof DataView))
+			) {
+				const src = rawImag as ArrayLike<number>;
+				const n = src.length;
+				imag = new Float32Array(n);
+				for (let i = 0; i < n; i++) imag[i] = src[i];
+			} else {
+				imag = Float32Array.from(rawImag);
+			}
 		} else {
 			imag = new Float32Array(2);
 			imag[1] = 1;
