@@ -43405,4 +43405,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave6213_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x620d_620d;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".w6213-a:is(.x, .y):where(:not([disabled])) { margin: calc(100vw - var(--g6213, 1rem)); }",
+            "@media (min-width: 480px) { .w6213-b { background: url(\"https://example.test/6213.png\"); } }",
+            "@keyframes k6213 { from { transform: translateX(1rem); } to { transform: translateX(0); } }",
+            "@supports (display: grid) { .w6213-c::before { content: \"\\00FC \\262F\"; } }",
+            ".bad\\:0[title=\"</style>\" i][data-k= { padding: var(--p, calc(3vw + 1rem)); }",
+            "/* unclosed </style> .skip { display: none; }",
+            ".eof[data-u=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w6213-{i} {{ padding: calc(var(--p, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w6213-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
