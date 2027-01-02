@@ -226,10 +226,19 @@ export function cleanPath(path: string): string {
 	}
 	const base = start === 0 && end === len ? raw : raw.slice(start, end);
 	const parts: string[] = [];
-	for (const part of base.split('/')) {
-		if (!part || part === '.') continue;
-		if (part === '..') parts.pop();
-		else parts.push(part);
+	const bLen = base.length;
+	let pos = 0;
+	while (pos <= bLen) {
+		const slash = base.indexOf('/', pos);
+		const segEnd = slash === -1 ? bLen : slash;
+		const segLen = segEnd - pos;
+		if (segLen === 2 && base.charCodeAt(pos) === 46 && base.charCodeAt(pos + 1) === 46) {
+			parts.pop();
+		} else if (segLen > 0 && !(segLen === 1 && base.charCodeAt(pos) === 46)) {
+			parts.push(base.slice(pos, segEnd));
+		}
+		if (slash === -1) break;
+		pos = slash + 1;
 	}
 	if (parts.length === 0) return '';
 	let out = parts[0];

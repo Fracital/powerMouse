@@ -4307,36 +4307,42 @@ export default class WebRTCStack {
 							info.remoteCertificate.fingerprint,
 							info.remoteCertificate.base64,
 						);
-					const paired = new Set(transport.pairs.map((pair) => pair.local));
-					const locals = transport.locals.filter(
-						(candidate) =>
-							heard.has(candidate.line) || paired.has(candidate.id),
-					);
-					for (const [candidates, remote] of [
-						[locals, false],
-						[transport.remotes, true],
-					] as const)
-						for (const candidate of candidates)
-							add(
-								candidate.id,
-								remote ? 'remote-candidate' : 'local-candidate',
-								{
-									transportId: 'T01',
-									isRemote: remote,
-									// what a browser behind mDNS names tells of the network
-									networkType: remote ? undefined : 'unknown',
-									address: candidate.address,
-									ip: candidate.address,
-									port: candidate.port,
-									protocol: candidate.protocol,
-									candidateType: candidate.type,
-									priority: candidate.priority,
-									foundation: candidate.foundation,
-									usernameFragment: candidate.usernameFragment,
-									url: candidate.url,
-									relayProtocol: candidate.relayProtocol,
-								},
-							);
+					const paired = new Set<string>();
+					const pairs = transport.pairs;
+					for (let i = 0; i < pairs.length; i++) paired.add(pairs[i].local);
+					const emitCandidate = (
+						candidate: (typeof transport.locals)[number],
+						remote: boolean,
+					) =>
+						add(
+							candidate.id,
+							remote ? 'remote-candidate' : 'local-candidate',
+							{
+								transportId: 'T01',
+								isRemote: remote,
+								// what a browser behind mDNS names tells of the network
+								networkType: remote ? undefined : 'unknown',
+								address: candidate.address,
+								ip: candidate.address,
+								port: candidate.port,
+								protocol: candidate.protocol,
+								candidateType: candidate.type,
+								priority: candidate.priority,
+								foundation: candidate.foundation,
+								usernameFragment: candidate.usernameFragment,
+								url: candidate.url,
+								relayProtocol: candidate.relayProtocol,
+							},
+						);
+					const tLocals = transport.locals;
+					for (let i = 0; i < tLocals.length; i++) {
+						const candidate = tLocals[i];
+						if (heard.has(candidate.line) || paired.has(candidate.id))
+							emitCandidate(candidate, false);
+					}
+					const tRemotes = transport.remotes;
+					for (let i = 0; i < tRemotes.length; i++)
+						emitCandidate(tRemotes[i], true);
 					const pairId = (pair: { local: string; remote: string }) =>
 						`CP${pair.local.slice(1)}_${pair.remote.slice(1)}`;
 					let sent = 0;

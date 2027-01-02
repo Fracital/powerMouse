@@ -582,7 +582,15 @@ export default class ResourceTimingModule extends Module<Client> {
 						if (!urls.includes(name)) urls.push(name);
 					}
 				} else {
-					urls = [...new Set(pending.map(routedName))];
+					const seen = new LazySet<string>();
+					urls = [];
+					for (let i = 0; i < pending.length; i++) {
+						const name = routedName(pending[i]);
+						if (!seen.has(name)) {
+							seen.add(name);
+							urls.push(name);
+						}
+					}
 				}
 				try {
 					const answer = this.askKeptLoads(urls);

@@ -110,15 +110,17 @@ export function transportName(module: string): string {
 			}
 		}
 	}
-	const parts = pathname.split('/');
-	let i = parts.length - 1;
-	while (i >= 0 && !parts[i]) i--;
-	let name = stripJsExt(i >= 0 ? parts[i]! : '');
-	i--;
-	while ((name === 'index' || isBuildDirectory(name)) && i >= 0) {
-		while (i >= 0 && !parts[i]) i--;
-		if (i < 0) break;
-		name = parts[i--]!;
+	let end = pathname.length;
+	while (end > 0 && pathname.charCodeAt(end - 1) === 47) end--;
+	let slash = end > 0 ? pathname.lastIndexOf('/', end - 1) : -1;
+	let name = stripJsExt(pathname.slice(slash + 1, end));
+	end = slash;
+	while ((name === 'index' || isBuildDirectory(name)) && end > 0) {
+		while (end > 0 && pathname.charCodeAt(end - 1) === 47) end--;
+		if (end <= 0) break;
+		slash = pathname.lastIndexOf('/', end - 1);
+		name = pathname.slice(slash + 1, end);
+		end = slash;
 	}
 	return name.replace(TRANSPORT_SUFFIX_RE, '') || 'transport';
 }

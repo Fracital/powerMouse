@@ -2107,7 +2107,15 @@ export class ExtensionRegistry {
 				if (!sites.includes(p)) sites.push(p);
 			}
 		} else {
-			sites = [...new Set(hosts.map(sitePattern))];
+			const seen = new Set<string>();
+			sites = [];
+			for (let i = 0; i < hosts.length; i++) {
+				const p = sitePattern(hosts[i]);
+				if (!seen.has(p)) {
+					seen.add(p);
+					sites.push(p);
+				}
+			}
 		}
 		const next: SiteAccess = {
 			withheld: true,

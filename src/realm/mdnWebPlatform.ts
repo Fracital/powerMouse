@@ -986,16 +986,16 @@ function cloneValueInternal(
 				break;
 			}
 		}
-		if (dense) {
-			const keys = Object.keys(value);
-			if (keys.length === len) {
-				for (let i = 0; i < len; i++) {
-					arr[i] = cloneValueInternal(value[i], memo);
-				}
-				return arr;
+		const keys = dense ? Object.keys(value) : null;
+		if (keys && keys.length === len) {
+			for (let i = 0; i < len; i++) {
+				arr[i] = cloneValueInternal(value[i], memo);
 			}
+			return arr;
 		}
-		for (const key of Object.keys(value)) {
+		const iterKeys = keys ?? Object.keys(value);
+		for (let i = 0; i < iterKeys.length; i++) {
+			const key = iterKeys[i];
 			const idx = Number(key);
 			if (Number.isInteger(idx) && idx >= 0) {
 				arr[idx] = cloneValueInternal(value[idx], memo);

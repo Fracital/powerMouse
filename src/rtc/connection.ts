@@ -1681,11 +1681,20 @@ export class Connection {
 
 	/** what the agent pairs with now: the streams to the others go */
 	#remotes(list: string) {
-		this.#live = !list
-			? new Set()
-			: list.indexOf(',') === -1
-				? new Set([list])
-				: new Set(list.split(','));
+		this.#live.clear();
+		if (list) {
+			let pos = 0;
+			const len = list.length;
+			while (pos <= len) {
+				const comma = list.indexOf(',', pos);
+				if (comma === -1) {
+					this.#live.add(pos === 0 ? list : list.slice(pos));
+					break;
+				}
+				this.#live.add(list.slice(pos, comma));
+				pos = comma + 1;
+			}
+		}
 		for (const key of this.#streams.keys())
 			if (!this.#live.has(key) && key !== this.#sendPath) this.#drop(key);
 		for (const key of this.#refused)

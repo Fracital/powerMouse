@@ -638,13 +638,19 @@ export function serviceWorkerPage(script: string): string {
 		}
 	}
 	const path = end === script.length ? script : script.slice(0, end);
-	const parts = path.split('/');
 	const folder: string[] = [];
-	const last = parts.length - 1;
-	for (let i = 0; i < last; i++) {
-		const part = parts[i];
-		if (part === '..') folder.pop();
-		else if (part && part !== '.') folder.push(part);
+	const pLen = path.length;
+	let pos = 0;
+	while (pos < pLen) {
+		const slash = path.indexOf('/', pos);
+		if (slash === -1) break;
+		const segLen = slash - pos;
+		if (segLen === 2 && path.charCodeAt(pos) === 46 && path.charCodeAt(pos + 1) === 46) {
+			folder.pop();
+		} else if (segLen > 0 && !(segLen === 1 && path.charCodeAt(pos) === 46)) {
+			folder.push(path.slice(pos, slash));
+		}
+		pos = slash + 1;
 	}
 	if (folder.length === 0) return SERVICE_WORKER_PAGE;
 	let out = folder[0];
