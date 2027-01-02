@@ -93,7 +93,8 @@ pub fn strip_url_hash(url: &str) -> &str {
 
 /// Encode `ENTRY_MANIFEST` payload as UTF-8 newline-separated normalized URLs.
 pub fn encode_manifest_payload(urls: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let cap = urls.iter().map(|u| u.len() + 1).sum();
+    let mut out = Vec::with_capacity(cap);
     for raw in urls {
         let norm = strip_url_hash(raw.trim());
         if norm.is_empty() {
@@ -132,8 +133,25 @@ pub fn response_key(req_key: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
 
 #[inline]
 pub fn xor_mask_in_place(data: &mut [u8], key: &[u8; KEY_LEN]) {
-    for (i, b) in data.iter_mut().enumerate() {
-        *b ^= key[i & 15];
+    let k0 = u64::from_ne_bytes([
+        key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+    ]);
+    let k1 = u64::from_ne_bytes([
+        key[8], key[9], key[10], key[11], key[12], key[13], key[14], key[15],
+    ]);
+    let mut chunks = data.chunks_exact_mut(16);
+    for chunk in &mut chunks {
+        let w0 = u64::from_ne_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]) ^ k0;
+        let w1 = u64::from_ne_bytes([
+            chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15],
+        ]) ^ k1;
+        chunk[0..8].copy_from_slice(&w0.to_ne_bytes());
+        chunk[8..16].copy_from_slice(&w1.to_ne_bytes());
+    }
+    for (i, b) in chunks.into_remainder().iter_mut().enumerate() {
+        *b ^= key[i];
     }
 }
 

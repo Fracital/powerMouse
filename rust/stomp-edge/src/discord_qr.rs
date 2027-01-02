@@ -1287,7 +1287,18 @@ mod tests {
                 stream.read_exact(&mut mask).unwrap();
                 let mut buf = vec![0u8; len];
                 stream.read_exact(&mut buf).unwrap();
-                for (i, b) in buf.iter_mut().enumerate() {
+                let k = u64::from_ne_bytes([
+                    mask[0], mask[1], mask[2], mask[3], mask[0], mask[1], mask[2], mask[3],
+                ]);
+                let mut chunks = buf.chunks_exact_mut(8);
+                for chunk in &mut chunks {
+                    let w = u64::from_ne_bytes([
+                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
+                        chunk[7],
+                    ]) ^ k;
+                    chunk.copy_from_slice(&w.to_ne_bytes());
+                }
+                for (i, b) in chunks.into_remainder().iter_mut().enumerate() {
                     *b ^= mask[i & 3];
                 }
                 String::from_utf8(buf).unwrap()
