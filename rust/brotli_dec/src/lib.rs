@@ -44574,6 +44574,71 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wave5724_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u64 = 0x5724_5724;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let seeds: [&[u8]; 2] = [BROTLI_EMPTY, BROTLI_32_A];
+        for i in 0..200usize {
+            let base = seeds[(next() as usize) % seeds.len()];
+            let mut buf = base.to_vec();
+            match i % 5 {
+                0 => {
+                    let extra = (next() as usize) % 24;
+                    for _ in 0..extra {
+                        buf.push((next() & 0xff) as u8);
+                    }
+                }
+                1 => {
+                    if !buf.is_empty() {
+                        let idx = (next() as usize) % buf.len();
+                        let bit = 1u8 << ((next() as usize) % 8);
+                        buf[idx] ^= bit;
+                    }
+                }
+                2 => {
+                    let cut = (next() as usize) % (buf.len() + 1);
+                    buf.truncate(cut);
+                }
+                3 => {
+                    buf.clear();
+                    let len = (next() as usize) % 48;
+                    for _ in 0..len {
+                        buf.push((next() & 0xff) as u8);
+                    }
+                }
+                _ => {
+                    let flips = ((next() as usize) % 3) + 1;
+                    for _ in 0..flips {
+                        if !buf.is_empty() {
+                            let idx = (next() as usize) % buf.len();
+                            buf[idx] = buf[idx].wrapping_add((next() & 0x7f) as u8);
+                        }
+                    }
+                }
+            }
+            let cap = match i % 4 {
+                0 => 0usize,
+                1 => 16,
+                2 => 1024,
+                _ => 8192,
+            };
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(
+                    out.len() <= cap,
+                    "output len {} exceeded cap {} on iter {i}",
+                    out.len(),
+                    cap
+                );
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
