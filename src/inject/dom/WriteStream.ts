@@ -75,10 +75,13 @@ function matchTagAt(
 	prefix: string,
 	requireWordBoundary: boolean,
 ): { raw: string; end: number } | null {
-	if (text.charCodeAt(pos) !== 60) return null;
-	const head = text.slice(pos, pos + prefix.length).toLowerCase();
-	if (head !== prefix) return null;
-	const next = text.charCodeAt(pos + prefix.length);
+	const plen = prefix.length;
+	if (pos + plen > text.length || text.charCodeAt(pos) !== 60) return null;
+	for (let k = 1; k < plen; k++) {
+		if ((text.charCodeAt(pos + k) | 32) !== (prefix.charCodeAt(k) | 32))
+			return null;
+	}
+	const next = text.charCodeAt(pos + plen);
 	if (
 		requireWordBoundary &&
 		next !== 62 &&
@@ -90,7 +93,7 @@ function matchTagAt(
 		next !== 12
 	)
 		return null;
-	const gt = text.indexOf('>', pos + prefix.length);
+	const gt = text.indexOf('>', pos + plen);
 	if (gt < 0) return null;
 	return { raw: text.slice(pos, gt + 1), end: gt + 1 };
 }

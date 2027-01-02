@@ -669,15 +669,49 @@ export function uncontrolledCopies(ctx: CopyContext) {
 					}
 					const tlen = i - start;
 					if (tlen === 10) {
-						if (rawRel.slice(start, i).toLowerCase() === 'stylesheet') {
+						if (
+							(rawRel.charCodeAt(start) | 32) === 115 &&
+							(rawRel.charCodeAt(start + 1) | 32) === 116 &&
+							(rawRel.charCodeAt(start + 2) | 32) === 121 &&
+							(rawRel.charCodeAt(start + 3) | 32) === 108 &&
+							(rawRel.charCodeAt(start + 4) | 32) === 101 &&
+							(rawRel.charCodeAt(start + 5) | 32) === 115 &&
+							(rawRel.charCodeAt(start + 6) | 32) === 104 &&
+							(rawRel.charCodeAt(start + 7) | 32) === 101 &&
+							(rawRel.charCodeAt(start + 8) | 32) === 101 &&
+							(rawRel.charCodeAt(start + 9) | 32) === 116
+						) {
 							relKind = 1;
 							break;
 						}
 					} else if (tlen === 13) {
-						if (rawRel.slice(start, i).toLowerCase() === 'modulepreload')
+						if (
+							(rawRel.charCodeAt(start) | 32) === 109 &&
+							(rawRel.charCodeAt(start + 1) | 32) === 111 &&
+							(rawRel.charCodeAt(start + 2) | 32) === 100 &&
+							(rawRel.charCodeAt(start + 3) | 32) === 117 &&
+							(rawRel.charCodeAt(start + 4) | 32) === 108 &&
+							(rawRel.charCodeAt(start + 5) | 32) === 101 &&
+							(rawRel.charCodeAt(start + 6) | 32) === 112 &&
+							(rawRel.charCodeAt(start + 7) | 32) === 114 &&
+							(rawRel.charCodeAt(start + 8) | 32) === 101 &&
+							(rawRel.charCodeAt(start + 9) | 32) === 108 &&
+							(rawRel.charCodeAt(start + 10) | 32) === 111 &&
+							(rawRel.charCodeAt(start + 11) | 32) === 97 &&
+							(rawRel.charCodeAt(start + 12) | 32) === 100
+						)
 							flags |= 2;
 					} else if (tlen === 7) {
-						if (rawRel.slice(start, i).toLowerCase() === 'preload') flags |= 4;
+						if (
+							(rawRel.charCodeAt(start) | 32) === 112 &&
+							(rawRel.charCodeAt(start + 1) | 32) === 114 &&
+							(rawRel.charCodeAt(start + 2) | 32) === 101 &&
+							(rawRel.charCodeAt(start + 3) | 32) === 108 &&
+							(rawRel.charCodeAt(start + 4) | 32) === 111 &&
+							(rawRel.charCodeAt(start + 5) | 32) === 97 &&
+							(rawRel.charCodeAt(start + 6) | 32) === 100
+						)
+							flags |= 4;
 					}
 				}
 				if (relKind === 0)

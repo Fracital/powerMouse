@@ -558,27 +558,36 @@ function rewriteHTMLCustomTags(
 
 	while (i < n) {
 		if (rawTag) {
-			const needle = `</${rawTag}`;
+			const tlen = rawTag.length;
+			const nlen = tlen + 2;
 			let found = -1;
 			let pos = i;
 			while (pos < n) {
 				const idx = html.indexOf('</', pos);
 				if (idx < 0) break;
-				const sub = html.slice(idx, idx + needle.length).toLowerCase();
-				if (sub === needle) {
-					const after = idx + needle.length;
-					const ch = after < n ? html.charCodeAt(after) : 62;
-					if (
-						ch === 62 ||
-						ch === 32 ||
-						ch === 9 ||
-						ch === 10 ||
-						ch === 12 ||
-						ch === 13 ||
-						ch === 47
-					) {
-						found = idx;
-						break;
+				if (idx + nlen <= n) {
+					let match = true;
+					for (let k = 0; k < tlen; k++) {
+						if ((html.charCodeAt(idx + 2 + k) | 32) !== rawTag.charCodeAt(k)) {
+							match = false;
+							break;
+						}
+					}
+					if (match) {
+						const after = idx + nlen;
+						const ch = after < n ? html.charCodeAt(after) : 62;
+						if (
+							ch === 62 ||
+							ch === 32 ||
+							ch === 9 ||
+							ch === 10 ||
+							ch === 12 ||
+							ch === 13 ||
+							ch === 47
+						) {
+							found = idx;
+							break;
+						}
 					}
 				}
 				pos = idx + 2;
@@ -586,7 +595,7 @@ function rewriteHTMLCustomTags(
 			if (found < 0) {
 				break;
 			}
-			const closeGt = html.indexOf('>', found + needle.length);
+			const closeGt = html.indexOf('>', found + nlen);
 			rawTag = null;
 			i = closeGt < 0 ? n : closeGt + 1;
 			continue;

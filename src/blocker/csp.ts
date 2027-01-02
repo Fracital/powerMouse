@@ -48,7 +48,12 @@ function isConnectDirective(name: string): boolean {
 function reachesSelf(parts: string[]): boolean {
 	for (let i = 1; i < parts.length; i++) {
 		const s = parts[i];
-		if (s === '*' || s.toLowerCase() === "'self'") return true;
+		if (
+			s === '*' ||
+			s === "'self'" ||
+			(s.length === 6 && s.toLowerCase() === "'self'")
+		)
+			return true;
 	}
 	return false;
 }

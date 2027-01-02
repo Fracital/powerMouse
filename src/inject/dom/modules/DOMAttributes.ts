@@ -115,16 +115,53 @@ const classifyLinkRel = (raw: string): number => {
 		}
 		const tlen = i - start;
 		if (tlen === 10) {
-			if (first === 115 && raw.slice(start, i).toLowerCase() === 'stylesheet')
+			if (
+				first === 115 &&
+				(raw.charCodeAt(start + 1) | 32) === 116 &&
+				(raw.charCodeAt(start + 2) | 32) === 121 &&
+				(raw.charCodeAt(start + 3) | 32) === 108 &&
+				(raw.charCodeAt(start + 4) | 32) === 101 &&
+				(raw.charCodeAt(start + 5) | 32) === 115 &&
+				(raw.charCodeAt(start + 6) | 32) === 104 &&
+				(raw.charCodeAt(start + 7) | 32) === 101 &&
+				(raw.charCodeAt(start + 8) | 32) === 101 &&
+				(raw.charCodeAt(start + 9) | 32) === 116
+			)
 				flags |= 1;
 		} else if (tlen === 7) {
-			if (first === 112 && raw.slice(start, i).toLowerCase() === 'preload')
+			if (
+				first === 112 &&
+				(raw.charCodeAt(start + 1) | 32) === 114 &&
+				(raw.charCodeAt(start + 2) | 32) === 101 &&
+				(raw.charCodeAt(start + 3) | 32) === 108 &&
+				(raw.charCodeAt(start + 4) | 32) === 111 &&
+				(raw.charCodeAt(start + 5) | 32) === 97 &&
+				(raw.charCodeAt(start + 6) | 32) === 100
+			)
 				flags |= 2;
 		} else if (tlen === 8) {
 			if (first === 112) {
-				if (raw.slice(start, i).toLowerCase() === 'prefetch') flags |= 2;
+				if (
+					(raw.charCodeAt(start + 1) | 32) === 114 &&
+					(raw.charCodeAt(start + 2) | 32) === 101 &&
+					(raw.charCodeAt(start + 3) | 32) === 102 &&
+					(raw.charCodeAt(start + 4) | 32) === 101 &&
+					(raw.charCodeAt(start + 5) | 32) === 116 &&
+					(raw.charCodeAt(start + 6) | 32) === 99 &&
+					(raw.charCodeAt(start + 7) | 32) === 104
+				)
+					flags |= 2;
 			} else if (first === 109) {
-				if (raw.slice(start, i).toLowerCase() === 'manifest') flags |= 4;
+				if (
+					(raw.charCodeAt(start + 1) | 32) === 97 &&
+					(raw.charCodeAt(start + 2) | 32) === 110 &&
+					(raw.charCodeAt(start + 3) | 32) === 105 &&
+					(raw.charCodeAt(start + 4) | 32) === 102 &&
+					(raw.charCodeAt(start + 5) | 32) === 101 &&
+					(raw.charCodeAt(start + 6) | 32) === 115 &&
+					(raw.charCodeAt(start + 7) | 32) === 116
+				)
+					flags |= 4;
 			}
 		}
 	}
