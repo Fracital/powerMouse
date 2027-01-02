@@ -2264,8 +2264,6 @@ export class SwEdgeBundleManager {
 		for (const [key, entry] of this.subresources) {
 			if (now - entry.storedAt > this.cacheTtlMs) {
 				this.deleteSubresource(key, true);
-			} else {
-				break;
 			}
 		}
 	}

@@ -2274,7 +2274,9 @@ function parseXMLDocument(
 		let scope = parentScope;
 		let clonedScope = false;
 		for (let i = 0; i < pendingAttrs.length; i++) {
-			const [attrName, attrVal] = pendingAttrs[i];
+			const entry = pendingAttrs[i];
+			const attrName = entry[0];
+			const attrVal = entry[1];
 			if (attrName === 'xmlns') {
 				if (!clonedScope) {
 					scope = {
@@ -2342,7 +2344,9 @@ function parseXMLDocument(
 		}
 
 		for (let i = 0; i < pendingAttrs.length; i++) {
-			const [attrName, attrVal] = pendingAttrs[i];
+			const entry = pendingAttrs[i];
+			const attrName = entry[0];
+			const attrVal = entry[1];
 			if (attrName === 'xmlns' || attrName.startsWith('xmlns:')) {
 				el.setAttribute(attrName, attrVal);
 				continue;

@@ -9208,7 +9208,7 @@ function pointInSubpathsFill(
 	return inside;
 }
 
-function distanceToSegment(
+function distanceSqToSegment(
 	px: number,
 	py: number,
 	x0: number,
@@ -9222,12 +9222,14 @@ function distanceToSegment(
 	if (lenSq === 0) {
 		const ex = px - x0;
 		const ey = py - y0;
-		return Math.sqrt(ex * ex + ey * ey);
+		return ex * ex + ey * ey;
 	}
-	const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq));
+	let t = ((px - x0) * dx + (py - y0) * dy) / lenSq;
+	if (t < 0) t = 0;
+	else if (t > 1) t = 1;
 	const ex = px - (x0 + t * dx);
 	const ey = py - (y0 + t * dy);
-	return Math.sqrt(ex * ex + ey * ey);
+	return ex * ex + ey * ey;
 }
 
 function pointInSubpathsStroke(
@@ -9237,11 +9239,14 @@ function pointInSubpathsStroke(
 	strokeWidth: number,
 ): boolean {
 	const half = Math.max(0, strokeWidth) / 2;
-	for (const sp of subpaths) {
-		for (let i = 1; i < sp.points.length; i++) {
-			const [x0, y0] = sp.points[i - 1];
-			const [x1, y1] = sp.points[i];
-			if (distanceToSegment(px, py, x0, y0, x1, y1) <= half + 1e-9) {
+	const limit = half + 1e-9;
+	const limitSq = limit * limit;
+	for (let s = 0; s < subpaths.length; s++) {
+		const pts = subpaths[s].points;
+		for (let i = 1; i < pts.length; i++) {
+			const p0 = pts[i - 1];
+			const p1 = pts[i];
+			if (distanceSqToSegment(px, py, p0[0], p0[1], p1[0], p1[1]) <= limitSq) {
 				return true;
 			}
 		}

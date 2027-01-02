@@ -7011,6 +7011,8 @@ export class VirtualCanvasRenderingContext2D {
 					const [, , r0, rx1, ry1, r1] = grad.params;
 					const dr = r1 - r0;
 					const invDr = dr !== 0 ? 1 / dr : 0;
+					const r0Sq = r0 > 0 ? r0 * r0 : 0;
+					const r1Sq = r1 > 0 ? r1 * r1 : 0;
 					for (let py = yStart; py <= yEnd; py++) {
 						const dyR = py + 0.5 - ry1;
 						const dySq = dyR * dyR;
@@ -7019,10 +7021,18 @@ export class VirtualCanvasRenderingContext2D {
 							const di = rowOff + px;
 							if (clipMask && clipMask[di] === 0) continue;
 							const dxR = px + 0.5 - rx1;
-							const dist = Math.sqrt(dxR * dxR + dySq);
-							const rawT =
-								dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
-							const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+							const distSq = dxR * dxR + dySq;
+							let t: number;
+							if (dr > 0) {
+								if (distSq <= r0Sq) t = 0;
+								else if (distSq >= r1Sq) t = 1;
+								else t = (Math.sqrt(distSq) - r0) * invDr;
+							} else if (dr === 0) {
+								t = distSq <= r1Sq ? 0 : 1;
+							} else {
+								const rawT = (Math.sqrt(distSq) - r0) * invDr;
+								t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+							}
 							let packed = lastPacked;
 							if (t <= firstStop.offset) {
 								packed = firstPacked;
@@ -7351,8 +7361,16 @@ export class VirtualCanvasRenderingContext2D {
 							let rawT: number;
 							if (kind === 'radial') {
 								const dxR = px + 0.5 - rx1;
-								const dist = Math.sqrt(dxR * dxR + dySq);
-								rawT = dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
+								const distSq = dxR * dxR + dySq;
+								if (dr > 0 && r0 >= 0) {
+									if (distSq <= r0 * r0) rawT = 0;
+									else if (distSq >= r1 * r1) rawT = 1;
+									else rawT = (Math.sqrt(distSq) - r0) * invDr;
+								} else if (dr === 0) {
+									rawT = distSq <= r1 * r1 ? 0 : 1;
+								} else {
+									rawT = (Math.sqrt(distSq) - r0) * invDr;
+								}
 							} else {
 								let rawAngle = fastAtan2(dyC, px + 0.5 - cx) - startAngle;
 								while (rawAngle < 0) rawAngle += twoPi;
@@ -7456,8 +7474,16 @@ export class VirtualCanvasRenderingContext2D {
 								lenSq > 0 ? ((px + 0.5 - gp[0]) * gdx + baseT) / lenSq : 0;
 						} else if (kind === 'radial') {
 							const dxR = px + 0.5 - rx1;
-							const dist = Math.sqrt(dxR * dxR + dySq);
-							rawT = dr !== 0 ? (dist - r0) * invDr : dist <= r1 ? 0 : 1;
+							const distSq = dxR * dxR + dySq;
+							if (dr > 0 && r0 >= 0) {
+								if (distSq <= r0 * r0) rawT = 0;
+								else if (distSq >= r1 * r1) rawT = 1;
+								else rawT = (Math.sqrt(distSq) - r0) * invDr;
+							} else if (dr === 0) {
+								rawT = distSq <= r1 * r1 ? 0 : 1;
+							} else {
+								rawT = (Math.sqrt(distSq) - r0) * invDr;
+							}
 						} else {
 							let rawAngle = fastAtan2(dyC, px + 0.5 - cx) - startAngle;
 							while (rawAngle < 0) rawAngle += twoPi;
