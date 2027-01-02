@@ -2155,8 +2155,11 @@ function prefilter(re: Re): Info {
 		}
 		case Quest: {
 			const k = prefilter(re.sub[0]);
-			if (k.exact && k.exact.size < MaxExact)
-				return { exact: new Set([...k.exact, '']), and: [] };
+			if (k.exact && k.exact.size < MaxExact) {
+				const s = new Set(k.exact);
+				s.add('');
+				return { exact: s, and: [] };
+			}
 			return anyInfo();
 		}
 		case Plus:

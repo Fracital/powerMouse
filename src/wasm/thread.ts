@@ -237,7 +237,11 @@ export function moduleOf(name: string): WebAssembly.Module | null {
 export async function heldModules(): Promise<string[]> {
 	while (pending.size) await Promise.all(pending);
 	if (rawBytes.size === 0) return [...modules.keys()];
-	return [...new Set([...modules.keys(), ...rawBytes.keys()])];
+	const out = [...modules.keys()];
+	for (const k of rawBytes.keys()) {
+		if (!modules.has(k)) out.push(k);
+	}
+	return out;
 }
 
 /**
