@@ -580,9 +580,11 @@ export default async function createServer(
 			rows.push({ key, at: records[i]?.at ?? 0 });
 		}
 	}
-	rows.sort((a, b) => a.at - b.at);
-	for (const { key } of rows.slice(0, Math.max(0, rows.length - ADDRESS_ROWS)))
-		await store.delete(key);
+	if (rows.length > ADDRESS_ROWS) {
+		rows.sort((a, b) => a.at - b.at);
+		const excess = rows.length - ADDRESS_ROWS;
+		for (let i = 0; i < excess; i++) await store.delete(rows[i].key);
+	}
 
 	await tx.done;
 	useCacheSecret(cacheSecret);

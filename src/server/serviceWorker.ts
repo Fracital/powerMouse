@@ -1431,7 +1431,22 @@ function scopeControllers(scope: string): ControllerRef[] {
 	for (const ref of controllers.values()) {
 		if (ref.config.scope === scope && ref.ready) out.push(ref);
 	}
-	if (out.length > 1) out.sort((a, b) => b.serial - a.serial);
+	if (out.length > 1) {
+		let asc = true;
+		let desc = true;
+		let prev = out[0].serial;
+		for (let i = 1; i < out.length; i++) {
+			const cur = out[i].serial;
+			if (cur > prev) desc = false;
+			else if (cur < prev) asc = false;
+			if (!asc && !desc) break;
+			prev = cur;
+		}
+		if (!desc) {
+			if (asc) out.reverse();
+			else out.sort((a, b) => b.serial - a.serial);
+		}
+	}
 	return out;
 }
 
@@ -1462,7 +1477,19 @@ function orphanOf(pathname: string, except?: ControllerRef): Orphan | null {
 		const scope = ref.config.scope;
 		if (!scopes.includes(scope)) scopes.push(scope);
 	}
-	if (scopes.length > 1) scopes.sort((a, b) => b.length - a.length);
+	if (scopes.length > 1) {
+		let sorted = true;
+		let prev = scopes[0].length;
+		for (let i = 1; i < scopes.length; i++) {
+			const cur = scopes[i].length;
+			if (cur > prev) {
+				sorted = false;
+				break;
+			}
+			prev = cur;
+		}
+		if (!sorted) scopes.sort((a, b) => b.length - a.length);
+	}
 	for (const scope of scopes) {
 		if (!pathname.startsWith(scope)) continue;
 		const match = splitSegment(pathname, scope.length);
@@ -3894,8 +3921,18 @@ async function sweepBundles() {
 			others.set(pathname, list);
 		}
 		for (const list of others.values()) {
-			list.sort((a, b) => b.at - a.at);
-			for (const { request } of list.slice(1)) {
+			if (list.length <= 1) continue;
+			let bestIdx = 0;
+			let bestAt = list[0].at;
+			for (let i = 1; i < list.length; i++) {
+				if (list[i].at > bestAt) {
+					bestAt = list[i].at;
+					bestIdx = i;
+				}
+			}
+			for (let i = 0; i < list.length; i++) {
+				if (i === bestIdx) continue;
+				const { request } = list[i];
 				keptBundles.delete(request.url);
 				await store.delete(request);
 			}

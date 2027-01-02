@@ -162,11 +162,29 @@ export function unsafeHeaderNames(
 		for (const [name] of headers) {
 			if (!ignore(name)) all.push(name);
 		}
-		if (all.length > 1) all.sort();
+		if (all.length > 1) {
+			let sorted = true;
+			for (let i = 1; i < all.length; i++) {
+				if (all[i] < all[i - 1]) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) all.sort();
+		}
 		return all;
 	}
 	if (!unsafe) return [];
-	if (unsafe.length > 1) unsafe.sort();
+	if (unsafe.length > 1) {
+		let sorted = true;
+		for (let i = 1; i < unsafe.length; i++) {
+			if (unsafe[i] < unsafe[i - 1]) {
+				sorted = false;
+				break;
+			}
+		}
+		if (!sorted) unsafe.sort();
+	}
 	return unsafe;
 }
 

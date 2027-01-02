@@ -1093,7 +1093,16 @@ export class HttpCache {
 			start = comma + 1;
 		}
 		if (names.length === 0) return '[]';
-		if (names.length > 1) names.sort();
+		if (names.length > 1) {
+			let sorted = true;
+			for (let i = 1; i < names.length; i++) {
+				if (names[i] < names[i - 1]) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) names.sort();
+		}
 		let out = '[';
 		for (let i = 0; i < names.length; i++) {
 			const name = names[i];

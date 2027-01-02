@@ -1092,30 +1092,31 @@ export class BrowserCookieArray extends Array<JarCookie> {
 			for (let i = 1; i < n; i++) out += '; ' + encoded[i];
 			return out;
 		}
-		const ranked = new Array<{ cookie: JarCookie; index: number; len: number }>(
-			n,
-		);
-		for (let i = 0; i < n; i++) {
-			ranked[i] = { cookie: this[i], index: i, len: encoded[i].length };
-		}
-		ranked.sort(
-			(a, b) =>
-				b.cookie.path.length - a.cookie.path.length ||
-				b.cookie.domain.length - a.cookie.domain.length ||
-				b.cookie.created - a.cookie.created,
-		);
-		const keep = new Set<number>();
+		const order = new Array<number>(n);
+		for (let i = 0; i < n; i++) order[i] = i;
+		order.sort((a, b) => {
+			const ca = this[a];
+			const cb = this[b];
+			return (
+				cb.path.length - ca.path.length ||
+				cb.domain.length - ca.domain.length ||
+				ca.created - cb.created
+			);
+		});
+		const keep = new Uint8Array(n);
+		let kept = 0;
 		let used = 0;
 		for (let i = 0; i < n; i++) {
-			const entry = ranked[i];
-			const extra = (keep.size > 0 ? 2 : 0) + entry.len;
+			const idx = order[i];
+			const extra = (kept > 0 ? 2 : 0) + encoded[idx].length;
 			if (used + extra > MAX_COOKIE_HEADER_BYTES) continue;
-			keep.add(entry.index);
+			keep[idx] = 1;
+			kept++;
 			used += extra;
 		}
 		let out = '';
 		for (let i = 0; i < n; i++) {
-			if (!keep.has(i)) continue;
+			if (keep[i] === 0) continue;
 			out = out ? `${out}; ${encoded[i]}` : encoded[i];
 		}
 		return out;
@@ -1460,7 +1461,25 @@ export default class Cookies {
 			}
 		}
 
-		if (result.length > 1) result.sort(compareCookies);
+		if (result.length > 1) {
+			let sorted = true;
+			let prevPathLen = result[0].path.length;
+			let prevCreated = result[0].created;
+			for (let i = 1; i < result.length; i++) {
+				const c = result[i];
+				const pLen = c.path.length;
+				if (
+					pLen > prevPathLen ||
+					(pLen === prevPathLen && c.created < prevCreated)
+				) {
+					sorted = false;
+					break;
+				}
+				prevPathLen = pLen;
+				prevCreated = c.created;
+			}
+			if (!sorted) result.sort(compareCookies);
+		}
 		const capped = capCookieList(result, MAX_COOKIE_HEADER_BYTES);
 		if (capped.length !== result.length) {
 			const trimmed = new BrowserCookieArray();
@@ -1697,12 +1716,37 @@ export default class Cookies {
 			if (victim !== null) await this.db.delete(STORE, victim.id);
 			return;
 		}
-		const evictable = live.filter((entry) => entry.id !== keepId);
-		evictable.sort(
-			(a, b) => Number(a.secure) - Number(b.secure) || a.created - b.created,
-		);
-		for (let i = 0; i < excess && i < evictable.length; i++) {
-			await this.db.delete(STORE, evictable[i].id);
+		const insecure: JarCookie[] = [];
+		const secure: JarCookie[] = [];
+		let insecureSorted = true;
+		let secureSorted = true;
+		let prevInsec = -Infinity;
+		let prevSec = -Infinity;
+		for (let i = 0; i < live.length; i++) {
+			const entry = live[i];
+			if (entry.id === keepId) continue;
+			if (entry.secure) {
+				if (entry.created < prevSec) secureSorted = false;
+				prevSec = entry.created;
+				secure.push(entry);
+			} else {
+				if (entry.created < prevInsec) insecureSorted = false;
+				prevInsec = entry.created;
+				insecure.push(entry);
+			}
+		}
+		if (!insecureSorted) insecure.sort((a, b) => a.created - b.created);
+		let deleted = 0;
+		for (let i = 0; i < insecure.length && deleted < excess; i++) {
+			await this.db.delete(STORE, insecure[i].id);
+			deleted++;
+		}
+		if (deleted < excess) {
+			if (!secureSorted) secure.sort((a, b) => a.created - b.created);
+			for (let i = 0; i < secure.length && deleted < excess; i++) {
+				await this.db.delete(STORE, secure[i].id);
+				deleted++;
+			}
 		}
 	}
 }

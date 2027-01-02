@@ -1962,7 +1962,19 @@ export class ExtensionRegistry {
 		if (size === 0) return [];
 		if (size === 1) return [this.info(this.#loaded.values().next().value!)];
 		const arr = Array.from(this.#loaded.values());
-		arr.sort((a, b) => a.record.installedAt - b.record.installedAt);
+		let sorted = true;
+		let prevAt = arr[0].record.installedAt;
+		for (let i = 1; i < arr.length; i++) {
+			const curAt = arr[i].record.installedAt;
+			if (curAt < prevAt) {
+				sorted = false;
+				break;
+			}
+			prevAt = curAt;
+		}
+		if (!sorted) {
+			arr.sort((a, b) => a.record.installedAt - b.record.installedAt);
+		}
 		const out: ExtensionInfo[] = new Array(arr.length);
 		for (let i = 0; i < arr.length; i++) out[i] = this.info(arr[i]);
 		return out;
