@@ -86,14 +86,13 @@ fn push_u32(out: &mut Vec<u8>, v: u32) {
 
 #[inline]
 fn push_lower_ascii(out: &mut Vec<u8>, slice: &[u8]) {
-	if !slice.iter().any(|b| b.is_ascii_uppercase()) {
+	let Some(pos) = slice.iter().position(|b| b.is_ascii_uppercase()) else {
 		out.extend_from_slice(slice);
 		return;
-	}
+	};
 	out.reserve(slice.len());
-	for &b in slice {
-		out.push(b.to_ascii_lowercase());
-	}
+	out.extend_from_slice(&slice[..pos]);
+	out.extend(slice[pos..].iter().map(|b| b.to_ascii_lowercase()));
 }
 
 /// Fast SWAR search for the first occurrence of `needle` in `bytes[start..]`.
