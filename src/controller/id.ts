@@ -422,9 +422,32 @@ async function claimKeptId(place: number): Promise<string> {
 				}
 				try {
 					// the oldest dropped: the list never grows past KEPT_IDS
+					const start = Math.max(0, kept.length + 1 - KEPT_IDS);
+					let encoded = '[';
+					let plain = true;
+					for (let i = start; i <= kept.length; i++) {
+						const item = i < kept.length ? kept[i] : id;
+						for (let j = 0; j < item.length; j++) {
+							const c = item.charCodeAt(j);
+							if (
+								c < 32 ||
+								c === 34 ||
+								c === 92 ||
+								(c >= 0xd800 && c <= 0xdfff)
+							) {
+								plain = false;
+								break;
+							}
+						}
+						if (!plain) break;
+						if (i > start) encoded += ',';
+						encoded += `"${item}"`;
+					}
 					localStorage.setItem(
 						storeName(KEY),
-						JSON.stringify([...kept, id].slice(-KEPT_IDS)),
+						plain
+							? `${encoded}]`
+							: JSON.stringify([...kept, id].slice(-KEPT_IDS)),
 					);
 				} catch {
 					// not kept (a full store): the id still serves this page

@@ -131,6 +131,26 @@ function encodeUriSafe(value: string): string {
 	return value;
 }
 
+function isPlainJsonString(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+			return false;
+	}
+	return true;
+}
+
+function jsonStringTriple(a: string, b: string, c: string | undefined): string {
+	if (
+		isPlainJsonString(a) &&
+		isPlainJsonString(b) &&
+		(c === undefined || isPlainJsonString(c))
+	) {
+		return c === undefined ? `["${a}","${b}",null]` : `["${a}","${b}","${c}"]`;
+	}
+	return JSON.stringify([a, b, c]);
+}
+
 export class CookiesModule extends Module<DocumentClient> {
 	private cookieDescriptor: PropertyDescriptor;
 	#defaultView?: () => Window | null;
@@ -461,11 +481,11 @@ export class CookiesModule extends Module<DocumentClient> {
 			.routedFetch(url, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify([
+				body: jsonStringTriple(
 					value,
 					client.url.toString(),
 					this.#partitionKey,
-				]),
+				),
 			})
 			.then((response) => {
 				if (!response.ok)
