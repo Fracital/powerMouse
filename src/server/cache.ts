@@ -650,16 +650,17 @@ export function isPartCacheable({
 	if (!part || part.size > ENTRY_LIMIT) return false;
 	if (hasVaryStar(responseHeaders.get('vary') || '')) return false;
 	const etag = responseHeaders.get('etag');
-	return (
-		(etag !== null && !etag.startsWith('W/')) ||
-		responseHeaders.has('last-modified')
-	);
+	if (etag !== null) return !etag.startsWith('W/');
+	return responseHeaders.has('last-modified');
 }
 
 /** whether two responses' validators say they are of one version */
 export function sameVersion(a: Headers, b: Headers): boolean {
 	const etag = a.get('etag');
-	if (etag !== null) return etag === b.get('etag');
+	if (etag !== null) {
+		if (etag.startsWith('W/')) return false;
+		return etag === b.get('etag');
+	}
 	const modified = a.get('last-modified');
 	return modified !== null && modified === b.get('last-modified');
 }

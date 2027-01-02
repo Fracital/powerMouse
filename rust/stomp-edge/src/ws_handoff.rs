@@ -1523,39 +1523,41 @@ fn dial_upstream_ws(
 
     let ws_key = base64_encode(&random_bytes::<16>());
     let expected_accept = compute_ws_accept(&ws_key);
-    let path_and_query = match parsed.query() {
-        Some(q) => format!("{}?{}", parsed.path(), q),
-        None => parsed.path().to_owned(),
-    };
     let default_port = if is_tls { 443 } else { 80 };
-    let host_header = if host.contains(':') {
-        if port == default_port {
-            format!("[{host}]")
-        } else {
-            format!("[{host}]:{port}")
-        }
-    } else if port == default_port {
-        host.to_owned()
-    } else {
-        format!("{host}:{port}")
-    };
-
     let ua = user_agent
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36");
 
-    let mut req = format!(
-        "GET {path_and_query} HTTP/1.1\r\n\
-         Host: {host_header}\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Key: {ws_key}\r\n\
-         Sec-WebSocket-Version: 13\r\n\
-         User-Agent: {ua}\r\n"
-    );
+    let q_len = parsed.query().map_or(0, |q| 1 + q.len());
+    let mut req = String::with_capacity(140 + parsed.path().len() + q_len + host.len() + ws_key.len() + ua.len() + origin.len());
+    req.push_str("GET ");
+    req.push_str(parsed.path());
+    if let Some(q) = parsed.query() {
+        req.push('?');
+        req.push_str(q);
+    }
+    req.push_str(" HTTP/1.1\r\nHost: ");
+    if host.contains(':') {
+        req.push('[');
+        req.push_str(host);
+        req.push(']');
+    } else {
+        req.push_str(host);
+    }
+    if port != default_port {
+        use std::fmt::Write as _;
+        let _ = write!(req, ":{port}");
+    }
+    req.push_str("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
+    req.push_str(&ws_key);
+    req.push_str("\r\nSec-WebSocket-Version: 13\r\nUser-Agent: ");
+    req.push_str(ua);
+    req.push_str("\r\n");
     if !origin.is_empty() {
-        req.push_str(&format!("Origin: {origin}\r\n"));
+        req.push_str("Origin: ");
+        req.push_str(origin);
+        req.push_str("\r\n");
     }
     req.push_str("\r\n");
 

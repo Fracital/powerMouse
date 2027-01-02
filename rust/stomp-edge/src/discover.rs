@@ -831,14 +831,14 @@ pub fn discover_link_header_subresources(
                     continue;
                 }
                 if let Some((pk, pv)) = pt.split_once('=') {
-                    let pk = pk.trim().to_ascii_lowercase();
-                    let pv = pv.trim().trim_matches('"').to_ascii_lowercase();
-                    if pk == "rel" {
-                        rel = pv;
-                    } else if pk == "as" {
-                        as_attr = pv;
-                    } else if pk == "crossorigin" {
-                        crossorigin = if pv == "use-credentials" {
+                    let pk = pk.trim();
+                    let pv = pv.trim().trim_matches('"');
+                    if pk.eq_ignore_ascii_case("rel") {
+                        rel = pv.to_ascii_lowercase();
+                    } else if pk.eq_ignore_ascii_case("as") {
+                        as_attr = pv.to_ascii_lowercase();
+                    } else if pk.eq_ignore_ascii_case("crossorigin") {
+                        crossorigin = if pv.eq_ignore_ascii_case("use-credentials") {
                             CrossOriginMode::UseCredentials
                         } else {
                             CrossOriginMode::Anonymous
@@ -1021,7 +1021,23 @@ pub fn discover_html_subresources_with_options(
             Some(pos) => pos,
             None => break,
         };
-        let tag_name = String::from_utf8_lossy(&html[name_start..name_end]).to_ascii_lowercase();
+        let tag_raw = &html[name_start..name_end];
+        let tag_name: &str = match tag_raw.len() {
+            3 if tag_raw.eq_ignore_ascii_case(b"img") => "img",
+            3 if tag_raw.eq_ignore_ascii_case(b"use") => "use",
+            4 if tag_raw.eq_ignore_ascii_case(b"base") => "base",
+            4 if tag_raw.eq_ignore_ascii_case(b"link") => "link",
+            5 if tag_raw.eq_ignore_ascii_case(b"style") => "style",
+            5 if tag_raw.eq_ignore_ascii_case(b"video") => "video",
+            5 if tag_raw.eq_ignore_ascii_case(b"image") => "image",
+            6 if tag_raw.eq_ignore_ascii_case(b"script") => "script",
+            6 if tag_raw.eq_ignore_ascii_case(b"source") => "source",
+            7 if tag_raw.eq_ignore_ascii_case(b"picture") => "picture",
+            8 if tag_raw.eq_ignore_ascii_case(b"noscript") => "noscript",
+            8 if tag_raw.eq_ignore_ascii_case(b"template") => "template",
+            8 if tag_raw.eq_ignore_ascii_case(b"textarea") => "textarea",
+            _ => "",
+        };
         let attr_slice = &html[name_end..tag_end];
         i = tag_end + 1;
 
@@ -1033,11 +1049,11 @@ pub fn discover_html_subresources_with_options(
             parsed_attrs.get_or_insert_with(|| parse_attributes(attr_slice))
         }
 
-        match tag_name.as_str() {
+        match tag_name {
             "noscript" | "template" | "textarea" => {
                 // Skip content inside non-rendered containers so hidden fallback resources
                 // are not bundled eagerly.
-                let close_pat: &[u8] = match tag_name.as_str() {
+                let close_pat: &[u8] = match tag_name {
                     "noscript" => b"</noscript",
                     "template" => b"</template",
                     _ => b"</textarea",
@@ -1851,17 +1867,11 @@ pub fn discover_css_subresources(
         }
         if bytes[i] == b'@' {
             let rest = &clean[i + 1..];
-            let lower_prefix: String = rest
-                .bytes()
-                .take(16)
-                .map(|b| (b as char).to_ascii_lowercase())
-                .collect();
+            let rb = rest.as_bytes();
 
-            if lower_prefix.starts_with("import")
-                && rest
-                    .as_bytes()
-                    .get(6)
-                    .map_or(false, |b| b.is_ascii_whitespace() || *b == b'"' || *b == b'\'')
+            if rb.len() > 6
+                && rb[..6].eq_ignore_ascii_case(b"import")
+                && (rb[6].is_ascii_whitespace() || rb[6] == b'"' || rb[6] == b'\'')
             {
                 let mut j = i + 7;
                 while j < bytes.len() && bytes[j].is_ascii_whitespace() {
@@ -1896,11 +1906,9 @@ pub fn discover_css_subresources(
                 }
                 i = j;
                 continue;
-            } else if lower_prefix.starts_with("font-face")
-                && rest
-                    .as_bytes()
-                    .get(9)
-                    .map_or(false, |b| b.is_ascii_whitespace() || *b == b'{')
+            } else if rb.len() > 9
+                && rb[..9].eq_ignore_ascii_case(b"font-face")
+                && (rb[9].is_ascii_whitespace() || rb[9] == b'{')
             {
                 // Find the matching `{ ... }` block of `@font-face`
                 if let Some(open_rel) = clean[i + 10..].find('{') {

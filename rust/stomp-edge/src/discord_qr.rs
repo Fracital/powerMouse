@@ -108,12 +108,32 @@ pub fn warm_rsa_pool() {
 // Minimal JSON string / integer extractors (zero serde dependency)
 // ---------------------------------------------------------------------------
 
-fn json_extract_str(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let pos = json.find(&needle)?;
-    let rest = &json[pos + needle.len()..];
+fn find_json_key_value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let hb = json.as_bytes();
+    let kb = key.as_bytes();
+    let klen = kb.len();
+    let pat_len = klen + 2;
+    if hb.len() < pat_len {
+        return None;
+    }
+    let mut i = 0usize;
+    let end = hb.len() - pat_len;
+    let pos = loop {
+        if i > end {
+            return None;
+        }
+        if hb[i] == b'"' && hb[i + 1 + klen] == b'"' && &hb[i + 1..i + 1 + klen] == kb {
+            break i;
+        }
+        i += 1;
+    };
+    let rest = &json[pos + pat_len..];
     let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
+    Some(rest[colon + 1..].trim_start())
+}
+
+fn json_extract_str(json: &str, key: &str) -> Option<String> {
+    let after = find_json_key_value(json, key)?;
     if !after.starts_with('"') {
         return None;
     }
@@ -147,11 +167,7 @@ fn json_extract_str(json: &str, key: &str) -> Option<String> {
 }
 
 fn json_extract_u64(json: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let pos = json.find(&needle)?;
-    let rest = &json[pos + needle.len()..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
+    let after = find_json_key_value(json, key)?;
     let end = after
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(after.len());
