@@ -1911,6 +1911,7 @@ export class MemoryCache {
 			}
 		}
 		const url = key.slice(start);
+		if (!url || url.indexOf(':') === -1) return null;
 		try {
 			return new URL(url).origin;
 		} catch (error) {

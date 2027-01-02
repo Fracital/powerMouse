@@ -2229,8 +2229,8 @@ export class ExtensionRegistry {
 			stackTrace,
 			occurrences: 1,
 			timestamp: Date.now(),
-			...(reported?.isServiceWorker ? { isServiceWorker: true } : {}),
 		};
+		if (reported?.isServiceWorker) entry.isServiceWorker = true;
 		const firstFrame = entry.stackTrace[0];
 		const same = loaded.errors.findIndex((error) => {
 			if (

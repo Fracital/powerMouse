@@ -428,12 +428,13 @@ export function liftScopesWithRust(
 			};
 		}
 		if (!meta || typeof meta !== 'object' || !meta.lifted) {
-			return {
+			const res: RustLiftResult = {
 				code: source,
 				lifted: false,
 				fnIds: Array.isArray(meta?.fnIds) ? meta.fnIds : [],
-				...(meta?.reason !== undefined ? { reason: meta.reason } : {}),
 			};
+			if (meta?.reason !== undefined) res.reason = meta.reason;
+			return res;
 		}
 
 		const oPtr = ex.out_ptr();

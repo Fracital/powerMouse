@@ -1112,21 +1112,25 @@ export class CalledFrame {
 						document: entry.document,
 					}
 				: null;
-		return {
-			// a step's: the entry's scroll, which the document restores
-			...(how.type === 'back_forward' &&
-				scroll?.some(Boolean) && { scroll: [scroll[0], scroll[1]] }),
-			entries: shown
-				? this.entries
-						.slice(first, last + 1)
-						.map(({ url, key, id, document, navState }) => ({
-							url,
-							key,
-							id,
-							document,
-							...(navState !== undefined && { navState }),
-						}))
-				: [],
+		let outEntries: CalledSession['entries'] = [];
+		if (shown) {
+			const end = Math.min(last + 1, this.entries.length);
+			const len = Math.max(0, end - first);
+			outEntries = new Array(len);
+			for (let i = 0; i < len; i++) {
+				const e = this.entries[first + i];
+				const row: CalledSession['entries'][number] = {
+					url: e.url,
+					key: e.key,
+					id: e.id,
+					document: e.document,
+				};
+				if (e.navState !== undefined) row.navState = e.navState;
+				outEntries[i] = row;
+			}
+		}
+		const payload: CalledSession = {
+			entries: outEntries,
 			index: this.index - first,
 			// (history.length, and where the document is in it)
 			joint: { length: this.entries.length, index: this.index },
@@ -1137,6 +1141,11 @@ export class CalledFrame {
 			replaced: !!how.replace,
 			routed: this.#routed,
 		};
+		// a step's: the entry's scroll, which the document restores
+		if (how.type === 'back_forward' && scroll?.some(Boolean)) {
+			payload.scroll = [scroll[0], scroll[1]];
+		}
+		return payload;
 	}
 	/**
 	 * Show `url` in a fresh frame of the call page, in the element's place.

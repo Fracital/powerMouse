@@ -215,6 +215,7 @@ export function queueReport(
 	if (fastOrigin !== null) {
 		origin = fastOrigin;
 	} else {
+		if (!report.url || report.url.indexOf(':') === -1) return RESOLVED;
 		try {
 			origin = new URL(report.url).origin;
 		} catch (error) {

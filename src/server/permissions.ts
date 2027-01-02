@@ -411,6 +411,7 @@ export async function forgetDeviceIds(host?: string) {
 	const hosted = (origin: string) => {
 		const h = fastCanonicalHost(origin);
 		if (h !== null) return h === host;
+		if (!origin || origin.indexOf(':') === -1) return false;
 		try {
 			return new URL(origin).hostname === host;
 		} catch (error) {

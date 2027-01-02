@@ -8264,7 +8264,7 @@ export class VdomWorkerRuntime {
 		const hasBinaryFetch =
 			Boolean(this.fetchBinaryResourceCallback) || this.useWireFetch;
 
-		this.domBridge = bindWorkerDomToRealm(this.realm, {
+		const bridgeOpts: Parameters<typeof bindWorkerDomToRealm>[1] = {
 			doc: this.doc,
 			styleEngine: this.styleEngine,
 			geometryCache: this.geometryCache ?? undefined,
@@ -8587,37 +8587,29 @@ export class VdomWorkerRuntime {
 				}
 			},
 			onDialog: handleSyncDialog,
-			...(this.hostMeta.userAgent !== undefined
-				? { userAgent: this.hostMeta.userAgent }
-				: {}),
-			...(this.hostMeta.language !== undefined
-				? { language: this.hostMeta.language }
-				: {}),
-			...(this.hostMeta.languages !== undefined
-				? { languages: this.hostMeta.languages }
-				: {}),
-			...(this.hostMeta.platform !== undefined
-				? { platform: this.hostMeta.platform }
-				: {}),
-			...(this.hostMeta.hardwareConcurrency !== undefined
-				? { hardwareConcurrency: this.hostMeta.hardwareConcurrency }
-				: {}),
-			...(this.hostMeta.deviceMemory !== undefined
-				? { deviceMemory: this.hostMeta.deviceMemory }
-				: {}),
-			...(this.hostMeta.maxTouchPoints !== undefined
-				? { maxTouchPoints: this.hostMeta.maxTouchPoints }
-				: {}),
-			...(this.hostMeta.devicePixelRatio !== undefined
-				? { devicePixelRatio: this.hostMeta.devicePixelRatio }
-				: {}),
-			...(this.hostMeta.screen !== undefined
-				? { screen: this.hostMeta.screen }
-				: {}),
-			...(this.hostMeta.hostMseCodecs !== undefined
-				? { hostMseCodecs: this.hostMeta.hostMseCodecs }
-				: {}),
-		});
+		};
+		const hm = this.hostMeta;
+		if (hm.userAgent !== undefined) bridgeOpts.userAgent = hm.userAgent;
+		if (hm.language !== undefined) bridgeOpts.language = hm.language;
+		if (hm.languages !== undefined) bridgeOpts.languages = hm.languages;
+		if (hm.platform !== undefined) bridgeOpts.platform = hm.platform;
+		if (hm.hardwareConcurrency !== undefined) {
+			bridgeOpts.hardwareConcurrency = hm.hardwareConcurrency;
+		}
+		if (hm.deviceMemory !== undefined) {
+			bridgeOpts.deviceMemory = hm.deviceMemory;
+		}
+		if (hm.maxTouchPoints !== undefined) {
+			bridgeOpts.maxTouchPoints = hm.maxTouchPoints;
+		}
+		if (hm.devicePixelRatio !== undefined) {
+			bridgeOpts.devicePixelRatio = hm.devicePixelRatio;
+		}
+		if (hm.screen !== undefined) bridgeOpts.screen = hm.screen;
+		if (hm.hostMseCodecs !== undefined) {
+			bridgeOpts.hostMseCodecs = hm.hostMseCodecs;
+		}
+		this.domBridge = bindWorkerDomToRealm(this.realm, bridgeOpts);
 
 		this.realm.installGlobals((g) => {
 			const realmGeneration = this.loadGeneration;

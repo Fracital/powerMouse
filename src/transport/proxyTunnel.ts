@@ -271,7 +271,7 @@ export function parseProxyConfig(
 		const keepalive = params.get('keepalive')
 			? Number(params.get('keepalive'))
 			: undefined;
-		return validateWireGuard({
+		const wgCfg: Parameters<typeof validateWireGuard>[0] = {
 			type: 'wireguard',
 			privateKey:
 				params.get('privateKey') ??
@@ -284,15 +284,19 @@ export function parseProxyConfig(
 				'',
 			endpoint,
 			address: params.get('address') ?? '10.0.0.2/32',
-			...(params.get('presharedKey') || params.get('psk')
-				? { presharedKey: (params.get('presharedKey') ?? params.get('psk'))! }
-				: {}),
-			...(params.get('dns') ? { dns: params.get('dns')! } : {}),
-			...(Number.isFinite(mtu) && mtu! > 0 ? { mtu } : {}),
-			...(Number.isFinite(keepalive) && keepalive! > 0 ? { keepalive } : {}),
-			...(params.get('module') ? { module: params.get('module')! } : {}),
-			...(params.get('bridge') ? { bridge: params.get('bridge')! } : {}),
-		});
+		};
+		const presharedKey = params.get('presharedKey') ?? params.get('psk');
+		if (presharedKey) wgCfg.presharedKey = presharedKey;
+		const dns = params.get('dns');
+		if (dns) wgCfg.dns = dns;
+		if (Number.isFinite(mtu) && mtu! > 0) wgCfg.mtu = mtu;
+		if (Number.isFinite(keepalive) && keepalive! > 0)
+			wgCfg.keepalive = keepalive;
+		const modulePath = params.get('module');
+		if (modulePath) wgCfg.module = modulePath;
+		const bridge = params.get('bridge');
+		if (bridge) wgCfg.bridge = bridge;
+		return validateWireGuard(wgCfg);
 	}
 
 	const typeMap: Record<string, TcpProxyConfig['type']> = {

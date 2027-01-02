@@ -853,16 +853,14 @@ export default function serveTransport(
 							} catch {
 								// no count
 							}
-							return [
-								{
-									...plain,
-									body: read.whole,
-									...(typeof encoded === 'number' && {
-										[INLINE_ENCODED]: encoded,
-									}),
-								},
-								[read.whole],
-							];
+							const out: typeof plain & { [INLINE_ENCODED]?: number } = {
+								body: read.whole,
+								headers: plain.headers,
+								status: plain.status,
+								statusText: plain.statusText,
+							};
+							if (typeof encoded === 'number') out[INLINE_ENCODED] = encoded;
+							return [out, [read.whole]];
 						}
 						body = read.rest;
 					}
