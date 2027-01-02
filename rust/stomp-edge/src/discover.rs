@@ -612,25 +612,56 @@ fn resolve_http_url(base: &Url, raw: &str) -> Option<String> {
     }
 }
 
+const IDENT_BYTE_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = b'0';
+    while i <= b'9' {
+        t[i as usize] = 1;
+        i += 1;
+    }
+    let mut i = b'A';
+    while i <= b'Z' {
+        t[i as usize] = 1;
+        i += 1;
+    }
+    let mut i = b'a';
+    while i <= b'z' {
+        t[i as usize] = 1;
+        i += 1;
+    }
+    t[b'-' as usize] = 1;
+    t[b'_' as usize] = 1;
+    t[b':' as usize] = 1;
+    t
+};
+
+#[inline]
 fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b':'
+    IDENT_BYTE_LUT[b as usize] != 0
 }
 
 fn find_ascii_case_insensitive(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || start + needle.len() > haystack.len() {
+    let nlen = needle.len();
+    if nlen == 0 || start + nlen > haystack.len() {
         return None;
     }
-    let end = haystack.len() - needle.len();
+    let end = haystack.len() - nlen;
+    let n0 = needle[0];
     let mut i = start;
-    while i <= end {
-        let mut matched = true;
-        for (j, &nb) in needle.iter().enumerate() {
-            if !haystack[i + j].eq_ignore_ascii_case(&nb) {
-                matched = false;
-                break;
+    if !n0.is_ascii_alphabetic() {
+        while i <= end {
+            let rel = haystack[i..=end].iter().position(|&b| b == n0)?;
+            let pos = i + rel;
+            if haystack[pos..pos + nlen].eq_ignore_ascii_case(needle) {
+                return Some(pos);
             }
+            i = pos + 1;
         }
-        if matched {
+        return None;
+    }
+    let n0_lo = n0 | 32;
+    while i <= end {
+        if (haystack[i] | 32) == n0_lo && haystack[i..i + nlen].eq_ignore_ascii_case(needle) {
             return Some(i);
         }
         i += 1;

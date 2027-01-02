@@ -802,13 +802,27 @@ fn escape_html_attr(s: &str) -> String {
 }
 
 fn find_ascii_ci(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || start + needle.len() > haystack.len() {
+    let nlen = needle.len();
+    if nlen == 0 || start + nlen > haystack.len() {
         return None;
     }
-    let end = haystack.len() - needle.len();
+    let end = haystack.len() - nlen;
+    let n0 = needle[0];
     let mut i = start;
+    if !n0.is_ascii_alphabetic() {
+        while i <= end {
+            let rel = haystack[i..=end].iter().position(|&b| b == n0)?;
+            let pos = i + rel;
+            if haystack[pos..pos + nlen].eq_ignore_ascii_case(needle) {
+                return Some(pos);
+            }
+            i = pos + 1;
+        }
+        return None;
+    }
+    let n0_lo = n0 | 32;
     while i <= end {
-        if haystack[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+        if (haystack[i] | 32) == n0_lo && haystack[i..i + nlen].eq_ignore_ascii_case(needle) {
             return Some(i);
         }
         i += 1;

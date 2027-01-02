@@ -16,19 +16,46 @@ pub fn is_ascii_alpha(b: u8) -> bool {
     b.is_ascii_alphabetic()
 }
 
+const IDENT_ALNUM_UNDERSCORE: u8 = 1;
+const IDENT_DASH: u8 = 2;
+const IDENT_COLON: u8 = 4;
+
+const IDENT_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = b'0';
+    while i <= b'9' {
+        t[i as usize] = IDENT_ALNUM_UNDERSCORE;
+        i += 1;
+    }
+    let mut i = b'A';
+    while i <= b'Z' {
+        t[i as usize] = IDENT_ALNUM_UNDERSCORE;
+        i += 1;
+    }
+    let mut i = b'a';
+    while i <= b'z' {
+        t[i as usize] = IDENT_ALNUM_UNDERSCORE;
+        i += 1;
+    }
+    t[b'_' as usize] = IDENT_ALNUM_UNDERSCORE;
+    t[b'-' as usize] = IDENT_DASH;
+    t[b':' as usize] = IDENT_COLON;
+    t
+};
+
 #[inline]
 pub fn is_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+    (IDENT_LUT[b as usize] & (IDENT_ALNUM_UNDERSCORE | IDENT_DASH)) != 0
 }
 
 #[inline]
 pub fn is_ident_or_colon(b: u8) -> bool {
-    is_ident_char(b) || b == b':'
+    IDENT_LUT[b as usize] != 0
 }
 
 #[inline]
 pub fn is_alnum_or_underscore(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+    (IDENT_LUT[b as usize] & IDENT_ALNUM_UNDERSCORE) != 0
 }
 
 #[inline]
