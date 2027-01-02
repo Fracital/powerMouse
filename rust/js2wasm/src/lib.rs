@@ -39606,4 +39606,62 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave5100_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u64 = 0x5100_5100;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let valid_snips = [
+			"function f(n) { let s = 241; for (let i = 0; i < n; i++) s += i + 239; return s; }",
+			"function f(x) { const msg1 = y => x - y + 233; return msg1(5100); }",
+			"function f(a, b) { const [p, q] = [a, b]; return (p * 233 + q * 223) ^ 5100; }",
+			"function f(n) { let r = 5100; while (n > 0) { r ^= n; n--; } return r; }",
+			"function f(x) { switch (x & 3) { case 0: return 51; case 1: return 0; default: return x; } }",
+			"function f(x) { try { return x + 5100; } catch (e) { return -173; } }",
+			"function f(a, b) { return (a * 271 + b * 277) | 0; }",
+		];
+		let bad_snips = [
+			"function f( { return 1; }",
+			"function f(x) { return x ?? ; }",
+			"function f() { const [a, = 1; }",
+		];
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..200usize {
+			let r1 = next_u64();
+			let r2 = next_u64();
+			let src = if i % 6 == 5 {
+				let base = bad_snips[(r1 as usize + i) % bad_snips.len()];
+				let mut s = base.to_string();
+				let cut = ((r2 as usize) % (s.len() + 1)).min(s.len());
+				s.truncate(cut);
+				s
+			} else {
+				let base = valid_snips[(r1 as usize + i) % valid_snips.len()];
+				format!("/* w5100_{i}_{:x} */ {base}", r2 & 0xffff)
+			};
+			let name = format!("w5100_{i}");
+			match compile_js_to_wasm(&src, &name) {
+				Ok(out) => {
+					assert!(
+						out.wasm_binary.len() >= 8
+							&& out.wasm_binary[0..8]
+								== [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header on iter {i}"
+					);
+					compiled += 1;
+				}
+				Err(_) => {
+					errors += 1;
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
