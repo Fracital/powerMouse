@@ -32995,4 +32995,84 @@ mod tests {
 			assert_eq!(parsed.payload, s.as_bytes());
 		}
 	}
+
+	#[test]
+	fn wire_200_wave4569_manifest_path_json_headers_lz4_ws_fuzz() {
+		let mut state: u64 = 0x4569_4569;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let paths = [
+			"/w4569/api/v1/items",
+			"/assets/app.bundle.js?v=4569&k=1",
+			"/a/../b/./c/%2f/d",
+			"/unicode/\u{00e9}/\u{2603}/\u{1f680}",
+			"/",
+		];
+		let methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+		let bodies = [
+			"",
+			"{\"ok\":true,\"wave\":4569}",
+			"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"header: value\r\nx-wave: 4569\r\n",
+			"mixed \u{00e9}\u{00e9}\u{00e9} repeat repeat repeat repeat repeat",
+		];
+		for i in 0..200usize {
+			let r1 = next_u64();
+			let r2 = next_u64();
+			let path = paths[(i + (r1 as usize)) % paths.len()];
+			let method = methods[(i + (r2 as usize)) % methods.len()];
+			let body = bodies[(i.wrapping_mul(3) + (r1 as usize)) % bodies.len()];
+			let mut map = std::collections::BTreeMap::new();
+			map.insert("path".to_string(), WireValue::String(path.to_string()));
+			map.insert("method".to_string(), WireValue::String(method.to_string()));
+			map.insert("seq".to_string(), WireValue::Int32(i as i32));
+			map.insert("ok".to_string(), WireValue::Bool((r1 & 1) == 0));
+			map.insert("body".to_string(), WireValue::String(body.to_string()));
+			map.insert(
+				"hdrs".to_string(),
+				WireValue::Array(vec![
+					WireValue::String("x-wave:4569".to_string()),
+					WireValue::String(format!("x-seq:{i}")),
+				]),
+			);
+			let val = WireValue::Object(map);
+			let compress = (r2 & 1) != 0;
+			let frame = encode_wire_message(WIRE_OP_CUSTOM, &val, i as u16, compress)
+				.expect("encode wave4569 wire message");
+			let decoded = decode_wire_message(&frame).expect("decode wave4569 wire message");
+			assert_eq!(decoded.opcode, WIRE_OP_CUSTOM);
+			assert_eq!(decoded.seq, i as u16);
+			if (i % 5) == 0 && frame.len() > 2 {
+				let mut bad = frame.clone();
+				let idx = (r1 as usize) % bad.len();
+				bad[idx] ^= 0xff;
+				let _ = decode_wire_message(&bad);
+			}
+
+			let s = format!("{method} {path} #{i} {body}");
+			let ws_fin = (r1 & 2) == 0;
+			let ws_mask = if (r2 & 2) != 0 {
+				Some([
+					(r1 & 0xff) as u8,
+					((r1 >> 8) & 0xff) as u8,
+					((r2) & 0xff) as u8,
+					((r2 >> 8) & 0xff) as u8,
+				])
+			} else {
+				None
+			};
+			let ws = ws_encode_frame(ws_fin, 1, s.as_bytes(), ws_mask);
+			let (parsed, consumed) = ws_parse_frame(&ws)
+				.expect("parse ws frame")
+				.expect("complete ws frame");
+			assert_eq!(consumed, ws.len());
+			assert_eq!(parsed.fin, ws_fin);
+			assert_eq!(parsed.opcode, 1);
+			assert_eq!(parsed.payload, s.as_bytes());
+		}
+	}
 }
