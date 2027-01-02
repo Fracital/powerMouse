@@ -1,11 +1,7 @@
 import { serializeCSSURL } from '../../cssURL';
 import { originalOf } from '../../cssURLs';
 import { originalSource } from '../../functionSource';
-import {
-	linkRouteURL,
-	pageBlobURL,
-	parseRoutedURL,
-} from '../../routeURL';
+import { linkRouteURL, pageBlobURL, parseRoutedURL } from '../../routeURL';
 import { workerErrorKey } from '../../transport/messages';
 import { beforeFragment, fragmentOf } from '../../urlShape';
 import { LINK_SEGMENT } from '../../visited';
@@ -20,6 +16,7 @@ import { reportParts } from '../reportParts';
 import type { ReportView } from '../reportsSeen';
 import ProxyModule from './Proxy';
 import ResourceBufferModule from './ResourceBuffer';
+
 const HAS_OWN = Object.prototype.hasOwnProperty;
 
 /**
@@ -701,12 +698,23 @@ export default class UnrouteModule extends Module<Client> {
 			if (load.of.adoptedLoads.length < 1024) load.of.adoptedLoads.push(entry);
 			return true;
 		};
+		const visibleEntry = (entry: object) =>
+			!madeForChild(entry) && (client.admitEntry?.(entry) ?? true);
 		const pageEntry = (entry: object) =>
-			pageName(entry as PerformanceEntry) !== null &&
-			!madeForChild(entry) &&
-			(client.admitEntry?.(entry) ?? true);
-		const visible = (entries: PerformanceEntry[]) =>
-			entries.length ? entries.filter(pageEntry) : entries;
+			pageName(entry as PerformanceEntry) !== null && visibleEntry(entry);
+		const visible = (entries: PerformanceEntry[]) => {
+			const len = entries.length;
+			for (let i = 0; i < len; i++) {
+				if (!pageEntry(entries[i])) {
+					const out = entries.slice(0, i);
+					for (let j = i + 1; j < len; j++) {
+						if (pageEntry(entries[j])) out.push(entries[j]);
+					}
+					return out;
+				}
+			}
+			return entries;
+		};
 		const filterList = <T extends Function>(fn: T) =>
 			proxyModule.wrapFunction(fn, (target, that, args) =>
 				visible(Reflect.apply(target, that, args)),
@@ -751,15 +759,29 @@ export default class UnrouteModule extends Module<Client> {
 				waiting = waiting.filter((entry) => pageName(entry) === name);
 			for (const entry of waiting) {
 				if (entries.includes(entry)) continue;
-				const start = startOf ? Reflect.apply(startOf, entry, []) : 0;
-				let index = entries.length;
-				while (
-					index > 0 &&
-					startOf &&
-					Reflect.apply(startOf, entries[index - 1], []) > start
-				)
-					index--;
-				entries.splice(index, 0, entry);
+				const start = startOf
+					? (Reflect.apply(startOf, entry, []) as number)
+					: 0;
+				const len = entries.length;
+				if (
+					!len ||
+					!startOf ||
+					(Reflect.apply(startOf, entries[len - 1], []) as number) <= start
+				) {
+					entries.push(entry);
+					continue;
+				}
+				let lo = 0;
+				let hi = len - 1;
+				while (lo < hi) {
+					const mid = (lo + hi) >>> 1;
+					if ((Reflect.apply(startOf, entries[mid], []) as number) > start) {
+						hi = mid;
+					} else {
+						lo = mid + 1;
+					}
+				}
+				entries.splice(lo, 0, entry);
 			}
 			return entries;
 		};
@@ -806,7 +828,7 @@ export default class UnrouteModule extends Module<Client> {
 					return withWaiting(
 						entries.length
 							? entries.filter(
-									(entry) => pageName(entry) === name && pageEntry(entry),
+									(entry) => pageName(entry) === name && visibleEntry(entry),
 								)
 							: entries,
 						that,
@@ -1770,7 +1792,9 @@ export default class UnrouteModule extends Module<Client> {
 					let currInt = isInternal(sites[0]);
 					for (let i = 0; i < sLen; i++) {
 						const nextInt = i + 1 < sLen ? isInternal(sites[i + 1]) : false;
-						const nextName = nextInt ? (sites[i + 1].getFunctionName() ?? '') : '';
+						const nextName = nextInt
+							? (sites[i + 1].getFunctionName() ?? '')
+							: '';
 						if (
 							!currInt &&
 							// the arrow the rewriter hands set1 / set2 to write with

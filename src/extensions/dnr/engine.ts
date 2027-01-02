@@ -738,10 +738,14 @@ export class DnrEngine {
 			);
 		if (!userGesture) {
 			const now = this.now();
-			const window = GETMATCHEDRULES_QUOTA_INTERVAL * 60 * 1000;
-			installed.matchedRuleCalls = installed.matchedRuleCalls.filter(
-				(at) => at > now - window,
-			);
+			const cutoff = now - GETMATCHEDRULES_QUOTA_INTERVAL * 60 * 1000;
+			const calls = installed.matchedRuleCalls;
+			const len = calls.length;
+			if (len > 0 && calls[0] <= cutoff) {
+				let drop = 1;
+				while (drop < len && calls[drop] <= cutoff) drop++;
+				installed.matchedRuleCalls = calls.slice(drop);
+			}
 			if (
 				installed.matchedRuleCalls.length >=
 				MAX_GETMATCHEDRULES_CALLS_PER_INTERVAL
@@ -1143,9 +1147,20 @@ export class DnrEngine {
 
 	/** WebRequestInfo::EraseOutprioritizedDNRActions */
 	private eraseOutprioritized(state: DnrRequestState) {
-		if (!state.actions.length || !state.params.maxAllow.size) return;
-		state.actions = state.actions.filter((action) => {
-			const allow = state.params.maxAllow.get(action.extensionId);
+		const actions = state.actions;
+		const maxAllow = state.params.maxAllow;
+		if (!actions.length || !maxAllow.size) return;
+		let needsFilter = false;
+		for (let i = 0; i < actions.length; i++) {
+			const allow = maxAllow.get(actions[i].extensionId);
+			if (actions[i].priority < (allow ? allow.priority : 0)) {
+				needsFilter = true;
+				break;
+			}
+		}
+		if (!needsFilter) return;
+		state.actions = actions.filter((action) => {
+			const allow = maxAllow.get(action.extensionId);
 			return action.priority >= (allow ? allow.priority : 0);
 		});
 	}

@@ -6,13 +6,13 @@ import {
 	Delivery,
 	ENCODING_MARKER,
 	HOPS_MARKER,
+	isProxyMetric,
 	KEPT_LOAD,
 	KEPT_MARKER,
 	KeptLoad,
 	MEMORY_MARKER,
 	OPAQUE_MARKER,
 	PROTOCOL_MARKER,
-	isProxyMetric,
 	REVALIDATED_MARKER,
 	siteMetrics,
 	SIZE_MARKER,
@@ -28,6 +28,7 @@ import Module from '../Module';
 import { LazyMap, LazySet, LazyWeakMap, LazyWeakSet } from '../ownCollections';
 import ProxyModule, { memberName } from './Proxy';
 import UnrouteModule, { unrouteURL } from './Unroute';
+
 const HAS_OWN = Object.prototype.hasOwnProperty;
 
 // the browser's own members, taken when the bundle runs
@@ -264,9 +265,7 @@ export default class ResourceTimingModule extends Module<Client> {
 		)
 			try {
 				const observer = new global.PerformanceObserver((list: object) =>
-					noteEntries(
-						Reflect.apply(nativeListEntries, list, []) as object[],
-					),
+					noteEntries(Reflect.apply(nativeListEntries, list, []) as object[]),
 				);
 				Reflect.apply(nativeObserve, observer, [
 					{ type: 'resource', buffered: true },
@@ -696,11 +695,7 @@ export default class ResourceTimingModule extends Module<Client> {
 			if (!redirectCount?.get || !nativeServerTiming || !metricName)
 				return null;
 			try {
-				const counted = Reflect.apply(
-					redirectCount.get,
-					entry,
-					[],
-				) as number;
+				const counted = Reflect.apply(redirectCount.get, entry, []) as number;
 				for (const metric of Reflect.apply(
 					nativeServerTiming,
 					entry,
@@ -1082,13 +1077,23 @@ export default class ResourceTimingModule extends Module<Client> {
 			const metrics = Reflect.apply(target, entry, args) as object[];
 			if (!metrics.length || judge(entry).restricted)
 				return Object.freeze(metrics.slice(0, 0));
+			if (!metricName) {
+				return Object.isFrozen(metrics) ? metrics : Object.freeze(metrics);
+			}
+			let hasProxy = false;
+			for (let i = 0; i < metrics.length; i++) {
+				if (isProxyMetric(String(Reflect.apply(metricName, metrics[i], [])))) {
+					hasProxy = true;
+					break;
+				}
+			}
+			if (!hasProxy) {
+				return Object.isFrozen(metrics) ? metrics : Object.freeze(metrics);
+			}
 			return Object.freeze(
 				metrics.filter(
 					(metric) =>
-						!metricName ||
-						!isProxyMetric(
-							String(Reflect.apply(metricName, metric, [])),
-						),
+						!isProxyMetric(String(Reflect.apply(metricName, metric, []))),
 				),
 			);
 		});
