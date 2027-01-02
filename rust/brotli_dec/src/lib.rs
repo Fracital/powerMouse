@@ -29993,6 +29993,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wave4192_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u64 = 0x4192_4192;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let seeds: &[&[u8]] = &[
+            &[0x06],
+            &[0x1b, 0x03, 0x00, 0x00, 0xa4, 0x18, 0xb2, 0x00],
+            &[0x8b, 0x02, 0x80, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x03],
+            &[0x0b, 0x00, 0x80, 0x68, 0x69, 0x03],
+            &[0x01, 0x00, 0x00],
+            &[0xff, 0xff, 0xff, 0xff],
+        ];
+        let caps = [0usize, 1, 7, 32, 256, 4096];
+        for i in 0..200 {
+            let mut buf = if i < 60 {
+                seeds[i % seeds.len()].to_vec()
+            } else {
+                let len = (next_u64() as usize) % 96;
+                let mut v = Vec::with_capacity(len);
+                for _ in 0..len {
+                    v.push((next_u64() & 0xff) as u8);
+                }
+                v
+            };
+            if !buf.is_empty() && (next_u64() & 1) == 0 {
+                let idx = (next_u64() as usize) % buf.len();
+                buf[idx] ^= 1u8 << ((next_u64() & 7) as u8);
+            }
+            if !buf.is_empty() && (next_u64() & 3) == 0 {
+                let cut = (next_u64() as usize) % buf.len();
+                buf.truncate(cut);
+            }
+            let cap = caps[i % caps.len()];
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(out.len() <= cap, "output exceeded cap on iter {i}");
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
