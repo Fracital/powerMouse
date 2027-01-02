@@ -1189,8 +1189,16 @@ export class ExtensionMatcher {
 					if (
 						trimmedTarget.length >= 11 &&
 						(trimmedTarget.charCodeAt(0) | 32) === 106 &&
-						(trimmedTarget.startsWith('javascript:') ||
-							/^javascript:/i.test(trimmedTarget))
+						(trimmedTarget.charCodeAt(1) | 32) === 97 &&
+						(trimmedTarget.charCodeAt(2) | 32) === 118 &&
+						(trimmedTarget.charCodeAt(3) | 32) === 97 &&
+						(trimmedTarget.charCodeAt(4) | 32) === 115 &&
+						(trimmedTarget.charCodeAt(5) | 32) === 99 &&
+						(trimmedTarget.charCodeAt(6) | 32) === 114 &&
+						(trimmedTarget.charCodeAt(7) | 32) === 105 &&
+						(trimmedTarget.charCodeAt(8) | 32) === 112 &&
+						(trimmedTarget.charCodeAt(9) | 32) === 116 &&
+						trimmedTarget.charCodeAt(10) === 58
 					)
 						return null;
 				} else if (rule.redirectUrl !== undefined) target = rule.redirectUrl;

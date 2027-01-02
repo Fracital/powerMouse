@@ -769,10 +769,12 @@ async function loadIcon(ctx: Context, given: string): Promise<string> {
 	const resolved = resolveExtensionURL(given);
 	let data: string | null;
 	if (
-		resolved.startsWith('data:') ||
-		(resolved.length >= 5 &&
-			(resolved.charCodeAt(0) | 32) === 100 &&
-			/^data:/i.test(resolved))
+		resolved.length >= 5 &&
+		(resolved.charCodeAt(0) | 32) === 100 &&
+		(resolved.charCodeAt(1) | 32) === 97 &&
+		(resolved.charCodeAt(2) | 32) === 116 &&
+		(resolved.charCodeAt(3) | 32) === 97 &&
+		resolved.charCodeAt(4) === 58
 	)
 		data = resolved;
 	else {

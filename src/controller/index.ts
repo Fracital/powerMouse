@@ -4,6 +4,9 @@ import type {
 	WebSocketDataType,
 } from '@mercuryworkshop/proxy-transports';
 import { acceptLanguage } from '../acceptLanguage';
+
+const TEXT_HTML_RE = /^text\/html\b/i;
+const COI_RE = /(^|;)\s*cross-origin-isolated(\s|;|$)/;
 import { decodeBase64 } from '../base64';
 import {
 	maskAdblockSnapshot,
@@ -3975,7 +3978,14 @@ export class StompController extends EventTarget {
 		if (!response.ok) throw missing(`HTTP ${response.status}`);
 		// a host that answers every path with its own page
 		const type = response.headers.get('content-type') ?? '';
-		if (/^text\/html\b/i.test(type)) throw missing(`a ${type} answer`);
+		if (
+			type === 'text/html' ||
+			(type.length >= 9 &&
+				(type.charCodeAt(0) | 32) === 116 &&
+				type.charCodeAt(4) === 47 &&
+				TEXT_HTML_RE.test(type))
+		)
+			throw missing(`a ${type} answer`);
 		// the cache keeps a response that was read to its end
 		const bytes = await response.arrayBuffer();
 		// a slot's agent makes the library its slot's frames share from it
@@ -5092,10 +5102,42 @@ export class StompController extends EventTarget {
 		// field names. Asked only for a ws: URL of a name, and no answer
 		// leaves it as it is
 		let target = url;
-		if (
-			url.protocol === 'ws:' &&
-			!/^\[|^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)
-		) {
+		let isIpLiteral = false;
+		if (url.protocol === 'ws:') {
+			const h = url.hostname;
+			const hLen = h.length;
+			if (hLen > 0) {
+				const h0 = h.charCodeAt(0);
+				if (h0 === 91) {
+					isIpLiteral = true;
+				} else if (h0 >= 48 && h0 <= 57 && hLen >= 7) {
+					const hLast = h.charCodeAt(hLen - 1);
+					if (hLast >= 48 && hLast <= 57) {
+						let dots = 0;
+						let prevDot = false;
+						let ok = true;
+						for (let i = 1; i < hLen - 1; i++) {
+							const c = h.charCodeAt(i);
+							if (c === 46) {
+								if (prevDot) {
+									ok = false;
+									break;
+								}
+								dots++;
+								prevDot = true;
+							} else if (c >= 48 && c <= 57) {
+								prevDot = false;
+							} else {
+								ok = false;
+								break;
+							}
+						}
+						isIpLiteral = ok && dots === 3;
+					}
+				}
+			}
+		}
+		if (url.protocol === 'ws:' && !isIpLiteral) {
 			const hstsQuery: {
 				url: string;
 				origin?: string;
@@ -7676,13 +7718,16 @@ export class StompController extends EventTarget {
 						]);
 					}
 					if (!hasSecChUaPlatform) {
-						const plat = /Windows/i.test(ua)
-							? '"Windows"'
-							: /Mac OS X|Macintosh/i.test(ua)
-								? '"macOS"'
-								: /Android/i.test(ua)
-									? '"Android"'
-									: '"Linux"';
+						const plat =
+							ua.indexOf('Windows') !== -1 || /Windows/i.test(ua)
+								? '"Windows"'
+								: ua.indexOf('Mac OS X') !== -1 ||
+									  ua.indexOf('Macintosh') !== -1 ||
+									  /Mac OS X|Macintosh/i.test(ua)
+									? '"macOS"'
+									: ua.indexOf('Android') !== -1 || /Android/i.test(ua)
+										? '"Android"'
+										: '"Linux"';
 						headers.push(['sec-ch-ua-platform', plat]);
 					}
 				}
@@ -10721,7 +10766,11 @@ export class Frame extends EventTarget {
 		const slots = controller.siteOrigins;
 		if (slots.length && globalThis.crossOriginIsolated === true) {
 			const allow = element.getAttribute('allow')?.trim() ?? '';
-			if (!/(^|;)\s*cross-origin-isolated(\s|;|$)/.test(allow)) {
+			if (
+				allow.length < 21 ||
+				allow.indexOf('cross-origin-isolated') === -1 ||
+				!COI_RE.test(allow)
+			) {
 				let nextAllow = `${allow}${allow && !allow.endsWith(';') ? '; ' : allow ? ' ' : ''}cross-origin-isolated 'self'`;
 				for (let i = 0; i < slots.length; i++) nextAllow += ' ' + slots[i];
 				element.setAttribute('allow', nextAllow);

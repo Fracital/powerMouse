@@ -8,6 +8,8 @@ import {
 	type SiteShields,
 } from '../blocker/types';
 import { assetFile } from '../config';
+
+const COI_RE = /(^|;)\s*cross-origin-isolated(\s|;|$)/;
 // Host-side controller for origin isolation. The real StompController runs in
 // a hidden controller frame on the proxy origin (dist/controllerFrame.html);
 // this class embeds that frame and mirrors the StompController / Frame API
@@ -1383,7 +1385,11 @@ export class RemoteFrame extends EventTarget {
 		// allows the frame already
 		if (globalThis.crossOriginIsolated === true) {
 			const allow = element.getAttribute('allow')?.trim() ?? '';
-			if (!/(^|;)\s*cross-origin-isolated(\s|;|$)/.test(allow)) {
+			if (
+				allow.length < 21 ||
+				allow.indexOf('cross-origin-isolated') === -1 ||
+				!COI_RE.test(allow)
+			) {
 				this.#allowBase = allow;
 				this.#allowIsolation([controller.proxyOrigin]);
 			}

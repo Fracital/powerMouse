@@ -185,8 +185,13 @@ export class Saturation {
 }
 
 /** the text of an error as RevivingTransport and the hosts read it */
-export const errorText = (error: unknown) =>
-	String((error as Error)?.message ?? error);
+export const errorText = (error: unknown): string => {
+	try {
+		return String((error as Error)?.message ?? error);
+	} catch {
+		return 'Unknown error';
+	}
+};
 
 /** a buffer of its own for `chunk`, to transfer */
 const own = (chunk: Uint8Array): ArrayBuffer =>

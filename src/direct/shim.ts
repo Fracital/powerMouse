@@ -271,9 +271,12 @@ function splitIncompleteWrite(buf: string): [ready: string, hold: string] {
 	return [buf, ''];
 }
 
+const STYLESHEET_RE = /\bstylesheet\b/i;
+
 function isStylesheetRel(rel: string | null): boolean {
-	if (!rel) return false;
-	return /\bstylesheet\b/i.test(rel);
+	if (!rel || rel.length < 10) return false;
+	if (rel === 'stylesheet') return true;
+	return STYLESHEET_RE.test(rel);
 }
 
 interface MutableWinState {
