@@ -2936,14 +2936,27 @@ export function installDirectShim(
 				this: Node,
 				...nodes: (Node | string)[]
 			) {
-				const snapshots: (Element[] | null)[] = [];
-				const mapped = nodes.map((n) => {
-					const rw = rewriteChildForContainer(this, n);
-					snapshots.push(typeof rw === 'string' ? null : snapshotInserted(rw));
-					return rw;
-				});
+				const len = nodes.length;
+				if (len === 0) {
+					Reflect.apply(nativeMethod, this, []);
+					return;
+				}
+				if (len === 1) {
+					const rw = rewriteChildForContainer(this, nodes[0]!);
+					const snap = typeof rw === 'string' ? null : snapshotInserted(rw);
+					Reflect.apply(nativeMethod, this, [rw]);
+					if (rw && typeof rw !== 'string') finishInserted(rw, snap!);
+					return;
+				}
+				const snapshots = new Array<Element[] | null>(len);
+				const mapped = new Array<Node | string>(len);
+				for (let i = 0; i < len; i++) {
+					const rw = rewriteChildForContainer(this, nodes[i]!);
+					snapshots[i] = typeof rw === 'string' ? null : snapshotInserted(rw);
+					mapped[i] = rw;
+				}
 				Reflect.apply(nativeMethod, this, mapped);
-				for (let i = 0; i < mapped.length; i++) {
+				for (let i = 0; i < len; i++) {
 					const n = mapped[i];
 					if (n && typeof n !== 'string') finishInserted(n, snapshots[i]!);
 				}
@@ -2962,14 +2975,27 @@ export function installDirectShim(
 				...nodes: (Node | string)[]
 			) {
 				const parent = this.parentNode;
-				const snapshots: (Element[] | null)[] = [];
-				const mapped = nodes.map((n) => {
-					const rw = rewriteChildForContainer(parent, n);
-					snapshots.push(typeof rw === 'string' ? null : snapshotInserted(rw));
-					return rw;
-				});
+				const len = nodes.length;
+				if (len === 0) {
+					Reflect.apply(nativeMethod, this, []);
+					return;
+				}
+				if (len === 1) {
+					const rw = rewriteChildForContainer(parent, nodes[0]!);
+					const snap = typeof rw === 'string' ? null : snapshotInserted(rw);
+					Reflect.apply(nativeMethod, this, [rw]);
+					if (rw && typeof rw !== 'string') finishInserted(rw, snap!);
+					return;
+				}
+				const snapshots = new Array<Element[] | null>(len);
+				const mapped = new Array<Node | string>(len);
+				for (let i = 0; i < len; i++) {
+					const rw = rewriteChildForContainer(parent, nodes[i]!);
+					snapshots[i] = typeof rw === 'string' ? null : snapshotInserted(rw);
+					mapped[i] = rw;
+				}
 				Reflect.apply(nativeMethod, this, mapped);
-				for (let i = 0; i < mapped.length; i++) {
+				for (let i = 0; i < len; i++) {
 					const n = mapped[i];
 					if (n && typeof n !== 'string') finishInserted(n, snapshots[i]!);
 				}
@@ -3263,7 +3289,27 @@ export function installDirectShim(
 		name: string,
 		valStr: string,
 	): { handled: boolean; nextName: string; nextVal: string } => {
-		const lower = name.toLowerCase();
+		let lower: string;
+		switch (name) {
+			case 'src':
+			case 'href':
+			case 'srcdoc':
+			case 'srcset':
+			case 'poster':
+			case 'rel':
+			case 'name':
+			case 'class':
+			case 'id':
+			case 'style':
+			case 'for':
+			case 'http-equiv':
+			case 'xlink:href':
+				lower = name;
+				break;
+			default:
+				lower = name.toLowerCase();
+				break;
+		}
 		const tag = el.tagName;
 		if (ns === null || ns === '') {
 			if (lower === 'src') {
@@ -3673,33 +3719,45 @@ export function installDirectShim(
 	// --- Full DOM obfuscation hooks (when obfuscateKey is active) ---
 	if (key) {
 		elProto.hasAttribute = function (name: string) {
-			const lower = String(name).toLowerCase();
-			if (isDataAttr(lower) && !isInternalAttr(lower)) {
-				if (
-					Reflect.apply(nativeHasAttr, this, [
-						obfuscateAttrName(lower, key, ''),
-					])
-				) {
-					return true;
+			const raw = String(name);
+			if (
+				raw.length >= 5 &&
+				(raw.charCodeAt(0) | 32) === 100 &&
+				raw.charCodeAt(4) === 45
+			) {
+				const lower = raw.toLowerCase();
+				if (isDataAttr(lower) && !isInternalAttr(lower)) {
+					if (
+						Reflect.apply(nativeHasAttr, this, [
+							obfuscateAttrName(lower, key, ''),
+						])
+					) {
+						return true;
+					}
 				}
 			}
 			return Reflect.apply(nativeHasAttr, this, [name]) as boolean;
 		};
 
 		elProto.hasAttributeNS = function (ns: string | null, localName: string) {
-			const lower = String(localName).toLowerCase();
-			if (
-				(ns === null || ns === '') &&
-				isDataAttr(lower) &&
-				!isInternalAttr(lower)
-			) {
+			if (ns === null || ns === '') {
+				const raw = String(localName);
 				if (
-					Reflect.apply(nativeHasAttrNS, this, [
-						ns,
-						obfuscateAttrName(lower, key, ''),
-					])
+					raw.length >= 5 &&
+					(raw.charCodeAt(0) | 32) === 100 &&
+					raw.charCodeAt(4) === 45
 				) {
-					return true;
+					const lower = raw.toLowerCase();
+					if (isDataAttr(lower) && !isInternalAttr(lower)) {
+						if (
+							Reflect.apply(nativeHasAttrNS, this, [
+								ns,
+								obfuscateAttrName(lower, key, ''),
+							])
+						) {
+							return true;
+						}
+					}
 				}
 			}
 			return Reflect.apply(nativeHasAttrNS, this, [ns, localName]) as boolean;
@@ -3933,12 +3991,34 @@ export function installDirectShim(
 					const proxy = new Proxy(native, {
 						get(target, prop) {
 							if (prop === 'add') {
-								return (...tokens: string[]) =>
-									target.add(...tokens.map((t) => obfTok(String(t))));
+								return (...tokens: string[]) => {
+									const len = tokens.length;
+									if (len === 0) return;
+									if (len === 1) {
+										target.add(obfTok(String(tokens[0])));
+										return;
+									}
+									const mapped = new Array<string>(len);
+									for (let i = 0; i < len; i++) {
+										mapped[i] = obfTok(String(tokens[i]));
+									}
+									target.add(...mapped);
+								};
 							}
 							if (prop === 'remove') {
-								return (...tokens: string[]) =>
-									target.remove(...tokens.map((t) => obfTok(String(t))));
+								return (...tokens: string[]) => {
+									const len = tokens.length;
+									if (len === 0) return;
+									if (len === 1) {
+										target.remove(obfTok(String(tokens[0])));
+										return;
+									}
+									const mapped = new Array<string>(len);
+									for (let i = 0; i < len; i++) {
+										mapped[i] = obfTok(String(tokens[i]));
+									}
+									target.remove(...mapped);
+								};
 							}
 							if (prop === 'toggle') {
 								return (token: string, force?: boolean) =>
@@ -4558,10 +4638,16 @@ export function installDirectShim(
 					for (let i = 0; i < options.attributeFilter.length; i++) {
 						const raw = String(options.attributeFilter[i]);
 						expanded.push(raw);
-						const lower = raw.toLowerCase();
-						if (isDataAttr(lower) && !isInternalAttr(lower)) {
-							const mapped = obfuscateAttrName(lower, key, '');
-							if (mapped !== raw) expanded.push(mapped);
+						if (
+							raw.length >= 5 &&
+							(raw.charCodeAt(0) | 32) === 100 &&
+							raw.charCodeAt(4) === 45
+						) {
+							const lower = raw.toLowerCase();
+							if (isDataAttr(lower) && !isInternalAttr(lower)) {
+								const mapped = obfuscateAttrName(lower, key, '');
+								if (mapped !== raw) expanded.push(mapped);
+							}
 						}
 					}
 					return Reflect.apply(nativeObserve, this, [
