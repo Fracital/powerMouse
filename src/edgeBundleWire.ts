@@ -2309,7 +2309,7 @@ export function buildBrowserIdentityHeaders(
 	const secChUaPlatform =
 		opts.secChUaPlatform?.trim() ||
 		(typeof uad?.platform === 'string' && uad.platform
-			? `"${uad.platform.replace(/"/g, '')}"`
+			? `"${uad.platform.indexOf('"') === -1 ? uad.platform : uad.platform.replace(/"/g, '')}"`
 			: undefined) ||
 		derived.secChUaPlatform;
 

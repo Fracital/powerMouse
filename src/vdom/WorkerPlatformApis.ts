@@ -2443,7 +2443,27 @@ export function installWorkerPlatformApis(
 							} catch {
 								// Keep raw URL string if URL resolution fails.
 							}
-							const method = String(msg.method || 'GET').toUpperCase();
+							const rawMethod =
+								typeof msg.method === 'string' && msg.method
+									? msg.method
+									: msg.method
+										? String(msg.method)
+										: 'GET';
+							let method: string;
+							switch (rawMethod) {
+								case 'GET':
+								case 'POST':
+								case 'HEAD':
+								case 'PUT':
+								case 'DELETE':
+								case 'OPTIONS':
+								case 'PATCH':
+									method = rawMethod;
+									break;
+								default:
+									method = rawMethod.toUpperCase();
+									break;
+							}
 							const init: RequestInit = { method };
 							if (Array.isArray(msg.headers) && msg.headers.length > 0) {
 								init.headers = msg.headers;
