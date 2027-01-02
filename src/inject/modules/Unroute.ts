@@ -199,6 +199,8 @@ interface UnroutePatterns {
 	routedRe: RegExp;
 	linkRe: RegExp;
 	bothRe: RegExp;
+	proxyBlob: string;
+	proxyBlobRe: RegExp;
 }
 
 const unroutePatterns = new LazyWeakMap<Client, UnroutePatterns>();
@@ -221,16 +223,6 @@ export function unrouteText(
 	/** `text` is one frame (a call site's text): its URLs are locations */
 	frame = false,
 ): string {
-	// a blob: URL the page made carries the proxy origin: the page's is shown
-	if (text.indexOf('blob:') !== -1) {
-		const proxyBlob = `blob:${realmOrigin(client)}/`;
-		if (text.includes(proxyBlob))
-			text = text.replaceAll(proxyBlob, `blob:${client.url.url.origin}/`);
-	}
-	// a route the browser quotes as the page's script wrote it: a module
-	// request's specifier, which the rewriter writes as the route's path
-	// ("The requested module '/<directory>/js:genericModule/...' does not
-	// provide an export named 'x'")
 	const routed = routedPrefix(client);
 	const link = `${scopePrefix(client)}${LINK_SEGMENT}/`;
 	const dir = client.directory;
@@ -244,6 +236,7 @@ export function unrouteText(
 		const escDir = escapeRegExp(dir);
 		const escRouted = escapeRegExp(routed);
 		const escLink = escapeRegExp(link);
+		const proxyBlob = `blob:${realmOrigin(client)}/`;
 		entry = {
 			routed,
 			link,
@@ -254,8 +247,14 @@ export function unrouteText(
 			routedRe: new RegExp(`(?:${escRouted})[^\\s()'"<>,]*`, 'g'),
 			linkRe: new RegExp(`(?:${escLink})[^\\s()'"<>,]*`, 'g'),
 			bothRe: new RegExp(`(?:${escRouted}|${escLink})[^\\s()'"<>,]*`, 'g'),
+			proxyBlob,
+			proxyBlobRe: new RegExp(escapeRegExp(proxyBlob), 'g'),
 		};
 		unroutePatterns.set(client, entry);
+	}
+	// a blob: URL the page made carries the proxy origin: the page's is shown
+	if (text.indexOf('blob:') !== -1 && text.includes(entry.proxyBlob)) {
+		text = text.replace(entry.proxyBlobRe, `blob:${client.url.url.origin}/`);
 	}
 	if (text.includes(entry.quotedPath)) {
 		const { origin } = entry;
