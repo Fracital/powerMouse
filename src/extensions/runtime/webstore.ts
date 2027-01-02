@@ -285,14 +285,18 @@ function checkArgument(param: Param, value: unknown): string | null {
 	return null;
 }
 
-const signatureOf = ([params, async]: Spec) =>
-	[
-		...params.map(
-			([name, type, optional]) =>
-				`${optional ? 'optional ' : ''}${type} ${name}`,
-		),
-		...(async ? ['optional function callback'] : []),
-	].join(', ');
+const signatureOf = ([params, async]: Spec) => {
+	let out = '';
+	for (let i = 0; i < params.length; i++) {
+		const [name, type, optional] = params[i];
+		const part = `${optional ? 'optional ' : ''}${type} ${name}`;
+		out = i === 0 ? part : `${out}, ${part}`;
+	}
+	if (async) {
+		out = out ? `${out}, optional function callback` : 'optional function callback';
+	}
+	return out;
+};
 
 /** what the worker answered of a call (webstore.ts StoreAnswer) */
 type Answer = { value?: unknown; error?: string; result?: unknown };

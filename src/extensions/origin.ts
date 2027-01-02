@@ -231,5 +231,8 @@ export function cleanPath(path: string): string {
 		if (part === '..') parts.pop();
 		else parts.push(part);
 	}
-	return parts.join('/');
+	if (parts.length === 0) return '';
+	let out = parts[0];
+	for (let i = 1; i < parts.length; i++) out += '/' + parts[i];
+	return out;
 }

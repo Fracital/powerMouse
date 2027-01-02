@@ -846,7 +846,8 @@ export function generatePassword(opts: PasswordGeneratorOptions = {}): string {
 		pools.push(LOWER, DIGITS);
 	}
 
-	const combined = pools.join('');
+	let combined = pools[0];
+	for (let i = 1; i < pools.length; i++) combined += pools[i];
 	const chars: string[] = [];
 	const rngBuf = new Uint32Array(length * 2);
 	globalThis.crypto.getRandomValues(rngBuf);
@@ -869,7 +870,9 @@ export function generatePassword(opts: PasswordGeneratorOptions = {}): string {
 		chars[i] = chars[j];
 		chars[j] = tmp;
 	}
-	return chars.join('');
+	let out = chars.length ? chars[0] : '';
+	for (let i = 1; i < chars.length; i++) out += chars[i];
+	return out;
 }
 
 const WORDLIST = [

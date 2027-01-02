@@ -4532,7 +4532,17 @@ export function scopeCSS(
 				}
 				out = out ? `${out}\n${line}` : line;
 				if (extraRootRemDecls && extraRootRemDecls.length > 0) {
-					out += `\n${rootInfo.rootSelectors.join(', ')} { ${extraRootRemDecls.join(' ')} }`;
+					let selStr = rootInfo.rootSelectors.length
+						? rootInfo.rootSelectors[0]
+						: '';
+					for (let k = 1; k < rootInfo.rootSelectors.length; k++) {
+						selStr += ', ' + rootInfo.rootSelectors[k];
+					}
+					let declStrExtra = extraRootRemDecls[0];
+					for (let k = 1; k < extraRootRemDecls.length; k++) {
+						declStrExtra += ' ' + extraRootRemDecls[k];
+					}
+					out += `\n${selStr} { ${declStrExtra} }`;
 				}
 			} else if (rule.name === 'import') {
 				// @import rules are resolved through the virtual network, never left raw.
@@ -4662,7 +4672,17 @@ export function scopeCSS(
 							? `${declStr} ${innerCss}`
 							: declStr || innerCss;
 					if (localExtraRem.length > 0 && inheritedRootSelectors) {
-						const extraRule = `${inheritedRootSelectors.join(', ')} { ${localExtraRem.join(' ')} }`;
+						let selStr = inheritedRootSelectors.length
+							? inheritedRootSelectors[0]
+							: '';
+						for (let k = 1; k < inheritedRootSelectors.length; k++) {
+							selStr += ', ' + inheritedRootSelectors[k];
+						}
+						let declStrExtra = localExtraRem[0];
+						for (let k = 1; k < localExtraRem.length; k++) {
+							declStrExtra += ' ' + localExtraRem[k];
+						}
+						const extraRule = `${selStr} { ${declStrExtra} }`;
 						body = body ? `${body} ${extraRule}` : extraRule;
 					}
 					const head = rule.prelude
@@ -4700,7 +4720,17 @@ export function scopeCSS(
 				let body =
 					declStr && innerCss ? `${declStr} ${innerCss}` : declStr || innerCss;
 				if (localExtraRem.length > 0 && inheritedRootSelectors) {
-					const extraRule = `${inheritedRootSelectors.join(', ')} { ${localExtraRem.join(' ')} }`;
+					let selStr = inheritedRootSelectors.length
+						? inheritedRootSelectors[0]
+						: '';
+					for (let k = 1; k < inheritedRootSelectors.length; k++) {
+						selStr += ', ' + inheritedRootSelectors[k];
+					}
+					let declStrExtra = localExtraRem[0];
+					for (let k = 1; k < localExtraRem.length; k++) {
+						declStrExtra += ' ' + localExtraRem[k];
+					}
+					const extraRule = `${selStr} { ${declStrExtra} }`;
 					body = body ? `${body} ${extraRule}` : extraRule;
 				}
 				const head = prelude ? `@${rule.name} ${prelude}` : `@${rule.name}`;

@@ -647,7 +647,9 @@ export function serviceWorkerPage(script: string): string {
 		else if (part && part !== '.') folder.push(part);
 	}
 	if (folder.length === 0) return SERVICE_WORKER_PAGE;
-	return `${folder.join('/')}/${SERVICE_WORKER_PAGE}`;
+	let out = folder[0];
+	for (let i = 1; i < folder.length; i++) out += '/' + folder[i];
+	return `${out}/${SERVICE_WORKER_PAGE}`;
 }
 
 /** the worker's route for an extension context's calls (`<directory>extapi`) */
