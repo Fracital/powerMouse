@@ -41772,6 +41772,78 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wave5466_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u64 = 0x5466_5466;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let seeds: &[&[u8]] = &[
+            &[0x06],
+            &[0x1b, 0x05, 0x00, 0x00, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x03],
+            &[0x0b, 0x02, 0x80, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x03],
+            &[0x8f, 0x00, 0x00, 0x00, 0x00, 0x03],
+            &[0x00, 0x00, 0x00, 0x03],
+            &[0x01, 0xff, 0xfe, 0xfd],
+        ];
+        for i in 0..200usize {
+            let base = seeds[(next() as usize) % seeds.len()];
+            let mut buf = base.to_vec();
+            match i % 5 {
+                0 => {
+                    let extra = (next() as usize) % 24;
+                    for _ in 0..extra {
+                        buf.push((next() & 0xff) as u8);
+                    }
+                }
+                1 => {
+                    if !buf.is_empty() {
+                        let idx = (next() as usize) % buf.len();
+                        let bit = 1u8 << ((next() as usize) % 8);
+                        buf[idx] ^= bit;
+                    }
+                }
+                2 => {
+                    let cut = (next() as usize) % (buf.len() + 1);
+                    buf.truncate(cut);
+                }
+                3 => {
+                    buf.clear();
+                    let len = (next() as usize) % 48;
+                    for _ in 0..len {
+                        buf.push((next() & 0xff) as u8);
+                    }
+                }
+                _ => {
+                    let flips = ((next() as usize) % 3) + 1;
+                    for _ in 0..flips {
+                        if !buf.is_empty() {
+                            let idx = (next() as usize) % buf.len();
+                            buf[idx] = buf[idx].wrapping_add((next() & 0x7f) as u8);
+                        }
+                    }
+                }
+            }
+            let cap = match i % 4 {
+                0 => 0usize,
+                1 => 16,
+                2 => 1024,
+                _ => 65536,
+            };
+            if let Ok(out) = decompress_slice(&buf, cap) {
+                assert!(
+                    out.len() <= cap,
+                    "output len {} exceeded cap {} on iter {i}",
+                    out.len(),
+                    cap
+                );
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
