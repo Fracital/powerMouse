@@ -2039,25 +2039,27 @@ export class VirtualHeaders {
 
 	#sortedPairs(): Array<[string, string]> {
 		const mapSize = this.#map.size;
-		const keys: string[] = new Array(
-			this.#setCookies.length > 0 ? mapSize + 1 : mapSize,
-		);
+		const scLen = this.#setCookies.length;
+		const keysLen = scLen > 0 ? mapSize + 1 : mapSize;
+		const keys: string[] = new Array(keysLen);
 		let ki = 0;
 		for (const k of this.#map.keys()) {
 			keys[ki++] = k;
 		}
-		if (this.#setCookies.length > 0) {
+		if (scLen > 0) {
 			keys[ki] = 'set-cookie';
 		}
-		if (keys.length > 1) keys.sort();
-		const pairs: Array<[string, string]> = [];
-		for (const key of keys) {
+		if (keysLen > 1) keys.sort();
+		const pairs: Array<[string, string]> = new Array(mapSize + scLen);
+		let pi = 0;
+		for (let i = 0; i < keysLen; i++) {
+			const key = keys[i];
 			if (key === 'set-cookie') {
-				for (const cookie of this.#setCookies) {
-					pairs.push(['set-cookie', cookie]);
+				for (let j = 0; j < scLen; j++) {
+					pairs[pi++] = ['set-cookie', this.#setCookies[j]];
 				}
 			} else {
-				pairs.push([key, this.#map.get(key)!]);
+				pairs[pi++] = [key, this.#map.get(key)!];
 			}
 		}
 		return pairs;
