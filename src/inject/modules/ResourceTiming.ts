@@ -1080,22 +1080,19 @@ export default class ResourceTimingModule extends Module<Client> {
 			if (!metricName) {
 				return Object.isFrozen(metrics) ? metrics : Object.freeze(metrics);
 			}
-			let hasProxy = false;
 			for (let i = 0; i < metrics.length; i++) {
 				if (isProxyMetric(String(Reflect.apply(metricName, metrics[i], [])))) {
-					hasProxy = true;
-					break;
+					const kept = i === 0 ? [] : metrics.slice(0, i);
+					for (let j = i + 1; j < metrics.length; j++) {
+						const metric = metrics[j];
+						if (!isProxyMetric(String(Reflect.apply(metricName, metric, [])))) {
+							kept.push(metric);
+						}
+					}
+					return Object.freeze(kept);
 				}
 			}
-			if (!hasProxy) {
-				return Object.isFrozen(metrics) ? metrics : Object.freeze(metrics);
-			}
-			return Object.freeze(
-				metrics.filter(
-					(metric) =>
-						!isProxyMetric(String(Reflect.apply(metricName, metric, []))),
-				),
-			);
+			return Object.isFrozen(metrics) ? metrics : Object.freeze(metrics);
 		});
 		// a site's metric named like a mark has the name the site gave it
 		// (the worker escaped it: siteMetrics)

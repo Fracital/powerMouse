@@ -825,16 +825,16 @@ export default class UnrouteModule extends Module<Client> {
 					const entries: PerformanceEntry[] = typed
 						? Reflect.apply(getEntriesByType, that, [type])
 						: Reflect.apply(getEntries, that, []);
-					return withWaiting(
-						entries.length
-							? entries.filter(
-									(entry) => pageName(entry) === name && visibleEntry(entry),
-								)
-							: entries,
-						that,
-						type,
-						name,
-					);
+					let matched = entries;
+					if (entries.length) {
+						matched = [];
+						for (let i = 0; i < entries.length; i++) {
+							const entry = entries[i];
+							if (pageName(entry) === name && visibleEntry(entry))
+								matched.push(entry);
+						}
+					}
+					return withWaiting(matched, that, type, name);
 				},
 			);
 		}
