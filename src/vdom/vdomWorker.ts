@@ -3409,12 +3409,12 @@ function transformEsmToAsyncBody(
 								stmtEnd++;
 							}
 							const tmp = `__stomp_re${tempCounter++}`;
-							const assigns = pairs
-								.map(
-									(p) =>
-										`${formatPropAccess('exports', p.local)} = ${formatPropAccess(tmp, p.imported)};`,
-								)
-								.join(' ');
+							let assigns = '';
+							for (let pi = 0; pi < pairs.length; pi++) {
+								const p = pairs[pi]!;
+								const part = `${formatPropAccess('exports', p.local)} = ${formatPropAccess(tmp, p.imported)};`;
+								assigns = pi === 0 ? part : `${assigns} ${part}`;
+							}
 							emitReplacement(
 								wordStart,
 								`{ const ${tmp} = await __import(${specLit}); ${assigns} }`,
@@ -3428,11 +3428,12 @@ function transformEsmToAsyncBody(
 					if (viewCharCodeAt(view, stmtEnd, winChunkIdx) === 59 /* ';' */) {
 						stmtEnd++;
 					}
-					const assigns = pairs
-						.map(
-							(p) => `${formatPropAccess('exports', p.local)} = ${p.imported};`,
-						)
-						.join(' ');
+					let assigns = '';
+					for (let pi = 0; pi < pairs.length; pi++) {
+						const p = pairs[pi]!;
+						const part = `${formatPropAccess('exports', p.local)} = ${p.imported};`;
+						assigns = pi === 0 ? part : `${assigns} ${part}`;
+					}
 					emitReplacement(wordStart, assigns, stmtEnd);
 					i = stmtEnd;
 					continue;

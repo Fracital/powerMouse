@@ -5795,12 +5795,12 @@ export function transformWorkerEsmToAsyncBody(
 							let stmtEnd = skipWorkerImportAttributes(code, strEnd);
 							if (code.charCodeAt(stmtEnd) === 59) stmtEnd++;
 							const tmp = `__stomp_re${tempCounter++}`;
-							const assigns = pairs
-								.map(
-									(p) =>
-										`${formatWorkerPropAccess('exports', p.local)} = ${formatWorkerPropAccess(tmp, p.imported)};`,
-								)
-								.join(' ');
+							let assigns = '';
+							for (let pi = 0; pi < pairs.length; pi++) {
+								const p = pairs[pi]!;
+								const part = `${formatWorkerPropAccess('exports', p.local)} = ${formatWorkerPropAccess(tmp, p.imported)};`;
+								assigns = pi === 0 ? part : `${assigns} ${part}`;
+							}
 							emit(
 								wordStart,
 								`{ const ${tmp} = await __import(${specLit}); ${assigns} }`,
@@ -5812,12 +5812,12 @@ export function transformWorkerEsmToAsyncBody(
 					}
 					let stmtEnd = afterClose;
 					if (code.charCodeAt(stmtEnd) === 59) stmtEnd++;
-					const assigns = pairs
-						.map(
-							(p) =>
-								`${formatWorkerPropAccess('exports', p.local)} = ${p.imported};`,
-						)
-						.join(' ');
+					let assigns = '';
+					for (let pi = 0; pi < pairs.length; pi++) {
+						const p = pairs[pi]!;
+						const part = `${formatWorkerPropAccess('exports', p.local)} = ${p.imported};`;
+						assigns = pi === 0 ? part : `${assigns} ${part}`;
+					}
 					emit(wordStart, assigns, stmtEnd);
 					i = stmtEnd;
 					continue;

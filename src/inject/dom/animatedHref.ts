@@ -68,7 +68,7 @@ export function animatedHref(
 		let routed: string;
 		let writtenParts: string[] | undefined;
 		let routedParts: string[] | undefined;
-		if (attribute === 'values') {
+		if (attribute === 'values' && value.indexOf(';') !== -1) {
 			writtenParts = value.split(';');
 			routedParts = new Array<string>(writtenParts.length);
 			routed = '';

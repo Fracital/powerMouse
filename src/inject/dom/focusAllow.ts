@@ -158,6 +158,9 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 		for (let i = 1; i < kept.length; i++) keptStr += ' ' + kept[i];
 	}
 	const directive = `${FOCUS_FEATURE} ${keptStr}`;
+	if (!base) return directive;
+	if (base.indexOf(FOCUS_FEATURE) === -1)
+		return `${base.trim() ? `${base}; ` : ''}${directive}`;
 	const directives = base.split(';');
 	const featLen = FOCUS_FEATURE.length;
 	let at = -1;

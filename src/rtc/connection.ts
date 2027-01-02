@@ -1634,7 +1634,11 @@ export class Connection {
 
 	/** what the agent pairs with now: the streams to the others go */
 	#remotes(list: string) {
-		this.#live = new Set(list ? list.split(',') : []);
+		this.#live = !list
+			? new Set()
+			: list.indexOf(',') === -1
+				? new Set([list])
+				: new Set(list.split(','));
 		for (const key of this.#streams.keys())
 			if (!this.#live.has(key) && key !== this.#sendPath) this.#drop(key);
 		for (const key of this.#refused)
