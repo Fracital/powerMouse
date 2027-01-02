@@ -73,12 +73,10 @@ export const fold = (s: string): string => {
 		? s.normalize('NFKD').replace(DIAC_RE, '')
 		: s;
 	out = out.toLowerCase();
-	if (out.startsWith('http://')) {
-		out = out.slice(7);
-		if (out.startsWith('www.')) out = out.slice(4);
-	} else if (out.startsWith('https://')) {
-		out = out.slice(8);
-		if (out.startsWith('www.')) out = out.slice(4);
+	if (out.startsWith('https://')) {
+		out = out.slice(out.startsWith('www.', 8) ? 12 : 8);
+	} else if (out.startsWith('http://')) {
+		out = out.slice(out.startsWith('www.', 7) ? 11 : 7);
 	}
 	let end = out.length;
 	while (end > 0 && out.charCodeAt(end - 1) === 47) end--;

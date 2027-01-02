@@ -32,6 +32,7 @@ import {
 	PASSKEYS_FACTORY,
 } from './version';
 
+const NONCE_STRIP_TEST_RE = /[^\w+/=-]/;
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
 const HEX_CHARS = '0123456789abcdef';
 const HEX_BYTE: string[] = new Array(256);
@@ -481,7 +482,7 @@ ${blocked}
 }`;
 
 	const attribute = nonce
-		? ` nonce="${nonce.replace(NONCE_STRIP_RE, '')}"`
+		? ` nonce="${NONCE_STRIP_TEST_RE.test(nonce) ? nonce.replace(NONCE_STRIP_RE, '') : nonce}"`
 		: '';
 	// the scripts that load by URL carry the nonce only where no policy lets
 	// them through by it (ScriptFacts.loadsByNonce), or where the nonce is a

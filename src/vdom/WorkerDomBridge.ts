@@ -15371,7 +15371,46 @@ export function installWorkerDomGlobals(
 		}
 		let lowerVal = v.toLowerCase();
 		if (lowerVal.includes('!')) {
-			lowerVal = lowerVal.replace(IMPORTANT_CSS_SUFFIX_RE, '');
+			let end = lowerVal.length;
+			while (end > 0) {
+				const c = lowerVal.charCodeAt(end - 1);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 11
+				) {
+					end--;
+				} else {
+					break;
+				}
+			}
+			if (end > 0 && lowerVal.charCodeAt(end - 1) >= 128) {
+				lowerVal = lowerVal.replace(IMPORTANT_CSS_SUFFIX_RE, '');
+			} else if (end >= 10 && lowerVal.startsWith('!important', end - 10)) {
+				let start = end - 10;
+				while (start > 0) {
+					const c = lowerVal.charCodeAt(start - 1);
+					if (
+						c === 32 ||
+						c === 9 ||
+						c === 10 ||
+						c === 13 ||
+						c === 12 ||
+						c === 11
+					) {
+						start--;
+					} else {
+						break;
+					}
+				}
+				lowerVal =
+					start > 0 && lowerVal.charCodeAt(start - 1) >= 128
+						? lowerVal.replace(IMPORTANT_CSS_SUFFIX_RE, '')
+						: lowerVal.slice(0, start);
+			}
 		}
 		if (!lowerVal) return false;
 		if (!isCssWideKeyword(lowerVal) && !lowerVal.includes('var(')) {

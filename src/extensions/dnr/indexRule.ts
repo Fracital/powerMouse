@@ -611,14 +611,20 @@ function indexTransform(transform: URLTransform): IndexedTransform {
 	if (query?.removeParams) {
 		// escaped, sorted by code unit and deduplicated (a std::set<std::string>)
 		const raw = query.removeParams;
-		const set =
-			raw.length === 0
-				? []
-				: raw.length === 1
-					? [escapeQueryParam(raw[0])]
-					: [...new Set(raw.map(escapeQueryParam))].sort((a, b) =>
-							a < b ? -1 : a > b ? 1 : 0,
-						);
+		let set: string[];
+		if (raw.length === 0) set = [];
+		else if (raw.length === 1) set = [escapeQueryParam(raw[0])];
+		else {
+			const sorted = raw
+				.map(escapeQueryParam)
+				.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+			let write = 1;
+			for (let i = 1; i < sorted.length; i++) {
+				if (sorted[i] !== sorted[write - 1]) sorted[write++] = sorted[i];
+			}
+			sorted.length = write;
+			set = sorted;
+		}
 		if (set.length) out.removeParams = set;
 	}
 	if (query?.addOrReplaceParams?.length)

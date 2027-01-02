@@ -33,6 +33,7 @@ const ROOT_TAG_RE =
 	/<\?[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<([^\s/>=?!][^>\s/]*)(\s[^>]*?)?(\/?)>/g;
 const QUOTED_ATTR_RE = /"[^"]*"|'[^']*'/g;
 const NON_ASCII_RE = /[^\0-\x7f]/;
+const NONCE_STRIP_TEST_RE = /[^\w+/=-]/;
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
 const XHTML_NS = ' xmlns="http://www.w3.org/1999/xhtml"';
 
@@ -146,7 +147,7 @@ ${sited(names.client, sites)}${referred(names.client, referrer)}${policyTexts(na
 	${names.client}.loadXML(${JSON.stringify(script)}, ${JSON.stringify(mime)});
 }`;
 	const own = facts?.nonce
-		? `${XHTML_NS} nonce="${facts.nonce.replace(NONCE_STRIP_RE, '')}"`
+		? `${XHTML_NS} nonce="${NONCE_STRIP_TEST_RE.test(facts.nonce) ? facts.nonce.replace(NONCE_STRIP_RE, '') : facts.nonce}"`
 		: XHTML_NS;
 	const loading = facts?.loadsByNonce ? own : XHTML_NS;
 	const named = base
