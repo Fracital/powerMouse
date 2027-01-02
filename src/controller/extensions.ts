@@ -1349,9 +1349,15 @@ export class ExtensionHub {
 	 */
 	async tabEvent(given: TabEvent) {
 		// an extension's page is at chrome-extension:// to the extensions, as in Chrome
-		const event = { ...given } as TabEvent & { url?: string; icon?: string };
-		if (event.url) event.url = displayExtensionURL(event.url);
-		if (event.icon) event.icon = displayExtensionURL(event.icon);
+		const raw = given as TabEvent & { url?: string; icon?: string };
+		const nextUrl = raw.url ? displayExtensionURL(raw.url) : raw.url;
+		const nextIcon = raw.icon ? displayExtensionURL(raw.icon) : raw.icon;
+		let event = raw;
+		if (nextUrl !== raw.url || nextIcon !== raw.icon) {
+			event = { ...raw };
+			if (nextUrl !== raw.url) event.url = nextUrl;
+			if (nextIcon !== raw.icon) event.icon = nextIcon;
+		}
 		// one at a time: a tab's events come in the order they happened
 		const run = async () => {
 			if (event.e === 'removed') {

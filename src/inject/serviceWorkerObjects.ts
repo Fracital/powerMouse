@@ -882,9 +882,11 @@ export default class ServiceWorkerObjects {
 					),
 				);
 			const filter = args[0] === undefined ? undefined : requestsOf(args[0])[0];
-			const found = (await fetchCall(that, 'records', {
-				...(filter ? { url: filter.url } : {}),
-			})) as BackgroundFetchRecordWire[];
+			const found = (await fetchCall(
+				that,
+				'records',
+				filter ? { url: filter.url } : {},
+			)) as BackgroundFetchRecordWire[];
 			const objects = found.map((record) => {
 				const object = Object.create(Record.prototype);
 				const made =

@@ -301,10 +301,11 @@ export default class NavigateModule extends Module<DocumentClient> {
 					? siteWindows().currentEntry(global)
 					: null;
 			watchHistory(() =>
-				moduleClient.postToHost({
-					[FRAME_MOVED]: client ?? null,
-					...(entry ? { [FRAME_ENTRY]: entry() } : {}),
-				}),
+				moduleClient.postToHost(
+					entry
+						? { [FRAME_MOVED]: client ?? null, [FRAME_ENTRY]: entry() }
+						: { [FRAME_MOVED]: client ?? null },
+				),
 			);
 			return;
 		}
