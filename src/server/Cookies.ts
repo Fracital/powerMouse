@@ -2198,7 +2198,12 @@ export function registerCookies(router: Router, cookies: Cookies): Cookies {
 export function forScript<T extends { httpOnly: boolean }>(cookies: T[]): T[] {
 	for (let i = 0; i < cookies.length; i++) {
 		if (cookies[i].httpOnly) {
-			return cookies.filter((cookie) => !cookie.httpOnly);
+			const kept = i === 0 ? [] : cookies.slice(0, i);
+			for (let j = i + 1; j < cookies.length; j++) {
+				const cookie = cookies[j];
+				if (!cookie.httpOnly) kept.push(cookie);
+			}
+			return kept;
 		}
 	}
 	return cookies;
