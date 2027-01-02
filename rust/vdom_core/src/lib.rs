@@ -21976,6 +21976,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4070_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4070_4070;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section aria-roledescription=\"carousel\"><template shadowrootmode=\"closed\" shadowrootdelegatesfocus><slot name=\"s4070\"></slot></template></section></main>",
+			"<em data-m4070=\"&#xD83D;&#xDC0E;&#xED00;&amp;&lt;&gt;&quot;&apos;\" data-n4070=\"\u{04b0}\u{2a40}\u{1f440}\"></em>",
+			"<dialog popover=\"auto\" id=\"pop4070\"><button popovertarget=\"pop4070\" popovertargetaction=\"hide\">close</button></dialog>",
+			"<svg><switch><foreignObject x=\"0\" y=\"0\" width=\"50\" height=\"20\"><div>fo4070</div></foreignObject></switch></svg>",
+			"<script>const r4070=\"</script><style></style>\";</script><style>dialog{content:\"</style>\"}</style>",
+			"<time datetime=\"PT1H30M\">90m</time><data value=\"4070\">v</data><title>t4070</title>",
+			"<dialog popover=\"open&#x4070",
+			"</foreignObject",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
