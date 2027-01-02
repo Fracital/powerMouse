@@ -356,6 +356,7 @@ const callPageHTML = (
 		port.onmessageerror = close;
 		let asked = false;
 		let response = null;
+		const decoders = new Map();
 		port.onmessage = async ({ data: ask }) => {
 			if (!ask || typeof ask !== 'object' || !isOneKey(ask)) return;
 			// (the host asks, while its call is out, whether this page is here)
@@ -423,11 +424,15 @@ const callPageHTML = (
 			const semi = type.indexOf(';');
 			const charsetMatch = semi >= 0 ? /;\\s*charset=["']?([^;"'\\s]+)/i.exec(type) : null;
 			const charset = (charsetMatch && charsetMatch[1]) || 'utf-8';
-			let decoder;
-			try {
-				decoder = new TextDecoder(charset);
-			} catch (error) {
-				decoder = new TextDecoder();
+			const charsetKey = charset.toLowerCase();
+			let decoder = decoders.get(charsetKey);
+			if (!decoder) {
+				try {
+					decoder = new TextDecoder(charset);
+				} catch (error) {
+					decoder = decoders.get('utf-8') || new TextDecoder();
+				}
+				if (decoders.size < 32) decoders.set(charsetKey, decoder);
 			}
 			let markup;
 			let jsonText, prettyText;

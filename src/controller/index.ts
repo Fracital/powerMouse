@@ -6291,13 +6291,23 @@ export class StompController extends EventTarget {
 				| { op: 'delete'; id: string }
 			> = [];
 			for (const raw of list) {
-				if (typeof raw !== 'string' || !raw.trim()) continue;
-				const parts = raw.split(';');
-				const first = parts[0]?.trim() ?? '';
-				const eq = first.indexOf('=');
-				if (eq <= 0) continue;
-				const name = first.slice(0, eq).trim();
-				const value = first.slice(eq + 1).trim();
+				if (typeof raw !== 'string') continue;
+				const rawLen = raw.length;
+				let firstEnd = raw.indexOf(';');
+				if (firstEnd === -1) firstEnd = rawLen;
+				let lo = 0;
+				let hi = firstEnd;
+				while (lo < hi && raw.charCodeAt(lo) <= 32) lo++;
+				while (hi > lo && raw.charCodeAt(hi - 1) <= 32) hi--;
+				if (lo === hi) continue;
+				const eq = raw.indexOf('=', lo);
+				if (eq === -1 || eq <= lo || eq >= hi) continue;
+				let nameHi = eq;
+				while (nameHi > lo && raw.charCodeAt(nameHi - 1) <= 32) nameHi--;
+				let valLo = eq + 1;
+				while (valLo < hi && raw.charCodeAt(valLo) <= 32) valLo++;
+				const name = raw.slice(lo, nameHi);
+				const value = raw.slice(valLo, hi);
 				let domain = host;
 				let hostOnly = true;
 				let path = defaultPath;
@@ -6307,14 +6317,30 @@ export class StompController extends EventTarget {
 				let httpOnly = false;
 				let sameSite: 'lax' | 'strict' | 'none' = 'lax';
 				let expired = false;
-				for (let i = 1; i < parts.length; i++) {
-					const attr = parts[i]?.trim() ?? '';
-					if (!attr) continue;
-					const aEq = attr.indexOf('=');
-					const aKey = (aEq === -1 ? attr : attr.slice(0, aEq))
-						.trim()
-						.toLowerCase();
-					const aVal = aEq === -1 ? '' : attr.slice(aEq + 1).trim();
+				let pos = firstEnd + 1;
+				while (pos < rawLen) {
+					let segEnd = raw.indexOf(';', pos);
+					if (segEnd === -1) segEnd = rawLen;
+					let aLo = pos;
+					let aHi = segEnd;
+					while (aLo < aHi && raw.charCodeAt(aLo) <= 32) aLo++;
+					while (aHi > aLo && raw.charCodeAt(aHi - 1) <= 32) aHi--;
+					pos = segEnd + 1;
+					if (aLo >= aHi) continue;
+					const aEq = raw.indexOf('=', aLo);
+					let aKey: string;
+					let aVal: string;
+					if (aEq === -1 || aEq >= aHi) {
+						aKey = raw.slice(aLo, aHi).toLowerCase();
+						aVal = '';
+					} else {
+						let keyHi = aEq;
+						while (keyHi > aLo && raw.charCodeAt(keyHi - 1) <= 32) keyHi--;
+						let aValLo = aEq + 1;
+						while (aValLo < aHi && raw.charCodeAt(aValLo) <= 32) aValLo++;
+						aKey = raw.slice(aLo, keyHi).toLowerCase();
+						aVal = raw.slice(aValLo, aHi);
+					}
 					if (aKey === 'domain' && aVal) {
 						const d = (
 							aVal.charCodeAt(0) === 46 ? aVal.slice(1) : aVal

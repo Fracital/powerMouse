@@ -28,6 +28,7 @@ import { armTimeout, timedOut } from '../../xhrTimer';
 import WorkerClient from '../Client';
 
 const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8');
 const encodeUtf8 = TextEncoder.prototype.encode;
 
 function isInvalidByteHeaderName(name: string): boolean {
@@ -96,7 +97,6 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 			that.client,
 		);
 
-		const decoder = new TextDecoder('utf-8');
 		// the realm's JSON.parse, before page code can replace it: a json
 		// response is the page realm's value
 		const realmJSON = that.client.global.JSON;
@@ -385,7 +385,7 @@ export default class XMLHttpRequestModule extends Module<WorkerClient> {
 					if (this.#body === null || this.#body.byteLength === 0) return null;
 					try {
 						return Reflect.apply(parseJSON, realmJSON, [
-							decoder.decode(this.#body),
+							utf8Decoder.decode(this.#body),
 						]);
 					} catch (parseError) {
 						return null;
