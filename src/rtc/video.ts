@@ -244,8 +244,13 @@ const SIMULCAST_FORMATS: [number, number, number, number, number][] = [
 	[320 * 180, 1, 200000, 150000, 30000],
 	[0, 1, 200000, 150000, 30000],
 ];
-const simulcastFormat = (pixels: number) =>
-	SIMULCAST_FORMATS.find(([least]) => pixels >= least)!;
+const simulcastFormat = (pixels: number) => {
+	for (let i = 0; i < SIMULCAST_FORMATS.length; i++) {
+		const fmt = SIMULCAST_FORMATS[i];
+		if (pixels >= fmt[0]) return fmt;
+	}
+	return SIMULCAST_FORMATS[SIMULCAST_FORMATS.length - 1];
+};
 
 /** an encoding a sender sends (setParameters): one, or one per simulcast layer */
 export interface EncodingLimits {

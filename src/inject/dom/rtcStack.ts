@@ -4645,21 +4645,50 @@ export default class WebRTCStack {
 					}
 				}
 			}
-			const wanted = new Set(
-				[
-					own.id,
-					own.codecId,
-					own.remoteId,
-					side === 'sender' ? own.mediaSourceId : own.playoutId,
-					transport?.id,
-					transport?.localCertificateId,
-					transport?.remoteCertificateId,
-					pair?.id,
-					pair?.localCandidateId,
-					pair?.remoteCandidateId,
-				].filter((id) => typeof id === 'string'),
-			);
-			return list.filter(([id]) => wanted.has(id));
+			const id0 = typeof own.id === 'string' ? own.id : null;
+			const id1 = typeof own.codecId === 'string' ? own.codecId : null;
+			const id2 = typeof own.remoteId === 'string' ? own.remoteId : null;
+			const rawSideId =
+				side === 'sender' ? own.mediaSourceId : own.playoutId;
+			const id3 = typeof rawSideId === 'string' ? rawSideId : null;
+			const id4 = typeof transport?.id === 'string' ? transport.id : null;
+			const id5 =
+				typeof transport?.localCertificateId === 'string'
+					? transport.localCertificateId
+					: null;
+			const id6 =
+				typeof transport?.remoteCertificateId === 'string'
+					? transport.remoteCertificateId
+					: null;
+			const id7 = typeof pair?.id === 'string' ? pair.id : null;
+			const id8 =
+				typeof pair?.localCandidateId === 'string'
+					? pair.localCandidateId
+					: null;
+			const id9 =
+				typeof pair?.remoteCandidateId === 'string'
+					? pair.remoteCandidateId
+					: null;
+			const outStats: typeof list = [];
+			for (let i = 0; i < list.length; i++) {
+				const entry = list[i];
+				const id = entry[0];
+				if (
+					id === id0 ||
+					id === id1 ||
+					id === id2 ||
+					id === id3 ||
+					id === id4 ||
+					id === id5 ||
+					id === id6 ||
+					id === id7 ||
+					id === id8 ||
+					id === id9
+				) {
+					outStats.push(entry);
+				}
+			}
+			return outStats;
 		};
 
 		// --- what the worker says ---

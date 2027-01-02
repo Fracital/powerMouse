@@ -30,7 +30,7 @@ const UNSAFE_URL = 'filesystem:http://unsafe.invalid/temporary/';
 /** the real file systems this partitions (an isolated one, a dropped file's, ends in Isolated_...) */
 const SANDBOXED = /:(Temporary|Persistent)$/;
 /** a toURL() of an entry under a site's directory */
-const ROUTED = /^filesystem:[^/]*\/\/[^/]*\/([^/]+)\/site-[0-9a-z]+(\/.*)?$/i;
+const ROUTED = /^filesystem:[^/]*\/\/[^/]*\/([^/]+)\/site-[0-9a-z_-]+(\/.*)?$/i;
 const EMPTY: [] = [];
 const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
 	i.toString(16).padStart(2, '0'),
