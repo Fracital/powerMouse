@@ -9866,7 +9866,18 @@ export class VdomWorkerRuntime {
 							if (s.length > 512) s = s.slice(0, 512);
 							parts.push(s);
 						}
-						const joined = parts.join(' ').trim() || '<empty>';
+						let joined: string;
+						if (parts.length === 0) {
+							joined = '';
+						} else if (parts.length === 1) {
+							joined = parts[0];
+						} else {
+							joined = parts[0];
+							for (let i = 1; i < parts.length; i++) {
+								joined += ` ${parts[i]}`;
+							}
+						}
+						joined = joined.trim() || '<empty>';
 						fn.call(
 							globalThis.console,
 							`[guest:${level}] ${joined.slice(0, 1500)}`,
@@ -10173,7 +10184,18 @@ export class VdomWorkerRuntime {
 							if (s.length > 512) s = s.slice(0, 512);
 							parts.push(s);
 						}
-						const joined = parts.join(' ').trim() || '<empty>';
+						let joined: string;
+						if (parts.length === 0) {
+							joined = '';
+						} else if (parts.length === 1) {
+							joined = parts[0];
+						} else {
+							joined = parts[0];
+							for (let i = 1; i < parts.length; i++) {
+								joined += ` ${parts[i]}`;
+							}
+						}
+						joined = joined.trim() || '<empty>';
 						fn.call(
 							globalThis.console,
 							`[guest:${level}] ${joined.slice(0, 1500)}`,

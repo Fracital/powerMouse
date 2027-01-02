@@ -212,7 +212,7 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 		const filter = raw as Record<string, unknown>;
 		if (typeof filter.hostContains === 'string') {
 			if (dotted === null) dotted = `.${host}`;
-			if (!dotted.includes(filter.hostContains)) continue;
+			if (!dotted.includes(filter.hostContains.toLowerCase())) continue;
 		}
 		if (typeof filter.hostEquals === 'string') {
 			const eq = filter.hostEquals;
@@ -221,12 +221,12 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 		}
 		if (
 			typeof filter.hostPrefix === 'string' &&
-			!host.startsWith(filter.hostPrefix)
+			!host.startsWith(filter.hostPrefix.toLowerCase())
 		)
 			continue;
 		if (
 			typeof filter.hostSuffix === 'string' &&
-			!host.endsWith(filter.hostSuffix)
+			!host.endsWith(filter.hostSuffix.toLowerCase())
 		)
 			continue;
 		if (

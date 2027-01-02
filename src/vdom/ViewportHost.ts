@@ -731,27 +731,6 @@ const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
 const STOMP_BASE_HEADER_RE = /^\s*\/\*@vdom-base:([^*]*(?:\*(?!\/)[^*]*)*)\*\//;
 const STOMP_SR_HEADER_RE = /^\s*\/\*@vdom-sr:(\d+)\*\//;
 
-const ATTACH_SHADOW_STANDARD_TAGS = new Set([
-	'article',
-	'aside',
-	'blockquote',
-	'body',
-	'div',
-	'footer',
-	'h1',
-	'h2',
-	'h3',
-	'h4',
-	'h5',
-	'h6',
-	'header',
-	'main',
-	'nav',
-	'p',
-	'section',
-	'span',
-]);
-
 function isFragmentSkipTag(tag: string): boolean {
 	return (
 		tag === 'script' ||
@@ -779,7 +758,29 @@ function isMediaSrcTag(tag: string): boolean {
 }
 
 function isAttachShadowAllowedTag(tag: string): boolean {
-	return tag.includes('-') || ATTACH_SHADOW_STANDARD_TAGS.has(tag);
+	switch (tag) {
+		case 'article':
+		case 'aside':
+		case 'blockquote':
+		case 'body':
+		case 'div':
+		case 'footer':
+		case 'h1':
+		case 'h2':
+		case 'h3':
+		case 'h4':
+		case 'h5':
+		case 'h6':
+		case 'header':
+		case 'main':
+		case 'nav':
+		case 'p':
+		case 'section':
+		case 'span':
+			return true;
+		default:
+			return tag.includes('-');
+	}
 }
 
 function parseSheetBaseHeader(cssText: string): {

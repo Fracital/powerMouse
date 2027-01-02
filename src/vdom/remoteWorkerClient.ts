@@ -1,7 +1,9 @@
 import { encodeWireFrame, WIRE_OP, type WireOpcode } from './WireProtocol';
 import type { PoolWorkerLike, PoolWorkerMessageEvent } from './WorkerPool';
 
-const VALID_WIRE_OPCODES = new Set<number>(Object.values(WIRE_OP));
+function isValidWireOpcode(op: number): boolean {
+	return ((op | 0) === op && op >= 0x01 && op <= 0x1c) || op === 0x7f;
+}
 
 function containsBinaryData(value: unknown, depth = 0): boolean {
 	if (depth > 8 || !value || typeof value !== 'object') return false;
@@ -23,7 +25,7 @@ function containsBinaryData(value: unknown, depth = 0): boolean {
 }
 
 function resolveWireOpcode(obj: Record<string, unknown>): WireOpcode {
-	if (typeof obj.opcode === 'number' && VALID_WIRE_OPCODES.has(obj.opcode)) {
+	if (typeof obj.opcode === 'number' && isValidWireOpcode(obj.opcode)) {
 		return obj.opcode as WireOpcode;
 	}
 	if (obj.type === 'WS_EVENT') {

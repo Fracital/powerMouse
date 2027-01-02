@@ -6304,8 +6304,15 @@ function resolveNestedSelector(
 			if (t) parentList.push(t);
 		}
 		if (parentList.length === 0) return childSelector;
-		wrappedParent =
-			parentList.length > 1 ? `:is(${parentList.join(', ')})` : parentList[0];
+		if (parentList.length === 1) {
+			wrappedParent = parentList[0];
+		} else {
+			let joinedParents = parentList[0];
+			for (let i = 1; i < parentList.length; i++) {
+				joinedParents += `, ${parentList[i]}`;
+			}
+			wrappedParent = `:is(${joinedParents})`;
+		}
 	}
 	if (childSelector.indexOf(',') === -1) {
 		const rawChild = childSelector.trim();
