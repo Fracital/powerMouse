@@ -44020,4 +44020,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave6303_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x6303_6303;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".w6303-a:is(.r, .s):where(:not([readonly])) { margin: calc(100dvi - var(--g6303, 6rem)); }",
+            "@media (any-hover: none) { .w6303-b { background: url(\"https://example.test/6303.svg\"); } }",
+            "@keyframes k6303 { from { clip-path: inset(0); } to { clip-path: inset(10%); } }",
+            "@supports (text-wrap: balance) { .w6303-c::selection { content: \"\\00F8 \\260E\"; } }",
+            ".bad\\:3[title=\"</style>\" i][data-a= { padding: var(--b, calc(31vw + 1rem)); }",
+            "/* unclosed </style> .skip { float: none; }",
+            ".eof[data-u=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w6303-{i} {{ padding: calc(var(--b, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w6303-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
