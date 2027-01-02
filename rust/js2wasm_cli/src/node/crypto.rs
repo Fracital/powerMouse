@@ -974,9 +974,9 @@ pub fn aes_cbc_decrypt(alg: &str, key: &[u8], iv: &[u8], ciphertext: &[u8]) -> R
 // NIST SP 800-38D Pure-Rust AES-256-GCM (CTR + GHASH in GF(2^128))
 // ---------------------------------------------------------------------------
 
-fn ghash_mul(x: &[u8; 16], y: &[u8; 16]) -> [u8; 16] {
-	let xv = u128::from_be_bytes(*x);
-	let mut v = u128::from_be_bytes(*y);
+#[inline]
+fn ghash_mul_u128(xv: u128, yv: u128) -> u128 {
+	let mut v = yv;
 	let mut z: u128 = 0;
 	const R: u128 = 0xe100_0000_0000_0000_0000_0000_0000_0000;
 	for i in (0..128).rev() {
@@ -985,18 +985,27 @@ fn ghash_mul(x: &[u8; 16], y: &[u8; 16]) -> [u8; 16] {
 		let lsb = (v & 1).wrapping_neg();
 		v = (v >> 1) ^ (R & lsb);
 	}
-	z.to_be_bytes()
+	z
 }
 
 fn ghash_update(acc: &mut [u8; 16], h: &[u8; 16], data: &[u8]) {
-	for chunk in data.chunks(16) {
-		let mut block = [0u8; 16];
-		block[..chunk.len()].copy_from_slice(chunk);
-		for i in 0..16 {
-			acc[i] ^= block[i];
-		}
-		*acc = ghash_mul(acc, h);
+	let mut acc_v = u128::from_be_bytes(*acc);
+	let hv = u128::from_be_bytes(*h);
+	let chunks = data.chunks_exact(16);
+	let rem = chunks.remainder();
+	for chunk in chunks {
+		let block = u128::from_be_bytes([
+			chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+			chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15],
+		]);
+		acc_v = ghash_mul_u128(acc_v ^ block, hv);
 	}
+	if !rem.is_empty() {
+		let mut block = [0u8; 16];
+		block[..rem.len()].copy_from_slice(rem);
+		acc_v = ghash_mul_u128(acc_v ^ u128::from_be_bytes(block), hv);
+	}
+	*acc = acc_v.to_be_bytes();
 }
 
 fn inc32(counter: &mut [u8; 16]) {
@@ -1007,12 +1016,24 @@ fn inc32(counter: &mut [u8; 16]) {
 fn gctr(nr: usize, rk: &[u8], icb: &[u8; 16], input: &[u8]) -> Vec<u8> {
 	let mut cb = *icb;
 	let mut out = Vec::with_capacity(input.len());
-	for chunk in input.chunks(16) {
+	let chunks = input.chunks_exact(16);
+	let rem = chunks.remainder();
+	for chunk in chunks {
 		let ks = aes_encrypt_block(&cb, nr, rk);
-		for (i, &b) in chunk.iter().enumerate() {
-			out.push(b ^ ks[i]);
+		let mut block = [0u8; 16];
+		for i in 0..16 {
+			block[i] = chunk[i] ^ ks[i];
 		}
+		out.extend_from_slice(&block);
 		inc32(&mut cb);
+	}
+	if !rem.is_empty() {
+		let ks = aes_encrypt_block(&cb, nr, rk);
+		let mut block = [0u8; 16];
+		for (i, &b) in rem.iter().enumerate() {
+			block[i] = b ^ ks[i];
+		}
+		out.extend_from_slice(&block[..rem.len()]);
 	}
 	out
 }
