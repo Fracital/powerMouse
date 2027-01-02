@@ -1042,9 +1042,35 @@ export function codecPreferences(
 				: fmtpParameters(codec.sdpFmtpLine);
 		if (codec.sdpFmtpLine !== undefined && !parameters)
 			refuse(INVALID_CODEC, 'InvalidModificationError');
+		const mime = codec.mimeType;
+		const subLen = mime.length - slash - 1;
+		let name = '';
+		if (subLen === 3) {
+			const c0 = mime.charCodeAt(slash + 1) | 32;
+			const c1 = mime.charCodeAt(slash + 2) | 32;
+			const c2 = mime.charCodeAt(slash + 3) | 32;
+			if (c0 === 118 && c1 === 112) {
+				if (c2 === 56) name = 'vp8';
+				else if (c2 === 57) name = 'vp9';
+			} else if (c0 === 97 && c1 === 118 && c2 === 49) name = 'av1';
+			else if (c0 === 114 && c1 === 116 && c2 === 120) name = 'rtx';
+			else if (c0 === 114 && c1 === 101 && c2 === 100) name = 'red';
+		} else if (subLen === 4) {
+			const c0 = mime.charCodeAt(slash + 1) | 32;
+			const c1 = mime.charCodeAt(slash + 2) | 32;
+			const c2 = mime.charCodeAt(slash + 3) | 32;
+			const c3 = mime.charCodeAt(slash + 4) | 32;
+			if (c0 === 111 && c1 === 112 && c2 === 117 && c3 === 115) name = 'opus';
+			else if (c0 === 104 && c1 === 50 && c2 === 54 && c3 === 52) name = 'h264';
+			else if (c0 === 112 && c1 === 99 && c2 === 109) {
+				if (c3 === 117) name = 'pcmu';
+				else if (c3 === 97) name = 'pcma';
+			}
+		}
+		if (!name) name = mime.slice(slash + 1).toLowerCase();
 		return {
 			kind: typed,
-			name: codec.mimeType.slice(slash + 1).toLowerCase(),
+			name,
 			codec,
 			parameters,
 		};

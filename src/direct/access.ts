@@ -266,7 +266,13 @@ export function createDirectAccess(
 				(typeof targetWin.MessagePort === 'function' &&
 					t instanceof targetWin.MessagePort) ||
 				(typeof MessagePort === 'function' && t instanceof MessagePort);
-			const rawPorts = transfer ? transfer.filter(isPort) : [];
+			const rawPorts: MessagePort[] = [];
+			if (transfer && transfer.length > 0) {
+				for (let i = 0; i < transfer.length; i++) {
+					const item = transfer[i];
+					if (isPort(item)) rawPorts.push(item);
+				}
+			}
 			let data: unknown = rawData;
 			let ports: MessagePort[] = rawPorts;
 			try {

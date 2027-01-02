@@ -164,23 +164,71 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 		base.indexOf(FOCUS_FEATURE) === -1
 	)
 		return `${base.trim() ? `${base}; ` : ''}${directive}`;
-	const directives = base.split(';');
 	const featLen = FOCUS_FEATURE.length;
-	let at = -1;
-	for (let i = 0; i < directives.length; i++) {
-		const trimmed = directives[i].trim();
-		if (
-			trimmed.length >= featLen &&
-			(trimmed.length === featLen || SPACE.test(trimmed[featLen])) &&
-			trimmed.startsWith(FOCUS_FEATURE)
-		) {
-			at = i;
-			break;
+	let pos = 0;
+	const baseLen = base.length;
+	while (pos <= baseLen) {
+		let semi = base.indexOf(';', pos);
+		if (semi === -1) semi = baseLen;
+		let s = pos;
+		let e = semi;
+		let nonAscii = false;
+		while (s < e) {
+			const c = base.charCodeAt(s);
+			if (c > 127) {
+				nonAscii = true;
+				break;
+			}
+			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11)
+				break;
+			s++;
 		}
+		if (nonAscii) {
+			const trimmed = base.slice(pos, semi).trim();
+			if (
+				trimmed.length >= featLen &&
+				(trimmed.length === featLen || SPACE.test(trimmed[featLen])) &&
+				trimmed.startsWith(FOCUS_FEATURE)
+			) {
+				return `${base.slice(0, pos)}${pos > 0 ? ' ' : ''}${directive}${base.slice(semi)}`;
+			}
+		} else {
+			while (e > s) {
+				const c = base.charCodeAt(e - 1);
+				if (c > 127) {
+					nonAscii = true;
+					break;
+				}
+				if (
+					c !== 32 &&
+					c !== 9 &&
+					c !== 10 &&
+					c !== 13 &&
+					c !== 12 &&
+					c !== 11
+				)
+					break;
+				e--;
+			}
+			if (nonAscii) {
+				const trimmed = base.slice(s, semi).trim();
+				if (
+					trimmed.length >= featLen &&
+					(trimmed.length === featLen || SPACE.test(trimmed[featLen])) &&
+					trimmed.startsWith(FOCUS_FEATURE)
+				) {
+					return `${base.slice(0, pos)}${pos > 0 ? ' ' : ''}${directive}${base.slice(semi)}`;
+				}
+			} else if (
+				e - s >= featLen &&
+				(e - s === featLen || SPACE.test(base[s + featLen])) &&
+				base.startsWith(FOCUS_FEATURE, s)
+			) {
+				return `${base.slice(0, pos)}${pos > 0 ? ' ' : ''}${directive}${base.slice(semi)}`;
+			}
+		}
+		if (semi === baseLen) break;
+		pos = semi + 1;
 	}
-	if (at === -1) return `${base.trim() ? `${base}; ` : ''}${directive}`;
-	directives[at] = at > 0 ? ` ${directive}` : directive;
-	let out = directives[0];
-	for (let i = 1; i < directives.length; i++) out += ';' + directives[i];
-	return out;
+	return `${base.trim() ? `${base}; ` : ''}${directive}`;
 }

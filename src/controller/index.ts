@@ -6328,60 +6328,128 @@ export class StompController extends EventTarget {
 					pos = segEnd + 1;
 					if (aLo >= aHi) continue;
 					const aEq = raw.indexOf('=', aLo);
-					let aKey: string;
+					const aKeyLo = aLo;
+					let aKeyHi: number;
 					let aVal: string;
 					if (aEq === -1 || aEq >= aHi) {
-						aKey = raw.slice(aLo, aHi).toLowerCase();
+						aKeyHi = aHi;
 						aVal = '';
 					} else {
-						let keyHi = aEq;
-						while (keyHi > aLo && raw.charCodeAt(keyHi - 1) <= 32) keyHi--;
+						aKeyHi = aEq;
+						while (aKeyHi > aKeyLo && raw.charCodeAt(aKeyHi - 1) <= 32)
+							aKeyHi--;
 						let aValLo = aEq + 1;
 						while (aValLo < aHi && raw.charCodeAt(aValLo) <= 32) aValLo++;
-						aKey = raw.slice(aLo, keyHi).toLowerCase();
 						aVal = raw.slice(aValLo, aHi);
 					}
-					if (aKey === 'domain' && aVal) {
-						const d = (
-							aVal.charCodeAt(0) === 46 ? aVal.slice(1) : aVal
-						).toLowerCase();
-						if (
-							host === d ||
-							(host.length > d.length &&
-								host.charCodeAt(host.length - d.length - 1) === 46 &&
-								host.endsWith(d))
-						) {
-							domain = d;
-							hostOnly = false;
-						}
-					} else if (aKey === 'path' && aVal.startsWith('/')) {
-						path = aVal;
-					} else if (aKey === 'max-age' && aVal) {
-						const secs = Number(aVal);
-						if (Number.isFinite(secs)) {
-							if (secs <= 0) expired = true;
-							else {
-								const rawExpires = now + secs * 1000;
-								expiresMs = Number.isFinite(rawExpires)
-									? Math.min(rawExpires, 8.64e15)
-									: 8.64e15;
-								expires = cachedIsoString(expiresMs);
+					const kLen = aKeyHi - aKeyLo;
+					if (
+						kLen === 6 &&
+						(raw.charCodeAt(aKeyLo) | 32) === 100 &&
+						(raw.charCodeAt(aKeyLo + 1) | 32) === 111 &&
+						(raw.charCodeAt(aKeyLo + 2) | 32) === 109 &&
+						(raw.charCodeAt(aKeyLo + 3) | 32) === 97 &&
+						(raw.charCodeAt(aKeyLo + 4) | 32) === 105 &&
+						(raw.charCodeAt(aKeyLo + 5) | 32) === 110
+					) {
+						if (aVal) {
+							const d = (
+								aVal.charCodeAt(0) === 46 ? aVal.slice(1) : aVal
+							).toLowerCase();
+							if (
+								host === d ||
+								(host.length > d.length &&
+									host.charCodeAt(host.length - d.length - 1) === 46 &&
+									host.endsWith(d))
+							) {
+								domain = d;
+								hostOnly = false;
 							}
 						}
-					} else if (aKey === 'expires' && aVal && !expired && !expires) {
-						const ms = parseCookieDateCached(aVal);
-						if (Number.isFinite(ms)) {
-							if (ms <= now) expired = true;
-							else {
-								expiresMs = Math.min(ms, 8.64e15);
-								expires = cachedIsoString(expiresMs);
+					} else if (
+						kLen === 4 &&
+						(raw.charCodeAt(aKeyLo) | 32) === 112 &&
+						(raw.charCodeAt(aKeyLo + 1) | 32) === 97 &&
+						(raw.charCodeAt(aKeyLo + 2) | 32) === 116 &&
+						(raw.charCodeAt(aKeyLo + 3) | 32) === 104
+					) {
+						if (aVal.startsWith('/')) path = aVal;
+					} else if (
+						kLen === 7 &&
+						(raw.charCodeAt(aKeyLo) | 32) === 109 &&
+						(raw.charCodeAt(aKeyLo + 1) | 32) === 97 &&
+						(raw.charCodeAt(aKeyLo + 2) | 32) === 120 &&
+						raw.charCodeAt(aKeyLo + 3) === 45 &&
+						(raw.charCodeAt(aKeyLo + 4) | 32) === 97 &&
+						(raw.charCodeAt(aKeyLo + 5) | 32) === 103 &&
+						(raw.charCodeAt(aKeyLo + 6) | 32) === 101
+					) {
+						if (aVal) {
+							const secs = Number(aVal);
+							if (Number.isFinite(secs)) {
+								if (secs <= 0) expired = true;
+								else {
+									const rawExpires = now + secs * 1000;
+									expiresMs = Number.isFinite(rawExpires)
+										? Math.min(rawExpires, 8.64e15)
+										: 8.64e15;
+									expires = cachedIsoString(expiresMs);
+								}
 							}
 						}
-					} else if (aKey === 'secure') {
+					} else if (
+						kLen === 7 &&
+						(raw.charCodeAt(aKeyLo) | 32) === 101 &&
+						(raw.charCodeAt(aKeyLo + 1) | 32) === 120 &&
+						(raw.charCodeAt(aKeyLo + 2) | 32) === 112 &&
+						(raw.charCodeAt(aKeyLo + 3) | 32) === 105 &&
+						(raw.charCodeAt(aKeyLo + 4) | 32) === 114 &&
+						(raw.charCodeAt(aKeyLo + 5) | 32) === 101 &&
+						(raw.charCodeAt(aKeyLo + 6) | 32) === 115
+					) {
+						if (aVal && !expired && !expires) {
+							const ms = parseCookieDateCached(aVal);
+							if (Number.isFinite(ms)) {
+								if (ms <= now) expired = true;
+								else {
+									expiresMs = Math.min(ms, 8.64e15);
+									expires = cachedIsoString(expiresMs);
+								}
+							}
+						}
+					} else if (
+						kLen === 6 &&
+						(raw.charCodeAt(aKeyLo) | 32) === 115 &&
+						(raw.charCodeAt(aKeyLo + 1) | 32) === 101 &&
+						(raw.charCodeAt(aKeyLo + 2) | 32) === 99 &&
+						(raw.charCodeAt(aKeyLo + 3) | 32) === 117 &&
+						(raw.charCodeAt(aKeyLo + 4) | 32) === 114 &&
+						(raw.charCodeAt(aKeyLo + 5) | 32) === 101
+					) {
 						secure = true;
-					} else if (aKey === 'httponly') {
+					} else if (
+						kLen === 8 &&
+						(raw.charCodeAt(aKeyLo) | 32) === 104 &&
+						(raw.charCodeAt(aKeyLo + 1) | 32) === 116 &&
+						(raw.charCodeAt(aKeyLo + 2) | 32) === 116 &&
+						(raw.charCodeAt(aKeyLo + 3) | 32) === 112 &&
+						(raw.charCodeAt(aKeyLo + 4) | 32) === 111 &&
+						(raw.charCodeAt(aKeyLo + 5) | 32) === 110 &&
+						(raw.charCodeAt(aKeyLo + 6) | 32) === 108 &&
+						(raw.charCodeAt(aKeyLo + 7) | 32) === 121
+					) {
 						httpOnly = true;
-					} else if (aKey === 'samesite') {
+					} else if (
+						kLen === 8 &&
+						(raw.charCodeAt(aKeyLo) | 32) === 115 &&
+						(raw.charCodeAt(aKeyLo + 1) | 32) === 97 &&
+						(raw.charCodeAt(aKeyLo + 2) | 32) === 109 &&
+						(raw.charCodeAt(aKeyLo + 3) | 32) === 101 &&
+						(raw.charCodeAt(aKeyLo + 4) | 32) === 115 &&
+						(raw.charCodeAt(aKeyLo + 5) | 32) === 105 &&
+						(raw.charCodeAt(aKeyLo + 6) | 32) === 116 &&
+						(raw.charCodeAt(aKeyLo + 7) | 32) === 101
+					) {
 						const len = aVal.length;
 						if (
 							len === 3 &&

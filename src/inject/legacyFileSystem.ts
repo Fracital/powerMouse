@@ -479,15 +479,30 @@ export function partitionLegacyFileSystem(
 		}
 		if (!match || !origin) return url;
 		if (origin !== page.origin) return UNSAFE_URL;
-		const segments = match[2].split('/');
-		const type = segments[1] ?? '';
+		const rawPath = match[2];
+		const slash1 = rawPath.indexOf('/');
+		const slash2 = slash1 >= 0 ? rawPath.indexOf('/', slash1 + 1) : -1;
+		const type =
+			slash1 < 0
+				? ''
+				: slash2 < 0
+					? rawPath.slice(slash1 + 1)
+					: rawPath.slice(slash1 + 1, slash2);
 		let path: string;
 		try {
 			let decoded = '';
-			for (let i = 2; i < segments.length; i++) {
-				if (i > 2) decoded += '/';
-				const seg = segments[i];
-				decoded += seg.includes('%') ? decodeURIComponent(seg) : seg;
+			if (slash2 >= 0) {
+				const rest = rawPath.slice(slash2 + 1);
+				if (rest.indexOf('%') === -1) {
+					decoded = rest;
+				} else {
+					const segments = rest.split('/');
+					for (let i = 0; i < segments.length; i++) {
+						if (i > 0) decoded += '/';
+						const seg = segments[i];
+						decoded += seg.includes('%') ? decodeURIComponent(seg) : seg;
+					}
+				}
 			}
 			path = resolvePath('/', decoded);
 		} catch (error) {
@@ -526,12 +541,22 @@ export function partitionLegacyFileSystem(
 					break;
 				}
 			}
-			encoded = needsEncode
-				? path
-						.split('/')
-						.map((part) => encodeURIComponent(part))
-						.join('/')
-				: path;
+			if (needsEncode) {
+				let enc = '';
+				let start = 0;
+				while (start <= path.length) {
+					const slash = path.indexOf('/', start);
+					if (slash < 0) {
+						enc += encodeURIComponent(path.slice(start));
+						break;
+					}
+					enc += encodeURIComponent(path.slice(start, slash)) + '/';
+					start = slash + 1;
+				}
+				encoded = enc;
+			} else {
+				encoded = path;
+			}
 		}
 		return `filesystem:${real}/${type}${prefix}${encoded}`;
 	};

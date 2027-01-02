@@ -182,6 +182,13 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 	buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
+fn path_err(op: &str, path: &std::path::Path, e: &dyn std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(op.len() + path.as_os_str().len() + 60);
+	let _ = write!(msg, "{op} {path:?} failed: {e}");
+	msg
+}
+
 fn prefix_err(prefix: &str, e: &dyn std::fmt::Display) -> String {
 	use std::fmt::Write as _;
 	let mut msg = String::with_capacity(prefix.len() + 2 + 48);
@@ -406,7 +413,7 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 				};
 
 				fs::create_dir_all(&opts.out_dir)
-					.map_err(|e| format!("create_dir_all {:?} failed: {e}", opts.out_dir))?;
+					.map_err(|e| path_err("create_dir_all", &opts.out_dir, &e))?;
 				let mut fname = String::with_capacity(opts.prefix.len() + 25);
 				fname.push_str(&opts.prefix);
 				fname.push('-');
@@ -429,7 +436,7 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 				fname.push_str(".png");
 				let out_path = opts.out_dir.join(fname);
 				fs::write(&out_path, &png_bytes)
-					.map_err(|e| format!("write {:?} failed: {e}", out_path))?;
+					.map_err(|e| path_err("write", &out_path, &e))?;
 
 				frames.push(FrameSummary {
 					frame_id,

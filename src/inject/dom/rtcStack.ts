@@ -4043,19 +4043,33 @@ export default class WebRTCStack {
 				let address = '';
 				let port = '';
 				for (const candidate of candidates) {
-					const fields = candidate.split(' ');
+					const sp0 = candidate.indexOf(' ');
+					if (sp0 < 0) continue;
+					const sp1 = candidate.indexOf(' ', sp0 + 1);
 					if (
-						fields.length < 8 ||
-						fields[1] !== '1' ||
-						(fields[2] !== 'udp' &&
-							fields[2] !== 'UDP' &&
-							(fields[2].length !== 3 ||
-								(fields[2].charCodeAt(0) | 32) !== 117 ||
-								(fields[2].charCodeAt(1) | 32) !== 100 ||
-								(fields[2].charCodeAt(2) | 32) !== 112))
+						sp1 !== sp0 + 2 ||
+						candidate.charCodeAt(sp0 + 1) !== 49
 					)
 						continue;
-					const type = fields[7];
+					const sp2 = candidate.indexOf(' ', sp1 + 1);
+					if (
+						sp2 !== sp1 + 4 ||
+						(candidate.charCodeAt(sp1 + 1) | 32) !== 117 ||
+						(candidate.charCodeAt(sp1 + 2) | 32) !== 100 ||
+						(candidate.charCodeAt(sp1 + 3) | 32) !== 112
+					)
+						continue;
+					const sp3 = candidate.indexOf(' ', sp2 + 1);
+					if (sp3 < 0) continue;
+					const sp4 = candidate.indexOf(' ', sp3 + 1);
+					if (sp4 < 0) continue;
+					const sp5 = candidate.indexOf(' ', sp4 + 1);
+					if (sp5 < 0) continue;
+					const sp6 = candidate.indexOf(' ', sp5 + 1);
+					if (sp6 < 0) continue;
+					const sp7 = candidate.indexOf(' ', sp6 + 1);
+					const type =
+						sp7 < 0 ? candidate.slice(sp6 + 1) : candidate.slice(sp6 + 1, sp7);
 					const its =
 						type === 'host'
 							? 1
@@ -4064,21 +4078,22 @@ export default class WebRTCStack {
 								: type === 'relay'
 									? 3
 									: 0;
-					let ipv4 = fields[4].length > 0;
-					for (let i = 0; i < fields[4].length; i++) {
-						const c = fields[4].charCodeAt(i);
+					const candAddr = candidate.slice(sp3 + 1, sp4);
+					let ipv4 = candAddr.length > 0;
+					for (let i = 0; i < candAddr.length; i++) {
+						const c = candAddr.charCodeAt(i);
 						if ((c < 48 || c > 57) && c !== 46) {
 							ipv4 = false;
 							break;
 						}
 					}
-					const kind = ipv4 ? 4 : fields[4].includes(':') ? 6 : 0;
+					const kind = ipv4 ? 4 : candAddr.includes(':') ? 6 : 0;
 					if ((its <= rank && kind === family) || (family === 4 && kind === 6))
 						continue;
 					rank = its;
 					family = kind;
-					address = fields[4];
-					port = fields[5];
+					address = candAddr;
+					port = candidate.slice(sp4 + 1, sp5);
 				}
 				if (!family) {
 					address = '0.0.0.0';

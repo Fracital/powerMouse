@@ -135,12 +135,29 @@ export function legacyQuery(
  * the document's legacy one (legacyFormQuery), `other` for another legacy
  * one
  */
+const nativeTextDecoder = globalThis.TextDecoder;
+
 export function formEncoding(
 	acceptCharset: string | null,
 	encoder: LegacyEncoder | null,
 ): 'utf-8' | 'document' | 'other' {
 	let named = encoder?.encoding ?? 'utf-8';
-	if (acceptCharset)
+	if (acceptCharset) {
+		let s = 0;
+		let e = acceptCharset.length;
+		while (s < e && acceptCharset.charCodeAt(s) <= 32) s++;
+		while (e > s && acceptCharset.charCodeAt(e - 1) <= 32) e--;
+		if (
+			e - s === 5 &&
+			(acceptCharset.charCodeAt(s) | 32) === 117 &&
+			(acceptCharset.charCodeAt(s + 1) | 32) === 116 &&
+			(acceptCharset.charCodeAt(s + 2) | 32) === 102 &&
+			acceptCharset.charCodeAt(s + 3) === 45 &&
+			acceptCharset.charCodeAt(s + 4) === 56 &&
+			globalThis.TextDecoder === nativeTextDecoder
+		) {
+			return 'utf-8';
+		}
 		for (const label of acceptCharset.split(CHARSET_SPLIT_RE)) {
 			if (!label) continue;
 			try {
@@ -152,6 +169,7 @@ export function formEncoding(
 				// not an encoding: the next
 			}
 		}
+	}
 	if (isUnicodeEncoding(named)) return 'utf-8';
 	return named.toLowerCase() === encoder?.encoding.toLowerCase()
 		? 'document'

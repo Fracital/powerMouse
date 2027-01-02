@@ -168,28 +168,147 @@ const isAsciiWs = (c: number): boolean =>
 	c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
 
 function slotContainerPolicySlow(allow: string): string {
-	const entries: string[] = [];
-	for (const entry of allow.split(';')) {
-		const parts = entry.trim().split(WS_RE);
-		const feature = parts[0];
-		if (!feature) continue;
-		let none = parts.length > 1;
-		for (let i = 1; i < parts.length; i++) {
-			const part = parts[i];
+	let out = '';
+	const len = allow.length;
+	let pos = 0;
+	while (pos <= len) {
+		let semi = allow.indexOf(';', pos);
+		if (semi === -1) semi = len;
+		let s = pos;
+		let e = semi;
+		let nonAscii = false;
+		while (s < e) {
+			const c = allow.charCodeAt(s);
+			if (c > 127) {
+				nonAscii = true;
+				break;
+			}
+			if (!isAsciiWs(c)) break;
+			s++;
+		}
+		while (e > s && !nonAscii) {
+			const c = allow.charCodeAt(e - 1);
+			if (c > 127) {
+				nonAscii = true;
+				break;
+			}
+			if (!isAsciiWs(c)) break;
+			e--;
+		}
+		pos = semi + 1;
+		if (s >= e) continue;
+		if (nonAscii) {
+			const parts = allow.slice(s, e).trim().split(WS_RE);
+			const feature = parts[0];
+			if (!feature) continue;
+			let none = parts.length > 1;
+			for (let i = 1; i < parts.length; i++) {
+				const part = parts[i];
+				if (
+					part.length !== 6 ||
+					part.charCodeAt(0) !== 39 ||
+					(part !== "'none'" && part.toLowerCase() !== "'none'")
+				) {
+					none = false;
+					break;
+				}
+			}
+			const item = `${feature} ${none ? "'none'" : '*'}`;
+			out = out ? `${out}; ${item}` : item;
+			continue;
+		}
+		let fEnd = s;
+		let hasNonAsciiInner = false;
+		while (fEnd < e) {
+			const c = allow.charCodeAt(fEnd);
+			if (c > 127) {
+				hasNonAsciiInner = true;
+				break;
+			}
+			if (isAsciiWs(c)) break;
+			fEnd++;
+		}
+		if (hasNonAsciiInner) {
+			const parts = allow.slice(s, e).split(WS_RE);
+			const feature = parts[0];
+			if (!feature) continue;
+			let none = parts.length > 1;
+			for (let i = 1; i < parts.length; i++) {
+				const part = parts[i];
+				if (
+					part.length !== 6 ||
+					part.charCodeAt(0) !== 39 ||
+					(part !== "'none'" && part.toLowerCase() !== "'none'")
+				) {
+					none = false;
+					break;
+				}
+			}
+			const item = `${feature} ${none ? "'none'" : '*'}`;
+			out = out ? `${out}; ${item}` : item;
+			continue;
+		}
+		const feature = allow.slice(s, fEnd);
+		let p = fEnd;
+		let sawPart = false;
+		let none = true;
+		while (p < e) {
+			while (p < e) {
+				const c = allow.charCodeAt(p);
+				if (c > 127) {
+					hasNonAsciiInner = true;
+					break;
+				}
+				if (!isAsciiWs(c)) break;
+				p++;
+			}
+			if (hasNonAsciiInner || p >= e) break;
+			sawPart = true;
+			let pEnd = p;
+			while (pEnd < e) {
+				const c = allow.charCodeAt(pEnd);
+				if (c > 127) {
+					hasNonAsciiInner = true;
+					break;
+				}
+				if (isAsciiWs(c)) break;
+				pEnd++;
+			}
+			if (hasNonAsciiInner) break;
 			if (
-				part.length !== 6 ||
-				part.charCodeAt(0) !== 39 ||
-				(part !== "'none'" && part.toLowerCase() !== "'none'")
+				pEnd - p !== 6 ||
+				allow.charCodeAt(p) !== 39 ||
+				(allow.charCodeAt(p + 1) | 32) !== 110 ||
+				(allow.charCodeAt(p + 2) | 32) !== 111 ||
+				(allow.charCodeAt(p + 3) | 32) !== 110 ||
+				(allow.charCodeAt(p + 4) | 32) !== 101 ||
+				allow.charCodeAt(p + 5) !== 39
 			) {
 				none = false;
 				break;
 			}
+			p = pEnd;
 		}
-		entries.push(`${feature} ${none ? "'none'" : '*'}`);
+		if (hasNonAsciiInner) {
+			const parts = allow.slice(s, e).split(WS_RE);
+			none = parts.length > 1;
+			for (let i = 1; i < parts.length; i++) {
+				const part = parts[i];
+				if (
+					part.length !== 6 ||
+					part.charCodeAt(0) !== 39 ||
+					(part !== "'none'" && part.toLowerCase() !== "'none'")
+				) {
+					none = false;
+					break;
+				}
+			}
+		} else if (!sawPart) {
+			none = false;
+		}
+		const item = `${feature} ${none ? "'none'" : '*'}`;
+		out = out ? `${out}; ${item}` : item;
 	}
-	if (!entries.length) return '';
-	let out = entries[0];
-	for (let i = 1; i < entries.length; i++) out += `; ${entries[i]}`;
 	return out;
 }
 
