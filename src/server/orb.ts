@@ -173,9 +173,36 @@ export function orbByHeaders(
 		if (xcto === 'nosniff') nosniff = true;
 		else {
 			const comma = xcto.indexOf(',');
-			nosniff =
-				(comma < 0 ? xcto : xcto.slice(0, comma)).trim().toLowerCase() ===
-				'nosniff';
+			let start = 0;
+			let end = comma < 0 ? xcto.length : comma;
+			while (
+				start < end &&
+				(xcto.charCodeAt(start) === 32 ||
+					(xcto.charCodeAt(start) >= 9 && xcto.charCodeAt(start) <= 13))
+			)
+				start++;
+			while (
+				end > start &&
+				(xcto.charCodeAt(end - 1) === 32 ||
+					(xcto.charCodeAt(end - 1) >= 9 && xcto.charCodeAt(end - 1) <= 13))
+			)
+				end--;
+			if (
+				(start < end && xcto.charCodeAt(start) > 127) ||
+				(end > start && xcto.charCodeAt(end - 1) > 127)
+			) {
+				nosniff = xcto.slice(start, end).trim().toLowerCase() === 'nosniff';
+			} else {
+				nosniff =
+					end - start === 7 &&
+					(xcto.charCodeAt(start) | 32) === 110 &&
+					(xcto.charCodeAt(start + 1) | 32) === 111 &&
+					(xcto.charCodeAt(start + 2) | 32) === 115 &&
+					(xcto.charCodeAt(start + 3) | 32) === 110 &&
+					(xcto.charCodeAt(start + 4) | 32) === 105 &&
+					(xcto.charCodeAt(start + 5) | 32) === 102 &&
+					(xcto.charCodeAt(start + 6) | 32) === 102;
+			}
 		}
 	}
 	return nosniff ? 'block' : 'sniff';

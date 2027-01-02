@@ -215,7 +215,12 @@ export function slotContainerPolicy(allow: string): string {
 				while (j < trimEnd && !isAsciiWs(allow.charCodeAt(j))) j++;
 				if (
 					j - tStart !== 6 ||
-					allow.slice(tStart, j).toLowerCase() !== "'none'"
+					allow.charCodeAt(tStart) !== 39 ||
+					(allow.charCodeAt(tStart + 1) | 32) !== 110 ||
+					(allow.charCodeAt(tStart + 2) | 32) !== 111 ||
+					(allow.charCodeAt(tStart + 3) | 32) !== 110 ||
+					(allow.charCodeAt(tStart + 4) | 32) !== 101 ||
+					allow.charCodeAt(tStart + 5) !== 39
 				) {
 					none = false;
 					break;

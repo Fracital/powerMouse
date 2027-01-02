@@ -297,7 +297,14 @@ export function stripScripts(root: Element) {
 		const tag = element.localName;
 		if (
 			tag === 'script' ||
-			(tag && tag.length === 6 && tag.toLowerCase() === 'script')
+			(tag &&
+				tag.length === 6 &&
+				(tag.charCodeAt(0) | 32) === 115 &&
+				(tag.charCodeAt(1) | 32) === 99 &&
+				(tag.charCodeAt(2) | 32) === 114 &&
+				(tag.charCodeAt(3) | 32) === 105 &&
+				(tag.charCodeAt(4) | 32) === 112 &&
+				(tag.charCodeAt(5) | 32) === 116)
 		) {
 			Reflect.apply(nativeRemove, element, []);
 			continue;
@@ -307,8 +314,12 @@ export function stripScripts(root: Element) {
 			element,
 			EMPTY,
 		) as string[]) {
-			const local = name.slice(name.indexOf(':') + 1).toLowerCase();
-			if (local.startsWith('on')) {
+			const start = name.indexOf(':') + 1;
+			if (
+				start + 2 <= name.length &&
+				(name.charCodeAt(start) | 32) === 111 &&
+				(name.charCodeAt(start + 1) | 32) === 110
+			) {
 				Reflect.apply(nativeRemoveAttribute, element, [name]);
 				continue;
 			}

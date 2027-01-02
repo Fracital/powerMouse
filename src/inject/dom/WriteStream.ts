@@ -276,7 +276,12 @@ export default class WriteStream {
 		else if (
 			head &&
 			!final &&
-			markup.slice(pos, pos + 5).toLowerCase() === '<body' &&
+			pos + 5 <= markup.length &&
+			markup.charCodeAt(pos) === 60 &&
+			(markup.charCodeAt(pos + 1) | 32) === 98 &&
+			(markup.charCodeAt(pos + 2) | 32) === 111 &&
+			(markup.charCodeAt(pos + 3) | 32) === 100 &&
+			(markup.charCodeAt(pos + 4) | 32) === 121 &&
 			markup.indexOf('>', pos) < 0
 		) {
 			return 'more';

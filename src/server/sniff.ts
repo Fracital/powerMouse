@@ -116,15 +116,34 @@ export function sniffDocument(bytes: Uint8Array): 'html' | 'xml' | null {
 	}
 }
 
+const isTrimWs = (c: number) =>
+	c === 32 || (c >= 9 && c <= 13);
+
 /** whether `headers` say nosniff (Fetch "determine nosniff") */
 export const saysNosniff = (headers: Headers) => {
 	const value = headers.get('x-content-type-options');
 	if (!value) return false;
 	if (value === 'nosniff') return true;
 	const comma = value.indexOf(',');
+	let start = 0;
+	let end = comma === -1 ? value.length : comma;
+	while (start < end && isTrimWs(value.charCodeAt(start))) start++;
+	while (end > start && isTrimWs(value.charCodeAt(end - 1))) end--;
+	if (
+		(start < end && value.charCodeAt(start) > 127) ||
+		(end > start && value.charCodeAt(end - 1) > 127)
+	) {
+		return value.slice(start, end).trim().toLowerCase() === 'nosniff';
+	}
 	return (
-		(comma === -1 ? value : value.slice(0, comma)).trim().toLowerCase() ===
-		'nosniff'
+		end - start === 7 &&
+		(value.charCodeAt(start) | 32) === 110 &&
+		(value.charCodeAt(start + 1) | 32) === 111 &&
+		(value.charCodeAt(start + 2) | 32) === 115 &&
+		(value.charCodeAt(start + 3) | 32) === 110 &&
+		(value.charCodeAt(start + 4) | 32) === 105 &&
+		(value.charCodeAt(start + 5) | 32) === 102 &&
+		(value.charCodeAt(start + 6) | 32) === 102
 	);
 };
 
