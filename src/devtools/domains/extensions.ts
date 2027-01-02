@@ -64,7 +64,16 @@ function clonePlainJson(value: unknown, depth: number): unknown {
 		if (typeof v === 'bigint') return NOT_PLAIN;
 		const cloned = clonePlainJson(v, depth + 1);
 		if (cloned === NOT_PLAIN) return NOT_PLAIN;
-		out[k] = cloned;
+		if (k === '__proto__') {
+			Object.defineProperty(out, k, {
+				value: cloned,
+				enumerable: true,
+				configurable: true,
+				writable: true,
+			});
+		} else {
+			out[k] = cloned;
+		}
 	}
 	return out;
 }

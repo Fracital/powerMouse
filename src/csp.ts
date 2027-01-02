@@ -405,10 +405,16 @@ export function browserPolicy(
 	};
 	for (const effective of BROWSER_DIRECTIVES) {
 		const governed = governing(policy, effective);
-		if (governed)
-			directives.push(
-				`${effective} ${withSlots(effective, governed.sources, browserSources(governed.sources, effective)).join(' ')}`,
+		if (governed) {
+			const srcs = withSlots(
+				effective,
+				governed.sources,
+				browserSources(governed.sources, effective),
 			);
+			let srcStr = srcs.length ? srcs[0] : '';
+			for (let i = 1; i < srcs.length; i++) srcStr += ' ' + srcs[i];
+			directives.push(`${effective} ${srcStr}`);
+		}
 	}
 	// The browser never enforces the page's script-src, style-src or Trusted
 	// Types: every proxied document runs STomp's own inject scripts and its
@@ -457,9 +463,14 @@ export function browserPolicy(
 			matches(sources, new URL(self.origin), self)
 		)
 			browser.push(self.origin);
-		directives.push(`${name} ${browser.join(' ')}`);
+		let browserStr = browser.length ? browser[0] : '';
+		for (let i = 1; i < browser.length; i++) browserStr += ' ' + browser[i];
+		directives.push(`${name} ${browserStr}`);
 	}
-	return directives.length ? directives.join('; ') : null;
+	if (directives.length === 0) return null;
+	let out = directives[0];
+	for (let i = 1; i < directives.length; i++) out += '; ' + directives[i];
+	return out;
 }
 
 /** the Trusted Types directives (browserPolicy) */
@@ -659,7 +670,11 @@ export function browserHeaders(
 			enforce.push(marked);
 		}
 		const tokens = policy.directives.get('sandbox');
-		if (tokens) sandboxes.push(`sandbox ${realSandbox(tokens.join(' '))}`);
+		if (tokens) {
+			let tokStr = tokens.length ? tokens[0] : '';
+			for (let i = 1; i < tokens.length; i++) tokStr += ' ' + tokens[i];
+			sandboxes.push(`sandbox ${realSandbox(tokStr)}`);
+		}
 	}
 	for (const policy of parsePolicies(
 		headers.get('content-security-policy-report-only'),
@@ -682,9 +697,19 @@ export function browserHeaders(
 	// browser never reports against. The inject emulates the rest
 	// (DocumentClient.sandboxFlags).
 	for (const sandbox of sandboxes) enforce.push(sandbox);
+	let enforceOut: string | null = null;
+	if (enforce.length) {
+		enforceOut = enforce[0];
+		for (let i = 1; i < enforce.length; i++) enforceOut += ', ' + enforce[i];
+	}
+	let reportOut: string | null = null;
+	if (report.length) {
+		reportOut = report[0];
+		for (let i = 1; i < report.length; i++) reportOut += ', ' + report[i];
+	}
 	return {
-		enforce: enforce.length ? enforce.join(', ') : null,
-		report: report.length ? report.join(', ') : null,
+		enforce: enforceOut,
+		report: reportOut,
 		texts,
 	};
 }

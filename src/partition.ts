@@ -241,13 +241,23 @@ export function nestedMark(
 	nonce: string | null = null,
 ): string {
 	const nonced = nonce === null ? '' : `/!${nonce}`;
-	const sandboxed =
-		sandbox === null
-			? ''
-			: `/~${[...sandbox]
-					.map((token) => (token.startsWith('allow-') ? token.slice(6) : token))
-					.sort()
-					.join('.')}`;
+	let sandboxed = '';
+	if (sandbox !== null) {
+		const tokens: string[] = [];
+		for (const token of sandbox) {
+			tokens.push(token.startsWith('allow-') ? token.slice(6) : token);
+		}
+		if (tokens.length === 0) {
+			sandboxed = '/~';
+		} else if (tokens.length === 1) {
+			sandboxed = `/~${tokens[0]}`;
+		} else {
+			tokens.sort();
+			let joined = tokens[0];
+			for (let i = 1; i < tokens.length; i++) joined += '.' + tokens[i];
+			sandboxed = `/~${joined}`;
+		}
+	}
 	const flags =
 		(crossAncestor ? 'x' : '') +
 		(topOpenerSameOrigin ? 'o' : '') +

@@ -271,7 +271,14 @@ const TABLE_DISPLAY_MAP: Readonly<Record<string, string>> = Object.assign(
 );
 
 function getDefaultDisplay(localName: string): string {
-	const tag = localName.toLowerCase();
+	const tag =
+		localName === 'div' ||
+		localName === 'span' ||
+		localName === 'section' ||
+		localName === 'p' ||
+		localName === 'a'
+			? localName
+			: localName.toLowerCase();
 	if (isHiddenTag(tag)) return 'none';
 	const tableDisplay = TABLE_DISPLAY_MAP[tag];
 	if (tableDisplay) return tableDisplay;
@@ -7079,11 +7086,30 @@ function parseComputedCalcPx(
 			} else if (uLen === 2) {
 				const u0 = input.charCodeAt(unitStart) | 32;
 				const u1 = input.charCodeAt(unitStart + 1) | 32;
-				if (u0 === 112 && u1 === 120) unit = 'px';
-				else if (u0 === 101 && u1 === 109) unit = 'em';
-				else if (u0 === 118 && u1 === 119) unit = 'vw';
-				else if (u0 === 118 && u1 === 104) unit = 'vh';
-				else unit = input.slice(unitStart, pos).toLowerCase();
+				if (u0 === 112) {
+					if (u1 === 120) unit = 'px';
+					else if (u1 === 116) unit = 'pt';
+					else if (u1 === 99) unit = 'pc';
+					else unit = input.slice(unitStart, pos).toLowerCase();
+				} else if (u0 === 101) {
+					if (u1 === 109) unit = 'em';
+					else if (u1 === 120) unit = 'ex';
+					else unit = input.slice(unitStart, pos).toLowerCase();
+				} else if (u0 === 118) {
+					if (u1 === 119) unit = 'vw';
+					else if (u1 === 104) unit = 'vh';
+					else unit = input.slice(unitStart, pos).toLowerCase();
+				} else if (u0 === 99) {
+					if (u1 === 109) unit = 'cm';
+					else if (u1 === 104) unit = 'ch';
+					else unit = input.slice(unitStart, pos).toLowerCase();
+				} else if (u0 === 109 && u1 === 109) {
+					unit = 'mm';
+				} else if (u0 === 105 && u1 === 110) {
+					unit = 'in';
+				} else {
+					unit = input.slice(unitStart, pos).toLowerCase();
+				}
 			} else if (
 				uLen === 3 &&
 				(input.charCodeAt(unitStart) | 32) === 114 &&
@@ -7213,6 +7239,28 @@ function parseComputedLengthPx(
 		if (u0 === 118 && u1 === 104) {
 			if (ctx.vhPx === null) return null;
 			const val = num * (ctx.vhPx / 100);
+			return Number.isFinite(val) ? val : null;
+		}
+		const mapped =
+			u0 === 112 && u1 === 116
+				? 'pt'
+				: u0 === 112 && u1 === 99
+					? 'pc'
+					: u0 === 99 && u1 === 109
+						? 'cm'
+						: u0 === 109 && u1 === 109
+							? 'mm'
+							: u0 === 105 && u1 === 110
+								? 'in'
+								: u0 === 99 && u1 === 104
+									? 'ch'
+									: u0 === 101 && u1 === 120
+										? 'ex'
+										: '';
+		if (mapped) {
+			const factor = resolveComputedUnitFactor(mapped, ctx);
+			if (factor === null) return null;
+			const val = num * factor;
 			return Number.isFinite(val) ? val : null;
 		}
 	} else if (

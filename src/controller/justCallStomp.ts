@@ -109,7 +109,18 @@ function clonePlainState(value: unknown, depth: number): unknown {
 			depth + 1,
 		);
 		if (c === NOT_PLAIN_STATE) return NOT_PLAIN_STATE;
-		if (c !== undefined) out[k] = c;
+		if (c !== undefined) {
+			if (k === '__proto__') {
+				Object.defineProperty(out, k, {
+					value: c,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				});
+			} else {
+				out[k] = c;
+			}
+		}
 	}
 	return out;
 }
