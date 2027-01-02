@@ -718,7 +718,6 @@ export class VirtualTextDecoder {
 // ---------------------------------------------------------------------------
 
 const B64_BODY_RE = /^[A-Za-z0-9+/]*$/;
-const B64_WS_RE = /[ \t\n\f\r]/;
 const B64_WS_STRIP_RE = /[ \t\n\f\r]+/g;
 let b64AsciiDecoder: TextDecoder | null | undefined;
 
@@ -741,7 +740,14 @@ export function virtualBtoa(data: string): string {
 
 export function virtualAtob(data: string): string {
 	const raw = String(data);
-	let cleaned = B64_WS_RE.test(raw) ? raw.replace(B64_WS_STRIP_RE, '') : raw;
+	let cleaned =
+		raw.includes(' ') ||
+		raw.includes('\n') ||
+		raw.includes('\r') ||
+		raw.includes('\t') ||
+		raw.includes('\f')
+			? raw.replace(B64_WS_STRIP_RE, '')
+			: raw;
 	if (cleaned.length % 4 === 0) {
 		if (cleaned.endsWith('==')) cleaned = cleaned.slice(0, -2);
 		else if (cleaned.endsWith('=')) cleaned = cleaned.slice(0, -1);

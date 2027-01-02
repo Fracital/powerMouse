@@ -8,7 +8,6 @@ import { withStack } from './nativeErrors';
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const NON_LATIN1 = /[^\0-\xff]/;
-const BAD_VALUE = /[\0\n\r]/;
 const FAILED_HEADER =
 	"Failed to execute 'setRequestHeader' on 'XMLHttpRequest': ";
 
@@ -91,7 +90,7 @@ export function checkedHeader(
 				'SyntaxError',
 			),
 		);
-	if (BAD_VALUE.test(trimmed))
+	if (trimmed.includes('\0') || trimmed.includes('\n') || trimmed.includes('\r'))
 		throw withStack(
 			new global.DOMException(
 				`${FAILED_HEADER}'${trimmed}' is not a valid HTTP header field value.`,

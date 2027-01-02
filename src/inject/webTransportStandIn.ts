@@ -201,7 +201,6 @@ const HWM_ONE = { highWaterMark: 1 } as const;
 const CHROME_RE = /Chrome\/(\d+)/;
 const NON_LATIN1_RE = /[\u0100-\uffff]/;
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const HEADER_BAD_RE = /[\0\r\n]/;
 const PROTOCOL_BAD_RE = /[^\x20-\x7e]/;
 
 export function standIn(
@@ -552,7 +551,8 @@ export function standIn(
 					rawValue.charCodeAt(rawValue.length - 1) > 32)
 					? rawValue
 					: rawValue.replace(HTTP_SPACE, '');
-			if (HEADER_BAD_RE.test(value)) throw failed(context, 'Invalid value');
+			if (value.includes('\0') || value.includes('\r') || value.includes('\n'))
+				throw failed(context, 'Invalid value');
 			const name = pair[0].toLowerCase();
 			if (name === 'wt-available-protocols') reserved = true;
 			if (dropped(name, value)) continue;
