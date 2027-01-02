@@ -135,28 +135,33 @@ const DEFAULT_MEDIA_ENV: ViewportMediaEnv = {
 	mediaType: 'screen',
 };
 
-const INHERITED_PROPERTIES = new Set([
-	'color',
-	'cursor',
-	'direction',
-	'font',
-	'font-family',
-	'font-size',
-	'font-style',
-	'font-variant',
-	'font-weight',
-	'letter-spacing',
-	'line-height',
-	'list-style',
-	'list-style-type',
-	'text-align',
-	'text-indent',
-	'text-transform',
-	'visibility',
-	'white-space',
-	'word-spacing',
-	'writing-mode',
-]);
+function isInheritedProperty(prop: string): boolean {
+	switch (prop) {
+		case 'color':
+		case 'cursor':
+		case 'direction':
+		case 'font':
+		case 'font-family':
+		case 'font-size':
+		case 'font-style':
+		case 'font-variant':
+		case 'font-weight':
+		case 'letter-spacing':
+		case 'line-height':
+		case 'list-style':
+		case 'list-style-type':
+		case 'text-align':
+		case 'text-indent':
+		case 'text-transform':
+		case 'visibility':
+		case 'white-space':
+		case 'word-spacing':
+		case 'writing-mode':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const CSS_INITIAL_VALUES: Readonly<Record<string, string>> = {
 	direction: 'ltr',
@@ -7412,7 +7417,7 @@ function lookupRawFromNode(
 	startNode: CachedStyleNode,
 	key: string,
 ): string | undefined {
-	const inheritable = key.startsWith('--') || INHERITED_PROPERTIES.has(key);
+	const inheritable = key.startsWith('--') || isInheritedProperty(key);
 	let cur: CachedStyleNode | null = startNode;
 	while (cur) {
 		const val = cur.own.get(key);
@@ -9942,7 +9947,7 @@ export class ScopedStyleEngine {
 						}
 					} else {
 						for (const [k, v] of own) {
-							if (k.startsWith('--') || INHERITED_PROPERTIES.has(k)) {
+							if (k.startsWith('--') || isInheritedProperty(k)) {
 								merged.set(k, v);
 							}
 						}

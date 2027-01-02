@@ -5151,19 +5151,24 @@ export class VirtualTokenList implements Iterable<string> {
 	}
 }
 
-const WEBKIT_EXTRA_CSS_STYLE_PROPERTIES = new Set([
-	'box-orient',
-	'font-smoothing',
-	'line-clamp',
-	'overflow-scrolling',
-	'tap-highlight-color',
-	'text-fill-color',
-	'text-stroke',
-	'text-stroke-color',
-	'text-stroke-width',
-	'touch-callout',
-	'user-drag',
-]);
+function isWebkitExtraCssStyleProperty(prop: string): boolean {
+	switch (prop) {
+		case 'box-orient':
+		case 'font-smoothing':
+		case 'line-clamp':
+		case 'overflow-scrolling':
+		case 'tap-highlight-color':
+		case 'text-fill-color':
+		case 'text-stroke':
+		case 'text-stroke-color':
+		case 'text-stroke-width':
+		case 'touch-callout':
+		case 'user-drag':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const SUPPORTED_CSS_STYLE_PROPERTIES = new Set([
 	'accent-color',
@@ -5728,7 +5733,7 @@ export function isKnownCssStyleProperty(prop: string): boolean {
 		const unprefixed = kebab.slice(8);
 		return (
 			SUPPORTED_CSS_STYLE_PROPERTIES.has(unprefixed) ||
-			WEBKIT_EXTRA_CSS_STYLE_PROPERTIES.has(unprefixed)
+			isWebkitExtraCssStyleProperty(unprefixed)
 		);
 	}
 	return false;

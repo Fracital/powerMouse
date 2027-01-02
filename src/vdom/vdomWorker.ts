@@ -18,21 +18,26 @@ import type { MembraneDebugEvent } from '../realm/membrane';
 import { StompRealm } from '../realm/StompRealm';
 import { fastCanonicalOrigin, fastHttpStripHash } from '../urlShape';
 
-const AD_TRACKER_DOMAINS = new Set([
-	'doubleclick.net',
-	'googlesyndication.com',
-	'googleadservices.com',
-	'cookielaw.org',
-	'onetrust.com',
-	'btloader.com',
-	'amazon-adsystem.com',
-	'adnxs.com',
-	'pubmatic.com',
-	'rubiconproject.com',
-	'openx.net',
-	'id5-sync.com',
-	'ad.gt',
-]);
+function isAdTrackerDomain(host: string): boolean {
+	switch (host) {
+		case 'doubleclick.net':
+		case 'googlesyndication.com':
+		case 'googleadservices.com':
+		case 'cookielaw.org':
+		case 'onetrust.com':
+		case 'btloader.com':
+		case 'amazon-adsystem.com':
+		case 'adnxs.com':
+		case 'pubmatic.com':
+		case 'rubiconproject.com':
+		case 'openx.net':
+		case 'id5-sync.com':
+		case 'ad.gt':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function toStringArray(arr: readonly unknown[]): string[] {
 	const n = arr.length;
@@ -10502,11 +10507,11 @@ export class VdomWorkerRuntime {
 		const isNonBlockingAdTrackerSheet = (href: string): boolean => {
 			const host = adTrackerHostOf(href);
 			if (!host) return false;
-			if (AD_TRACKER_DOMAINS.has(host)) return true;
+			if (isAdTrackerDomain(host)) return true;
 			const lastDot = host.lastIndexOf('.');
 			if (lastDot <= 0) return false;
 			const prevDot = host.lastIndexOf('.', lastDot - 1);
-			return prevDot !== -1 && AD_TRACKER_DOMAINS.has(host.slice(prevDot + 1));
+			return prevDot !== -1 && isAdTrackerDomain(host.slice(prevDot + 1));
 		};
 		const preloadHints: Array<{
 			el: VirtualElement;

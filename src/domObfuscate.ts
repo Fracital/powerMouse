@@ -414,16 +414,21 @@ export function deobfuscateId(value: string, key: string): string {
 
 // HTML Living Standard 4.13.3: built-in hyphenated SVG/MathML tag names that
 // are never valid custom element names.
-const RESERVED_HYPHEN_TAGS = new Set([
-	'annotation-xml',
-	'color-profile',
-	'font-face',
-	'font-face-src',
-	'font-face-uri',
-	'font-face-format',
-	'font-face-name',
-	'missing-glyph',
-]);
+function isReservedHyphenTag(tag: string): boolean {
+	switch (tag) {
+		case 'annotation-xml':
+		case 'color-profile':
+		case 'font-face':
+		case 'font-face-src':
+		case 'font-face-uri':
+		case 'font-face-format':
+		case 'font-face-name':
+		case 'missing-glyph':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isAsciiLetter(code: number): boolean {
 	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -434,7 +439,7 @@ export function isCustomElementTag(name: string): boolean {
 	if (name.length < 2 || !name.includes('-')) return false;
 	if (!isAsciiLetter(name.charCodeAt(0))) return false;
 	const lower = name.toLowerCase();
-	if (RESERVED_HYPHEN_TAGS.has(lower)) return false;
+	if (isReservedHyphenTag(lower)) return false;
 	for (let i = 1; i < lower.length; i++) {
 		const c = lower.charCodeAt(i);
 		if (!(
@@ -803,23 +808,28 @@ export function deobfuscateClassList(value: string, key: string): string {
 	return out;
 }
 
-const FRAMEWORK_ATTRS = new Set([
-	'jsname',
-	'jscontroller',
-	'jsaction',
-	'jsmodel',
-	'jsdata',
-	'jslog',
-	'jsshadow',
-	'jsslot',
-	'jsowner',
-	'testid',
-	'test-id',
-	'qa-id',
-	'ad-slot',
-	'ad-unit',
-	'ad-client',
-]);
+function isKnownFrameworkAttr(lower: string): boolean {
+	switch (lower) {
+		case 'jsname':
+		case 'jscontroller':
+		case 'jsaction':
+		case 'jsmodel':
+		case 'jsdata':
+		case 'jslog':
+		case 'jsshadow':
+		case 'jsslot':
+		case 'jsowner':
+		case 'testid':
+		case 'test-id':
+		case 'qa-id':
+		case 'ad-slot':
+		case 'ad-unit':
+		case 'ad-client':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isFrameworkAttr(lower: string): boolean {
 	if (lower.length < 3) return false;
@@ -837,7 +847,7 @@ function isFrameworkAttr(lower: string): boolean {
 	) {
 		return false;
 	}
-	if (FRAMEWORK_ATTRS.has(lower)) return true;
+	if (isKnownFrameworkAttr(lower)) return true;
 	return (
 		(c0 === 121 && (lower.startsWith('yt-') || lower.startsWith('ytd-'))) ||
 		(c0 === 116 && lower.startsWith('tp-yt-')) ||
@@ -1144,18 +1154,23 @@ function readCSSComment(input: string, start: number): number {
 	return end < 0 ? input.length : end + 2;
 }
 
-const SELECTOR_PSEUDOS = new Set([
-	'is',
-	'where',
-	'not',
-	'has',
-	'matches',
-	'-webkit-any',
-	'-moz-any',
-	'host',
-	'host-context',
-	'slotted',
-]);
+function isSelectorPseudo(name: string): boolean {
+	switch (name) {
+		case 'is':
+		case 'where':
+		case 'not':
+		case 'has':
+		case 'matches':
+		case '-webkit-any':
+		case '-moz-any':
+		case 'host':
+		case 'host-context':
+		case 'slotted':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function transformAttrSelector(
 	content: string,
@@ -1337,7 +1352,7 @@ function transformSelector(
 				const argEnd = depth === 0 ? k - 1 : k;
 				const inner = selector.slice(nameEnd + 1, argEnd);
 				let nextInner = inner;
-				if (SELECTOR_PSEUDOS.has(pseudoName)) {
+				if (isSelectorPseudo(pseudoName)) {
 					nextInner = transformSelector(inner, key, obfuscate, markerPrefix);
 				} else if (pseudoName === 'part') {
 					nextInner = obfuscate
@@ -1420,16 +1435,21 @@ export function deobfuscateSelector(selector: string, key: string): string {
 	return result;
 }
 
-const NESTED_AT_RULES = new Set([
-	'media',
-	'supports',
-	'document',
-	'-moz-document',
-	'layer',
-	'container',
-	'scope',
-	'starting-style',
-]);
+function isNestedAtRule(name: string): boolean {
+	switch (name) {
+		case 'media':
+		case 'supports':
+		case 'document':
+		case '-moz-document':
+		case 'layer':
+		case 'container':
+		case 'scope':
+		case 'starting-style':
+			return true;
+		default:
+			return false;
+	}
+}
 
 /** Find matching closing brace `}` for the `{` at `openIdx`; returns index after `}`. */
 function findBlockEnd(css: string, openIdx: number): number {
@@ -1507,7 +1527,7 @@ function transformCSS(
 			}
 			const blockEnd = findBlockEnd(css, j);
 			const prelude = css.slice(i, j);
-			if (NESTED_AT_RULES.has(atName)) {
+			if (isNestedAtRule(atName)) {
 				const hasClose = css.charCodeAt(blockEnd - 1) === 125;
 				const body = css.slice(j + 1, blockEnd - (hasClose ? 1 : 0));
 				const transformedPrelude =

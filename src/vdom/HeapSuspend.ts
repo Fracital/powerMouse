@@ -199,19 +199,24 @@ function isErrorSubclassName(name: string): boolean {
 	);
 }
 
-const TYPED_ARRAY_CTORS = new Set([
-	'Int8Array',
-	'Uint8Array',
-	'Uint8ClampedArray',
-	'Int16Array',
-	'Uint16Array',
-	'Int32Array',
-	'Uint32Array',
-	'Float32Array',
-	'Float64Array',
-	'BigInt64Array',
-	'BigUint64Array',
-]);
+function isTypedArrayCtor(name: string): boolean {
+	switch (name) {
+		case 'Int8Array':
+		case 'Uint8Array':
+		case 'Uint8ClampedArray':
+		case 'Int16Array':
+		case 'Uint16Array':
+		case 'Int32Array':
+		case 'Uint32Array':
+		case 'Float32Array':
+		case 'Float64Array':
+		case 'BigInt64Array':
+		case 'BigUint64Array':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
 	return encodeBase64(bytes);
@@ -1249,7 +1254,7 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				const bytes = base64ToBytes(rec.b64);
 				const buf = new RealmArrayBuffer(bytes.byteLength);
 				new RealmUint8Array(buf).set(bytes);
-				const ctorName = TYPED_ARRAY_CTORS.has(rec.ctor)
+				const ctorName = isTypedArrayCtor(rec.ctor)
 					? rec.ctor
 					: 'Uint8Array';
 				const Ctor = (
