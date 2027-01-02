@@ -87,6 +87,12 @@ import {
 	shareRewriter,
 } from '../rewriter';
 import { learnSites, siteAnswers } from '../sites';
+const isCspHttpEquiv = (raw: string | null): boolean =>
+	raw !== null &&
+	raw.length === 23 &&
+	(raw === 'Content-Security-Policy' ||
+		raw === 'content-security-policy' ||
+		raw.toLowerCase() === 'content-security-policy');
 const REFUSED_URI_RE = /^[a-z]+:\/\/([^/:]+\.refused\.invalid)(?:[:/]|$)/;
 import { ownScripts, trustedHTML, trustedScript } from '../trusted';
 import type { ActivationNote, markActivation } from './activation';
@@ -1685,9 +1691,10 @@ export default class DocumentClient extends Client {
 				]) as Iterable<Element>) {
 					if (
 						Reflect.apply(nativeParent, meta, []) !== head ||
-						(
-							Reflect.apply(nativeGetAttribute, meta, ['http-equiv']) ?? ''
-						).toLowerCase() !== 'content-security-policy'
+						!isCspHttpEquiv(
+							Reflect.apply(nativeGetAttribute, meta, ['http-equiv']) as
+								string | null,
+						)
 					)
 						continue;
 					const content = Reflect.apply(nativeGetAttribute, meta, [
@@ -2217,9 +2224,10 @@ export default class DocumentClient extends Client {
 				Reflect.apply(nativeGetAttribute, meta, [
 					`${markerPrefix()}content`,
 				]) === null ||
-				(
-					Reflect.apply(nativeGetAttribute, meta, ['http-equiv']) as string
-				).toLowerCase() !== 'content-security-policy'
+				!isCspHttpEquiv(
+					Reflect.apply(nativeGetAttribute, meta, ['http-equiv']) as
+						string | null,
+				)
 			)
 				continue;
 			const parent = Reflect.apply(nativeParent, meta, []) as Element;
@@ -2276,9 +2284,10 @@ export default class DocumentClient extends Client {
 			const parentName = parent.localName;
 			if (
 				content === null ||
-				(
-					Reflect.apply(nativeGetAttribute, meta, ['http-equiv']) as string
-				).toLowerCase() !== 'content-security-policy' ||
+				!isCspHttpEquiv(
+					Reflect.apply(nativeGetAttribute, meta, ['http-equiv']) as
+						string | null,
+				) ||
 				(parent === root
 					? inHead
 					: parentName === 'head' ||
@@ -2656,8 +2665,7 @@ export default class DocumentClient extends Client {
 		)) {
 			if (
 				!(meta.compareDocumentPosition(placed) & 4) ||
-				meta.getAttribute('http-equiv')!.toLowerCase() !==
-					'content-security-policy'
+				!isCspHttpEquiv(meta.getAttribute('http-equiv'))
 			)
 				continue;
 			for (const policy of parsePolicies(

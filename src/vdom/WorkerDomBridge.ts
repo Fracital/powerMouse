@@ -3738,6 +3738,9 @@ function hasNoLineTerminator(s: string, start: number, end: number): boolean {
 	return true;
 }
 
+const XPATH_CONTAINS_RE = /^contains\(\s*([^,]+?)\s*,\s*(['"][^'"]*['"])\s*\)$/;
+const XPATH_EQ_RE = /^(@?[A-Za-z0-9_.:-]+|\.|text\(\))\s*=\s*(.+)$/;
+
 function matchXPathPredicate(
 	node: VirtualNode,
 	pred: string,
@@ -3762,7 +3765,7 @@ function matchXPathPredicate(
 	}
 	const containsMatch =
 		trimmed.startsWith('contains(') && trimmed.endsWith(')')
-			? /^contains\(\s*([^,]+?)\s*,\s*(['"][^'"]*['"])\s*\)$/.exec(trimmed)
+			? XPATH_CONTAINS_RE.exec(trimmed)
 			: null;
 	if (containsMatch) {
 		const lhs = containsMatch[1].trim();
@@ -3776,7 +3779,8 @@ function matchXPathPredicate(
 			return (node.textContent ?? '').includes(needle);
 		}
 	}
-	const eqMatch = /^(@?[A-Za-z0-9_.:-]+|\.|text\(\))\s*=\s*(.+)$/.exec(trimmed);
+	const eqMatch =
+		trimmed.indexOf('=') !== -1 ? XPATH_EQ_RE.exec(trimmed) : null;
 	if (eqMatch) {
 		const lhs = eqMatch[1].trim();
 		const rhs = unquoteXPathLiteral(eqMatch[2]);
