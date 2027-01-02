@@ -209,20 +209,18 @@ export async function documentShell(
 		url: doc.url,
 		top: doc.top,
 		tokens: {},
-		...(doc.contentType ? { contentType: doc.contentType } : {}),
 		access: deps.access,
-		...(store && doc.navigationClient
-			? {
-					store: {
-						token: await documentToken(
-							`store:${doc.directory}`,
-							doc.navigationClient,
-						),
-						changes: `${EXTENSION_CHANGES}${new URL(self.registration.scope).pathname}`,
-					},
-				}
-			: {}),
 	};
+	if (doc.contentType) payload.contentType = doc.contentType;
+	if (store && doc.navigationClient) {
+		payload.store = {
+			token: await documentToken(
+				`store:${doc.directory}`,
+				doc.navigationClient,
+			),
+			changes: `${EXTENSION_CHANGES}${new URL(self.registration.scope).pathname}`,
+		};
+	}
 	const routes: string[] = [];
 	const own = extensionOfURL(doc.url);
 	if (own) {
@@ -268,14 +266,15 @@ export async function documentShell(
 				const css = await stylesheets(registry, loaded, entry, doc, deps);
 				const js = entry.js.length > 0;
 				if (!js && !css) continue;
-				entries.push({
+				const shipped: ShippedEntry = {
 					key: entry.key,
 					runAt: entry.runAt,
 					world: entry.world,
 					js,
 					css,
-					...(entry.local && entry.allFrames ? { local: entry.local } : {}),
-				});
+				};
+				if (entry.local && entry.allFrames) shipped.local = entry.local;
+				entries.push(shipped);
 				if (js) routes.push(entryRoute(doc.directory, loaded, entry));
 			}
 			// an extension that may inject into the document (scripting,
@@ -289,11 +288,12 @@ export async function documentShell(
 					doc.url,
 					registry.tabOfClient(doc.client ?? undefined),
 				);
-			content.push({
+			const shippedExt: ShippedExtension = {
 				...registry.shipped(loaded),
 				entries,
-				...(blocked ? { blocked: true } : {}),
-			});
+			};
+			if (blocked) shippedExt.blocked = true;
+			content.push(shippedExt);
 			if (doc.client)
 				payload.tokens[loaded.record.id] = await documentToken(
 					loaded.record.id,
