@@ -23,7 +23,7 @@ import {
 	type ShippedExtension,
 } from '../../extensions/types';
 import { EXTENSION_CHANGES } from '../../transport/messages';
-import { fastCanonicalOrigin } from '../../urlShape';
+import { fastCanonicalOrigin, fastPathnameOf } from '../../urlShape';
 import type { ExtensionRegistry, Loaded, ScriptEntry } from './registry';
 import { extensionState, scriptCache } from './store';
 import { isStoreURL } from './webstore';
@@ -233,7 +233,7 @@ export async function documentShell(
 				`store:${doc.directory}`,
 				doc.navigationClient,
 			),
-			changes: `${EXTENSION_CHANGES}${new URL(self.registration.scope).pathname}`,
+			changes: `${EXTENSION_CHANGES}${fastPathnameOf(self.registration.scope) ?? new URL(self.registration.scope).pathname}`,
 		};
 	}
 	const routes: string[] = [];
@@ -241,7 +241,9 @@ export async function documentShell(
 	if (own) {
 		const loaded = registry.get(own);
 		if (!loaded?.record.enabled) return null;
-		const path = stripLeadingSlashes(new URL(doc.url).pathname);
+		const path = stripLeadingSlashes(
+			fastPathnameOf(doc.url) ?? new URL(doc.url).pathname,
+		);
 		payload.page = {
 			...registry.shipped(loaded),
 			kind: pageKind(loaded, path),
@@ -605,8 +607,16 @@ async function worldModuleResponse(
 	const [, id, generation, file] = parts;
 	if (!origin) return new Response(null, NOT_FOUND_INIT);
 	// kept per origin: what one origin was answered is no other's
-	const at = new URL(request.url);
-	const key = `${at.origin}${at.pathname}?o=${encodeURIComponent(origin)}`;
+	const reqOrigin = fastCanonicalOrigin(request.url);
+	const reqPath = fastPathnameOf(request.url);
+	let originAndPath: string;
+	if (reqOrigin !== null && reqPath !== null) {
+		originAndPath = reqOrigin + reqPath;
+	} else {
+		const at = new URL(request.url);
+		originAndPath = `${at.origin}${at.pathname}`;
+	}
+	const key = `${originAndPath}?o=${encodeURIComponent(origin)}`;
 	const cache = await caches.open(scriptCache(id));
 	const kept = await cache.match(key);
 	if (kept) return kept;
