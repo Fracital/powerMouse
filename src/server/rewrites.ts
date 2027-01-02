@@ -11542,6 +11542,8 @@ function registerServiceWorkerScripts(router: Router, rewriter: Rewriter) {
 	router.routes.set(
 		/^\/swimport:([A-Za-z0-9_-]+)\//,
 		async (request, path, context) => {
+			if (rewriter.config.serviceWorkers === false)
+				return new Response(null, { status: 404 });
 			const version = path.slice(10, path.indexOf('/', 10));
 			const clientId = context?.requestClientId ?? context?.clientId;
 			const client =

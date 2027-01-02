@@ -40,7 +40,7 @@ export function preserveValue(url: string, value: string) {
 		return url;
 	const hashi = url.indexOf('#');
 	if (hashi !== -1) {
-		if (!url.slice(hashi).startsWith('#url(')) return url;
+		if (!url.startsWith('#url(', hashi)) return url;
 		url = url.slice(0, hashi);
 	}
 

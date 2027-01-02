@@ -287,7 +287,7 @@ export function unwrapRoute(
 		const directories = id ? [`${scope}${id}/`, scope] : [scope];
 		let next: URL | null = null;
 		for (const directory of directories) {
-			if (href.slice(directory.length).startsWith('inline:')) break;
+			if (href.startsWith('inline:', directory.length)) break;
 			try {
 				const parsed = parseRoutedURL(href, codec, directory).url.url;
 				if (ROUTE_PROTOCOLS.includes(parsed.protocol)) {
