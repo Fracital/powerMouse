@@ -22072,6 +22072,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4088_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4088_4088;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><header><h1 id=\"h4088\">title</h1><template shadowrootmode=\"open\"><slot name=\"s4088\"></slot></template></header></article>",
+			"<b data-m4088=\"&#xD83D;&#xDE12;&#xF000;&amp;&lt;&gt;&quot;&apos;\" data-n4088=\"\u{04e0}\u{2a70}\u{1f47b}\"></b>",
+			"<form method=\"dialog\"><button formnovalidate value=\"ok4088\">ok</button></form>",
+			"<svg><defs><clipPath id=\"c4088\"><circle cx=\"8\" cy=\"8\" r=\"8\"/></clipPath></defs></svg>",
+			"<script>const r4088=\"</script><textarea></textarea>\";</script><style>b{content:\"</style>\"}</style>",
+			"<details><summary>sum4088</summary><div>body</div></details><title>t4088</title>",
+			"<button formnovalidate value=\"open&#x4088",
+			"</summary",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
