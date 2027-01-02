@@ -283,6 +283,15 @@ const RE_CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi;
 const RE_CSS_IMPORT =
 	/@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)|"([^"]*)"|'([^']*)')([^;]*);/gi;
 
+const HAS_OWN = Object.prototype.hasOwnProperty;
+
+function hasOwnKey(obj: Record<string, unknown>): boolean {
+	for (const k in obj) {
+		if (HAS_OWN.call(obj, k)) return true;
+	}
+	return false;
+}
+
 function normalizeScriptType(raw: string | null): string {
 	if (!raw) return '';
 	if (raw === 'module' || raw === 'text/javascript') return raw;
@@ -2590,7 +2599,7 @@ class DirectLoaderImpl implements DirectLoader {
 				}
 				const entry = await this.fetchRaw(resolvedUrl, {
 					method,
-					headers: Object.keys(headers).length > 0 ? headers : undefined,
+					headers: hasOwnKey(headers) ? headers : undefined,
 					body: init?.body,
 					referrer: currentUrl,
 					signal: ac.signal,
@@ -2612,7 +2621,7 @@ class DirectLoaderImpl implements DirectLoader {
 					: {};
 				const entry = await this.fetchRaw(resolvedUrl, {
 					method,
-					headers: Object.keys(headers).length > 0 ? headers : undefined,
+					headers: hasOwnKey(headers) ? headers : undefined,
 					body: init?.body as BodyInit | undefined,
 					referrer: currentUrl,
 					signal: ac.signal,

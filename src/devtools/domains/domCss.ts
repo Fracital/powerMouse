@@ -9,6 +9,15 @@ import {
 	type CDPDomainModule,
 } from '../CDPBridge';
 
+const HAS_OWN = Object.prototype.hasOwnProperty;
+
+function hasOwnKey(obj: Record<string, unknown>): boolean {
+	for (const k in obj) {
+		if (HAS_OWN.call(obj, k)) return true;
+	}
+	return false;
+}
+
 export interface VirtualNodeAdapter {
 	nodeId?: number;
 	nodeType: number;
@@ -1016,7 +1025,7 @@ export function registerDomCssDomains(
 						},
 						matchingSelectors: [0],
 					}));
-					const hasAncInline = Object.keys(ancInline).length > 0;
+					const hasAncInline = hasOwnKey(ancInline);
 					if (hasAncInline || ancMatched.length > 0) {
 						inherited.push(
 							hasAncInline
