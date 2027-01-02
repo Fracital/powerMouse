@@ -166,12 +166,13 @@ function ccSize(cc: CC) {
 	}
 	return n;
 }
-function ccRanges(cc: CC) {
+function ccRanges(cc: CC, limit = 256) {
 	const out: number[] = [];
-	for (let r = 0; r < 256; r++)
+	const last = limit - 1;
+	for (let r = 0; r < limit; r++)
 		if (cc[r]) {
 			const lo = r;
-			while (r < 255 && cc[r + 1]) r++;
+			while (r < last && cc[r + 1]) r++;
 			out.push(lo, r);
 		}
 	return out;
@@ -1981,29 +1982,68 @@ const hex2 = (r: number) =>
 function litChar(r: number) {
 	if (isAlnum(r)) return String.fromCharCode(r);
 	if (r >= 0x20 && r < 0x7f) {
-		const ch = String.fromCharCode(r);
-		return '\\^$.|?*+()[]{}/'.includes(ch) ? '\\' + ch : ch;
+		switch (r) {
+			case 92: // \
+			case 94: // ^
+			case 36: // $
+			case 46: // .
+			case 124: // |
+			case 63: // ?
+			case 42: // *
+			case 43: // +
+			case 40: // (
+			case 41: // )
+			case 91: // [
+			case 93: // ]
+			case 123: // {
+			case 125: // }
+			case 47: // /
+				return '\\' + String.fromCharCode(r);
+			default:
+				return String.fromCharCode(r);
+		}
 	}
 	return hex2(r);
 }
 function classChar(r: number) {
 	if (isAlnum(r)) return String.fromCharCode(r);
 	if (r >= 0x20 && r < 0x7f) {
-		const ch = String.fromCharCode(r);
-		return '\\]^-['.includes(ch) ? '\\' + ch : ch;
+		switch (r) {
+			case 92: // \
+			case 93: // ]
+			case 94: // ^
+			case 45: // -
+			case 91: // [
+				return '\\' + String.fromCharCode(r);
+			default:
+				return String.fromCharCode(r);
+		}
 	}
 	return hex2(r);
 }
+const invScratch = new Uint8Array(128);
 function classSource(cc: CC): string {
 	// the input is ASCII: what a class holds above 0x7F never matters
-	const ascii = cc.slice(0, 128);
 	let n = 0;
-	for (let r = 0; r < 128; r++) n += ascii[r];
+	for (let r = 0; r < 128; r += 8) {
+		n +=
+			cc[r] +
+			cc[r + 1] +
+			cc[r + 2] +
+			cc[r + 3] +
+			cc[r + 4] +
+			cc[r + 5] +
+			cc[r + 6] +
+			cc[r + 7];
+	}
 	if (n === 128) return '[^]';
 	if (n === 0) return '[]';
+	if (n === 1) {
+		for (let r = 0; r < 128; r++) if (cc[r]) return litChar(r);
+	}
 	const body = (set: Uint8Array) => {
 		let s = '';
-		const r = ccRanges(set);
+		const r = ccRanges(set, 128);
 		for (let i = 0; i < r.length; i += 2)
 			s +=
 				r[i] === r[i + 1]
@@ -2013,10 +2053,9 @@ function classSource(cc: CC): string {
 						classChar(r[i + 1]);
 		return s;
 	};
-	const inv = ascii.map((b) => b ^ 1);
-	const pos = body(ascii);
-	const neg = body(inv);
-	if (n === 1) return litChar(ascii.indexOf(1));
+	for (let r = 0; r < 128; r++) invScratch[r] = cc[r] ^ 1;
+	const pos = body(cc);
+	const neg = body(invScratch);
 	return neg.length + 1 < pos.length ? `[^${neg}]` : `[${pos}]`;
 }
 

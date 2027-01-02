@@ -84,8 +84,19 @@ function siteName(key: string): string {
 	return `site-${name.slice(0, 180)}${a.toString(36)}z${b.toString(36)}`;
 }
 
+function isCleanAbs(path: string): boolean {
+	const len = path.length;
+	if (len === 0 || path.charCodeAt(0) !== 47) return false;
+	if (len === 1) return true;
+	if (path.charCodeAt(len - 1) === 47) return false;
+	if (path.indexOf('//') !== -1) return false;
+	if (path.indexOf('/.') !== -1) return false;
+	return true;
+}
+
 /** `path` resolved against `base` (absolute) as Blink resolves it, `..` stopping at the root */
 function resolvePath(base: string, path: string): string {
+	if (isCleanAbs(path)) return path;
 	const parts: string[] = [];
 	const pushFrom = (s: string) => {
 		const len = s.length;
