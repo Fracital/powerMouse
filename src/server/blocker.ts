@@ -1192,18 +1192,19 @@ export class Blocker implements BlockerLike {
 				this.#scripts.set(key, script);
 			}
 		}
-		return {
+		const out: AdblockPage = {
 			hide: resources.hide_selectors,
 			procedural: resources.procedural_actions,
 			exceptions: resources.exceptions,
 			script,
 			generichide: resources.generichide,
-			...(this.#init.mode === 'replace' && {
-				mode: 'replace' as const,
-				maxSlots: this.#init.maxSlots ?? 4,
-				...(this.#init.lazyMount ? { lazyMount: true } : {}),
-			}),
 		};
+		if (this.#init.mode === 'replace') {
+			out.mode = 'replace';
+			out.maxSlots = this.#init.maxSlots ?? 4;
+			if (this.#init.lazyMount) out.lazyMount = true;
+		}
+		return out;
 	}
 	/** whether built-in display-ad SDK shims are active for this blocker */
 	get sdkShimsEnabled(): boolean {
@@ -1215,13 +1216,13 @@ export class Blocker implements BlockerLike {
 		maxSlots: number;
 		lazyMount?: boolean;
 	} | null {
-		return this.#init.mode === 'replace'
-			? {
-					mode: 'replace',
-					maxSlots: this.#init.maxSlots ?? 4,
-					...(this.#init.lazyMount ? { lazyMount: true } : {}),
-				}
-			: null;
+		if (this.#init.mode !== 'replace') return null;
+		const opts: { mode: 'replace'; maxSlots: number; lazyMount?: boolean } = {
+			mode: 'replace',
+			maxSlots: this.#init.maxSlots ?? 4,
+		};
+		if (this.#init.lazyMount) opts.lazyMount = true;
+		return opts;
 	}
 	/** the crate's cosmetic resources for a document at `url`, memoized per hostname */
 	#cosmeticCache = new Map<string, CosmeticResources | null>();
