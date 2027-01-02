@@ -303,7 +303,45 @@ function parseDeclarations(cssText: string): Record<string, string> {
 }
 
 const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
-const CSS_IMPORTANT_END_RE = /\s*!important\s*$/i;
+
+function isCssWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function importantEndIndex(s: string): number {
+	let end = s.length;
+	while (end > 0 && isCssWs(s.charCodeAt(end - 1))) end--;
+	if (end < 10) return -1;
+	const start = end - 10;
+	if (
+		s.charCodeAt(start) !== 33 ||
+		(s.charCodeAt(start + 1) | 32) !== 105 ||
+		(s.charCodeAt(start + 2) | 32) !== 109 ||
+		(s.charCodeAt(start + 3) | 32) !== 112 ||
+		(s.charCodeAt(start + 4) | 32) !== 111 ||
+		(s.charCodeAt(start + 5) | 32) !== 114 ||
+		(s.charCodeAt(start + 6) | 32) !== 116 ||
+		(s.charCodeAt(start + 7) | 32) !== 97 ||
+		(s.charCodeAt(start + 8) | 32) !== 110 ||
+		(s.charCodeAt(start + 9) | 32) !== 116
+	)
+		return -1;
+	let trimEnd = start;
+	while (trimEnd > 0 && isCssWs(s.charCodeAt(trimEnd - 1))) trimEnd--;
+	return trimEnd;
+}
 
 function parseStyleSheetRules(
 	styleSheetId: string,
@@ -371,29 +409,46 @@ function hasClassToken(classAttr: string, token: string): boolean {
 	return false;
 }
 
-const COMPOUND_TAG_PREFIX_RE = /^[a-zA-Z0-9_-]+/;
 const COMPOUND_TOKEN_RE =
 	/([#.])([a-zA-Z0-9_-]+)|\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
 
+function compoundTagPrefixEnd(sel: string): number {
+	const len = sel.length;
+	let i = 0;
+	while (i < len) {
+		const c = sel.charCodeAt(i);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 45
+		)
+			i++;
+		else break;
+	}
+	return i;
+}
+
 function matchesCompound(node: VirtualNodeAdapter, compound: string): boolean {
 	let rest = compound;
-	const tagMatch = COMPOUND_TAG_PREFIX_RE.exec(rest);
-	if (tagMatch) {
-		const rawExpected = tagMatch[0];
+	const tagLen = compoundTagPrefixEnd(rest);
+	if (tagLen > 0) {
+		const rawExpected = rest.slice(0, tagLen);
 		const rawActual = node.localName ?? node.nodeName;
-		if (rawActual.length !== rawExpected.length) return false;
+		if (rawActual.length !== tagLen) return false;
 		if (
 			rawActual !== rawExpected &&
 			rawActual.toLowerCase() !== rawExpected.toLowerCase()
 		) {
 			return false;
 		}
-		rest = rest.slice(rawExpected.length);
+		rest = rest.slice(tagLen);
 	}
-	if (!rest) return Boolean(tagMatch);
+	if (!rest) return tagLen > 0;
 	COMPOUND_TOKEN_RE.lastIndex = 0;
 	let match: RegExpExecArray | null;
-	let matchedAny = Boolean(tagMatch);
+	let matchedAny = tagLen > 0;
 	while ((match = COMPOUND_TOKEN_RE.exec(rest)) !== null) {
 		matchedAny = true;
 		if (match[1] === '#') {
@@ -420,11 +475,9 @@ function toCDPStyle(
 	for (const name in styleMap) {
 		if (!Object.prototype.hasOwnProperty.call(styleMap, name)) continue;
 		const rawVal = styleMap[name];
-		const hasBang = rawVal.includes('!');
-		const important = hasBang && CSS_IMPORTANT_END_RE.test(rawVal);
-		const value = important
-			? rawVal.replace(CSS_IMPORTANT_END_RE, '').trim()
-			: rawVal.trim();
+		const impEnd = rawVal.includes('!') ? importantEndIndex(rawVal) : -1;
+		const important = impEnd !== -1;
+		const value = important ? rawVal.slice(0, impEnd).trim() : rawVal.trim();
 		const text = important
 			? `${name}: ${value} !important;`
 			: `${name}: ${value};`;

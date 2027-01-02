@@ -111,7 +111,32 @@ const isNumericSearch = (search: string): boolean => {
 	}
 	return true;
 };
-const MEDIA_MIME_RE = /^(?:image|audio|video)\//i;
+function isMediaMime(mime: string): boolean {
+	if (mime.length < 6 || mime.charCodeAt(5) !== 47) return false;
+	const c0 = mime.charCodeAt(0) | 32;
+	if (c0 === 105)
+		return (
+			(mime.charCodeAt(1) | 32) === 109 &&
+			(mime.charCodeAt(2) | 32) === 97 &&
+			(mime.charCodeAt(3) | 32) === 103 &&
+			(mime.charCodeAt(4) | 32) === 101
+		);
+	if (c0 === 97)
+		return (
+			(mime.charCodeAt(1) | 32) === 117 &&
+			(mime.charCodeAt(2) | 32) === 100 &&
+			(mime.charCodeAt(3) | 32) === 105 &&
+			(mime.charCodeAt(4) | 32) === 111
+		);
+	if (c0 === 118)
+		return (
+			(mime.charCodeAt(1) | 32) === 105 &&
+			(mime.charCodeAt(2) | 32) === 100 &&
+			(mime.charCodeAt(3) | 32) === 101 &&
+			(mime.charCodeAt(4) | 32) === 111
+		);
+	return false;
+}
 const ONCE: AddEventListenerOptions = { once: true };
 const ignore = () => {};
 const returnFalse = () => false;
@@ -1051,7 +1076,7 @@ export async function answerOf(
 	headers.delete(CALLED_RESOURCE_HEADER);
 	if (
 		event.request.method === 'GET' &&
-		MEDIA_MIME_RE.test(headers.get('content-type') ?? '')
+		isMediaMime(headers.get('content-type') ?? '')
 	) {
 		const routed = resourceRoute(event.request.url, url);
 		if (routed) headers.set(CALLED_RESOURCE_HEADER, routed);
