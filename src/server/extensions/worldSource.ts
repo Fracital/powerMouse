@@ -894,15 +894,29 @@ export function worldModule(source: string, url: string): string {
 		}
 	}
 	const body = applyEdits(source, edits);
+	const quoteJsonString = (s: string): string => {
+		for (let i = 0; i < s.length; i++) {
+			const c = s.charCodeAt(i);
+			if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+				return JSON.stringify(s);
+		}
+		return `"${s}"`;
+	};
 	let getters = '';
 	for (const [exported, local] of exports) {
 		if (getters) getters += ', ';
-		getters += `${JSON.stringify(exported)}: () => ${local}`;
+		getters += `${quoteJsonString(exported)}: () => ${local}`;
 	}
 	const head = `$world$export({ ${getters} }); yield;`;
 	const run = `return async function* () { 'use strict'; ${head}\n${body}\n};`;
 	const fn = bindings.length
 		? `(function (${MODULE_PARAMETERS}) { with ($world$scope) { ${run} } })`
 		: `(function (${MODULE_PARAMETERS}) { ${run} })`;
-	return `({ i: ${JSON.stringify(specifiers)}, b: ${JSON.stringify(bindings)}, r: ${JSON.stringify(reexports)}, f: ${fn} })\n//# sourceURL=${formatSourceURL(url)}`;
+	let specs = '[';
+	for (let i = 0; i < specifiers.length; i++) {
+		if (i > 0) specs += ',';
+		specs += quoteJsonString(specifiers[i]);
+	}
+	specs += ']';
+	return `({ i: ${specs}, b: ${JSON.stringify(bindings)}, r: ${JSON.stringify(reexports)}, f: ${fn} })\n//# sourceURL=${formatSourceURL(url)}`;
 }

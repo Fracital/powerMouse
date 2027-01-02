@@ -387,6 +387,15 @@ export const isolatedSource = (source: string) =>
  * function is handed the realm's own indirect eval after it, which runs a
  * file's code as global code and answers its completion value (fileBody)
  */
+function quoteJsonString(s: string): string {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+			return JSON.stringify(s);
+	}
+	return `"${s}"`;
+}
+
 export function definition(
 	id: string,
 	key: string,
@@ -402,7 +411,7 @@ export function definition(
 			: result
 				? 'chrome,browser,$result,$eval'
 				: 'chrome,browser';
-	return `self.${RUNTIME_GLOBAL}?.define(${JSON.stringify(id)},${JSON.stringify(key)},function(${parameters}){\n${body}\n});`;
+	return `self.${RUNTIME_GLOBAL}?.define(${quoteJsonString(id)},${quoteJsonString(key)},function(${parameters}){\n${body}\n});`;
 }
 
 /**
@@ -418,7 +427,7 @@ export const worldDefinition = (
 	source: string,
 	url: string,
 ): string =>
-	`self.${RUNTIME_GLOBAL}?.define(${JSON.stringify(id)},${JSON.stringify(key)},${JSON.stringify(worldScript(source))},${JSON.stringify(url)});`;
+	`self.${RUNTIME_GLOBAL}?.define(${quoteJsonString(id)},${quoteJsonString(key)},${JSON.stringify(worldScript(source))},${quoteJsonString(url)});`;
 
 /**
  * The query of an ISOLATED script's route that asks for it as a function

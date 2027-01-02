@@ -134,7 +134,11 @@ export async function readPackage(
 	const all = new Map<string, Found>();
 	try {
 		for (const entry of readZip(parts.zip)) {
-			if (entry.name.endsWith('/') || entry.name.endsWith('\\')) continue;
+			const entryLen = entry.name.length;
+			if (entryLen > 0) {
+				const last = entry.name.charCodeAt(entryLen - 1);
+				if (last === 47 || last === 92) continue;
+			}
 			const name = cleanPath(entry.name);
 			if (!name || name === '__MACOSX' || name.startsWith('__MACOSX/'))
 				continue;

@@ -169,7 +169,22 @@ export async function serviceWorkerDocument(loaded: Loaded): Promise<string> {
 				})
 				.filter(Boolean);
 	// the imports it loaded, which the runtime's importScripts skips
-	const imported = escapeAttribute(JSON.stringify(imports));
+	let importsJson = '[';
+	for (let i = 0; i < imports.length; i++) {
+		if (i > 0) importsJson += ',';
+		const item = imports[i];
+		let plain = true;
+		for (let j = 0; j < item.length; j++) {
+			const c = item.charCodeAt(j);
+			if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff)) {
+				plain = false;
+				break;
+			}
+		}
+		importsJson += plain ? `"${item}"` : JSON.stringify(item);
+	}
+	importsJson += ']';
+	const imported = escapeAttribute(importsJson);
 	let scripts = '';
 	for (let i = 0; i < imports.length; i++) {
 		scripts += `<script src="/${escapeAttribute(imports[i])}"></script>`;
