@@ -33,7 +33,6 @@ const ROOT_TAG_RE =
 	/<\?[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<([^\s/>=?!][^>\s/]*)(\s[^>]*?)?(\/?)>/g;
 const QUOTED_ATTR_RE = /"[^"]*"|'[^']*'/g;
 const NON_ASCII_RE = /[^\0-\x7f]/;
-const NON_ASCII_GLOBAL_RE = /[^\0-\x7f]/gu;
 const NONCE_STRIP_RE = /[^\w+/=-]/g;
 const XHTML_NS = ' xmlns="http://www.w3.org/1999/xhtml"';
 
@@ -117,12 +116,20 @@ export function modifyXML(
 	// a legacy encoding's shell is ASCII (encodeShell): what is not ASCII in
 	// the root's attribute values is a character reference, the same value
 	if (!isUnicode(encoding) && NON_ASCII_RE.test(root))
-		root = root.replace(QUOTED_ATTR_RE, (value) =>
-			value.replace(
-				NON_ASCII_GLOBAL_RE,
-				(char) => `&#x${char.codePointAt(0)!.toString(16)};`,
-			),
-		);
+		root = root.replace(QUOTED_ATTR_RE, (value) => {
+			const vLen = value.length;
+			let out = '';
+			let last = 0;
+			for (let i = 0; i < vLen; i++) {
+				if (value.charCodeAt(i) > 0x7f) {
+					const cp = value.codePointAt(i)!;
+					out += `${value.slice(last, i)}&#x${cp.toString(16)};`;
+					if (cp > 0xffff) i++;
+					last = i + 1;
+				}
+			}
+			return last === 0 ? value : out + value.slice(last);
+		});
 	const names = helperNames(config);
 	const clientKey = JSON.stringify(names.client);
 	const inject = `if (!(${clientKey} in globalThis) && typeof globalThis.createClient !== 'function') {

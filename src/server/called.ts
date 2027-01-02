@@ -585,7 +585,16 @@ const callPageHTML = (
 				}
 			}
 			if (referrer) metas += '<meta name="referrer" content="' + quote(referrer) + '">';
-			if (metas) markup = markup.replace(/<head>(<meta charset="utf-8" \\/>)?/i, (head) => head + metas);
+			if (metas) {
+				const h = markup.indexOf('<head>');
+				if (h !== -1) {
+					const m = '<meta charset="utf-8" />';
+					const at = h + 6 + (markup.startsWith(m, h + 6) ? m.length : 0);
+					markup = markup.slice(0, at) + metas + markup.slice(at);
+				} else {
+					markup = markup.replace(/<head>(<meta charset="utf-8" \\/>)?/i, (head) => head + metas);
+				}
+			}
 			release();
 			Object.defineProperty(window, ${JSON.stringify(CALLED_KEY)}, { value: { port, session: write.session, policy: referrer || ''${at === null ? '' : ', page: here'} }, configurable: true });
 			Object.defineProperty(window, ${JSON.stringify(WORKER_BASE)}, { value: write.url, configurable: true });

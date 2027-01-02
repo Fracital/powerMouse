@@ -48,34 +48,6 @@ const isWsAt = (str: string, i: number): boolean => {
 };
 const META_CSP_HINT_RE = /content-security-policy/i;
 const BODY_TAG_RE = /<body[\s>]/i;
-const ENTITY_RE = /&(#x[0-9a-f]+|#\d+|quot|amp|apos|lt|gt);/gi;
-function decodeNamedEntity(ref: string): string {
-	switch (ref) {
-		case 'quot':
-			return '"';
-		case 'amp':
-			return '&';
-		case 'apos':
-			return "'";
-		case 'lt':
-			return '<';
-		case 'gt':
-			return '>';
-		default:
-			switch (ref.toLowerCase()) {
-				case 'quot':
-					return '"';
-				case 'amp':
-					return '&';
-				case 'apos':
-					return "'";
-				case 'lt':
-					return '<';
-				default:
-					return '>';
-			}
-	}
-}
 const ignore = () => {};
 const FRAME_DIRECTIVES = ['form-action', 'frame-src'];
 const FORM_DIRECTIVES = ['form-action'];
@@ -560,39 +532,94 @@ export function metaPolicies(markup: string): Policy[] {
 
 /** the character references an attribute value of a policy may hold */
 function decodeEntities(value: string): string {
-	if (!value.includes('&') || !value.includes(';')) return value;
-	return value.replace(ENTITY_RE, (_, ref: string) => {
-		if (ref.charCodeAt(0) === 35) {
-			const c1 = ref.charCodeAt(1);
-			let cp = 0;
-			let i = 1;
-			if (c1 === 120 || c1 === 88) {
-				i = 2;
-				if (i >= ref.length) return '\uFFFD';
-				for (; i < ref.length; i++) {
-					const c = ref.charCodeAt(i);
-					let d: number;
-					if (c >= 48 && c <= 57) d = c - 48;
-					else if ((c | 32) >= 97 && (c | 32) <= 102) d = (c | 32) - 87;
-					else return '\uFFFD';
-					cp = cp * 16 + d;
-					if (cp > 0x10ffff) return '\uFFFD';
+	let amp = value.indexOf('&');
+	if (amp === -1) return value;
+	let out = '';
+	let last = 0;
+	while (amp !== -1) {
+		const semi = value.indexOf(';', amp + 1);
+		if (semi === -1) break;
+		const rStart = amp + 1;
+		const rLen = semi - rStart;
+		let rep: string | null = null;
+		if (rLen >= 2) {
+			const c0 = value.charCodeAt(rStart);
+			if (c0 === 35) {
+				let cp = 0;
+				let i = rStart + 1;
+				const c1 = value.charCodeAt(i);
+				let valid = true;
+				let overflow = false;
+				if (c1 === 120 || c1 === 88) {
+					i++;
+					if (i >= semi) valid = false;
+					for (; valid && i < semi; i++) {
+						const c = value.charCodeAt(i);
+						let d: number;
+						if (c >= 48 && c <= 57) d = c - 48;
+						else if ((c | 32) >= 97 && (c | 32) <= 102) d = (c | 32) - 87;
+						else {
+							valid = false;
+							break;
+						}
+						if (!overflow) {
+							cp = cp * 16 + d;
+							if (cp > 0x10ffff) overflow = true;
+						}
+					}
+				} else {
+					for (; i < semi; i++) {
+						const c = value.charCodeAt(i);
+						if (c < 48 || c > 57) {
+							valid = false;
+							break;
+						}
+						if (!overflow) {
+							cp = cp * 10 + (c - 48);
+							if (cp > 0x10ffff) overflow = true;
+						}
+					}
 				}
-			} else {
-				if (i >= ref.length) return '\uFFFD';
-				for (; i < ref.length; i++) {
-					const c = ref.charCodeAt(i);
-					if (c < 48 || c > 57) return '\uFFFD';
-					cp = cp * 10 + (c - 48);
-					if (cp > 0x10ffff) return '\uFFFD';
+				if (valid) {
+					rep =
+						!overflow &&
+						cp > 0 &&
+						cp <= 0x10ffff &&
+						(cp < 0xd800 || cp > 0xdfff)
+							? String.fromCodePoint(cp)
+							: '\uFFFD';
 				}
+			} else if (rLen === 2) {
+				const l0 = c0 | 32;
+				const l1 = value.charCodeAt(rStart + 1) | 32;
+				if (l0 === 108 && l1 === 116) rep = '<';
+				else if (l0 === 103 && l1 === 116) rep = '>';
+			} else if (rLen === 3) {
+				if (
+					(c0 | 32) === 97 &&
+					(value.charCodeAt(rStart + 1) | 32) === 109 &&
+					(value.charCodeAt(rStart + 2) | 32) === 112
+				) {
+					rep = '&';
+				}
+			} else if (rLen === 4) {
+				const l0 = c0 | 32;
+				const l1 = value.charCodeAt(rStart + 1) | 32;
+				const l2 = value.charCodeAt(rStart + 2) | 32;
+				const l3 = value.charCodeAt(rStart + 3) | 32;
+				if (l0 === 113 && l1 === 117 && l2 === 111 && l3 === 116) rep = '"';
+				else if (l0 === 97 && l1 === 112 && l2 === 111 && l3 === 115) rep = "'";
 			}
-			return cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
-				? String.fromCodePoint(cp)
-				: '\uFFFD';
 		}
-		return decodeNamedEntity(ref);
-	});
+		if (rep !== null) {
+			out += value.slice(last, amp) + rep;
+			last = semi + 1;
+			amp = value.indexOf('&', last);
+		} else {
+			amp = value.indexOf('&', amp + 1);
+		}
+	}
+	return last === 0 ? value : out + value.slice(last);
 }
 
 declare const clients: Clients | undefined;

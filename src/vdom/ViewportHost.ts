@@ -1375,7 +1375,6 @@ interface ParsedHoistedFontFace {
 	descriptors: FontFaceDescriptors;
 }
 
-const CSS_FONT_ESC_RE = /\\(["'\\])/g;
 
 function unquoteCssFontName(raw: string): string {
 	const trimmed = raw.trim();
@@ -1387,9 +1386,22 @@ function unquoteCssFontName(raw: string): string {
 			trimmed.charCodeAt(len - 1) === first
 		) {
 			const inner = trimmed.slice(1, -1);
-			return inner.includes('\\')
-				? inner.replace(CSS_FONT_ESC_RE, '$1')
-				: inner;
+			let bs = inner.indexOf('\\');
+			if (bs === -1) return inner;
+			const iLen = inner.length;
+			let out = '';
+			let last = 0;
+			while (bs !== -1 && bs + 1 < iLen) {
+				const next = inner.charCodeAt(bs + 1);
+				if (next === 34 || next === 39 || next === 92) {
+					out += inner.slice(last, bs);
+					last = bs + 1;
+					bs = inner.indexOf('\\', bs + 2);
+				} else {
+					bs = inner.indexOf('\\', bs + 1);
+				}
+			}
+			return last === 0 ? inner : out + inner.slice(last);
 		}
 	}
 	return trimmed;

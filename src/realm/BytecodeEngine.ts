@@ -2853,6 +2853,9 @@ class FnCompiler {
 				this.emit(OP.RETURN, s.line, s.col);
 				return;
 			}
+			if (isLastTop && s.type === 'Try') {
+				throw new SyntaxError('top-level try completion uses native backend');
+			}
 			this.compileStmt(s);
 		}
 		this.emit(OP.PUSH_UNDEF);

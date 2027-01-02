@@ -320,20 +320,69 @@ const ROUTED_CSS_URL =
 	/url\((&quot;|["']|)([^"')\s]*?)#url(\\?)\(((?:\\.|&quot;|[^\\)])*?)\3\)\1\)/g;
 // an @import's string whose target is routed, the page's string kept after
 // `#url(` (the rewriter's own text; a rule's cssText has a url() instead)
-const CSS_ESCAPE_RE = /\\(.)/g;
-const ROUTED_CSS_STRING = /(?<!\()"([^"\s]*?)#url\(((?:\\.|[^\\)])*?)\)"/g;
+function unescapeCssString(s: string): string {
+	let bs = s.indexOf('\\');
+	if (bs === -1) return s;
+	const len = s.length;
+	let out = '';
+	let last = 0;
+	while (bs !== -1 && bs + 1 < len) {
+		const next = s.charCodeAt(bs + 1);
+		if (next !== 10 && next !== 13 && next !== 0x2028 && next !== 0x2029) {
+			out += s.slice(last, bs);
+			last = bs + 1;
+			bs = s.indexOf('\\', bs + 2);
+		} else {
+			bs = s.indexOf('\\', bs + 1);
+		}
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
 
-// what the markup serializer escapes in an attribute value, and back
-const ATTRIBUTE_ESCAPES: Record<string, string> = {
-	'&': '&amp;',
-	'"': '&quot;',
-	'\u00a0': '&nbsp;',
-	'<': '&lt;',
-	'>': '&gt;',
-};
-const ATTRIBUTE_ENTITIES = Object.fromEntries(
-	Object.entries(ATTRIBUTE_ESCAPES).map(([char, entity]) => [entity, char]),
-);
+function decodeAttrEntities(s: string): string {
+	let amp = s.indexOf('&');
+	if (amp === -1) return s;
+	let out = '';
+	let last = 0;
+	while (amp !== -1) {
+		const semi = s.indexOf(';', amp + 1);
+		if (semi === -1) break;
+		const rStart = amp + 1;
+		const rLen = semi - rStart;
+		let rep: string | null = null;
+		if (rLen === 2) {
+			const c0 = s.charCodeAt(rStart);
+			const c1 = s.charCodeAt(rStart + 1);
+			if (c0 === 108 && c1 === 116) rep = '<';
+			else if (c0 === 103 && c1 === 116) rep = '>';
+		} else if (rLen === 3) {
+			if (
+				s.charCodeAt(rStart) === 97 &&
+				s.charCodeAt(rStart + 1) === 109 &&
+				s.charCodeAt(rStart + 2) === 112
+			)
+				rep = '&';
+		} else if (rLen === 4) {
+			const c0 = s.charCodeAt(rStart);
+			const c1 = s.charCodeAt(rStart + 1);
+			const c2 = s.charCodeAt(rStart + 2);
+			const c3 = s.charCodeAt(rStart + 3);
+			if (c0 === 113 && c1 === 117 && c2 === 111 && c3 === 116) rep = '"';
+			else if (c0 === 110 && c1 === 98 && c2 === 115 && c3 === 112)
+				rep = '\u00a0';
+		}
+		if (rep !== null) {
+			out += s.slice(last, amp) + rep;
+			last = semi + 1;
+			amp = s.indexOf('&', last);
+		} else {
+			amp = s.indexOf('&', amp + 1);
+		}
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
+
+const ROUTED_CSS_STRING = /(?<!\()"([^"\s]*?)#url\(((?:\\.|[^\\)])*?)\)"/g;
 
 /**
  * CSS text (a rule's cssText, a style element's text, serialised markup) with
@@ -356,11 +405,7 @@ export function unrouteCSS(
 	text = text.replace(
 		ROUTED_CSS_STRING,
 		(match, target: string, token: string) =>
-			target.startsWith(prefix)
-				? token.includes('\\')
-					? token.replace(CSS_ESCAPE_RE, '$1')
-					: token
-				: match,
+			target.startsWith(prefix) ? unescapeCssString(token) : match,
 	);
 	return text.replace(
 		ROUTED_CSS_URL,
@@ -369,14 +414,8 @@ export function unrouteCSS(
 			// service worker controls (the token stays after the marker)
 			if (!target.startsWith(prefix) && !blobLoads.has(target)) return match;
 			const markup = quote === '&quot;';
-			let token =
-				markup && inner.includes('&')
-					? inner.replace(
-							/&(?:amp|quot|nbsp|lt|gt);/g,
-							(entity) => ATTRIBUTE_ENTITIES[entity],
-						)
-					: inner;
-			if (token.includes('\\')) token = token.replace(CSS_ESCAPE_RE, '$1');
+			let token = markup ? decodeAttrEntities(inner) : inner;
+			token = unescapeCssString(token);
 			if (token.includes('%'))
 				try {
 					token = decodeURIComponent(token);
