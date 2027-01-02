@@ -170,16 +170,18 @@ const OPENS = new Set([
 	'menu',
 ]);
 // what a body can hold while a <frameset> could still replace it
-const FRAMESET_OK = new Set([
-	'script',
-	'style',
-	'link',
-	'meta',
-	'noscript',
-	'template',
-	'base',
-	'title',
-]);
+function isFramesetOk(tag: string): boolean {
+	return (
+		tag === 'script' ||
+		tag === 'style' ||
+		tag === 'link' ||
+		tag === 'meta' ||
+		tag === 'noscript' ||
+		tag === 'template' ||
+		tag === 'base' ||
+		tag === 'title'
+	);
+}
 // elements whose text runs to their end tag (raw text) or that never hold anything (void)
 const CLOSED_TAGS = new Set([
 	'script',
@@ -562,7 +564,7 @@ export default class PageStream {
 		const type = Reflect.apply(nodeType, child, []);
 		if (
 			(type === 1 &&
-				!FRAMESET_OK.has(Reflect.apply(localName, child, []) as string)) ||
+				!isFramesetOk(Reflect.apply(localName, child, []) as string)) ||
 			(type === 3 &&
 				NON_SPACE_RE.test(Reflect.apply(nodeValue, child, []) as string))
 		)
@@ -577,7 +579,7 @@ export default class PageStream {
 				const nextType = Reflect.apply(nodeType, next, []);
 				if (
 					(nextType === 1 &&
-						!FRAMESET_OK.has(
+						!isFramesetOk(
 							Reflect.apply(localName, next, []) as string,
 						)) ||
 					(nextType === 3 &&

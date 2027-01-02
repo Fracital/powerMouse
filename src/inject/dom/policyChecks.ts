@@ -866,7 +866,7 @@ export const policyChecks = {
 					else client.reportTrustedTypes(sink, page);
 					try {
 						Reflect.apply(consoleOf(client, enforced), undefined, [
-							`This document requires 'TrustedScript' assignment. Navigating to a javascript:-URL is equivalent to a 'TrustedScript' assignment${typeof callback === 'function' ? " and the 'default' policy failed toexecute" : ''}.${enforced ? ' The action has been blocked.' : ' The policy is report-only, so the violation has been logged but no further action has been taken.'}`,
+							`This document requires 'TrustedScript' assignment. Navigating to a javascript:-URL is equivalent to a 'TrustedScript' assignment${typeof callback === 'function' ? " and the 'default' policy failed to execute" : ''}.${enforced ? ' The action has been blocked.' : ' The policy is report-only, so the violation has been logged but no further action has been taken.'}`,
 						]);
 					} catch (error) {
 						// no console

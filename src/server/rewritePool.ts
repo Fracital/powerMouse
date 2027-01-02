@@ -217,7 +217,7 @@ export class RewritePool {
 	}
 	/**
 	 * a call to a worker (external script `rewriteBytes` jobs queue
-	 * Shortest-Job-First when all workers are busy, with tiny <= 16 KB scripts
+	 * Shortest-Job-First when all workers are busy, with tiny <= 64 KB scripts
 	 * falling back immediately to the SW thread; inline prewrite jobs pipeline
 	 * directly to the least-loaded worker), null when none answered in time; a
 	 * worker that took longer than the rewrite timeout is let go, unless `wait`

@@ -19,17 +19,19 @@ import { masking, natives } from './natives';
 const EMPTY: unknown[] = [];
 const CHROME_EXT_PARTS =
 	/^(chrome-extension:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/;
-const LOCATION_PARTS = new Set([
-	'href',
-	'origin',
-	'protocol',
-	'host',
-	'hostname',
-	'port',
-	'pathname',
-	'search',
-	'hash',
-]);
+function isLocationPart(name: string): boolean {
+	return (
+		name === 'href' ||
+		name === 'origin' ||
+		name === 'protocol' ||
+		name === 'host' ||
+		name === 'hostname' ||
+		name === 'port' ||
+		name === 'pathname' ||
+		name === 'search' ||
+		name === 'hash'
+	);
+}
 
 // (read at each call: the runtime's natives are filled after its modules load)
 const defineProperty = (
@@ -192,7 +194,7 @@ function presentLocation(real: Location, script: string | undefined) {
 		const name = String(key);
 		const get = descriptor.get;
 		if (get)
-			descriptor.get = LOCATION_PARTS.has(name)
+			descriptor.get = isLocationPart(name)
 				? getterLike(name, function () {
 						const shownParts = this === standIn ? parts() : null;
 						return shownParts ? shownParts[name] : apply(get, own(this), EMPTY);

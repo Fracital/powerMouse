@@ -486,6 +486,33 @@ const STOP_PROPAGATION_EVENTS = new Set([
 	'focusout',
 ]);
 
+function isStopPropagationEvent(type: string): boolean {
+	switch (type) {
+		case 'click':
+		case 'auxclick':
+		case 'dblclick':
+		case 'mousedown':
+		case 'mouseup':
+		case 'pointerdown':
+		case 'pointerup':
+		case 'keydown':
+		case 'keyup':
+		case 'keypress':
+		case 'beforeinput':
+		case 'input':
+		case 'change':
+		case 'compositionstart':
+		case 'compositionupdate':
+		case 'compositionend':
+		case 'submit':
+		case 'focusin':
+		case 'focusout':
+			return true;
+		default:
+			return false;
+	}
+}
+
 function isHostInteractEvent(type: string): boolean {
 	return (
 		type === 'pointerdown' ||
@@ -2746,7 +2773,7 @@ export class ViewportHost {
 		const eventTypes = options.forwardedEvents ?? DEFAULT_FORWARDED_EVENTS;
 		const attached = new Set<string>();
 		for (const type of eventTypes) {
-			const capture = !STOP_PROPAGATION_EVENTS.has(type);
+			const capture = !isStopPropagationEvent(type);
 			const fn = (ev: any): void => this.handleShadowEvent(type, ev);
 			const listenerOpts = isPassiveEvent(type)
 				? { capture, passive: true }
@@ -11013,7 +11040,7 @@ export class ViewportHost {
 		// Stop composed UI events at the closed ShadowRoot boundary so they never
 		// leak out to host or parent document listeners.
 		if (
-			STOP_PROPAGATION_EVENTS.has(type) &&
+			isStopPropagationEvent(type) &&
 			typeof rawEvent?.stopPropagation === 'function'
 		) {
 			rawEvent.stopPropagation();

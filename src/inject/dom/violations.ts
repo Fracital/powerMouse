@@ -416,7 +416,7 @@ export function evalError(
 		);
 	}
 	return new global.EvalError(
-		`Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: ${directive}".\n`,
+		`Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: "${directive}".\n`,
 	);
 }
 
