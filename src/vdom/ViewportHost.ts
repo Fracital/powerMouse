@@ -2072,10 +2072,28 @@ function sanitizeColorSchemeValue(
 	return out || null;
 }
 
+function isCssNoneValue(raw: string): boolean {
+	if (raw === 'none') return true;
+	let s = 0;
+	let e = raw.length;
+	while (s < e && raw.charCodeAt(s) <= 32) s++;
+	while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+	return (
+		e - s === 4 &&
+		(raw.charCodeAt(s) | 32) === 110 &&
+		(raw.charCodeAt(s + 1) | 32) === 111 &&
+		(raw.charCodeAt(s + 2) | 32) === 110 &&
+		(raw.charCodeAt(s + 3) | 32) === 101
+	);
+}
+
 function isTransparentCssBg(color: string, image: string): boolean {
-	if (image.length > 0 && image !== 'none') {
-		const img = image.trim().toLowerCase();
-		if (img && img !== 'none') return false;
+	if (image.length > 0 && !isCssNoneValue(image)) {
+		let s = 0;
+		let e = image.length;
+		while (s < e && image.charCodeAt(s) <= 32) s++;
+		while (e > s && image.charCodeAt(e - 1) <= 32) e--;
+		if (e > s) return false;
 	}
 	if (!color || color === 'transparent' || color === 'rgba(0, 0, 0, 0)') {
 		return true;
@@ -8755,10 +8773,7 @@ export class ViewportHost {
 				nextImage = '';
 				nextBgEl = undefined;
 				nextBgId = null;
-			} else if (
-				nextImage === 'none' ||
-				(nextImage.length >= 4 && nextImage.trim().toLowerCase() === 'none')
-			) {
+			} else if (nextImage.length >= 4 && isCssNoneValue(nextImage)) {
 				nextImage = '';
 			} else {
 				nextPosition = picked.position;
@@ -9519,8 +9534,24 @@ export class ViewportHost {
 						: typeof el.type === 'string'
 							? el.type
 							: null;
-				const btnType = (rawType ?? '').trim().toLowerCase();
-				if (btnType === '' || btnType === 'submit') {
+				let isBtnSubmit = rawType === null || rawType === '' || rawType === 'submit';
+				if (!isBtnSubmit && rawType !== null) {
+					let s = 0;
+					let e = rawType.length;
+					while (s < e && rawType.charCodeAt(s) <= 32) s++;
+					while (e > s && rawType.charCodeAt(e - 1) <= 32) e--;
+					const span = e - s;
+					if (span === 0) isBtnSubmit = true;
+					else if (span === 6)
+						isBtnSubmit =
+							(rawType.charCodeAt(s) | 32) === 115 &&
+							(rawType.charCodeAt(s + 1) | 32) === 117 &&
+							(rawType.charCodeAt(s + 2) | 32) === 98 &&
+							(rawType.charCodeAt(s + 3) | 32) === 109 &&
+							(rawType.charCodeAt(s + 4) | 32) === 105 &&
+							(rawType.charCodeAt(s + 5) | 32) === 116;
+				}
+				if (isBtnSubmit) {
 					sawSubmitControl = true;
 					const hasFormAttr =
 						typeof el.hasAttribute === 'function'
@@ -9536,8 +9567,30 @@ export class ViewportHost {
 						: typeof el.type === 'string'
 							? el.type
 							: null;
-				const inpType = (rawType ?? '').trim().toLowerCase();
-				if (inpType === 'submit' || inpType === 'image') {
+				let isInpSubmit = rawType === 'submit' || rawType === 'image';
+				if (!isInpSubmit && rawType !== null && rawType.length >= 5) {
+					let s = 0;
+					let e = rawType.length;
+					while (s < e && rawType.charCodeAt(s) <= 32) s++;
+					while (e > s && rawType.charCodeAt(e - 1) <= 32) e--;
+					const span = e - s;
+					if (span === 6)
+						isInpSubmit =
+							(rawType.charCodeAt(s) | 32) === 115 &&
+							(rawType.charCodeAt(s + 1) | 32) === 117 &&
+							(rawType.charCodeAt(s + 2) | 32) === 98 &&
+							(rawType.charCodeAt(s + 3) | 32) === 109 &&
+							(rawType.charCodeAt(s + 4) | 32) === 105 &&
+							(rawType.charCodeAt(s + 5) | 32) === 116;
+					else if (span === 5)
+						isInpSubmit =
+							(rawType.charCodeAt(s) | 32) === 105 &&
+							(rawType.charCodeAt(s + 1) | 32) === 109 &&
+							(rawType.charCodeAt(s + 2) | 32) === 97 &&
+							(rawType.charCodeAt(s + 3) | 32) === 103 &&
+							(rawType.charCodeAt(s + 4) | 32) === 101;
+				}
+				if (isInpSubmit) {
 					sawSubmitControl = true;
 					const hasFormAttr =
 						typeof el.hasAttribute === 'function'

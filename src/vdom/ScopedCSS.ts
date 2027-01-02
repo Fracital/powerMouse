@@ -9658,7 +9658,20 @@ export class ScopedStyleEngine {
 				if (
 					(key === 'width' || key === 'height') &&
 					resolved.length >= 4 &&
-					(resolved === 'auto' || resolved.trim().toLowerCase() === 'auto')
+					(resolved === 'auto' ||
+						(() => {
+							let s = 0;
+							let e = resolved.length;
+							while (s < e && resolved.charCodeAt(s) <= 32) s++;
+							while (e > s && resolved.charCodeAt(e - 1) <= 32) e--;
+							return (
+								e - s === 4 &&
+								(resolved.charCodeAt(s) | 32) === 97 &&
+								(resolved.charCodeAt(s + 1) | 32) === 117 &&
+								(resolved.charCodeAt(s + 2) | 32) === 116 &&
+								(resolved.charCodeAt(s + 3) | 32) === 111
+							);
+						})())
 				) {
 					const used = resolveUsedBoxDimension(key);
 					if (used !== null) return used;

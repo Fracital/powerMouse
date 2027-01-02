@@ -2051,6 +2051,20 @@ function hitTestSubtreeElements(
 			) {
 				continue;
 			}
+			const isAsciiNone = (raw: string): boolean => {
+				if (raw === 'none') return true;
+				let s = 0;
+				let e = raw.length;
+				while (s < e && raw.charCodeAt(s) <= 32) s++;
+				while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+				return (
+					e - s === 4 &&
+					(raw.charCodeAt(s) | 32) === 110 &&
+					(raw.charCodeAt(s + 1) | 32) === 111 &&
+					(raw.charCodeAt(s + 2) | 32) === 110 &&
+					(raw.charCodeAt(s + 3) | 32) === 101
+				);
+			};
 			const rawDisplay = child.style.getPropertyValue('display');
 			if (
 				rawDisplay.length >= 4 &&
@@ -2058,7 +2072,7 @@ function hitTestSubtreeElements(
 				rawDisplay !== 'flex' &&
 				rawDisplay !== 'inline' &&
 				rawDisplay !== 'grid' &&
-				(rawDisplay === 'none' || rawDisplay.trim().toLowerCase() === 'none')
+				isAsciiNone(rawDisplay)
 			) {
 				continue;
 			}
@@ -2067,8 +2081,7 @@ function hitTestSubtreeElements(
 			if (
 				rawPointerEvents.length >= 4 &&
 				rawPointerEvents !== 'auto' &&
-				(rawPointerEvents === 'none' ||
-					rawPointerEvents.trim().toLowerCase() === 'none')
+				isAsciiNone(rawPointerEvents)
 			) {
 				continue;
 			}

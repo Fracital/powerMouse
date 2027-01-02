@@ -5963,7 +5963,17 @@ export function installWorkerDomGlobals(
 				let bodyPayload: string | Uint8Array | undefined;
 				let inferredContentType: string | undefined;
 				const upperMethod =
-					typeof method === 'string' ? method.toUpperCase() : 'GET';
+					typeof method === 'string'
+						? method === 'GET' ||
+							method === 'POST' ||
+							method === 'HEAD' ||
+							method === 'PUT' ||
+							method === 'DELETE' ||
+							method === 'OPTIONS' ||
+							method === 'PATCH'
+							? method
+							: method.toUpperCase()
+						: 'GET';
 				const initBody = init?.body;
 				if (initBody !== undefined && initBody !== null) {
 					const normalized = await normalizeFetchBody(initBody);
@@ -9221,7 +9231,17 @@ export function installWorkerDomGlobals(
 				activeXhrControllers.delete(this.abortController);
 				this.abortController = null;
 			}
-			this.method = String(method).toUpperCase();
+			const m = String(method);
+			this.method =
+				m === 'GET' ||
+				m === 'POST' ||
+				m === 'HEAD' ||
+				m === 'PUT' ||
+				m === 'DELETE' ||
+				m === 'OPTIONS' ||
+				m === 'PATCH'
+					? m
+					: m.toUpperCase();
 			this.requestUrl = parseUrlSafe(String(url), getBaseUri()).href;
 			this.requestHeaders.clear();
 			this.responseHeaders.clear();
@@ -11252,6 +11272,7 @@ export function installWorkerDomGlobals(
 			});
 			return;
 		}
+		const subMethod = sub.method === 'post' ? 'POST' : 'GET';
 		if (
 			rawTarget &&
 			targetLower !== '_self' &&
@@ -11260,12 +11281,12 @@ export function installWorkerDomGlobals(
 		) {
 			const namedIframe = findNamedChildIframe(rawTarget);
 			if (namedIframe) {
-				if (sub.method.toUpperCase() === 'GET' && !sub.body) {
+				if (subMethod === 'GET' && !sub.body) {
 					namedIframe.setAttribute('src', sub.finalUrl);
 					return;
 				}
 				options.onNavigate?.(sub.finalUrl, {
-					method: sub.method.toUpperCase(),
+					method: subMethod,
 					body: sub.body,
 					contentType: sub.contentType,
 					target: rawTarget,
@@ -11273,7 +11294,7 @@ export function installWorkerDomGlobals(
 				});
 				return;
 			}
-			if (options.onOpen && sub.method.toUpperCase() === 'GET' && !sub.body) {
+			if (options.onOpen && subMethod === 'GET' && !sub.body) {
 				options.onOpen({
 					url: sub.finalUrl,
 					target: rawTarget,
@@ -11285,7 +11306,7 @@ export function installWorkerDomGlobals(
 			}
 		}
 		options.onNavigate?.(sub.finalUrl, {
-			method: sub.method.toUpperCase(),
+			method: subMethod,
 			body: sub.body,
 			contentType: sub.contentType,
 			target: rawTarget || undefined,
