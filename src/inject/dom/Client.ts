@@ -540,8 +540,6 @@ export interface JsNote {
 	made?: boolean;
 }
 
-const EXT_INVALID_ORIGIN_RE = /^https:\/\/([a-p]{32})\.invalid$/;
-
 export default class DocumentClient extends Client {
 	private write: typeof document.write;
 	// native document.open: the hooked one runs the open listeners, which
@@ -2812,8 +2810,13 @@ export default class DocumentClient extends Client {
 	get origin(): string {
 		if (this.sandboxedOpaque) return 'null';
 		const o = this.url.url.origin;
-		if (o.length !== 48 || !o.endsWith('.invalid')) return o;
-		return o.replace(EXT_INVALID_ORIGIN_RE, 'chrome-extension://$1');
+		if (o.length !== 48 || !o.endsWith('.invalid') || !o.startsWith('https://'))
+			return o;
+		for (let i = 8; i < 40; i++) {
+			const c = o.charCodeAt(i);
+			if (c < 97 || c > 112) return o;
+		}
+		return `chrome-extension://${o.slice(8, 40)}`;
 	}
 	/**
 	 * The window's origin as the browser has it: the proxy origin (an

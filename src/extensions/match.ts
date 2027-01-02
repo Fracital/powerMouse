@@ -14,8 +14,25 @@ function isMatchScheme(s: string): boolean {
 }
 const ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
 const ALL_URLS_RE = /^(https?|wss?|ftp|file):\/\//;
-const PATTERN_RE = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)$/;
 const GLOB_TOKEN_RE = /[.+?^${}()|[\]\\*]/g;
+
+function parseMatchPattern(pattern: string): [string, string, string] | null {
+	const sep = pattern.indexOf('://');
+	if (sep <= 0) return null;
+	for (let i = 0; i < sep; i++) {
+		const c = pattern.charCodeAt(i);
+		if ((c < 97 || c > 122) && c !== 45 && !(sep === 1 && c === 42))
+			return null;
+	}
+	const rest = sep + 3;
+	const slash = pattern.indexOf('/', rest);
+	if (slash === -1) return null;
+	return [
+		pattern.slice(0, sep),
+		pattern.slice(rest, slash),
+		pattern.slice(slash),
+	];
+}
 const globToken = (c: string) =>
 	c === '*' ? '.*' : c === '?' ? '.' : '\\' + c;
 
@@ -43,12 +60,12 @@ export function patternToRegExp(pattern: string): RegExp | null {
 	let result: RegExp | null = null;
 	if (pattern === '<all_urls>') result = ALL_URLS_RE;
 	else {
-		const parts = PATTERN_RE.exec(pattern);
-		if (parts && (parts[1] === '*' || isMatchScheme(parts[1]))) {
-			const scheme = parts[1] === '*' ? 'https?|wss?' : escape(parts[1]);
-			const host = parts[2].toLowerCase();
+		const parts = parseMatchPattern(pattern);
+		if (parts && (parts[0] === '*' || isMatchScheme(parts[0]))) {
+			const scheme = parts[0] === '*' ? 'https?|wss?' : escape(parts[0]);
+			const host = parts[1].toLowerCase();
 			let hostRe: string | null;
-			if (host === '') hostRe = parts[1] === 'file' ? '' : null;
+			if (host === '') hostRe = parts[0] === 'file' ? '' : null;
 			else if (host === '*') hostRe = '[^/?#]*';
 			else if (host.startsWith('*.')) {
 				const domain = host.slice(2);
@@ -59,7 +76,7 @@ export function patternToRegExp(pattern: string): RegExp | null {
 			} else if (host.includes('*')) hostRe = null;
 			else hostRe = `${escape(host)}(?::\\d+)?`;
 			if (hostRe !== null) {
-				const rawPath = parts[3];
+				const rawPath = parts[2];
 				let path: string;
 				let star = rawPath.indexOf('*');
 				if (star === -1) path = escape(rawPath);

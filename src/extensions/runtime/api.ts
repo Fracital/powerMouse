@@ -28,8 +28,6 @@ const ownPath = (given: string) =>
 			: given,
 	);
 
-const BASE64_SUFFIX_RE = /;base64$/i;
-
 function isExtensionId(s: string): boolean {
 	if (s.length !== 32) return false;
 	for (let i = 0; i < 32; i++) {
@@ -546,18 +544,64 @@ function toCss(color: unknown): string {
 	throw new ApiError('The color specification could not be parsed.');
 }
 
-const HEX_RE = /^#([0-9a-f]+)$/i;
+function isHexString(s: string, start: number): boolean {
+	const len = s.length;
+	if (len <= start) return false;
+	for (let i = start; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (
+			!(
+				(c >= 48 && c <= 57) ||
+				(c >= 97 && c <= 102) ||
+				(c >= 65 && c <= 70)
+			)
+		)
+			return false;
+	}
+	return true;
+}
 
 function hexNibble(code: number): number {
 	return code <= 57 ? code - 48 : (code | 32) - 87;
 }
 
-const RGB_RE = /rgba?\(([^)]+)\)/;
+function extractRgbBody(css: string): string | null {
+	const len = css.length;
+	let pos = 0;
+	while (pos < len) {
+		const open = css.indexOf('(', pos);
+		if (open === -1) return null;
+		let start = -1;
+		if (
+			open >= 3 &&
+			css.charCodeAt(open - 3) === 114 &&
+			css.charCodeAt(open - 2) === 103 &&
+			css.charCodeAt(open - 1) === 98
+		)
+			start = open + 1;
+		else if (
+			open >= 4 &&
+			css.charCodeAt(open - 4) === 114 &&
+			css.charCodeAt(open - 3) === 103 &&
+			css.charCodeAt(open - 2) === 98 &&
+			css.charCodeAt(open - 1) === 97
+		)
+			start = open + 1;
+		if (start !== -1) {
+			const close = css.indexOf(')', start);
+			if (close === -1) return null;
+			if (close > start) return css.slice(start, close);
+		}
+		pos = open + 1;
+	}
+	return null;
+}
+
 const RGB_SEP_RE = /[,\s/]+/;
 
 function toArray(css: string | null): number[] {
 	if (!css) return [0, 0, 0, 0];
-	if (css.charCodeAt(0) === 35 && HEX_RE.test(css)) {
+	if (css.charCodeAt(0) === 35 && isHexString(css, 1)) {
 		const len = css.length - 1;
 		if (len === 3 || len === 4) {
 			const r = hexNibble(css.charCodeAt(1)) * 17;
@@ -588,7 +632,7 @@ function toArray(css: string | null): number[] {
 		const value = (at: number) => parseInt(full.slice(at, at + 2), 16);
 		return [value(0), value(2), value(4), full.length === 8 ? value(6) : 255];
 	}
-	const body = RGB_RE.exec(css)?.[1];
+	const body = extractRgbBody(css);
 	if (!body) return [0, 0, 0, 255];
 	let p0 = 0;
 	let p1 = 0;
@@ -1122,6 +1166,28 @@ async function inject(
 	});
 }
 
+function hasScheme(url: string): boolean {
+	const len = url.length;
+	if (len < 2) return false;
+	const c0 = url.charCodeAt(0) | 32;
+	if (c0 < 97 || c0 > 122) return false;
+	for (let i = 1; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 58) return true;
+		const l = c | 32;
+		if (
+			(l >= 97 && l <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 43 ||
+			c === 45 ||
+			c === 46
+		)
+			continue;
+		return false;
+	}
+	return false;
+}
+
 export function tabsApi(ctx: Context) {
 	const m = ctx.method.bind(ctx);
 	const v = { voidResult: true };
@@ -1130,7 +1196,6 @@ export function tabsApi(ctx: Context) {
 		if (!tab) throw new ApiError('No active tab.');
 		return tab.id;
 	};
-	const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 	const resolve = (url: string) => {
 		if (url.startsWith('chrome-extension://')) {
 			if (url.length >= 52 && url.charCodeAt(51) === 47) {
@@ -1148,7 +1213,7 @@ export function tabsApi(ctx: Context) {
 			}
 			return url;
 		}
-		if (SCHEME_RE.test(url)) return url;
+		if (hasScheme(url)) return url;
 		return new URL(url, ctx.url).href;
 	};
 	const legacy = (

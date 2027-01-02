@@ -6,7 +6,6 @@ import DocumentClient from '../Client';
 import { deferred } from '../deferred';
 import type { Emulated } from './serviceWorkerEmulation';
 
-const LOOPBACK_RE = /^127(\.\d{1,3}){3}$/;
 const SW_GLOBALS = [
 	'ServiceWorkerContainer',
 	'ServiceWorkerRegistration',
@@ -110,6 +109,25 @@ export default class ServiceWorkerModule extends Module<DocumentClient> {
 	}
 }
 
+function isLoopbackV4(h: string): boolean {
+	const len = h.length;
+	if (len < 9 || len > 15 || !h.startsWith('127.')) return false;
+	let dots = 0;
+	let digits = 0;
+	for (let i = 4; i < len; i++) {
+		const c = h.charCodeAt(i);
+		if (c >= 48 && c <= 57) {
+			if (++digits > 3) return false;
+		} else if (c === 46) {
+			if (digits === 0 || ++dots > 2) return false;
+			digits = 0;
+		} else {
+			return false;
+		}
+	}
+	return dots === 2 && digits > 0;
+}
+
 /** what Chrome counts as a secure context's origin: https, and the loopback hosts */
 export function trustworthy(url: URL): boolean {
 	if (url.protocol === 'https:') return true;
@@ -119,6 +137,6 @@ export function trustworthy(url: URL): boolean {
 		(host === 'localhost' ||
 			host.endsWith('.localhost') ||
 			host === '[::1]' ||
-			LOOPBACK_RE.test(host))
+			isLoopbackV4(host))
 	);
 }

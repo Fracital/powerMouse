@@ -270,8 +270,23 @@ const RULES: Rule[] = [
 ];
 
 const PATTERN_RE = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i;
-const PORT_RE = /:(\*|\d+)$/;
 const ALL_PATTERN = { all: true } as const;
+
+function stripPort(host: string): string {
+	const len = host.length;
+	if (len < 2) return host;
+	const last = host.charCodeAt(len - 1);
+	if (last === 42)
+		return host.charCodeAt(len - 2) === 58 ? host.slice(0, len - 2) : host;
+	if (last < 48 || last > 57) return host;
+	let i = len - 2;
+	while (i >= 0) {
+		const c = host.charCodeAt(i);
+		if (c < 48 || c > 57) break;
+		i--;
+	}
+	return i >= 0 && host.charCodeAt(i) === 58 ? host.slice(0, i) : host;
+}
 
 /** what a manifest's match pattern names: its scheme and host (`*.x` for x and its subdomains), or every host */
 function patternHost(
@@ -283,9 +298,7 @@ function patternHost(
 	const scheme = parts[1].toLowerCase();
 	// (a host with a port: the port says nothing here)
 	const hostPart = parts[2];
-	const host = (
-		hostPart.indexOf(':') !== -1 ? hostPart.replace(PORT_RE, '') : hostPart
-	).toLowerCase();
+	const host = stripPort(hostPart).toLowerCase();
 	if (scheme === 'file') return { scheme, host: '' };
 	if (host === '*' || (host === '' && scheme !== 'chrome')) return ALL_PATTERN;
 	return { scheme, host };
