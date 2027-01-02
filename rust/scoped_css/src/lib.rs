@@ -35405,4 +35405,59 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave5131_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x5131_5131;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let sels = [
+            "abbr:is([title], .gloss) + code:where(:hover, :focus-within)",
+            ":root, :host(.txt)",
+            "mark::before, q::after",
+            "kbd + samp:nth-of-type(even)",
+            ".eof-unclosed",
+            "/* w5131 comment */ .safe",
+        ];
+        let decls = [
+            "font-family: var(--mono, monospace); font-size: calc(0.875rem + 1px);",
+            "background-image: url('https://example.invalid/w5131.png');",
+            "content: \"\\270F w5131\"; text-decoration-style: dotted;",
+            "line-height: 1.5; letter-spacing: 0.01em;",
+        ];
+        for i in 0..200usize {
+            let n1 = next_u64();
+            let n2 = next_u64();
+            let r1 = sels[(n1 as usize + i) % sels.len()];
+            let d1 = decls[(n2 as usize + i) % decls.len()];
+            let mut css = match i % 5 {
+                0 => format!("{r1} {{ {d1} }}"),
+                1 => format!("@media (min-width: 1220px) {{ {r1} {{ {d1} }} }}"),
+                2 => format!("@keyframes w5131_{i} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}"),
+                3 => format!("@layer w5131 {{ {r1} {{ {d1} }} }}"),
+                _ => {
+                    let raw = format!("{r1} {{ {d1} }}");
+                    let cut = ((n2 as usize) % (raw.len() + 1)).min(raw.len());
+                    let mut s = raw;
+                    let mut safe = cut;
+                    while safe > 0 && !s.is_char_boundary(safe) {
+                        safe -= 1;
+                    }
+                    s.truncate(safe);
+                    s
+                }
+            };
+            if i % 7 == 0 {
+                css.push_str(" /* tail */");
+            }
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
