@@ -332,11 +332,31 @@ function splitInput(raw: string): {
 			(rl > 5 && (rest.charCodeAt(5) === 58 || rest.charCodeAt(5) === 59)))
 			? rest.match(/^(h?t?t?p?s?)[:;][/\\]{1,2}(.+)$/i)
 			: null;
-	if (
-		schemeMatch &&
-		/^h?t{1,2}ps?$/i.test(schemeMatch[1]) &&
-		schemeMatch[1].length >= 3
-	) {
+	let isHttpTypo = false;
+	if (schemeMatch) {
+		const s = schemeMatch[1];
+		const sLen = s.length;
+		if (sLen >= 3 && sLen <= 5) {
+			let i = 0;
+			if ((s.charCodeAt(i) | 32) === 104) i++;
+			let tCount = 0;
+			while (i < sLen && (s.charCodeAt(i) | 32) === 116) {
+				tCount++;
+				i++;
+			}
+			if (
+				tCount >= 1 &&
+				tCount <= 2 &&
+				i < sLen &&
+				(s.charCodeAt(i) | 32) === 112
+			) {
+				i++;
+				if (i < sLen && (s.charCodeAt(i) | 32) === 115) i++;
+				isHttpTypo = i === sLen;
+			}
+		}
+	}
+	if (schemeMatch && isHttpTypo) {
 		hadScheme = true;
 		scheme =
 			(schemeMatch[1].charCodeAt(schemeMatch[1].length - 1) | 32) === 115
@@ -689,8 +709,7 @@ export function suggestUrlTypo(
 
 			const candDot = candidate.lastIndexOf('.');
 			const candSld = candDot === -1 ? '' : candidate.slice(0, candDot);
-			const candTld =
-				candDot === -1 ? candidate : candidate.slice(candDot + 1);
+			const candTld = candDot === -1 ? candidate : candidate.slice(candDot + 1);
 
 			// Avoid false positives on very short domains like `x.com`
 			if (candSld.length <= 2) {

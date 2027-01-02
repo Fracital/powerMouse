@@ -910,9 +910,33 @@ function getPositiveIntFlag(
 	return fallback;
 }
 
+function isHttpOrHttpsUrl(s: string): boolean {
+	const len = s.length;
+	if (len < 7) return false;
+	if (
+		(s.charCodeAt(0) | 32) !== 104 ||
+		(s.charCodeAt(1) | 32) !== 116 ||
+		(s.charCodeAt(2) | 32) !== 116 ||
+		(s.charCodeAt(3) | 32) !== 112
+	) {
+		return false;
+	}
+	const c4 = s.charCodeAt(4);
+	if (c4 === 58) {
+		return s.charCodeAt(5) === 47 && s.charCodeAt(6) === 47;
+	}
+	return (
+		len >= 8 &&
+		(c4 | 32) === 115 &&
+		s.charCodeAt(5) === 58 &&
+		s.charCodeAt(6) === 47 &&
+		s.charCodeAt(7) === 47
+	);
+}
+
 function isAbsoluteUrl(value: string): boolean {
 	return (
-		/^https?:\/\//i.test(value) ||
+		isHttpOrHttpsUrl(value) ||
 		value.startsWith('data:') ||
 		value.startsWith('about:') ||
 		value.startsWith('file:') ||

@@ -2326,14 +2326,16 @@ export class VirtualWebGLRenderingContext {
 			this._setError(GL_CONSTANTS.INVALID_VALUE);
 			return;
 		}
-		if (
-			program._shaders.includes(shader) ||
-			program._shaders.some((s) => s._type === shader._type)
-		) {
-			this._setError(GL_CONSTANTS.INVALID_OPERATION);
-			return;
+		const attached = program._shaders;
+		const shaderType = shader._type;
+		for (let i = 0; i < attached.length; i++) {
+			const s = attached[i];
+			if (s === shader || s._type === shaderType) {
+				this._setError(GL_CONSTANTS.INVALID_OPERATION);
+				return;
+			}
 		}
-		program._shaders.push(shader);
+		attached.push(shader);
 	}
 
 	detachShader(
