@@ -385,13 +385,29 @@ function extractPostMessageTransfer(
 function extractTransferredPorts(
 	transferList: readonly unknown[],
 ): readonly unknown[] {
-	if (transferList.length === 0) return [];
-	return transferList.filter(
-		(item) =>
+	const len = transferList.length;
+	if (len === 0) return [];
+	if (len === 1) {
+		const item = transferList[0];
+		return item !== null &&
+			typeof item === 'object' &&
+			typeof (item as { postMessage?: unknown }).postMessage === 'function'
+			? [item]
+			: [];
+	}
+	let out: unknown[] | null = null;
+	for (let i = 0; i < len; i++) {
+		const item = transferList[i];
+		if (
 			item !== null &&
 			typeof item === 'object' &&
-			typeof (item as { postMessage?: unknown }).postMessage === 'function',
-	);
+			typeof (item as { postMessage?: unknown }).postMessage === 'function'
+		) {
+			if (out === null) out = [item];
+			else out.push(item);
+		}
+	}
+	return out ?? [];
 }
 
 export interface WorkerNavigateInfo {
@@ -4006,6 +4022,7 @@ function evaluateSingleXPathNodes(
 		}
 
 		for (let p = 0; p < predicates.length; p++) {
+			if (candidates.length === 0) break;
 			const pred = predicates[p];
 			const total = candidates.length;
 			candidates = candidates.filter((node, idx) =>

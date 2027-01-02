@@ -1279,9 +1279,22 @@ fn install_bridge<'js>(
             if let NodeData::Element { attrs, .. } = &node.data {
                 let mut a = attrs.borrow_mut();
                 a.retain(|at| &*at.name.local != "data-stomp-ssr-node");
+                let mut id_buf = [0u8; 10];
+                let mut n = id;
+                let mut pos = 10usize;
+                loop {
+                    pos -= 1;
+                    id_buf[pos] = b'0' + (n % 10) as u8;
+                    n /= 10;
+                    if n == 0 {
+                        break;
+                    }
+                }
+                // SAFETY: id_buf[pos..10] contains only ASCII digits.
+                let id_str = unsafe { std::str::from_utf8_unchecked(&id_buf[pos..10]) };
                 a.push(Attribute {
                     name: QualName::new(None, ns!(), "data-stomp-ssr-node".into()),
-                    value: StrTendril::from(id.to_string()),
+                    value: StrTendril::from(id_str),
                 });
                 return true;
             }

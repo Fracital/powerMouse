@@ -531,7 +531,7 @@ pub struct DiscoveredResource {
     pub is_module: bool,
 }
 
-fn parse_crossorigin_attr(attrs: &[(String, String)]) -> CrossOriginMode {
+fn parse_crossorigin_attr(attrs: &[(Cow<'_, str>, String)]) -> CrossOriginMode {
     let Some(val) = find_attr(attrs, "crossorigin") else {
         return CrossOriginMode::None;
     };
@@ -635,7 +635,7 @@ fn find_ascii_case_insensitive(haystack: &[u8], start: usize, needle: &[u8]) -> 
 }
 
 /// Parse HTML tag attributes from the slice between `<tagname` and `>`.
-fn parse_attributes(slice: &[u8]) -> Vec<(String, String)> {
+fn parse_attributes<'a>(slice: &'a [u8]) -> Vec<(Cow<'a, str>, String)> {
     let mut attrs = Vec::new();
     let mut i = 0;
     let len = slice.len();
@@ -654,7 +654,14 @@ fn parse_attributes(slice: &[u8]) -> Vec<(String, String)> {
             i += 1;
             continue;
         }
-        let name = String::from_utf8_lossy(&slice[name_start..i]).to_ascii_lowercase();
+        let raw_name = &slice[name_start..i];
+        let name: Cow<'a, str> = if raw_name.iter().all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+        {
+            // SAFETY: all bytes are verified ASCII.
+            Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(raw_name) })
+        } else {
+            Cow::Owned(String::from_utf8_lossy(raw_name).to_ascii_lowercase())
+        };
         while i < len && slice[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -691,7 +698,7 @@ fn parse_attributes(slice: &[u8]) -> Vec<(String, String)> {
     attrs
 }
 
-fn find_attr<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+fn find_attr<'a>(attrs: &'a [(Cow<'_, str>, String)], key: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
@@ -1128,11 +1135,11 @@ pub fn discover_html_subresources_with_options(
         let attr_slice = &html[name_end..tag_end];
         i = tag_end + 1;
 
-        let mut parsed_attrs: Option<Vec<(String, String)>> = None;
-        fn get_attrs<'a>(
-            parsed_attrs: &'a mut Option<Vec<(String, String)>>,
-            attr_slice: &[u8],
-        ) -> &'a [(String, String)] {
+        let mut parsed_attrs: Option<Vec<(Cow<'_, str>, String)>> = None;
+        fn get_attrs<'a, 's>(
+            parsed_attrs: &'a mut Option<Vec<(Cow<'s, str>, String)>>,
+            attr_slice: &'s [u8],
+        ) -> &'a [(Cow<'s, str>, String)] {
             parsed_attrs.get_or_insert_with(|| parse_attributes(attr_slice))
         }
 
