@@ -205,6 +205,7 @@ const SEALER_INIT: ResponseInit = {
 	headers: { 'content-type': 'text/javascript' },
 };
 const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+const REGEX_ESCAPE_TEST_RE = /[.*+?^${}()|[\]\\]/;
 
 const shared = new Map<string, Promise<SharedStores>>();
 
@@ -457,7 +458,8 @@ export async function addressHub(
 }
 
 /** a regexp source matching exactly `text` */
-const exact = (text: string) => `^\\/${text.replace(REGEX_ESCAPE_RE, '\\$&')}$`;
+const exact = (text: string) =>
+	`^\\/${REGEX_ESCAPE_TEST_RE.test(text) ? text.replace(REGEX_ESCAPE_RE, '\\$&') : text}$`;
 
 /**
  * The bundles a page or worker loads, answered under the address as well:

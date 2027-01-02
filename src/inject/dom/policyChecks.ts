@@ -661,7 +661,7 @@ export const policyChecks = {
 		const root = document.documentElement;
 		if (!root) return;
 		for (const element of Reflect.apply(nativeQuerySelectorAll, root, [
-			`[${mark.replace(COLON_RE, '\\:')}=w]`,
+			`[${mark.indexOf(':') === -1 ? mark : mark.replace(COLON_RE, '\\:')}=w]`,
 		]) as Iterable<Element>) {
 			Reflect.apply(nativeRemoveAttribute, element, [mark]);
 			policyChecks.parsedHandlers(client, element, true);

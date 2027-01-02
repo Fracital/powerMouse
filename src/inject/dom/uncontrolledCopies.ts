@@ -53,6 +53,7 @@ const hexNib = (c: number): number =>
 	c >= 48 && c <= 57 ? c - 48 : (c |= 32) >= 97 && c <= 102 ? c - 87 : -1;
 const BLOB_URL_RE = /blob:[^"'\s)#]+/g;
 const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+const REGEX_ESCAPE_TEST_RE = /[.*+?^${}()|[\]\\]/;
 function isAsciiModuleType(raw: string): boolean {
 	if (raw === 'module') return true;
 	let s = 0;
@@ -320,12 +321,14 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			cachedPattern.lastIndex = 0;
 			return cachedPattern;
 		}
-		const escapedFull = full.replace(REGEX_ESCAPE_RE, '\\$&');
+		const escapedFull = REGEX_ESCAPE_TEST_RE.test(full)
+			? full.replace(REGEX_ESCAPE_RE, '\\$&')
+			: full;
 		let pathOnly = '';
 		try {
 			const pathname = new URL(full).pathname;
 			if (pathname && pathname.startsWith('/')) {
-				pathOnly = `|${pathname.replace(REGEX_ESCAPE_RE, '\\$&')}`;
+				pathOnly = `|${REGEX_ESCAPE_TEST_RE.test(pathname) ? pathname.replace(REGEX_ESCAPE_RE, '\\$&') : pathname}`;
 			}
 		} catch {
 			// ignore

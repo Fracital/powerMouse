@@ -467,7 +467,9 @@ function isAboutBlankHref(href: string): boolean {
 }
 
 function unescapeText(text: string): string {
-	return text.replace(ESCAPED, (_, name: string) => UNESCAPED[name]!);
+	return text.indexOf('&') === -1
+		? text
+		: text.replace(ESCAPED, (_, name: string) => UNESCAPED[name]!);
 }
 
 /**

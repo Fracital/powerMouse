@@ -43,6 +43,7 @@ interface Fetched {
 }
 
 const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+const REGEX_ESCAPE_TEST_RE = /[.*+?^${}()|[\]\\]/;
 const BARE = /(\b(?:from|import)\s*)(["'])([^"'\n]+)\2/g;
 const JS_MIME_RE =
 	/^\s*(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:jscript|livescript))\s*(?:;|$)/i;
@@ -50,7 +51,10 @@ const CSS_MIME_RE = /^\s*text\/css\s*(?:;|$)/i;
 const JSON_MIME_RE =
 	/^\s*(?:(?:application|text)\/json|[\w.+-]+\/[\w.+-]+\+json)\s*(?:;|$)/i;
 
-const escaped = (text: string) => text.replace(REGEX_ESCAPE_RE, '\\$&');
+const escaped = (text: string) =>
+	REGEX_ESCAPE_TEST_RE.test(text)
+		? text.replace(REGEX_ESCAPE_RE, '\\$&')
+		: text;
 
 function graph(client: DocumentClient) {
 	// Derive origin from scopePrefix string directly (not `new URL(...).origin`)

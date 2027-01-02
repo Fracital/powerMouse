@@ -145,7 +145,10 @@ export function legacyFormQuery(
 			// `#`, a tab or newline) goes in escaped; the rest come back
 			// percent-encoded or as they are, and are read back as bytes
 			const encoded = encoder.encode(escapeQueryText(text), true);
-			bytes = encoded.replace(PCT_HEX_RE, decodePct);
+			bytes =
+				encoded.indexOf('%') === -1
+					? encoded
+					: encoded.replace(PCT_HEX_RE, decodePct);
 		}
 		let out = '';
 		for (let i = 0; i < bytes.length; i++) {
