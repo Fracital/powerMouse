@@ -96,6 +96,7 @@ import {
 } from './wsHandoff';
 
 const EMPTY_BYTES = new Uint8Array(0);
+const ACCEPT_LANG_Q = ['', ';q=0.9', ';q=0.8', ';q=0.7', ';q=0.6', ';q=0.5'];
 
 export type {
 	WorkerDialogHandler as SyncDialogHandler,
@@ -1971,29 +1972,25 @@ export class ShadowFrame {
 	): Record<string, unknown> {
 		const initialLocalStorage = this.readOriginLocalStorageSeed(origin);
 		const hostMseCodecs = this.hostEnv.hostMseCodecs ?? probeHostMseCodecs();
-		return {
+		const out: Record<string, unknown> = {
 			tabId,
 			url,
 			origin,
 			initialCookies: this.currentCookies,
-			...(initialLocalStorage ? { initialLocalStorage } : {}),
-			...(includeOpener && this.openerLink ? { hasOpener: true } : {}),
-			...(this.frameBridge ? { frameBridge: this.frameBridge } : {}),
-			...this.hostEnv,
-			...(hostMseCodecs ? { hostMseCodecs } : {}),
-			...(this.paintFrames
-				? {
-						paintFrames: true,
-						paintFrameCodec: this.paintFrameCodec,
-						...(this.paintFrameFps
-							? { paintFrameFps: this.paintFrameFps }
-							: {}),
-						...(this.paintFrameBitrate
-							? { paintFrameBitrate: this.paintFrameBitrate }
-							: {}),
-					}
-				: {}),
 		};
+		if (initialLocalStorage) out.initialLocalStorage = initialLocalStorage;
+		if (includeOpener && this.openerLink) out.hasOpener = true;
+		if (this.frameBridge) out.frameBridge = this.frameBridge;
+		Object.assign(out, this.hostEnv);
+		if (hostMseCodecs) out.hostMseCodecs = hostMseCodecs;
+		if (this.paintFrames) {
+			out.paintFrames = true;
+			out.paintFrameCodec = this.paintFrameCodec;
+			if (this.paintFrameFps) out.paintFrameFps = this.paintFrameFps;
+			if (this.paintFrameBitrate)
+				out.paintFrameBitrate = this.paintFrameBitrate;
+		}
+		return out;
 	}
 
 	private readOriginLocalStorageSeed(
@@ -4186,25 +4183,27 @@ export class ShadowFrame {
 						const n = langs.length < 6 ? langs.length : 6;
 						let s = langs[0];
 						for (let i = 1; i < n; i++) {
-							s += `,${langs[i]};q=${Math.max(0.1, 1 - i * 0.1).toFixed(1)}`;
+							s += `,${langs[i]}${ACCEPT_LANG_Q[i]}`;
 						}
 						acceptLanguage = s;
 					}
-					const identityHeaders = buildBrowserIdentityHeaders({
+					const identityInput: Parameters<
+						typeof buildBrowserIdentityHeaders
+					>[0] = {
 						userAgent: this.hostEnv?.userAgent,
 						acceptLanguage,
-						...(secChUa ? { secChUa } : {}),
-						...(secChUaMobile ? { secChUaMobile } : {}),
-						...(secChUaPlatform ? { secChUaPlatform } : {}),
-						...(this.hostEnv?.colorScheme
-							? { colorScheme: this.hostEnv.colorScheme }
-							: {}),
-						viewportWidth: vw,
-						viewportHeight: vh,
-						dpr: vdpr,
-						screenWidth: sw,
-						screenHeight: sh,
-					});
+					};
+					if (secChUa) identityInput.secChUa = secChUa;
+					if (secChUaMobile) identityInput.secChUaMobile = secChUaMobile;
+					if (secChUaPlatform) identityInput.secChUaPlatform = secChUaPlatform;
+					if (this.hostEnv?.colorScheme)
+						identityInput.colorScheme = this.hostEnv.colorScheme;
+					identityInput.viewportWidth = vw;
+					identityInput.viewportHeight = vh;
+					identityInput.dpr = vdpr;
+					identityInput.screenWidth = sw;
+					identityInput.screenHeight = sh;
+					const identityHeaders = buildBrowserIdentityHeaders(identityInput);
 					for (const [hk, hv] of identityHeaders) {
 						if (!lowerKeys.has(hk.toLowerCase())) {
 							bundleHeaders[hk] = hv;
