@@ -4257,11 +4257,16 @@ function genericForward(
 			const before = extensionRequest ? new Map(requestHeaders) : null;
 			if (rewriter.dnr!.sendHeaders(dnrFlow, requestHeaders) && before) {
 				dnrSent = new Map();
-				const after = new Map(requestHeaders);
-				for (const [name, value] of before)
-					if (after.get(name) !== value) dnrSent.set(name, value);
-				for (const name of after.keys())
-					if (!before.has(name)) dnrSent.set(name, null);
+				for (const [name, value] of requestHeaders) {
+					const prev = before.get(name);
+					if (prev === undefined) {
+						dnrSent.set(name, null);
+					} else {
+						before.delete(name);
+						if (prev !== value) dnrSent.set(name, prev);
+					}
+				}
+				for (const [name, value] of before) dnrSent.set(name, value);
 			}
 		}
 		// the origin the CORS protocol speaks for: the initiator's, unless a
