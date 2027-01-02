@@ -8,6 +8,21 @@ import { crc32 } from '../crc32';
 import { idFromBytes } from './crx';
 
 const encoder = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
+function encodeAsciiOrUtf8(text: string): Uint8Array<ArrayBuffer> {
+	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return encoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return encoder.encode(text);
+}
 const CRX_MAGIC_BYTES = encoder.encode('Cr24');
 const SIGNATURE_CONTEXT_BYTES = encoder.encode('CRX3 SignedData\x00');
 const PEM_HEADER_RE = /-----(BEGIN|END) [A-Z0-9 ]+-----/g;
@@ -42,7 +57,7 @@ export async function writeZip(
 	const date = (0 << 9) | (1 << 5) | 1;
 	for (const name of names) {
 		const data = files[name];
-		const path = encoder.encode(name);
+		const path = encodeAsciiOrUtf8(name);
 		if (path.length > 0xffff || data.length > 0xffffffff || offset > 0xffffffff)
 			throw new Error('ZIP64 archives are not supported');
 		const crc = crc32(data);

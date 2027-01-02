@@ -14402,8 +14402,24 @@ export function installWorkerDomGlobals(
 				const encoder = new TextEncoder();
 				const ts = new TransformStream<string, Uint8Array>({
 					transform(chunk, controller) {
-						const encoded = encoder.encode(String(chunk));
-						if (encoded.byteLength > 0) controller.enqueue(encoded);
+						const str = typeof chunk === 'string' ? chunk : String(chunk);
+						const len = str.length;
+						if (len === 0) return;
+						let encoded: Uint8Array | undefined;
+						if (len <= 128) {
+							const out = new Uint8Array(len);
+							let ascii = true;
+							for (let i = 0; i < len; i++) {
+								const c = str.charCodeAt(i);
+								if (c >= 0x80) {
+									ascii = false;
+									break;
+								}
+								out[i] = c;
+							}
+							if (ascii) encoded = out;
+						}
+						controller.enqueue(encoded ?? encoder.encode(str));
 					},
 				});
 				this.readable = ts.readable;

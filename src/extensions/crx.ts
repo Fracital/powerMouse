@@ -2,6 +2,21 @@
 // id: the first 16 bytes of the SHA-256 of the public key, as hex mapped
 // 0-f to a-p. Ported from STicks (src/crx.ts).
 const encoder = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
+function encodeAsciiOrUtf8(text: string): Uint8Array<ArrayBuffer> {
+	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return encoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return encoder.encode(text);
+}
 
 export interface CrxParts {
 	zip: Uint8Array;
@@ -40,7 +55,7 @@ export async function idFromKey(key: Uint8Array): Promise<string> {
  * Chrome's unpacked ids are stable for one path
  */
 export async function idFromText(text: string): Promise<string> {
-	return idFromKey(encoder.encode(text));
+	return idFromKey(encodeAsciiOrUtf8(text));
 }
 
 function readVarint(bytes: Uint8Array, at: number): [number, number] {

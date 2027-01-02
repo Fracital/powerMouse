@@ -20,6 +20,21 @@ import {
 } from './types';
 
 const encoder = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
+function encodeAsciiOrUtf8(text: string): Uint8Array<ArrayBuffer> {
+	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return encoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return encoder.encode(text);
+}
 const decoder = new TextDecoder();
 
 function getSubtle(): SubtleCrypto {
@@ -84,8 +99,8 @@ export async function deriveMasterKey(
 		throw new RangeError('PBKDF2 iterations must be a positive integer');
 	}
 	const subtle = getSubtle();
-	const pwBytes = encoder.encode(password);
-	const saltBytes = encoder.encode(email.trim().toLowerCase());
+	const pwBytes = encodeAsciiOrUtf8(password);
+	const saltBytes = encodeAsciiOrUtf8(email.trim().toLowerCase());
 	const baseKey = await subtle.importKey(
 		'raw',
 		toArrayBuffer(pwBytes),
@@ -119,7 +134,7 @@ export async function deriveMasterPasswordHash(
 		throw new RangeError('PBKDF2 iterations must be a positive integer');
 	}
 	const subtle = getSubtle();
-	const saltBytes = encoder.encode(password);
+	const saltBytes = encodeAsciiOrUtf8(password);
 	const baseKey = await subtle.importKey(
 		'raw',
 		toArrayBuffer(masterKey),
@@ -157,7 +172,7 @@ async function hkdfExpandSha256(
 		false,
 		['sign'],
 	);
-	const infoBytes = encoder.encode(info);
+	const infoBytes = encodeAsciiOrUtf8(info);
 	const blocks: Uint8Array[] = [];
 	let prev = new Uint8Array(0);
 	let collected = 0;
@@ -336,7 +351,7 @@ export async function encryptString(
 	plain: string,
 	key: SymmetricKey,
 ): Promise<string> {
-	return encryptBytes(encoder.encode(plain), key);
+	return encryptBytes(encodeAsciiOrUtf8(plain), key);
 }
 
 export async function decryptString(

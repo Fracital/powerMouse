@@ -8177,7 +8177,7 @@ function streamMarkup(
 							: [segment, table, endSizes],
 					);
 					try {
-						const bytes = utf8Encoder.encode(`${record.length}\n${record}`);
+						const bytes = encodeAsciiOrUtf8(`${record.length}\n${record}`);
 						// (in slices: what the page has not taken is what is queued)
 						for (let from = 0; from < bytes.length; from += SLICE_BYTES)
 							controller.enqueue(bytes.subarray(from, from + SLICE_BYTES));
