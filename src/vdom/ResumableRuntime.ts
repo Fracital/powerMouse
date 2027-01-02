@@ -255,10 +255,68 @@ export function parseViewportRequestHeaders(
 ): SsrViewportConfig {
 	const out: SsrViewportConfig = { ...DEFAULT_SSR_VIEWPORT };
 	for (const [rawKey, rawVal] of headers) {
-		if (rawKey.length < 3) continue;
-		const k0 = rawKey.charCodeAt(0) | 32;
-		if (k0 !== 120 && k0 !== 115 && k0 !== 100) continue;
-		const key = rawKey.toLowerCase();
+		let key: string;
+		switch (rawKey.length) {
+			case 3:
+				if (rawKey === 'dpr') key = 'dpr';
+				else if ((rawKey.charCodeAt(0) | 32) === 100)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			case 10:
+				if (rawKey === 'sec-ch-dpr') key = 'sec-ch-dpr';
+				else if ((rawKey.charCodeAt(0) | 32) === 115)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			case 14:
+				if (rawKey === 'x-stomp-screen') key = 'x-stomp-screen';
+				else if ((rawKey.charCodeAt(0) | 32) === 120)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			case 16:
+				if (rawKey === 'x-stomp-viewport') key = 'x-stomp-viewport';
+				else if ((rawKey.charCodeAt(0) | 32) === 120)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			case 21:
+				if (rawKey === 'sec-ch-viewport-width') key = 'sec-ch-viewport-width';
+				else if ((rawKey.charCodeAt(0) | 32) === 115)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			case 22:
+				if (rawKey === 'sec-ch-viewport-height') key = 'sec-ch-viewport-height';
+				else if ((rawKey.charCodeAt(0) | 32) === 115)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			case 27:
+				if (rawKey === 'sec-ch-prefers-color-scheme')
+					key = 'sec-ch-prefers-color-scheme';
+				else if ((rawKey.charCodeAt(0) | 32) === 115)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			case 29:
+				if (rawKey === 'sec-ch-prefers-reduced-motion')
+					key = 'sec-ch-prefers-reduced-motion';
+				else if ((rawKey.charCodeAt(0) | 32) === 115)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			case 35:
+				if (rawKey === 'sec-ch-prefers-reduced-transparency')
+					key = 'sec-ch-prefers-reduced-transparency';
+				else if ((rawKey.charCodeAt(0) | 32) === 115)
+					key = rawKey.toLowerCase();
+				else continue;
+				break;
+			default:
+				continue;
+		}
 		if (key === 'x-stomp-viewport') {
 			const val = rawVal.trim();
 			let start = 0;

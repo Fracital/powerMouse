@@ -3216,6 +3216,25 @@ export class VirtualCookieChangeEvent extends VirtualEvent {
 }
 
 function toCookieListItem(cookie: StoredCookie): VirtualCookieListItem {
+	const rawSameSite: string = cookie.sameSite;
+	let sameSite: 'strict' | 'lax' | 'none';
+	switch (rawSameSite) {
+		case 'lax':
+		case 'Lax':
+			sameSite = 'lax';
+			break;
+		case 'strict':
+		case 'Strict':
+			sameSite = 'strict';
+			break;
+		case 'none':
+		case 'None':
+			sameSite = 'none';
+			break;
+		default:
+			sameSite = rawSameSite.toLowerCase() as 'strict' | 'lax' | 'none';
+			break;
+	}
 	return {
 		name: cookie.name,
 		value: cookie.value,
@@ -3223,7 +3242,7 @@ function toCookieListItem(cookie: StoredCookie): VirtualCookieListItem {
 		path: cookie.path || '/',
 		expires: cookie.expires,
 		secure: cookie.secure,
-		sameSite: cookie.sameSite.toLowerCase() as 'strict' | 'lax' | 'none',
+		sameSite,
 	};
 }
 
