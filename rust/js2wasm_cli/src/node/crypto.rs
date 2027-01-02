@@ -721,10 +721,13 @@ fn aes_decrypt_block(input: &[u8; 16], nr: usize, rk: &[u8]) -> [u8; 16] {
 }
 
 pub fn aes_cbc_encrypt(alg: &str, key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-	let expected_key = match alg.to_ascii_lowercase().as_str() {
-		"aes-128-cbc" => 16,
-		"aes-256-cbc" => 32,
-		other => return Err(format!("Error: Unsupported cipher algorithm: {other} (supported: aes-128-cbc, aes-256-cbc)")),
+	let expected_key = match alg.len() {
+		11 if alg.eq_ignore_ascii_case("aes-128-cbc") => 16,
+		11 if alg.eq_ignore_ascii_case("aes-256-cbc") => 32,
+		_ => {
+			let lower = alg.to_ascii_lowercase();
+			return Err(format!("Error: Unsupported cipher algorithm: {lower} (supported: aes-128-cbc, aes-256-cbc)"));
+		}
 	};
 	if key.len() != expected_key {
 		return Err(format!("RangeError: Invalid key length {} (expected {expected_key})", key.len()));
@@ -752,10 +755,13 @@ pub fn aes_cbc_encrypt(alg: &str, key: &[u8], iv: &[u8], plaintext: &[u8]) -> Re
 }
 
 pub fn aes_cbc_decrypt(alg: &str, key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
-	let expected_key = match alg.to_ascii_lowercase().as_str() {
-		"aes-128-cbc" => 16,
-		"aes-256-cbc" => 32,
-		other => return Err(format!("Error: Unsupported cipher algorithm: {other} (supported: aes-128-cbc, aes-256-cbc)")),
+	let expected_key = match alg.len() {
+		11 if alg.eq_ignore_ascii_case("aes-128-cbc") => 16,
+		11 if alg.eq_ignore_ascii_case("aes-256-cbc") => 32,
+		_ => {
+			let lower = alg.to_ascii_lowercase();
+			return Err(format!("Error: Unsupported cipher algorithm: {lower} (supported: aes-128-cbc, aes-256-cbc)"));
+		}
 	};
 	if key.len() != expected_key {
 		return Err(format!("RangeError: Invalid key length {} (expected {expected_key})", key.len()));

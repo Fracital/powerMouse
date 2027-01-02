@@ -1098,7 +1098,9 @@ pub(crate) fn json_str(out: &mut Vec<u8>, s: &str) {
             '\r' => out.extend_from_slice(b"\\r"),
             '\t' => out.extend_from_slice(b"\\t"),
             c if (c as u32) < 0x20 => {
-                out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes())
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let v = c as usize;
+                out.extend_from_slice(&[b'\\', b'u', b'0', b'0', HEX[v >> 4], HEX[v & 0x0f]]);
             }
             c => {
                 let mut buf = [0u8; 4];
@@ -1110,7 +1112,13 @@ pub(crate) fn json_str(out: &mut Vec<u8>, s: &str) {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// `SHA-256(snapshot || 0x00 || state)`, the digest `verifyReadyBundle` checks.

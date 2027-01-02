@@ -154,7 +154,10 @@ pub fn parse_url(raw: &str, base: Option<&str>) -> Result<JsVal, String> {
 	let Some(colon) = without_search.find(':') else {
 		return Err(format!("TypeError: Invalid URL: {raw}"));
 	};
-	let protocol = format!("{}:", without_search[..colon].to_ascii_lowercase());
+	let mut protocol = String::with_capacity(colon + 1);
+	protocol.push_str(&without_search[..colon]);
+	protocol.make_ascii_lowercase();
+	protocol.push(':');
 	let rest = &without_search[colon + 1..];
 	let (authority, pathname) = if let Some(stripped) = rest.strip_prefix("//") {
 		match stripped.find('/') {
