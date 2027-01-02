@@ -3891,7 +3891,13 @@ export class ViewportHost {
 	}
 
 	get appliedStyleSheetTexts(): string[] {
-		return Array.from(this.sheets.values());
+		const sheets = this.sheets;
+		const out = new Array<string>(sheets.size);
+		let idx = 0;
+		for (const css of sheets.values()) {
+			out[idx++] = css;
+		}
+		return out;
 	}
 
 	enqueue(commands: readonly MutationCommand[]): void {
@@ -8913,20 +8919,27 @@ export class ViewportHost {
 					sheet.replaceSync(css);
 				}
 			}
-			const orderedIds =
-				this.sheets.size === 0
-					? []
-					: this.sheets.size === 1
-						? [this.sheets.keys().next().value as number]
-						: Array.from(this.sheets.keys()).sort((a, b) => {
-								if (a === b) return 0;
-								// Host reset sheet (0) always comes first; cosmetic sheets (< 0) last.
-								if (a === 0) return -1;
-								if (b === 0) return 1;
-								if (a < 0 && b >= 0) return 1;
-								if (b < 0 && a >= 0) return -1;
-								return a - b;
-							});
+			let orderedIds: number[];
+			if (this.sheets.size === 0) {
+				orderedIds = [];
+			} else if (this.sheets.size === 1) {
+				orderedIds = [this.sheets.keys().next().value as number];
+			} else {
+				orderedIds = new Array<number>(this.sheets.size);
+				let idIdx = 0;
+				for (const id of this.sheets.keys()) {
+					orderedIds[idIdx++] = id;
+				}
+				orderedIds.sort((a, b) => {
+					if (a === b) return 0;
+					// Host reset sheet (0) always comes first; cosmetic sheets (< 0) last.
+					if (a === 0) return -1;
+					if (b === 0) return 1;
+					if (a < 0 && b >= 0) return 1;
+					if (b < 0 && a >= 0) return -1;
+					return a - b;
+				});
+			}
 			const constructed: CSSStyleSheet[] = [];
 			for (const id of orderedIds) {
 				const sheet = this.constructedSheets.get(id);

@@ -7782,10 +7782,16 @@ function extractRootCustomPropRules(
 	}
 	if (blockMasks.size === 0) return [];
 
-	const openBraces =
-		blockMasks.size === 1
-			? [blockMasks.keys().next().value!]
-			: Array.from(blockMasks.keys());
+	let openBraces: number[];
+	if (blockMasks.size === 1) {
+		openBraces = [blockMasks.keys().next().value!];
+	} else {
+		openBraces = new Array<number>(blockMasks.size);
+		let braceIdx = 0;
+		for (const openBrace of blockMasks.keys()) {
+			openBraces[braceIdx++] = openBrace;
+		}
+	}
 	if (openBraces.length > 1) openBraces.sort((a, b) => a - b);
 	const compiled: CompiledRule[] = [];
 	let totalDecls = 0;

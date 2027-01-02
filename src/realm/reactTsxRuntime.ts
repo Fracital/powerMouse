@@ -3541,7 +3541,13 @@ export function createFastRefreshRuntime(): FastRefreshRuntime {
 	function performReactRefresh(): FastRefreshReport | null {
 		if (pendingUpdates.size === 0) return null;
 
-		const updates = Array.from(pendingUpdates.values());
+		type PendingUpdate =
+			typeof pendingUpdates extends Map<string, infer V> ? V : never;
+		const updates = new Array<PendingUpdate>(pendingUpdates.size);
+		let updateIdx = 0;
+		for (const entry of pendingUpdates.values()) {
+			updates[updateIdx++] = entry;
+		}
 		pendingUpdates.clear();
 
 		refreshVersion++;

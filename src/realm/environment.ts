@@ -1170,8 +1170,13 @@ export class RealmEnvironment {
 				? frameTs
 				: this.#perfNow();
 		this.#nextRafDeadlineMs = this.#perfNow() + 1000 / 60;
-		const batch = Array.from(this.#rafs.values());
-		this.#rafs.clear();
+		const rafs = this.#rafs;
+		const batch = new Array<(timestamp: number) => void>(rafs.size);
+		let batchIdx = 0;
+		for (const cb of rafs.values()) {
+			batch[batchIdx++] = cb;
+		}
+		rafs.clear();
 		for (let i = 0; i < batch.length; i++) {
 			if (this.#disposed) break;
 			try {

@@ -7966,7 +7966,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this._style?._hasDirtyAttribute()) {
 			this._style._flushToAttribute();
 		}
-		return this.attrs ? Array.from(this.attrs.keys()) : [];
+		const attrs = this.attrs;
+		if (!attrs || attrs.size === 0) return [];
+		const out = new Array<string>(attrs.size);
+		let idx = 0;
+		for (const name of attrs.keys()) {
+			out[idx++] = name;
+		}
+		return out;
 	}
 
 	/** @internal */
