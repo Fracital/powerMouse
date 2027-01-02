@@ -22584,6 +22584,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4184_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4184_4184;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><header><hgroup><h1>w4184</h1></hgroup><template shadowrootmode=\"closed\"><slot name=\"s4184\"></slot></template></header></main>",
+			"<samp data-m4184=\"&#xD83D;&#xDE00;&#xE010;&amp;&lt;&gt;&quot;&apos;\" data-n4184=\"\u{05e0}\u{2b70}\u{1f642}\">4184</samp>",
+			"<form method=\"get\" action=\"/s4184\"><input type=\"number\" min=\"0\" max=\"99\" step=\"1\"/></form>",
+			"<svg><g fill=\"none\" stroke=\"blue\"><polyline points=\"0,0 5,10 10,0\"/></g></svg>",
+			"<script>const r4184=\"</script><textarea></textarea>\";</script><style>samp{content:\"</style>\"}</style>",
+			"<iframe srcdoc=\"<b>w4184</b>\" loading=\"lazy\"></iframe><title>t4184</title>",
+			"<input type=\"number\" min=\"open&#x4184",
+			"</hgroup",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
