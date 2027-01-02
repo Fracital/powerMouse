@@ -15260,6 +15260,7 @@ const NAMED_ENTITIES: Record<string, string> = {
 	oelig: '\u0153',
 	OElig: '\u0152',
 };
+Object.setPrototypeOf(NAMED_ENTITIES, null);
 
 // WHATWG HTML 13.2.5.73 numeric character reference remap for 0x80..0x9F.
 const WIN1252_C1_REMAP = [
@@ -15471,20 +15472,21 @@ function decodeEntities(text: string, isAttr = false): string {
 				}
 				const named = text.slice(start, i);
 				if (i < segEnd && text.charCodeAt(i) === 59) {
-					if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)) {
-						decoded = NAMED_ENTITIES[named];
+					const val = NAMED_ENTITIES[named];
+					if (val !== undefined) {
+						decoded = val;
 						consumeEnd = i + 1;
 					}
-				} else if (
-					LEGACY_NAMED_ENTITIES.has(named) &&
-					Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, named)
-				) {
-					// In attribute values, HTML5 forbids decoding a legacy
-					// semicolon-less entity followed by '=' or [0-9A-Za-z].
-					const nextCh = i < segEnd ? text.charCodeAt(i) : -1;
-					if (!isAttr || nextCh !== 61 /* = */) {
-						decoded = NAMED_ENTITIES[named];
-						consumeEnd = i;
+				} else if (LEGACY_NAMED_ENTITIES.has(named)) {
+					const val = NAMED_ENTITIES[named];
+					if (val !== undefined) {
+						// In attribute values, HTML5 forbids decoding a legacy
+						// semicolon-less entity followed by '=' or [0-9A-Za-z].
+						const nextCh = i < segEnd ? text.charCodeAt(i) : -1;
+						if (!isAttr || nextCh !== 61 /* = */) {
+							decoded = val;
+							consumeEnd = i;
+						}
 					}
 				}
 			}

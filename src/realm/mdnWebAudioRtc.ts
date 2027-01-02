@@ -19,6 +19,7 @@ const DOM_EXCEPTION_CODES: Readonly<Record<string, number>> = {
 	DataCloneError: 25,
 	OperationError: 0,
 };
+Object.setPrototypeOf(DOM_EXCEPTION_CODES, null);
 
 export class VirtualAudioRtcDOMException extends Error {
 	readonly code: number;
@@ -26,9 +27,7 @@ export class VirtualAudioRtcDOMException extends Error {
 	constructor(message = '', name = 'Error') {
 		super(message);
 		this.name = name;
-		this.code = Object.prototype.hasOwnProperty.call(DOM_EXCEPTION_CODES, name)
-			? DOM_EXCEPTION_CODES[name]
-			: 0;
+		this.code = DOM_EXCEPTION_CODES[name] ?? 0;
 	}
 }
 

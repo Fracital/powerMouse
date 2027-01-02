@@ -44,6 +44,7 @@ export const HINT_FEATURES: Record<string, string> = Object.fromEntries(
 		`ch-${name.startsWith('sec-ch-') ? name.slice(7) : name}`,
 	]),
 );
+Object.setPrototypeOf(HINT_FEATURES, null);
 
 /** the hints every request carries unless a policy forbids them */
 export const SENT_BY_DEFAULT = new Set([
@@ -134,8 +135,7 @@ export const SUBRESOURCE_HINT_ORDER = [
 	'sec-ch-width',
 ];
 
-export const isHintName = (name: string) =>
-	Object.prototype.hasOwnProperty.call(HINT_FEATURES, name);
+export const isHintName = (name: string) => HINT_FEATURES[name] !== undefined;
 
 /**
  * An Accept-CH value (or a meta's content): a structured list of tokens,

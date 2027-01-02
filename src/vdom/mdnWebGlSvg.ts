@@ -976,6 +976,7 @@ const GLSL_TYPE_MAP: Record<string, number> = {
 	isampler2D: GL2_CONSTANTS.INT_SAMPLER_2D,
 	usampler2D: GL2_CONSTANTS.UNSIGNED_INT_SAMPLER_2D,
 };
+Object.setPrototypeOf(GLSL_TYPE_MAP, null);
 
 function stripBlockComments(src: string, first: number): string {
 	let out = '';
@@ -1097,9 +1098,7 @@ function parseGlslDeclarations(
 		/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\s*\[\s*(\d+)\s*\])?\s*;/g;
 	let uMatch: RegExpExecArray | null;
 	while ((uMatch = uniformRe.exec(cleaned)) !== null) {
-		const type = Object.prototype.hasOwnProperty.call(GLSL_TYPE_MAP, uMatch[1])
-			? GLSL_TYPE_MAP[uMatch[1]]
-			: undefined;
+		const type = GLSL_TYPE_MAP[uMatch[1]];
 		if (type !== undefined) {
 			const size = uMatch[3] ? Math.max(1, Number.parseInt(uMatch[3], 10)) : 1;
 			uniforms.push({
@@ -1116,12 +1115,7 @@ function parseGlslDeclarations(
 			/(?:layout\s*\(\s*location\s*=\s*(\d+)\s*\)\s*)?\b(?:attribute|in)\s+(?:(?:lowp|mediump|highp)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\s*\[\s*(\d+)\s*\])?\s*;/g;
 		let aMatch: RegExpExecArray | null;
 		while ((aMatch = attribRe.exec(cleaned)) !== null) {
-			const type = Object.prototype.hasOwnProperty.call(
-				GLSL_TYPE_MAP,
-				aMatch[2],
-			)
-				? GLSL_TYPE_MAP[aMatch[2]]
-				: undefined;
+			const type = GLSL_TYPE_MAP[aMatch[2]];
 			if (type !== undefined) {
 				const size = aMatch[4]
 					? Math.max(1, Number.parseInt(aMatch[4], 10))

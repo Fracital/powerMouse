@@ -4662,20 +4662,23 @@ const LEGACY_KEY_CODES: Record<string, number> = {
 	Del: 46,
 	Meta: 91,
 };
+Object.setPrototypeOf(LEGACY_KEY_CODES, null);
 
 function deriveLegacyKeyCode(
 	key: string | undefined,
 	code: string | undefined,
 ): number {
 	if (key) {
-		if (Object.prototype.hasOwnProperty.call(LEGACY_KEY_CODES, key)) {
-			return LEGACY_KEY_CODES[key];
-		}
 		if (key.length === 1) {
 			const c = key.charCodeAt(0);
+			if (c === 32) return 32;
 			if (c >= 97 && c <= 122) return c - 32;
 			if (c >= 65 && c <= 90) return c;
 			if (c >= 48 && c <= 57) return c;
+		}
+		const legacy = LEGACY_KEY_CODES[key];
+		if (legacy !== undefined) {
+			return legacy;
 		}
 	}
 	if (code) {

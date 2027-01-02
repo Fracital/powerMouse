@@ -133,6 +133,7 @@ const JSX_NAMED_ENTITIES: Record<string, string> = {
 	reg: '\u00ae',
 	trade: '\u2122',
 };
+Object.setPrototypeOf(JSX_NAMED_ENTITIES, null);
 
 function decodeJsxEntities(raw: string): string {
 	if (!raw.includes('&')) return raw;
@@ -168,9 +169,7 @@ function decodeJsxEntities(raw: string): string {
 					? String.fromCodePoint(code)
 					: match;
 			}
-			return Object.prototype.hasOwnProperty.call(JSX_NAMED_ENTITIES, entity)
-				? JSX_NAMED_ENTITIES[entity]
-				: match;
+			return JSX_NAMED_ENTITIES[entity] ?? match;
 		},
 	);
 }

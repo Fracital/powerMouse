@@ -2747,6 +2747,7 @@ const NAMED_COLORS: Record<string, [number, number, number, number]> = {
 	lightgray: [211, 211, 211, 1],
 	lightgrey: [211, 211, 211, 1],
 };
+Object.setPrototypeOf(NAMED_COLORS, null);
 
 function clampByte(v: number): number {
 	if (!(v > 0)) return 0;
@@ -3893,9 +3894,7 @@ export function parseCssColor(input: string): RGBA | null {
 	const s = input.trim().toLowerCase();
 	if (!s) return cacheCssColor(input, null);
 
-	const named = Object.prototype.hasOwnProperty.call(NAMED_COLORS, s)
-		? NAMED_COLORS[s]
-		: undefined;
+	const named = NAMED_COLORS[s];
 	if (named) {
 		return cacheCssColor(input, {
 			r: named[0],

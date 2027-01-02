@@ -1803,14 +1803,6 @@ export class VirtualRange {
 // VirtualDOMParser & VirtualXMLSerializer
 // ---------------------------------------------------------------------------
 
-const XML_ENTITIES: Record<string, string> = {
-	amp: '&',
-	lt: '<',
-	gt: '>',
-	quot: '"',
-	apos: "'",
-};
-
 function decodeXmlEntities(text: string): string | null {
 	let amp = text.indexOf('&');
 	if (amp === -1) return text;
@@ -1866,8 +1858,24 @@ function decodeXmlEntities(text: string): string | null {
 					}
 					if (valid && cp > 0) rep = String.fromCodePoint(cp);
 				}
-			} else if (Object.prototype.hasOwnProperty.call(XML_ENTITIES, inner)) {
-				rep = XML_ENTITIES[inner];
+			} else {
+				switch (inner) {
+					case 'amp':
+						rep = '&';
+						break;
+					case 'lt':
+						rep = '<';
+						break;
+					case 'gt':
+						rep = '>';
+						break;
+					case 'quot':
+						rep = '"';
+						break;
+					case 'apos':
+						rep = "'";
+						break;
+				}
 			}
 		}
 		if (rep === null) {
