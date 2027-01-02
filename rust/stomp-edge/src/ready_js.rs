@@ -1481,7 +1481,15 @@ const DOM_SHIM_JS: &str = r##"(function() {
       }
     }
     get(k) { const hit = this._entries.find(([ek]) => ek === String(k)); return hit ? hit[1] : null; }
-    getAll(k) { return this._entries.filter(([ek]) => ek === String(k)).map(([, v]) => v); }
+    getAll(k) {
+      const ks = String(k);
+      const out = [];
+      for (let i = 0; i < this._entries.length; i++) {
+        const entry = this._entries[i];
+        if (entry[0] === ks) out.push(entry[1]);
+      }
+      return out;
+    }
     has(k) { return this._entries.some(([ek]) => ek === String(k)); }
     set(k, v) {
       const ks = String(k), vs = String(v);
@@ -1499,7 +1507,13 @@ const DOM_SHIM_JS: &str = r##"(function() {
     entries() { return this._entries[Symbol.iterator](); }
     [Symbol.iterator]() { return this._entries[Symbol.iterator](); }
     toString() {
-      return this._entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+      let out = '';
+      for (let i = 0; i < this._entries.length; i++) {
+        const entry = this._entries[i];
+        if (i > 0) out += '&';
+        out += `${encodeURIComponent(entry[0])}=${encodeURIComponent(entry[1])}`;
+      }
+      return out;
     }
   }
   class URL {
@@ -1639,8 +1653,41 @@ const DOM_SHIM_JS: &str = r##"(function() {
       const tokens = () => (B.getAttr(id, 'class') ?? '').split(/\s+/).filter(Boolean);
       const write = (arr) => B.setAttr(id, 'class', arr.join(' '));
       return {
-        add(...cs) { const s = new Set(tokens()); for (const c of cs) if (c) s.add(String(c)); write([...s]); },
-        remove(...cs) { const drop = new Set(cs.map(String)); write(tokens().filter((t) => !drop.has(t))); },
+        add(...cs) {
+          const cur = tokens();
+          if (cur.length <= 16 && cs.length <= 16) {
+            const out = [];
+            for (let i = 0; i < cur.length; i++) {
+              if (!out.includes(cur[i])) out.push(cur[i]);
+            }
+            for (let i = 0; i < cs.length; i++) {
+              if (cs[i]) {
+                const s = String(cs[i]);
+                if (!out.includes(s)) out.push(s);
+              }
+            }
+            write(out);
+            return;
+          }
+          const s = new Set(cur);
+          for (const c of cs) if (c) s.add(String(c));
+          write([...s]);
+        },
+        remove(...cs) {
+          if (cs.length === 0) return;
+          if (cs.length === 1) {
+            const target = String(cs[0]);
+            const cur = tokens();
+            const out = [];
+            for (let i = 0; i < cur.length; i++) {
+              if (cur[i] !== target) out.push(cur[i]);
+            }
+            write(out);
+            return;
+          }
+          const drop = new Set(cs.map(String));
+          write(tokens().filter((t) => !drop.has(t)));
+        },
         contains(c) { return tokens().includes(String(c)); },
         toggle(c, force) {
           const cur = tokens(); const has = cur.includes(String(c));
@@ -1654,6 +1701,14 @@ const DOM_SHIM_JS: &str = r##"(function() {
     },
     get style() {
       const nid = this.__stompNodeId;
+      const serializeStyleMap = (m) => {
+        let out = '';
+        for (const [k, val] of m) {
+          if (out) out += ';';
+          out += `${k}:${val}`;
+        }
+        return out;
+      };
       return new Proxy({}, {
         get(_t, prop) {
           const m = parseStyleMap(B.getAttr(nid, 'style'));
@@ -1662,12 +1717,12 @@ const DOM_SHIM_JS: &str = r##"(function() {
           if (prop === 'setProperty') return (p, v) => {
             const key = String(p).startsWith('--') ? String(p) : String(p).toLowerCase();
             if (v === '' || v == null) m.delete(key); else m.set(key, String(v));
-            B.setAttr(nid, 'style', [...m.entries()].map(([k, val]) => `${k}:${val}`).join(';'));
+            B.setAttr(nid, 'style', serializeStyleMap(m));
           };
           if (prop === 'removeProperty') return (p) => {
             const key = String(p).startsWith('--') ? String(p) : String(p).toLowerCase();
             const prev = m.get(key) ?? ''; m.delete(key);
-            B.setAttr(nid, 'style', [...m.entries()].map(([k, val]) => `${k}:${val}`).join(';'));
+            B.setAttr(nid, 'style', serializeStyleMap(m));
             return prev;
           };
           if (typeof prop === 'string') return m.get(camelToKebab(prop)) ?? '';
@@ -1677,7 +1732,7 @@ const DOM_SHIM_JS: &str = r##"(function() {
           if (prop === 'cssText') { B.setAttr(nid, 'style', String(v)); return true; }
           const key = camelToKebab(String(prop));
           if (v === '' || v == null) m.delete(key); else m.set(key, String(v));
-          B.setAttr(nid, 'style', [...m.entries()].map(([k, val]) => `${k}:${val}`).join(';'));
+          B.setAttr(nid, 'style', serializeStyleMap(m));
           return true;
         }
       });
@@ -2215,20 +2270,21 @@ const DOM_SHIM_JS: &str = r##"(function() {
     }
     if (!hasClosure) {
       for (const [m, prevEntries] of prevMapSnapshots.entries()) {
-        const curEntries = [...m.entries()];
-        if (curEntries.length !== prevEntries.length) {
-          for (const [mk, mv] of curEntries) {
+        if (m.size !== prevEntries.length) {
+          for (const [mk, mv] of m) {
             visitCheck(mk, seen);
             visitCheck(mv, seen);
             if (hasClosure) break;
           }
         } else {
-          for (let i = 0; i < curEntries.length; i++) {
-            if (!Object.is(curEntries[i][0], prevEntries[i][0]) || !Object.is(curEntries[i][1], prevEntries[i][1])) {
-              visitCheck(curEntries[i][0], seen);
-              visitCheck(curEntries[i][1], seen);
+          let i = 0;
+          for (const [mk, mv] of m) {
+            if (!Object.is(mk, prevEntries[i][0]) || !Object.is(mv, prevEntries[i][1])) {
+              visitCheck(mk, seen);
+              visitCheck(mv, seen);
               if (hasClosure) break;
             }
+            i++;
           }
         }
         if (hasClosure) break;
@@ -2236,18 +2292,19 @@ const DOM_SHIM_JS: &str = r##"(function() {
     }
     if (!hasClosure) {
       for (const [s, prevVals] of prevSetSnapshots.entries()) {
-        const curVals = [...s.values()];
-        if (curVals.length !== prevVals.length) {
-          for (const sv of curVals) {
+        if (s.size !== prevVals.length) {
+          for (const sv of s) {
             visitCheck(sv, seen);
             if (hasClosure) break;
           }
         } else {
-          for (let i = 0; i < curVals.length; i++) {
-            if (!Object.is(curVals[i], prevVals[i])) {
-              visitCheck(curVals[i], seen);
+          let i = 0;
+          for (const sv of s) {
+            if (!Object.is(sv, prevVals[i])) {
+              visitCheck(sv, seen);
               if (hasClosure) break;
             }
+            i++;
           }
         }
         if (hasClosure) break;
@@ -2343,10 +2400,14 @@ const DOM_SHIM_JS: &str = r##"(function() {
         slot.href = v.href;
       } else if (v instanceof Map) {
         slot.k = 'map';
-        slot.entries = [...v.entries()].map(([mk, mv]) => [encVal(mk, depth + 1), encVal(mv, depth + 1)]);
+        const entries = [];
+        for (const [mk, mv] of v) entries.push([encVal(mk, depth + 1), encVal(mv, depth + 1)]);
+        slot.entries = entries;
       } else if (v instanceof Set) {
         slot.k = 'set';
-        slot.values = [...v.values()].map((sv) => encVal(sv, depth + 1));
+        const values = [];
+        for (const sv of v) values.push(encVal(sv, depth + 1));
+        slot.values = values;
       } else {
         slot.k = 'obj';
         slot.props = Object.keys(v).map((pk) => [pk, encVal(v[pk], depth + 1)]);

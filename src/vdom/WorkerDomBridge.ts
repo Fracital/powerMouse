@@ -14276,12 +14276,13 @@ export function installWorkerDomGlobals(
 				writable: true,
 				value: function any(signals: Iterable<AbortSignal>): AbortSignal {
 					const ctrl = new AbortController();
-					const list = Array.from(signals);
-					for (const sig of list) {
+					const list: AbortSignal[] = [];
+					for (const sig of signals) {
 						if (sig.aborted) {
 							ctrl.abort(sig.reason);
 							return ctrl.signal;
 						}
+						list.push(sig);
 					}
 					const listeners: Array<{ sig: AbortSignal; fn: () => void }> = [];
 					const cleanup = () => {

@@ -65,7 +65,11 @@ pub fn dispatch(
 	errors: &mut Vec<String>,
 ) -> Result<JsVal, String> {
 	let Some((raw_mod, method)) = target.split_once('.') else {
-		return Err(format!("TypeError: invalid node call target '{target}'"));
+		let mut msg = String::with_capacity(38 + target.len());
+		msg.push_str("TypeError: invalid node call target '");
+		msg.push_str(target);
+		msg.push('\'');
+		return Err(msg);
 	};
 	let module = module_mod::normalize_specifier(raw_mod);
 	match module {
@@ -103,6 +107,12 @@ pub fn dispatch(
 		"dgram" => dgram::call(method, args),
 		"dns" => dns::call(method, args),
 		"console" => console_mod::call(method, args, logs, errors),
-		other => Err(format!("Error: Cannot find module '{other}'")),
+		other => {
+			let mut msg = String::with_capacity(28 + other.len());
+			msg.push_str("Error: Cannot find module '");
+			msg.push_str(other);
+			msg.push('\'');
+			Err(msg)
+		}
 	}
 }

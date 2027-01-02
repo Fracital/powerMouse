@@ -878,6 +878,7 @@ export function storeCookie(
 		name.includes('=') ||
 		malformedPart(name + value + path) ||
 		!path.startsWith('/') ||
+		(name === '' && hasReservedCookiePrefix(value)) ||
 		utf8ByteLength(name) + utf8ByteLength(value) > MAX_COOKIE_BYTES ||
 		utf8ByteLength(path) > MAX_ATTRIBUTE_BYTES
 	)
