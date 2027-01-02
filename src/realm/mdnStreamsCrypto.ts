@@ -44,7 +44,8 @@ function clonePlainDataBuffer(
 	buf: ArrayBuffer,
 	map: WeakMap<object, unknown>,
 ): ArrayBuffer {
-	if (map.has(buf)) return map.get(buf) as ArrayBuffer;
+	const existing = map.get(buf);
+	if (existing !== undefined) return existing as ArrayBuffer;
 	const copy = buf.slice(0);
 	map.set(buf, copy);
 	return copy;

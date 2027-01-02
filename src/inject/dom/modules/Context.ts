@@ -1184,17 +1184,17 @@ export default class ContextModule extends Module<DocumentClient> {
 	 * from this side (see DOMAttributes' opaqueDocument).
 	 */
 	restrictOpaque(context: Context): RestrictedContext {
+		const cached = this.restricted.get(context);
+		if (cached !== undefined) return cached;
 		// (the site pool: a window of another slot gets the stand-in every
 		// document of this origin shares)
 		if (
-			!this.restricted.has(context) &&
 			this.client.sites &&
 			!isStomp(context, this.client.names.client) &&
 			!siteWindows().isHub(this.client.global, context, this.client.sites.hub)
 		)
 			return siteWindows().restrictAcross(this.client, this, context);
-		if (!this.restricted.has(context)) this.adopt(context);
-		return this.restricted.get(context)!;
+		return this.adopt(context);
 	}
 	/**
 	 * This module's stand-in for `context`: `entry`'s, the one every document

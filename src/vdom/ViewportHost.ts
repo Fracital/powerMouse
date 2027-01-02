@@ -1471,6 +1471,27 @@ function parseHoistedFontFaceRules(
 	return out;
 }
 
+function isBlobDataOrHash(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	const c0 = s.charCodeAt(0);
+	if (c0 === 35) return true;
+	if (len < 5 || s.charCodeAt(4) !== 58) return false;
+	if (c0 === 98)
+		return (
+			s.charCodeAt(1) === 108 &&
+			s.charCodeAt(2) === 111 &&
+			s.charCodeAt(3) === 98
+		);
+	if (c0 === 100)
+		return (
+			s.charCodeAt(1) === 97 &&
+			s.charCodeAt(2) === 116 &&
+			s.charCodeAt(3) === 97
+		);
+	return false;
+}
+
 function stripAsciiControlAndSpace(input: string): string {
 	const len = input.length;
 	let out = '';
@@ -7631,11 +7652,7 @@ export class ViewportHost {
 							// and ignore synthetic/cross-origin worker blob: URLs on media elements.
 							return;
 						}
-						if (
-							!compactLower.startsWith('blob:') &&
-							!compactLower.startsWith('data:') &&
-							!compactLower.startsWith('#')
-						) {
+						if (!isBlobDataOrHash(compactLower)) {
 							const isStreamingMediaSrc =
 								attrLower === 'src' &&
 								(tagForSrc === 'video' ||
@@ -7850,11 +7867,7 @@ export class ViewportHost {
 					} else if (this.resolveUrl && outValue) {
 						const compactLower =
 							stripAsciiControlAndSpace(outValue).toLowerCase();
-						if (
-							!compactLower.startsWith('blob:') &&
-							!compactLower.startsWith('data:') &&
-							!compactLower.startsWith('#')
-						) {
+						if (!isBlobDataOrHash(compactLower)) {
 							const absOrRaw = this.resolveAbsUrl(outValue);
 							if (
 								!isSafeUrlAttrValue(absOrRaw) ||
@@ -12672,11 +12685,7 @@ export class ViewportHost {
 						if (rawSrc) {
 							const compactLower =
 								stripAsciiControlAndSpace(rawSrc).toLowerCase();
-							if (
-								!compactLower.startsWith('blob:') &&
-								!compactLower.startsWith('data:') &&
-								!compactLower.startsWith('#')
-							) {
+							if (!isBlobDataOrHash(compactLower)) {
 								if (this.resolveUrl) {
 									const next = this.resolveUrl(rawSrc, this.baseUrl);
 									if (
