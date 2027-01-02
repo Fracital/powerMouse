@@ -1039,8 +1039,12 @@ export class ExtensionRegistry {
 		// ActiveTabPermissionGranter grants what it withheld for the tab)
 		if (!loaded?.granted.has('activeTab') && !loaded?.siteAccess.withheld)
 			return;
-		if (!this.#activeTabs.has(id)) this.#activeTabs.set(id, new Set());
-		this.#activeTabs.get(id)!.add(tabId);
+		let tabs = this.#activeTabs.get(id);
+		if (!tabs) {
+			tabs = new Set();
+			this.#activeTabs.set(id, tabs);
+		}
+		tabs.add(tabId);
 	}
 
 	#post(id: string, message: unknown) {

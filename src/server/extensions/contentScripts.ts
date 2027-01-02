@@ -648,8 +648,14 @@ export async function contentScriptResponse(
 	if (kept) return kept;
 	// (an injection's code where no world can be made: sharedInjection)
 	const q = request.url.indexOf('?');
-	const shared =
-		q !== -1 && new URLSearchParams(request.url.slice(q + 1)).has(SHARED);
+	let shared = false;
+	if (q !== -1) {
+		const qs = request.url.slice(q + 1);
+		shared =
+			qs === SHARED ||
+			((qs.indexOf(SHARED) !== -1 || qs.indexOf('%') !== -1) &&
+				new URLSearchParams(qs).has(SHARED));
+	}
 	if (shared && isInjectionPrefix(path))
 		return sharedInjection(cache, request, rewriteJS);
 	const parts = parseEntryRoute(path);
