@@ -352,6 +352,57 @@ async function h3Body(body: BodyInit | null): Promise<{
  * natively, and a bodyless POST or PUT says zero, as Chrome's network stack
  * says it for those two methods only (a bodyless PATCH carries none).
  */
+function lowerHeader(name: string): string {
+	switch (name) {
+		case 'user-agent':
+		case 'User-Agent':
+			return 'user-agent';
+		case 'content-type':
+		case 'Content-Type':
+			return 'content-type';
+		case 'content-length':
+		case 'Content-Length':
+			return 'content-length';
+		case 'accept':
+		case 'Accept':
+			return 'accept';
+		case 'accept-encoding':
+		case 'Accept-Encoding':
+			return 'accept-encoding';
+		case 'accept-language':
+		case 'Accept-Language':
+			return 'accept-language';
+		case 'cookie':
+		case 'Cookie':
+			return 'cookie';
+		case 'origin':
+		case 'Origin':
+			return 'origin';
+		case 'referer':
+		case 'Referer':
+			return 'referer';
+		case 'host':
+		case 'Host':
+			return 'host';
+		case 'authorization':
+		case 'Authorization':
+			return 'authorization';
+		case 'cache-control':
+		case 'Cache-Control':
+			return 'cache-control';
+		case 'connection':
+		case 'Connection':
+			return 'connection';
+		case 'upgrade':
+		case 'Upgrade':
+			return 'upgrade';
+		case 'x-stomp-partition':
+			return 'x-stomp-partition';
+		default:
+			return name.toLowerCase();
+	}
+}
+
 export function h3RequestHeaders(
 	method: string,
 	headers: RawHeaders,
@@ -363,7 +414,7 @@ export function h3RequestHeaders(
 	let type = false;
 	let length = false;
 	for (const [name, value] of headers) {
-		const lower = name.toLowerCase();
+		const lower = lowerHeader(name);
 		// the worker's word for the partition (Http3Transport.request), never
 		// the server's
 		if (lower === NETWORK_PARTITION) continue;

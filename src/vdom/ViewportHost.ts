@@ -6222,8 +6222,8 @@ export class ViewportHost {
 			const best = selectBestSrcsetCandidate(candidates, dpr, targetWidth);
 			if (!best) return null;
 			const isInline =
-				!best.absUrl.startsWith('http://') &&
-				!best.absUrl.startsWith('https://');
+				!best.absUrl.startsWith('https://') &&
+				!best.absUrl.startsWith('http://');
 			if (isInline) {
 				return `${best.absUrl}${best.desc}`;
 			}
@@ -7584,8 +7584,8 @@ export class ViewportHost {
 								}
 								if (
 									!this.resolveUrl &&
-									(absOrRaw.startsWith('http://') ||
-										absOrRaw.startsWith('https://'))
+									(absOrRaw.startsWith('https://') ||
+										absOrRaw.startsWith('http://'))
 								) {
 									return;
 								}

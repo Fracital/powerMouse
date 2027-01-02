@@ -374,7 +374,8 @@ export class TransportStats {
 	local(line: string, base: string | null, url = '', relayProtocol?: string) {
 		const fields = candidateFields(line);
 		if (!fields) return;
-		const ufrag = fields.rest[fields.rest.indexOf('ufrag') + 1] ?? '';
+		const ufragAt = fields.rest.indexOf('ufrag');
+		const ufrag = ufragAt >= 0 ? (fields.rest[ufragAt + 1] ?? '') : '';
 		const candidate: Candidate = {
 			id: candidateId(),
 			remote: false,

@@ -224,6 +224,49 @@ function extractHostFromCandidate(entry: string): string | null {
 	const trimmed = entry.trim().toLowerCase();
 	if (!trimmed) return null;
 	if (isHttpOrHttps(trimmed)) {
+		const authStart = trimmed.charCodeAt(4) === 115 ? 8 : 7;
+		const len = trimmed.length;
+		let authEnd = len;
+		let lastDot = -1;
+		let fastOk = true;
+		for (let i = authStart; i < len; i++) {
+			const c = trimmed.charCodeAt(i);
+			if (c === 47 || c === 63 || c === 35) {
+				authEnd = i;
+				break;
+			}
+			if (
+				c <= 32 ||
+				c >= 127 ||
+				c === 58 ||
+				c === 64 ||
+				c === 91 ||
+				c === 92 ||
+				c === 37
+			) {
+				fastOk = false;
+				break;
+			}
+			if (c === 46) {
+				if (i === authStart || i === lastDot + 1) {
+					fastOk = false;
+					break;
+				}
+				lastDot = i;
+			}
+		}
+		if (
+			fastOk &&
+			authEnd > authStart &&
+			trimmed.charCodeAt(authEnd - 1) !== 46
+		) {
+			const lastLabelStart = lastDot === -1 ? authStart : lastDot + 1;
+			const lc = trimmed.charCodeAt(lastLabelStart);
+			if (lc < 48 || lc > 57) {
+				const h = trimmed.slice(authStart, authEnd);
+				return h.startsWith('www.') ? h.slice(4) : h;
+			}
+		}
 		try {
 			const h = new URL(trimmed).hostname;
 			return h.startsWith('www.') ? h.slice(4) : h;

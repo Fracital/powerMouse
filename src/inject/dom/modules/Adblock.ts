@@ -539,13 +539,36 @@ function start(
 	};
 	const origin = global.location.origin;
 	let asking = false;
+	const serializePlainStringArray = (list: string[]): string | null => {
+		const n = list.length;
+		if (n === 0) return '[]';
+		let out = '["';
+		for (let i = 0; i < n; i++) {
+			const s = list[i];
+			for (let j = 0; j < s.length; j++) {
+				const c = s.charCodeAt(j);
+				if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff))
+					return null;
+			}
+			if (i > 0) out += '","';
+			out += s;
+		}
+		return `${out}"]`;
+	};
 	const ask = () => {
 		if (asking || (!classes.length && !ids.length)) return;
 		// about:srcdoc and blob: documents have no proxy-origin URL to ask
 		const protocol = global.location.protocol;
 		if (protocol !== 'http:' && protocol !== 'https:') return;
 		asking = true;
-		const body = JSON.stringify({ classes, ids, exceptions: page.exceptions });
+		const cJson = serializePlainStringArray(classes);
+		const iJson = cJson !== null ? serializePlainStringArray(ids) : null;
+		const eJson =
+			iJson !== null ? serializePlainStringArray(page.exceptions) : null;
+		const body =
+			cJson !== null && iJson !== null && eJson !== null
+				? `{"classes":${cJson},"ids":${iJson},"exceptions":${eJson}}`
+				: JSON.stringify({ classes, ids, exceptions: page.exceptions });
 		classes = [];
 		ids = [];
 		fetch(`${origin}${client.directory}adblock`, { method: 'POST', body })

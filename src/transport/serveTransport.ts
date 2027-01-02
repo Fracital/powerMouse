@@ -885,9 +885,57 @@ export default function serveTransport(
 				// (the URL HSTS makes of it is the hook's word alone)
 				const given: RawHeaders = [];
 				const initial: RawHeaders = [];
+				const lowerHeader = (name: string): string => {
+					switch (name) {
+						case 'cookie':
+						case 'Cookie':
+							return 'cookie';
+						case 'user-agent':
+						case 'User-Agent':
+							return 'user-agent';
+						case 'content-type':
+						case 'Content-Type':
+							return 'content-type';
+						case 'content-length':
+						case 'Content-Length':
+							return 'content-length';
+						case 'accept':
+						case 'Accept':
+							return 'accept';
+						case 'accept-encoding':
+						case 'Accept-Encoding':
+							return 'accept-encoding';
+						case 'accept-language':
+						case 'Accept-Language':
+							return 'accept-language';
+						case 'origin':
+						case 'Origin':
+							return 'origin';
+						case 'referer':
+						case 'Referer':
+							return 'referer';
+						case 'host':
+						case 'Host':
+							return 'host';
+						case 'authorization':
+						case 'Authorization':
+							return 'authorization';
+						case 'cache-control':
+						case 'Cache-Control':
+							return 'cache-control';
+						case 'connection':
+						case 'Connection':
+							return 'connection';
+						case 'upgrade':
+						case 'Upgrade':
+							return 'upgrade';
+						default:
+							return name.toLowerCase();
+					}
+				};
 				for (let i = 0; i < requestHeaders.length; i++) {
 					const header = requestHeaders[i];
-					const lower = header[0].toLowerCase();
+					const lower = lowerHeader(header[0]);
 					if (lower === 'cookie' || lower === SOCKET_UPGRADE) continue;
 					given.push(header);
 					if (lower !== SOCKET_PARTITION) initial.push(header);
@@ -898,7 +946,7 @@ export default function serveTransport(
 					for (let i = 0; i < headers.length; i++) {
 						const header = headers[i];
 						const name = header[0];
-						const lower = name.toLowerCase();
+						const lower = lowerHeader(name);
 						if (lower === SOCKET_PARTITION || lower === SOCKET_UPGRADE)
 							continue;
 						out.push([
