@@ -14,9 +14,9 @@ import type { DeviceIds } from './modules/Permissions';
 type IdKey = 'deviceId' | 'groupId';
 
 const HEX_RE = /^[0-9a-f]{64}$/;
-const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 const isLiteral = (v: string) =>
 	v === '' || v === 'default' || v === 'communications';
 const INFO_KEYS = ['deviceId', 'groupId', 'label'] as const;

@@ -22,9 +22,9 @@ const EMPTY: unknown[] = [];
 const NOSCRIPT_ARG: unknown[] = ['noscript'];
 const JAVASCRIPT_RE = /javascript:/i;
 
-const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 /** 16 random bytes formatted as lowercase hex for CSP script nonces */
 function nonceHex(bytes: Uint8Array): string {

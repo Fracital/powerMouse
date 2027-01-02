@@ -176,9 +176,9 @@ function sha256(bytes: Uint8Array): string {
 	return base64(sha256Words(bytes), 8);
 }
 
-const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 /**
  * The SHA-256 of `text`'s UTF-8 bytes in hex: the hash V8 names a script

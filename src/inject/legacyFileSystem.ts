@@ -32,9 +32,9 @@ const SANDBOXED = /:(Temporary|Persistent)$/;
 /** a toURL() of an entry under a site's directory */
 const ROUTED = /^filesystem:[^/]*\/\/[^/]*\/([^/]+)\/site-[0-9a-z_-]+(\/.*)?$/i;
 const EMPTY: [] = [];
-const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 type Native = (...args: any[]) => any;
 type Hook = (target: Native, that: unknown, args: unknown[]) => unknown;

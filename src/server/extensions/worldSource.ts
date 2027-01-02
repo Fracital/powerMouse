@@ -95,9 +95,8 @@ for (let i = 0; i < PUNCTUATORS.length; i++) {
 	}
 	group.push(p);
 }
-const ASCII_CHAR: string[] = Array.from({ length: 128 }, (_, i) =>
-	String.fromCharCode(i),
-);
+const ASCII_CHAR: string[] = new Array(128);
+for (let i = 0; i < 128; i++) ASCII_CHAR[i] = String.fromCharCode(i);
 const ID_START_ASCII = new Uint8Array(128);
 const ID_PART_ASCII = new Uint8Array(128);
 for (let c = 65; c <= 90; c++) {

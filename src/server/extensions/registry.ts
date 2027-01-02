@@ -332,11 +332,15 @@ function parseExtCookieDateCached(raw: string): number {
 const isHostPattern = (permission: string) =>
 	permission === '<all_urls>' || permission.includes('://');
 
+const MATCH_PAT_RE = /^(\*|https?):\/\/(\*|(\*\.)?[^/*:]+)(:\d+)?\/.*$/;
+
 /** a site as a match pattern (`https://example.org/*`), as developerPrivate.addHostPermission takes it ("Invalid host." for anything else) */
 export function sitePattern(site: string): string {
 	const text = String(site).trim();
-	if (/^(\*|https?):\/\/(\*|(\*\.)?[^/*:]+)(:\d+)?\/.*$/.test(text))
-		return text;
+	if (text.length >= 7) {
+		const c0 = text.charCodeAt(0);
+		if ((c0 === 42 || c0 === 104) && MATCH_PAT_RE.test(text)) return text;
+	}
 	throw new ExtensionError('bad-source', 'Invalid host.');
 }
 

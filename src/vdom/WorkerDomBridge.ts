@@ -2726,9 +2726,9 @@ function serializeCookieMap(cookieMap: Map<string, string>): string {
 	return out;
 }
 
-const UUID_HEX_LUT: readonly string[] = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const UUID_HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	UUID_HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 function createFallbackCrypto(): {
 	getRandomValues<T extends ArrayBufferView>(typedArray: T): T;

@@ -557,9 +557,9 @@ function lowerWithWasm(
 const ID_START_RE = /[\p{ID_Start}]/u;
 const ID_CONTINUE_RE = /[\p{ID_Continue}\u200c\u200d]/u;
 
-const ASCII_CHARS: readonly string[] = Array.from({ length: 128 }, (_, c) =>
-	String.fromCharCode(c),
-);
+const _asciiChars: string[] = new Array(128);
+for (let c = 0; c < 128; c++) _asciiChars[c] = String.fromCharCode(c);
+const ASCII_CHARS: readonly string[] = _asciiChars;
 
 const enum TokKind {
 	Ident,

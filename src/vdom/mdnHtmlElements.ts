@@ -2513,9 +2513,9 @@ function parseDateInputValue(raw: string): number {
 	return d.getTime();
 }
 
-const DIGIT_LUT: string[] = Array.from({ length: 100 }, (_, i) =>
-	i < 10 ? '0' + i : '' + i,
-);
+const DIGIT_LUT: string[] = new Array(100);
+for (let i = 0; i < 10; i++) DIGIT_LUT[i] = '0' + i;
+for (let i = 10; i < 100; i++) DIGIT_LUT[i] = '' + i;
 
 function formatDateInputValue(d: Date): string {
 	const y = d.getUTCFullYear();

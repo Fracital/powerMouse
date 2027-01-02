@@ -54,7 +54,9 @@ export class Resampler {
 		this.#channels = channels;
 		// the first output is 16 samples before the first input sample:
 		// silence before it
-		this.#held = Array.from({ length: channels }, () => new Float32Array(4096));
+		const held: Float32Array<ArrayBuffer>[] = new Array(channels);
+		for (let c = 0; c < channels; c++) held[c] = new Float32Array(4096);
+		this.#held = held;
 		this.#length = TAPS - 1;
 		this.#at = HALF - 1;
 	}

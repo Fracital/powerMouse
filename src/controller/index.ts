@@ -466,9 +466,9 @@ export type {
 	RequestInfo,
 } from '../transport/messages';
 
-const HEX_BYTES = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_BYTES: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_BYTES[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 const EMPTY_BYTES = new Uint8Array(0);

@@ -428,10 +428,99 @@ export class ServerWorkerHost {
 		const scopedFetch: typeof fetch = (input, init) => {
 			let resolvedInput: RequestInfo | URL = input;
 			if (typeof input === 'string' && url) {
-				try {
-					resolvedInput = new URL(input, url).href;
-				} catch {
-					resolvedInput = input;
+				let fast: string | null = null;
+				const iLen = input.length;
+				if (
+					(input.startsWith('https://') && iLen > 8) ||
+					(input.startsWith('http://') && iLen > 7)
+				) {
+					const hostStart = input.charCodeAt(4) === 115 ? 8 : 7;
+					let i = hostStart;
+					let ok = true;
+					let lastDot = -1;
+					while (i < iLen) {
+						const c = input.charCodeAt(i);
+						if (c === 47 || c === 63 || c === 35) break;
+						if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45) {
+							i++;
+						} else if (c === 46) {
+							if (i === hostStart || lastDot === i - 1) {
+								ok = false;
+								break;
+							}
+							lastDot = i;
+							i++;
+						} else {
+							ok = false;
+							break;
+						}
+					}
+					if (ok && i > hostStart && lastDot !== i - 1) {
+						const lastStart = lastDot === -1 ? hostStart : lastDot + 1;
+						const lc = input.charCodeAt(lastStart);
+						if (lc < 48 || lc > 57) {
+							if (i === iLen) {
+								fast = input + '/';
+							} else {
+								let pathOk = true;
+								let prevSlash = false;
+								let hasDotSeg = false;
+								const pStart = i;
+								if (input.charCodeAt(i) === 47) {
+									for (let j = i; j < iLen; j++) {
+										const c = input.charCodeAt(j);
+										if (
+											c <= 32 ||
+											c >= 127 ||
+											c === 37 ||
+											c === 92 ||
+											c === 60 ||
+											c === 62 ||
+											c === 34 ||
+											c === 39 ||
+											c === 96 ||
+											c === 94 ||
+											c === 123 ||
+											c === 125 ||
+											c === 124
+										) {
+											pathOk = false;
+											break;
+										}
+										if (c === 63 || c === 35) break;
+										if (c === 46 && prevSlash) {
+											const n1 = j + 1 < iLen ? input.charCodeAt(j + 1) : 0;
+											const n2 = j + 2 < iLen ? input.charCodeAt(j + 2) : 0;
+											if (
+												n1 === 0 ||
+												n1 === 47 ||
+												n1 === 63 ||
+												n1 === 35 ||
+												(n1 === 46 &&
+													(n2 === 0 || n2 === 47 || n2 === 63 || n2 === 35))
+											) {
+												hasDotSeg = true;
+												break;
+											}
+										}
+										prevSlash = c === 47;
+									}
+									if (pathOk && !hasDotSeg && iLen > pStart) {
+										fast = input;
+									}
+								}
+							}
+						}
+					}
+				}
+				if (fast !== null) {
+					resolvedInput = fast;
+				} else {
+					try {
+						resolvedInput = new URL(input, url).href;
+					} catch {
+						resolvedInput = input;
+					}
 				}
 			}
 			return this.fetchImpl(resolvedInput, init);
