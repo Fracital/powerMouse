@@ -163,6 +163,9 @@ import {
 } from './WorkerGraphicsMediaApis';
 import { installWorkerPlatformApis } from './WorkerPlatformApis';
 
+const BRIDGE_ID_NONCE = Math.random().toString(36).slice(2, 8);
+let bridgeIdSeq = 0;
+
 const sharedUtf8Encoder = new TextEncoder();
 const sharedUtf8Decoder = new TextDecoder();
 // eslint-disable-next-line no-control-regex
@@ -6639,7 +6642,7 @@ export function installWorkerDomGlobals(
 				);
 			}
 			const childStyle = new ScopedStyleEngine(
-				`iframe-${el.nodeId}-${Math.random().toString(36).slice(2)}`,
+				`iframe-${el.nodeId}-${BRIDGE_ID_NONCE}${(++bridgeIdSeq).toString(36)}`,
 			);
 			const parseFrameDim = (
 				styleProp: string,
@@ -13176,7 +13179,7 @@ export function installWorkerDomGlobals(
 			const popupId =
 				noopener || noreferrer
 					? undefined
-					: `popup-${nextPopupSeq++}-${Math.random().toString(36).slice(2, 8)}`;
+					: `popup-${nextPopupSeq++}-${BRIDGE_ID_NONCE}${(++bridgeIdSeq).toString(36)}`;
 
 			const openReq: WorkerOpenRequest = {
 				url: resolvedUrl,
@@ -13233,7 +13236,7 @@ export function installWorkerDomGlobals(
 					'<!doctype html><html><head></head><body></body></html>',
 				);
 				const popupStyle = new ScopedStyleEngine(
-					`popup-${Math.random().toString(36).slice(2)}`,
+					`popup-${BRIDGE_ID_NONCE}${(++bridgeIdSeq).toString(36)}`,
 				);
 				popupHandle = installWorkerDomGlobals(popupTarget, {
 					doc: popupDoc,

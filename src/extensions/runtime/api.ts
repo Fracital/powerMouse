@@ -47,6 +47,9 @@ const SETTING_DEFAULTS: Record<string, unknown> = {
 };
 
 /** a ChromeSetting's path (`privacy.network.networkPredictionEnabled`), from a call's path */
+const EXECUTION_ID_NONCE = Math.random().toString(36).slice(2, 8);
+let executionIdSeq = 0;
+
 const SETTING =
 	/^(privacy\.[a-zA-Z]+\.[a-zA-Z]+|proxy\.settings)\.(get|set|clear)$/;
 
@@ -1075,7 +1078,7 @@ async function inject(
 		throw new ApiError(
 			`Cannot access contents of the page. Extension manifest must request permission to access the respective host.`,
 		);
-	const id = `${ctx.id}.x${Math.random().toString(36).slice(2)}`;
+	const id = `${ctx.id}.x${EXECUTION_ID_NONCE}${(++executionIdSeq).toString(36)}`;
 	const waiting = injectionsOf(ctx);
 	return new natives.Promise((resolve) => {
 		const results: InjectionResult[] = [];
