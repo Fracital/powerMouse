@@ -7629,33 +7629,127 @@ export class StompController extends EventTarget {
 				for (const k in initHeaders) {
 					if (!Object.prototype.hasOwnProperty.call(initHeaders, k)) continue;
 					const v = initHeaders[k];
-					const lower = k.toLowerCase();
-					if (hop > 0) {
-						if (lower === 'cookie') continue;
-						if (lower === 'content-type' && body === null) continue;
-						if (
-							!isSameOriginHop &&
-							(lower === 'authorization' || lower === 'proxy-authorization')
-						) {
-							continue;
-						}
+					let lower: string;
+					switch (k) {
+						case 'accept':
+						case 'Accept':
+							hasAccept = true;
+							lower = 'accept';
+							break;
+						case 'accept-language':
+						case 'Accept-Language':
+							hasAcceptLanguage = true;
+							lower = 'accept-language';
+							break;
+						case 'user-agent':
+						case 'User-Agent':
+							hasUserAgent = true;
+							lower = 'user-agent';
+							break;
+						case 'cookie':
+						case 'Cookie':
+							lower = 'cookie';
+							if (hop > 0) continue;
+							hasCookie = true;
+							break;
+						case 'content-type':
+						case 'Content-Type':
+							lower = 'content-type';
+							if (hop > 0 && body === null) continue;
+							hasContentType = true;
+							break;
+						case 'referer':
+						case 'Referer':
+							hasReferer = true;
+							lower = 'referer';
+							break;
+						case 'origin':
+						case 'Origin':
+							hasOrigin = true;
+							lower = 'origin';
+							break;
+						case 'sec-fetch-site':
+						case 'Sec-Fetch-Site':
+							hasSecFetchSite = true;
+							lower = 'sec-fetch-site';
+							break;
+						case 'sec-fetch-mode':
+						case 'Sec-Fetch-Mode':
+							hasSecFetchMode = true;
+							lower = 'sec-fetch-mode';
+							break;
+						case 'sec-fetch-dest':
+						case 'Sec-Fetch-Dest':
+							hasSecFetchDest = true;
+							lower = 'sec-fetch-dest';
+							break;
+						case 'sec-fetch-user':
+						case 'Sec-Fetch-User':
+							hasSecFetchUser = true;
+							lower = 'sec-fetch-user';
+							break;
+						case 'upgrade-insecure-requests':
+						case 'Upgrade-Insecure-Requests':
+							hasUpgradeInsecure = true;
+							lower = 'upgrade-insecure-requests';
+							break;
+						case 'sec-ch-ua':
+						case 'Sec-CH-UA':
+							hasSecChUa = true;
+							lower = 'sec-ch-ua';
+							break;
+						case 'sec-ch-ua-mobile':
+						case 'Sec-CH-UA-Mobile':
+							hasSecChUaMobile = true;
+							lower = 'sec-ch-ua-mobile';
+							break;
+						case 'sec-ch-ua-platform':
+						case 'Sec-CH-UA-Platform':
+							hasSecChUaPlatform = true;
+							lower = 'sec-ch-ua-platform';
+							break;
+						case 'authorization':
+						case 'Authorization':
+							lower = 'authorization';
+							if (hop > 0 && !isSameOriginHop) continue;
+							break;
+						case 'proxy-authorization':
+						case 'Proxy-Authorization':
+							lower = 'proxy-authorization';
+							if (hop > 0 && !isSameOriginHop) continue;
+							break;
+						default:
+							lower = k.toLowerCase();
+							if (hop > 0) {
+								if (lower === 'cookie') continue;
+								if (lower === 'content-type' && body === null) continue;
+								if (
+									!isSameOriginHop &&
+									(lower === 'authorization' || lower === 'proxy-authorization')
+								) {
+									continue;
+								}
+							}
+							if (lower === 'accept') hasAccept = true;
+							else if (lower === 'accept-language') hasAcceptLanguage = true;
+							else if (lower === 'user-agent') hasUserAgent = true;
+							else if (lower === 'cookie') hasCookie = true;
+							else if (lower === 'content-type') hasContentType = true;
+							else if (lower === 'referer') hasReferer = true;
+							else if (lower === 'origin') hasOrigin = true;
+							else if (lower === 'sec-fetch-site') hasSecFetchSite = true;
+							else if (lower === 'sec-fetch-mode') hasSecFetchMode = true;
+							else if (lower === 'sec-fetch-dest') hasSecFetchDest = true;
+							else if (lower === 'sec-fetch-user') hasSecFetchUser = true;
+							else if (lower === 'upgrade-insecure-requests')
+								hasUpgradeInsecure = true;
+							else if (lower === 'sec-ch-ua') hasSecChUa = true;
+							else if (lower === 'sec-ch-ua-mobile') hasSecChUaMobile = true;
+							else if (lower === 'sec-ch-ua-platform')
+								hasSecChUaPlatform = true;
+							break;
 					}
-					if (lower === 'accept') hasAccept = true;
-					else if (lower === 'accept-language') hasAcceptLanguage = true;
-					else if (lower === 'user-agent') hasUserAgent = true;
-					else if (lower === 'cookie') hasCookie = true;
-					else if (lower === 'content-type') hasContentType = true;
-					else if (lower === 'referer') hasReferer = true;
-					else if (lower === 'origin') hasOrigin = true;
-					else if (lower === 'sec-fetch-site') hasSecFetchSite = true;
-					else if (lower === 'sec-fetch-mode') hasSecFetchMode = true;
-					else if (lower === 'sec-fetch-dest') hasSecFetchDest = true;
-					else if (lower === 'sec-fetch-user') hasSecFetchUser = true;
-					else if (lower === 'upgrade-insecure-requests')
-						hasUpgradeInsecure = true;
-					else if (lower === 'sec-ch-ua') hasSecChUa = true;
-					else if (lower === 'sec-ch-ua-mobile') hasSecChUaMobile = true;
-					else if (lower === 'sec-ch-ua-platform') hasSecChUaPlatform = true;
+					void lower;
 					headers.push([k, v]);
 				}
 			}
@@ -8101,7 +8195,7 @@ export class StompController extends EventTarget {
 			const setCookies: string[] = [];
 			const responseHeaders: Record<string, string> = Object.create(null);
 			const pushHeader = (k: string, v: string) => {
-				const lower = k.toLowerCase();
+				const lower = fastLowerHeaderName(k);
 				if (lower === 'set-cookie') {
 					setCookies.push(v);
 					return;
@@ -8453,28 +8547,24 @@ export class StompController extends EventTarget {
 				// Ignore invalid URLs.
 			}
 		};
-		const linkRe = /<link\b[^>]*>/gi;
+		PRELOAD_LINK_RE.lastIndex = 0;
 		let m: RegExpExecArray | null;
-		while ((m = linkRe.exec(htmlRes.text)) && assets.length < 24) {
+		while ((m = PRELOAD_LINK_RE.exec(htmlRes.text)) && assets.length < 24) {
 			const tag = m[0];
-			const href = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
-			if (!href) continue;
-			const rel = (
-				/\brel\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ?? ''
-			).toLowerCase();
+			const rel = (PRELOAD_REL_RE.exec(tag)?.[1] ?? '').toLowerCase();
 			if (rel.includes('stylesheet')) {
-				addAsset(href, 'style');
+				const href = PRELOAD_HREF_RE.exec(tag)?.[1];
+				if (href) addAsset(href, 'style');
 			} else if (rel.includes('preload')) {
-				const as = (
-					/\bas\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ?? ''
-				).toLowerCase();
-				if (as === 'script') addAsset(href, 'script');
-				else if (as === 'style') addAsset(href, 'style');
-				else if (as === 'font') addAsset(href, 'font');
+				const as = (PRELOAD_AS_RE.exec(tag)?.[1] ?? '').toLowerCase();
+				if (as === 'script' || as === 'style' || as === 'font') {
+					const href = PRELOAD_HREF_RE.exec(tag)?.[1];
+					if (href) addAsset(href, as);
+				}
 			}
 		}
-		const scriptRe = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
-		while ((m = scriptRe.exec(htmlRes.text)) && assets.length < 24) {
+		PRELOAD_SCRIPT_RE.lastIndex = 0;
+		while ((m = PRELOAD_SCRIPT_RE.exec(htmlRes.text)) && assets.length < 24) {
 			addAsset(m[1], 'script');
 		}
 		let cursor = 0;
@@ -9181,7 +9271,7 @@ export class StompController extends EventTarget {
 						let hasCookie = false;
 						let hasAcceptLanguage = false;
 						for (const [k, v] of requestHeaders) {
-							const lower = k.toLowerCase();
+							const lower = fastLowerHeaderName(k);
 							if (lower === 'origin') hasOrigin = true;
 							else if (lower === 'user-agent') hasUserAgent = true;
 							else if (lower === 'cookie') hasCookie = true;
@@ -9565,7 +9655,7 @@ export class StompController extends EventTarget {
 									const headerMap: Record<string, string> = Object.create(null);
 									let hasSetCookie = false;
 									for (const [k, v] of headers) {
-										const lower = k.toLowerCase();
+										const lower = fastLowerHeaderName(k);
 										if (lower === 'set-cookie') hasSetCookie = true;
 										headerMap[lower] = v;
 									}
@@ -11769,6 +11859,82 @@ function isExtensionId(id: string): boolean {
 		if (c < 97 || c > 112) return false;
 	}
 	return true;
+}
+
+const PRELOAD_LINK_RE = /<link\b[^>]*>/gi;
+const PRELOAD_SCRIPT_RE = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
+const PRELOAD_HREF_RE = /\bhref\s*=\s*["']([^"']+)["']/i;
+const PRELOAD_REL_RE = /\brel\s*=\s*["']([^"']+)["']/i;
+const PRELOAD_AS_RE = /\bas\s*=\s*["']([^"']+)["']/i;
+
+function fastLowerHeaderName(k: string): string {
+	switch (k) {
+		case 'content-type':
+		case 'Content-Type':
+			return 'content-type';
+		case 'content-length':
+		case 'Content-Length':
+			return 'content-length';
+		case 'content-encoding':
+		case 'Content-Encoding':
+			return 'content-encoding';
+		case 'cache-control':
+		case 'Cache-Control':
+			return 'cache-control';
+		case 'set-cookie':
+		case 'Set-Cookie':
+			return 'set-cookie';
+		case 'location':
+		case 'Location':
+			return 'location';
+		case 'date':
+		case 'Date':
+			return 'date';
+		case 'etag':
+		case 'ETag':
+			return 'etag';
+		case 'server':
+		case 'Server':
+			return 'server';
+		case 'vary':
+		case 'Vary':
+			return 'vary';
+		case 'connection':
+		case 'Connection':
+			return 'connection';
+		case 'expires':
+		case 'Expires':
+			return 'expires';
+		case 'last-modified':
+		case 'Last-Modified':
+			return 'last-modified';
+		case 'access-control-allow-origin':
+		case 'Access-Control-Allow-Origin':
+			return 'access-control-allow-origin';
+		case 'strict-transport-security':
+		case 'Strict-Transport-Security':
+			return 'strict-transport-security';
+		case 'x-content-type-options':
+		case 'X-Content-Type-Options':
+			return 'x-content-type-options';
+		case 'content-security-policy':
+		case 'Content-Security-Policy':
+			return 'content-security-policy';
+		case 'origin':
+		case 'Origin':
+			return 'origin';
+		case 'user-agent':
+		case 'User-Agent':
+			return 'user-agent';
+		case 'cookie':
+		case 'Cookie':
+			return 'cookie';
+		case 'accept-language':
+		case 'Accept-Language':
+			return 'accept-language';
+		default:
+			return k.toLowerCase();
+	}
 }
 
 function fastUpperMethod(method: string): string {

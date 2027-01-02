@@ -720,22 +720,74 @@ function inferAssetMimeType(url: string, rawContentType: string): string {
 	if (trimmed && !GENERIC_MIME_RE.test(trimmed)) {
 		return trimmed;
 	}
-	const pathPart = stripQueryAndHash(url).toLowerCase();
-	if (pathPart.endsWith('.woff2')) return 'font/woff2';
-	if (pathPart.endsWith('.woff')) return 'font/woff';
-	if (pathPart.endsWith('.ttf')) return 'font/ttf';
-	if (pathPart.endsWith('.otf')) return 'font/otf';
-	if (pathPart.endsWith('.eot')) return 'application/vnd.ms-fontobject';
-	if (pathPart.endsWith('.svg')) return 'image/svg+xml';
-	if (pathPart.endsWith('.png')) return 'image/png';
-	if (pathPart.endsWith('.webp')) return 'image/webp';
-	if (pathPart.endsWith('.jpg') || pathPart.endsWith('.jpeg')) {
-		return 'image/jpeg';
+	const q = url.indexOf('?');
+	const h = url.indexOf('#');
+	const end =
+		q === -1 ? (h === -1 ? url.length : h) : h === -1 ? q : q < h ? q : h;
+	if (end < 4) return trimmed;
+	const dot = url.lastIndexOf('.', end - 1);
+	if (dot < 0) return trimmed;
+	const extLen = end - dot;
+	if (extLen < 4 || extLen > 6) return trimmed;
+	const ext = url.slice(dot, end);
+	switch (ext) {
+		case '.woff2':
+			return 'font/woff2';
+		case '.woff':
+			return 'font/woff';
+		case '.ttf':
+			return 'font/ttf';
+		case '.otf':
+			return 'font/otf';
+		case '.eot':
+			return 'application/vnd.ms-fontobject';
+		case '.svg':
+			return 'image/svg+xml';
+		case '.png':
+			return 'image/png';
+		case '.webp':
+			return 'image/webp';
+		case '.jpg':
+		case '.jpeg':
+			return 'image/jpeg';
+		case '.gif':
+			return 'image/gif';
+		case '.ico':
+			return 'image/x-icon';
+		case '.avif':
+			return 'image/avif';
+		default: {
+			switch (ext.toLowerCase()) {
+				case '.woff2':
+					return 'font/woff2';
+				case '.woff':
+					return 'font/woff';
+				case '.ttf':
+					return 'font/ttf';
+				case '.otf':
+					return 'font/otf';
+				case '.eot':
+					return 'application/vnd.ms-fontobject';
+				case '.svg':
+					return 'image/svg+xml';
+				case '.png':
+					return 'image/png';
+				case '.webp':
+					return 'image/webp';
+				case '.jpg':
+				case '.jpeg':
+					return 'image/jpeg';
+				case '.gif':
+					return 'image/gif';
+				case '.ico':
+					return 'image/x-icon';
+				case '.avif':
+					return 'image/avif';
+				default:
+					return trimmed;
+			}
+		}
 	}
-	if (pathPart.endsWith('.gif')) return 'image/gif';
-	if (pathPart.endsWith('.ico')) return 'image/x-icon';
-	if (pathPart.endsWith('.avif')) return 'image/avif';
-	return trimmed;
 }
 
 function escapeErrorHtml(value: string): string {
