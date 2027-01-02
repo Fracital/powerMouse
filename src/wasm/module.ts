@@ -328,13 +328,18 @@ export class CoreInstance {
 			{ label: 'CoreInstance' },
 		);
 		this.#memory = exports.memory as WebAssembly.Memory;
-		for (const name of Object.keys(MEMBERS) as MemberName[]) {
+		for (const name in MEMBERS) {
+			if (!Object.prototype.hasOwnProperty.call(MEMBERS, name)) continue;
+			const memberName = name as MemberName;
 			const view: Record<string, unknown> = { memory: this.#memory };
-			for (const [role, field] of Object.entries(MEMBERS[name]))
-				if (role !== 'route') view[role] = exports[field];
-			members[name] = new BufferInstance(
+			const member = MEMBERS[memberName] as Record<string, string>;
+			for (const role in member) {
+				if (!Object.prototype.hasOwnProperty.call(member, role)) continue;
+				if (role !== 'route') view[role] = exports[member[role]];
+			}
+			members[memberName] = new BufferInstance(
 				view as unknown as MemberExports,
-				(kind, text) => route(name, kind, text),
+				(kind, text) => route(memberName, kind, text),
 			);
 		}
 		this.members = members;

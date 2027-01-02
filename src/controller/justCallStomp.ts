@@ -101,9 +101,8 @@ function clonePlainState(value: unknown, depth: number): unknown {
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return NOT_PLAIN_STATE;
 	const out: Record<string, unknown> = {};
-	const keys = Object.keys(value);
-	for (let i = 0; i < keys.length; i++) {
-		const k = keys[i];
+	for (const k in value as Record<string, unknown>) {
+		if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
 		const c = clonePlainState(
 			(value as Record<string, unknown>)[k],
 			depth + 1,
