@@ -17393,7 +17393,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	fn parse_bigint_u64(raw: &str) -> Result<u64, String> {
-		let s = raw.trim().trim_end_matches('n').replace('_', "");
+		let trimmed = raw.trim().trim_end_matches('n');
+		let s: std::borrow::Cow<'_, str> = if !trimmed.as_bytes().contains(&b'_') {
+			std::borrow::Cow::Borrowed(trimmed)
+		} else {
+			std::borrow::Cow::Owned(trimmed.replace('_', ""))
+		};
 		let invalid = |prefix: &str| {
 			let mut msg = String::with_capacity(prefix.len() + raw.len() + 1);
 			msg.push_str(prefix);

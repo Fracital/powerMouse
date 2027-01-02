@@ -529,17 +529,57 @@ fn parse_crossorigin_attr(attrs: &[(String, String)]) -> CrossOriginMode {
 }
 
 fn unescape_html_attr(raw: &str) -> String {
-    if !raw.contains('&') {
+    let bytes = raw.as_bytes();
+    if !bytes.contains(&b'&') {
         return raw.to_owned();
     }
-    raw.replace("&amp;", "&")
-        .replace("&#38;", "&")
-        .replace("&#x26;", "&")
-        .replace("&#X26;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#34;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
+    if raw.contains("&amp;") {
+        return raw
+            .replace("&amp;", "&")
+            .replace("&#38;", "&")
+            .replace("&#x26;", "&")
+            .replace("&#X26;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'");
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            let rest = &bytes[i..];
+            let (len, repl): (usize, &str) = if rest.starts_with(b"&#38;") {
+                (5, "&")
+            } else if rest.starts_with(b"&#x26;") || rest.starts_with(b"&#X26;") {
+                (6, "&")
+            } else if rest.starts_with(b"&quot;") {
+                (6, "\"")
+            } else if rest.starts_with(b"&#34;") {
+                (5, "\"")
+            } else if rest.starts_with(b"&#39;") {
+                (5, "'")
+            } else if rest.starts_with(b"&apos;") {
+                (6, "'")
+            } else {
+                i += 1;
+                continue;
+            };
+            if i > start {
+                out.push_str(&raw[start..i]);
+            }
+            out.push_str(repl);
+            i += len;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&raw[start..]);
+    }
+    out
 }
 
 fn resolve_http_url(base: &Url, raw: &str) -> Option<String> {
@@ -689,7 +729,40 @@ const DISCOVER_MAX_CANDIDATES: usize = 2048;
 const DISCOVER_MAX_EMBEDDED_MEDIA: usize = 16;
 
 fn unescape_json_url(raw: &str) -> String {
-    raw.replace("\\/", "/").replace("\\u0026", "&").replace("\\u003d", "=")
+    let bytes = raw.as_bytes();
+    if !bytes.contains(&b'\\') {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            let rest = &bytes[i..];
+            let (len, repl): (usize, &str) = if rest.starts_with(b"\\/") {
+                (2, "/")
+            } else if rest.starts_with(b"\\u0026") {
+                (6, "&")
+            } else if rest.starts_with(b"\\u003d") {
+                (6, "=")
+            } else {
+                i += 1;
+                continue;
+            };
+            if i > start {
+                out.push_str(&raw[start..i]);
+            }
+            out.push_str(repl);
+            i += len;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&raw[start..]);
+    }
+    out
 }
 
 /// Extract above-the-fold thumbnail/avatar URLs embedded in SSR JSON (e.g.

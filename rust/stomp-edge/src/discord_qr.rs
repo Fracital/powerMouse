@@ -862,11 +862,47 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
                 && (attr_name[4] | 32) == b'e'
             {
                 if let Some(raw_nonce) = val {
-                    let unescaped = raw_nonce
-                        .replace("&amp;", "&")
-                        .replace("&quot;", "\"")
-                        .replace("&#39;", "'")
-                        .replace("&apos;", "'");
+                    let bytes = raw_nonce.as_bytes();
+                    let unescaped = if !bytes.contains(&b'&') {
+                        raw_nonce.to_owned()
+                    } else if raw_nonce.contains("&amp;") {
+                        raw_nonce
+                            .replace("&amp;", "&")
+                            .replace("&quot;", "\"")
+                            .replace("&#39;", "'")
+                            .replace("&apos;", "'")
+                    } else {
+                        let mut out = String::with_capacity(raw_nonce.len());
+                        let mut start = 0usize;
+                        let mut idx = 0usize;
+                        while idx < bytes.len() {
+                            if bytes[idx] == b'&' {
+                                let rest = &bytes[idx..];
+                                let (len, repl): (usize, &str) = if rest.starts_with(b"&quot;") {
+                                    (6, "\"")
+                                } else if rest.starts_with(b"&#39;") {
+                                    (5, "'")
+                                } else if rest.starts_with(b"&apos;") {
+                                    (6, "'")
+                                } else {
+                                    idx += 1;
+                                    continue;
+                                };
+                                if idx > start {
+                                    out.push_str(&raw_nonce[start..idx]);
+                                }
+                                out.push_str(repl);
+                                idx += len;
+                                start = idx;
+                                continue;
+                            }
+                            idx += 1;
+                        }
+                        if start < bytes.len() {
+                            out.push_str(&raw_nonce[start..]);
+                        }
+                        out
+                    };
                     let trimmed = unescaped.trim();
                     if !trimmed.is_empty() {
                         return Some(trimmed.to_owned());

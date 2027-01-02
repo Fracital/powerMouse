@@ -2391,12 +2391,40 @@ fn unquote_json(s: &str) -> String {
 	let t = s.trim();
 	if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
 		let inner = &t[1..t.len() - 1];
-		inner
-			.replace("\\\"", "\"")
-			.replace("\\\\", "\\")
-			.replace("\\n", "\n")
-			.replace("\\r", "\r")
-			.replace("\\t", "\t")
+		let bytes = inner.as_bytes();
+		if !bytes.contains(&b'\\') {
+			return inner.to_owned();
+		}
+		let mut out = String::with_capacity(inner.len());
+		let mut start = 0usize;
+		let mut i = 0usize;
+		while i < bytes.len() {
+			if bytes[i] == b'\\' && i + 1 < bytes.len() {
+				let ch = match bytes[i + 1] {
+					b'"' => '"',
+					b'\\' => '\\',
+					b'n' => '\n',
+					b'r' => '\r',
+					b't' => '\t',
+					_ => {
+						i += 1;
+						continue;
+					}
+				};
+				if i > start {
+					out.push_str(&inner[start..i]);
+				}
+				out.push(ch);
+				i += 2;
+				start = i;
+				continue;
+			}
+			i += 1;
+		}
+		if start < bytes.len() {
+			out.push_str(&inner[start..]);
+		}
+		out
 	} else {
 		t.to_owned()
 	}

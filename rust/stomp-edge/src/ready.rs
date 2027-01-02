@@ -1076,9 +1076,13 @@ fn new_style_node(css: &str, src: &str, media: Option<&str>) -> Handle {
     });
     let absolutized = absolutize_css_urls(css, src);
     // A literal "</style" in the sheet would end the element early.
-    let safe = absolutized
-        .replace("</style", "<\\/style")
-        .replace("</STYLE", "<\\/STYLE");
+    let safe = if !absolutized.as_bytes().contains(&b'<') {
+        absolutized
+    } else {
+        absolutized
+            .replace("</style", "<\\/style")
+            .replace("</STYLE", "<\\/STYLE")
+    };
     let text = Node::new(NodeData::Text {
         contents: RefCell::new(StrTendril::from(safe)),
     });

@@ -440,8 +440,10 @@ pub fn format_js_number(n: f64) -> String {
 			"0".to_owned()
 		}
 	} else if n.abs() < 1e-6 || n.abs() >= 1e21 {
-		let mut s = format!("{n:e}");
-		if let Some(pos) = s.as_bytes().iter().position(|&b| b == b'e') {
+		use std::fmt::Write as _;
+		let mut s = String::with_capacity(32);
+		let _ = write!(s, "{n:e}");
+		if let Some(pos) = s.as_bytes().iter().rposition(|&b| b == b'e') {
 			if s.as_bytes().get(pos + 1).is_some_and(|&b| b != b'-') {
 				s.insert(pos + 1, '+');
 			}
@@ -473,18 +475,28 @@ pub fn format_js_number(n: f64) -> String {
 }
 
 fn format_js_string_literal(s: &str) -> String {
-	let mut out = String::with_capacity(s.len() + 2);
+	let bytes = s.as_bytes();
+	let mut out = String::with_capacity(bytes.len() + 2);
 	out.push('\'');
-	for ch in s.chars() {
-		match ch {
-			'\\' => out.push_str("\\\\"),
-			'\'' => out.push_str("\\'"),
-			'\n' => out.push_str("\\n"),
-			'\r' => out.push_str("\\r"),
-			'\t' => out.push_str("\\t"),
-			'\0' => out.push_str("\\0"),
-			c => out.push(c),
+	let mut start = 0usize;
+	for (i, &b) in bytes.iter().enumerate() {
+		let esc = match b {
+			b'\\' => "\\\\",
+			b'\'' => "\\'",
+			b'\n' => "\\n",
+			b'\r' => "\\r",
+			b'\t' => "\\t",
+			0 => "\\0",
+			_ => continue,
+		};
+		if i > start {
+			out.push_str(&s[start..i]);
 		}
+		out.push_str(esc);
+		start = i + 1;
+	}
+	if start < bytes.len() {
+		out.push_str(&s[start..]);
 	}
 	out.push('\'');
 	out

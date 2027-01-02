@@ -267,10 +267,9 @@ function clonePlain(
 		const len = value.length;
 		const out = new Array(len);
 		for (let i = 0; i < len; i++) {
-			if (!Object.prototype.hasOwnProperty.call(value, i)) {
-				return PLAIN_CLONE_FALLBACK;
-			}
-			const elem = value[i];
+			const desc = Object.getOwnPropertyDescriptor(value, i);
+			if (!desc || desc.get || desc.set) return PLAIN_CLONE_FALLBACK;
+			const elem = desc.value;
 			if (elem !== null && typeof elem === 'object' && visited === null) {
 				visited = new Set<object>();
 				visited.add(value);
