@@ -206,7 +206,10 @@ fn serialize_inner_html(node: &Handle) -> String {
             ..Default::default()
         },
     );
-    String::from_utf8_lossy(&buf).into_owned()
+    match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    }
 }
 
 fn is_spa_root_element(node: &Handle) -> bool {

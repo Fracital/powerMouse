@@ -1342,7 +1342,7 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
         {
             continue;
         }
-        let css = String::from_utf8_lossy(&resp.body).into_owned();
+        let css = String::from_utf8_lossy(&resp.body);
         let base_src = if resp.final_url.is_empty() {
             abs.as_str()
         } else {
@@ -1873,7 +1873,7 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
     if html_out.len() > MAX_SNAPSHOT_BYTES || (inlined > 0 && html_out.len() > inlined_cap) {
         return fb(Fallback::SnapshotTooLarge);
     }
-    let html_str = String::from_utf8_lossy(&html_out).into_owned();
+    let html_str = String::from_utf8_lossy(&html_out);
 
     let mut snapshot: Vec<u8> = Vec::with_capacity(html_out.len() + 256);
     snapshot.extend_from_slice(b"{\"version\":1,\"html\":");

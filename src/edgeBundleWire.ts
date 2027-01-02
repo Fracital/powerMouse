@@ -1152,6 +1152,7 @@ export function decodePageBundleFrame(
 
 	const headersCount = view.getUint16(pos, true);
 	pos += 2;
+	ensure(headersCount * 4);
 	const headers = new Array<[string, string]>(headersCount);
 	for (let i = 0; i < headersCount; i++) {
 		ensure(2);
