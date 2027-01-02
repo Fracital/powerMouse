@@ -121,6 +121,29 @@ fn find_byte(bytes: &[u8], start: usize, needle: u8) -> Option<usize> {
 	None
 }
 
+#[inline]
+fn is_script_tag(b: &[u8]) -> bool {
+	b.len() == 6
+		&& (b[0] | 32) == b's'
+		&& (b[1] | 32) == b'c'
+		&& (b[2] | 32) == b'r'
+		&& (b[3] | 32) == b'i'
+		&& (b[4] | 32) == b'p'
+		&& (b[5] | 32) == b't'
+}
+
+#[inline]
+fn is_doctype_bytes(b: &[u8]) -> bool {
+	b.len() == 7
+		&& (b[0] | 32) == b'd'
+		&& (b[1] | 32) == b'o'
+		&& (b[2] | 32) == b'c'
+		&& (b[3] | 32) == b't'
+		&& (b[4] | 32) == b'y'
+		&& (b[5] | 32) == b'p'
+		&& (b[6] | 32) == b'e'
+}
+
 /// HTML5 §13.2.5.17-29 script data end tag scan supporting escaped (`<!--`)
 /// and double-escaped (`<!-- ... <script> ... </script> ... -->`) states.
 fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
@@ -142,7 +165,7 @@ fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 			}
 			if lt + 8 <= n
 				&& bytes[lt + 1] == b'/'
-				&& bytes[lt + 2..lt + 8].eq_ignore_ascii_case(b"script")
+				&& is_script_tag(&bytes[lt + 2..lt + 8])
 			{
 				let after = lt + 8;
 				if after < n
@@ -188,7 +211,7 @@ fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 					cached_lt_from = usize::MAX;
 					if state == 1
 						&& lt + 7 <= n
-						&& bytes[lt + 1..lt + 7].eq_ignore_ascii_case(b"script")
+						&& is_script_tag(&bytes[lt + 1..lt + 7])
 					{
 						let after = lt + 7;
 						if after < n
@@ -201,7 +224,7 @@ fn find_script_end(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 					}
 					if lt + 8 <= n
 						&& bytes[lt + 1] == b'/'
-						&& bytes[lt + 2..lt + 8].eq_ignore_ascii_case(b"script")
+						&& is_script_tag(&bytes[lt + 2..lt + 8])
 					{
 						let after = lt + 8;
 						if after < n
@@ -340,7 +363,7 @@ pub fn tokenize_html_into(input: &str, out: &mut Vec<u8>) {
 		}
 
 		// Doctype: <!DOCTYPE ...>
-		if i + 9 <= n && bytes[i + 1] == b'!' && bytes[i + 2..i + 9].eq_ignore_ascii_case(b"doctype")
+		if i + 9 <= n && bytes[i + 1] == b'!' && is_doctype_bytes(&bytes[i + 2..i + 9])
 		{
 			flush_text(out, &mut token_count, text_start, i);
 			let mut p = i + 9;
