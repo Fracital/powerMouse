@@ -313,11 +313,16 @@ else if (window === window.parent) {
 					for (let i = 0; i < rawOrigins.length; i++) {
 						const raw = rawOrigins[i];
 						if (!raw || raw.indexOf(':') === -1) continue;
-						try {
-							const origin = new URL(raw).origin;
-							if (origin && origin !== location.origin) slots.push(origin);
-						} catch (error) {
-							// skip invalid pool origin
+						const fast = fastCanonicalOrigin(raw);
+						if (fast !== null) {
+							if (fast !== location.origin) slots.push(fast);
+						} else {
+							try {
+								const origin = new URL(raw).origin;
+								if (origin && origin !== location.origin) slots.push(origin);
+							} catch (error) {
+								// skip invalid pool origin
+							}
 						}
 					}
 					// the descriptor goes to the controller as it is: it hosts the

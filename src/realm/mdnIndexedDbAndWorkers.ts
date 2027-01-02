@@ -1648,8 +1648,24 @@ export class VirtualIDBObjectStore {
 			if (existingIdx !== -1) {
 				this.#data.records[existingIdx] = { key: recordKey, value: cloned };
 			} else {
-				this.#data.records.push({ key: recordKey, value: cloned });
-				this.#data.records.sort((a, b) => compareIDBKeys(a.key, b.key));
+				const records = this.#data.records;
+				const rec = { key: recordKey, value: cloned };
+				const rLen = records.length;
+				if (rLen === 0 || compareIDBKeys(records[rLen - 1].key, recordKey) <= 0) {
+					records.push(rec);
+				} else {
+					let lo = 0;
+					let hi = rLen;
+					while (lo < hi) {
+						const mid = (lo + hi) >>> 1;
+						if (compareIDBKeys(records[mid].key, recordKey) <= 0) {
+							lo = mid + 1;
+						} else {
+							hi = mid;
+						}
+					}
+					records.splice(lo, 0, rec);
+				}
 			}
 			return cloneValue(recordKey);
 		});

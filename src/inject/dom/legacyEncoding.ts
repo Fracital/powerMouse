@@ -91,10 +91,10 @@ function decodePctEncoded(encoded: string): string {
 	return last === 0 ? encoded : out + encoded.slice(last);
 }
 const HEX_UPPER = '0123456789ABCDEF';
-const PCT_HEX: string[] = Array.from(
-	{ length: 256 },
-	(_, b) => `%${HEX_UPPER[b >> 4]}${HEX_UPPER[b & 15]}`,
-);
+const PCT_HEX: string[] = new Array(256);
+for (let b = 0; b < 256; b++) {
+	PCT_HEX[b] = `%${HEX_UPPER[b >>> 4]}${HEX_UPPER[b & 15]}`;
+}
 
 /** whether `text` holds a byte ISO-2022-JP cannot encode as itself (SO, SI, ESC) */
 const hasISO2022Escape = (text: string) =>

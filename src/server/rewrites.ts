@@ -8085,9 +8085,10 @@ function isSetCookieHeader(k: string): boolean {
 
 const TOKEN_ALPHABET =
 	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-const TOKEN_CHAR_CODES = Uint8Array.from(TOKEN_ALPHABET, (c) =>
-	c.charCodeAt(0),
-);
+const TOKEN_CHAR_CODES = new Uint8Array(TOKEN_ALPHABET.length);
+for (let i = 0; i < TOKEN_ALPHABET.length; i++) {
+	TOKEN_CHAR_CODES[i] = TOKEN_ALPHABET.charCodeAt(i);
+}
 const TOKEN_RANDOM_SCRATCH = new Uint8Array(22);
 
 /**

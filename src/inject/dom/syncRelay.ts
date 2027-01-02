@@ -170,7 +170,25 @@ export function syncRelay(
 				}
 			}
 		}
-		if (matched.length > 1) matched.sort(compareCookies);
+		if (matched.length > 1) {
+			let sorted = true;
+			let prevPathLen = matched[0].path.length;
+			let prevCreated = matched[0].created;
+			for (let i = 1; i < matched.length; i++) {
+				const c = matched[i];
+				const pLen = c.path.length;
+				if (
+					pLen > prevPathLen ||
+					(pLen === prevPathLen && c.created < prevCreated)
+				) {
+					sorted = false;
+					break;
+				}
+				prevPathLen = pLen;
+				prevCreated = c.created;
+			}
+			if (!sorted) matched.sort(compareCookies);
+		}
 		const line = formatCookies(matched);
 		if (line) add('cookie', line);
 	}

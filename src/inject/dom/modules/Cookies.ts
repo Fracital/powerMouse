@@ -118,16 +118,14 @@ interface Unsettled {
 function encodeUriSafe(value: string): string {
 	for (let i = 0; i < value.length; i++) {
 		const c = value.charCodeAt(i);
-		if (
-			!(
-				(c >= 97 && c <= 122) ||
-				(c >= 65 && c <= 90) ||
-				(c >= 48 && c <= 57) ||
-				c === 45 ||
-				c === 95 ||
-				c === 46
-			)
-		) {
+		if (!(
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 45 ||
+			c === 95 ||
+			c === 46
+		)) {
 			return encodeURIComponent(value);
 		}
 	}
@@ -448,7 +446,25 @@ export class CookiesModule extends Module<DocumentClient> {
 			}
 			if (cookieMatches(cookie, url, context)) shown.push(cookie);
 		}
-		if (shown.length > 1) shown.sort(compareCookies);
+		if (shown.length > 1) {
+			let sorted = true;
+			let prevPathLen = shown[0].path.length;
+			let prevCreated = shown[0].created;
+			for (let i = 1; i < shown.length; i++) {
+				const c = shown[i];
+				const pLen = c.path.length;
+				if (
+					pLen > prevPathLen ||
+					(pLen === prevPathLen && c.created < prevCreated)
+				) {
+					sorted = false;
+					break;
+				}
+				prevPathLen = pLen;
+				prevCreated = c.created;
+			}
+			if (!sorted) shown.sort(compareCookies);
+		}
 		const out = formatCookies(shown);
 		if (view) {
 			view.cached = out;
@@ -810,8 +826,7 @@ export class CookiesModule extends Module<DocumentClient> {
 			get: proxyModule.wrapFunction(
 				this.cookieDescriptor.get!,
 				(target, that) => {
-					if (this.#cookieAverse(that))
-						return Reflect.apply(target, that, []);
+					if (this.#cookieAverse(that)) return Reflect.apply(target, that, []);
 					invokeGlobal(that, global.document);
 					if (client.cookieAverse) return '';
 					return this.pageCookies;

@@ -81,10 +81,7 @@ const PUNCTUATORS = [
 	'>>',
 ];
 
-const PUNCT_BY_FIRST: (string[] | null)[] = Array.from(
-	{ length: 128 },
-	() => null,
-);
+const PUNCT_BY_FIRST: (string[] | null)[] = new Array(128).fill(null);
 for (let i = 0; i < PUNCTUATORS.length; i++) {
 	const p = PUNCTUATORS[i];
 	const c = p.charCodeAt(0);

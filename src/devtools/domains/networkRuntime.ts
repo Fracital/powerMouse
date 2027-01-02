@@ -2,6 +2,7 @@
 // structural adapters for NetworkController, StompRealm/StompVM, Page,
 // and Storage. Zero hard circular coupling to src/realm/ or src/vdom/.
 
+import { fastCanonicalOrigin } from '../../urlShape';
 import {
 	CDP_ERROR_CODES,
 	CDPProtocolError,
@@ -980,10 +981,15 @@ export function registerNetworkRuntimeDomains(
 					if (pageEnabled && !disposed) {
 						let securityOrigin = '://';
 						if (url.indexOf(':') !== -1) {
-							try {
-								securityOrigin = new URL(url).origin;
-							} catch {
-								// Keep fallback origin for non-standard URLs.
+							const fast = fastCanonicalOrigin(url);
+							if (fast !== null) {
+								securityOrigin = fast;
+							} else {
+								try {
+									securityOrigin = new URL(url).origin;
+								} catch {
+									// Keep fallback origin for non-standard URLs.
+								}
 							}
 						}
 						bridge.emitEvent(
