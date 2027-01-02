@@ -3351,8 +3351,14 @@ export class ViewportHost {
 			) {
 				return;
 			}
-			const classes = Array.from(this.cosmeticPendingClasses);
-			const ids = Array.from(this.cosmeticPendingIds);
+			const classes =
+				this.cosmeticPendingClasses.size > 0
+					? Array.from(this.cosmeticPendingClasses)
+					: [];
+			const ids =
+				this.cosmeticPendingIds.size > 0
+					? Array.from(this.cosmeticPendingIds)
+					: [];
 			this.cosmeticPendingClasses.clear();
 			this.cosmeticPendingIds.clear();
 			this.onCosmeticClassIds(classes, ids);
