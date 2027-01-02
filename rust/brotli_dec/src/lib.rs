@@ -37632,6 +37632,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wave5050_200_headers_dist_ring_bitflip_trunc_cap_fuzz() {
+        let mut state: u64 = 0x5050_5050;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let seeds: [&[u8]; 2] = [BROTLI_EMPTY, BROTLI_32_A];
+        let caps: [usize; 7] = [0, 1, 16, 31, 32, 1024, 8192];
+        for i in 0..200usize {
+            let r1 = next_u64();
+            let r2 = next_u64();
+            let base = seeds[i % seeds.len()];
+            let cap = caps[(r1 as usize + i) % caps.len()];
+            let mut buf = base.to_vec();
+            match i % 5 {
+                0 => {
+                    if !buf.is_empty() {
+                        let idx = (r2 as usize) % buf.len();
+                        buf[idx] ^= 1u8 << ((r1 as u32) % 8);
+                    }
+                }
+                1 => {
+                    let keep = (r2 as usize) % (buf.len() + 1);
+                    buf.truncate(keep);
+                }
+                2 => {
+                    let extra = ((r2 as usize) % 24) + 1;
+                    for j in 0..extra {
+                        buf.push(((r1 >> ((j * 167) % 56)) as u8) ^ (j as u8).wrapping_mul(31));
+                    }
+                }
+                3 => {
+                    let len = ((r2 as usize) % 48) + 1;
+                    buf.clear();
+                    for j in 0..len {
+                        let v = next_u64();
+                        buf.push((v as u8) ^ (j as u8));
+                    }
+                }
+                _ => {
+                    if i % 10 == 4 {
+                        buf = BROTLI_32_A.to_vec();
+                    }
+                }
+            }
+            let res = decompress_slice(&buf, cap);
+            if let Ok(out) = res {
+                assert!(
+                    out.len() <= cap,
+                    "output len {} exceeded cap {} on iter {i}",
+                    out.len(),
+                    cap
+                );
+            }
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn decodes_empty_and_valid_stream() {
