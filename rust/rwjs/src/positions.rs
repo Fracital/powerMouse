@@ -113,10 +113,32 @@ fn statement_head(api: &str, url: &str, key: &str) -> String {
 	format!("{api}?.pos({},{},{FUNCTION_HEAD}", quote(url), quote(key))
 }
 
+fn quoted_len(text: &str) -> usize {
+	let bytes = text.as_bytes();
+	let mut len = bytes.len() + 2;
+	let mut at = 0;
+	while at < bytes.len() {
+		let b = bytes[at];
+		match b {
+			b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => len += 1,
+			0x00..0x20 => len += 5,
+			0xe2 if bytes.get(at + 1) == Some(&0x80) && matches!(bytes.get(at + 2), Some(0xa8 | 0xa9)) => {
+				len += 3;
+				at += 3;
+				continue;
+			}
+			_ => {}
+		}
+		at += 1;
+	}
+	len
+}
+
 /// the room the statement takes: what it writes, `lines` and the stretches,
 /// and room for the numbers ahead of them
 pub fn statement_room(api: &str, url: &str, key: &str, lines: usize, positions: &Positions) -> usize {
-	statement_head(api, url, key).len() + 3 * 7 + lines + positions.runs.len() + FUNCTION_TAIL.len() + CALL_TAIL.len()
+	let head_len = api.len() + 6 + quoted_len(url) + 1 + quoted_len(key) + 1 + FUNCTION_HEAD.len();
+	head_len + 3 * 7 + lines + positions.runs.len() + FUNCTION_TAIL.len() + CALL_TAIL.len()
 }
 
 /// Write the map statement at the end of `out`, whose text ahead of the

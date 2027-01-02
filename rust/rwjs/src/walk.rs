@@ -915,7 +915,19 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// `t$p => super[t$p], (t$p, t$v) => super[t$p] = t$v`
 	fn super_arrows(&self) -> String {
 		let [_, prop, value] = &self.options.config.temps;
-		format!("{prop} => super[{prop}], ({prop}, {value}) => super[{prop}] = {value}")
+		let mut out = String::with_capacity(prop.len() * 4 + value.len() * 2 + 32);
+		out.push_str(prop);
+		out.push_str(" => super[");
+		out.push_str(prop);
+		out.push_str("], (");
+		out.push_str(prop);
+		out.push_str(", ");
+		out.push_str(value);
+		out.push_str(") => super[");
+		out.push_str(prop);
+		out.push_str("] = ");
+		out.push_str(value);
+		out
 	}
 
 	/// `(t$p => $s$j.get(super[t$p], t$p))($s$j.key((this, `, for a key
@@ -925,7 +937,19 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	fn super_computed_read(&self) -> String {
 		let api = self.api();
 		let prop = &self.options.config.temps[1];
-		format!("({prop} => {api}.get(super[{prop}], {prop}))({api}.key((this, ")
+		let mut out = String::with_capacity(prop.len() * 3 + api.len() * 2 + 36);
+		out.push('(');
+		out.push_str(prop);
+		out.push_str(" => ");
+		out.push_str(api);
+		out.push_str(".get(super[");
+		out.push_str(prop);
+		out.push_str("], ");
+		out.push_str(prop);
+		out.push_str("))(");
+		out.push_str(api);
+		out.push_str(".key((this, ");
+		out
 	}
 
 	/// `super.top` as a value: `$s$j.get(super.top, "top")`
@@ -1306,11 +1330,17 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		});
 		let api = self.api();
 		let open = self.open_paren(c.span.start);
-		self.replace(
-			c.span.start,
-			c.span.end,
-			format!("{open}{api}.isEval(eval) ? eval({api}.evalScope({args})) : eval({args}))"),
-		);
+		let mut out = String::with_capacity(open.len() + api.len() * 2 + args.len() * 2 + 44);
+		out.push_str(open);
+		out.push_str(api);
+		out.push_str(".isEval(eval) ? eval(");
+		out.push_str(api);
+		out.push_str(".evalScope(");
+		out.push_str(&args);
+		out.push_str(")) : eval(");
+		out.push_str(&args);
+		out.push_str("))");
+		self.replace(c.span.start, c.span.end, out);
 	}
 
 	fn new_expression(&mut self, n: &NewExpression<'a>, cx: Cx) {
@@ -1490,10 +1520,16 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let wrapped = match &spec {
 			// an array pattern's source is iterated: checked by the access API
 			// first, then wrapped
-			Some(spec) if iterates(spec) => Some((
-				format!("{}{api}.iter(", self.head(right.start, "pattern")),
-				format!(", \"assign\", {}), {})", source(), spec_text(spec, &|key| quote(key))),
-			)),
+			Some(spec) if iterates(spec) => {
+				let mut head = self.head(right.start, "pattern");
+				head.reserve(api.len() + 6);
+				head.push_str(api);
+				head.push_str(".iter(");
+				Some((
+					head,
+					format!(", \"assign\", {}), {})", source(), spec_text(spec, &|key| quote(key))),
+				))
+			}
 			Some(spec) => Some((
 				self.head(right.start, "pattern"),
 				format!(", {}, {})", spec_text(spec, &|key| quote(key)), self.partial(a.span)),

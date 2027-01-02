@@ -613,8 +613,19 @@ fn push_quoted(out: &mut String, text: &str) {
 #[optimize(size)]
 fn from(source: &Source) -> String {
 	match source {
-		Source::Outside(specifier, attributes) if attributes.is_empty() => format!("from {}", quote(specifier)),
-		Source::Outside(specifier, attributes) => format!("from {} {attributes}", quote(specifier)),
+		Source::Outside(specifier, attributes) => {
+			let mut out = String::with_capacity(
+				8 + specifier.len() + if attributes.is_empty() { 0 } else { 1 + attributes.len() },
+			);
+			out.push_str("from \"");
+			push_quoted(&mut out, specifier);
+			out.push('"');
+			if !attributes.is_empty() {
+				out.push(' ');
+				out.push_str(attributes);
+			}
+			out
+		}
 		Source::Member(_) => unreachable!(),
 	}
 }
