@@ -49076,4 +49076,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave6176_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x6176_6176;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 103) + 1;
+			let b = (next() % 97) + 1;
+			let programs = [
+				format!("function cf6176_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 4 === 1) s += k; else continue; }} return s + {a}; }} cf6176_{i}({b});"),
+				format!("function cl6176_{i}(x = {a}) {{ let g = (y) => x * 2 + y - {b}; return g(5); }} cl6176_{i}();"),
+				format!("function tb6176_{i}() {{ let u = new Int16Array([{a}, {b}]); try {{ if ({a} > 58) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb6176_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad6176_{i}() {{ let {{ e1 = {a} = {{ e1: {b} /* trunc")
+				} else {
+					format!("function ds6176_{i}() {{ let {{ e1, f1 }} = {{ e1: {a}, f1: {b} }}; let [p, q] = [e1 + 2, f1 + 3]; return p + q; }} ds6176_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w6176_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
