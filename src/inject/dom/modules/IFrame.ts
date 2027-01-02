@@ -815,11 +815,17 @@ export default class IFrameModule extends Module<DocumentClient> {
 				// refuses (DocumentClient refusalURL, no route): the browser
 				// refuses it in this context, by this document's policies and
 				// its parent's, and reports it where it does natively
-				if (REFUSED_INVALID_RE.test(routed)) return;
+				if (
+					routed.includes('.refused.invalid') &&
+					REFUSED_INVALID_RE.test(routed)
+				)
+					return;
 				let origin: string;
 				let page: URL;
+				const raw = unrouteURL(client, routed) ?? routed;
+				if (!raw || raw.indexOf(':') === -1) return;
 				try {
-					page = new URL(unrouteURL(client, routed) ?? routed);
+					page = new URL(raw);
 					if (!isHttpOrDataProtocol(page.protocol)) return;
 					origin = page.origin;
 					// a link route (src/visited.ts) takes its kind of route from
