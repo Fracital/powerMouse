@@ -262,7 +262,12 @@ fn parse_args() -> Result<(Mode, Config), String> {
 				*idx += 1;
 				args.get(*idx)
 					.cloned()
-					.ok_or_else(|| format!("missing value for {flag}"))
+					.ok_or_else(|| {
+						let mut msg = String::with_capacity(18 + flag.len());
+						msg.push_str("missing value for ");
+						msg.push_str(flag);
+						msg
+					})
 			};
 			match a {
 				"--help" | "-h" => return Ok((Mode::Help, cfg)),
@@ -271,22 +276,22 @@ fn parse_args() -> Result<(Mode, Config), String> {
 					let v = next_val(&mut i, "--count")?;
 					count = Some(
 						v.parse::<usize>()
-							.map_err(|_| format!("invalid --count value: {v}"))?,
+							.map_err(|_| invalid_flag_value("invalid --count value: ", &v))?,
 					);
 				}
 				"--timeout-ms" => {
 					let v = next_val(&mut i, "--timeout-ms")?;
 					timeout_ms = v
 						.parse::<u64>()
-						.map_err(|_| format!("invalid --timeout-ms value: {v}"))?;
+						.map_err(|_| invalid_flag_value("invalid --timeout-ms value: ", &v))?;
 				}
 				"--json" => json = true,
-				s if s.starts_with('-') => return Err(format!("unknown argument: {s}")),
+				s if s.starts_with('-') => return Err(prefixed_err("unknown argument: ", s)),
 				s => {
 					if ws_url.is_none() {
 						ws_url = Some(s.to_string());
 					} else {
-						return Err(format!("unexpected argument: {s}"));
+						return Err(prefixed_err("unexpected argument: ", s));
 					}
 				}
 			}
@@ -311,7 +316,12 @@ fn parse_args() -> Result<(Mode, Config), String> {
 			*idx += 1;
 			args.get(*idx)
 				.cloned()
-				.ok_or_else(|| format!("missing value for {flag}"))
+				.ok_or_else(|| {
+					let mut msg = String::with_capacity(18 + flag.len());
+					msg.push_str("missing value for ");
+					msg.push_str(flag);
+					msg
+				})
 		};
 		match a {
 			"--help" | "-h" => return Ok((Mode::Help, cfg)),
@@ -323,38 +333,38 @@ fn parse_args() -> Result<(Mode, Config), String> {
 				let v = next_val(&mut i, "--port")?;
 				cfg.port = v
 					.parse::<u16>()
-					.map_err(|_| format!("invalid --port value: {v}"))?;
+					.map_err(|_| invalid_flag_value("invalid --port value: ", &v))?;
 			}
 			"--max-connections" => {
 				let v = next_val(&mut i, "--max-connections")?;
 				cfg.max_connections = v
 					.parse::<usize>()
-					.map_err(|_| format!("invalid --max-connections value: {v}"))?;
+					.map_err(|_| invalid_flag_value("invalid --max-connections value: ", &v))?;
 			}
 			"--soft-rss-mb" => {
 				let v = next_val(&mut i, "--soft-rss-mb")?;
 				cfg.soft_rss_mb = v
 					.parse::<usize>()
-					.map_err(|_| format!("invalid --soft-rss-mb value: {v}"))?;
+					.map_err(|_| invalid_flag_value("invalid --soft-rss-mb value: ", &v))?;
 			}
 			"--hard-rss-mb" => {
 				let v = next_val(&mut i, "--hard-rss-mb")?;
 				cfg.hard_rss_mb = v
 					.parse::<usize>()
-					.map_err(|_| format!("invalid --hard-rss-mb value: {v}"))?;
+					.map_err(|_| invalid_flag_value("invalid --hard-rss-mb value: ", &v))?;
 			}
 			"--loop-lag-ms" => {
 				let v = next_val(&mut i, "--loop-lag-ms")?;
 				cfg.loop_lag_ms = v
 					.parse::<u64>()
-					.map_err(|_| format!("invalid --loop-lag-ms value: {v}"))?;
+					.map_err(|_| invalid_flag_value("invalid --loop-lag-ms value: ", &v))?;
 			}
 			"--hairpin-ip" => cfg.hairpin_ip = Some(next_val(&mut i, "--hairpin-ip")?),
 			"--engine" => cfg.engine = next_val(&mut i, "--engine")?,
 			"--native-dir" => cfg.native_dir = Some(next_val(&mut i, "--native-dir")?),
 			"--dist-dir" => cfg.dist_dir = Some(next_val(&mut i, "--dist-dir")?),
 			"--bin" => cfg.binary_path = Some(next_val(&mut i, "--bin")?),
-			other => return Err(format!("unknown argument: {other}")),
+			other => return Err(prefixed_err("unknown argument: ", other)),
 		}
 		i += 1;
 	}
@@ -373,8 +383,39 @@ fn parse_args() -> Result<(Mode, Config), String> {
 	Ok((mode, cfg))
 }
 
+fn prefixed_err(prefix: &str, val: &str) -> String {
+	let mut msg = String::with_capacity(prefix.len() + val.len());
+	msg.push_str(prefix);
+	msg.push_str(val);
+	msg
+}
+
+fn invalid_flag_value(prefix: &str, val: &str) -> String {
+	prefixed_err(prefix, val)
+}
+
+fn push_u32_dec(out: &mut String, mut n: u32) {
+	let mut buf = [0u8; 10];
+	let mut i = buf.len();
+	if n == 0 {
+		i -= 1;
+		buf[i] = b'0';
+	} else {
+		while n > 0 {
+			i -= 1;
+			buf[i] = b'0' + (n % 10) as u8;
+			n /= 10;
+		}
+	}
+	out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+}
+
 fn read_proc_rss_mb(pid: u32) -> Option<usize> {
-	let content = fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
+	let mut path = String::with_capacity(22);
+	path.push_str("/proc/");
+	push_u32_dec(&mut path, pid);
+	path.push_str("/statm");
+	let content = fs::read_to_string(path).ok()?;
 	let resident_pages: usize = content.split_whitespace().nth(1)?.parse().ok()?;
 	let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
 	if page_size <= 0 {
@@ -386,9 +427,26 @@ fn read_proc_rss_mb(pid: u32) -> Option<usize> {
 fn resolve_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
 	(host, port)
 		.to_socket_addrs()
-		.map_err(|e| format!("failed to resolve {host}:{port}: {e}"))?
+		.map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(26 + host.len() + es.len());
+			msg.push_str("failed to resolve ");
+			msg.push_str(host);
+			msg.push(':');
+			push_u32_dec(&mut msg, u32::from(port));
+			msg.push_str(": ");
+			msg.push_str(&es);
+			msg
+		})?
 		.next()
-		.ok_or_else(|| format!("no address resolved for {host}:{port}"))
+		.ok_or_else(|| {
+			let mut msg = String::with_capacity(30 + host.len());
+			msg.push_str("no address resolved for ");
+			msg.push_str(host);
+			msg.push(':');
+			push_u32_dec(&mut msg, u32::from(port));
+			msg
+		})
 }
 
 const MAX_HEALTH_BYTES: usize = 256 * 1024;
@@ -397,7 +455,17 @@ const MAX_WS_RX_BYTES: usize = stomp_tools::wire::MAX_WIRE_DECOMPRESSED_BYTES + 
 fn probe_health(host: &str, port: u16) -> Result<(u16, String), String> {
 	let addr = resolve_addr(host, port)?;
 	let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
-		.map_err(|e| format!("connect {host}:{port} failed: {e}"))?;
+		.map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(24 + host.len() + es.len());
+			msg.push_str("connect ");
+			msg.push_str(host);
+			msg.push(':');
+			push_u32_dec(&mut msg, u32::from(port));
+			msg.push_str(" failed: ");
+			msg.push_str(&es);
+			msg
+		})?;
 	let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
 	let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
 
@@ -406,14 +474,14 @@ fn probe_health(host: &str, port: u16) -> Result<(u16, String), String> {
 	);
 	stream
 		.write_all(req.as_bytes())
-		.map_err(|e| format!("write failed: {e}"))?;
+		.map_err(|e| prefixed_err("write failed: ", &e.to_string()))?;
 
 	let mut buf = Vec::new();
 	let limit = (MAX_HEALTH_BYTES as u64) + 1;
 	stream
 		.take(limit)
 		.read_to_end(&mut buf)
-		.map_err(|e| format!("read failed: {e}"))?;
+		.map_err(|e| prefixed_err("read failed: ", &e.to_string()))?;
 	if buf.len() > MAX_HEALTH_BYTES {
 		return Err("health response exceeds 256 KiB limit".to_string());
 	}
@@ -438,7 +506,7 @@ fn wait_for_ready(child: &mut Child, host: &str, port: u16) -> Result<bool, Stri
 		}
 		if let Some(status) = child
 			.try_wait()
-			.map_err(|e| format!("wait child failed: {e}"))?
+			.map_err(|e| prefixed_err("wait child failed: ", &e.to_string()))?
 		{
 			return Err(format!(
 				"stomp-remote-worker exited before listening (status: {status})"
@@ -592,7 +660,7 @@ fn parse_ws_url(url: &str) -> Result<(String, u16, String), String> {
 	} else if url.starts_with("wss://") {
 		return Err("wss:// is not supported (plain ws:// only)".to_string());
 	} else {
-		return Err(format!("invalid ws URL (expected ws://...): {url}"));
+		return Err(prefixed_err("invalid ws URL (expected ws://...): ", url));
 	};
 
 	let (authority, path) = match rest.find('/') {

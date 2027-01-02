@@ -1676,7 +1676,12 @@ pub unsafe fn exec_body(
 				stack.push(Val::F64(f64::from_bits(a as u64)));
 			}
 			other => {
-				unsafe { set_interp_err(vmctx, format!("interp: unsupported opcode 0x{other:02x}")) };
+				const HEX: &[u8; 16] = b"0123456789abcdef";
+				let mut msg = String::with_capacity(31);
+				msg.push_str("interp: unsupported opcode 0x");
+				msg.push(HEX[(other >> 4) as usize] as char);
+				msg.push(HEX[(other & 0x0f) as usize] as char);
+				unsafe { set_interp_err(vmctx, msg) };
 				return None;
 			}
 		}

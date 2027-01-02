@@ -17394,18 +17394,25 @@ impl<'s, 'a> Compiler<'s, 'a> {
 
 	fn parse_bigint_u64(raw: &str) -> Result<u64, String> {
 		let s = raw.trim().trim_end_matches('n').replace('_', "");
+		let invalid = |prefix: &str| {
+			let mut msg = String::with_capacity(prefix.len() + raw.len() + 1);
+			msg.push_str(prefix);
+			msg.push_str(raw);
+			msg.push('"');
+			msg
+		};
 		if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
 			u64::from_str_radix(hex, 16)
-				.map_err(|_| format!("JsToWasm: invalid hex BigInt literal \"{raw}\""))
+				.map_err(|_| invalid("JsToWasm: invalid hex BigInt literal \""))
 		} else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
 			u64::from_str_radix(bin, 2)
-				.map_err(|_| format!("JsToWasm: invalid binary BigInt literal \"{raw}\""))
+				.map_err(|_| invalid("JsToWasm: invalid binary BigInt literal \""))
 		} else if let Some(oct) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
 			u64::from_str_radix(oct, 8)
-				.map_err(|_| format!("JsToWasm: invalid octal BigInt literal \"{raw}\""))
+				.map_err(|_| invalid("JsToWasm: invalid octal BigInt literal \""))
 		} else {
 			s.parse::<u64>()
-				.map_err(|_| format!("JsToWasm: invalid BigInt literal \"{raw}\""))
+				.map_err(|_| invalid("JsToWasm: invalid BigInt literal \""))
 		}
 	}
 

@@ -139,7 +139,10 @@ impl Config {
 			match key {
 				"access" => {
 					config.names.access = value.to_owned();
-					config.api = format!("0..{value}");
+					let mut api_s = String::with_capacity(3 + value.len());
+					api_s.push_str("0..");
+					api_s.push_str(value);
+					config.api = api_s;
 				}
 				"client" => {
 					config.names.client = value.to_owned();

@@ -226,7 +226,13 @@ impl Session {
 					errors_out: Vec::new(),
 					raw_stdout: String::new(),
 					raw_stderr: String::new(),
-					error: Some(format!("RuntimeError: WASM parse failed: {e}")),
+					error: Some({
+						let es = e.to_string();
+						let mut msg = String::with_capacity(33 + es.len());
+						msg.push_str("RuntimeError: WASM parse failed: ");
+						msg.push_str(&es);
+						msg
+					}),
 					process_exit: None,
 				};
 			}
