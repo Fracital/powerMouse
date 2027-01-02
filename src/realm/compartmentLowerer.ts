@@ -3804,8 +3804,13 @@ export function lowerCompartmentScript(
 	const directivePrefix = body.slice(0, directiveEndOffset);
 	const strictInject =
 		!allowSloppy && !topPrologue.hasUseStrict ? "'use strict';\n" : '';
-	const hoistPrefix =
-		hoistedPrefixParts.length > 0 ? `${hoistedPrefixParts.join('')}\n` : '';
+	let hoistPrefix = '';
+	if (hoistedPrefixParts.length > 0) {
+		for (let hi = 0; hi < hoistedPrefixParts.length; hi++) {
+			hoistPrefix += hoistedPrefixParts[hi];
+		}
+		hoistPrefix += '\n';
+	}
 	const renderedBody = renderRange(directiveEndOffset, body.length);
 
 	const finalCode = `${strictInject}${directivePrefix}${hoistPrefix}${renderedBody}`;

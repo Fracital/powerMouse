@@ -3234,12 +3234,12 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 
 	getAllResponseHeaders(): string {
 		if (this.#readyState < 2) return '';
-		const lines: string[] = [];
+		let out = '';
 		for (const [k, v] of this.#responseHeaders.entries()) {
 			if (k === 'set-cookie' || k === 'set-cookie2') continue;
-			lines.push(`${k}: ${v}`);
+			out += `${k}: ${v}\r\n`;
 		}
-		return lines.length > 0 ? `${lines.join('\r\n')}\r\n` : '';
+		return out;
 	}
 
 	send(body?: VirtualBodyInit): void {
@@ -3477,15 +3477,15 @@ export class VirtualClipboard {
 	}
 
 	async write(items: Iterable<VirtualBlob | string>): Promise<void> {
-		const parts: string[] = [];
+		let out = '';
 		for (const item of items) {
 			if (item instanceof VirtualBlob) {
-				parts.push(await item.text());
+				out += await item.text();
 			} else {
-				parts.push(String(item));
+				out += String(item);
 			}
 		}
-		this.#text = parts.join('');
+		this.#text = out;
 	}
 }
 
