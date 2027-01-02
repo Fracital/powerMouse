@@ -1229,7 +1229,15 @@ impl Js2wasmSession {
 					let m = err_msg.unwrap_or_default();
 					let base = if m.is_empty() { n } else { format_err_pair(&n, &m) };
 					return Some(if let Some(st) = err_stack {
-						if st.contains(&base) { st } else { format!("{base}\n{st}") }
+						if st.contains(&base) {
+							st
+						} else {
+							let mut out = String::with_capacity(base.len() + 1 + st.len());
+							out.push_str(&base);
+							out.push('\n');
+							out.push_str(&st);
+							out
+						}
 					} else {
 						base
 					});
@@ -1681,21 +1689,25 @@ impl Js2wasmSession {
 		args: &[String],
 		is_async: bool,
 	) -> Result<i64, String> {
-		let (params, body) = if args.is_empty() {
-			(String::new(), String::new())
+		let (params, body): (&[String], &str) = if args.is_empty() {
+			(&[], "")
 		} else {
-			let body = args[args.len() - 1].clone();
-			let params = args[..args.len() - 1].join(", ");
-			(params, body)
+			(&args[..args.len() - 1], args[args.len() - 1].as_str())
 		};
+		let params_len: usize = params.iter().map(|p| p.len() + 2).sum();
 		let kw = if is_async { "async function" } else { "function" };
-		let mut src = String::with_capacity(32 + kw.len() + params.len() + body.len());
+		let mut src = String::with_capacity(32 + kw.len() + params_len + body.len());
 		src.push_str("globalThis.__rw_fn_ret = (");
 		src.push_str(kw);
 		src.push('(');
-		src.push_str(&params);
+		for (i, p) in params.iter().enumerate() {
+			if i > 0 {
+				src.push_str(", ");
+			}
+			src.push_str(p);
+		}
 		src.push_str(") {\n");
-		src.push_str(&body);
+		src.push_str(body);
 		src.push_str("\n});");
 		let saved_global_env = {
 			let o = runtime::HDR_GLOBAL_ENV;
@@ -2064,7 +2076,17 @@ pub unsafe extern "C" fn js2wasm_runner_run(
 		Ok(exec) => {
 			LAST_RUN.with(|b| {
 				let mut b = b.borrow_mut();
-				b.logs_utf8 = exec.logs.join("\n").into_bytes();
+				b.logs_utf8.clear();
+				if !exec.logs.is_empty() {
+					let cap = exec.logs.iter().map(|s| s.len() + 1).sum::<usize>() - 1;
+					b.logs_utf8.reserve(cap);
+					for (i, line) in exec.logs.iter().enumerate() {
+						if i > 0 {
+							b.logs_utf8.push(b'\n');
+						}
+						b.logs_utf8.extend_from_slice(line.as_bytes());
+					}
+				}
 				b.binary_flat.clear();
 				for frame in &exec.binary_frames {
 					b.binary_flat.extend_from_slice(frame);

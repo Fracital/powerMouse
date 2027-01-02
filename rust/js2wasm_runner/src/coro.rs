@@ -1107,7 +1107,11 @@ fn run_js_on_coro(src: &str, url: &str) -> Result<String, String> {
 		return Err("terminated".to_owned());
 	}
 	if let Some(e) = err {
-		return Err(format!("{}: {}", e.name, e.message));
+		let mut msg = String::with_capacity(e.name.len() + 2 + e.message.len());
+		msg.push_str(&e.name);
+		msg.push_str(": ");
+		msg.push_str(&e.message);
+		return Err(msg);
 	}
 	if exit_code != 0 {
 		return Err(format!("wasm trap exit_code={exit_code}"));
@@ -1157,7 +1161,11 @@ unsafe fn run_js_on_session_coro(
 		return Err("terminated".to_owned());
 	}
 	if let Some(e) = err {
-		return Err(format!("{}: {}", e.name, e.message));
+		let mut msg = String::with_capacity(e.name.len() + 2 + e.message.len());
+		msg.push_str(&e.name);
+		msg.push_str(": ");
+		msg.push_str(&e.message);
+		return Err(msg);
 	}
 	if exit_code != 0 {
 		return Err(format!("wasm trap exit_code={exit_code}"));

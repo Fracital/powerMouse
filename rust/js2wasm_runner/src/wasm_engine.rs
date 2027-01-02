@@ -1229,7 +1229,7 @@ impl WasmRuntime {
 			.clone();
 
 		// Parse import spec array: [[mod, name, kind, id], ...]
-		let mut import_map: HashMap<(String, String), (String, f64)> = HashMap::new();
+		let mut import_map: HashMap<String, (String, f64)> = HashMap::new();
 		let mut imported_mem_ids: Vec<usize> = Vec::new();
 		let mut imported_table_ids: Vec<usize> = Vec::new();
 		let next_inst_id = self.instances.len() + 1;
@@ -1242,15 +1242,24 @@ impl WasmRuntime {
 					let n = unquote_json(&fields[1]);
 					let k = unquote_json(&fields[2]);
 					let v = fields[3].trim().parse::<f64>().unwrap_or(0.0);
-					import_map.insert((m, n), (k, v));
+					let mut key = String::with_capacity(m.len() + 1 + n.len());
+					key.push_str(&m);
+					key.push('\0');
+					key.push_str(&n);
+					import_map.insert(key, (k, v));
 				}
 			}
 		}
 
 		let mut externs: Vec<Extern> = Vec::new();
+		let mut key_buf = String::new();
 		for imp in module.imports() {
-			let key = (imp.module().to_owned(), imp.name().to_owned());
-			let Some((kind, id_or_val)) = import_map.get(&key) else {
+			key_buf.clear();
+			key_buf.reserve(imp.module().len() + 1 + imp.name().len());
+			key_buf.push_str(imp.module());
+			key_buf.push('\0');
+			key_buf.push_str(imp.name());
+			let Some((kind, id_or_val)) = import_map.get(&key_buf) else {
 				return Err((
 					"LinkError".to_owned(),
 					format!("missing import {}.{}", imp.module(), imp.name()),
