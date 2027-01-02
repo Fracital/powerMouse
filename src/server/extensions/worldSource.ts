@@ -393,15 +393,24 @@ export function tokenize(source: string): Token[] {
 				const prev = tokens[tLen - 1];
 				if (prev.kind === 'n') {
 					const pt = prev.text;
-					isCond =
-						pt === 'if' ||
-						pt === 'while' ||
-						pt === 'for' ||
-						pt === 'with' ||
-						(pt === 'await' &&
-							tLen > 1 &&
-							tokens[tLen - 2].kind === 'n' &&
-							tokens[tLen - 2].text === 'for');
+					if (pt === 'if' || pt === 'while' || pt === 'for' || pt === 'with') {
+						const before = tLen > 1 ? tokens[tLen - 2] : undefined;
+						isCond =
+							!before ||
+							before.kind !== 'p' ||
+							(before.text !== '.' && before.text !== '?.');
+					} else if (
+						pt === 'await' &&
+						tLen > 1 &&
+						tokens[tLen - 2].kind === 'n' &&
+						tokens[tLen - 2].text === 'for'
+					) {
+						const before = tLen > 2 ? tokens[tLen - 3] : undefined;
+						isCond =
+							!before ||
+							before.kind !== 'p' ||
+							(before.text !== '.' && before.text !== '?.');
+					}
 				}
 			}
 			parens.push(isCond);
@@ -426,6 +435,22 @@ export function tokenize(source: string): Token[] {
 						pt === '}' ||
 						pt === ')' ||
 						pt === '=>';
+					if (
+						!isBlock &&
+						pt === ':' &&
+						tLen >= 2 &&
+						tokens[tLen - 2].kind === 'n'
+					) {
+						const beforeLabel = tLen > 2 ? tokens[tLen - 3] : undefined;
+						isBlock =
+							!beforeLabel ||
+							(beforeLabel.kind === 'p' &&
+								(beforeLabel.text === ';' ||
+									beforeLabel.text === '}' ||
+									(beforeLabel.text === '{' &&
+										braceBlocks.length > 0 &&
+										braceBlocks[braceBlocks.length - 1])));
+					}
 				}
 			}
 			braceBlocks.push(isBlock);
