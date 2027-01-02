@@ -21,6 +21,7 @@ import { LazySet, LazyWeakMap } from '../ownCollections';
 import type { ViolationReportBody } from '../reportsSeen';
 import type DocumentClient from './Client';
 import { loadFetch } from './loadGrants';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 /** each document's reports sent, as their bodies read */
 const sentReports = new LazyWeakMap<object, LazySet<string>>();
@@ -52,7 +53,7 @@ export function deliverReport(
 		const endpoints = (client as { reportTo?: Record<string, string> })
 			.reportTo;
 		const name = to[0];
-		if (!endpoints || name === undefined || !Object.hasOwn(endpoints, name))
+		if (!endpoints || name === undefined || !HAS_OWN.call(endpoints, name))
 			return;
 		const sent = sentFor(client);
 		const key = JSON.stringify(body);

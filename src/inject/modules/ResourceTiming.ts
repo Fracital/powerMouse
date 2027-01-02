@@ -28,6 +28,7 @@ import Module from '../Module';
 import { LazyMap, LazySet, LazyWeakMap, LazyWeakSet } from '../ownCollections';
 import ProxyModule, { memberName } from './Proxy';
 import UnrouteModule, { unrouteURL } from './Unroute';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 // the browser's own members, taken when the bundle runs
 const serverTimingOf =
@@ -1123,7 +1124,7 @@ export default class ResourceTimingModule extends Module<Client> {
 		// toJSON reads the browser's own values: each field the page could
 		// not read through its getter is the getter's
 		for (const timing of [proto, global.PerformanceNavigationTiming?.prototype])
-			if (timing && Object.hasOwn(timing, 'toJSON'))
+			if (timing && HAS_OWN.call(timing, 'toJSON'))
 				timing.toJSON = proxyModule.wrapFunction(
 					timing.toJSON,
 					(target, that, args) => {

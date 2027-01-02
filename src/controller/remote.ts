@@ -8,6 +8,7 @@ import {
 	type SiteShields,
 } from '../blocker/types';
 import { assetFile } from '../config';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 const COI_RE = /(^|;)\s*cross-origin-isolated(\s|;|$)/;
 // Host-side controller for origin isolation. The real StompController runs in
@@ -719,7 +720,7 @@ export class RemoteController extends EventTarget {
 						op === 'navigated' ||
 						op === 'sameWindow' ||
 						op === 'opening';
-					const run = !feed && Object.hasOwn(tabs, op) ? tabs[op] : undefined;
+					const run = !feed && HAS_OWN.call(tabs, op) ? tabs[op] : undefined;
 					if (typeof run !== 'function')
 						throw new Error(`${op} is not a tabs call`);
 					return [await run(...args), EMPTY_TRANSFER];

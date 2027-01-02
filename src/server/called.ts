@@ -70,6 +70,7 @@ import {
 	WORKER_BASE,
 } from '../transport/messages';
 import { bindCalled } from './srcdocVouches';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 /** what a call's value may say of how the document was reached */
 const CALL_TYPES = ['navigate', 'reload', 'back_forward'];
@@ -889,7 +890,7 @@ export function callable(
 function view<T extends object>(target: T, own: Record<string, unknown>): T {
 	return new Proxy(target, {
 		get(object, key) {
-			if (typeof key === 'string' && Object.hasOwn(own, key)) return own[key];
+			if (typeof key === 'string' && HAS_OWN.call(own, key)) return own[key];
 			const value = Reflect.get(object, key, object);
 			return typeof value === 'function' ? value.bind(object) : value;
 		},

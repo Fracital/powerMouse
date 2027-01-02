@@ -14,6 +14,7 @@ import {
 } from './modules/Unroute';
 import { LazyWeakMap, LazyWeakSet } from './ownCollections';
 import { reportParts } from './reportParts';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 /** the deprecation report's id for a synchronous request on a document's main thread */
 const SYNCHRONOUS_REQUEST_REPORT =
@@ -67,16 +68,16 @@ export function reportsSeen(view: ReportView, reports: unknown): unknown {
 	const unroute = (value: unknown) =>
 		typeof value === 'string' ? (unrouteURL(client, value) ?? value) : value;
 	const unrouteJSON = (json: Record<string, unknown>) => {
-		const site = Object.hasOwn(json, 'sourceFile')
+		const site = HAS_OWN.call(json, 'sourceFile')
 			? siteFor(json.sourceFile, json.id)
 			: undefined;
 		if (site) {
 			json.sourceFile = site.filename;
-			if (Object.hasOwn(json, 'lineNumber')) json.lineNumber = site.lineno;
-			if (Object.hasOwn(json, 'columnNumber')) json.columnNumber = site.colno;
+			if (HAS_OWN.call(json, 'lineNumber')) json.lineNumber = site.lineno;
+			if (HAS_OWN.call(json, 'columnNumber')) json.columnNumber = site.colno;
 		}
 		for (const key of REPORT_URL_KEYS)
-			if (Object.hasOwn(json, key) && typeof json[key] === 'string')
+			if (HAS_OWN.call(json, key) && typeof json[key] === 'string')
 				json[key] = unroute(json[key]);
 		if (typeof json.originalPolicy === 'string')
 			json.originalPolicy = pagePolicy(json.originalPolicy);
@@ -160,7 +161,7 @@ export function reportsSeen(view: ReportView, reports: unknown): unknown {
 					),
 				});
 			}
-		if (Object.hasOwn(prototype, 'toJSON'))
+		if (HAS_OWN.call(prototype, 'toJSON'))
 			prototype.toJSON = proxyModule.wrapFunction(
 				prototype.toJSON,
 				(target, that, args) => {

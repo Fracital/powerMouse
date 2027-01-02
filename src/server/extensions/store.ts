@@ -10,6 +10,7 @@ import { extensionURL } from '../../extensions/origin';
 import type { Manifest } from '../../extensions/types';
 import { storeName } from '../../profile';
 import { openStoreDB } from '../../storeDB';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 export const EXTENSIONS_DATABASE = 'extension-store';
 export const FILE_CACHE = 'extension-files';
@@ -276,7 +277,7 @@ class PackageFiles {
 	/** one file's bytes, or null when the package has no such file */
 	async bytes(id: string, path: string): Promise<Uint8Array | null> {
 		const index = this.#indexes.get(id);
-		const entry = index && Object.hasOwn(index, path) ? index[path] : undefined;
+		const entry = index && HAS_OWN.call(index, path) ? index[path] : undefined;
 		if (!entry) return null;
 		const blob = await this.#blob(id);
 		if (!blob) return null;

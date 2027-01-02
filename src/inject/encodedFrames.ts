@@ -270,7 +270,7 @@ export function frameRealm(
 		if (state.kind === 'video' && state.side === 'receive') {
 			meta = {};
 			for (const k in srcMeta) {
-				if (k !== 'receiveTime' && Object.hasOwn(srcMeta, k)) {
+				if (k !== 'receiveTime' && hasOwn.call(srcMeta, k)) {
 					meta[k] = srcMeta[k];
 				}
 			}

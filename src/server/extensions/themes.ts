@@ -15,10 +15,11 @@ import type {
 	ThemeImageFile,
 } from '../../extensions/types';
 import { mimeOf } from './store';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 /** whether a manifest is a theme's: it has the key, whatever its value (Manifest::GetTypeFromManifestValue) */
 export function isTheme(manifest: Manifest): boolean {
-	return Object.hasOwn(manifest, 'theme');
+	return HAS_OWN.call(manifest, 'theme');
 }
 
 /** the manifest keys a theme keeps: the ones every type of package has */

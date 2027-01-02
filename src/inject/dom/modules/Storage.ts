@@ -23,6 +23,7 @@ import type { PresentationIds } from '../presentations';
 import { hold, onLeave, othersHold, StampStore } from '../stampHolders';
 import type { StorageAccessTaken } from '../storageAccess';
 import SyncModule, { beaconInURL, WRITE_BUDGET } from './Sync';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 const STORAGE_STAMP_NONCE = Math.random().toString(36).slice(2, 8);
 // eslint-disable-next-line no-control-regex
@@ -472,7 +473,7 @@ export default class StorageModule extends Module<DocumentClient> {
 		) => {
 			let query = '';
 			for (const name in operation) {
-				if (!Object.hasOwn(operation, name)) continue;
+				if (!HAS_OWN.call(operation, name)) continue;
 				query += query ? '&' : '?';
 				query += `${encodeUriSafe(name)}=${encodeUriSafe(operation[name])}`;
 			}
@@ -546,7 +547,7 @@ export default class StorageModule extends Module<DocumentClient> {
 			// or one the browser refuses, is a fetch with a body, as before.
 			let query = '';
 			for (const name in operation) {
-				if (Object.hasOwn(operation, name)) {
+				if (HAS_OWN.call(operation, name)) {
 					query +=
 						(query ? '&' : '?') +
 						encodeUriSafe(name) +

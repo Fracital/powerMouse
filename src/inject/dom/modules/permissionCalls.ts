@@ -16,6 +16,7 @@ import { withStack } from '../../nativeErrors';
 import type { LazyMap, LazyWeakMap, LazyWeakSet } from '../../ownCollections';
 import type { Decision } from '../../permissionGates';
 import { isObject, type DeviceIds } from './Permissions';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 type Request = (
 	names: string[],
@@ -104,7 +105,7 @@ export function userMediaCall({
 			}
 			const out: Record<string, unknown> = Object.create(null);
 			for (const key in from)
-				if (Object.hasOwn(from, key))
+				if (HAS_OWN.call(from, key))
 					out[key] = copy((from as Record<string, unknown>)[key], depth + 1);
 			return out;
 		};

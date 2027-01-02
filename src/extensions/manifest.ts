@@ -1,3 +1,4 @@
+const HAS_OWN = Object.prototype.hasOwnProperty;
 // manifest.json and _locales as extension authors write them, and
 // chrome.i18n's message substitution. Ported from STicks (src/manifest.ts).
 import type { Manifest } from './types';
@@ -182,10 +183,10 @@ export function getMessage(
 ): string {
 	const lower = String(name).toLowerCase();
 	if (lower.startsWith('@@'))
-		return Object.hasOwn(special, lower) ? special[lower] : '';
+		return HAS_OWN.call(special, lower) ? special[lower] : '';
 	let entry: Message | undefined;
 	for (const catalog of catalogs) {
-		if (Object.hasOwn(catalog, lower)) {
+		if (HAS_OWN.call(catalog, lower)) {
 			entry = catalog[lower];
 			if (entry) break;
 		}
@@ -224,7 +225,7 @@ export function getMessage(
 	if (entry.placeholders) {
 		const rawPlaceholders = entry.placeholders;
 		for (const placeholder in rawPlaceholders) {
-			if (!Object.hasOwn(rawPlaceholders, placeholder)) continue;
+			if (!HAS_OWN.call(rawPlaceholders, placeholder)) continue;
 			placeholders[placeholder.toLowerCase()] = fill(
 				rawPlaceholders[placeholder]?.content ?? '',
 			);
@@ -235,7 +236,7 @@ export function getMessage(
 		(whole, placeholder?: string, digit?: string) => {
 			if (placeholder) {
 				const key = placeholder.toLowerCase();
-				return Object.hasOwn(placeholders, key) ? placeholders[key] : whole;
+				return HAS_OWN.call(placeholders, key) ? placeholders[key] : whole;
 			}
 			if (digit) return subs[Number(digit) - 1] ?? '';
 			return '$';

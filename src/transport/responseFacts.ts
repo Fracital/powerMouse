@@ -13,6 +13,7 @@ import type {
 	ProxyTransport,
 	TransferrableResponse,
 } from '@mercuryworkshop/proxy-transports';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 /**
  * When the steps of the connection a request went out on happened, in ms
@@ -170,7 +171,7 @@ export function changedResponse<T extends object>(
 ): T {
 	const changed = { ...response, ...changes };
 	const counted = encodedBytesOf(response);
-	if (counted && !Object.hasOwn(changes, 'encodedBytes'))
+	if (counted && !HAS_OWN.call(changes, 'encodedBytes'))
 		Object.defineProperty(changed, 'encodedBytes', {
 			value: counted,
 			enumerable: false,

@@ -20,6 +20,7 @@ import { reportParts } from '../reportParts';
 import type { ReportView } from '../reportsSeen';
 import ProxyModule from './Proxy';
 import ResourceBufferModule from './ResourceBuffer';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 /**
  * The proxy origin this context's routes are under. A document's comes
@@ -660,7 +661,7 @@ export default class UnrouteModule extends Module<Client> {
 			'PerformanceNavigationTiming',
 		]) {
 			const prototype = global[name]?.prototype;
-			if (!prototype || !Object.hasOwn(prototype, 'toJSON')) continue;
+			if (!prototype || !HAS_OWN.call(prototype, 'toJSON')) continue;
 			prototype.toJSON = proxyModule.wrapFunction(
 				prototype.toJSON,
 				(target, that, args) => {

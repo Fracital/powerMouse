@@ -6,6 +6,7 @@
 import { decodeBase64, encodeBase64 } from '../base64';
 import { crc32 } from '../crc32';
 import { idFromBytes } from './crx';
+const HAS_OWN = Object.prototype.hasOwnProperty;
 
 const encoder = new TextEncoder();
 const EMPTY_BYTES = new Uint8Array(0);
@@ -250,7 +251,7 @@ export async function packExtension(
 	files: Record<string, Uint8Array>,
 	key?: string,
 ): Promise<{ crx: Uint8Array; key: string | null; id: string }> {
-	if (!(Object.hasOwn(files, 'manifest.json') && files['manifest.json']))
+	if (!(HAS_OWN.call(files, 'manifest.json') && files['manifest.json']))
 		throw new Error('An extension to pack needs a manifest.json at its root.');
 	const zip = await writeZip(files);
 	const { privateKey, publicKey, made } = await keyPair(key);
