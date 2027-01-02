@@ -51625,6 +51625,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave7432_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x7432_7432;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<footer><address><dl><dt>w7432</dt><dd>32</dd></dl></address></footer>",
+			"<div data-e=\"&#xD084;&#xDFC7;&#xDFFF;&#x1103C7;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{0120}\u{2630}\u{1f35f}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s7432\"></slot></template><dialog open><p>32</p></dialog>",
+			"<svg><defs><pattern id=\"p7432\"/></defs><foreignObject><math><mo>+</mo></math></foreignObject></svg>",
+			"<script>const r=\"</script><style></style>\";</script><style>footer{content:\"</style>\"}</style>",
+			"<textarea><code>raw7432</code></textarea><title>t7432</title><xmp><img alt=\"n7432\"></xmp>",
+			"<input value=\"open&#x3b",
+			"</address",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
