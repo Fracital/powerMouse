@@ -1094,11 +1094,14 @@ export async function renderPageServerSide(
 		// 4. Suspend full cyclic heap graph + AST-lifted closures + DOM refs + listeners + timers.
 		let heapSnapshot: SerializedHeapSnapshot | undefined;
 		if (enableHeapSuspend) {
+			const pendingTimers = new Array(trackedTimers.size);
+			let tIdx = 0;
+			for (const t of trackedTimers.values()) pendingTimers[tIdx++] = t;
 			heapSnapshot = suspendHeap({
 				globalObject: globalObj,
 				document: doc,
 				baselineGlobalKeys,
-				pendingTimers: Array.from(trackedTimers.values()),
+				pendingTimers,
 				now,
 			});
 		}

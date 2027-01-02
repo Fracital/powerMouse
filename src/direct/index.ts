@@ -955,7 +955,9 @@ class DirectLoaderImpl implements DirectLoader {
 				if (cookie && !headerMap.has('cookie')) {
 					headerMap.set('cookie', ['Cookie', cookie]);
 				}
-				const reqHeaders: RawHeaders = Array.from(headerMap.values());
+				const reqHeaders: RawHeaders = new Array(headerMap.size);
+				let hIdx = 0;
+				for (const entry of headerMap.values()) reqHeaders[hIdx++] = entry;
 
 				const resp = await this.transport.request(
 					currentUrl,

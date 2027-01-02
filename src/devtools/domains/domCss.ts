@@ -198,7 +198,10 @@ function getAttributeEntries(
 	if (!attrs) return [];
 	if (Array.isArray(attrs)) return attrs.slice();
 	if (attrs instanceof Map) {
-		return Array.from(attrs.entries());
+		const out: Array<[string, string]> = new Array(attrs.size);
+		let idx = 0;
+		for (const entry of attrs.entries()) out[idx++] = entry;
+		return out;
 	}
 	if (
 		typeof (attrs as Iterable<[string, string]>)[Symbol.iterator] === 'function'

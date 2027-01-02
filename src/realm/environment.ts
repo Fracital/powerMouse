@@ -423,9 +423,12 @@ export class VirtualCookieJar {
 				prevLen = c.path.length;
 			}
 			if (!ordered) {
-				const sorted = Array.from(this.#cookies.entries()).sort(
-					(a, b) => b[1].path.length - a[1].path.length,
+				const sorted: Array<[string, StoredCookie]> = new Array(
+					this.#cookies.size,
 				);
+				let si = 0;
+				for (const entry of this.#cookies.entries()) sorted[si++] = entry;
+				sorted.sort((a, b) => b[1].path.length - a[1].path.length);
 				this.#cookies.clear();
 				for (let i = 0; i < sorted.length; i++) {
 					this.#cookies.set(sorted[i][0], sorted[i][1]);

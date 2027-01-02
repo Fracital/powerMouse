@@ -275,9 +275,10 @@ export class DirectCookieJar {
 			prevLen = c.path.length;
 		}
 		if (!ordered) {
-			const sorted = Array.from(bucket.entries()).sort(
-				(a, b) => b[1].path.length - a[1].path.length,
-			);
+			const sorted: Array<[string, StoredCookie]> = new Array(bucket.size);
+			let si = 0;
+			for (const entry of bucket.entries()) sorted[si++] = entry;
+			sorted.sort((a, b) => b[1].path.length - a[1].path.length);
 			bucket.clear();
 			for (let i = 0; i < sorted.length; i++) {
 				bucket.set(sorted[i][0], sorted[i][1]);
