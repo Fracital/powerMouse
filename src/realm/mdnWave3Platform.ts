@@ -1379,10 +1379,24 @@ function isValidEffectAllowed(v: string): boolean {
 }
 
 function normalizeDataTransferFormat(format: string): string {
-	const lower = String(format).toLowerCase();
-	if (lower === 'text') return 'text/plain';
-	if (lower === 'url') return 'text/uri-list';
-	return lower;
+	switch (format) {
+		case 'text':
+		case 'Text':
+		case 'text/plain':
+			return 'text/plain';
+		case 'url':
+		case 'URL':
+		case 'text/uri-list':
+			return 'text/uri-list';
+		case 'text/html':
+			return 'text/html';
+		default: {
+			const lower = String(format).toLowerCase();
+			if (lower === 'text') return 'text/plain';
+			if (lower === 'url') return 'text/uri-list';
+			return lower;
+		}
+	}
 }
 
 export class VirtualDataTransfer {

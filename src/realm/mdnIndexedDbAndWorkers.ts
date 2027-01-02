@@ -3231,16 +3231,18 @@ function cookieMatchesUrl(cookie: StoredCookie, url: URL): boolean {
 	if (cookie.httpOnly) return false;
 	if (cookie.secure && url.protocol !== 'https:') return false;
 	const host = url.hostname;
-	const lowerDomain = cookie.domain.toLowerCase();
-	const domain =
-		lowerDomain.charCodeAt(0) === 46 ? lowerDomain.slice(1) : lowerDomain;
-	if (
-		host !== domain &&
-		(host.length <= domain.length ||
-			host.charCodeAt(host.length - domain.length - 1) !== 46 ||
-			!host.endsWith(domain))
-	)
-		return false;
+	if (cookie.domain !== host) {
+		const lowerDomain = cookie.domain.toLowerCase();
+		const domain =
+			lowerDomain.charCodeAt(0) === 46 ? lowerDomain.slice(1) : lowerDomain;
+		if (
+			host !== domain &&
+			(host.length <= domain.length ||
+				host.charCodeAt(host.length - domain.length - 1) !== 46 ||
+				!host.endsWith(domain))
+		)
+			return false;
+	}
 	const pathname = url.pathname || '/';
 	if (pathname === cookie.path) return true;
 	if (pathname.startsWith(cookie.path)) {

@@ -102,7 +102,31 @@ function createByteStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
 	});
 }
 
+const MP_BOUNDARY_RE = /boundary=(?:"([^"]+)"|([^;\s]+))/i;
+
 function normalizeMimeType(raw: string): string {
+	if (typeof raw === 'string') {
+		switch (raw) {
+			case '':
+			case 'text/plain':
+			case 'text/plain;charset=utf-8':
+			case 'text/html':
+			case 'text/css':
+			case 'text/javascript':
+			case 'application/json':
+			case 'application/octet-stream':
+			case 'application/javascript':
+			case 'application/x-www-form-urlencoded':
+			case 'image/png':
+			case 'image/jpeg':
+			case 'image/svg+xml':
+			case 'image/webp':
+			case 'image/gif':
+				return raw;
+			default:
+				break;
+		}
+	}
 	const lower = String(raw).toLowerCase();
 	for (let i = 0; i < lower.length; i++) {
 		const code = lower.charCodeAt(i);
@@ -2616,7 +2640,8 @@ class VirtualBodyMixin {
 
 	async formData(): Promise<VirtualFormData> {
 		const bytes = this.#consume();
-		const contentType = this.#getContentType().toLowerCase();
+		const rawCt = this.#getContentType();
+		const contentType = rawCt.toLowerCase();
 		if (contentType.includes('application/x-www-form-urlencoded')) {
 			const params = new VirtualURLSearchParams(
 				(formUtf8Decoder ??= new VirtualTextDecoder('utf-8')).decode(bytes),
@@ -2627,17 +2652,17 @@ class VirtualBodyMixin {
 			}
 			return form;
 		}
-		const boundaryMatch = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(
-			this.#getContentType(),
-		);
-		if (contentType.includes('multipart/form-data') && boundaryMatch) {
-			return parseMultipartFormData(
-				bytes,
-				boundaryMatch[1] || boundaryMatch[2],
-			);
+		if (contentType.includes('multipart/form-data')) {
+			const boundaryMatch = MP_BOUNDARY_RE.exec(rawCt);
+			if (boundaryMatch) {
+				return parseMultipartFormData(
+					bytes,
+					boundaryMatch[1] || boundaryMatch[2],
+				);
+			}
 		}
 		throw new TypeError(
-			`Could not parse content as FormData (Content-Type: '${this.#getContentType()}').`,
+			`Could not parse content as FormData (Content-Type: '${rawCt}').`,
 		);
 	}
 }
@@ -3394,9 +3419,13 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 
 	getResponseHeader(name: string): string | null {
 		if (this.#readyState < 2) return null;
-		const lower = String(name).toLowerCase();
-		if (lower === 'set-cookie' || lower === 'set-cookie2') {
-			return null;
+		const strName = typeof name === 'string' ? name : String(name);
+		const len = strName.length;
+		if (len === 10 || len === 11) {
+			const lower = strName.toLowerCase();
+			if (lower === 'set-cookie' || lower === 'set-cookie2') {
+				return null;
+			}
 		}
 		try {
 			return this.#responseHeaders.get(name);
