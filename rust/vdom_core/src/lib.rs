@@ -22754,6 +22754,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4208_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4208_4208;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4208\" data-t='u' checked>",
+			"</div>",
+			"<script>var q='</scr'+'ipt>';do{}while(0);</script>",
+			"<style>.w4208>b::before{content:\"</style>\";display:block}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&gt;&fake;</textarea>",
+			"<!-- c4208 --!> -- >",
+			"<svg><foreignObject><div>4208</div></foreignObject></svg>",
+			"<template shadowrootmode=open><em>q</em></template>",
+			"<table border=1><tbody><tr><td>v</td></tr></tbody></table>",
+			"<p unquoted=m/n==o noval>",
+			"&#0;&#x0;&#xDC00;&#x110000;&euro;&unknown;",
+			"<![CDATA[raw<4208>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"search\" value=\"&quot;m&apos;n&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
