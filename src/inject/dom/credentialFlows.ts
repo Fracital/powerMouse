@@ -279,8 +279,8 @@ export function identityFlow({
 				__proto__: null,
 				accept: 'application/json',
 				[LOAD_HEADER]: token,
-				...(opaque ? { [OPAQUE_HEADER]: opaque === 'rp' ? 'rp' : '1' } : {}),
 			} as unknown as Record<string, string>;
+			if (opaque) headers[OPAQUE_HEADER] = opaque === 'rp' ? 'rp' : '1';
 			try {
 				// (its answer has no body: the body comes on the channel, which
 				// may trail it a little)

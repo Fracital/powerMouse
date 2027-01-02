@@ -566,9 +566,7 @@ function canonicalRole(value: string): string | null {
 		}
 	}
 }
-const SPACES_RE = / +/;
 const FINGERPRINT_RE = /^[0-9a-f]{2}(?::[0-9a-f]{2}){0,63}$/i;
-const ALPHA_RE = /[A-Za-z]/;
 const DTLS_SCTP_RE = /^(?:(?:UDP|TCP)\/)?DTLS\/SCTP$/;
 const ICE_CHARS_RE = /^[A-Za-z0-9+/\-=#_]*$/;
 
@@ -604,11 +602,24 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 	};
 	const has = (line: string, name: string) => line.startsWith(name, 2);
 	const connection = (line: string): string | null => {
-		const fields = line.slice(2).split(SPACES_RE);
-		if (fields[0] !== 'IN')
+		const len = line.length;
+		if (
+			len < 4 ||
+			line.charCodeAt(2) !== 73 ||
+			line.charCodeAt(3) !== 78 ||
+			(len > 4 && line.charCodeAt(4) !== 32)
+		)
 			return 'Failed to parse the connection data. The network type is not currently supported.';
-		if (fields.length < 3) return 'Failed to parse the address type.';
-		if (fields[2].includes('/'))
+		let i = 4;
+		while (i < len && line.charCodeAt(i) === 32) i++;
+		if (i >= len) return 'Failed to parse the address type.';
+		while (i < len && line.charCodeAt(i) !== 32) i++;
+		if (i >= len) return 'Failed to parse the address type.';
+		while (i < len && line.charCodeAt(i) === 32) i++;
+		let end = i;
+		while (end < len && line.charCodeAt(end) !== 32) end++;
+		const slash = line.indexOf('/', i);
+		if (slash >= 0 && slash < end)
 			return 'Failed to parse the connection data. Multicast is not currently supported.';
 		return null;
 	};
@@ -684,8 +695,8 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 	const bundles: string[][] = [];
 	while ((line = next('a')) !== null) {
 		if (has(line, 'group')) {
-			const fields = line.slice(2).split(' ');
-			if (valueOf(fields[0]) === 'BUNDLE') bundles.push(fields.slice(1));
+			if (line.startsWith('a=group:BUNDLE '))
+				bundles.push(line.slice(15).split(' '));
 			continue;
 		}
 		if (has(line, 'fingerprint') && session.fingerprint)
@@ -711,10 +722,12 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 			return fail('The port number is invalid');
 		const protocol = fields[2];
 		const at = protocol.indexOf('RTP/');
+		const prev = at > 0 ? protocol.charCodeAt(at - 1) : 0;
 		const rtp =
 			protocol === '' ||
 			at === 0 ||
-			(at > 0 && !ALPHA_RE.test(protocol[at - 1]));
+			(at > 0 &&
+				!((prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122)));
 		if (rtp)
 			for (let i = 3; i < fields.length; i++)
 				if (integer(fields[i]) === null)
@@ -732,7 +745,10 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 			rtp,
 			mux: false,
 			bundleOnly: false,
-			...session,
+			ufrag: session.ufrag,
+			pwd: session.pwd,
+			fingerprint: session.fingerprint,
+			setup: session.setup,
 		};
 		while (!(sdp[pos] === 'm' && sdp[pos + 1] === '=')) {
 			const inner = next();
