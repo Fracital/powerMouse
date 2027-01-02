@@ -22938,6 +22938,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4232_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4232_4232;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4232\" data-c='d' defer>",
+			"</div>",
+			"<script>var f='</scr'+'ipt>';function g(){return 1;}</script>",
+			"<style>.w4232>q::before{content:\"</style>\";right:0}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&quot;&err;</textarea>",
+			"<!-- c4232 --!> -- >",
+			"<svg><foreignObject><footer>4232</footer></foreignObject></svg>",
+			"<template shadowrootmode=closed><mark>m</mark></template>",
+			"<table summary=s><tr><td colspan=2>d</td></tr></table>",
+			"<p unquoted=e/f==g novalidate>",
+			"&#0;&#x0;&#xDC00;&#x110000;&cent;&missing;",
+			"<![CDATA[raw<4232>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"time\" value=\"&quot;g&apos;h&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
