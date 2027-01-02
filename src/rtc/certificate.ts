@@ -61,6 +61,7 @@ function integer(bytes: Uint8Array): Uint8Array {
 const bitString = (bytes: Uint8Array) => tlv(0x03, withLeadingZero(bytes));
 const utf8 = (text: string) => tlv(0x0c, new TextEncoder().encode(text));
 const explicit = (n: number, inner: Uint8Array) => tlv(0xa0 | n, inner);
+const VERSION_V3 = explicit(0, integer(new Uint8Array([2])));
 const nul = new Uint8Array([0x05, 0x00]);
 function oid(dotted: string): Uint8Array {
 	const len = dotted.length;
@@ -146,7 +147,7 @@ export async function generateCertificate(): Promise<Certificate> {
 	const notBefore = Date.now() - DAY_MS;
 	const expires = Date.now() + 30 * DAY_MS;
 	const tbs = seq(
-		explicit(0, integer(new Uint8Array([2]))),
+		VERSION_V3,
 		integer(serial),
 		ECDSA_WITH_SHA256,
 		name,

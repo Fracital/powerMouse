@@ -1290,12 +1290,19 @@ export function tabsApi(ctx: Context) {
 }
 
 /** webNavigation: the hub's events of the tabs' documents, and the frames it knows of them */
+function upperEnum(list: readonly string[]): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (let i = 0; i < list.length; i++) {
+		const name = list[i];
+		out[name.toUpperCase()] = name;
+	}
+	return out;
+}
+
 export function webNavigationApi(ctx: Context) {
 	const m = ctx.method.bind(ctx);
-	const names = (list: string[]) =>
-		Object.fromEntries(list.map((name) => [name.toUpperCase(), name]));
 	return {
-		TransitionType: names([
+		TransitionType: upperEnum([
 			'link',
 			'typed',
 			'auto_bookmark',
@@ -1308,7 +1315,7 @@ export function webNavigationApi(ctx: Context) {
 			'keyword',
 			'keyword_generated',
 		]),
-		TransitionQualifier: names([
+		TransitionQualifier: upperEnum([
 			'client_redirect',
 			'server_redirect',
 			'forward_back',
@@ -1705,25 +1712,23 @@ export function webRequestApi(ctx: Context) {
 	const api: Record<string, unknown> = {
 		MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES: 20,
 		...WEB_REQUEST_ENUMS,
-		ResourceType: Object.fromEntries(
-			[
-				'main_frame',
-				'sub_frame',
-				'stylesheet',
-				'script',
-				'image',
-				'font',
-				'object',
-				'xmlhttprequest',
-				'ping',
-				'csp_report',
-				'media',
-				'websocket',
-				'webbundle',
-				'webtransport',
-				'other',
-			].map((type) => [type.toUpperCase(), type]),
-		),
+		ResourceType: upperEnum([
+			'main_frame',
+			'sub_frame',
+			'stylesheet',
+			'script',
+			'image',
+			'font',
+			'object',
+			'xmlhttprequest',
+			'ping',
+			'csp_report',
+			'media',
+			'websocket',
+			'webbundle',
+			'webtransport',
+			'other',
+		]),
 		handlerBehaviorChanged: ctx.method(() => undefined, { voidResult: true }),
 	};
 	for (const name of WEB_REQUEST_EVENTS) {
@@ -1829,40 +1834,36 @@ export function declarativeNetRequestApi(ctx: Context) {
 			MODIFY_HEADERS: 'modifyHeaders',
 			ALLOW_ALL_REQUESTS: 'allowAllRequests',
 		},
-		ResourceType: Object.fromEntries(
-			[
-				'main_frame',
-				'sub_frame',
-				'stylesheet',
-				'script',
-				'image',
-				'font',
-				'object',
-				'xmlhttprequest',
-				'ping',
-				'csp_report',
-				'media',
-				'websocket',
-				'webtransport',
-				'webbundle',
-				'other',
-			].map((type) => [type.toUpperCase(), type]),
-		),
+		ResourceType: upperEnum([
+			'main_frame',
+			'sub_frame',
+			'stylesheet',
+			'script',
+			'image',
+			'font',
+			'object',
+			'xmlhttprequest',
+			'ping',
+			'csp_report',
+			'media',
+			'websocket',
+			'webtransport',
+			'webbundle',
+			'other',
+		]),
 		DomainType: { FIRST_PARTY: 'firstParty', THIRD_PARTY: 'thirdParty' },
 		HeaderOperation: { APPEND: 'append', SET: 'set', REMOVE: 'remove' },
-		RequestMethod: Object.fromEntries(
-			[
-				'connect',
-				'delete',
-				'get',
-				'head',
-				'options',
-				'patch',
-				'post',
-				'put',
-				'other',
-			].map((method) => [method.toUpperCase(), method]),
-		),
+		RequestMethod: upperEnum([
+			'connect',
+			'delete',
+			'get',
+			'head',
+			'options',
+			'patch',
+			'post',
+			'put',
+			'other',
+		]),
 		updateDynamicRules: m(call('updateDynamicRules'), v),
 		getDynamicRules: m(call('getDynamicRules')),
 		updateSessionRules: m(call('updateSessionRules'), v),
