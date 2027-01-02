@@ -26,6 +26,11 @@ export const isLocalURL = (target: string): boolean => target.startsWith('#');
 /** the contexts parsed lazily: values, preludes and selectors stay raw text */
 export const LAZY_CONTEXTS = ['stylesheet', 'declarationList'];
 
+const CTRL_ESC: string[] = Array.from(
+	{ length: 128 },
+	(_, i) => `\\${i.toString(16)} `,
+);
+
 /** CSSOM's serialization of a string: quoted, `"` and `\` escaped, controls as code points */
 function serializeCSSString(value: string): string {
 	let result = '"';
@@ -39,7 +44,7 @@ function serializeCSSString(value: string): string {
 		if (code === 0) result += '\uFFFD';
 		else if (code === 0x22) result += '\\"';
 		else if (code === 0x5c) result += '\\\\';
-		else result += `\\${code.toString(16)} `;
+		else result += CTRL_ESC[code]!;
 		start = i + 1;
 	}
 	if (start === 0) return `"${value}"`;

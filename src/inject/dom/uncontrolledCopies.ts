@@ -53,6 +53,40 @@ const hexNib = (c: number): number =>
 	c >= 48 && c <= 57 ? c - 48 : (c |= 32) >= 97 && c <= 102 ? c - 87 : -1;
 const BLOB_URL_RE = /blob:[^"'\s)#]+/g;
 const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+function isAsciiModuleType(raw: string): boolean {
+	if (raw === 'module') return true;
+	let s = 0;
+	let e = raw.length;
+	if (e < 6) return false;
+	while (
+		s < e &&
+		(raw.charCodeAt(s) === 32 ||
+			(raw.charCodeAt(s) >= 9 && raw.charCodeAt(s) <= 13))
+	)
+		s++;
+	while (
+		e > s &&
+		(raw.charCodeAt(e - 1) === 32 ||
+			(raw.charCodeAt(e - 1) >= 9 && raw.charCodeAt(e - 1) <= 13))
+	)
+		e--;
+	if (
+		(s < raw.length && raw.charCodeAt(s) > 127) ||
+		(e > 0 && raw.charCodeAt(e - 1) > 127)
+	) {
+		return raw.trim().toLowerCase() === 'module';
+	}
+	if (e - s !== 6) return false;
+	return (
+		(raw.charCodeAt(s) | 32) === 109 &&
+		(raw.charCodeAt(s + 1) | 32) === 111 &&
+		(raw.charCodeAt(s + 2) | 32) === 100 &&
+		(raw.charCodeAt(s + 3) | 32) === 117 &&
+		(raw.charCodeAt(s + 4) | 32) === 108 &&
+		(raw.charCodeAt(s + 5) | 32) === 101
+	);
+}
+
 const WS_SPLIT_RE = /\s+/;
 const CSS_MIME_RE = /^\s*text\/css/i;
 const PRELOAD_AS: Record<string, true> = {
@@ -564,9 +598,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			}
 			case 'script': {
 				const rawType = element.getAttribute('type');
-				return rawType !== null &&
-					rawType.length >= 6 &&
-					(rawType === 'module' || rawType.trim().toLowerCase() === 'module')
+				return rawType !== null && isAsciiModuleType(rawType)
 					? 'script cors'
 					: `script ${mode(element)}`;
 			}
@@ -928,11 +960,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		// never sent through the ES module graph loader.
 		const rawScriptType =
 			element.localName === 'script' ? element.getAttribute('type') : null;
-		const module =
-			rawScriptType !== null &&
-			rawScriptType.length >= 6 &&
-			(rawScriptType === 'module' ||
-				rawScriptType.trim().toLowerCase() === 'module');
+		const module = rawScriptType !== null && isAsciiModuleType(rawScriptType);
 		// markup the page writes: the element here is the clone the markup
 		// is rewritten on; the parser makes the real one, which gets its copy
 		// after the write (writtenLoads). A classic script is copied at once

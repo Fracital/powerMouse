@@ -4769,12 +4769,28 @@ export function scopeCSS(
 				const line = `${head} { ${body} }`;
 				out = out ? `${out}\n${line}` : line;
 			} else if (rule.rawBlock !== null) {
-				const prelude =
-					namespaceCustomProps &&
-					rule.name === 'property' &&
-					rule.prelude.trim().startsWith('--')
-						? namespaceCustomPropertyName(rule.prelude.trim(), prefix)
-						: rule.prelude;
+				let prelude = rule.prelude;
+				if (namespaceCustomProps && rule.name === 'property') {
+					let pStart = 0;
+					const pLen = prelude.length;
+					while (
+						pStart < pLen &&
+						(prelude.charCodeAt(pStart) === 32 ||
+							(prelude.charCodeAt(pStart) >= 9 &&
+								prelude.charCodeAt(pStart) <= 13))
+					) {
+						pStart++;
+					}
+					const isCustom =
+						pStart < pLen && prelude.charCodeAt(pStart) > 127
+							? prelude.trim().startsWith('--')
+							: pStart + 1 < pLen &&
+								prelude.charCodeAt(pStart) === 45 &&
+								prelude.charCodeAt(pStart + 1) === 45;
+					if (isCustom) {
+						prelude = namespaceCustomPropertyName(prelude.trim(), prefix);
+					}
+				}
 				let rawBlock = rewriteCssUrls(rule.rawBlock, options.baseUrl, resolver);
 				if (namespaceCustomProps) {
 					rawBlock = namespaceCustomPropertiesInValue(rawBlock, prefix);

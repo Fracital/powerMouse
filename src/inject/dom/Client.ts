@@ -149,6 +149,43 @@ import {
 import { siteKeyOf } from './site';
 import { siteWindows } from './siteWindows';
 
+function isAsciiImportMap(raw: string): boolean {
+	if (raw === 'importmap') return true;
+	let s = 0;
+	let e = raw.length;
+	if (e < 9) return false;
+	while (
+		s < e &&
+		(raw.charCodeAt(s) === 32 ||
+			(raw.charCodeAt(s) >= 9 && raw.charCodeAt(s) <= 13))
+	)
+		s++;
+	while (
+		e > s &&
+		(raw.charCodeAt(e - 1) === 32 ||
+			(raw.charCodeAt(e - 1) >= 9 && raw.charCodeAt(e - 1) <= 13))
+	)
+		e--;
+	if (
+		(s < raw.length && raw.charCodeAt(s) > 127) ||
+		(e > 0 && raw.charCodeAt(e - 1) > 127)
+	) {
+		return raw.trim().toLowerCase() === 'importmap';
+	}
+	if (e - s !== 9) return false;
+	return (
+		(raw.charCodeAt(s) | 32) === 105 &&
+		(raw.charCodeAt(s + 1) | 32) === 109 &&
+		(raw.charCodeAt(s + 2) | 32) === 112 &&
+		(raw.charCodeAt(s + 3) | 32) === 111 &&
+		(raw.charCodeAt(s + 4) | 32) === 114 &&
+		(raw.charCodeAt(s + 5) | 32) === 116 &&
+		(raw.charCodeAt(s + 6) | 32) === 109 &&
+		(raw.charCodeAt(s + 7) | 32) === 97 &&
+		(raw.charCodeAt(s + 8) | 32) === 112
+	);
+}
+
 function stripFragment(href: string): string {
 	const hash = href.indexOf('#');
 	return hash === -1 ? href : href.slice(0, hash);
@@ -4288,12 +4325,7 @@ export default class DocumentClient extends Client {
 			}
 			if (!read()) continue;
 			const scriptType = script.getAttribute('type');
-			if (
-				scriptType !== null &&
-				scriptType.length >= 9 &&
-				(scriptType === 'importmap' ||
-					scriptType.trim().toLowerCase() === 'importmap')
-			) {
+			if (scriptType !== null && isAsciiImportMap(scriptType)) {
 				write(this.routeImportMap(read()));
 				continue;
 			}
