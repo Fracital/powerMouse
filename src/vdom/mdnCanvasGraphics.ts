@@ -400,9 +400,20 @@ function parseCssAngleDeg(raw: string): number {
 	return val;
 }
 
+function isAsciiNone(raw: string): boolean {
+	if (raw === 'none') return true;
+	if (raw.length !== 4) return false;
+	return (
+		(raw.charCodeAt(0) | 32) === 110 &&
+		(raw.charCodeAt(1) | 32) === 111 &&
+		(raw.charCodeAt(2) | 32) === 110 &&
+		(raw.charCodeAt(3) | 32) === 101
+	);
+}
+
 function parseMatrixString(str: string): { m: Float64Array; is2D: boolean } {
 	const trimmed = str.trim();
-	if (!trimmed || trimmed.toLowerCase() === 'none') {
+	if (!trimmed || isAsciiNone(trimmed)) {
 		return { m: createIdentityArray(), is2D: true };
 	}
 	let m = createIdentityArray();

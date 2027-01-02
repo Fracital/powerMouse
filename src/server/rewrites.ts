@@ -4256,11 +4256,21 @@ function genericForward(
 			for (let i = firstHit + 1; i < headers.length; i++) {
 				const entry = headers[i];
 				const name = entry[0];
-				if (
-					name.length !== targetLen ||
-					(name !== targetName && name.toLowerCase() !== targetName)
-				) {
+				if (name.length !== targetLen) {
 					out.push(entry);
+					continue;
+				}
+				if (name !== targetName) {
+					let same = true;
+					for (let j = 0; j < targetLen; j++) {
+						const ac = name.charCodeAt(j);
+						const tc = targetName.charCodeAt(j);
+						if (ac !== tc && !(tc >= 97 && tc <= 122 && (ac | 32) === tc)) {
+							same = false;
+							break;
+						}
+					}
+					if (!same) out.push(entry);
 				}
 			}
 			out.push([targetName, value]);

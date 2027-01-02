@@ -201,6 +201,52 @@ function getReferrerPolicy(raw: string | null): string {
 	return REFERRER_POLICIES.has(lower) ? lower : '';
 }
 
+function isAsciiFalse(raw: string): boolean {
+	if (raw === 'false') return true;
+	if (raw.length !== 5) return false;
+	return (
+		(raw.charCodeAt(0) | 32) === 102 &&
+		(raw.charCodeAt(1) | 32) === 97 &&
+		(raw.charCodeAt(2) | 32) === 108 &&
+		(raw.charCodeAt(3) | 32) === 115 &&
+		(raw.charCodeAt(4) | 32) === 101
+	);
+}
+
+function isAsciiImage(raw: string): boolean {
+	if (raw === 'image') return true;
+	if (raw.length !== 5) return false;
+	return (
+		(raw.charCodeAt(0) | 32) === 105 &&
+		(raw.charCodeAt(1) | 32) === 109 &&
+		(raw.charCodeAt(2) | 32) === 97 &&
+		(raw.charCodeAt(3) | 32) === 103 &&
+		(raw.charCodeAt(4) | 32) === 101
+	);
+}
+
+function isDisplayNone(raw: string): boolean {
+	if (raw === 'none') return true;
+	let s = 0;
+	let e = raw.length;
+	if (e < 4) return false;
+	while (s < e && raw.charCodeAt(s) <= 32) s++;
+	while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+	if (
+		(s < raw.length && raw.charCodeAt(s) > 127) ||
+		(e > 0 && raw.charCodeAt(e - 1) > 127)
+	) {
+		return raw.trim().toLowerCase() === 'none';
+	}
+	if (e - s !== 4) return false;
+	return (
+		(raw.charCodeAt(s) | 32) === 110 &&
+		(raw.charCodeAt(s + 1) | 32) === 111 &&
+		(raw.charCodeAt(s + 2) | 32) === 110 &&
+		(raw.charCodeAt(s + 3) | 32) === 101
+	);
+}
+
 function setBooleanAttribute(
 	el: VirtualElement,
 	name: string,
@@ -1434,7 +1480,7 @@ export class VirtualHTMLElement extends VirtualElement {
 
 	get spellcheck(): boolean {
 		const raw = this.getAttribute('spellcheck');
-		if (raw !== null && raw.toLowerCase() === 'false') return false;
+		if (raw !== null && isAsciiFalse(raw)) return false;
 		return true;
 	}
 
@@ -1637,20 +1683,14 @@ export class VirtualHTMLElement extends VirtualElement {
 		const selfPos = this._getComputedPosition(this, doc);
 		if (selfPos === 'fixed') return null;
 		const selfDisp = this.style.getPropertyValue('display');
-		if (
-			selfDisp.length >= 4 &&
-			(selfDisp === 'none' || selfDisp.trim().toLowerCase() === 'none')
-		) {
+		if (isDisplayNone(selfDisp)) {
 			return null;
 		}
 		let cur: VirtualElement | null = this.parentElement;
 		while (cur) {
 			if (cur.hidden) return null;
 			const disp = cur.style.getPropertyValue('display');
-			if (
-				disp.length >= 4 &&
-				(disp === 'none' || disp.trim().toLowerCase() === 'none')
-			) {
+			if (isDisplayNone(disp)) {
 				return null;
 			}
 			cur = cur.parentElement;
@@ -3656,10 +3696,8 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 			if (node !== root && node instanceof VirtualElement) {
 				const tag = node.localName;
 				if (isFormListedTag(tag)) {
-					if (
-						tag !== 'input' ||
-						(node.getAttribute('type') ?? 'text').toLowerCase() !== 'image'
-					) {
+					const rawType = node.getAttribute('type');
+					if (tag !== 'input' || rawType === null || !isAsciiImage(rawType)) {
 						if (resolveFormOwner(node) === this) {
 							result.push(node);
 						}
