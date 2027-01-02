@@ -1429,28 +1429,41 @@ function doCoalesce(args: Re[], i: number) {
 	args[i + 1] = nre;
 }
 function coalesce(re: Re): Re {
-	if (!re.sub.length) return re;
-	const args = re.sub.map(coalesce);
-	const changed = args.some((a, i) => a !== re.sub[i]);
-	let can = false;
-	if (re.op === Concat)
-		for (let i = 0; i + 1 < args.length; i++)
-			if (canCoalesce(args[i], args[i + 1])) can = true;
-	if (!can) {
-		if (!changed) return re;
+	const sub = re.sub;
+	if (!sub.length) return re;
+	let args: Re[] | null = null;
+	for (let i = 0; i < sub.length; i++) {
+		const a = coalesce(sub[i]);
+		if (a !== sub[i]) {
+			if (!args) args = sub.slice();
+			args[i] = a;
+		}
+	}
+	const list = args ?? sub;
+	let firstCan = -1;
+	if (re.op === Concat) {
+		for (let i = 0; i + 1 < list.length; i++) {
+			if (canCoalesce(list[i], list[i + 1])) {
+				firstCan = i;
+				break;
+			}
+		}
+	}
+	if (firstCan === -1) {
+		if (!args) return re;
 		const nre = newNode(re.op, args, re.flags);
 		nre.min = re.min;
 		nre.max = re.max;
 		nre.cap = re.cap;
 		return nre;
 	}
-	for (let i = 0; i + 1 < args.length; i++)
-		if (canCoalesce(args[i], args[i + 1])) doCoalesce(args, i);
-	return newNode(
-		Concat,
-		args.filter((a) => a.op !== EmptyMatch),
-		re.flags,
-	);
+	const work = args ?? sub.slice();
+	for (let i = firstCan; i + 1 < work.length; i++)
+		if (canCoalesce(work[i], work[i + 1])) doCoalesce(work, i);
+	const out: Re[] = [];
+	for (let i = 0; i < work.length; i++)
+		if (work[i].op !== EmptyMatch) out.push(work[i]);
+	return newNode(Concat, out, re.flags);
 }
 function simplifyRepeat(re: Re, min: number, max: number, f: number): Re {
 	if (
@@ -1481,8 +1494,17 @@ function simplifyRepeat(re: Re, min: number, max: number, f: number): Re {
 }
 function simplifyWalk(re: Re): Re {
 	if (re.simple) return re;
-	const args = re.sub.map(simplifyWalk);
-	const same = args.every((a, i) => a === re.sub[i]);
+	const sub = re.sub;
+	let args: Re[] | null = null;
+	for (let i = 0; i < sub.length; i++) {
+		const a = simplifyWalk(sub[i]);
+		if (a !== sub[i]) {
+			if (!args) args = sub.slice();
+			args[i] = a;
+		}
+	}
+	const list = args ?? sub;
+	const same = args === null;
 	let nre: Re;
 	switch (re.op) {
 		case Concat:
@@ -1490,22 +1512,22 @@ function simplifyWalk(re: Re): Re {
 		case Capture:
 			if (same) nre = re;
 			else {
-				nre = newNode(re.op, args, re.flags);
+				nre = newNode(re.op, list, re.flags);
 				nre.cap = re.cap;
 			}
 			break;
 		case Star:
 		case Plus:
 		case Quest: {
-			const s = args[0];
+			const s = list[0];
 			if (s.op === EmptyMatch) return s;
 			if (same) nre = re;
 			else if (re.op === s.op && re.flags === s.flags) return s;
-			else nre = newNode(re.op, args, re.flags);
+			else nre = newNode(re.op, list, re.flags);
 			break;
 		}
 		case Repeat: {
-			const s = args[0];
+			const s = list[0];
 			if (s.op === EmptyMatch) return s;
 			nre = simplifyRepeat(s, re.min, re.max, re.flags);
 			break;
@@ -1741,8 +1763,6 @@ class Compiler {
 			return noFrag;
 		}
 		if (this.failed) return noFrag;
-		const kids = re.sub.map((s) => this.walk(s));
-		if (this.failed) return noFrag;
 		const ng = (re.flags & NonGreedy) !== 0;
 		const fold = (re.flags & FoldCase) !== 0;
 		switch (re.op) {
@@ -1750,25 +1770,48 @@ class Compiler {
 				return noFrag;
 			case EmptyMatch:
 				return this.nop();
-			case Concat:
-				return kids.reduce((f, k) => this.cat(f, k));
-			case Alternate:
-				return kids.reduce((f, k) => this.alt(f, k));
-			case Star:
-				return this.star(kids[0], ng);
-			case Plus:
-				return this.plus(kids[0], ng);
-			case Quest:
-				return this.quest(kids[0], ng);
+			case Concat: {
+				const sub = re.sub;
+				let f = this.walk(sub[0]);
+				for (let i = 1; i < sub.length; i++) {
+					if (this.failed) return noFrag;
+					const k = this.walk(sub[i]);
+					if (this.failed) return noFrag;
+					f = this.cat(f, k);
+				}
+				return this.failed ? noFrag : f;
+			}
+			case Alternate: {
+				const sub = re.sub;
+				let f = this.walk(sub[0]);
+				for (let i = 1; i < sub.length; i++) {
+					if (this.failed) return noFrag;
+					const k = this.walk(sub[i]);
+					if (this.failed) return noFrag;
+					f = this.alt(f, k);
+				}
+				return this.failed ? noFrag : f;
+			}
+			case Star: {
+				const k = this.walk(re.sub[0]);
+				return this.failed ? noFrag : this.star(k, ng);
+			}
+			case Plus: {
+				const k = this.walk(re.sub[0]);
+				return this.failed ? noFrag : this.plus(k, ng);
+			}
+			case Quest: {
+				const k = this.walk(re.sub[0]);
+				return this.failed ? noFrag : this.quest(k, ng);
+			}
 			case Lit:
 				return this.byteRange(re.rune, re.rune, fold);
 			case LitStr: {
-				if (!re.runes.length) return this.nop();
-				let f = noFrag;
-				re.runes.forEach((r, i) => {
-					const f1 = this.byteRange(r, r, fold);
-					f = i ? this.cat(f, f1) : f1;
-				});
+				const runes = re.runes;
+				if (!runes.length) return this.nop();
+				let f = this.byteRange(runes[0], runes[0], fold);
+				for (let i = 1; i < runes.length; i++)
+					f = this.cat(f, this.byteRange(runes[i], runes[i], fold));
 				return f;
 			}
 			case AnyChar:
@@ -1798,8 +1841,10 @@ class Compiler {
 				}
 				return this.range;
 			}
-			case Capture:
-				return this.capture(kids[0], re.cap);
+			case Capture: {
+				const k = this.walk(re.sub[0]);
+				return this.failed ? noFrag : this.capture(k, re.cap);
+			}
 			case BeginLine:
 				return this.empty(EBeginLine);
 			case EndLine:

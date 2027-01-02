@@ -45,9 +45,12 @@ function nameStarts(host: string): number[] {
 		dot = host.indexOf('.', dot + 1)
 	)
 		starts.push(dot + 1);
-	return starts.length > MAX_NAMES
-		? [0, ...starts.slice(1 - MAX_NAMES)]
-		: starts;
+	if (starts.length > MAX_NAMES) {
+		const out = starts.slice(starts.length - MAX_NAMES);
+		out[0] = 0;
+		return out;
+	}
+	return starts;
 }
 
 function pushSpan(
