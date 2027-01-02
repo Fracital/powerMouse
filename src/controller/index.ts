@@ -9009,17 +9009,21 @@ export class StompController extends EventTarget {
 			((raw: string, base?: string): string => {
 				const trimmed = raw.trim();
 				if (!trimmed) return trimmed;
+				if (trimmed.charCodeAt(0) === 35) return trimmed;
 				const lower = trimmed.toLowerCase();
+				const lc0 = lower.charCodeAt(0);
 				if (
-					trimmed.startsWith('#') ||
-					lower.startsWith('data:') ||
-					lower.startsWith('blob:') ||
-					lower.startsWith('mailto:') ||
-					lower.startsWith('tel:')
+					(lc0 === 100 && lower.startsWith('data:')) ||
+					(lc0 === 98 && lower.startsWith('blob:')) ||
+					(lc0 === 109 && lower.startsWith('mailto:')) ||
+					(lc0 === 116 && lower.startsWith('tel:'))
 				) {
 					return trimmed;
 				}
-				if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
+				if (
+					(lc0 === 106 && lower.startsWith('javascript:')) ||
+					(lc0 === 118 && lower.startsWith('vbscript:'))
+				) {
 					return '';
 				}
 				let abs: string;

@@ -1105,24 +1105,24 @@ function isValidFontFaceUrl(rawUrl: string): boolean {
 		return true;
 	}
 	const lower = compact.toLowerCase();
-	if (
-		lower === 'data:,' ||
-		lower.startsWith('javascript:') ||
-		lower.startsWith('vbscript:') ||
-		lower.startsWith('about:')
-	) {
-		return false;
+	const lc0 = lower.charCodeAt(0);
+	if (lc0 === 100 && lower.startsWith('data:')) {
+		return lower !== 'data:,' && VALID_DATA_FONT_RE.test(compact);
 	}
-	if (lower.startsWith('data:')) {
-		return VALID_DATA_FONT_RE.test(compact);
-	}
-	if (lower.startsWith('blob:')) {
+	if (lc0 === 98 && lower.startsWith('blob:')) {
 		const rest = lower.slice(5);
 		return (
 			rest.startsWith('https://') ||
 			rest.startsWith('http://') ||
 			rest.startsWith('null/')
 		);
+	}
+	if (
+		(lc0 === 106 && lower.startsWith('javascript:')) ||
+		(lc0 === 118 && lower.startsWith('vbscript:')) ||
+		(lc0 === 97 && lower.startsWith('about:'))
+	) {
+		return false;
 	}
 	return true;
 }
@@ -1558,15 +1558,16 @@ function isSafeUrlAttrValue(raw: string): boolean {
 	}
 	if (!sawColon) return true;
 	const lower = compact.toLowerCase();
+	const lc0 = lower.charCodeAt(0);
 	if (
-		lower.startsWith('http:') ||
-		lower.startsWith('https:') ||
-		lower.startsWith('mailto:') ||
-		lower.startsWith('tel:')
+		(lc0 === 104 &&
+			(lower.startsWith('https:') || lower.startsWith('http:'))) ||
+		(lc0 === 109 && lower.startsWith('mailto:')) ||
+		(lc0 === 116 && lower.startsWith('tel:'))
 	) {
 		return true;
 	}
-	if (lower.startsWith('blob:')) {
+	if (lc0 === 98 && lower.startsWith('blob:')) {
 		const rest = lower.slice(5);
 		return (
 			rest.startsWith('https://') ||
@@ -1574,7 +1575,7 @@ function isSafeUrlAttrValue(raw: string): boolean {
 			rest.startsWith('null/')
 		);
 	}
-	if (lower.startsWith('data:')) {
+	if (lc0 === 100 && lower.startsWith('data:')) {
 		return isSafeDataImageUrl(compact, trimmed);
 	}
 	return false;
@@ -5746,17 +5747,18 @@ export class ViewportHost {
 				}
 			}
 			const compactLower = stripAsciiControlAndSpace(rawUrl).toLowerCase();
+			if (!compactLower) return rawUrl;
+			const cl0 = compactLower.charCodeAt(0);
 			if (
-				!compactLower ||
-				compactLower.startsWith('#') ||
-				compactLower.startsWith('data:') ||
-				compactLower.startsWith('blob:')
+				cl0 === 35 ||
+				(cl0 === 100 && compactLower.startsWith('data:')) ||
+				(cl0 === 98 && compactLower.startsWith('blob:'))
 			) {
 				return rawUrl;
 			}
 			if (
-				compactLower.startsWith('javascript:') ||
-				compactLower.startsWith('vbscript:')
+				(cl0 === 106 && compactLower.startsWith('javascript:')) ||
+				(cl0 === 118 && compactLower.startsWith('vbscript:'))
 			) {
 				return 'data:,';
 			}

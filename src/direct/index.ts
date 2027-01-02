@@ -2500,14 +2500,19 @@ class DirectLoaderImpl implements DirectLoader {
 			}
 			const trimmed = rawUrl.trim();
 			if (!trimmed) return trimmed;
+			const tc0 = trimmed.charCodeAt(0);
+			if (tc0 === 35) return trimmed;
 			const lower = trimmed.toLowerCase();
-			if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
+			const lc0 = lower.charCodeAt(0);
+			if (
+				(lc0 === 106 && lower.startsWith('javascript:')) ||
+				(lc0 === 118 && lower.startsWith('vbscript:'))
+			) {
 				return '';
 			}
 			if (
-				trimmed.startsWith('#') ||
-				lower.startsWith('data:') ||
-				lower.startsWith('blob:')
+				(lc0 === 100 && lower.startsWith('data:')) ||
+				(lc0 === 98 && lower.startsWith('blob:'))
 			) {
 				return trimmed;
 			}

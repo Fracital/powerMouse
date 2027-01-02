@@ -11726,9 +11726,12 @@ export function installWorkerDomGlobals(
 			return;
 		}
 		let resolvedUrl = trimmed;
+		const tc0 = trimmed.charCodeAt(0);
 		if (
-			!trimmed.startsWith('data:') &&
-			!trimmed.startsWith('blob:') &&
+			!(
+				(tc0 === 100 && trimmed.startsWith('data:')) ||
+				(tc0 === 98 && trimmed.startsWith('blob:'))
+			) &&
 			currentUrl &&
 			currentUrl !== 'about:blank'
 		) {
@@ -11742,8 +11745,9 @@ export function installWorkerDomGlobals(
 		(el as unknown as Record<string, unknown>)._naturalWidth = 0;
 		(el as unknown as Record<string, unknown>)._naturalHeight = 0;
 
-		const isData = resolvedUrl.startsWith('data:');
-		const isBlob = resolvedUrl.startsWith('blob:');
+		const rc0 = resolvedUrl.charCodeAt(0);
+		const isData = rc0 === 100 && resolvedUrl.startsWith('data:');
+		const isBlob = rc0 === 98 && resolvedUrl.startsWith('blob:');
 		if (!isData && !isBlob && !options.binaryFetchFn && !options.fetchFn) {
 			state.decodePromise = null;
 			return;
@@ -11951,9 +11955,10 @@ export function installWorkerDomGlobals(
 			get(this: VirtualElement): string {
 				const raw = this.getAttribute('src');
 				if (raw === null) return '';
+				const rc0 = raw.charCodeAt(0);
 				if (
-					raw.startsWith('data:') ||
-					raw.startsWith('blob:') ||
+					(rc0 === 100 && raw.startsWith('data:')) ||
+					(rc0 === 98 && raw.startsWith('blob:')) ||
 					!currentUrl ||
 					currentUrl === 'about:blank'
 				) {
