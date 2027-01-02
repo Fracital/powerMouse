@@ -7637,7 +7637,19 @@ export class StompController extends EventTarget {
 				if (!Object.prototype.hasOwnProperty.call(initHeaders, k)) continue;
 				if (
 					k.length === 12 &&
-					(k === 'content-type' || k.toLowerCase() === 'content-type')
+					(k === 'content-type' ||
+						((k.charCodeAt(0) | 32) === 99 &&
+							(k.charCodeAt(1) | 32) === 111 &&
+							(k.charCodeAt(2) | 32) === 110 &&
+							(k.charCodeAt(3) | 32) === 116 &&
+							(k.charCodeAt(4) | 32) === 101 &&
+							(k.charCodeAt(5) | 32) === 110 &&
+							(k.charCodeAt(6) | 32) === 116 &&
+							k.charCodeAt(7) === 45 &&
+							(k.charCodeAt(8) | 32) === 116 &&
+							(k.charCodeAt(9) | 32) === 121 &&
+							(k.charCodeAt(10) | 32) === 112 &&
+							(k.charCodeAt(11) | 32) === 101))
 				) {
 					const v = initHeaders[k];
 					if (v) {
@@ -7956,7 +7968,14 @@ export class StompController extends EventTarget {
 				const loopbackHeaders: Record<string, string> = Object.create(null);
 				let hasHostHeader = false;
 				for (const [k, v] of headers) {
-					if (k.length === 4 && (k === 'host' || k.toLowerCase() === 'host'))
+					if (
+						k.length === 4 &&
+						(k === 'host' ||
+							((k.charCodeAt(0) | 32) === 104 &&
+								(k.charCodeAt(1) | 32) === 111 &&
+								(k.charCodeAt(2) | 32) === 115 &&
+								(k.charCodeAt(3) | 32) === 116))
+					)
 						hasHostHeader = true;
 					loopbackHeaders[k] = v;
 				}
@@ -7999,7 +8018,17 @@ export class StompController extends EventTarget {
 						if (
 							multiCookies &&
 							k.length === 10 &&
-							(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+							(k === 'set-cookie' ||
+								((k.charCodeAt(0) | 32) === 115 &&
+									(k.charCodeAt(1) | 32) === 101 &&
+									(k.charCodeAt(2) | 32) === 116 &&
+									k.charCodeAt(3) === 45 &&
+									(k.charCodeAt(4) | 32) === 99 &&
+									(k.charCodeAt(5) | 32) === 111 &&
+									(k.charCodeAt(6) | 32) === 111 &&
+									(k.charCodeAt(7) | 32) === 107 &&
+									(k.charCodeAt(8) | 32) === 105 &&
+									(k.charCodeAt(9) | 32) === 101))
 						)
 							return;
 						rawLocalHeaders.push([k, v]);
@@ -8033,7 +8062,13 @@ export class StompController extends EventTarget {
 						nativeHeaders[k] = v;
 					} else if (
 						k.length === 6 &&
-						(k === 'cookie' || k.toLowerCase() === 'cookie')
+						(k === 'cookie' ||
+							((k.charCodeAt(0) | 32) === 99 &&
+								(k.charCodeAt(1) | 32) === 111 &&
+								(k.charCodeAt(2) | 32) === 111 &&
+								(k.charCodeAt(3) | 32) === 107 &&
+								(k.charCodeAt(4) | 32) === 105 &&
+								(k.charCodeAt(5) | 32) === 101))
 					) {
 						nativeHeaders[k] = `${existing}; ${v}`;
 					} else {
@@ -8051,7 +8086,11 @@ export class StompController extends EventTarget {
 					for (const k in nativeHeaders) {
 						if (
 							k.length === 4 &&
-							(k === 'host' || k.toLowerCase() === 'host')
+							(k === 'host' ||
+								((k.charCodeAt(0) | 32) === 104 &&
+									(k.charCodeAt(1) | 32) === 111 &&
+									(k.charCodeAt(2) | 32) === 115 &&
+									(k.charCodeAt(3) | 32) === 116))
 						) {
 							hasHost = true;
 							break;
@@ -8117,7 +8156,19 @@ export class StompController extends EventTarget {
 							!nativeRespHeaders.some(
 								([k]) =>
 									k.length === 12 &&
-									(k === 'content-type' || k.toLowerCase() === 'content-type'),
+									(k === 'content-type' ||
+										((k.charCodeAt(0) | 32) === 99 &&
+											(k.charCodeAt(1) | 32) === 111 &&
+											(k.charCodeAt(2) | 32) === 110 &&
+											(k.charCodeAt(3) | 32) === 116 &&
+											(k.charCodeAt(4) | 32) === 101 &&
+											(k.charCodeAt(5) | 32) === 110 &&
+											(k.charCodeAt(6) | 32) === 116 &&
+											k.charCodeAt(7) === 45 &&
+											(k.charCodeAt(8) | 32) === 116 &&
+											(k.charCodeAt(9) | 32) === 121 &&
+											(k.charCodeAt(10) | 32) === 112 &&
+											(k.charCodeAt(11) | 32) === 101)),
 							)
 						) {
 							nativeRespHeaders.push(['content-type', nativeRes.contentType]);
@@ -8149,7 +8200,12 @@ export class StompController extends EventTarget {
 						transportUrl = rewritten;
 						const hasHost = transportHeaders.some(
 							([k]) =>
-								k.length === 4 && (k === 'host' || k.toLowerCase() === 'host'),
+								k.length === 4 &&
+								(k === 'host' ||
+									((k.charCodeAt(0) | 32) === 104 &&
+										(k.charCodeAt(1) | 32) === 111 &&
+										(k.charCodeAt(2) | 32) === 115 &&
+										(k.charCodeAt(3) | 32) === 116)),
 						);
 						if (!hasHost) {
 							transportHeaders.push(['Host', currentUrl.host]);
@@ -8178,7 +8234,13 @@ export class StompController extends EventTarget {
 							if (
 								hv.length > 32 * 1024 &&
 								hk.length === 6 &&
-								(hk === 'cookie' || hk.toLowerCase() === 'cookie')
+								(hk === 'cookie' ||
+									((hk.charCodeAt(0) | 32) === 99 &&
+										(hk.charCodeAt(1) | 32) === 111 &&
+										(hk.charCodeAt(2) | 32) === 111 &&
+										(hk.charCodeAt(3) | 32) === 107 &&
+										(hk.charCodeAt(4) | 32) === 105 &&
+										(hk.charCodeAt(5) | 32) === 101))
 							) {
 								let cut = hv.lastIndexOf('; ', 32 * 1024);
 								if (cut < 0) cut = 32 * 1024;
@@ -8272,7 +8334,17 @@ export class StompController extends EventTarget {
 					if (
 						multiCookies &&
 						k.length === 10 &&
-						(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+						(k === 'set-cookie' ||
+							((k.charCodeAt(0) | 32) === 115 &&
+								(k.charCodeAt(1) | 32) === 101 &&
+								(k.charCodeAt(2) | 32) === 116 &&
+								k.charCodeAt(3) === 45 &&
+								(k.charCodeAt(4) | 32) === 99 &&
+								(k.charCodeAt(5) | 32) === 111 &&
+								(k.charCodeAt(6) | 32) === 111 &&
+								(k.charCodeAt(7) | 32) === 107 &&
+								(k.charCodeAt(8) | 32) === 105 &&
+								(k.charCodeAt(9) | 32) === 101))
 					)
 						return;
 					pushHeader(k, v);
@@ -8448,7 +8520,17 @@ export class StompController extends EventTarget {
 				for (const k in responseHeaders) {
 					if (
 						k.length === 10 &&
-						(k === 'set-cookie' || k.toLowerCase() === 'set-cookie')
+						(k === 'set-cookie' ||
+							((k.charCodeAt(0) | 32) === 115 &&
+								(k.charCodeAt(1) | 32) === 101 &&
+								(k.charCodeAt(2) | 32) === 116 &&
+								k.charCodeAt(3) === 45 &&
+								(k.charCodeAt(4) | 32) === 99 &&
+								(k.charCodeAt(5) | 32) === 111 &&
+								(k.charCodeAt(6) | 32) === 111 &&
+								(k.charCodeAt(7) | 32) === 107 &&
+								(k.charCodeAt(8) | 32) === 105 &&
+								(k.charCodeAt(9) | 32) === 101))
 					) {
 						hasSetCookie = true;
 						break;
