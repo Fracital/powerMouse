@@ -16330,22 +16330,26 @@ export function installWorkerDomGlobals(
 				clearInterval(observerPollTimer);
 				observerPollTimer = null;
 			}
-			for (const obs of Array.from(activeResizeObservers)) {
-				try {
-					obs.disconnect();
-				} catch {
-					// Ignore observer disconnect errors.
+			if (activeResizeObservers.size > 0) {
+				for (const obs of Array.from(activeResizeObservers)) {
+					try {
+						obs.disconnect();
+					} catch {
+						// Ignore observer disconnect errors.
+					}
 				}
+				activeResizeObservers.clear();
 			}
-			activeResizeObservers.clear();
-			for (const obs of Array.from(activeIntersectionObservers)) {
-				try {
-					obs.disconnect();
-				} catch {
-					// Ignore observer disconnect errors.
+			if (activeIntersectionObservers.size > 0) {
+				for (const obs of Array.from(activeIntersectionObservers)) {
+					try {
+						obs.disconnect();
+					} catch {
+						// Ignore observer disconnect errors.
+					}
 				}
+				activeIntersectionObservers.clear();
 			}
-			activeIntersectionObservers.clear();
 			observedResizeNodeCounts.clear();
 			siblingWindowProxies.clear();
 			trackedMediaQueries.clear();

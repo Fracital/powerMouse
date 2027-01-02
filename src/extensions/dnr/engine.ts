@@ -1271,9 +1271,17 @@ function originOf(url: string): string {
 }
 
 function filterRules(rules: Rule[], filter: { ruleIds?: number[] }): Rule[] {
-	if (!filter.ruleIds) return structuredClone(rules);
-	const ids = new Set(filter.ruleIds);
-	return structuredClone(rules.filter((rule) => ids.has(rule.id)));
+	const ruleIds = filter.ruleIds;
+	if (!ruleIds) return rules.length === 0 ? [] : structuredClone(rules);
+	if (ruleIds.length === 0 || rules.length === 0) return [];
+	if (ruleIds.length === 1) {
+		const target = ruleIds[0];
+		const matched = rules.filter((rule) => rule.id === target);
+		return matched.length === 0 ? [] : structuredClone(matched);
+	}
+	const ids = new Set(ruleIds);
+	const matched = rules.filter((rule) => ids.has(rule.id));
+	return matched.length === 0 ? [] : structuredClone(matched);
 }
 
 export { STAGE_BEFORE_REQUEST, STAGE_HEADERS_RECEIVED };

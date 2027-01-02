@@ -1093,29 +1093,33 @@ export class WorkerPool {
 			}
 		}
 		slot.siteKeys.clear();
-		const memberTabIds = Array.from(slot.tabs);
-		for (const memberTabId of memberTabIds) {
-			const member = this.tabs.get(memberTabId);
-			if (member && member.slotId === slot.id) {
-				this.clearFreezeTimer(member);
-				member.queuedMessages.length = 0;
-				if (member.parentTabId !== null) {
-					const parent = this.tabs.get(member.parentTabId);
-					if (parent) {
-						parent.children.delete(memberTabId);
+		const memberTabIds = slot.tabs.size > 0 ? Array.from(slot.tabs) : [];
+		if (memberTabIds.length > 0) {
+			for (const memberTabId of memberTabIds) {
+				const member = this.tabs.get(memberTabId);
+				if (member && member.slotId === slot.id) {
+					this.clearFreezeTimer(member);
+					member.queuedMessages.length = 0;
+					if (member.parentTabId !== null) {
+						const parent = this.tabs.get(member.parentTabId);
+						if (parent) {
+							parent.children.delete(memberTabId);
+						}
 					}
+					if (member.channels.size > 0) {
+						for (const channelId of Array.from(member.channels)) {
+							this.disconnectChannel(channelId);
+						}
+						member.channels.clear();
+					}
+					member.slotId = null;
+					member.state = 'DISPOSED';
+					this.tabs.delete(memberTabId);
+					this.disposedTabCount++;
 				}
-				for (const channelId of Array.from(member.channels)) {
-					this.disconnectChannel(channelId);
-				}
-				member.channels.clear();
-				member.slotId = null;
-				member.state = 'DISPOSED';
-				this.tabs.delete(memberTabId);
-				this.disposedTabCount++;
 			}
+			slot.tabs.clear();
 		}
-		slot.tabs.clear();
 		const crashError =
 			error ?? new Error('Shared worker slot crashed or became unresponsive');
 		for (const memberTabId of memberTabIds) {

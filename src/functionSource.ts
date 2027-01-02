@@ -377,16 +377,26 @@ export function keepEmbedded(
 	return took;
 }
 
+const IDENTITY_KEY_MAP: number[] = [];
+for (let i = 0; i < 128; i++) IDENTITY_KEY_MAP.push(i);
+
 /** the key of a holder's text, its stand-ins read as what they stand for */
 function encodedKey(encoded: string, subs: string): string {
+	const count = CARRIED.length;
 	// (stand-ins past ASCII, which the key's map does not reach)
-	for (let i = 0; i < CARRIED.length; i++)
+	for (let i = 0; i < count; i++)
 		if (subs.charCodeAt(i) >= 128) return sourceKey(decode(encoded, subs));
-	const map: number[] = [];
-	for (let i = 0; i < 128; i++) map.push(i);
-	for (let i = 0; i < CARRIED.length; i++)
-		map[subs.charCodeAt(i)] = CARRIED[i]!.charCodeAt(0);
-	return sourceKey(encoded, map);
+	for (let i = 0; i < count; i++) {
+		IDENTITY_KEY_MAP[subs.charCodeAt(i)] = CARRIED[i]!.charCodeAt(0);
+	}
+	try {
+		return sourceKey(encoded, IDENTITY_KEY_MAP);
+	} finally {
+		for (let i = 0; i < count; i++) {
+			const code = subs.charCodeAt(i);
+			IDENTITY_KEY_MAP[code] = code;
+		}
+	}
 }
 
 function textOf(key: string, entry: Kept): string | null {
