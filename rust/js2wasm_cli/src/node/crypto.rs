@@ -469,8 +469,8 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			random_int(min, max)
 		}
 		"timingSafeEqual" => {
-			let a = args.first().map(JsVal::as_bytes).unwrap_or_default();
-			let b = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let a = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
+			let b = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			timing_safe_equal(&a, &b)
 		}
 		"getHashes" => Ok(get_hashes()),
@@ -484,7 +484,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"createHmac" => {
 			let alg = args.first().map(JsVal::as_str_lossy).unwrap_or_else(|| "sha256".to_owned());
-			let key = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let key = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			let id = create_hmac(&alg, &key)?;
 			Ok(JsVal::obj_from_pairs([
 				("__hash_id", JsVal::Number(id as f64)),
@@ -497,7 +497,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				JsVal::Object(m) => m.get("__hash_id").map(JsVal::as_i64).unwrap_or(0) as u64,
 				_ => 0,
 			}).unwrap_or(0);
-			let data = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let data = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			hash_update(id, &data)?;
 			Ok(JsVal::Number(id as f64))
 		}
@@ -507,46 +507,64 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				JsVal::Object(m) => m.get("__hash_id").map(JsVal::as_i64).unwrap_or(0) as u64,
 				_ => 0,
 			}).unwrap_or(0);
-			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "hex".to_owned());
+			let enc = args
+				.get(1)
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("hex"));
 			hash_digest(id, &enc)
 		}
 		"hash" => {
-			let alg = args.first().map(JsVal::as_str_lossy).unwrap_or_else(|| "sha256".to_owned());
-			let data = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
-			let enc = args.get(2).map(JsVal::as_str_lossy).unwrap_or_else(|| "hex".to_owned());
+			let alg = args
+				.first()
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("sha256"));
+			let data = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
+			let enc = args
+				.get(2)
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("hex"));
 			let bytes = hash_bytes(&alg, &data)?;
 			Ok(encode_digest(&bytes, &enc))
 		}
 		"hmac" => {
-			let alg = args.first().map(JsVal::as_str_lossy).unwrap_or_else(|| "sha256".to_owned());
-			let key = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
-			let data = args.get(2).map(JsVal::as_bytes).unwrap_or_default();
-			let enc = args.get(3).map(JsVal::as_str_lossy).unwrap_or_else(|| "hex".to_owned());
+			let alg = args
+				.first()
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("sha256"));
+			let key = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
+			let data = args.get(2).map(JsVal::borrow_bytes).unwrap_or_default();
+			let enc = args
+				.get(3)
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("hex"));
 			let bytes = hmac_bytes(&alg, &key, &data)?;
 			Ok(encode_digest(&bytes, &enc))
 		}
 		"pbkdf2Sync" => {
-			let pw = args.first().map(JsVal::as_bytes).unwrap_or_default();
-			let salt = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
+			let pw = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
+			let salt = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
 			let iters = args.get(2).map(|v| v.as_i64().max(1) as usize).unwrap_or(1);
 			let keylen = args.get(3).map(|v| v.as_i64().max(0) as usize).unwrap_or(32);
-			let alg = args.get(4).map(JsVal::as_str_lossy).unwrap_or_else(|| "sha256".to_owned());
+			let alg = args
+				.get(4)
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("sha256"));
 			let out = pbkdf2_sync(&pw, &salt, iters, keylen, &alg)?;
 			Ok(JsVal::Bytes(out))
 		}
 		"createCipheriv" => {
-			let alg = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let key = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
-			let iv = args.get(2).map(JsVal::as_bytes).unwrap_or_default();
-			let pt = args.get(3).map(JsVal::as_bytes).unwrap_or_default();
+			let alg = args.first().map(JsVal::borrow_str).unwrap_or_default();
+			let key = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
+			let iv = args.get(2).map(JsVal::borrow_bytes).unwrap_or_default();
+			let pt = args.get(3).map(JsVal::borrow_bytes).unwrap_or_default();
 			let ct = aes_cbc_encrypt(&alg, &key, &iv, &pt)?;
 			Ok(JsVal::Bytes(ct))
 		}
 		"createDecipheriv" => {
-			let alg = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let key = args.get(1).map(JsVal::as_bytes).unwrap_or_default();
-			let iv = args.get(2).map(JsVal::as_bytes).unwrap_or_default();
-			let ct = args.get(3).map(JsVal::as_bytes).unwrap_or_default();
+			let alg = args.first().map(JsVal::borrow_str).unwrap_or_default();
+			let key = args.get(1).map(JsVal::borrow_bytes).unwrap_or_default();
+			let iv = args.get(2).map(JsVal::borrow_bytes).unwrap_or_default();
+			let ct = args.get(3).map(JsVal::borrow_bytes).unwrap_or_default();
 			let pt = aes_cbc_decrypt(&alg, &key, &iv, &ct)?;
 			Ok(JsVal::Bytes(pt))
 		}

@@ -414,7 +414,10 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Bytes(out))
 		}
 		"byteLength" => {
-			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "utf8".to_owned());
+			let enc = args
+				.get(1)
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("utf8"));
 			let len = match args.first() {
 				Some(v) => byte_length(v, &enc),
 				None => 0,

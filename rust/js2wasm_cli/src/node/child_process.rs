@@ -256,7 +256,7 @@ fn command_failed_err(cmd: &str, status: i64) -> String {
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 	match method {
 		"spawn" => {
-			let cmd = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let cmd = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			let cmd_args: Vec<String> = args
 				.get(1)
 				.and_then(JsVal::as_array)
@@ -270,7 +270,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let cwd = opts
 				.and_then(JsVal::as_object)
 				.and_then(|m| m.get("cwd"))
-				.map(JsVal::as_str_lossy);
+				.map(JsVal::borrow_str);
 			let (id, pid) = spawn_handle(&cmd, &cmd_args, shell, cwd.as_deref())?;
 			Ok(JsVal::obj_from_pairs([
 				("__child_id", JsVal::Number(id as f64)),
@@ -295,7 +295,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Number(wait_child(id)? as f64))
 		}
 		"spawnSync" | "execFileSync" => {
-			let cmd = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let cmd = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			let cmd_args: Vec<String> = args
 				.get(1)
 				.and_then(JsVal::as_array)
@@ -309,15 +309,15 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let cwd = opts
 				.and_then(JsVal::as_object)
 				.and_then(|m| m.get("cwd"))
-				.map(JsVal::as_str_lossy);
+				.map(JsVal::borrow_str);
 			let enc = opts
 				.and_then(JsVal::as_object)
 				.and_then(|m| m.get("encoding"))
-				.map(JsVal::as_str_lossy);
+				.map(JsVal::borrow_str);
 			let input = opts
 				.and_then(JsVal::as_object)
 				.and_then(|m| m.get("input"))
-				.map(JsVal::as_bytes);
+				.map(JsVal::borrow_bytes);
 			let res = spawn_sync(&cmd, &cmd_args, shell, cwd.as_deref(), input.as_deref(), enc.as_deref())?;
 			if method == "execFileSync" {
 				let status = res.get("status").as_i64();
@@ -330,16 +330,16 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			}
 		}
 		"execSync" | "exec" => {
-			let cmd = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+			let cmd = args.first().map(JsVal::borrow_str).unwrap_or_default();
 			let opts = args.get(1);
 			let cwd = opts
 				.and_then(JsVal::as_object)
 				.and_then(|m| m.get("cwd"))
-				.map(JsVal::as_str_lossy);
+				.map(JsVal::borrow_str);
 			let enc = opts
 				.and_then(JsVal::as_object)
 				.and_then(|m| m.get("encoding"))
-				.map(JsVal::as_str_lossy);
+				.map(JsVal::borrow_str);
 			let res = spawn_sync(&cmd, &[], true, cwd.as_deref(), None, enc.as_deref())?;
 			let status = res.get("status").as_i64();
 			if status != 0 {

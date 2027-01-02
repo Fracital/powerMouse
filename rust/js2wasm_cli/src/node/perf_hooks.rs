@@ -8,7 +8,7 @@ use crate::value::JsVal;
 #[derive(Clone)]
 struct PerfEntry {
 	name: String,
-	entry_type: String,
+	entry_type: &'static str,
 	start_time: f64,
 	duration: f64,
 }
@@ -37,7 +37,7 @@ fn entries() -> &'static Mutex<Vec<PerfEntry>> {
 fn entry_to_js(e: &PerfEntry) -> JsVal {
 	JsVal::obj_from_pairs([
 		("name", JsVal::Str(e.name.clone())),
-		("entryType", JsVal::Str(e.entry_type.clone())),
+		("entryType", JsVal::Str(e.entry_type.to_owned())),
 		("startTime", JsVal::Number(e.start_time)),
 		("duration", JsVal::Number(e.duration)),
 	])
@@ -51,7 +51,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let name = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
 			let e = PerfEntry {
 				name,
-				entry_type: "mark".to_owned(),
+				entry_type: "mark",
 				start_time: now_ms(),
 				duration: 0.0,
 			};
@@ -88,7 +88,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let end_t = end_opt.unwrap_or_else(now_ms);
 			let e = PerfEntry {
 				name,
-				entry_type: "measure".to_owned(),
+				entry_type: "measure",
 				start_time: start_t,
 				duration: (end_t - start_t).max(0.0),
 			};
