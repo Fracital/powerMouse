@@ -58,11 +58,10 @@ export default class FormQueryModule extends Module<DocumentClient> {
 		): string => {
 			const own =
 				submitter && Reflect.apply(getAttribute, submitter, ['formmethod']);
-			const method = (
-				own ||
-				Reflect.apply(getAttribute, form, ['method']) ||
-				'get'
-			).toLowerCase();
+			const raw =
+				own || Reflect.apply(getAttribute, form, ['method']) || 'get';
+			if (raw === 'get' || raw === 'post' || raw === 'dialog') return raw;
+			const method = raw.toLowerCase();
 			return method === 'post' || method === 'dialog' ? method : 'get';
 		};
 

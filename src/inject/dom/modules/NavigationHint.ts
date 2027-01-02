@@ -143,6 +143,26 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 				told?.url === url
 					? told.active
 					: (activationState(moduleClient) & 1) !== 0;
+			let opensOther = false;
+			if (opens === true) {
+				opensOther = true;
+			} else if (opens) {
+				if (opens[1]) {
+					opensOther = true;
+				} else {
+					const t = opens[0] ?? '';
+					const len = t.length;
+					if (len > 0) {
+						if ((len !== 4 && len !== 5 && len !== 7) || t.charCodeAt(0) !== 95) {
+							opensOther = true;
+						} else if (t !== '_self' && t !== '_top' && t !== '_parent') {
+							const low = t.toLowerCase();
+							opensOther =
+								low !== '_self' && low !== '_top' && low !== '_parent';
+						}
+					}
+				}
+			}
 			routed.postToWorker({
 				[NAVIGATION_HINT]: {
 					directory: routed.directory,
@@ -152,19 +172,7 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 					nested: moduleClient.nestedRoute,
 					own: routed === moduleClient,
 					// (a target or a modifier: another window may navigate)
-					...(opens === true ||
-					(opens &&
-						(opens[1] ||
-							(() => {
-								const t = opens[0] ?? '';
-								const len = t.length;
-								if (len === 0) return false;
-								if (len !== 4 && len !== 5 && len !== 7) return true;
-								const low = t.toLowerCase();
-								return low !== '_self' && low !== '_top' && low !== '_parent';
-							})()))
-						? { opens: true }
-						: {}),
+					...(opensOther ? { opens: true } : {}),
 					...(csp ? { csp } : {}),
 					...(coop ? { coop } : {}),
 				},

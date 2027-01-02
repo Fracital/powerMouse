@@ -1714,9 +1714,9 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 			realm.Document.prototype.execCommand = proxyModule.wrapFunction(
 				nativeExecCommand,
 				(target, that, args) => {
-					const command = String(args[0]).toLowerCase();
 					if (args.length < 3 || args[2] === undefined || args[2] === null)
 						return Reflect.apply(target, that, args);
+					const command = String(args[0]).toLowerCase();
 					if (
 						command === 'inserthtml' ||
 						command === 'insertimage' ||

@@ -725,7 +725,8 @@ async function loadIcon(ctx: Context, given: string): Promise<string> {
 		if (extensionOfURL(url.href) !== ctx.ext.id) return url.href;
 		let path: string;
 		try {
-			path = decodeURIComponent(url.pathname);
+			const rawPath = url.pathname;
+			path = rawPath.includes('%') ? decodeURIComponent(rawPath) : rawPath;
 		} catch (error) {
 			throw failed('Failed to fetch');
 		}
@@ -737,9 +738,12 @@ async function loadIcon(ctx: Context, given: string): Promise<string> {
 	let blob: Blob;
 	try {
 		const isBase64 = endsWithBase64Param(head);
+		const rawBody = data.slice(comma + 1);
 		const body = isBase64
-			? natives.atob(data.slice(comma + 1))
-			: decodeURIComponent(data.slice(comma + 1));
+			? natives.atob(rawBody)
+			: rawBody.includes('%')
+				? decodeURIComponent(rawBody)
+				: rawBody;
 		const bytes = new Uint8Array(body.length);
 		for (let i = 0; i < body.length; i++) bytes[i] = body.charCodeAt(i);
 		blob = new natives.Blob([bytes], {
@@ -948,11 +952,35 @@ export function actionApi(ctx: Context, kind: string) {
 		),
 		setPopup: m((details: Details & { popup: string }) => {
 			let popup = String(details.popup ?? '');
-			if (popup.startsWith('chrome-extension://')) {
-				popup = popup.replace(/^chrome-extension:\/\/[a-p]{32}\//, '');
+			if (
+				popup.length >= 52 &&
+				popup.charCodeAt(51) === 47 &&
+				popup.startsWith('chrome-extension://')
+			) {
+				let valid = true;
+				for (let i = 19; i < 51; i++) {
+					const c = popup.charCodeAt(i);
+					if (c < 97 || c > 112) {
+						valid = false;
+						break;
+					}
+				}
+				if (valid) popup = popup.slice(52);
 			}
-			if (popup.startsWith('https://')) {
-				popup = popup.replace(/^https:\/\/[a-p]{32}\.invalid\//, '');
+			if (
+				popup.length >= 49 &&
+				popup.startsWith('.invalid/', 40) &&
+				popup.startsWith('https://')
+			) {
+				let valid = true;
+				for (let i = 8; i < 40; i++) {
+					const c = popup.charCodeAt(i);
+					if (c < 97 || c > 112) {
+						valid = false;
+						break;
+					}
+				}
+				if (valid) popup = popup.slice(49);
 			}
 			// (an empty one is no popup on the tab, whatever the manifest says)
 			return set(details, { popup: popup ? cleanPath(popup) : '' });

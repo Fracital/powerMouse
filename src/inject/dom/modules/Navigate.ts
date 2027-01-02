@@ -366,13 +366,30 @@ export default class NavigateModule extends Module<DocumentClient> {
 			const links = global.document.querySelectorAll('link[rel]');
 			let touch: string | null = null;
 			for (const link of links) {
-				const rawRel = (link.getAttribute('rel') ?? '').toLowerCase();
-				if (!rawRel.includes('icon')) continue;
+				const attrRel = link.getAttribute('rel') ?? '';
+				if (
+					attrRel === '' ||
+					attrRel === 'stylesheet' ||
+					attrRel === 'preload' ||
+					attrRel === 'preconnect' ||
+					attrRel === 'dns-prefetch' ||
+					attrRel === 'modulepreload' ||
+					attrRel === 'canonical' ||
+					attrRel === 'manifest' ||
+					attrRel === 'alternate'
+				)
+					continue;
+				let isIcon = false;
+				if (attrRel === 'icon' || attrRel === 'shortcut icon') {
+					isIcon = true;
+				} else if (attrRel !== 'apple-touch-icon') {
+					const rawRel = attrRel.toLowerCase();
+					if (!rawRel.includes('icon')) continue;
+					isIcon = hasRelToken(rawRel, 'icon');
+					if (!isIcon && !hasRelToken(rawRel, 'apple-touch-icon')) continue;
+				}
 				const href = link.getAttribute('href');
 				if (!href) continue;
-				const isIcon = hasRelToken(rawRel, 'icon');
-				const isTouch = !isIcon && hasRelToken(rawRel, 'apple-touch-icon');
-				if (!isIcon && !isTouch) continue;
 				let resolved: string;
 				try {
 					resolved = moduleClient.encodingParse(

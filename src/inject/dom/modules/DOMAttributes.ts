@@ -999,12 +999,21 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		// (a frame under the proxied top is navigated the same way, and the
 		// hooks navigate the proxied parent or top it means: DocumentClient
 		// targetWindow)
-		const selfTargets = ['_top', '_parent', '_unfencedtop'];
 		const targetHook = (attribute: string) => (element: CustomElement) => {
 			element.restoreAttributesOG(attribute);
 			if (!element.hasAttribute(attribute)) return;
 			const value = element.getAttribute(attribute)!;
-			if (!selfTargets.includes(value.toLowerCase())) return;
+			const len = value.length;
+			if (
+				(len !== 4 && len !== 7 && len !== 12) ||
+				value.charCodeAt(0) !== 95
+			)
+				return;
+			if (value !== '_top' && value !== '_parent' && value !== '_unfencedtop') {
+				const low = value.toLowerCase();
+				if (low !== '_top' && low !== '_parent' && low !== '_unfencedtop')
+					return;
+			}
 			if (moduleClient.sandboxFlags !== null) return;
 			element.setAttributeOG(attribute, value);
 			element.setAttribute(attribute, '_self');
