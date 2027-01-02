@@ -2862,8 +2862,14 @@ export class Connection {
 		// no side connects to: the stack is not given it, and Chrome checks
 		// it no more
 		const tcptype = fields.rest[fields.rest.indexOf('tcptype') + 1];
+		const proto = fields.protocol;
+		const isTcp =
+			proto.length === 3 &&
+			(proto.charCodeAt(0) | 32) === 116 &&
+			(proto.charCodeAt(1) | 32) === 99 &&
+			(proto.charCodeAt(2) | 32) === 112;
 		const reachable =
-			fields.protocol.toLowerCase() !== 'tcp' ||
+			!isTcp ||
 			(fields.rest.includes('tcptype') &&
 				(tcptype === 'passive' || tcptype === 'so'));
 		const line = candidateLine(fields);

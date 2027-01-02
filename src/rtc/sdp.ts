@@ -916,11 +916,13 @@ function defaultCandidate(
 	let best: CandidateFields | null = null;
 	for (const candidate of candidates) {
 		const fields = candidateFields(candidate);
+		if (!fields) continue;
+		const proto = fields.protocol;
 		if (
-			!fields ||
-			(fields.protocol !== 'udp' &&
-				fields.protocol !== 'UDP' &&
-				fields.protocol.toLowerCase() !== 'udp')
+			proto.length !== 3 ||
+			(proto.charCodeAt(0) | 32) !== 117 ||
+			(proto.charCodeAt(1) | 32) !== 100 ||
+			(proto.charCodeAt(2) | 32) !== 112
 		)
 			continue;
 		if (fields.component !== '1') continue;

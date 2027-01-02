@@ -715,7 +715,19 @@ function parseOtpAuth(
 	let digits = opts?.digits ?? 6;
 	let period = opts?.period ?? 30;
 
-	if (secret.toLowerCase().startsWith('otpauth://')) {
+	if (
+		secret.length >= 10 &&
+		(secret.charCodeAt(0) | 32) === 111 &&
+		(secret.charCodeAt(1) | 32) === 116 &&
+		(secret.charCodeAt(2) | 32) === 112 &&
+		(secret.charCodeAt(3) | 32) === 97 &&
+		(secret.charCodeAt(4) | 32) === 117 &&
+		(secret.charCodeAt(5) | 32) === 116 &&
+		(secret.charCodeAt(6) | 32) === 104 &&
+		secret.charCodeAt(7) === 58 &&
+		secret.charCodeAt(8) === 47 &&
+		secret.charCodeAt(9) === 47
+	) {
 		const url = new URL(secret);
 		const s = url.searchParams.get('secret');
 		if (!s) throw new Error('otpauth URI is missing secret parameter');

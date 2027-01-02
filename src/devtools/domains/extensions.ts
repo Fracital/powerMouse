@@ -190,7 +190,20 @@ function serializeEvalResult(value: unknown, returnByValue: boolean) {
 	if (value === undefined) return { type: 'undefined' };
 	if (value === null) return { type: 'object', subtype: 'null', value: null };
 	const t = typeof value;
-	if (t === 'boolean' || t === 'string' || t === 'number') {
+	if (t === 'number') {
+		if (Number.isNaN(value)) {
+			return { type: 'number', unserializableValue: 'NaN', description: 'NaN' };
+		}
+		if (Object.is(value, -0)) {
+			return { type: 'number', unserializableValue: '-0', description: '-0' };
+		}
+		if (!Number.isFinite(value)) {
+			const s = value === Infinity ? 'Infinity' : '-Infinity';
+			return { type: 'number', unserializableValue: s, description: s };
+		}
+		return { type: 'number', value, description: String(value) };
+	}
+	if (t === 'boolean' || t === 'string') {
 		return { type: t, value, description: String(value) };
 	}
 	if (t === 'bigint') {
