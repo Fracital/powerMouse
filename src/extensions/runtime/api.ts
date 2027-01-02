@@ -2361,11 +2361,22 @@ export function buildChrome(ctx: Context): Record<string, unknown> {
 	for (const permission of granted) {
 		const dot = permission.indexOf('.');
 		const name = dot === -1 ? permission : permission.slice(0, dot);
-		if (
-			/^[a-z][a-zA-Z]+$/.test(name) &&
-			!(name in chrome) &&
-			!isNotNamespace(name)
-		)
+		let isIdent = name.length >= 2;
+		if (isIdent) {
+			const c0 = name.charCodeAt(0);
+			if (c0 < 97 || c0 > 122) {
+				isIdent = false;
+			} else {
+				for (let i = 1; i < name.length; i++) {
+					const c = name.charCodeAt(i);
+					if ((c < 97 || c > 122) && (c < 65 || c > 90)) {
+						isIdent = false;
+						break;
+					}
+				}
+			}
+		}
+		if (isIdent && !(name in chrome) && !isNotNamespace(name))
 			chrome[name] = stubNamespace(ctx, name);
 	}
 	return chrome;

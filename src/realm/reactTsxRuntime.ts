@@ -3286,6 +3286,40 @@ export function transformReactTsx(
 
 // ---- StompRealm & StompVM Rewriter Adapter -----------------------------------
 
+function hasTsxOrTsExtension(spec: string): boolean {
+	const len = spec.length;
+	let pos = 0;
+	for (;;) {
+		const q = spec.indexOf('?', pos);
+		const end = q === -1 ? len : q;
+		if (end >= 3) {
+			const c1 = spec.charCodeAt(end - 1) | 32;
+			const c2 = spec.charCodeAt(end - 2) | 32;
+			const c3 = spec.charCodeAt(end - 3);
+			if (c3 === 46 && c2 === 116 && c1 === 115) return true; // .ts
+			if (end >= 4 && spec.charCodeAt(end - 4) === 46) {
+				const c3l = c3 | 32;
+				if (
+					c1 === 120 &&
+					c2 === 115 &&
+					(c3l === 116 || c3l === 106) // .tsx, .jsx
+				) {
+					return true;
+				}
+				if (
+					c1 === 115 &&
+					c2 === 116 &&
+					(c3l === 109 || c3l === 99) // .mts, .cts
+				) {
+					return true;
+				}
+			}
+		}
+		if (q === -1) return false;
+		pos = q + 1;
+	}
+}
+
 function shouldTransformForContext(
 	sourceText: string,
 	context: StompRewriterContext,
@@ -3293,7 +3327,7 @@ function shouldTransformForContext(
 ): boolean {
 	if (alwaysTransform) return true;
 	const spec = context.specifier ?? '';
-	if (/\.(?:tsx|jsx|ts|mts|cts)(?:$|\?)/i.test(spec)) return true;
+	if (hasTsxOrTsExtension(spec)) return true;
 	// Heuristic fallback for inline scripts with JSX or TS annotations.
 	return /<[A-Za-z>]|:\s*[A-Z][A-Za-z0-9_<>|&[\] ]*[=),;]|^\s*(?:export\s+)?(?:interface|type|enum)\s+/m.test(
 		sourceText,

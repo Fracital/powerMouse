@@ -37,11 +37,31 @@ export interface OpenTab {
  * Only icons this origin serves or holds: a site's own icon address would be
  * fetched by the host's page, outside the transport
  */
-export const safeIcon = (icon: unknown): string | undefined =>
-	typeof icon === 'string' &&
-	(icon.startsWith('data:image/') || /^\/(?!\/)[\w./-]+$/.test(icon))
-		? icon
-		: undefined;
+export const safeIcon = (icon: unknown): string | undefined => {
+	if (typeof icon !== 'string') return undefined;
+	if (icon.startsWith('data:image/')) return icon;
+	const len = icon.length;
+	if (len < 2 || icon.charCodeAt(0) !== 47 || icon.charCodeAt(1) === 47) {
+		return undefined;
+	}
+	for (let i = 1; i < len; i++) {
+		const c = icon.charCodeAt(i);
+		if (
+			!(
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57) ||
+				c === 95 ||
+				c === 46 ||
+				c === 47 ||
+				c === 45
+			)
+		) {
+			return undefined;
+		}
+	}
+	return icon;
+};
 
 export const siteRow = (
 	url: string,

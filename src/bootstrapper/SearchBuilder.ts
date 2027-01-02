@@ -93,7 +93,29 @@ export default class SearchBuilder {
 		const search = () => this.template.replace('%s', encodeURIComponent(text));
 		const scheme = /^([a-z][a-z\d+.-]*):(.*)$/is.exec(text);
 		// `localhost:8080/x`, `example.com:443`: a host and its port
-		if (scheme && !/^\d+(?:[/?#]|$)/.test(scheme[2] ?? '')) {
+		let isPortSuffix = false;
+		if (scheme) {
+			const rest = scheme[2] ?? '';
+			const rLen = rest.length;
+			if (rLen > 0) {
+				const r0 = rest.charCodeAt(0);
+				if (r0 >= 48 && r0 <= 57) {
+					let i = 1;
+					while (i < rLen) {
+						const c = rest.charCodeAt(i);
+						if (c < 48 || c > 57) break;
+						i++;
+					}
+					if (i === rLen) {
+						isPortSuffix = true;
+					} else {
+						const b = rest.charCodeAt(i);
+						isPortSuffix = b === 47 || b === 63 || b === 35;
+					}
+				}
+			}
+		}
+		if (scheme && !isPortSuffix) {
 			if (!isPassedScheme((scheme[1] ?? '').toLowerCase())) return search();
 			try {
 				return new URL(text).href;

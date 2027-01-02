@@ -316,7 +316,21 @@ export function parseProxyConfig(
 	}
 
 	const trimmed = input.trim();
-	if (/^\[interface\]/i.test(trimmed)) return parseWireGuardConfig(trimmed);
+	if (
+		trimmed.length >= 11 &&
+		trimmed.charCodeAt(0) === 91 &&
+		trimmed.charCodeAt(10) === 93 &&
+		(trimmed.charCodeAt(1) | 32) === 105 &&
+		(trimmed.charCodeAt(2) | 32) === 110 &&
+		(trimmed.charCodeAt(3) | 32) === 116 &&
+		(trimmed.charCodeAt(4) | 32) === 101 &&
+		(trimmed.charCodeAt(5) | 32) === 114 &&
+		(trimmed.charCodeAt(6) | 32) === 102 &&
+		(trimmed.charCodeAt(7) | 32) === 97 &&
+		(trimmed.charCodeAt(8) | 32) === 99 &&
+		(trimmed.charCodeAt(9) | 32) === 101
+	)
+		return parseWireGuardConfig(trimmed);
 
 	let parsed: URL;
 	try {

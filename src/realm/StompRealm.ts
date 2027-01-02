@@ -1833,6 +1833,9 @@ function classifySingleCharFlags(c: number): number {
  * `const`/`let`) so declarations persist across separate `<script>` evaluations
  * inside strict compartment eval without breaking strict-mode inner functions.
  */
+const COMPARTMENT_DECL_KW_RE = /\b(?:var|function|class|let|const)\b/;
+const COMPARTMENT_THIS_RE = /\bthis\b/;
+
 function transformClassicCompartmentScript(
 	code: string,
 	rewriteSloppyThis = false,
@@ -1840,8 +1843,10 @@ function transformClassicCompartmentScript(
 	const hasTrailer = code.endsWith(CLASSIC_TRAILER);
 	const body = hasTrailer ? code.slice(0, -CLASSIC_TRAILER.length) : code;
 	if (
-		!/\b(?:var|function|class|let|const)\b/.test(body) &&
-		(!rewriteSloppyThis || !/\bthis\b/.test(body))
+		!COMPARTMENT_DECL_KW_RE.test(body) &&
+		(!rewriteSloppyThis ||
+			body.indexOf('this') === -1 ||
+			!COMPARTMENT_THIS_RE.test(body))
 	) {
 		return code;
 	}
@@ -2136,7 +2141,12 @@ function transformClassicCompartmentScript(
 	const lexicalSyncNames: string[] = [];
 
 	const rewriteSloppyThisInSource = (src: string): string => {
-		if (!rewriteSloppyThis || !/\bthis\b/.test(src)) return src;
+		if (
+			!rewriteSloppyThis ||
+			src.indexOf('this') === -1 ||
+			!COMPARTMENT_THIS_RE.test(src)
+		)
+			return src;
 		const srcView = toCodeUnitView(src);
 		const srcCodes = srcView.codes;
 		const len = srcCodes.length;
