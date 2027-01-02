@@ -334,19 +334,27 @@ class StageIndex {
 		for (const entry of this.pending) this.place(entry);
 		this.pending = [];
 		this.frequency.clear();
+		const sortEntries = (list: Entry[]) => {
+			for (let i = 1; i < list.length; i++) {
+				if (entryGreater(list[i], list[i - 1])) {
+					list.sort(entryOrder);
+					return;
+				}
+			}
+		};
 		for (const list of this.ngrams.values())
-			if (list.length > 1) list.sort(entryOrder);
+			if (list.length > 1) sortEntries(list);
 		this.table = new IntTable(this.ngrams);
 		this.ngrams.clear();
 		for (const list of this.requestDomains.values())
-			if (list.length > 1) list.sort(entryOrder);
+			if (list.length > 1) sortEntries(list);
 		for (const list of this.initiatorDomains.values())
-			if (list.length > 1) list.sort(entryOrder);
+			if (list.length > 1) sortEntries(list);
 		this.requestTable = new IntTable(this.requestDomains);
 		this.initiatorTable = new IntTable(this.initiatorDomains);
 		this.requestDomains.clear();
 		this.initiatorDomains.clear();
-		if (this.fallback.length > 1) this.fallback.sort(entryOrder);
+		if (this.fallback.length > 1) sortEntries(this.fallback);
 	}
 }
 
@@ -1298,9 +1306,26 @@ export class ExtensionMatcher {
 		if (!found.modify.length) return [];
 		const allow = p.maxAllow.get(this.id);
 		const floor = allow ? allow.priority : 0;
-		const matching = found.modify.filter((entry) => entry.priority > floor);
-		if (matching.length > 1) matching.sort(entryOrder);
-		return matching.map((entry) => this.modifyAction(entry));
+		const matching: Entry[] = [];
+		let sorted = true;
+		for (let i = 0; i < found.modify.length; i++) {
+			const entry = found.modify[i];
+			if (entry.priority > floor) {
+				if (
+					matching.length > 0 &&
+					entryGreater(entry, matching[matching.length - 1])
+				) {
+					sorted = false;
+				}
+				matching.push(entry);
+			}
+		}
+		if (!sorted) matching.sort(entryOrder);
+		const out = new Array<DnrAction>(matching.length);
+		for (let i = 0; i < matching.length; i++) {
+			out[i] = this.modifyAction(matching[i]);
+		}
+		return out;
 	}
 
 	/**

@@ -103,10 +103,17 @@ const MANAGEMENT: Record<string, Spec> = {
 /** an enum as the bindings make it: SCREAMING_CASE keys, sorted */
 const enumOf = (values: string[]) => {
 	const made: Record<string, string> = {};
-	for (const value of [...values].sort((a, b) =>
-		a.toUpperCase() < b.toUpperCase() ? -1 : 1,
-	)) {
+	const pairs = new Array<{ value: string; upper: string }>(values.length);
+	let sorted = true;
+	for (let i = 0; i < values.length; i++) {
+		const value = values[i];
 		const upper = value.toUpperCase();
+		pairs[i] = { value, upper };
+		if (i > 0 && upper < pairs[i - 1].upper) sorted = false;
+	}
+	if (!sorted) pairs.sort((a, b) => (a.upper < b.upper ? -1 : 1));
+	for (let i = 0; i < pairs.length; i++) {
+		const { value, upper } = pairs[i];
 		let key = upper;
 		let dash = upper.indexOf('-');
 		if (dash !== -1) {
@@ -305,7 +312,9 @@ const signatureOf = ([params, async]: Spec) => {
 		out = i === 0 ? part : `${out}, ${part}`;
 	}
 	if (async) {
-		out = out ? `${out}, optional function callback` : 'optional function callback';
+		out = out
+			? `${out}, optional function callback`
+			: 'optional function callback';
 	}
 	return out;
 };

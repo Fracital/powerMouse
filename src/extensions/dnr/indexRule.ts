@@ -422,11 +422,7 @@ export function checkSchema(value: unknown): asserts value is Rule {
 	for (const key of ['responseHeaders', 'excludedResponseHeaders'])
 		optList(condition, key, 'condition', checkHeaderInfo, 'HeaderInfo');
 	const action = rule.action as Record<string, unknown>;
-	expect(
-		isActionType(action.type as string),
-		'action.type',
-		'RuleActionType',
-	);
+	expect(isActionType(action.type as string), 'action.type', 'RuleActionType');
 	if (action.redirect !== undefined) {
 		expect(
 			isObject(action.redirect),
@@ -624,14 +620,29 @@ function indexTransform(transform: URLTransform): IndexedTransform {
 		if (raw.length === 0) set = [];
 		else if (raw.length === 1) set = [escapeQueryParam(raw[0])];
 		else {
-			const sorted = raw
-				.map(escapeQueryParam)
-				.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-			let write = 1;
-			for (let i = 1; i < sorted.length; i++) {
-				if (sorted[i] !== sorted[write - 1]) sorted[write++] = sorted[i];
+			const sorted = new Array<string>(raw.length);
+			let isSorted = true;
+			let hasDup = false;
+			for (let i = 0; i < raw.length; i++) {
+				const v = escapeQueryParam(raw[i]);
+				sorted[i] = v;
+				if (i > 0) {
+					const prev = sorted[i - 1];
+					if (v < prev) isSorted = false;
+					else if (v === prev) hasDup = true;
+				}
 			}
-			sorted.length = write;
+			if (!isSorted) {
+				sorted.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+				hasDup = true;
+			}
+			if (hasDup) {
+				let write = 1;
+				for (let i = 1; i < sorted.length; i++) {
+					if (sorted[i] !== sorted[write - 1]) sorted[write++] = sorted[i];
+				}
+				sorted.length = write;
+			}
 			set = sorted;
 		}
 		if (set.length) out.removeParams = set;
@@ -1011,20 +1022,21 @@ export function indexRule(input: unknown, context: IndexContext): IndexResult {
 	}
 
 	// tab ids: a sorted set; excluded ones are dropped when included ones are given
-	const rawTabIds = condition.tabIds;
-	const tabIds =
-		!rawTabIds || rawTabIds.length === 0
-			? []
-			: rawTabIds.length === 1
-				? [rawTabIds[0]]
-				: [...new Set(rawTabIds)].sort((a, b) => a - b);
-	const rawExcludedTabIds = condition.excludedTabIds;
-	const excludedTabIds =
-		!rawExcludedTabIds || rawExcludedTabIds.length === 0
-			? []
-			: rawExcludedTabIds.length === 1
-				? [rawExcludedTabIds[0]]
-				: [...new Set(rawExcludedTabIds)].sort((a, b) => a - b);
+	const sortedUniqueInts = (raw: number[] | undefined): number[] => {
+		if (!raw || raw.length === 0) return [];
+		if (raw.length === 1) return [raw[0]];
+		let strictAsc = true;
+		for (let i = 1; i < raw.length; i++) {
+			if (raw[i] <= raw[i - 1]) {
+				strictAsc = false;
+				break;
+			}
+		}
+		if (strictAsc) return raw.slice();
+		return [...new Set(raw)].sort((a, b) => a - b);
+	};
+	const tabIds = sortedUniqueInts(condition.tabIds);
+	const excludedTabIds = sortedUniqueInts(condition.excludedTabIds);
 	if (tabIds.length && excludedTabIds.length) {
 		let ti = 0;
 		let ei = 0;

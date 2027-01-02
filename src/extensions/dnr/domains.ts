@@ -83,8 +83,13 @@ export function hostMatchesLists(
 /** a rule's domain list as Chromium indexes it (CanonicalizeDomains: lowercased, sorted) */
 export function sortedDomains(domains: string[]): string[] {
 	const result = new Array<string>(domains.length);
-	for (let i = 0; i < domains.length; i++) result[i] = domains[i].toLowerCase();
-	return result.sort(compareDomains);
+	let sorted = true;
+	for (let i = 0; i < domains.length; i++) {
+		const d = domains[i].toLowerCase();
+		result[i] = d;
+		if (i > 0 && compareDomains(d, result[i - 1]) < 0) sorted = false;
+	}
+	return sorted ? result : result.sort(compareDomains);
 }
 
 /**

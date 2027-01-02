@@ -452,7 +452,14 @@ export function permissionMessages(
 	}
 	const siteSet = new Set<string>();
 	for (const [name, rcd] of hosts) siteSet.add(name + rcd);
-	const sites = [...siteSet].sort();
+	const sites = new Array<string>(siteSet.size);
+	let si = 0;
+	let sitesSorted = true;
+	for (const s of siteSet) {
+		if (si > 0 && s < sites[si - 1]) sitesSorted = false;
+		sites[si++] = s;
+	}
+	if (!sitesSorted) sites.sort();
 	if (sites.length) ids.add('host');
 
 	const messages: PermissionMessage[] = [];

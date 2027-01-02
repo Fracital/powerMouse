@@ -530,8 +530,7 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 			const nextCode = input.charCodeAt(i + 1);
 			if (isHexDigitCode(nextCode)) {
 				let end = i + 2;
-				let cp =
-					nextCode <= 57 ? nextCode - 48 : (nextCode | 32) - 87;
+				let cp = nextCode <= 57 ? nextCode - 48 : (nextCode | 32) - 87;
 				const limit = i + 7 < len ? i + 7 : len;
 				while (end < limit) {
 					const hc = input.charCodeAt(end);
@@ -594,11 +593,7 @@ function stripComments(css: string): string {
 	let first = css.indexOf('/*');
 	if (first < 0) return css;
 	const len = css.length;
-	if (
-		css.indexOf('"') < 0 &&
-		css.indexOf("'") < 0 &&
-		css.indexOf('\\') < 0
-	) {
+	if (css.indexOf('"') < 0 && css.indexOf("'") < 0 && css.indexOf('\\') < 0) {
 		let out = '';
 		let lastCopy = 0;
 		while (first >= 0) {
@@ -1354,7 +1349,9 @@ function isDataOrBlob(s: string): boolean {
 	const c0 = s.charCodeAt(0);
 	if (c0 === 100) {
 		return (
-			s.charCodeAt(1) === 97 && s.charCodeAt(2) === 116 && s.charCodeAt(3) === 97
+			s.charCodeAt(1) === 97 &&
+			s.charCodeAt(2) === 116 &&
+			s.charCodeAt(3) === 97
 		);
 	}
 	return (
@@ -3232,8 +3229,7 @@ export function scopeViewportUnitsInValue(value: string): string {
 							(unitLen === 2 || unitLen === 3) &&
 							(unitLen === 2
 								? u0 === 118
-								: u0 !== 118 &&
-									(value.charCodeAt(unitStart + 1) | 32) === 118)
+								: u0 !== 118 && (value.charCodeAt(unitStart + 1) | 32) === 118)
 						) {
 							const last = value.charCodeAt(j - 1) | 32;
 							if (last === 119) mapped = 'cqw';
@@ -3244,8 +3240,7 @@ export function scopeViewportUnitsInValue(value: string): string {
 							(unitLen === 4 || unitLen === 5) &&
 							(unitLen === 4
 								? u0 === 118
-								: u0 !== 118 &&
-									(value.charCodeAt(unitStart + 1) | 32) === 118)
+								: u0 !== 118 && (value.charCodeAt(unitStart + 1) | 32) === 118)
 						) {
 							const mIdx = unitLen === 4 ? unitStart + 1 : unitStart + 2;
 							if ((value.charCodeAt(mIdx) | 32) === 109) {
@@ -4382,12 +4377,7 @@ function storeScopedCSSCache(
 		baseUrl,
 		simpleOpts,
 		cacheKey,
-		result: cloneScopedCSSResult(
-			result,
-			undefined,
-			undefined,
-			rulesGetterDesc,
-		),
+		result: cloneScopedCSSResult(result, undefined, undefined, rulesGetterDesc),
 		bytes,
 		rulesGetterDesc,
 	};
@@ -4661,11 +4651,7 @@ export function scopeCSS(
 				value = rewriteFontFamilyValue(value, fonts);
 			} else if (hasFonts && prop === 'font') {
 				value = rewriteFontShorthandValue(value, fonts);
-			} else if (
-				hasFonts &&
-				isCustomProp &&
-				FONT_CUSTOM_PROP_RE.test(prop)
-			) {
+			} else if (hasFonts && isCustomProp && FONT_CUSTOM_PROP_RE.test(prop)) {
 				value = rewriteFontFamilyValue(value, fonts);
 			}
 			if (out.length > 0) out += ' ';
@@ -4809,8 +4795,7 @@ export function scopeCSS(
 					let value = rewriteCssUrls(d.value, options.baseUrl, fontResolver);
 					if (d.property === 'font-family') {
 						const family = unquoteFontFamily(value);
-						const mapped =
-							fonts.get(family) ?? fonts.get(family.toLowerCase());
+						const mapped = fonts.get(family) ?? fonts.get(family.toLowerCase());
 						if (mapped) value = `"${mapped}"`;
 					}
 					const part = d.important
@@ -6149,7 +6134,8 @@ function getEnvMediaCache(env: MediaQueryEnv): Map<string, boolean> {
 export function evaluateMediaQuery(query: string, env: MediaQueryEnv): boolean {
 	const raw = String(query ?? '');
 	if (!raw || raw === 'all') return true;
-	const cacheable = raw.length <= 512 && typeof env === 'object' && env !== null;
+	const cacheable =
+		raw.length <= 512 && typeof env === 'object' && env !== null;
 	const envCache = cacheable ? getEnvMediaCache(env) : null;
 	if (envCache) {
 		const hit = envCache.get(raw);
@@ -6764,10 +6750,19 @@ function applyCascadeRulesToMap(
 	// and layered !important beats unlayered !important).
 	if (importantRules) {
 		if (importantRules.length > 1) {
-			importantRules.sort((a, b) => {
-				if (a.layerOrder !== b.layerOrder) return b.layerOrder - a.layerOrder;
-				return 0;
-			});
+			let sorted = true;
+			for (let i = 1; i < importantRules.length; i++) {
+				if (importantRules[i].layerOrder > importantRules[i - 1].layerOrder) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) {
+				importantRules.sort((a, b) => {
+					if (a.layerOrder !== b.layerOrder) return b.layerOrder - a.layerOrder;
+					return 0;
+				});
+			}
 		}
 		for (let i = 0; i < importantRules.length; i++) {
 			const entry = importantRules[i];
@@ -7436,7 +7431,10 @@ function parseComputedLengthPx(
 		const f3 = raw.charCodeAt(start + 3);
 		if (
 			(f0 === 99 &&
-				((f1 === 97 && f2 === 108 && (f3 | 32) === 99 && raw.charCodeAt(start + 4) === 40) ||
+				((f1 === 97 &&
+					f2 === 108 &&
+					(f3 | 32) === 99 &&
+					raw.charCodeAt(start + 4) === 40) ||
 					(len >= 7 &&
 						f1 === 108 &&
 						f2 === 97 &&
@@ -7862,7 +7860,11 @@ function parseCustomPropDeclaration(raw: string, out: CSSDeclaration[]): void {
 				}
 				let isImp = false;
 				if (nonAscii) {
-					isImp = value.slice(bang + 1).trim().toLowerCase() === 'important';
+					isImp =
+						value
+							.slice(bang + 1)
+							.trim()
+							.toLowerCase() === 'important';
 				} else if (e - s === 9) {
 					isImp =
 						(value.charCodeAt(s) | 32) === 105 &&
@@ -9449,16 +9451,10 @@ export class ScopedStyleEngine {
 			}
 			const tLen = trimmed.length;
 			if (tLen >= 8 && trimmed.charCodeAt(tLen - 1) === 41) {
-				if (
-					trimmed.startsWith('matrix(') &&
-					trimmed.indexOf('(', 7) < 0
-				) {
+				if (trimmed.startsWith('matrix(') && trimmed.indexOf('(', 7) < 0) {
 					return trimmed;
 				}
-				if (
-					trimmed.startsWith('matrix3d(') &&
-					trimmed.indexOf('(', 9) < 0
-				) {
+				if (trimmed.startsWith('matrix3d(') && trimmed.indexOf('(', 9) < 0) {
 					return trimmed;
 				}
 			}
@@ -9818,8 +9814,7 @@ export class ScopedStyleEngine {
 					lower.includes('em') ||
 					(f0 === 99 &&
 						(lower.startsWith('calc(') || lower.startsWith('clamp('))) ||
-					(f0 === 109 &&
-						(lower.startsWith('min(') || lower.startsWith('max(')))
+					(f0 === 109 && (lower.startsWith('min(') || lower.startsWith('max(')))
 				) {
 					const { rootPx, selfPx } = ensureFontSizes();
 					const px = parseComputedLengthPx(lower, {

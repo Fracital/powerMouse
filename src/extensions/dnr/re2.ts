@@ -1946,7 +1946,14 @@ function flattenedSize(prog: Prog): number {
 	});
 	// MarkDominator, from the greatest root to the least
 	if (rootmap.size > 1) {
-		const sorted = [...rootmap.keys()].sort((a, b) => a - b);
+		const sorted = new Array<number>(rootmap.size);
+		let k = 0;
+		let inOrder = true;
+		for (const key of rootmap.keys()) {
+			if (k > 0 && key < sorted[k - 1]) inOrder = false;
+			sorted[k++] = key;
+		}
+		if (!inOrder) sorted.sort((a, b) => a - b);
 		for (let i = sorted.length - 1; i > 0; i--) {
 			const root = sorted[i];
 			if (root === prog.startUnanchored || root === prog.start) continue;
@@ -2696,9 +2703,10 @@ export function replaceFirst(
 	const spans = matchSpans(input, re);
 	if (!spans) return null;
 	let bs = rewrite.indexOf('\\');
-	if (bs === -1) return input.slice(0, spans[0]) + rewrite + input.slice(spans[1]);
+	if (bs === -1)
+		return input.slice(0, spans[0]) + rewrite + input.slice(spans[1]);
 	let max = 0;
-	for (let i = bs; i !== -1; ) {
+	for (let i = bs; i !== -1;) {
 		const c = rewrite.charCodeAt(i + 1);
 		if (isDigit(c)) max = Math.max(max, c - 48);
 		i = rewrite.indexOf('\\', i + 2);

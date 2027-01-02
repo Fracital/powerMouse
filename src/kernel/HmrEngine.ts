@@ -198,19 +198,75 @@ function canStartRegex(source: string, slashIndex: number): boolean {
 	);
 }
 
-function stripCommentsPreservingStrings(source: string): string {
-	if (source.indexOf('//') < 0 && source.indexOf('/*') < 0) {
-		return source;
+function isDepStringContext(source: string, quoteIdx: number): boolean {
+	let j = quoteIdx - 1;
+	while (j >= 0) {
+		const c = source.charCodeAt(j);
+		if (c === 32 || c === 9 || c === 10 || c === 13) {
+			j--;
+			continue;
+		}
+		break;
 	}
+	if (j < 0) return false;
+	if (source.charCodeAt(j) === 40) {
+		j--;
+		while (j >= 0) {
+			const c = source.charCodeAt(j);
+			if (c === 32 || c === 9 || c === 10 || c === 13) {
+				j--;
+				continue;
+			}
+			break;
+		}
+		const end = j + 1;
+		while (j >= 0) {
+			const c = source.charCodeAt(j);
+			if (
+				(c >= 97 && c <= 122) ||
+				(c >= 65 && c <= 90) ||
+				(c >= 48 && c <= 57) ||
+				c === 95 ||
+				c === 36
+			) {
+				j--;
+				continue;
+			}
+			break;
+		}
+		const word = source.slice(j + 1, end);
+		return word === 'require' || word === 'import';
+	}
+	const end = j + 1;
+	while (j >= 0) {
+		const c = source.charCodeAt(j);
+		if (
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 95 ||
+			c === 36
+		) {
+			j--;
+			continue;
+		}
+		break;
+	}
+	const word = source.slice(j + 1, end);
+	return word === 'from' || word === 'import';
+}
+
+function stripCommentsPreservingStrings(source: string): string {
 	const len = source.length;
 	let out = '';
 	let lastCopy = 0;
 	let i = 0;
 	while (i < len) {
 		const c = source.charCodeAt(i);
-		// String / template literals: keep intact so URLs like https:// are not treated as comments.
+		// String / template literals: mask interiors unless in a dependency specifier context.
 		if (c === 34 || c === 39 || c === 96) {
 			const quote = c;
+			const start = i;
 			i++;
 			while (i < len) {
 				const qc = source.charCodeAt(i);
@@ -223,6 +279,11 @@ function stripCommentsPreservingStrings(source: string): string {
 					break;
 				}
 				i++;
+			}
+			if (i - start > 2 && !isDepStringContext(source, start)) {
+				const q = source[start];
+				out += source.slice(lastCopy, start) + q + q;
+				lastCopy = i;
 			}
 			continue;
 		}

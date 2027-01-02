@@ -298,7 +298,16 @@ export class DnrEngine {
 		const disabledRuleIds: Record<string, number[]> = {};
 		for (const [id, set] of installed.disabled) {
 			const arr = [...set];
-			if (arr.length > 1) arr.sort((a, b) => a - b);
+			if (arr.length > 1) {
+				let sorted = true;
+				for (let i = 1; i < arr.length; i++) {
+					if (arr[i] < arr[i - 1]) {
+						sorted = false;
+						break;
+					}
+				}
+				if (!sorted) arr.sort((a, b) => a - b);
+			}
 			disabledRuleIds[id] = arr;
 		}
 		persist(installed.info.id, {
@@ -322,20 +331,23 @@ export class DnrEngine {
 			throw new Error(
 				`${key}: The number of rulesets must be less than or equal to ${MAX_NUMBER_OF_STATIC_RULESETS}.`,
 			);
-		const byDefault = statics.filter((ruleset) => ruleset.enabled);
-		if (byDefault.length > MAX_NUMBER_OF_ENABLED_STATIC_RULESETS)
+		let defaultCount = 0;
+		let defaultRegexCount = 0;
+		for (let i = 0; i < statics.length; i++) {
+			const ruleset = statics[i];
+			if (ruleset.enabled) {
+				defaultCount++;
+				defaultRegexCount += ruleset.ruleset?.regexCount ?? 0;
+			}
+		}
+		if (defaultCount > MAX_NUMBER_OF_ENABLED_STATIC_RULESETS)
 			throw new Error(
 				`${key}: The number of enabled rulesets must be less than or equal to ${MAX_NUMBER_OF_ENABLED_STATIC_RULESETS}.`,
 			);
 		this.uninstall(info.id);
 		const warnings: string[] = [];
 		// InstallIndexHelper: the enabled rulesets' regex rules over the limit warn
-		if (
-			byDefault.reduce(
-				(count, ruleset) => count + (ruleset.ruleset?.regexCount ?? 0),
-				0,
-			) > MAX_NUMBER_OF_REGEX_RULES
-		)
+		if (defaultRegexCount > MAX_NUMBER_OF_REGEX_RULES)
 			warnings.push(LIMIT_MESSAGES.enabledRegexRuleCountExceeded);
 		const base = info.extensionBase ?? `chrome-extension://${info.id}/`;
 		const state = info.state ?? {};
@@ -348,6 +360,15 @@ export class DnrEngine {
 				}
 			}
 		}
+		let defaultEnabled: Set<string>;
+		if (state.enabledRulesets) {
+			defaultEnabled = new Set(state.enabledRulesets);
+		} else {
+			defaultEnabled = new Set<string>();
+			for (let i = 0; i < statics.length; i++) {
+				if (statics[i].enabled) defaultEnabled.add(statics[i].id);
+			}
+		}
 		const installed: Installed = {
 			info,
 			matcher: new ExtensionMatcher(info.id, info.installTime ?? 0, {
@@ -356,12 +377,7 @@ export class DnrEngine {
 				restrictHeaderValueMatching: this.hooks.restrictHeaderValueMatching,
 			}),
 			base,
-			enabled: new Set(
-				state.enabledRulesets ??
-					statics
-						.filter((ruleset) => ruleset.enabled)
-						.map((ruleset) => ruleset.id),
-			),
+			enabled: defaultEnabled,
 			disabled,
 			dynamic: { source: [], ruleset: null },
 			session: { source: [], ruleset: null },
@@ -527,11 +543,25 @@ export class DnrEngine {
 
 	async getEnabledRulesets(extensionId: string): Promise<string[]> {
 		const installed = this.get(extensionId);
-		return installed.matcher
-			.list()
-			.filter((ruleset) => ruleset.rank > 0)
-			.sort((a, b) => a.rank - b.rank)
-			.map((ruleset) => ruleset.id);
+		const list = installed.matcher.list();
+		const enabled: { id: string; rank: number }[] = [];
+		let sorted = true;
+		for (let i = 0; i < list.length; i++) {
+			const ruleset = list[i];
+			if (ruleset.rank > 0) {
+				if (
+					enabled.length > 0 &&
+					ruleset.rank < enabled[enabled.length - 1].rank
+				) {
+					sorted = false;
+				}
+				enabled.push(ruleset);
+			}
+		}
+		if (!sorted) enabled.sort((a, b) => a.rank - b.rank);
+		const out = new Array<string>(enabled.length);
+		for (let i = 0; i < enabled.length; i++) out[i] = enabled[i].id;
+		return out;
 	}
 
 	/** updateEnabledRulesets (UpdateEnabledStaticRulesetsInternal, OnNewStaticRulesetsLoaded) */
@@ -646,7 +676,15 @@ export class DnrEngine {
 		const set = installed.disabled.get(options.rulesetId);
 		if (!set || set.size === 0) return [];
 		if (set.size === 1) return [set.values().next().value as number];
-		return [...set].sort((a, b) => a - b);
+		const out = new Array<number>(set.size);
+		let k = 0;
+		let sorted = true;
+		for (const id of set) {
+			if (k > 0 && id < out[k - 1]) sorted = false;
+			out[k++] = id;
+		}
+		if (!sorted) out.sort((a, b) => a - b);
+		return out;
 	}
 
 	/** getAvailableStaticRuleCount */
@@ -847,7 +885,16 @@ export class DnrEngine {
 		const allowPriority =
 			after.length && isAllow(after[0]) ? after[0].priority : 0;
 		if (allowPriority > 0) {
-			before = before.filter((action) => action.priority >= allowPriority);
+			let needsFilter = false;
+			for (let i = 0; i < before.length; i++) {
+				if (before[i].priority < allowPriority) {
+					needsFilter = true;
+					break;
+				}
+			}
+			if (needsFilter) {
+				before = before.filter((action) => action.priority >= allowPriority);
+			}
 		}
 		if (!before.length || intercepted(after)) return report(after);
 		if (!after.length) return report(before);
@@ -1116,14 +1163,22 @@ export class DnrEngine {
 		for (let i = 0; i < a.length; i++) out[k++] = a[i];
 		for (let i = 0; i < b.length; i++) out[k++] = b[i];
 		if (out.length <= 1) return out;
-		return out.sort((x, y) => {
+		const cmp = (x: DnrAction, y: DnrAction) => {
 			const tx = exts.get(x.extensionId)?.info.installTime ?? 0;
 			const ty = exts.get(y.extensionId)?.info.installTime ?? 0;
 			if (tx !== ty) return ty - tx;
 			if (x.extensionId !== y.extensionId)
 				return x.extensionId < y.extensionId ? 1 : -1;
 			return actionGreaterTuple(x, y) ? -1 : actionGreaterTuple(y, x) ? 1 : 0;
-		});
+		};
+		let sorted = true;
+		for (let i = 1; i < out.length; i++) {
+			if (cmp(out[i], out[i - 1]) < 0) {
+				sorted = false;
+				break;
+			}
+		}
+		return sorted ? out : out.sort(cmp);
 	}
 
 	// --- frames ---

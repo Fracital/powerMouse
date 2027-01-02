@@ -6,6 +6,7 @@
 import { decodeBase64, encodeBase64 } from '../base64';
 import { crc32 } from '../crc32';
 import { idFromBytes } from './crx';
+
 const HAS_OWN = Object.prototype.hasOwnProperty;
 
 const encoder = new TextEncoder();
@@ -47,7 +48,17 @@ async function deflate(bytes: Uint8Array): Promise<Uint8Array | null> {
 export async function writeZip(
 	files: Record<string, Uint8Array>,
 ): Promise<Uint8Array> {
-	const names = Object.keys(files).sort();
+	const names = Object.keys(files);
+	if (names.length > 1) {
+		let sorted = true;
+		for (let i = 1; i < names.length; i++) {
+			if (names[i] < names[i - 1]) {
+				sorted = false;
+				break;
+			}
+		}
+		if (!sorted) names.sort();
+	}
 	if (names.length > 0xffff)
 		throw new Error('ZIP64 archives are not supported');
 	const locals: Uint8Array[] = [];

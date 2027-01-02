@@ -558,13 +558,11 @@ function isHexString(s: string, start: number): boolean {
 	if (len <= start) return false;
 	for (let i = start; i < len; i++) {
 		const c = s.charCodeAt(i);
-		if (
-			!(
-				(c >= 48 && c <= 57) ||
-				(c >= 97 && c <= 102) ||
-				(c >= 65 && c <= 70)
-			)
-		)
+		if (!(
+			(c >= 48 && c <= 57) ||
+			(c >= 97 && c <= 102) ||
+			(c >= 65 && c <= 70)
+		))
 			return false;
 	}
 	return true;
@@ -605,7 +603,6 @@ function extractRgbBody(css: string): string | null {
 	}
 	return null;
 }
-
 
 function toArray(css: string | null): number[] {
 	if (!css) return [0, 0, 0, 0];
@@ -680,14 +677,7 @@ function toArray(css: string | null): number[] {
 		let start = -1;
 		for (let i = 0; i <= body.length; i++) {
 			const c = i < body.length ? body.charCodeAt(i) : 32;
-			if (
-				c === 32 ||
-				c === 44 ||
-				c === 47 ||
-				c === 9 ||
-				c === 10 ||
-				c === 13
-			) {
+			if (c === 32 || c === 44 || c === 47 || c === 9 || c === 10 || c === 13) {
 				if (start !== -1) {
 					const n = Number(body.slice(start, i));
 					if (count === 0) p0 = n;
@@ -1152,7 +1142,16 @@ async function inject(
 		const finish = () => {
 			natives.clearTimeout(timer);
 			waiting.delete(id);
-			if (results.length > 1) results.sort((a, b) => a.frameId - b.frameId);
+			if (results.length > 1) {
+				let sorted = true;
+				for (let i = 1; i < results.length; i++) {
+					if (results[i].frameId < results[i - 1].frameId) {
+						sorted = false;
+						break;
+					}
+				}
+				if (!sorted) results.sort((a, b) => a.frameId - b.frameId);
+			}
 			resolve(results);
 		};
 		waiting.set(id, (m) => {
@@ -2319,8 +2318,7 @@ export function buildChrome(ctx: Context): Record<string, unknown> {
 			}) => {
 				const js = injection?.js ?? [];
 				const jsLen = js.length;
-				if (!jsLen)
-					throw new ApiError('At least one js source is required.');
+				if (!jsLen) throw new ApiError('At least one js source is required.');
 				let source: { files: string[] } | { code: string } | null = null;
 				if (typeof js[0].file === 'string') {
 					const files: string[] = new Array(jsLen);
