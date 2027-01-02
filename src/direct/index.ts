@@ -672,6 +672,10 @@ function replaceCssUrlsSafe(
 	);
 }
 
+const STYLESHEET_WORD_RE = /\bstylesheet\b/;
+const DROP_LINK_REL_RE =
+	/\b(?:preload|prefetch|preconnect|dns-prefetch|modulepreload|compression-dictionary)\b/;
+
 const WARM_ATTR_TYPE_RE =
 	/(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const WARM_ATTR_SRC_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
@@ -1547,21 +1551,48 @@ class DirectLoaderImpl implements DirectLoader {
 				// Branch 3: <link ...>
 				if (linkAttrs !== undefined) {
 					const rawHref = extractTagAttr(linkAttrs, 'href');
-					const rawRel = (extractTagAttr(linkAttrs, 'rel') ?? '').toLowerCase();
-					const isStylesheet =
-						rawRel === 'stylesheet' ||
-						(rawRel.length >= 10 &&
-							rawRel.includes('stylesheet') &&
-							/\bstylesheet\b/.test(rawRel));
+					const rawRelAttr = extractTagAttr(linkAttrs, 'rel') ?? '';
+					let isStylesheet = false;
+					let dropHint = false;
+					switch (rawRelAttr) {
+						case 'stylesheet':
+							isStylesheet = true;
+							break;
+						case 'preload':
+						case 'prefetch':
+						case 'preconnect':
+						case 'dns-prefetch':
+						case 'modulepreload':
+						case 'compression-dictionary':
+							dropHint = true;
+							break;
+						case '':
+						case 'icon':
+						case 'shortcut icon':
+						case 'apple-touch-icon':
+						case 'canonical':
+						case 'alternate':
+						case 'manifest':
+						case 'mask-icon':
+							break;
+						default: {
+							const rawRel = rawRelAttr.toLowerCase();
+							isStylesheet =
+								rawRel === 'stylesheet' ||
+								(rawRel.length >= 10 &&
+									rawRel.includes('stylesheet') &&
+									STYLESHEET_WORD_RE.test(rawRel));
+							if (!isStylesheet) {
+								dropHint = DROP_LINK_REL_RE.test(rawRel);
+							}
+							break;
+						}
+					}
 					if (!isStylesheet) {
 						// Drop preload/prefetch/preconnect/dns-prefetch/modulepreload/compression-dictionary
 						// hints completely so the browser neither issues direct unproxied requests
 						// nor logs "<link rel=preload> has an invalid href value".
-						if (
-							/\b(?:preload|prefetch|preconnect|dns-prefetch|modulepreload|compression-dictionary)\b/.test(
-								rawRel,
-							)
-						) {
+						if (dropHint) {
 							return '';
 						}
 						let cleaned = linkAttrs;
@@ -1842,12 +1873,37 @@ class DirectLoaderImpl implements DirectLoader {
 						.catch(() => {}),
 				);
 			} else if (linkAttrs !== undefined) {
-				const rawRel = (extractTagAttr(linkAttrs, 'rel') ?? '').toLowerCase();
-				const isStylesheet =
-					rawRel === 'stylesheet' ||
-					(rawRel.length >= 10 &&
-						rawRel.includes('stylesheet') &&
-						/\bstylesheet\b/.test(rawRel));
+				const rawRelAttr = extractTagAttr(linkAttrs, 'rel') ?? '';
+				let isStylesheet = false;
+				switch (rawRelAttr) {
+					case 'stylesheet':
+						isStylesheet = true;
+						break;
+					case '':
+					case 'preload':
+					case 'prefetch':
+					case 'preconnect':
+					case 'dns-prefetch':
+					case 'modulepreload':
+					case 'compression-dictionary':
+					case 'icon':
+					case 'shortcut icon':
+					case 'apple-touch-icon':
+					case 'canonical':
+					case 'alternate':
+					case 'manifest':
+					case 'mask-icon':
+						break;
+					default: {
+						const rawRel = rawRelAttr.toLowerCase();
+						isStylesheet =
+							rawRel === 'stylesheet' ||
+							(rawRel.length >= 10 &&
+								rawRel.includes('stylesheet') &&
+								STYLESHEET_WORD_RE.test(rawRel));
+						break;
+					}
+				}
 				if (!isStylesheet) continue;
 				const rawHref = extractTagAttr(linkAttrs, 'href');
 				if (rawHref === null) continue;
@@ -2198,14 +2254,39 @@ class DirectLoaderImpl implements DirectLoader {
 								: rawTag.toLowerCase();
 			const attrs = m[2] || '';
 			if (tag === 'script') {
+				const rawType = warmAttrVal(attrs, WARM_ATTR_TYPE_RE);
 				const isMod =
-					(warmAttrVal(attrs, WARM_ATTR_TYPE_RE) || '').toLowerCase() ===
-					'module';
+					rawType !== null &&
+					rawType.length === 6 &&
+					(rawType === 'module' ||
+						((rawType.charCodeAt(0) | 32) === 109 &&
+							(rawType.charCodeAt(1) | 32) === 111 &&
+							(rawType.charCodeAt(2) | 32) === 100 &&
+							(rawType.charCodeAt(3) | 32) === 117 &&
+							(rawType.charCodeAt(4) | 32) === 108 &&
+							(rawType.charCodeAt(5) | 32) === 101));
 				pushUrl('script', warmAttrVal(attrs, WARM_ATTR_SRC_RE), isMod);
 			} else if (tag === 'link') {
-				const rel = (warmAttrVal(attrs, WARM_ATTR_REL_RE) || '').toLowerCase();
-				if (rel.includes('stylesheet')) {
-					pushUrl('style', warmAttrVal(attrs, WARM_ATTR_HREF_RE));
+				const rawRel = warmAttrVal(attrs, WARM_ATTR_REL_RE);
+				if (rawRel !== null && rawRel.length >= 10) {
+					let isSheet = false;
+					switch (rawRel) {
+						case 'stylesheet':
+							isSheet = true;
+							break;
+						case 'preconnect':
+						case 'dns-prefetch':
+						case 'modulepreload':
+						case 'apple-touch-icon':
+						case 'shortcut icon':
+							break;
+						default:
+							isSheet = rawRel.toLowerCase().includes('stylesheet');
+							break;
+					}
+					if (isSheet) {
+						pushUrl('style', warmAttrVal(attrs, WARM_ATTR_HREF_RE));
+					}
 				}
 			} else if (tag === 'img') {
 				pushUrl(

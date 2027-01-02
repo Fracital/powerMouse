@@ -726,7 +726,16 @@ function readDocument(
 			(hash): hash is { algorithm: string; value: string } =>
 				typeof hash?.algorithm === 'string' &&
 				typeof hash?.value === 'string' &&
-				hash.algorithm.toLowerCase() === 'sha-256',
+				(hash.algorithm === 'sha-256' ||
+					hash.algorithm === 'SHA-256' ||
+					(hash.algorithm.length === 7 &&
+						(hash.algorithm.charCodeAt(0) | 32) === 115 &&
+						(hash.algorithm.charCodeAt(1) | 32) === 104 &&
+						(hash.algorithm.charCodeAt(2) | 32) === 97 &&
+						hash.algorithm.charCodeAt(3) === 45 &&
+						hash.algorithm.charCodeAt(4) === 50 &&
+						hash.algorithm.charCodeAt(5) === 53 &&
+						hash.algorithm.charCodeAt(6) === 54)),
 		)
 		.map((hash) => ({
 			algorithm: 'sha-256',

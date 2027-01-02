@@ -47,11 +47,57 @@ function toList(headers: RawHeaders): { name: string; value: string }[] {
 	return list;
 }
 
+function lowerHeader(name: string): string {
+	switch (name) {
+		case 'Accept':
+		case 'accept':
+			return 'accept';
+		case 'Accept-Encoding':
+		case 'accept-encoding':
+			return 'accept-encoding';
+		case 'Accept-Language':
+		case 'accept-language':
+			return 'accept-language';
+		case 'Authorization':
+		case 'authorization':
+			return 'authorization';
+		case 'Cache-Control':
+		case 'cache-control':
+			return 'cache-control';
+		case 'Content-Length':
+		case 'content-length':
+			return 'content-length';
+		case 'Content-Type':
+		case 'content-type':
+			return 'content-type';
+		case 'Cookie':
+		case 'cookie':
+			return 'cookie';
+		case 'Host':
+		case 'host':
+			return 'host';
+		case 'Origin':
+		case 'origin':
+			return 'origin';
+		case 'Referer':
+		case 'referer':
+			return 'referer';
+		case 'User-Agent':
+		case 'user-agent':
+			return 'user-agent';
+		case 'X-Requested-With':
+		case 'x-requested-with':
+			return 'x-requested-with';
+		default:
+			return name.toLowerCase();
+	}
+}
+
 function valuesOf(headers: RawHeaders): Map<string, [string, string]> {
 	const values = new Map<string, [string, string]>();
 	for (let i = 0; i < headers.length; i++) {
 		const header = headers[i];
-		const key = header[0].toLowerCase();
+		const key = lowerHeader(header[0]);
 		if (!values.has(key)) values.set(key, header);
 	}
 	return values;
@@ -73,7 +119,7 @@ function beforeDnr(
 	for (let i = 0; i < visible.length; i++) {
 		const header = visible[i];
 		const name = header[0];
-		const key = name.toLowerCase();
+		const key = lowerHeader(name);
 		if (!dnr.has(key)) shown.push([name, header[1]]);
 		else if (!done.has(key)) {
 			done.add(key);
@@ -129,7 +175,7 @@ function mergedWithDnr(
 	for (let i = 0; i < visible.length; i++) {
 		const header = visible[i];
 		const name = header[0];
-		const key = name.toLowerCase();
+		const key = lowerHeader(name);
 		if (gone.has(key) || placed.has(key)) continue;
 		const changed = values.get(key);
 		if (changed) placed.add(key);

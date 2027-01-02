@@ -1086,10 +1086,55 @@ export class Connection {
 		const payloadMap = new Map<number, { clock: number; sound: boolean }>();
 		for (let i = 0; i < payloads.length; i++) {
 			const payload = payloads[i];
-			const name = payload.name.toLowerCase();
+			const rawName = payload.name;
+			let isG722 = false;
+			let isSound = true;
+			const nlen = rawName.length;
+			if (nlen === 4) {
+				if (rawName === 'G722' || rawName === 'g722') {
+					isG722 = true;
+				} else if (
+					rawName !== 'H264' &&
+					rawName !== 'PCMU' &&
+					rawName !== 'PCMA' &&
+					rawName !== 'opus' &&
+					(rawName.charCodeAt(0) | 32) === 103 &&
+					rawName.charCodeAt(1) === 55 &&
+					rawName.charCodeAt(2) === 50 &&
+					rawName.charCodeAt(3) === 50
+				) {
+					isG722 = true;
+				}
+			} else if (nlen === 2) {
+				if (
+					rawName === 'CN' ||
+					rawName === 'cn' ||
+					((rawName.charCodeAt(0) | 32) === 99 &&
+						(rawName.charCodeAt(1) | 32) === 110)
+				) {
+					isSound = false;
+				}
+			} else if (nlen === 3) {
+				if (
+					rawName === 'red' ||
+					rawName === 'RED' ||
+					((rawName.charCodeAt(0) | 32) === 114 &&
+						(rawName.charCodeAt(1) | 32) === 101 &&
+						(rawName.charCodeAt(2) | 32) === 100)
+				) {
+					isSound = false;
+				}
+			} else if (nlen === 15) {
+				if (
+					rawName === 'telephone-event' ||
+					rawName.toLowerCase() === 'telephone-event'
+				) {
+					isSound = false;
+				}
+			}
 			payloadMap.set(payload.pt, {
-				clock: name === 'g722' ? 8000 : payload.clock,
-				sound: name !== 'telephone-event' && name !== 'cn' && name !== 'red',
+				clock: isG722 ? 8000 : payload.clock,
+				sound: isSound,
 			});
 		}
 		this.#stats.payloads(payloadMap);

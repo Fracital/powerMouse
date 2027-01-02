@@ -644,6 +644,52 @@ async function prepareBody(body: BodyInit | null): Promise<PreparedBody> {
 	};
 }
 
+function lowerHeaderName(name: string): string {
+	switch (name) {
+		case 'Accept':
+		case 'accept':
+			return 'accept';
+		case 'Accept-Encoding':
+		case 'accept-encoding':
+			return 'accept-encoding';
+		case 'Accept-Language':
+		case 'accept-language':
+			return 'accept-language';
+		case 'Authorization':
+		case 'authorization':
+			return 'authorization';
+		case 'Cache-Control':
+		case 'cache-control':
+			return 'cache-control';
+		case 'Connection':
+		case 'connection':
+			return 'connection';
+		case 'Content-Length':
+		case 'content-length':
+			return 'content-length';
+		case 'Content-Type':
+		case 'content-type':
+			return 'content-type';
+		case 'Cookie':
+		case 'cookie':
+			return 'cookie';
+		case 'Host':
+		case 'host':
+			return 'host';
+		case 'Origin':
+		case 'origin':
+			return 'origin';
+		case 'Referer':
+		case 'referer':
+			return 'referer';
+		case 'User-Agent':
+		case 'user-agent':
+			return 'user-agent';
+		default:
+			return name.toLowerCase();
+	}
+}
+
 function buildTransparentHeaders(
 	method: string,
 	headers: RawHeaders,
@@ -658,7 +704,7 @@ function buildTransparentHeaders(
 	let hasAcceptEncoding = false;
 
 	for (const [name, value] of headers) {
-		const lower = name.toLowerCase();
+		const lower = lowerHeaderName(name);
 		if (
 			lower === NETWORK_PARTITION ||
 			lower === REQUEST_QUEUE ||
