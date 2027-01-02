@@ -12558,7 +12558,7 @@ export function installWorkerDomGlobals(
 
 	const parseCanvasAttrDim = (raw: string | null, fallback: number): number => {
 		if (raw === null) return fallback;
-		const parsed = Number.parseInt(raw.trim(), 10);
+		const parsed = Number.parseInt(raw, 10);
 		return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 	};
 

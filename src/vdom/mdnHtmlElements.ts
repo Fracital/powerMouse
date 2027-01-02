@@ -165,14 +165,14 @@ function parseUrlOrNull(
 
 function parseNonNegativeInt(raw: string | null, fallback: number): number {
 	if (raw === null) return fallback;
-	const parsed = Number.parseInt(raw.trim(), 10);
+	const parsed = Number.parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed < 0) return fallback;
 	return parsed;
 }
 
 function parsePositiveInt(raw: string | null, fallback: number): number {
 	if (raw === null) return fallback;
-	const parsed = Number.parseInt(raw.trim(), 10);
+	const parsed = Number.parseInt(raw, 10);
 	if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
 	return parsed;
 }
@@ -1417,7 +1417,7 @@ export class VirtualHTMLElement extends VirtualElement {
 	get tabIndex(): number {
 		const raw = this.getAttribute('tabindex');
 		if (raw !== null) {
-			const parsed = Number.parseInt(raw.trim(), 10);
+			const parsed = Number.parseInt(raw, 10);
 			if (Number.isFinite(parsed)) return parsed;
 		}
 		if (isNaturallyFocusableTag(this.localName)) return 0;
@@ -7288,7 +7288,7 @@ export class VirtualSVGElement extends VirtualElement {
 	get tabIndex(): number {
 		const raw = this.getAttribute('tabindex');
 		if (raw !== null) {
-			const parsed = Number.parseInt(raw.trim(), 10);
+			const parsed = Number.parseInt(raw, 10);
 			if (Number.isFinite(parsed)) return parsed;
 		}
 		return -1;
@@ -7831,7 +7831,7 @@ export class VirtualHTMLOListElement extends VirtualHTMLElement {
 	get start(): number {
 		const raw = this.getAttribute('start');
 		if (raw !== null) {
-			const parsed = Number.parseInt(raw.trim(), 10);
+			const parsed = Number.parseInt(raw, 10);
 			if (Number.isFinite(parsed)) return parsed;
 		}
 		if (this.reversed) {

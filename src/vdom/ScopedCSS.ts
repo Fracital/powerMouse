@@ -9377,7 +9377,7 @@ export class ScopedStyleEngine {
 				return (n * Math.PI) / 180;
 			};
 			const parseNum = (tok: string, fallback: number): number => {
-				const n = Number.parseFloat(tok.trim());
+				const n = Number.parseFloat(tok);
 				return Number.isFinite(n) ? n : fallback;
 			};
 			const mul4 = (a: number[], b: number[]): number[] => {
