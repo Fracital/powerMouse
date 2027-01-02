@@ -378,6 +378,12 @@ export interface FrecentSite {
 	visits: number;
 }
 
+const WEB_URL_RE = /^https?:\/\//i;
+const isWebUrl = (url: string) =>
+	url.startsWith('https://') ||
+	url.startsWith('http://') ||
+	(url.length >= 7 && (url.charCodeAt(0) | 32) === 104 && WEB_URL_RE.test(url));
+
 /** History grouped by page, most frecent first. */
 export function frecentSites(
 	visits: HistoryEntry[],
@@ -385,7 +391,7 @@ export function frecentSites(
 ): FrecentSite[] {
 	const byPage = new Map<string, FrecentSite>();
 	for (const v of visits) {
-		if (!/^https?:\/\//i.test(v.url)) continue;
+		if (!isWebUrl(v.url)) continue;
 		const canonical = canonicalUrl(v.url);
 		const w = recencyWeight(Math.max(0, now - v.at));
 		const site = byPage.get(canonical);

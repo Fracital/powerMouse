@@ -72,6 +72,16 @@ const SVG_URL_ATTRS = [
 const SVG_URL_RE = /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi;
 const KEBAB_RE = /-([a-z])/g;
 
+function isAsciiDigits(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
 function kebabReplacer(_: string, ch: string): string {
 	const c = ch.charCodeAt(0);
 	return c >= 97 && c <= 122 ? String.fromCharCode(c - 32) : ch;
@@ -1181,7 +1191,7 @@ export function obfuscateDomHooks(
 							};
 						}
 						if (typeof prop === 'string') {
-							if (/^\d+$/.test(prop)) return wrapAttr(t.item(Number(prop)));
+							if (isAsciiDigits(prop)) return wrapAttr(t.item(Number(prop)));
 							const obf = getAttrInfo(prop).obfName;
 							if (obf !== null) {
 								const found = t.getNamedItem(obf);
@@ -1428,7 +1438,7 @@ export function obfuscateDomHooks(
 				if (m !== undefined) return m;
 				if (typeof prop === 'string' && prop.length > 0) {
 					const c0 = prop.charCodeAt(0);
-					if (c0 >= 48 && c0 <= 57 && /^\d+$/.test(prop)) {
+					if (c0 >= 48 && c0 <= 57 && isAsciiDigits(prop)) {
 						const raw = t.item(Number(prop));
 						return raw === null ? undefined : deobfTok(raw);
 					}

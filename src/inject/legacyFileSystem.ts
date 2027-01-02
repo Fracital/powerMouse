@@ -23,6 +23,8 @@
 import type Client from './Client';
 import type ProxyModule from './modules/Proxy';
 
+const FILESYSTEM_SCHEME_RE = /^filesystem:/i;
+
 /** a URL the browser refuses as another origin's, with the words it refuses an opaque origin's request */
 const UNSAFE_URL = 'filesystem:http://unsafe.invalid/temporary/';
 /** the real file systems this partitions (an isolated one, a dropped file's, ends in Isolated_...) */
@@ -444,7 +446,15 @@ export function partitionLegacyFileSystem(
 	};
 	/** a page's filesystem: URL as the real one under the site, or one the browser refuses as another origin's */
 	const realURL = (url: string): string => {
-		if (!/^filesystem:/i.test(url)) return url;
+		if (
+			!url.startsWith('filesystem:') &&
+			!(
+				url.length >= 11 &&
+				(url.charCodeAt(0) | 32) === 102 &&
+				FILESYSTEM_SCHEME_RE.test(url)
+			)
+		)
+			return url;
 		const match = /^([a-z][a-z\d+.-]*:\/\/[^/?#]*)([^?#]*)/i.exec(
 			url.slice(11),
 		);

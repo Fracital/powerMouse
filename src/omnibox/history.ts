@@ -11,6 +11,12 @@
 import { canonicalUrl, type HistoryEntry } from './rank';
 import { safeIcon } from './sources';
 
+const WEB_URL_RE = /^https?:\/\//i;
+const isWebUrl = (url: string) =>
+	url.startsWith('https://') ||
+	url.startsWith('http://') ||
+	(url.length >= 7 && (url.charCodeAt(0) | 32) === 104 && WEB_URL_RE.test(url));
+
 export interface Visit extends HistoryEntry {
 	id: string;
 }
@@ -173,7 +179,7 @@ export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 	return {
 		visits,
 		record(tab, entry, now = Date.now()) {
-			if (!/^https?:\/\//i.test(entry.url)) return;
+			if (!isWebUrl(entry.url)) return;
 			const title = entry.title?.trim() ?? '';
 			const icon = fitIcon(entry.icon);
 			const list = visits();

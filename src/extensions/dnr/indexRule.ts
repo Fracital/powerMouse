@@ -534,10 +534,20 @@ const isAllowedTransformScheme = (s: string) =>
 	s === 'http' || s === 'https' || s === 'ftp' || s === 'chrome-extension';
 
 /** base::StringToUint and a 65535 bound */
-const isValidPort = (port: string | undefined) =>
-	port === undefined ||
-	port === '' ||
-	(/^\+?\d+$/.test(port) && Number(port) <= 65535);
+const isValidPort = (port: string | undefined) => {
+	if (port === undefined || port === '') return true;
+	const len = port.length;
+	let i = port.charCodeAt(0) === 43 ? 1 : 0;
+	if (i >= len) return false;
+	let value = 0;
+	for (; i < len; i++) {
+		const c = port.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+		value = value * 10 + (c - 48);
+		if (value > 65535) return false;
+	}
+	return true;
+};
 
 const emptyOrStartsWith = (text: string | undefined, start: string) =>
 	text === undefined || text === '' || text[0] === start;

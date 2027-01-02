@@ -1163,7 +1163,14 @@ export class ExtensionMatcher {
 						rule.regexSubstitution,
 					);
 					if (target === null) return null;
-					if (/^javascript:/i.test(target.trimStart())) return null;
+					const trimmedTarget = target.trimStart();
+					if (
+						trimmedTarget.length >= 11 &&
+						(trimmedTarget.charCodeAt(0) | 32) === 106 &&
+						(trimmedTarget.startsWith('javascript:') ||
+							/^javascript:/i.test(trimmedTarget))
+					)
+						return null;
 				} else if (rule.redirectUrl !== undefined) target = rule.redirectUrl;
 				else target = transformUrl(p.url, rule.transform!);
 				// CreateRedirectAction

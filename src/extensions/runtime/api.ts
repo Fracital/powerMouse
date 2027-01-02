@@ -712,7 +712,13 @@ async function loadIcon(ctx: Context, given: string): Promise<string> {
 		new ApiError(`Failed to set icon '${given}': ${why}`);
 	const resolved = resolveExtensionURL(given);
 	let data: string | null;
-	if (/^data:/i.test(resolved)) data = resolved;
+	if (
+		resolved.startsWith('data:') ||
+		(resolved.length >= 5 &&
+			(resolved.charCodeAt(0) | 32) === 100 &&
+			/^data:/i.test(resolved))
+	)
+		data = resolved;
 	else {
 		let url: URL;
 		try {

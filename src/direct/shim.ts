@@ -168,6 +168,16 @@ const HYDRATE_SELECTOR =
 	`video[${ATTR_POSTER}],video[${ATTR_MEDIA_SRC}],` +
 	`audio[${ATTR_MEDIA_SRC}],source[${ATTR_MEDIA_SRC}]`;
 
+function isAsciiDigits(s: string): boolean {
+	const len = s.length;
+	if (len === 0) return false;
+	for (let i = 0; i < len; i++) {
+		const c = s.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
 function headersFromInit(
 	init: HeadersInit | undefined,
 	WinHeaders: typeof Headers,
@@ -3977,7 +3987,7 @@ export function installDirectShim(
 									}
 								};
 							}
-							if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+							if (typeof prop === 'string' && isAsciiDigits(prop)) {
 								const v = target[Number(prop)];
 								return v !== undefined ? deobfuscateId(v, key) : undefined;
 							}
