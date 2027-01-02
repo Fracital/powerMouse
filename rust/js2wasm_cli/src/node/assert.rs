@@ -30,9 +30,9 @@ pub fn make_assertion_error(
 }
 
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
-	let a = args.first().cloned().unwrap_or(JsVal::Undefined);
-	let b = args.get(1).cloned().unwrap_or(JsVal::Undefined);
-	let msg = args.get(2).map(JsVal::as_str_lossy);
+	let a = args.first().unwrap_or(&JsVal::Undefined);
+	let b = args.get(1).unwrap_or(&JsVal::Undefined);
+	let msg = || args.get(2).map(JsVal::as_str_lossy);
 
 	match method {
 		"ok" | "assert" => {
@@ -45,8 +45,8 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Undefined)
 		}
 		"strictEqual" => {
-			if !a.deep_strict_equal(&b) {
-				let m = msg.unwrap_or_else(|| {
+			if !a.deep_strict_equal(b) {
+				let m = msg().unwrap_or_else(|| {
 					let ai = a.inspect(2, 0);
 					let bi = b.inspect(2, 0);
 					let mut out = String::with_capacity(48 + ai.len() + bi.len());
@@ -61,15 +61,15 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Undefined)
 		}
 		"notStrictEqual" => {
-			if a.deep_strict_equal(&b) {
-				let m = msg.unwrap_or_else(|| format!("Expected \"actual\" not to be strictly equal to: {}", b.inspect(2, 0)));
+			if a.deep_strict_equal(b) {
+				let m = msg().unwrap_or_else(|| format!("Expected \"actual\" not to be strictly equal to: {}", b.inspect(2, 0)));
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)
 		}
 		"equal" => {
-			if !a.loose_equal(&b) {
-				let m = msg.unwrap_or_else(|| {
+			if !a.loose_equal(b) {
+				let m = msg().unwrap_or_else(|| {
 					let ai = a.inspect(2, 0);
 					let bi = b.inspect(2, 0);
 					let mut out = String::with_capacity(4 + ai.len() + bi.len());
@@ -83,8 +83,8 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Undefined)
 		}
 		"notEqual" => {
-			if a.loose_equal(&b) {
-				let m = msg.unwrap_or_else(|| {
+			if a.loose_equal(b) {
+				let m = msg().unwrap_or_else(|| {
 					let ai = a.inspect(2, 0);
 					let bi = b.inspect(2, 0);
 					let mut out = String::with_capacity(4 + ai.len() + bi.len());
@@ -98,8 +98,8 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Undefined)
 		}
 		"deepStrictEqual" | "deepEqual" => {
-			if !a.deep_strict_equal(&b) {
-				let m = msg.unwrap_or_else(|| {
+			if !a.deep_strict_equal(b) {
+				let m = msg().unwrap_or_else(|| {
 					let ai = a.inspect(2, 0);
 					let bi = b.inspect(2, 0);
 					let mut out = String::with_capacity(53 + ai.len() + bi.len());
@@ -114,8 +114,8 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			Ok(JsVal::Undefined)
 		}
 		"notDeepStrictEqual" | "notDeepEqual" => {
-			if a.deep_strict_equal(&b) {
-				let m = msg.unwrap_or_else(|| "Expected \"actual\" not to be strictly deep-equal".to_owned());
+			if a.deep_strict_equal(b) {
+				let m = msg().unwrap_or_else(|| "Expected \"actual\" not to be strictly deep-equal".to_owned());
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)
@@ -125,7 +125,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let pat = b.as_str_lossy();
 			let re = Regex::new(&pat).map_err(|e| assertion_error(&format!("invalid pattern: {e}")))?;
 			if !re.is_match(&s) {
-				let m = msg.unwrap_or_else(|| format!("The input did not match the regular expression /{pat}/"));
+				let m = msg().unwrap_or_else(|| format!("The input did not match the regular expression /{pat}/"));
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)
@@ -135,7 +135,7 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			let pat = b.as_str_lossy();
 			let re = Regex::new(&pat).map_err(|e| assertion_error(&format!("invalid pattern: {e}")))?;
 			if re.is_match(&s) {
-				let m = msg.unwrap_or_else(|| format!("The input was expected not to match /{pat}/"));
+				let m = msg().unwrap_or_else(|| format!("The input was expected not to match /{pat}/"));
 				return Err(assertion_error(&m));
 			}
 			Ok(JsVal::Undefined)

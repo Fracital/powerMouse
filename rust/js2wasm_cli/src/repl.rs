@@ -48,11 +48,20 @@ pub fn load_history(path: &Path) -> Vec<String> {
 
 pub fn save_history(path: &Path, history: &[String]) {
 	let start = history.len().saturating_sub(1000);
-	let content = history[start..].join("\n");
-	if content.is_empty() {
+	let slice = &history[start..];
+	if slice.is_empty() {
 		return;
 	}
-	let _ = fs::write(path, format!("{content}\n"));
+	let cap = slice.iter().map(|l| l.len() + 1).sum::<usize>();
+	let mut content = String::with_capacity(cap);
+	for line in slice {
+		content.push_str(line);
+		content.push('\n');
+	}
+	if content.len() == 1 && content.as_bytes()[0] == b'\n' {
+		return;
+	}
+	let _ = fs::write(path, content);
 }
 
 /// Returns true if `code` is syntactically incomplete and needs a continuation line (`... `).
@@ -243,8 +252,16 @@ pub fn handle_dot_command(
 			if arg.is_empty() {
 				let _ = writeln!(out, "Missing filename");
 			} else {
-				let content = history.join("\n");
-				match fs::write(arg, format!("{content}\n")) {
+				let cap = history.iter().map(|l| l.len() + 1).sum::<usize>();
+				let mut content = String::with_capacity(cap.max(1));
+				for line in history {
+					content.push_str(line);
+					content.push('\n');
+				}
+				if history.is_empty() {
+					content.push('\n');
+				}
+				match fs::write(arg, content) {
 					Ok(()) => {
 						let _ = writeln!(out, "Session saved to: {arg}");
 					}
@@ -711,7 +728,11 @@ fn complete_path(prefix: &str) -> Vec<String> {
 		let name = entry.file_name().to_string_lossy().into_owned();
 		if name.starts_with(file_prefix) {
 			let suffix = if entry.path().is_dir() { "/" } else { "" };
-			matches.push(format!("{dir_str}{name}{suffix}"));
+			let mut full = String::with_capacity(dir_str.len() + name.len() + suffix.len());
+			full.push_str(dir_str);
+			full.push_str(&name);
+			full.push_str(suffix);
+			matches.push(full);
 		}
 	}
 	matches.sort();

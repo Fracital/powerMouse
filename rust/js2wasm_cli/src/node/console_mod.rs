@@ -27,13 +27,17 @@ pub fn format_console_args(args: &[JsVal]) -> String {
 	if matches!(args.first(), Some(JsVal::Str(_))) {
 		return crate::node::util::format(args);
 	}
-	args.iter()
-		.map(|v| match v {
-			JsVal::Str(s) => s.clone(),
-			other => other.inspect(2, 0),
-		})
-		.collect::<Vec<_>>()
-		.join(" ")
+	let mut out = String::with_capacity(args.len() * 12);
+	for (i, v) in args.iter().enumerate() {
+		if i > 0 {
+			out.push(' ');
+		}
+		match v {
+			JsVal::Str(s) => out.push_str(s),
+			other => out.push_str(&other.inspect(2, 0)),
+		}
+	}
+	out
 }
 
 pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<String>) -> Result<JsVal, String> {
