@@ -126,22 +126,23 @@ function createOptions(value: unknown): PasskeyCreateOptions | null {
 				? given.credBlob
 				: null;
 	if (credBlob === null) return null;
-	return {
-		...(appid !== undefined ? { appid } : {}),
-		...(rpId !== undefined ? { rpId } : {}),
-		...(largeBlob ? { largeBlob } : {}),
-		...(credBlob ? { credBlob } : {}),
-		...(given.conditional === true ? { conditional: true } : {}),
+	const out: PasskeyCreateOptions = {
 		rpName,
 		user: { id, name, displayName },
 		challenge,
 		algs: algs as number[],
 		exclude,
-		...(attachment !== undefined ? { attachment } : {}),
 		residentKey: requirement(given.residentKey),
 		userVerification: requirement(given.userVerification),
-		...(prf ? { prf } : {}),
 	};
+	if (appid !== undefined) out.appid = appid;
+	if (rpId !== undefined) out.rpId = rpId;
+	if (largeBlob) out.largeBlob = largeBlob;
+	if (credBlob) out.credBlob = credBlob;
+	if (given.conditional === true) out.conditional = true;
+	if (attachment !== undefined) out.attachment = attachment;
+	if (prf) out.prf = prf;
+	return out;
 }
 
 function getOptions(value: unknown): PasskeyGetOptions | null {
@@ -193,17 +194,18 @@ function getOptions(value: unknown): PasskeyGetOptions | null {
 			largeBlob = { write };
 		}
 	}
-	return {
-		...(appid !== undefined ? { appid } : {}),
-		...(rpId !== undefined ? { rpId } : {}),
-		...(largeBlob ? { largeBlob } : {}),
-		...(given.getCredBlob === true ? { getCredBlob: true } : {}),
+	const out: PasskeyGetOptions = {
 		challenge,
 		allow,
 		userVerification: requirement(given.userVerification),
-		...(mediation !== undefined ? { mediation } : {}),
-		...(prf ? { prf } : {}),
 	};
+	if (appid !== undefined) out.appid = appid;
+	if (rpId !== undefined) out.rpId = rpId;
+	if (largeBlob) out.largeBlob = largeBlob;
+	if (given.getCredBlob === true) out.getCredBlob = true;
+	if (mediation !== undefined) out.mediation = mediation;
+	if (prf) out.prf = prf;
+	return out;
 }
 
 function signalOf(value: unknown): PasskeySignal | null {

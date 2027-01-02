@@ -281,12 +281,15 @@ export function pathMatches(requestPath: string, cookiePath: string): boolean {
 	return cookiePath.endsWith('/') || requestPath[cookiePath.length] === '/';
 }
 
-// Matches characters that JSON.stringify escapes (including surrogates).
-// eslint-disable-next-line no-control-regex -- matches exact JSON.stringify escaping range
-const JSON_QUOTE_ESCAPE_RE = /["\\\u0000-\u001f\ud800-\udfff]/;
-
 function quoteCookiePart(part: string): string {
-	return JSON_QUOTE_ESCAPE_RE.test(part) ? JSON.stringify(part) : `"${part}"`;
+	for (let i = 0; i < part.length; i++) {
+		const c = part.charCodeAt(i);
+		// Characters that JSON.stringify escapes (controls, ", \, surrogates)
+		if (c < 32 || c === 34 || c === 92 || (c >= 0xd800 && c <= 0xdfff)) {
+			return JSON.stringify(part);
+		}
+	}
+	return `"${part}"`;
 }
 
 function cookieID(

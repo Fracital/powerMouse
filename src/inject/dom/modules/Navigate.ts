@@ -458,11 +458,10 @@ export default class NavigateModule extends Module<DocumentClient> {
 				canGoBack: history.canStep(-1),
 				canGoForward: history.canStep(1),
 				icon: icon(),
-				...(client ? { client } : {}),
-				...(moduleClient.onionLocation
-					? { onionLocation: moduleClient.onionLocation }
-					: {}),
 			};
+			if (client) info.client = client;
+			if (moduleClient.onionLocation)
+				info.onionLocation = moduleClient.onionLocation;
 			// the site pool: where the document is in its slot's stretch of
 			// the frame's history (a step within it changes no URL at times)
 			const run = history.ownRun?.() ?? null;
@@ -473,28 +472,23 @@ export default class NavigateModule extends Module<DocumentClient> {
 				// (no navigate event of the host's for a load)
 				if (loadKey !== lastLoad) {
 					lastLoad = loadKey;
-					const load: TabLoad = {
-						ready: readyVal,
-						how,
-						...(client ? { client } : {}),
-					};
+					const load: TabLoad = { ready: readyVal, how };
+					if (client) load.client = client;
 					moduleClient.postToHost({ [TAB_LOAD]: load });
 				}
 				return;
 			}
 			last = key;
 			lastLoad = loadKey;
-			const load: TabLoad = {
-				ready: readyVal,
-				how,
-				...(client ? { client } : {}),
-			};
-			moduleClient.postToHost({
+			const load: TabLoad = { ready: readyVal, how };
+			if (client) load.client = client;
+			const message: Record<string, unknown> = {
 				[NAVIGATE]: info,
 				[TAB_LOAD]: load,
-				...(navigationType ? { [NAVIGATION_TYPE]: navigationType() } : {}),
-				...(run ? { [HISTORY_RUN]: run } : {}),
-			});
+			};
+			if (navigationType) message[NAVIGATION_TYPE] = navigationType();
+			if (run) message[HISTORY_RUN] = run;
+			moduleClient.postToHost(message);
 		};
 		tell = post;
 

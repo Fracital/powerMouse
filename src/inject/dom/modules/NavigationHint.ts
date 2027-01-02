@@ -163,20 +163,19 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 					}
 				}
 			}
-			routed.postToWorker({
-				[NAVIGATION_HINT]: {
-					directory: routed.directory,
-					url,
-					activated,
-					...(allow !== undefined ? { allow } : {}),
-					nested: moduleClient.nestedRoute,
-					own: routed === moduleClient,
-					// (a target or a modifier: another window may navigate)
-					...(opensOther ? { opens: true } : {}),
-					...(csp ? { csp } : {}),
-					...(coop ? { coop } : {}),
-				},
-			});
+			const hint: Record<string, unknown> = {
+				directory: routed.directory,
+				url,
+				activated,
+				nested: moduleClient.nestedRoute,
+				own: routed === moduleClient,
+			};
+			if (allow !== undefined) hint.allow = allow;
+			// (a target or a modifier: another window may navigate)
+			if (opensOther) hint.opens = true;
+			if (csp) hint.csp = csp;
+			if (coop) hint.coop = coop;
+			routed.postToWorker({ [NAVIGATION_HINT]: hint });
 		});
 		// a frame's navigation is its parent's frame-src's to judge, whoever
 		// started it; the src its parent set it judged itself
