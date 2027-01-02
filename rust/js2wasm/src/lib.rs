@@ -35702,4 +35702,58 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4692_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u64 = 0x4692_4692;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let valid_snips = [
+			"function f(n) { let s = 19; for (let i = 0; i < n; i++) s += i + 18; return s; }",
+			"function f(x) { const inc = y => x + y + 16; return inc(4692); }",
+			"function f(a, b) { try { if (b === 0) throw 21; return a / b; } catch (e) { return e; } }",
+			"function f(a) { const [x, y] = a; return (x || 18) + (y || 19); }",
+			"function f(n) { return (n & 31) === 3 ? n + 4692 : n + 21; }",
+			"function f(x) { switch (x % 3) { case 0: return 27; case 1: return 54; default: return 81; } }",
+			"function f(n) { let b = 21n; return Number(b + BigInt(n)); }",
+			"function f(n) { let arr = new Int32Array(32); arr[0] = n; return arr[0]; }",
+		];
+		let trunc_snips = [
+			"function f(x) { return x ^=",
+			"function f( { if (21) return;",
+			"const a = [9, 2,",
+			"function f() { try { return 21; }",
+		];
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..200usize {
+			let r = next_u64();
+			let src = if i % 8 == 0 {
+				trunc_snips[(i / 8 + (r as usize)) % trunc_snips.len()].to_string()
+			} else {
+				valid_snips[(i + (r as usize)) % valid_snips.len()].to_string()
+			};
+			let name = format!("w4692_{i}");
+			match compile_js_to_wasm(&src, &name) {
+				Ok(out) => {
+					assert!(
+						out.wasm_binary.len() >= 8
+							&& out.wasm_binary[0..8]
+								== [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+						"invalid wasm header on iter {i}"
+					);
+					compiled += 1;
+				}
+				Err(_) => {
+					errors += 1;
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
