@@ -23,6 +23,7 @@ const TAKE_MS = 5000;
 const MISSED_TAKE_MS = 500;
 /** how long a taken request waits for its response, as Chrome bounds an event */
 const ANSWER_MS = 300_000;
+const FETCH_ID_NONCE = Date.now().toString(36);
 
 const STATE_KEY = 'fetchEvents';
 const BACKGROUND_PATH = `/${BACKGROUND_PAGE}`;
@@ -269,7 +270,7 @@ export class FetchEvents {
 		if (!this.#loadedDone) await this.load();
 		const key = `${channel}|${extensionId}`;
 		if (!this.#registrations.has(key)) return null;
-		const id = `f${++this.#counter}:${Date.now().toString(36)}`;
+		const id = `f${++this.#counter}:${FETCH_ID_NONCE}`;
 		const message = {
 			t: 'fetch',
 			id,

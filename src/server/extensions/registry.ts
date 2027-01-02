@@ -559,14 +559,19 @@ function cloneJsonFast(value: unknown, depth = 0): unknown {
 	if (value === null) return null;
 	const t = typeof value;
 	if (t === 'boolean' || t === 'string') return value;
-	if (t === 'number') return Number.isFinite(value) ? (value === 0 ? 0 : value) : null;
+	if (t === 'number')
+		return Number.isFinite(value) ? (value === 0 ? 0 : value) : null;
 	if (t !== 'object') return JSON_CLONE_FALLBACK;
 	if (Array.isArray(value)) {
 		const len = value.length;
 		const out = new Array(len);
 		for (let i = 0; i < len; i++) {
 			const item = value[i];
-			if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+			if (
+				item === undefined ||
+				typeof item === 'function' ||
+				typeof item === 'symbol'
+			) {
 				out[i] = null;
 			} else {
 				const c = cloneJsonFast(item, depth + 1);
@@ -584,7 +589,8 @@ function cloneJsonFast(value: unknown, depth = 0): unknown {
 	for (const k in rec) {
 		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
 		const v = rec[k];
-		if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+		if (v === undefined || typeof v === 'function' || typeof v === 'symbol')
+			continue;
 		const c = cloneJsonFast(v, depth + 1);
 		if (c === JSON_CLONE_FALLBACK) return JSON_CLONE_FALLBACK;
 		if (k === '__proto__') {
@@ -1135,8 +1141,7 @@ export class ExtensionRegistry {
 		// (site access withholds its hosts but the sites it keeps: their
 		// rules wait for a click, the activeTabGranted hook)
 		const state = (await extensionState.get(record.id, 'dnr')) as
-			| DnrExtension['state']
-			| undefined;
+			DnrExtension['state'] | undefined;
 		if (loaded.siteAccess.withheld) {
 			const withheldHostPermissions: string[] = [];
 			for (const pattern of granted) {
@@ -1316,9 +1321,9 @@ export class ExtensionRegistry {
 				for (let i = 0; i < raw.host_permissions.length; i++)
 					granted.add(raw.host_permissions[i]);
 			const stored = (await extensionState.get(record.id, 'granted')) as
-				| string[]
-				| undefined;
-			if (stored) for (let i = 0; i < stored.length; i++) granted.add(stored[i]);
+				string[] | undefined;
+			if (stored)
+				for (let i = 0; i < stored.length; i++) granted.add(stored[i]);
 		}
 		// MV2's host permissions sit in `permissions`
 		const mv3 = Number(raw.manifest_version) >= 3;
@@ -1338,8 +1343,7 @@ export class ExtensionRegistry {
 		const kept = async (key: string) =>
 			theme ? undefined : extensionState.get(record.id, key);
 		const rawRegistered = (await kept('scripts')) as
-			| Record<string, unknown>[]
-			| undefined;
+			Record<string, unknown>[] | undefined;
 		const registered: ScriptEntry[] = [];
 		if (rawRegistered) {
 			for (let i = 0; i < rawRegistered.length; i++) {
@@ -1351,8 +1355,7 @@ export class ExtensionRegistry {
 			}
 		}
 		const rawUserScripts = (await kept('userScripts')) as
-			| Record<string, unknown>[]
-			| undefined;
+			Record<string, unknown>[] | undefined;
 		const userScripts: ReturnType<typeof userScriptEntry>[] = [];
 		if (rawUserScripts) {
 			for (let i = 0; i < rawUserScripts.length; i++) {
@@ -3213,9 +3216,7 @@ export class ExtensionRegistry {
 		const stripLeadingDot = (domain: string): string =>
 			domain.charCodeAt(0) === 46 ? domain.slice(1) : domain;
 
-		const toChrome = (
-			cookie: Awaited<ReturnType<Cookies['list']>>[number],
-		) => {
+		const toChrome = (cookie: Awaited<ReturnType<Cookies['list']>>[number]) => {
 			const out: {
 				name: string;
 				value: string;
@@ -3277,14 +3278,21 @@ export class ExtensionRegistry {
 					return [];
 				}
 			}
-			const all = (await jar.list(parsed?.origin)).map(toChrome);
-			if (!parsed) return all;
+			const raw = await jar.list(parsed?.origin);
+			if (!parsed) return raw.map(toChrome);
 			const { pathname, protocol } = parsed;
-			return all.filter(
-				(cookie) =>
-					pathMatches(pathname, cookie.path) &&
-					(!cookie.secure || protocol === 'https:'),
-			);
+			const isHttps = protocol === 'https:';
+			const out: ReturnType<typeof toChrome>[] = [];
+			for (let i = 0; i < raw.length; i++) {
+				const cookie = raw[i];
+				if (
+					pathMatches(pathname, cookie.path || '/') &&
+					(!cookie.secure || isHttps)
+				) {
+					out.push(toChrome(cookie));
+				}
+			}
+			return out;
 		};
 		const details = (args[0] ?? {}) as Record<string, unknown>;
 		const url = typeof details.url === 'string' ? details.url : undefined;

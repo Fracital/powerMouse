@@ -1990,16 +1990,16 @@ export class ExtensionHub {
 				let next: ContentRule[];
 				let answer: unknown;
 				if (op === 'add') {
-					const added = (Array.isArray(given) ? given : []).map(
-						(rule: ContentRule, index) => {
-							const rawPriority = Number(rule?.priority ?? 100);
-							return {
-								...rule,
-								id: String(rule?.id ?? `_${Date.now().toString(36)}${index}_`),
-								priority: Number.isFinite(rawPriority) ? rawPriority : 100,
-							};
-						},
-					);
+					const rawAdded = Array.isArray(given) ? given : [];
+					const stamp = rawAdded.length > 0 ? Date.now().toString(36) : '';
+					const added = rawAdded.map((rule: ContentRule, index) => {
+						const rawPriority = Number(rule?.priority ?? 100);
+						return {
+							...rule,
+							id: String(rule?.id ?? `_${stamp}${index}_`),
+							priority: Number.isFinite(rawPriority) ? rawPriority : 100,
+						};
+					});
 					const ids = new Set(added.map((rule) => rule.id));
 					next = [];
 					for (let i = 0; i < rules.length; i++) {

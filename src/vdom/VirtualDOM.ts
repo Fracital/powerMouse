@@ -407,8 +407,7 @@ function enterScopedStackSanitizer(
 				!prevHostPrepareStackDesc.enumerable
 			) {
 				prevHostPrepareStackFn = prevHostPrepareStackDesc.value as
-					| ((err: Error, sites: CallSiteLike[]) => unknown)
-					| undefined;
+					((err: Error, sites: CallSiteLike[]) => unknown) | undefined;
 				ErrorObj.prepareStackTrace = sharedScopedPrepareStackTrace;
 				hostPrepareStackInstalled = true;
 				hostPrepareStackSimple = true;
@@ -918,7 +917,9 @@ export class VirtualEventTarget {
 			return this.url;
 		}
 		if (this instanceof VirtualNode && this._ownerDocument) {
-			return this._ownerDocument._stackUrlProvider?.() ?? this._ownerDocument.url;
+			return (
+				this._ownerDocument._stackUrlProvider?.() ?? this._ownerDocument.url
+			);
 		}
 		return 'about:blank';
 	}
@@ -1134,8 +1135,7 @@ export class VirtualEventTarget {
 		const self = resolveEventTarget(this);
 		if (!self) return null;
 		const handlers = self._eventHandlers;
-		const canHaveInlineAttr =
-			self instanceof VirtualElement && self._hasOnAttr;
+		const canHaveInlineAttr = self instanceof VirtualElement && self._hasOnAttr;
 		if (!handlers && !canHaveInlineAttr) return null;
 		const key = normalizeEventKey(type);
 		if (handlers) {
@@ -1164,8 +1164,7 @@ export class VirtualEventTarget {
 		}
 		if (phase === EVENT_PHASE.CAPTURING_PHASE) return false;
 		const handlers = this._eventHandlers;
-		const canHaveInlineAttr =
-			this instanceof VirtualElement && this._hasOnAttr;
+		const canHaveInlineAttr = this instanceof VirtualElement && this._hasOnAttr;
 		if (!handlers && !canHaveInlineAttr) return false;
 		const key = type.toLowerCase();
 		if (handlers?.get(key)) return true;
@@ -1336,17 +1335,12 @@ export class VirtualEventTarget {
 		let cur: VirtualEventTarget | null = self;
 		let tail: VirtualEventTarget = self;
 
-		const nextParentOf = (
-			node: VirtualNode,
-		): VirtualNode | null => {
+		const nextParentOf = (node: VirtualNode): VirtualNode | null => {
 			if (
 				node.nodeType === NODE_TYPE.DOCUMENT_FRAGMENT_NODE &&
 				node instanceof VirtualShadowRoot
 			) {
-				if (
-					!composed &&
-					isShadowRootAncestorOf(node, self as VirtualNode)
-				) {
+				if (!composed && isShadowRootAncestorOf(node, self as VirtualNode)) {
 					return null;
 				}
 				return node.host;
@@ -1427,14 +1421,16 @@ export class VirtualEventTarget {
 		if (!hasListeners) {
 			if (eventType === 'pointerdown' && selfIsNode) {
 				const downDoc =
-					self instanceof VirtualDocument
-						? self
-						: self._ownerDocument;
+					self instanceof VirtualDocument ? self : self._ownerDocument;
 				if (downDoc) {
 					const stack = docAutoPopoverStacks.get(downDoc);
 					docPointerDownPopovers.set(
 						downDoc,
-						stack && stack.length > 0 ? new Set(stack) : EMPTY_POPOVER_SET,
+						!stack || stack.length === 0
+							? EMPTY_POPOVER_SET
+							: stack.length <= 8
+								? stack.slice()
+								: new Set(stack),
 					);
 				}
 			}
@@ -1486,7 +1482,11 @@ export class VirtualEventTarget {
 				const stack = docAutoPopoverStacks.get(downDoc);
 				docPointerDownPopovers.set(
 					downDoc,
-					stack && stack.length > 0 ? new Set(stack) : EMPTY_POPOVER_SET,
+					!stack || stack.length === 0
+						? EMPTY_POPOVER_SET
+						: stack.length <= 8
+							? stack.slice()
+							: new Set(stack),
 				);
 			}
 		}
@@ -1980,14 +1980,12 @@ function isSimpleHtmlTagName(s: string): boolean {
 	if (!((c0 >= 97 && c0 <= 122) || (c0 >= 65 && c0 <= 90))) return false;
 	for (let i = 1; i < len; i++) {
 		const c = s.charCodeAt(i);
-		if (
-			!(
-				(c >= 97 && c <= 122) ||
-				(c >= 65 && c <= 90) ||
-				(c >= 48 && c <= 57) ||
-				c === 45
-			)
-		) {
+		if (!(
+			(c >= 97 && c <= 122) ||
+			(c >= 65 && c <= 90) ||
+			(c >= 48 && c <= 57) ||
+			c === 45
+		)) {
 			return false;
 		}
 	}
@@ -1998,7 +1996,12 @@ function validateAndExtractQName(
 	method: string,
 	namespaceURI: string | null | undefined,
 	qualifiedName: string,
-): { ns: string | null; prefix: string | null; localName: string; qname: string } {
+): {
+	ns: string | null;
+	prefix: string | null;
+	localName: string;
+	qname: string;
+} {
 	const qname = String(qualifiedName);
 	if (!qname || !XML_NAME_RE.test(qname)) {
 		throw createDOMException(
@@ -2151,10 +2154,8 @@ function hitTestSubtreeElements(
 
 const docAutoPopoverStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
 const EMPTY_POPOVER_SET = new Set<VirtualElement>();
-const docPointerDownPopovers = new WeakMap<
-	VirtualDocument,
-	Set<VirtualElement>
->();
+type PopoverSnapshot = Set<VirtualElement> | VirtualElement[];
+const docPointerDownPopovers = new WeakMap<VirtualDocument, PopoverSnapshot>();
 const docModalDialogStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
 const docPopoverHooks = new WeakMap<
 	VirtualDocument,
@@ -2286,14 +2287,17 @@ export function hideAllAutoPopovers(
 	doc: VirtualDocument,
 	keepContaining?: VirtualElement | null,
 	keepAlso?: VirtualElement | null,
-	onlyIn?: Set<VirtualElement> | null,
+	onlyIn?: Set<VirtualElement> | VirtualElement[] | null,
 ): void {
 	const stack = docAutoPopoverStacks.get(doc);
 	if (!stack || stack.length === 0) return;
 	for (let i = stack.length - 1; i >= 0; i--) {
 		const pop = stack[i];
 		if (!pop) continue;
-		if (onlyIn && !onlyIn.has(pop)) {
+		if (
+			onlyIn &&
+			!(Array.isArray(onlyIn) ? onlyIn.includes(pop) : onlyIn.has(pop))
+		) {
 			continue;
 		}
 		if (keepContaining && isShadowIncludingAncestor(pop, keepContaining)) {
@@ -2626,7 +2630,11 @@ function createAttributesProxy(
 			return owner._attrMap.entries();
 		},
 		forEach(
-			cb: (value: string, key: string, map: ReadonlyMap<string, string>) => void,
+			cb: (
+				value: string,
+				key: string,
+				map: ReadonlyMap<string, string>,
+			) => void,
 			thisArg?: unknown,
 		): void {
 			owner._attrMap.forEach(cb, thisArg);
@@ -2985,9 +2993,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		ignoredChild: VirtualNode | null = null,
 	): void {
 		const fastDoc = this._ownerDocument;
-		if (
-			!(fastDoc !== null && fastDoc === child._ownerDocument)
-		) {
+		if (!(fastDoc !== null && fastDoc === child._ownerDocument)) {
 			const myDoc = this._getOwningDocument();
 			const childDoc = getOwningDocumentSafe(child);
 			if (myDoc && childDoc && myDoc !== childDoc) {
@@ -3607,8 +3613,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			return;
 		}
 		const wasConnected = this.isConnected;
-		const pendingParent =
-			!wasConnected && doc._isPendingRemovedFromHost(this);
+		const pendingParent = !wasConnected && doc._isPendingRemovedFromHost(this);
 		const emitLive = doc._hasLiveMutationSink();
 		let hasElement = false;
 		for (let i = len - 1; i >= 0; i--) {
@@ -3738,7 +3743,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 					break;
 				}
 				if (item.firstChild !== null) {
-					for (let cur: VirtualNode | null = this._parentNode; cur; cur = cur._parentNode) {
+					for (
+						let cur: VirtualNode | null = this._parentNode;
+						cur;
+						cur = cur._parentNode
+					) {
 						if (cur === item) {
 							canDirect = false;
 							break;
@@ -4036,7 +4045,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 }
 
-function charDataSubstring(data: string, offset: number, count: number): string {
+function charDataSubstring(
+	data: string,
+	offset: number,
+	count: number,
+): string {
 	const off = offset >>> 0;
 	const cnt = count >>> 0;
 	if (off > data.length) {
@@ -5834,13 +5847,15 @@ function parseCssLengthPx(
 	while (start < end) {
 		const c = raw.charCodeAt(start);
 		if (c === 32 || (c >= 9 && c <= 13)) start++;
-		else if (c >= 128) return parseCssLengthPx(raw.trim().toLowerCase(), nonNegative);
+		else if (c >= 128)
+			return parseCssLengthPx(raw.trim().toLowerCase(), nonNegative);
 		else break;
 	}
 	while (end > start) {
 		const c = raw.charCodeAt(end - 1);
 		if (c === 32 || (c >= 9 && c <= 13)) end--;
-		else if (c >= 128) return parseCssLengthPx(raw.trim().toLowerCase(), nonNegative);
+		else if (c >= 128)
+			return parseCssLengthPx(raw.trim().toLowerCase(), nonNegative);
 		else break;
 	}
 	if (start >= end) return undefined;
@@ -6993,7 +7008,11 @@ export function isElementUnfocusable(el: VirtualElement): boolean {
 	const tag = el.localName;
 	if (tag === 'input') {
 		const t = el.getAttribute('type');
-		if (t && t.length === 6 && (t === 'hidden' || t.toLowerCase() === 'hidden')) {
+		if (
+			t &&
+			t.length === 6 &&
+			(t === 'hidden' || t.toLowerCase() === 'hidden')
+		) {
 			return true;
 		}
 	}
@@ -8237,7 +8256,6 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return null;
 	}
 
-
 	getAttributeNS(namespace: string | null, localName: string): string | null {
 		const key = this._findAttrKeyNS(namespace, String(localName));
 		return key === null ? null : (this.attrs?.get(key) ?? null);
@@ -9067,7 +9085,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const nextH = parseCssLengthPx(rawH, true);
 		const nextL = parseCssLengthPx(rawL, false);
 		const nextT = parseCssLengthPx(rawT, false);
-		const nextDisplayNone = rawDisplay !== undefined && isDisplayNone(rawDisplay);
+		const nextDisplayNone =
+			rawDisplay !== undefined && isDisplayNone(rawDisplay);
 		if (nextW !== g.width) g.pendingWidth = true;
 		if (nextH !== g.height) g.pendingHeight = true;
 		if (nextL !== g.left) g.pendingLeft = true;
@@ -11692,8 +11711,7 @@ export class VirtualDocument extends VirtualNode {
 				i++;
 				while (i < hi) {
 					const c2 = raw.charCodeAt(i);
-					if (c2 === 32 || c2 === 9 || c2 === 10 || c2 === 12 || c2 === 13)
-						i++;
+					if (c2 === 32 || c2 === 9 || c2 === 10 || c2 === 12 || c2 === 13) i++;
 					else break;
 				}
 				start = i;
@@ -12575,9 +12593,8 @@ export class VirtualDocument extends VirtualNode {
 		const isEl = node.nodeType === NODE_TYPE.ELEMENT_NODE;
 		if (isEl) {
 			const el = node as VirtualElement;
-			const rawAttrs = (
-				el as unknown as { attrs: Map<string, string> | null }
-			).attrs;
+			const rawAttrs = (el as unknown as { attrs: Map<string, string> | null })
+				.attrs;
 			if (rawAttrs !== null) {
 				const id = rawAttrs.get('id');
 				if (id) this._updateIdIndex(el, id, null);
@@ -13180,9 +13197,8 @@ function getDetachedAttrMatches(
 		}
 		while (stack.length > 0) {
 			const el = stack.pop()!;
-			const rawAttrs = (
-				el as unknown as { attrs: Map<string, string> | null }
-			).attrs;
+			const rawAttrs = (el as unknown as { attrs: Map<string, string> | null })
+				.attrs;
 			if (rawAttrs !== null) {
 				const cur = rawAttrs.get(attrName);
 				if (cur !== undefined && (attrVal === null || cur === attrVal)) {
@@ -13259,7 +13275,8 @@ function querySelectorIn(
 	const isXmlDoc =
 		(root.nodeType === NODE_TYPE.DOCUMENT_NODE
 			? (root as VirtualDocument)
-			: root._ownerDocument)?._isXML === true;
+			: root._ownerDocument
+		)?._isXML === true;
 	const simple = classifySimpleSelector(sel, true);
 	if (simple !== null) {
 		const kind = simple.kind;
@@ -13369,7 +13386,8 @@ function querySelectorIn(
 						(el.localName === val ||
 							(!isXmlDoc &&
 								el.localName.length === val.length &&
-								(el.localName.charCodeAt(0) | 32) === (val.charCodeAt(0) | 32) &&
+								(el.localName.charCodeAt(0) | 32) ===
+									(val.charCodeAt(0) | 32) &&
 								el.localName.toLowerCase() === val)))
 				) {
 					storeDetSingle(el);
@@ -13537,7 +13555,10 @@ function querySelectorIn(
 								).attrs;
 								if (rawAttrs !== null) {
 									const cur = rawAttrs.get(attrName);
-									if (cur !== undefined && (attrVal === null || cur === attrVal)) {
+									if (
+										cur !== undefined &&
+										(attrVal === null || cur === attrVal)
+									) {
 										out.push(el);
 									}
 								}
@@ -13631,7 +13652,10 @@ function querySelectorIn(
 						const attrCached = root._attrQueryCache.get(attrKey);
 						if (attrCached !== undefined) {
 							if (attrCached.length === 0) return null;
-							if (candidates === null || attrCached.length < candidates.length) {
+							if (
+								candidates === null ||
+								attrCached.length < candidates.length
+							) {
 								candidates = attrCached;
 								if (candidates.length === 1) break;
 							}
@@ -13917,7 +13941,8 @@ function querySelectorAllIn(
 	const isXmlDoc =
 		(root.nodeType === NODE_TYPE.DOCUMENT_NODE
 			? (root as VirtualDocument)
-			: root._ownerDocument)?._isXML === true;
+			: root._ownerDocument
+		)?._isXML === true;
 	const simple = classifySimpleSelector(sel, true);
 	if (simple !== null) {
 		const kind = simple.kind;
@@ -13959,7 +13984,9 @@ function querySelectorAllIn(
 		const kids = root._childNodes;
 		if (kids.length === 0) return [];
 		const detIdDoc =
-			kind === 1 && root.nodeType !== NODE_TYPE.DOCUMENT_NODE && sel.length <= 256
+			kind === 1 &&
+			root.nodeType !== NODE_TYPE.DOCUMENT_NODE &&
+			sel.length <= 256
 				? root._ownerDocument
 				: null;
 		const detIdVer =
@@ -14222,7 +14249,10 @@ function querySelectorAllIn(
 								).attrs;
 								if (rawAttrs !== null) {
 									const cur = rawAttrs.get(attrName);
-									if (cur !== undefined && (attrVal === null || cur === attrVal)) {
+									if (
+										cur !== undefined &&
+										(attrVal === null || cur === attrVal)
+									) {
 										out.push(el);
 									}
 								}
@@ -14391,8 +14421,7 @@ function querySelectorAllIn(
 					out.length = 0;
 				}
 				let seedTagClasses:
-					| { name: string; key: string; list: VirtualElement[] }[]
-					| null = null;
+					{ name: string; key: string; list: VirtualElement[] }[] | null = null;
 				if (
 					tagCached !== undefined &&
 					candidates === tagCached &&
@@ -14552,9 +14581,10 @@ function createLiveElementsCollection(
 	collect: () => VirtualElement[],
 	versionOf: (doc: VirtualDocument) => number = (d) => d._layoutMutationVersion,
 ): VirtualElement[] {
-	const doc = root.nodeType === NODE_TYPE.DOCUMENT_NODE
-		? (root as VirtualDocument)
-		: root._ownerDocument;
+	const doc =
+		root.nodeType === NODE_TYPE.DOCUMENT_NODE
+			? (root as VirtualDocument)
+			: root._ownerDocument;
 	let cachedVersion = -1;
 	let cachedList: VirtualElement[] = [];
 	const sync = (): VirtualElement[] => {
@@ -14571,9 +14601,7 @@ function createLiveElementsCollection(
 	return new Proxy([] as VirtualElement[], {
 		get(_target, prop, receiver) {
 			const list =
-				doc !== null && versionOf(doc) === cachedVersion
-					? cachedList
-					: sync();
+				doc !== null && versionOf(doc) === cachedVersion ? cachedList : sync();
 			if (prop === 'length') return list.length;
 			if (typeof prop === 'string') {
 				const c0 = prop.charCodeAt(0);
@@ -14609,7 +14637,9 @@ function createLiveElementsCollection(
 				return () => list[Symbol.iterator]();
 			}
 			const val = Reflect.get(list, prop, list);
-			return typeof val === 'function' ? val.bind(list) : val ?? Reflect.get(_target, prop, receiver);
+			return typeof val === 'function'
+				? val.bind(list)
+				: (val ?? Reflect.get(_target, prop, receiver));
 		},
 		has(_target, prop) {
 			return Reflect.has(sync(), prop);
@@ -14761,7 +14791,10 @@ function getElementsByClassNameIn(
 			const cached = (root as VirtualDocument)._classQueryCache.get(cacheKey);
 			if (cached !== undefined) return noCopy ? cached : cached.slice();
 		}
-		if (required !== null && (root as VirtualDocument)._classQueryCache.size > 0) {
+		if (
+			required !== null &&
+			(root as VirtualDocument)._classQueryCache.size > 0
+		) {
 			const cache = (root as VirtualDocument)._classQueryCache;
 			let bestList: VirtualElement[] | null = null;
 			let bestIdx = -1;
@@ -15584,7 +15617,6 @@ function decodeEntities(text: string, isAttr = false): string {
 	return lastCopy < len ? out + text.slice(lastCopy) : out;
 }
 
-
 function escapeText(text: string): string {
 	if (
 		!text.includes('&') &&
@@ -15874,107 +15906,107 @@ export function parseHTMLFragment(
 const ADJUST_SVG_TAGS: Readonly<Record<string, string>> = Object.assign(
 	Object.create(null) as Record<string, string>,
 	{
-	altglyph: 'altGlyph',
-	altglyphdef: 'altGlyphDef',
-	altglyphitem: 'altGlyphItem',
-	animatecolor: 'animateColor',
-	animatemotion: 'animateMotion',
-	animatetransform: 'animateTransform',
-	clippath: 'clipPath',
-	feblend: 'feBlend',
-	fecolormatrix: 'feColorMatrix',
-	fecomponenttransfer: 'feComponentTransfer',
-	fecomposite: 'feComposite',
-	feconvolvematrix: 'feConvolveMatrix',
-	fediffuselighting: 'feDiffuseLighting',
-	fedisplacementmap: 'feDisplacementMap',
-	fedistantlight: 'feDistantLight',
-	fedropshadow: 'feDropShadow',
-	feflood: 'feFlood',
-	fefunca: 'feFuncA',
-	fefuncb: 'feFuncB',
-	fefuncg: 'feFuncG',
-	fefuncr: 'feFuncR',
-	fegaussianblur: 'feGaussianBlur',
-	feimage: 'feImage',
-	femerge: 'feMerge',
-	femergenode: 'feMergeNode',
-	femorphology: 'feMorphology',
-	feoffset: 'feOffset',
-	fepointlight: 'fePointLight',
-	fespecularlighting: 'feSpecularLighting',
-	fespotlight: 'feSpotLight',
-	fetile: 'feTile',
-	feturbulence: 'feTurbulence',
-	foreignobject: 'foreignObject',
-	glyphref: 'glyphRef',
-	lineargradient: 'linearGradient',
-	radialgradient: 'radialGradient',
-	textpath: 'textPath',
+		altglyph: 'altGlyph',
+		altglyphdef: 'altGlyphDef',
+		altglyphitem: 'altGlyphItem',
+		animatecolor: 'animateColor',
+		animatemotion: 'animateMotion',
+		animatetransform: 'animateTransform',
+		clippath: 'clipPath',
+		feblend: 'feBlend',
+		fecolormatrix: 'feColorMatrix',
+		fecomponenttransfer: 'feComponentTransfer',
+		fecomposite: 'feComposite',
+		feconvolvematrix: 'feConvolveMatrix',
+		fediffuselighting: 'feDiffuseLighting',
+		fedisplacementmap: 'feDisplacementMap',
+		fedistantlight: 'feDistantLight',
+		fedropshadow: 'feDropShadow',
+		feflood: 'feFlood',
+		fefunca: 'feFuncA',
+		fefuncb: 'feFuncB',
+		fefuncg: 'feFuncG',
+		fefuncr: 'feFuncR',
+		fegaussianblur: 'feGaussianBlur',
+		feimage: 'feImage',
+		femerge: 'feMerge',
+		femergenode: 'feMergeNode',
+		femorphology: 'feMorphology',
+		feoffset: 'feOffset',
+		fepointlight: 'fePointLight',
+		fespecularlighting: 'feSpecularLighting',
+		fespotlight: 'feSpotLight',
+		fetile: 'feTile',
+		feturbulence: 'feTurbulence',
+		foreignobject: 'foreignObject',
+		glyphref: 'glyphRef',
+		lineargradient: 'linearGradient',
+		radialgradient: 'radialGradient',
+		textpath: 'textPath',
 	},
 );
 
 const ADJUST_SVG_ATTRS: Readonly<Record<string, string>> = Object.assign(
 	Object.create(null) as Record<string, string>,
 	{
-	attributename: 'attributeName',
-	attributetype: 'attributeType',
-	basefrequency: 'baseFrequency',
-	baseprofile: 'baseProfile',
-	calcmode: 'calcMode',
-	clippathunits: 'clipPathUnits',
-	diffuseconstant: 'diffuseConstant',
-	edgemode: 'edgeMode',
-	filterunits: 'filterUnits',
-	glyphref: 'glyphRef',
-	gradienttransform: 'gradientTransform',
-	gradientunits: 'gradientUnits',
-	kernelmatrix: 'kernelMatrix',
-	kernelunitlength: 'kernelUnitLength',
-	keypoints: 'keyPoints',
-	keysplines: 'keySplines',
-	keytimes: 'keyTimes',
-	lengthadjust: 'lengthAdjust',
-	limitingconeangle: 'limitingConeAngle',
-	markerheight: 'markerHeight',
-	markerunits: 'markerUnits',
-	markerwidth: 'markerWidth',
-	maskcontentunits: 'maskContentUnits',
-	maskunits: 'maskUnits',
-	numoctaves: 'numOctaves',
-	pathlength: 'pathLength',
-	patterncontentunits: 'patternContentUnits',
-	patterntransform: 'patternTransform',
-	patternunits: 'patternUnits',
-	pointsatx: 'pointsAtX',
-	pointsaty: 'pointsAtY',
-	pointsatz: 'pointsAtZ',
-	preservealpha: 'preserveAlpha',
-	preserveaspectratio: 'preserveAspectRatio',
-	primitiveunits: 'primitiveUnits',
-	refx: 'refX',
-	refy: 'refY',
-	repeatcount: 'repeatCount',
-	repeatdur: 'repeatDur',
-	requiredextensions: 'requiredExtensions',
-	requiredfeatures: 'requiredFeatures',
-	specularconstant: 'specularConstant',
-	specularexponent: 'specularExponent',
-	spreadmethod: 'spreadMethod',
-	startoffset: 'startOffset',
-	stddeviation: 'stdDeviation',
-	stitchtiles: 'stitchTiles',
-	surfacescale: 'surfaceScale',
-	systemlanguage: 'systemLanguage',
-	tablevalues: 'tableValues',
-	targetx: 'targetX',
-	targety: 'targetY',
-	textlength: 'textLength',
-	viewbox: 'viewBox',
-	viewtarget: 'viewTarget',
-	xchannelselector: 'xChannelSelector',
-	ychannelselector: 'yChannelSelector',
-	zoomandpan: 'zoomAndPan',
+		attributename: 'attributeName',
+		attributetype: 'attributeType',
+		basefrequency: 'baseFrequency',
+		baseprofile: 'baseProfile',
+		calcmode: 'calcMode',
+		clippathunits: 'clipPathUnits',
+		diffuseconstant: 'diffuseConstant',
+		edgemode: 'edgeMode',
+		filterunits: 'filterUnits',
+		glyphref: 'glyphRef',
+		gradienttransform: 'gradientTransform',
+		gradientunits: 'gradientUnits',
+		kernelmatrix: 'kernelMatrix',
+		kernelunitlength: 'kernelUnitLength',
+		keypoints: 'keyPoints',
+		keysplines: 'keySplines',
+		keytimes: 'keyTimes',
+		lengthadjust: 'lengthAdjust',
+		limitingconeangle: 'limitingConeAngle',
+		markerheight: 'markerHeight',
+		markerunits: 'markerUnits',
+		markerwidth: 'markerWidth',
+		maskcontentunits: 'maskContentUnits',
+		maskunits: 'maskUnits',
+		numoctaves: 'numOctaves',
+		pathlength: 'pathLength',
+		patterncontentunits: 'patternContentUnits',
+		patterntransform: 'patternTransform',
+		patternunits: 'patternUnits',
+		pointsatx: 'pointsAtX',
+		pointsaty: 'pointsAtY',
+		pointsatz: 'pointsAtZ',
+		preservealpha: 'preserveAlpha',
+		preserveaspectratio: 'preserveAspectRatio',
+		primitiveunits: 'primitiveUnits',
+		refx: 'refX',
+		refy: 'refY',
+		repeatcount: 'repeatCount',
+		repeatdur: 'repeatDur',
+		requiredextensions: 'requiredExtensions',
+		requiredfeatures: 'requiredFeatures',
+		specularconstant: 'specularConstant',
+		specularexponent: 'specularExponent',
+		spreadmethod: 'spreadMethod',
+		startoffset: 'startOffset',
+		stddeviation: 'stdDeviation',
+		stitchtiles: 'stitchTiles',
+		surfacescale: 'surfaceScale',
+		systemlanguage: 'systemLanguage',
+		tablevalues: 'tableValues',
+		targetx: 'targetX',
+		targety: 'targetY',
+		textlength: 'textLength',
+		viewbox: 'viewBox',
+		viewtarget: 'viewTarget',
+		xchannelselector: 'xChannelSelector',
+		ychannelselector: 'yChannelSelector',
+		zoomandpan: 'zoomAndPan',
 	},
 );
 
@@ -16384,7 +16416,10 @@ function applyImplicitOpenRules(
 			changed = true;
 			continue;
 		}
-		if (topTag === 'option' && (tagName === 'option' || tagName === 'optgroup')) {
+		if (
+			topTag === 'option' &&
+			(tagName === 'option' || tagName === 'optgroup')
+		) {
 			stack.pop();
 			changed = true;
 			continue;
@@ -16795,9 +16830,7 @@ function parseHTMLInto(
 				tagName === 'svg' ||
 				(current.nodeType === 1
 					? (current as VirtualElement).namespaceURI === SVG_NS &&
-						!isSvgHtmlIntegrationPoint(
-							(current as VirtualElement).localName,
-						)
+						!isSvgHtmlIntegrationPoint((current as VirtualElement).localName)
 					: current === container && contextNamespace === SVG_NS);
 			const inMathMl =
 				!inSvg &&
@@ -16949,8 +16982,7 @@ function parseHTMLInto(
 							delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
 							clonable: el.hasAttribute('shadowrootclonable'),
 							serializable: el.hasAttribute('shadowrootserializable'),
-							slotAssignment:
-								rawSlotAssign === 'manual' ? 'manual' : 'named',
+							slotAssignment: rawSlotAssign === 'manual' ? 'manual' : 'named',
 							_declarative: true,
 						});
 					} catch {
@@ -17005,10 +17037,7 @@ function parseHTMLInto(
 					nextCurrent.content
 						? nextCurrent.content
 						: nextCurrent;
-				if (
-					templateDepth === 0 &&
-					nextTarget._ownerDocument === elDoc
-				) {
+				if (templateDepth === 0 && nextTarget._ownerDocument === elDoc) {
 					nextTarget._appendParsedChild(el, elDoc);
 				} else {
 					nextTarget.appendChild(el);

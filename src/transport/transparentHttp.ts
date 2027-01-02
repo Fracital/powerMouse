@@ -92,8 +92,8 @@ export interface TransparentHttpOptions {
 /** Normalize a hostname or pattern: trim, strip brackets/trailing dots, lowercase. */
 function normalizeHost(raw: string): string {
 	let s = raw.trim().toLowerCase();
-	if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
 	while (s.endsWith('.')) s = s.slice(0, -1);
+	if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
 	return s;
 }
 
