@@ -1806,8 +1806,10 @@ function supportsPropertyValue(property: string, value: string): boolean {
 	}
 
 	let lowerVal = val.toLowerCase();
-	if (lowerVal.indexOf('!important') !== -1) {
-		let e = lowerVal.length;
+	const vLen = lowerVal.length;
+	const vLast = vLen >= 10 ? lowerVal.charCodeAt(vLen - 1) : 0;
+	if (vLen >= 10 && (vLast === 116 || vLast <= 32)) {
+		let e = vLen;
 		while (e > 0) {
 			const c = lowerVal.charCodeAt(e - 1);
 			if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11) {

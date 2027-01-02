@@ -3958,17 +3958,30 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 	}
 
 	get enctype(): string {
-		const raw = (
-			this.getAttribute('enctype') ?? 'application/x-www-form-urlencoded'
-		).toLowerCase();
-		if (
-			raw === 'multipart/form-data' ||
-			raw === 'text/plain' ||
-			raw === 'application/x-www-form-urlencoded'
-		) {
-			return raw;
+		const attr = this.getAttribute('enctype');
+		if (!attr) return 'application/x-www-form-urlencoded';
+		switch (attr.length) {
+			case 19:
+				if (
+					attr === 'multipart/form-data' ||
+					((attr.charCodeAt(0) | 32) === 109 &&
+						attr.toLowerCase() === 'multipart/form-data')
+				) {
+					return 'multipart/form-data';
+				}
+				return 'application/x-www-form-urlencoded';
+			case 10:
+				if (
+					attr === 'text/plain' ||
+					((attr.charCodeAt(0) | 32) === 116 &&
+						attr.toLowerCase() === 'text/plain')
+				) {
+					return 'text/plain';
+				}
+				return 'application/x-www-form-urlencoded';
+			default:
+				return 'application/x-www-form-urlencoded';
 		}
-		return 'application/x-www-form-urlencoded';
 	}
 
 	set enctype(value: string) {
@@ -4104,14 +4117,12 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 	private _closeAncestorDialogForMethodDialog(
 		submitter?: VirtualHTMLElement | null,
 	): boolean {
-		const effMethod = (
+		const raw =
 			submitter?.getAttribute('formmethod') ||
 			this.getAttribute('method') ||
-			''
-		)
-			.trim()
-			.toLowerCase();
-		if (effMethod !== 'dialog') return false;
+			'';
+		if (!raw || raw.length < 6) return false;
+		if (raw !== 'dialog' && raw.trim().toLowerCase() !== 'dialog') return false;
 		let cur: VirtualElement | null = this.parentElement;
 		while (cur) {
 			if (cur.localName === 'dialog') {
@@ -7138,13 +7149,22 @@ export class VirtualHTMLTableCellElement extends VirtualHTMLElement {
 	}
 
 	get scope(): string {
-		const raw = (this.getAttribute('scope') ?? '').toLowerCase();
-		return raw === 'row' ||
-			raw === 'col' ||
-			raw === 'rowgroup' ||
-			raw === 'colgroup'
-			? raw
-			: '';
+		const attr = this.getAttribute('scope');
+		if (!attr) return '';
+		switch (attr.length) {
+			case 3: {
+				if (attr === 'row' || attr === 'col') return attr;
+				const low = attr.toLowerCase();
+				return low === 'row' || low === 'col' ? low : '';
+			}
+			case 8: {
+				if (attr === 'rowgroup' || attr === 'colgroup') return attr;
+				const low = attr.toLowerCase();
+				return low === 'rowgroup' || low === 'colgroup' ? low : '';
+			}
+			default:
+				return '';
+		}
 	}
 
 	set scope(value: string) {
