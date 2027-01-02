@@ -406,16 +406,28 @@ const callPageHTML = (
 			let jsonText, prettyText;
 			const semi = type.indexOf(';');
 			const head = semi < 0 ? type : type.slice(0, semi);
-			const mime =
-				head === 'text/html' ||
-				head === 'text/plain' ||
-				head === 'application/json' ||
-				head === 'application/pdf' ||
-				head === 'text/css' ||
-				head === 'text/javascript' ||
-				head === 'application/javascript'
-					? head
-					: head.trim().toLowerCase();
+			let mime: string;
+			switch (head) {
+				case 'text/html':
+				case 'text/plain':
+				case 'application/json':
+				case 'application/pdf':
+				case 'text/css':
+				case 'text/javascript':
+				case 'application/javascript':
+				case 'image/png':
+				case 'image/jpeg':
+				case 'image/webp':
+				case 'image/svg+xml':
+				case 'font/woff2':
+				case 'application/xml':
+				case 'text/xml':
+					mime = head;
+					break;
+				default:
+					mime = head.trim().toLowerCase();
+					break;
+			}
 			const media =
 				mime.startsWith('image/') ||
 				mime.startsWith('audio/') ||

@@ -321,3 +321,42 @@ export function fastHttpStripHash(url: string): string | null {
 	}
 	return hash === -1 ? url : url.slice(0, hash);
 }
+
+/** Fast pathname slice for canonical http/https URLs without dot segments or escapes. */
+export function fastPathnameOf(url: string): string | null {
+	let start: number;
+	if (url.startsWith('https://')) start = 8;
+	else if (url.startsWith('http://')) start = 7;
+	else return null;
+	const len = url.length;
+	let i = start;
+	for (; i < len; i++) {
+		const c = url.charCodeAt(i);
+		if (c === 47) break;
+		if (c === 63 || c === 35) return '/';
+		if (c === 92 || c <= 32 || c >= 127) return null;
+	}
+	if (i === start) return null;
+	if (i === len) return '/';
+	let end = i;
+	for (; end < len; end++) {
+		const c = url.charCodeAt(end);
+		if (c === 63 || c === 35) break;
+		if (
+			c <= 32 ||
+			c >= 127 ||
+			c === 34 ||
+			c === 37 ||
+			c === 60 ||
+			c === 62 ||
+			c === 92 ||
+			c === 96 ||
+			c === 123 ||
+			c === 125
+		)
+			return null;
+	}
+	const path = url.slice(i, end);
+	if (path.includes('/.')) return null;
+	return path;
+}

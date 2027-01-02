@@ -540,12 +540,66 @@ export function metaHints(markup: string): {
 		if (!HINT_META_RE.test(tag)) continue;
 		const rawEquiv = metaAttr(tag, 'http-equiv');
 		if (rawEquiv === null || rawEquiv.length < 9) continue;
-		const equiv =
-			rawEquiv === 'accept-ch' || rawEquiv === 'Accept-CH'
-				? 'accept-ch'
-				: rawEquiv === 'delegate-ch' || rawEquiv === 'Delegate-CH'
-					? 'delegate-ch'
-					: rawEquiv.trim().toLowerCase();
+		let equiv: string;
+		if (rawEquiv === 'accept-ch' || rawEquiv === 'Accept-CH') {
+			equiv = 'accept-ch';
+		} else if (rawEquiv === 'delegate-ch' || rawEquiv === 'Delegate-CH') {
+			equiv = 'delegate-ch';
+		} else {
+			let s = 0;
+			let e = rawEquiv.length;
+			while (
+				s < e &&
+				(rawEquiv.charCodeAt(s) === 32 ||
+					(rawEquiv.charCodeAt(s) >= 9 && rawEquiv.charCodeAt(s) <= 13))
+			)
+				s++;
+			while (
+				e > s &&
+				(rawEquiv.charCodeAt(e - 1) === 32 ||
+					(rawEquiv.charCodeAt(e - 1) >= 9 && rawEquiv.charCodeAt(e - 1) <= 13))
+			)
+				e--;
+			if (
+				(s < rawEquiv.length && rawEquiv.charCodeAt(s) > 127) ||
+				(e > 0 && rawEquiv.charCodeAt(e - 1) > 127)
+			) {
+				equiv = rawEquiv.trim().toLowerCase();
+			} else {
+				const span = e - s;
+				if (
+					span === 9 &&
+					(rawEquiv.charCodeAt(s) | 32) === 97 &&
+					(rawEquiv.charCodeAt(s + 1) | 32) === 99 &&
+					(rawEquiv.charCodeAt(s + 2) | 32) === 99 &&
+					(rawEquiv.charCodeAt(s + 3) | 32) === 101 &&
+					(rawEquiv.charCodeAt(s + 4) | 32) === 112 &&
+					(rawEquiv.charCodeAt(s + 5) | 32) === 116 &&
+					rawEquiv.charCodeAt(s + 6) === 45 &&
+					(rawEquiv.charCodeAt(s + 7) | 32) === 99 &&
+					(rawEquiv.charCodeAt(s + 8) | 32) === 104
+				) {
+					equiv = 'accept-ch';
+				} else if (
+					span === 11 &&
+					(rawEquiv.charCodeAt(s) | 32) === 100 &&
+					(rawEquiv.charCodeAt(s + 1) | 32) === 101 &&
+					(rawEquiv.charCodeAt(s + 2) | 32) === 108 &&
+					(rawEquiv.charCodeAt(s + 3) | 32) === 101 &&
+					(rawEquiv.charCodeAt(s + 4) | 32) === 103 &&
+					(rawEquiv.charCodeAt(s + 5) | 32) === 97 &&
+					(rawEquiv.charCodeAt(s + 6) | 32) === 116 &&
+					(rawEquiv.charCodeAt(s + 7) | 32) === 101 &&
+					rawEquiv.charCodeAt(s + 8) === 45 &&
+					(rawEquiv.charCodeAt(s + 9) | 32) === 99 &&
+					(rawEquiv.charCodeAt(s + 10) | 32) === 104
+				) {
+					equiv = 'delegate-ch';
+				} else {
+					continue;
+				}
+			}
+		}
 		if (equiv !== 'accept-ch' && equiv !== 'delegate-ch') continue;
 		const content = metaAttr(tag, 'content');
 		if (content === null) continue;
