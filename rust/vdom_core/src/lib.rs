@@ -49353,6 +49353,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave7000_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x7000_7000;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><aside><nav><menu><li>w7000</li></menu></nav></aside></main>",
+			"<div data-e=\"&#xDF28;&#xDF05;&#xDFFF;&#x110305;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{010f}\u{261f}\u{1f34e}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s7000\"></slot></template><dialog open><p>00</p></dialog>",
+			"<svg><defs><clipPath id=\"c7000\"/></defs><foreignObject><math><mi>x</mi></math></foreignObject></svg>",
+			"<script>const p=\"</script><style></style>\";</script><style>menu{content:\"</style>\"}</style>",
+			"<textarea><kbd>raw7000</kbd></textarea><title>t7000</title><noframes><img alt=\"n7000\"></noframes>",
+			"<input value=\"open&#x3b",
+			"</menu",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
