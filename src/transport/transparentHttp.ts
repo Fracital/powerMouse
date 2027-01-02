@@ -54,14 +54,13 @@ const HANDSHAKE_TIMEOUT_MS = 10000;
 const UNSUPPORTED_RETRY_MS = 60000;
 const REFUSED_HOST_TTL_MS = 60000;
 
-const HOP_BY_HOP = new Set([
-	'connection',
-	'keep-alive',
-	'proxy-connection',
-	'transfer-encoding',
-	'upgrade',
-	'te',
-]);
+const isHopByHop = (lower: string): boolean =>
+	lower === 'connection' ||
+	lower === 'keep-alive' ||
+	lower === 'proxy-connection' ||
+	lower === 'transfer-encoding' ||
+	lower === 'upgrade' ||
+	lower === 'te';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -646,7 +645,7 @@ function buildTransparentHeaders(
 		if (
 			lower === NETWORK_PARTITION ||
 			lower === REQUEST_QUEUE ||
-			HOP_BY_HOP.has(lower)
+			isHopByHop(lower)
 		) {
 			continue;
 		}

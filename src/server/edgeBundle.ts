@@ -339,6 +339,7 @@ export function normalizeCacheUrl(
 			}
 		}
 	}
+	if (!raw || raw.indexOf(':') === -1) return null;
 	try {
 		const parsed = new URL(raw);
 		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
@@ -400,9 +401,13 @@ export async function applyBundledEntrySetCookies(
 		return rest;
 	}
 
+	const finalUrl = entry.finalUrl;
+	if (!finalUrl || finalUrl.indexOf(':') === -1) {
+		return rest;
+	}
 	let entryUrl: URL;
 	try {
-		entryUrl = new URL(entry.finalUrl);
+		entryUrl = new URL(finalUrl);
 	} catch {
 		return rest;
 	}
