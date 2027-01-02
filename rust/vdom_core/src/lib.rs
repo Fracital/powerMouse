@@ -21688,6 +21688,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4016_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4016_4016;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<details open><summary>s4016</summary><template shadowrootmode=\"closed\" shadowrootclonable><slot name=\"n4016\"></slot></template></details>",
+			"<abbr data-m4016=\"&#xD83D;&#xDC7D;&#xE400;&amp;&lt;&gt;&quot;&apos;\" data-n4016=\"\u{0420}\u{29b0}\u{1f30a}\"></abbr>",
+			"<dialog open><menu><li><button formaction=\"//f4016.example\" formmethod=\"dialog\">ok</button></li></menu></dialog>",
+			"<svg><clipPath id=\"cp4016\"><rect x=\"0\" y=\"0\" width=\"16\" height=\"16\" rx=\"4\"/></clipPath></svg>",
+			"<script>const r4016=\"</script><plaintext></plaintext>\";</script><style>dialog{content:\"</style>\"}</style>",
+			"<textarea><b>raw4016</b></textarea><title>t4016</title><iframe srcdoc=\"<em>s4016</em>\"></iframe>",
+			"<dialog data-x=\"open&#x4016",
+			"</details",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
