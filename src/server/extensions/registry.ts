@@ -2970,16 +2970,24 @@ export class ExtensionRegistry {
 	async scripting(id: string, call: string, args: unknown[]): Promise<unknown> {
 		await this.ready();
 		const loaded = this.#found(id);
-		const pick = (filter?: { ids?: string[] }) => (entry: ScriptEntry) =>
-			!filter?.ids || filter.ids.includes(String(entry.id));
+		const pick = (filter?: { ids?: string[] }) => {
+			const ids = filter?.ids;
+			if (!ids) return () => true;
+			if (ids.length >= 8) {
+				const idSet = new Set(ids);
+				return (entry: ScriptEntry) => idSet.has(String(entry.id));
+			}
+			return (entry: ScriptEntry) => ids.includes(String(entry.id));
+		};
 		const changed = async () => {
-			await extensionState.put(
-				id,
-				'scripts',
-				loaded.registered
-					.filter((entry) => entry.persistAcrossSessions !== false)
-					.map(registrationOf),
-			);
+			const persisted: ReturnType<typeof registrationOf>[] = [];
+			for (let i = 0; i < loaded.registered.length; i++) {
+				const entry = loaded.registered[i];
+				if (entry.persistAcrossSessions !== false) {
+					persisted.push(registrationOf(entry));
+				}
+			}
+			await extensionState.put(id, 'scripts', persisted);
 			// the shells name each entry's route by the generation
 			loaded.record = {
 				...loaded.record,
@@ -3002,16 +3010,21 @@ export class ExtensionRegistry {
 				await changed();
 				return undefined;
 			}
-			case 'getRegisteredContentScripts':
-				return loaded.registered
-					.filter(pick(args[0] as never))
-					.map(registrationOf);
-			case 'unregisterContentScripts':
-				loaded.registered = loaded.registered.filter(
-					(entry) => !pick(args[0] as never)(entry),
-				);
+			case 'getRegisteredContentScripts': {
+				const match = pick(args[0] as never);
+				const out: ReturnType<typeof registrationOf>[] = [];
+				for (let i = 0; i < loaded.registered.length; i++) {
+					const entry = loaded.registered[i];
+					if (match(entry)) out.push(registrationOf(entry));
+				}
+				return out;
+			}
+			case 'unregisterContentScripts': {
+				const match = pick(args[0] as never);
+				loaded.registered = loaded.registered.filter((entry) => !match(entry));
 				await changed();
 				return undefined;
+			}
 			case 'updateContentScripts':
 				for (const script of (args[0] as Record<string, unknown>[]) ?? []) {
 					const index = loaded.registered.findIndex(
@@ -3045,8 +3058,15 @@ export class ExtensionRegistry {
 	): Promise<unknown> {
 		await this.ready();
 		const loaded = this.#found(id);
-		const pick = (filter?: { ids?: string[] }) => (entry: ScriptEntry) =>
-			!filter?.ids || filter.ids.includes(String(entry.id));
+		const pick = (filter?: { ids?: string[] }) => {
+			const ids = filter?.ids;
+			if (!ids) return () => true;
+			if (ids.length >= 8) {
+				const idSet = new Set(ids);
+				return (entry: ScriptEntry) => idSet.has(String(entry.id));
+			}
+			return (entry: ScriptEntry) => ids.includes(String(entry.id));
+		};
 		const changed = async () => {
 			await extensionState.put(
 				id,
@@ -3074,16 +3094,23 @@ export class ExtensionRegistry {
 				await changed();
 				return undefined;
 			}
-			case 'getScripts':
-				return loaded.userScripts
-					.filter(pick(args[0] as never))
-					.map(userScriptOf);
-			case 'unregister':
+			case 'getScripts': {
+				const match = pick(args[0] as never);
+				const out: ReturnType<typeof userScriptOf>[] = [];
+				for (let i = 0; i < loaded.userScripts.length; i++) {
+					const entry = loaded.userScripts[i];
+					if (match(entry)) out.push(userScriptOf(entry));
+				}
+				return out;
+			}
+			case 'unregister': {
+				const match = pick(args[0] as never);
 				loaded.userScripts = loaded.userScripts.filter(
-					(entry) => !pick(args[0] as never)(entry),
+					(entry) => !match(entry),
 				);
 				await changed();
 				return undefined;
+			}
 			case 'update':
 				for (const script of (args[0] as Record<string, unknown>[]) ?? []) {
 					const index = loaded.userScripts.findIndex(
@@ -3315,37 +3342,43 @@ export class ExtensionRegistry {
 			}
 			case 'getAll': {
 				if (url) permitted(url);
-				const all = (await list(url)).filter((cookie) =>
-					url
-						? true
-						: hostPermitted(
-								loaded.granted,
-								`https://${stripLeadingDot(cookie.domain)}/`,
-							),
-				);
+				const all = await list(url);
 				const filterDomain =
 					details.domain === undefined
 						? undefined
 						: stripLeadingDot(String(details.domain)).toLowerCase();
-				return all.filter((cookie) => {
+				const dotDomain =
+					filterDomain !== undefined ? '.' + filterDomain : undefined;
+				const out: typeof all = [];
+				for (let i = 0; i < all.length; i++) {
+					const cookie = all[i];
+					if (
+						!url &&
+						!hostPermitted(
+							loaded.granted,
+							`https://${stripLeadingDot(cookie.domain)}/`,
+						)
+					) {
+						continue;
+					}
 					if (details.name !== undefined && cookie.name !== details.name)
-						return false;
+						continue;
 					if (filterDomain !== undefined) {
 						const c = stripLeadingDot(cookie.domain).toLowerCase();
-						if (c !== filterDomain && !c.endsWith('.' + filterDomain))
-							return false;
+						if (c !== filterDomain && !c.endsWith(dotDomain!)) continue;
 					}
 					if (details.path !== undefined && cookie.path !== details.path)
-						return false;
+						continue;
 					if (details.secure !== undefined && cookie.secure !== details.secure)
-						return false;
+						continue;
 					if (
 						details.session !== undefined &&
 						cookie.session !== details.session
 					)
-						return false;
-					return true;
-				});
+						continue;
+					out.push(cookie);
+				}
+				return out;
 			}
 			case 'set': {
 				permitted(String(url));

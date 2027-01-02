@@ -58,6 +58,8 @@ import {
 	propertyAttribute,
 } from './MutationObserver';
 
+const EMPTY_HOOKS: readonly HookEntry[] = [];
+
 const attributeTab = new WeakMap<CustomElement, Map<string, string | null>>();
 // the value last applied to each hooked attribute (the routed one), so a
 // hook can tell an attribute it wrote from one the page changed since
@@ -754,14 +756,22 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		}
 		let hooks = byAttribute.get(attribute);
 		if (!hooks) {
-			hooks = this.hooks.filter(
-				(entry) =>
+			let found: HookEntry[] | null = null;
+			const all = this.hooks;
+			for (let i = 0; i < all.length; i++) {
+				const entry = all[i];
+				if (
 					isAttributeHook(entry.hook) &&
 					(entry.hook[0] === '*' || entry.hook[0] === name) &&
 					(typeof entry.hook[1] === 'string'
 						? entry.hook[1] === attribute
-						: entry.hook[1].has(attribute)),
-			);
+						: entry.hook[1].has(attribute))
+				) {
+					if (found === null) found = [entry];
+					else found.push(entry);
+				}
+			}
+			hooks = found ?? EMPTY_HOOKS;
 			byAttribute.set(attribute, hooks);
 		}
 		return hooks;
@@ -827,9 +837,16 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 	#propertyHooks(property: string): readonly HookEntry[] {
 		let entries = this.#readHooks.get(property);
 		if (!entries) {
-			entries = this.hooks.filter(
-				(entry) => !isAttributeHook(entry.hook) && entry.hook[1] === property,
-			);
+			let found: HookEntry[] | null = null;
+			const all = this.hooks;
+			for (let i = 0; i < all.length; i++) {
+				const entry = all[i];
+				if (!isAttributeHook(entry.hook) && entry.hook[1] === property) {
+					if (found === null) found = [entry];
+					else found.push(entry);
+				}
+			}
+			entries = found ?? EMPTY_HOOKS;
 			this.#readHooks.set(property, entries);
 		}
 		return entries;
@@ -846,12 +863,20 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		}
 		let entries = byProperty.get(property);
 		if (!entries) {
-			entries = this.hooks.filter(
-				(entry) =>
+			let found: HookEntry[] | null = null;
+			const all = this.hooks;
+			for (let i = 0; i < all.length; i++) {
+				const entry = all[i];
+				if (
 					!isAttributeHook(entry.hook) &&
 					entry.hook[0] === ctor &&
-					entry.hook[1] === property,
-			);
+					entry.hook[1] === property
+				) {
+					if (found === null) found = [entry];
+					else found.push(entry);
+				}
+			}
+			entries = found ?? EMPTY_HOOKS;
 			byProperty.set(property, entries);
 		}
 		for (const entry of entries)
@@ -1742,8 +1767,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 								command = lower;
 						}
 					}
-					if (command)
-						return sinks().execCommand(target, that, args, command);
+					if (command) return sinks().execCommand(target, that, args, command);
 					// (coerced before the browser coerces it again, as the part does)
 					String(args[2]);
 					return Reflect.apply(target, that, args);

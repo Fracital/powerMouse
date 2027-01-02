@@ -556,7 +556,18 @@ export class VirtualDOMStringList implements Iterable<string> {
 	readonly #items: string[];
 
 	constructor(items: Iterable<string>) {
-		this.#items = Array.from(items).sort();
+		const arr = Array.isArray(items) ? items.slice() : Array.from(items);
+		if (arr.length > 1) {
+			let sorted = true;
+			for (let i = 1; i < arr.length; i++) {
+				if (arr[i] < arr[i - 1]) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) arr.sort();
+		}
+		this.#items = arr;
 		for (let i = 0; i < this.#items.length; i++) {
 			Object.defineProperty(this, i, {
 				value: this.#items[i],
@@ -1628,9 +1639,28 @@ export class VirtualIDBObjectStore {
 		const recordKey = this.#resolveRecordKey(cloned, key);
 		const req = new VirtualIDBRequest(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
-			const existingIdx = this.#data.records.findIndex(
-				(r) => compareIDBKeys(r.key, recordKey) === 0,
-			);
+			const records = this.#data.records;
+			const rLen = records.length;
+			let existingIdx = -1;
+			if (rLen > 0) {
+				const tailCmp = compareIDBKeys(records[rLen - 1].key, recordKey);
+				if (tailCmp === 0) {
+					existingIdx = rLen - 1;
+				} else if (tailCmp > 0) {
+					let lo = 0;
+					let hi = rLen - 1;
+					while (lo <= hi) {
+						const mid = (lo + hi) >>> 1;
+						const cmp = compareIDBKeys(records[mid].key, recordKey);
+						if (cmp === 0) {
+							existingIdx = mid;
+							break;
+						}
+						if (cmp < 0) lo = mid + 1;
+						else hi = mid - 1;
+					}
+				}
+			}
 			if (noOverwrite && existingIdx !== -1) {
 				throw createDOMException(
 					'Key already exists in the object store.',
@@ -1700,6 +1730,28 @@ export class VirtualIDBObjectStore {
 		return this.#writeRecord(value, key, false);
 	}
 
+	#findInRange(range: VirtualIDBKeyRange): StoredRecord | undefined {
+		const records = this.#data.records;
+		const len = records.length;
+		if (len === 0) return undefined;
+		let lo = 0;
+		if (range.lower !== undefined) {
+			let hi = len;
+			while (lo < hi) {
+				const mid = (lo + hi) >>> 1;
+				const cmp = compareIDBKeys(records[mid].key, range.lower);
+				if (range.lowerOpen ? cmp <= 0 : cmp < 0) {
+					lo = mid + 1;
+				} else {
+					hi = mid;
+				}
+			}
+			if (lo >= len) return undefined;
+		}
+		const candidate = records[lo];
+		return range.includes(candidate.key) ? candidate : undefined;
+	}
+
 	get(query: unknown): VirtualIDBRequest {
 		const range = normalizeQueryRange(query);
 		if (!range) {
@@ -1707,7 +1759,7 @@ export class VirtualIDBObjectStore {
 		}
 		const req = new VirtualIDBRequest(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
-			const match = this.#data.records.find((r) => range.includes(r.key));
+			const match = this.#findInRange(range);
 			return match ? cloneValue(match.value) : undefined;
 		});
 		return req;
@@ -1720,7 +1772,7 @@ export class VirtualIDBObjectStore {
 		}
 		const req = new VirtualIDBRequest(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
-			const match = this.#data.records.find((r) => range.includes(r.key));
+			const match = this.#findInRange(range);
 			return match ? cloneValue(match.key) : undefined;
 		});
 		return req;

@@ -292,7 +292,14 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			Reflect.apply(isConnected, owner, [])
 		) {
 			revoke([placed]);
-			live = live.filter((url) => url !== placed);
+			const idx = live.indexOf(placed);
+			if (idx !== -1) {
+				const next: string[] = [];
+				for (let i = 0; i < live.length; i++) {
+					if (live[i] !== placed) next.push(live[i]);
+				}
+				live = next;
+			}
 			if (!live.length) return;
 		}
 		let ended = false;
@@ -765,7 +772,8 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	const cssLoadKind = (text: string, at: number, target: string): string => {
 		try {
 			const schemeEnd = target.indexOf('://');
-			const pathStart = schemeEnd >= 0 ? target.indexOf('/', schemeEnd + 3) : -1;
+			const pathStart =
+				schemeEnd >= 0 ? target.indexOf('/', schemeEnd + 3) : -1;
 			const dir = moduleClient.directory;
 			if (
 				pathStart >= 0 &&
@@ -987,8 +995,15 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	 * and a few times more (a parser held up by an earlier script).
 	 */
 	const endWritten = (state: Copy, url: string) => {
-		if (!state.live?.includes(url)) return;
-		state.live = state.live.filter((live) => live !== url);
+		const live = state.live;
+		if (!live) return;
+		const idx = live.indexOf(url);
+		if (idx === -1) return;
+		const next: string[] = [];
+		for (let i = 0; i < live.length; i++) {
+			if (live[i] !== url) next.push(live[i]);
+		}
+		state.live = next;
 		const revoke = () => Reflect.apply(revokeObjectURL, realm.URL, [url]);
 		const waits = [0, 50, 250, 1000, 5000, 24_000];
 		const look = () => {

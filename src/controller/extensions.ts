@@ -1984,8 +1984,13 @@ export class ExtensionHub {
 				const [op, given] = args as [string, unknown];
 				const rules = await this.#contentRules(ext);
 				if (op === 'get') {
-					const ids = Array.isArray(given) ? given.map(String) : null;
-					return ids ? rules.filter((rule) => ids.includes(rule.id)) : rules;
+					if (!Array.isArray(given)) return rules;
+					const ids = given.map(String);
+					if (ids.length >= 8) {
+						const idSet = new Set(ids);
+						return rules.filter((rule) => idSet.has(rule.id));
+					}
+					return rules.filter((rule) => ids.includes(rule.id));
 				}
 				let next: ContentRule[];
 				let answer: unknown;
