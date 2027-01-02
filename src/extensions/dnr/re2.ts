@@ -2359,17 +2359,26 @@ function prefilter(re: Re): Info {
 			return acc;
 		}
 		case Alternate: {
-			const kids = re.sub.map(prefilter);
-			if (kids.every((k) => k.exact)) {
+			const sub = re.sub;
+			const kids = new Array<Info>(sub.length);
+			let allExact = true;
+			for (let i = 0; i < sub.length; i++) {
+				const k = prefilter(sub[i]);
+				kids[i] = k;
+				if (!k.exact) allExact = false;
+			}
+			if (allExact) {
 				const u = new Set<string>();
-				for (const k of kids) for (const s of k.exact!) u.add(s);
+				for (let i = 0; i < kids.length; i++) {
+					for (const s of kids[i].exact!) u.add(s);
+				}
 				if (u.size <= MaxExact) return { exact: u, and: [] };
 			}
 			const union = new Set<string>();
-			for (const k of kids) {
-				const c = bestClause(clauses(k));
+			for (let i = 0; i < kids.length; i++) {
+				const c = bestClause(clauses(kids[i]));
 				if (!c) return anyInfo();
-				for (const s of c) union.add(s);
+				for (let j = 0; j < c.length; j++) union.add(c[j]);
 			}
 			return union.size <= 64 ? { exact: null, and: [[...union]] } : anyInfo();
 		}

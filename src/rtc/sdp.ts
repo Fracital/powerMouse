@@ -1144,8 +1144,23 @@ export function stripCandidates(sdp: string): {
 export function offerForStack(
 	offer: string,
 ): { sdp: string; grouped: boolean; protocols: (string | null)[] } | null {
-	const lines =
-		offer.indexOf('\r') === -1 ? offer.split('\n') : offer.split(/\r?\n/);
+	let lines: string[];
+	if (offer.indexOf('\r') === -1) {
+		lines = offer.split('\n');
+	} else {
+		lines = [];
+		let start = 0;
+		for (;;) {
+			const nl = offer.indexOf('\n', start);
+			if (nl === -1) {
+				lines.push(offer.slice(start));
+				break;
+			}
+			const end = nl > start && offer.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+			lines.push(offer.slice(start, end));
+			start = nl + 1;
+		}
+	}
 	const starts: number[] = [];
 	for (let at = 0; at < lines.length; at++)
 		if (lines[at].startsWith('m=')) starts.push(at);
