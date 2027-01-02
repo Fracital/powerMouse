@@ -1971,11 +1971,9 @@ export class ExtensionRegistry {
 			loaded.record = { ...loaded.record, lastRunVersion: now };
 			await records.put(loaded.record);
 		}
-		return {
-			previous,
-			now,
-			...(started === 'reloaded' || started === 'enabled' ? { started } : {}),
-		};
+		return started === 'reloaded' || started === 'enabled'
+			? { previous, now, started }
+			: { previous, now };
 	}
 
 	/**

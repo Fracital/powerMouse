@@ -1977,18 +1977,28 @@ function translate(root: Re, useI: boolean) {
 				return ['', 1];
 			case Lit:
 				return [lit(re.rune, re.flags), 2];
-			case LitStr:
-				return [re.runes.map((r) => lit(r, re.flags)).join(''), 1];
-			case Concat:
-				return [
-					re.sub
-						.map((s) => emit(s))
-						.map((s) => (s[1] ? s[0] : `(?:${s[0]})`))
-						.join(''),
-					1,
-				];
-			case Alternate:
-				return [re.sub.map((s) => emit(s)[0]).join('|'), 0];
+			case LitStr: {
+				const runes = re.runes;
+				let out = '';
+				for (let i = 0; i < runes.length; i++) out += lit(runes[i], re.flags);
+				return [out, 1];
+			}
+			case Concat: {
+				const sub = re.sub;
+				let out = '';
+				for (let i = 0; i < sub.length; i++) {
+					const s = emit(sub[i]);
+					out += s[1] ? s[0] : `(?:${s[0]})`;
+				}
+				return [out, 1];
+			}
+			case Alternate: {
+				const sub = re.sub;
+				if (sub.length === 0) return ['', 0];
+				let out = emit(sub[0])[0];
+				for (let i = 1; i < sub.length; i++) out += `|${emit(sub[i])[0]}`;
+				return [out, 0];
+			}
 			case Star:
 			case Plus:
 			case Quest:

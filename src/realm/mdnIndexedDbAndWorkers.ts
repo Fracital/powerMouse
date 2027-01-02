@@ -7062,14 +7062,15 @@ export class VirtualWorker extends VirtualEventTarget {
 			.then(() => loadSource())
 			.then((source) => {
 				if (this.#terminated) return;
-				const realm = new StompRealm({
+				const opts: StompRealmOptions = {
 					...realmOptions,
-					...(fetchFn && !realmOptions?.network
-						? { network: { fetch: fetchFn } }
-						: {}),
 					origin: this.origin,
 					url: this.scriptURL,
-				});
+				};
+				if (fetchFn && !realmOptions?.network) {
+					opts.network = { fetch: fetchFn };
+				}
+				const realm = new StompRealm(opts);
 				this.#realm = realm;
 				installStandardWorkerBuiltins(realm);
 				realm.installGlobals((g) => {
@@ -8110,14 +8111,15 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 			.then(() => loadSource())
 			.then((source) => {
 				if (instance.terminated) return;
-				realm = new StompRealm({
+				const opts: StompRealmOptions = {
 					...realmOptions,
-					...(fetchFn && !realmOptions?.network
-						? { network: { fetch: fetchFn } }
-						: {}),
 					origin: this.origin,
 					url: this.scriptURL,
-				});
+				};
+				if (fetchFn && !realmOptions?.network) {
+					opts.network = { fetch: fetchFn };
+				}
+				realm = new StompRealm(opts);
 				installStandardWorkerBuiltins(realm);
 
 				// Because StompRealm enforces primitive-only return values across

@@ -389,8 +389,8 @@ export class ServerWorkerHost {
 			addEventListener,
 			removeEventListener,
 			dispatchEvent,
-			...(parsedLocation ? { location: parsedLocation } : {}),
 		};
+		if (parsedLocation) sandbox.location = parsedLocation;
 
 		Object.defineProperty(sandbox, 'onmessage', {
 			get: () => onMessageHandler,

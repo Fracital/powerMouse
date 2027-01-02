@@ -750,12 +750,13 @@ export function installDirectShim(
 		set?: (v: string) => void,
 	) => {
 		try {
-			Reflect.defineProperty(doc, prop, {
+			const desc: PropertyDescriptor = {
 				configurable: true,
 				enumerable: true,
 				get,
-				...(set ? { set } : {}),
-			});
+			};
+			if (set) desc.set = set;
+			Reflect.defineProperty(doc, prop, desc);
 		} catch {
 			// non-configurable in some engines
 		}

@@ -422,12 +422,13 @@ export async function askCarrierHost(
 	}
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const asked = link.rpc.call('open', {
+		const payload: CarrierAsk = {
 			...ask,
 			batches: true,
 			credit: true,
-			...(transportLog.on && { verbose: true }),
-		});
+		};
+		if (transportLog.on) payload.verbose = true;
+		const asked = link.rpc.call('open', payload);
 		const given = await Promise.race([
 			asked,
 			new Promise<null>((resolve) => {
