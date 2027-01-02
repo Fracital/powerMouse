@@ -1415,7 +1415,6 @@ function transformSelector(
 			if (selector.charCodeAt(j) === 58) j++;
 			const nameEnd = readCSSIdent(selector, j);
 			if (selector.charCodeAt(nameEnd) === 40) {
-				const pseudoName = selector.slice(j, nameEnd).toLowerCase();
 				let depth = 1;
 				let k = nameEnd + 1;
 				while (k < n && depth > 0) {
@@ -1432,29 +1431,43 @@ function transformSelector(
 						k++;
 					} else k++;
 				}
-				const argEnd = depth === 0 ? k - 1 : k;
-				const inner = selector.slice(nameEnd + 1, argEnd);
-				let nextInner = inner;
-				if (isSelectorPseudo(pseudoName)) {
-					nextInner = transformSelector(inner, key, obfuscate, markerPrefix);
-				} else if (pseudoName === 'part') {
-					nextInner = obfuscate
-						? obfuscateClassList(inner, key)
-						: deobfuscateClassList(inner, key);
-				} else if (pseudoName.startsWith('nth-')) {
-					const ofMatch = NTH_OF_RE.exec(inner);
-					if (ofMatch) {
-						nextInner =
-							ofMatch[1]! +
-							transformSelector(ofMatch[2]!, key, obfuscate, markerPrefix);
+				const nlen = nameEnd - j;
+				const p0 = nlen >= 2 ? selector.charCodeAt(j) | 32 : 0;
+				if (
+					p0 === 105 ||
+					p0 === 119 ||
+					p0 === 110 ||
+					p0 === 104 ||
+					p0 === 109 ||
+					p0 === 45 ||
+					p0 === 115 ||
+					p0 === 112
+				) {
+					const pseudoName = selector.slice(j, nameEnd).toLowerCase();
+					const argEnd = depth === 0 ? k - 1 : k;
+					const inner = selector.slice(nameEnd + 1, argEnd);
+					let nextInner = inner;
+					if (isSelectorPseudo(pseudoName)) {
+						nextInner = transformSelector(inner, key, obfuscate, markerPrefix);
+					} else if (pseudoName === 'part') {
+						nextInner = obfuscate
+							? obfuscateClassList(inner, key)
+							: deobfuscateClassList(inner, key);
+					} else if (pseudoName.startsWith('nth-')) {
+						const ofMatch = NTH_OF_RE.exec(inner);
+						if (ofMatch) {
+							nextInner =
+								ofMatch[1]! +
+								transformSelector(ofMatch[2]!, key, obfuscate, markerPrefix);
+						}
 					}
-				}
-				if (nextInner !== inner) {
-					out +=
-						selector.slice(last, nameEnd + 1) +
-						nextInner +
-						(depth === 0 ? ')' : '');
-					last = k;
+					if (nextInner !== inner) {
+						out +=
+							selector.slice(last, nameEnd + 1) +
+							nextInner +
+							(depth === 0 ? ')' : '');
+						last = k;
+					}
 				}
 				i = k;
 				continue;
@@ -1590,7 +1603,6 @@ function transformCSS(
 		}
 		if (code === 64) {
 			const nameEnd = readCSSIdent(css, i + 1);
-			const atName = css.slice(i + 1, nameEnd).toLowerCase();
 			// scan prelude until `{` or `;`
 			let j = nameEnd;
 			while (j < len) {
@@ -1609,26 +1621,38 @@ function transformCSS(
 				continue;
 			}
 			const blockEnd = findBlockEnd(css, j);
-			const prelude = css.slice(i, j);
-			if (isNestedAtRule(atName)) {
-				const hasClose = css.charCodeAt(blockEnd - 1) === 125;
-				const body = css.slice(j + 1, blockEnd - (hasClose ? 1 : 0));
-				const transformedPrelude =
-					atName === 'scope'
-						? prelude.replace(
-								/\(([^)]*)\)/g,
-								(_, inner) =>
-									`(${transformSelector(inner, key, encode, markerPrefix)})`,
-							)
-						: prelude;
-				out +=
-					transformedPrelude +
-					'{' +
-					transformCSS(body, key, encode, markerPrefix) +
-					(hasClose ? '}' : '');
-			} else {
-				out += css.slice(i, blockEnd);
+			const nlen = nameEnd - (i + 1);
+			if (
+				nlen === 5 ||
+				nlen === 7 ||
+				nlen === 8 ||
+				nlen === 9 ||
+				nlen === 13 ||
+				nlen === 14
+			) {
+				const atName = css.slice(i + 1, nameEnd).toLowerCase();
+				if (isNestedAtRule(atName)) {
+					const prelude = css.slice(i, j);
+					const hasClose = css.charCodeAt(blockEnd - 1) === 125;
+					const body = css.slice(j + 1, blockEnd - (hasClose ? 1 : 0));
+					const transformedPrelude =
+						atName === 'scope'
+							? prelude.replace(
+									/\(([^)]*)\)/g,
+									(_, inner) =>
+										`(${transformSelector(inner, key, encode, markerPrefix)})`,
+								)
+							: prelude;
+					out +=
+						transformedPrelude +
+						'{' +
+						transformCSS(body, key, encode, markerPrefix) +
+						(hasClose ? '}' : '');
+					i = blockEnd;
+					continue;
+				}
 			}
+			out += css.slice(i, blockEnd);
 			i = blockEnd;
 			continue;
 		}

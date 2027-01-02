@@ -183,6 +183,17 @@ export function isJsMimeType(type: string): boolean {
 export function isJsScriptType(type: string | null | undefined): boolean {
 	if (!type) return true;
 	if (isJsMimeType(type)) return true;
+	switch (type) {
+		case 'module':
+		case 'application/json':
+		case 'application/ld+json':
+		case 'importmap':
+		case 'text/plain':
+		case 'text/template':
+		case 'text/html':
+		case 'text/css':
+			return false;
+	}
 	const semi = type.indexOf(';');
 	const head = (semi >= 0 ? type.slice(0, semi) : type).trim().toLowerCase();
 	return isJsMimeType(head);

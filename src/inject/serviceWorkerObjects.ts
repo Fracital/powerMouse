@@ -544,10 +544,15 @@ export default class ServiceWorkerObjects {
 		// a member the realm lacked was added last: the members in this
 		// Chrome's order, as a service worker's prototype lists them natively
 		const order = names();
-		const wanted = [
-			...reference.filter((key) => order.includes(key)),
-			...order.filter((key) => !reference.includes(key)),
-		];
+		const wanted: string[] = [];
+		for (let i = 0; i < reference.length; i++) {
+			const key = reference[i];
+			if (order.indexOf(key) !== -1) wanted.push(key);
+		}
+		for (let i = 0; i < order.length; i++) {
+			const key = order[i];
+			if (reference.indexOf(key) === -1) wanted.push(key);
+		}
 		let reorder = wanted.length !== order.length;
 		if (!reorder) {
 			for (let i = 0; i < wanted.length; i++) {
