@@ -1943,7 +1943,10 @@ function equalsAsciiLower(a: string, lowerB: string): boolean {
 	return true;
 }
 
+const NON_ASCII_RE = /[\u0080-\uffff]/;
+
 export function asciiLower(s: string): string {
+	if (!NON_ASCII_RE.test(s)) return s.toLowerCase();
 	const len = s.length;
 	for (let i = 0; i < len; i++) {
 		const c = s.charCodeAt(i);
