@@ -10188,20 +10188,30 @@ export function installWorkerDomGlobals(
 			this._margins = parseBridgeRootMargin(opts.rootMargin ?? '0px');
 			this.rootMargin = formatBridgeRootMargin(this._margins);
 			const rawThreshold = opts.threshold ?? 0;
-			const normalizedThresholds = (
-				Array.isArray(rawThreshold) ? rawThreshold : [rawThreshold]
-			).map((t) => {
-				const num = Number(t);
+			let normalizedThresholds: number[];
+			if (Array.isArray(rawThreshold)) {
+				const len = rawThreshold.length;
+				normalizedThresholds = len === 0 ? [0] : new Array<number>(len);
+				for (let i = 0; i < len; i++) {
+					const num = Number(rawThreshold[i]);
+					if (!Number.isFinite(num) || num < 0 || num > 1) {
+						throw new RangeError(
+							"Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1.",
+						);
+					}
+					normalizedThresholds[i] = num;
+				}
+				if (normalizedThresholds.length > 1) {
+					normalizedThresholds.sort((a, b) => a - b);
+				}
+			} else {
+				const num = Number(rawThreshold);
 				if (!Number.isFinite(num) || num < 0 || num > 1) {
 					throw new RangeError(
 						"Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1.",
 					);
 				}
-				return num;
-			});
-			if (normalizedThresholds.length === 0) normalizedThresholds.push(0);
-			if (normalizedThresholds.length > 1) {
-				normalizedThresholds.sort((a, b) => a - b);
+				normalizedThresholds = [num];
 			}
 			this.thresholds = Object.freeze(normalizedThresholds);
 		}
@@ -11246,9 +11256,9 @@ export function installWorkerDomGlobals(
 	setDocumentFormSubmitHook(doc, handleFormSubmission);
 
 	const makeTagElementCtor = (tagOrTags: string | readonly string[]) => {
-		const tags = Array.isArray(tagOrTags) ? tagOrTags : [tagOrTags];
-		const primaryTag = tags[0];
-		const tagSet = tags.length > 1 ? new Set(tags) : null;
+		const isArr = Array.isArray(tagOrTags);
+		const primaryTag = isArr ? tagOrTags[0] : tagOrTags;
+		const tagSet = isArr && tagOrTags.length > 1 ? new Set(tagOrTags) : null;
 		class TagElement extends BridgeHTMLElement {
 			constructor(ownerDocument?: VirtualDocument, nodeId?: number) {
 				super(ownerDocument ?? doc, nodeId ?? -1, primaryTag);

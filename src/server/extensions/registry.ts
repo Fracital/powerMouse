@@ -2673,16 +2673,27 @@ export class ExtensionRegistry {
 				}
 				break;
 			}
-			case 'remove':
+			case 'remove': {
 				write();
-				for (const key of Array.isArray(args[0]) ? args[0] : [args[0]]) {
-					const name = String(key);
-					if (!Object.prototype.hasOwnProperty.call(data, name)) continue;
-					changes[name] = { oldValue: data[name] };
-					delete data[name];
-					removed.push(name);
+				const rawKeys = args[0];
+				if (Array.isArray(rawKeys)) {
+					for (let i = 0; i < rawKeys.length; i++) {
+						const name = String(rawKeys[i]);
+						if (!Object.prototype.hasOwnProperty.call(data, name)) continue;
+						changes[name] = { oldValue: data[name] };
+						delete data[name];
+						removed.push(name);
+					}
+				} else {
+					const name = String(rawKeys);
+					if (Object.prototype.hasOwnProperty.call(data, name)) {
+						changes[name] = { oldValue: data[name] };
+						delete data[name];
+						removed.push(name);
+					}
 				}
 				break;
+			}
 			case 'clear':
 				write();
 				for (const key in data) {
