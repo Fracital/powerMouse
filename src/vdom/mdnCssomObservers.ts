@@ -2229,8 +2229,26 @@ export class VirtualFontFace {
 		}
 		this._status = 'loading';
 
-		const isInvalidString =
-			typeof this.source === 'string' && this.source.trim().length === 0;
+		let isInvalidString = false;
+		if (typeof this.source === 'string') {
+			const src = this.source;
+			isInvalidString = true;
+			for (let k = 0; k < src.length; k++) {
+				const c = src.charCodeAt(k);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 11
+				) {
+					continue;
+				}
+				isInvalidString = c >= 128 ? src.trim().length === 0 : false;
+				break;
+			}
+		}
 		const isInvalidBuffer =
 			this.source instanceof ArrayBuffer && this.source.byteLength === 0;
 		const isInvalidView =

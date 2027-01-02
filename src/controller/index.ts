@@ -8541,9 +8541,25 @@ export class StompController extends EventTarget {
 			void this.#warmCodec();
 		}
 
-		const isRemoteFrame =
-			typeof options.remoteWorkerUrl === 'string' &&
-			options.remoteWorkerUrl.trim().length > 0;
+		let isRemoteFrame = false;
+		if (typeof options.remoteWorkerUrl === 'string') {
+			const rwu = options.remoteWorkerUrl;
+			for (let k = 0; k < rwu.length; k++) {
+				const c = rwu.charCodeAt(k);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 11
+				) {
+					continue;
+				}
+				isRemoteFrame = c >= 128 ? rwu.trim().length > 0 : true;
+				break;
+			}
+		}
 		let localFrameDisposed = false;
 		if (isRemoteFrame) {
 			if (

@@ -1985,7 +1985,23 @@ function parseXMLDocument(
 				}
 				if (text) {
 					if (stack.length === 1) {
-						if (text.trim().length > 0) {
+						let blank = true;
+						for (let k = 0; k < text.length; k++) {
+							const c = text.charCodeAt(k);
+							if (
+								c === 32 ||
+								c === 9 ||
+								c === 10 ||
+								c === 13 ||
+								c === 12 ||
+								c === 11
+							) {
+								continue;
+							}
+							blank = c >= 128 ? text.trim().length === 0 : false;
+							break;
+						}
+						if (!blank) {
 							return createParserErrorDocument(
 								'XML parsing error: unexpected text outside root element',
 							);
@@ -2009,7 +2025,23 @@ function parseXMLDocument(
 				}
 				if (text) {
 					if (stack.length === 1) {
-						if (text.trim().length > 0) {
+						let blank = true;
+						for (let k = 0; k < text.length; k++) {
+							const c = text.charCodeAt(k);
+							if (
+								c === 32 ||
+								c === 9 ||
+								c === 10 ||
+								c === 13 ||
+								c === 12 ||
+								c === 11
+							) {
+								continue;
+							}
+							blank = c >= 128 ? text.trim().length === 0 : false;
+							break;
+						}
+						if (!blank) {
 							return createParserErrorDocument(
 								'XML parsing error: unexpected text outside root element',
 							);

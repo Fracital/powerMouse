@@ -2691,8 +2691,42 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		const parsedStep = stepAttr ? Number(stepAttr) : Number.NaN;
 		const step = Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1;
 		const count = Math.trunc(Number(n)) || 0;
-		const minVal = this.min.trim() !== '' ? Number(this.min) : Number.NaN;
-		const maxVal = this.max.trim() !== '' ? Number(this.max) : Number.NaN;
+		const minRaw = this.min;
+		let minHasNonWs = false;
+		for (let k = 0; k < minRaw.length; k++) {
+			const c = minRaw.charCodeAt(k);
+			if (
+				c === 32 ||
+				c === 9 ||
+				c === 10 ||
+				c === 13 ||
+				c === 12 ||
+				c === 11
+			) {
+				continue;
+			}
+			minHasNonWs = c >= 128 ? minRaw.trim().length > 0 : true;
+			break;
+		}
+		const maxRaw = this.max;
+		let maxHasNonWs = false;
+		for (let k = 0; k < maxRaw.length; k++) {
+			const c = maxRaw.charCodeAt(k);
+			if (
+				c === 32 ||
+				c === 9 ||
+				c === 10 ||
+				c === 13 ||
+				c === 12 ||
+				c === 11
+			) {
+				continue;
+			}
+			maxHasNonWs = c >= 128 ? maxRaw.trim().length > 0 : true;
+			break;
+		}
+		const minVal = minHasNonWs ? Number(minRaw) : Number.NaN;
+		const maxVal = maxHasNonWs ? Number(maxRaw) : Number.NaN;
 		const hasMin = Number.isFinite(minVal);
 		const hasMax = Number.isFinite(maxVal);
 		if (hasMin && hasMax && minVal > maxVal) return;

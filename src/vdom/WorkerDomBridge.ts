@@ -2117,15 +2117,22 @@ function hasBridgeRelToken(lower: string, token: string): boolean {
 	return false;
 }
 
-const ATOB_WS_TEST_RE = /[ \t\n\f\r]/;
-const ATOB_WS_STRIP_RE = /[ \t\n\f\r]+/g;
 const ATOB_BODY_RE = /^[A-Za-z0-9+/]*$/;
 
 function fallbackAtob(input: string): string {
 	const raw = String(input);
-	const cleaned = ATOB_WS_TEST_RE.test(raw)
-		? raw.replace(ATOB_WS_STRIP_RE, '')
-		: raw;
+	let cleaned = raw;
+	const rLen = raw.length;
+	let out = '';
+	let last = 0;
+	for (let i = 0; i < rLen; i++) {
+		const c = raw.charCodeAt(i);
+		if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
+			out += raw.slice(last, i);
+			last = i + 1;
+		}
+	}
+	if (last !== 0) cleaned = out + raw.slice(last);
 	if (cleaned.length % 4 === 1) {
 		throw createBridgeDOMException(
 			'The string to be decoded is not correctly encoded.',
@@ -4023,22 +4030,56 @@ function evaluateXPathExpression(
 		let strVal = rawText;
 		if (isNormalizeSpace) {
 			const trimmed = rawText.trim();
-			let needsCollapse = false;
-			for (let i = 0; i < trimmed.length; i++) {
+			const tLen = trimmed.length;
+			let out = '';
+			let last = 0;
+			let fallback = false;
+			for (let i = 0; i < tLen; i++) {
 				const c = trimmed.charCodeAt(i);
-				if (
-					c > 127 ||
-					(c <= 32 &&
-						(c !== 32 ||
-							(i + 1 < trimmed.length && trimmed.charCodeAt(i + 1) <= 32)))
-				) {
-					needsCollapse = true;
+				if (c > 127) {
+					fallback = true;
 					break;
 				}
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 11
+				) {
+					let j = i + 1;
+					while (j < tLen) {
+						const nc = trimmed.charCodeAt(j);
+						if (
+							nc === 32 ||
+							nc === 9 ||
+							nc === 10 ||
+							nc === 13 ||
+							nc === 12 ||
+							nc === 11
+						) {
+							j++;
+						} else if (nc > 127) {
+							fallback = true;
+							break;
+						} else {
+							break;
+						}
+					}
+					if (fallback) break;
+					if (c !== 32 || j > i + 1) {
+						out += trimmed.slice(last, i) + ' ';
+						last = j;
+					}
+					i = j - 1;
+				}
 			}
-			strVal = needsCollapse
+			strVal = fallback
 				? trimmed.replace(BRIDGE_WS_GLOBAL_RE, ' ')
-				: trimmed;
+				: last === 0
+					? trimmed
+					: out + trimmed.slice(last);
 		}
 		const type =
 			requestedType === VirtualXPathResult.ANY_TYPE

@@ -1742,8 +1742,24 @@ export class VirtualPath2D {
 	constructor(path?: VirtualPath2D | string) {
 		if (path instanceof VirtualPath2D) {
 			this.addPath(path);
-		} else if (typeof path === 'string' && path.trim().length > 0) {
-			this._parseSvgPath(path);
+		} else if (typeof path === 'string') {
+			let blank = true;
+			for (let k = 0; k < path.length; k++) {
+				const c = path.charCodeAt(k);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 11
+				) {
+					continue;
+				}
+				blank = c >= 128 ? path.trim().length === 0 : false;
+				break;
+			}
+			if (!blank) this._parseSvgPath(path);
 		}
 	}
 
@@ -4752,8 +4768,9 @@ export class VirtualCanvasRenderingContext2D {
 	}
 
 	set font(value: string) {
-		if (typeof value === 'string' && value.trim().length > 0) {
-			this._state.font = value.trim();
+		if (typeof value === 'string') {
+			const trimmed = value.trim();
+			if (trimmed) this._state.font = trimmed;
 		}
 	}
 

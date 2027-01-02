@@ -1907,9 +1907,8 @@ export class ShadowFrame {
 		this.onWillNavigate = opts.onWillNavigate;
 		this.onDisposeCb = opts.onDispose;
 		this.remoteWorkerUrl =
-			typeof opts.remoteWorkerUrl === 'string' &&
-			opts.remoteWorkerUrl.trim().length > 0
-				? opts.remoteWorkerUrl.trim()
+			typeof opts.remoteWorkerUrl === 'string'
+				? opts.remoteWorkerUrl.trim() || undefined
 				: undefined;
 		this.onExecutionMigrated = opts.onExecutionMigrated;
 		this.resolveUrl = opts.resolveUrl;
@@ -8616,7 +8615,25 @@ export class ShadowFrame {
 	}
 
 	private isBlankChildFrame(src: string, srcdoc: string): boolean {
-		if (srcdoc && srcdoc.trim().length > 0) return false;
+		if (srcdoc) {
+			let blank = true;
+			for (let k = 0; k < srcdoc.length; k++) {
+				const c = srcdoc.charCodeAt(k);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 12 ||
+					c === 11
+				) {
+					continue;
+				}
+				blank = c >= 128 ? srcdoc.trim().length === 0 : false;
+				break;
+			}
+			if (!blank) return false;
+		}
 		const trimmed = src.trim();
 		if (!trimmed) return true;
 		const lower = trimmed.toLowerCase();

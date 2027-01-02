@@ -983,7 +983,26 @@ function scanModuleWorkerSource(
 									let argCount = argRanges.length;
 									while (argCount > 1) {
 										const [ts, te] = argRanges[argCount - 1]!;
-										if (source.slice(ts, te).trim() !== '') break;
+										let blank = true;
+										for (let k = ts; k < te; k++) {
+											const c = source.charCodeAt(k);
+											if (
+												c === 32 ||
+												c === 9 ||
+												c === 10 ||
+												c === 13 ||
+												c === 12 ||
+												c === 11
+											) {
+												continue;
+											}
+											blank =
+												c >= 128
+													? source.slice(ts, te).trim().length === 0
+													: false;
+											break;
+										}
+										if (!blank) break;
 										argCount--;
 									}
 									if (argCount >= 1) {
