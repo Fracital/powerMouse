@@ -4584,6 +4584,8 @@ function getPreloadLinkKind(
 	return null;
 }
 
+const JSONP_PATH_RE = /\/(?:complete\/s|autosuggest)|\/suggest(?:[?#]|$)/i;
+const JSONP_QUERY_RE = /[?&](?:callback|jsonp|cb|q)(?:[=&#]|$)/i;
 const CSS_URL_HINT_RE = /url\(/i;
 const CSS_ABS_URL_SCHEME_RE = /^(?:data:|blob:|https?:|about:|javascript:)/i;
 
@@ -5038,9 +5040,41 @@ function collectFormParams(
 			) {
 				const name = node.getAttribute('name') ?? '';
 				if (tag === 'input') {
-					const type = (node.getAttribute('type') ?? 'text')
-						.trim()
-						.toLowerCase();
+					const rawType = node.getAttribute('type');
+					let type: string;
+					if (rawType === null) {
+						type = 'text';
+					} else {
+						switch (rawType) {
+							case 'text':
+							case 'hidden':
+							case 'email':
+							case 'password':
+							case 'search':
+							case 'url':
+							case 'tel':
+							case 'number':
+							case 'checkbox':
+							case 'radio':
+							case 'submit':
+							case 'button':
+							case 'reset':
+							case 'image':
+							case 'file':
+							case 'date':
+							case 'range':
+							case 'color':
+							case 'time':
+							case 'month':
+							case 'week':
+							case 'datetime-local':
+								type = rawType;
+								break;
+							default:
+								type = rawType.trim().toLowerCase();
+								break;
+						}
+					}
 					if (type === 'image') {
 						if (node === submitter) {
 							params.append(name ? `${name}.x` : 'x', '0');
@@ -5125,9 +5159,20 @@ function collectFormParams(
 						}
 					}
 				} else if (tag === 'button') {
-					const type = (node.getAttribute('type') ?? 'submit')
-						.trim()
-						.toLowerCase();
+					const rawType = node.getAttribute('type');
+					let type: string;
+					if (rawType === null) {
+						type = 'submit';
+					} else if (
+						rawType === '' ||
+						rawType === 'submit' ||
+						rawType === 'button' ||
+						rawType === 'reset'
+					) {
+						type = rawType;
+					} else {
+						type = rawType.trim().toLowerCase();
+					}
 					if (
 						(type === '' || type === 'submit') &&
 						node === submitter &&
@@ -8025,13 +8070,36 @@ export class VdomWorkerRuntime {
 		for (let i = 0; i < links.length; i++) {
 			const link = links[i];
 			const relRaw = link.getAttribute('rel');
-			if (!relRaw) continue;
+			if (!relRaw || relRaw.length < 4) continue;
+			let isIcon = false;
+			switch (relRaw) {
+				case 'stylesheet':
+				case 'preload':
+				case 'preconnect':
+				case 'dns-prefetch':
+				case 'modulepreload':
+				case 'canonical':
+				case 'manifest':
+				case 'alternate':
+				case 'prefetch':
+				case 'mask-icon':
+					continue;
+				case 'icon':
+				case 'shortcut icon':
+					isIcon = true;
+					break;
+				case 'apple-touch-icon':
+					break;
+				default: {
+					const relLower = relRaw.toLowerCase();
+					if (!relLower.includes('icon')) continue;
+					isIcon = hasRelToken(relLower, 'icon');
+					if (!isIcon && !hasRelToken(relLower, 'apple-touch-icon')) continue;
+					break;
+				}
+			}
 			const href = (link.getAttribute('href') ?? '').trim();
 			if (!href) continue;
-			const relLower = relRaw.toLowerCase();
-			const isIcon = hasRelToken(relLower, 'icon');
-			const isTouch = !isIcon && hasRelToken(relLower, 'apple-touch-icon');
-			if (!isIcon && !isTouch) continue;
 			const resolved = resolveUrlAgainst(href, baseUrl);
 			if (!resolved) continue;
 			if (isIcon) {
@@ -12424,6 +12492,15 @@ export class VdomWorkerRuntime {
 	}
 
 	private isDynamicJsonpScriptUrl(url: string): boolean {
+		if (
+			url.length > 0 &&
+			url.charCodeAt(0) !== 35 &&
+			!url.includes('%') &&
+			!JSONP_PATH_RE.test(url) &&
+			!JSONP_QUERY_RE.test(url)
+		) {
+			return false;
+		}
 		try {
 			const parsed = new URL(url, this.url);
 			const pathLower = parsed.pathname.toLowerCase();
@@ -12606,7 +12683,11 @@ export class VdomWorkerRuntime {
 		const isLightDom = linkEl.getRootNode() === this.doc;
 		const rawMedia = linkEl.getAttribute('media');
 		const dedupKey = rawMedia
-			? `${resolvedUrl}\0${rawMedia.trim().toLowerCase()}`
+			? `${resolvedUrl}\0${
+					rawMedia === 'all' || rawMedia === 'screen' || rawMedia === 'print'
+						? rawMedia
+						: rawMedia.trim().toLowerCase()
+				}`
 			: resolvedUrl;
 		if (isLightDom && this.loadedLinkKeys.has(dedupKey)) {
 			// Webpack mini-css-extract-plugin awaits link onload even for deduped links.
