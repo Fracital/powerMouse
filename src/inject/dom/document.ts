@@ -166,7 +166,9 @@ class NavigatorIdentityStandIn extends Module<DocumentClient> {
 				['appVersion', agent.slice(agent.indexOf('/') + 1)],
 				[
 					'platform',
-					/\bAndroid\b/.test(agent) ? 'Linux armv8l' : 'Linux x86_64',
+					agent.indexOf('Android') !== -1 && /\bAndroid\b/.test(agent)
+						? 'Linux armv8l'
+						: 'Linux x86_64',
 				],
 			]) {
 				const descriptor = Reflect.getOwnPropertyDescriptor(prototype, name);

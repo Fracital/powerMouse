@@ -1365,7 +1365,7 @@ export default class DocumentClient extends Client {
 			((value.charCodeAt(0) <= 32 || value.charCodeAt(0) >= 127) &&
 				value.trim() === '') ||
 			value.includes(',') ||
-			/(?:^|;)\s*report-(?:uri|to)\b/i.test(value)
+			(value.length >= 9 && /(?:^|;)\s*report-(?:uri|to)\b/i.test(value))
 		)
 			return undefined;
 		return value;

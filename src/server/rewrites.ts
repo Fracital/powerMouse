@@ -562,8 +562,15 @@ function coerceSyntheticMime(
 			)
 		)
 			return 'text/javascript; charset=utf-8';
-		if (destination === 'style' || /\/css(?:;[^/]*)?\//.test(url))
-			return 'text/css; charset=utf-8';
+		if (destination === 'style') return 'text/css; charset=utf-8';
+		let at = url.indexOf('/css');
+		while (at !== -1) {
+			const c = url.charCodeAt(at + 4);
+			if (c === 47 || (c === 59 && url.indexOf('/', at + 5) !== -1)) {
+				return 'text/css; charset=utf-8';
+			}
+			at = url.indexOf('/css', at + 4);
+		}
 	}
 	return type;
 }

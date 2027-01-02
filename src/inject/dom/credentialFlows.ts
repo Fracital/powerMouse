@@ -1068,10 +1068,32 @@ export function relyingPartyGuard({
 			documentHost.endsWith(low)
 		)
 			return true;
+		const isIpv4Site = (s: string): boolean => {
+			const len = s.length;
+			if (len < 7) return false;
+			const c0 = s.charCodeAt(0);
+			const cLast = s.charCodeAt(len - 1);
+			if (c0 < 48 || c0 > 57 || cLast < 48 || cLast > 57) return false;
+			let dots = 0;
+			let prevDot = false;
+			for (let i = 1; i < len - 1; i++) {
+				const c = s.charCodeAt(i);
+				if (c === 46) {
+					if (prevDot) return false;
+					dots++;
+					prevDot = true;
+				} else if (c >= 48 && c <= 57) {
+					prevDot = false;
+				} else {
+					return false;
+				}
+			}
+			return dots === 3;
+		};
 		if (
 			siteLow &&
 			!siteLow.startsWith('[') &&
-			!/^\d+\.\d+\.\d+\.\d+$/.test(siteLow) &&
+			!isIpv4Site(siteLow) &&
 			(low === siteLow ||
 				(low.includes('.') &&
 					siteLow.length > low.length &&

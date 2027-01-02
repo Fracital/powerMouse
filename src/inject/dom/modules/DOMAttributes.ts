@@ -198,6 +198,7 @@ function stripHash(href: string): string {
  */
 /** a frame element's allow as the page wrote it (null: none) */
 const CSS_URL_OR_ESCAPE_RE = /url\(|\\/i;
+const ALLOW_FULLSCREEN_RE = /(?:^|;)\s*fullscreen(?:\s|;|$)/i;
 
 function pageAllow(element: CustomElement): string | null {
 	const allow =
@@ -210,7 +211,7 @@ function containerPolicy(element: CustomElement): string {
 	// browser another; the hidden one is none)
 	const allow = pageAllow(element);
 	if (!element.hasAttribute('allowfullscreen')) return allow ?? '';
-	if (allow !== null && /(?:^|;)\s*fullscreen(?:\s|;|$)/i.test(allow))
+	if (allow !== null && allow.length >= 10 && ALLOW_FULLSCREEN_RE.test(allow))
 		return allow;
 	return allow ? `${allow}; fullscreen *` : 'fullscreen *';
 }

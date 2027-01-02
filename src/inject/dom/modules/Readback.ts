@@ -116,7 +116,17 @@ export default class ReadbackModule extends Module<DocumentClient> {
 		// a srcset candidate (binary:set) was blocked instead
 		const upgradedImage = (routed: string, page: string): string => {
 			// (a kind with its marks, src/memoryMark.ts and src/sri.ts)
-			if (!/\/binary(?:;[^/]*)?\//.test(routed)) return page;
+			let hasBinary = false;
+			let at = routed.indexOf('/binary');
+			while (at !== -1) {
+				const c = routed.charCodeAt(at + 7);
+				if (c === 47 || (c === 59 && routed.indexOf('/', at + 8) !== -1)) {
+					hasBinary = true;
+					break;
+				}
+				at = routed.indexOf('/binary', at + 7);
+			}
+			if (!hasBinary) return page;
 			if (!page || page.indexOf(':') === -1) return page;
 			try {
 				const verdict = client

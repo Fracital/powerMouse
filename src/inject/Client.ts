@@ -132,11 +132,49 @@ function navigationPending(global: typeof globalThis): boolean {
 			string | null;
 		return (
 			Reflect.apply(frameNatives.hasAttribute, frame, ['srcdoc']) ||
-			!/^\s*(about:blank)?\s*$/.test(src ?? '')
+			isNonBlankIframeSrc(src)
 		);
 	} catch (error) {
 		return false;
 	}
+}
+
+const BLANK_OR_WS_RE = /^\s*(about:blank)?\s*$/;
+const DYNAMIC_IMPORT_HINT_RE = /\bimport\s*(?:\(|\/[/*])/;
+
+function isNonBlankIframeSrc(src: string | null): boolean {
+	if (!src) return false;
+	const len = src.length;
+	let s = 0;
+	let e = len;
+	while (s < e) {
+		const c = src.charCodeAt(s);
+		if (c > 127) return !BLANK_OR_WS_RE.test(src);
+		if (c !== 32 && (c < 9 || c > 13)) break;
+		s++;
+	}
+	while (e > s) {
+		const c = src.charCodeAt(e - 1);
+		if (c > 127) return !BLANK_OR_WS_RE.test(src);
+		if (c !== 32 && (c < 9 || c > 13)) break;
+		e--;
+	}
+	const span = e - s;
+	if (span === 0) return false;
+	if (span !== 11) return true;
+	return !(
+		src.charCodeAt(s) === 97 &&
+		src.charCodeAt(s + 1) === 98 &&
+		src.charCodeAt(s + 2) === 111 &&
+		src.charCodeAt(s + 3) === 117 &&
+		src.charCodeAt(s + 4) === 116 &&
+		src.charCodeAt(s + 5) === 58 &&
+		src.charCodeAt(s + 6) === 98 &&
+		src.charCodeAt(s + 7) === 108 &&
+		src.charCodeAt(s + 8) === 97 &&
+		src.charCodeAt(s + 9) === 110 &&
+		src.charCodeAt(s + 10) === 107
+	);
 }
 
 export interface ModuleCtor {
@@ -615,7 +653,12 @@ export default class Client {
 	 * the Timers module.
 	 */
 	codeBaseURL(code: string): StompURL {
-		if (!/\bimport\s*(?:\(|\/[/*])/.test(code)) return this.baseURL;
+		if (
+			code.length < 7 ||
+			code.indexOf('import') === -1 ||
+			!DYNAMIC_IMPORT_HINT_RE.test(code)
+		)
+			return this.baseURL;
 		const script = this.callerScript?.();
 		if (!script || script.indexOf(':') === -1) return this.baseURL;
 		try {

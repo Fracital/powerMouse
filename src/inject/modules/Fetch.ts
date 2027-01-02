@@ -187,14 +187,20 @@ export async function materializeReadableStream(
 	return out;
 }
 
+const UPLOAD_STREAM_RE = /ReadableStream/i;
+const UPLOAD_ERR_RE = /ReadableStream uploading is not supported/i;
+
 /** Whether `error` is a WebKit/engine ReadableStream upload rejection. */
 export function isReadableStreamUploadError(error: unknown): boolean {
 	if (!error || typeof error !== 'object') return false;
 	const name = (error as { name?: unknown }).name;
 	const message = String((error as { message?: unknown }).message ?? '');
+	if (message.length < 14) return false;
 	return (
-		(name === 'NotSupportedError' && /ReadableStream/i.test(message)) ||
-		/ReadableStream uploading is not supported/i.test(message)
+		(name === 'NotSupportedError' &&
+			(message.indexOf('ReadableStream') !== -1 ||
+				UPLOAD_STREAM_RE.test(message))) ||
+		(message.length >= 39 && UPLOAD_ERR_RE.test(message))
 	);
 }
 
