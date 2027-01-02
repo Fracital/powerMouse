@@ -692,10 +692,10 @@ export function suspendHeap(
 		const rec: HeapObjectRecord = {
 			k: 'obj',
 			props: [],
-			...(isScope ? { isScope: true } : {}),
-			...(isNullProto ? { nullProto: true } : {}),
-			...(builtinProtoName ? { protoName: builtinProtoName } : {}),
 		};
+		if (isScope) rec.isScope = true;
+		if (isNullProto) rec.nullProto = true;
+		if (builtinProtoName) rec.protoName = builtinProtoName;
 		objects.push(rec);
 		if (objProto !== null && !isDefaultPlainProto && !builtinProtoName) {
 			rec.protoRef = encodeValue(objProto);

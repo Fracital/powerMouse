@@ -902,27 +902,22 @@ export async function renderPageServerSide(
 				colorDepth: 24,
 				pixelDepth: 24,
 			},
-			...(viewport.colorScheme ? { colorScheme: viewport.colorScheme } : {}),
-			...(viewport.reducedMotion
-				? { reducedMotion: viewport.reducedMotion }
-				: {}),
-			...(viewport.forcedColors ? { forcedColors: viewport.forcedColors } : {}),
-			...(viewport.prefersContrast
-				? { prefersContrast: viewport.prefersContrast }
-				: {}),
-			...(viewport.prefersReducedTransparency
-				? { prefersReducedTransparency: viewport.prefersReducedTransparency }
-				: {}),
-			...(viewport.invertedColors
-				? { invertedColors: viewport.invertedColors }
-				: {}),
-			...(viewport.colorGamut ? { colorGamut: viewport.colorGamut } : {}),
-			...(viewport.hover ? { hover: viewport.hover } : {}),
-			...(viewport.anyHover ? { anyHover: viewport.anyHover } : {}),
-			...(viewport.pointer ? { pointer: viewport.pointer } : {}),
-			...(viewport.anyPointer ? { anyPointer: viewport.anyPointer } : {}),
-			...(options.hostEnv ?? {}),
 		};
+		if (viewport.colorScheme) initMsg.colorScheme = viewport.colorScheme;
+		if (viewport.reducedMotion) initMsg.reducedMotion = viewport.reducedMotion;
+		if (viewport.forcedColors) initMsg.forcedColors = viewport.forcedColors;
+		if (viewport.prefersContrast)
+			initMsg.prefersContrast = viewport.prefersContrast;
+		if (viewport.prefersReducedTransparency)
+			initMsg.prefersReducedTransparency = viewport.prefersReducedTransparency;
+		if (viewport.invertedColors)
+			initMsg.invertedColors = viewport.invertedColors;
+		if (viewport.colorGamut) initMsg.colorGamut = viewport.colorGamut;
+		if (viewport.hover) initMsg.hover = viewport.hover;
+		if (viewport.anyHover) initMsg.anyHover = viewport.anyHover;
+		if (viewport.pointer) initMsg.pointer = viewport.pointer;
+		if (viewport.anyPointer) initMsg.anyPointer = viewport.anyPointer;
+		if (options.hostEnv) Object.assign(initMsg, options.hostEnv);
 		runtime.handleMessage(
 			initMsg as unknown as Parameters<typeof runtime.handleMessage>[0],
 		);
