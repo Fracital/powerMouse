@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::fmt::Write as _;
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -630,19 +631,34 @@ pub fn parse_json_object_entries(raw_json: &str) -> Option<Vec<(String, String)>
 
 /// Escape a UTF-8 string as a JSON string literal.
 fn push_json_str(out: &mut String, s: &str) {
+	const HEX: &[u8; 16] = b"0123456789abcdef";
 	out.push('"');
-	for ch in s.chars() {
-		match ch {
-			'"' => out.push_str("\\\""),
-			'\\' => out.push_str("\\\\"),
-			'\n' => out.push_str("\\n"),
-			'\r' => out.push_str("\\r"),
-			'\t' => out.push_str("\\t"),
-			c if (c as u32) < 0x20 => {
-				out.push_str(&format!("\\u{:04x}", c as u32));
-			}
-			c => out.push(c),
+	let bytes = s.as_bytes();
+	let mut start = 0usize;
+	for (i, &b) in bytes.iter().enumerate() {
+		let esc = match b {
+			b'"' => "\\\"",
+			b'\\' => "\\\\",
+			b'\n' => "\\n",
+			b'\r' => "\\r",
+			b'\t' => "\\t",
+			0x00..=0x1f => "",
+			_ => continue,
+		};
+		if start < i {
+			out.push_str(&s[start..i]);
 		}
+		if !esc.is_empty() {
+			out.push_str(esc);
+		} else {
+			let buf = [b'\\', b'u', b'0', b'0', HEX[(b >> 4) as usize], HEX[(b & 0x0f) as usize]];
+			// SAFETY: buf is pure ASCII bytes.
+			out.push_str(unsafe { std::str::from_utf8_unchecked(&buf) });
+		}
+		start = i + 1;
+	}
+	if start < bytes.len() {
+		out.push_str(&s[start..]);
 	}
 	out.push('"');
 }
@@ -2182,7 +2198,7 @@ pub unsafe extern "C" fn host_global_call(
 						continue;
 					}
 				}
-				out.push_str(&format!("\n    at fn#{tidx}"));
+				let _ = write!(out, "\n    at fn#{tidx}");
 			}
 			if out.is_empty() {
 				VAL_UNDEF

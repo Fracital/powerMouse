@@ -110,7 +110,7 @@ pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 		if let Some((k, v)) = line.split_once(':') {
 			let lk = k.trim().to_ascii_lowercase();
 			let lv = v.trim().to_owned();
-			if lk == "transfer-encoding" && lv.to_ascii_lowercase().contains("chunked") {
+			if lk == "transfer-encoding" && contains_chunked_ci(&lv) {
 				is_chunked = true;
 			}
 			headers.insert(lk, JsVal::Str(lv));
@@ -126,6 +126,23 @@ pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 		("headers", JsVal::Object(headers)),
 		("body", JsVal::Str(String::from_utf8_lossy(&body_bytes).into_owned())),
 	]))
+}
+
+#[inline]
+fn contains_chunked_ci(s: &str) -> bool {
+	let b = s.as_bytes();
+	if b.len() < 7 {
+		return false;
+	}
+	b.windows(7).any(|w| {
+		(w[0] | 32) == b'c'
+			&& (w[1] | 32) == b'h'
+			&& (w[2] | 32) == b'u'
+			&& (w[3] | 32) == b'n'
+			&& (w[4] | 32) == b'k'
+			&& (w[5] | 32) == b'e'
+			&& (w[6] | 32) == b'd'
+	})
 }
 
 /// Bind a real loopback `TcpListener`, accept one HTTP/1.1 request, invoke

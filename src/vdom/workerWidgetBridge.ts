@@ -248,7 +248,7 @@ function clonePlainJson(
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return PLAIN_CLONE_FALLBACK;
 	const rec = value as Record<string, unknown>;
-	const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+	const out: Record<string, unknown> = {};
 	for (const k in rec) {
 		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
 		const desc = Object.getOwnPropertyDescriptor(rec, k);

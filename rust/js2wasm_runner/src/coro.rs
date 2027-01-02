@@ -1175,17 +1175,7 @@ fn json_encode_logs(logs: &[String]) -> String {
 			out.push(',');
 		}
 		out.push('"');
-		for ch in line.chars() {
-			match ch {
-				'"' => out.push_str("\\\""),
-				'\\' => out.push_str("\\\\"),
-				'\n' => out.push_str("\\n"),
-				'\r' => out.push_str("\\r"),
-				'\t' => out.push_str("\\t"),
-				c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-				c => out.push(c),
-			}
-		}
+		push_json_escaped(&mut out, line);
 		out.push('"');
 	}
 	out.push_str("]}");
@@ -1723,20 +1713,41 @@ impl CoroScheduler {
 	}
 }
 
+fn push_json_escaped(out: &mut String, s: &str) {
+	const HEX: &[u8; 16] = b"0123456789abcdef";
+	let bytes = s.as_bytes();
+	let mut start = 0usize;
+	for (i, &b) in bytes.iter().enumerate() {
+		let esc = match b {
+			b'"' => "\\\"",
+			b'\\' => "\\\\",
+			b'\n' => "\\n",
+			b'\r' => "\\r",
+			b'\t' => "\\t",
+			0x00..=0x1f => "",
+			_ => continue,
+		};
+		if start < i {
+			out.push_str(&s[start..i]);
+		}
+		if !esc.is_empty() {
+			out.push_str(esc);
+		} else {
+			let buf = [b'\\', b'u', b'0', b'0', HEX[(b >> 4) as usize], HEX[(b & 0x0f) as usize]];
+			// SAFETY: buf is pure ASCII bytes.
+			out.push_str(unsafe { std::str::from_utf8_unchecked(&buf) });
+		}
+		start = i + 1;
+	}
+	if start < bytes.len() {
+		out.push_str(&s[start..]);
+	}
+}
+
 fn json_quote(s: &str) -> String {
 	let mut out = String::with_capacity(s.len() + 2);
 	out.push('"');
-	for ch in s.chars() {
-		match ch {
-			'"' => out.push_str("\\\""),
-			'\\' => out.push_str("\\\\"),
-			'\n' => out.push_str("\\n"),
-			'\r' => out.push_str("\\r"),
-			'\t' => out.push_str("\\t"),
-			c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-			c => out.push(c),
-		}
-	}
+	push_json_escaped(&mut out, s);
 	out.push('"');
 	out
 }
