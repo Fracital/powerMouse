@@ -78,7 +78,11 @@ const ignore = () => {};
 
 function stripJsExt(s: string): string {
 	const len = s.length;
-	if (len >= 3 && s.charCodeAt(len - 1) === 115 && s.charCodeAt(len - 2) === 106) {
+	if (
+		len >= 3 &&
+		s.charCodeAt(len - 1) === 115 &&
+		s.charCodeAt(len - 2) === 106
+	) {
 		if (s.charCodeAt(len - 3) === 46) return s.slice(0, len - 3);
 		if (
 			len >= 4 &&
@@ -109,6 +113,11 @@ export function transportName(module: string): string {
 				pathname = module;
 			}
 		}
+	} else {
+		const q = pathname.indexOf('?');
+		const h = pathname.indexOf('#');
+		const cut = q === -1 ? h : h === -1 ? q : q < h ? q : h;
+		if (cut !== -1) pathname = pathname.slice(0, cut);
 	}
 	let end = pathname.length;
 	while (end > 0 && pathname.charCodeAt(end - 1) === 47) end--;

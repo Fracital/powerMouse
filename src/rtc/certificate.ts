@@ -22,9 +22,16 @@ const utf8Encoder = new TextEncoder();
 
 function length(len: number): number[] {
 	if (len < 0x80) return [len];
-	const bytes: number[] = [];
-	for (let n = len; n > 0; n >>= 8) bytes.unshift(n & 0xff);
-	return [0x80 | bytes.length, ...bytes];
+	if (len < 0x100) return [0x81, len];
+	if (len < 0x10000) return [0x82, len >> 8, len & 0xff];
+	if (len < 0x1000000) return [0x83, len >> 16, (len >> 8) & 0xff, len & 0xff];
+	return [
+		0x84,
+		(len >>> 24) & 0xff,
+		(len >> 16) & 0xff,
+		(len >> 8) & 0xff,
+		len & 0xff,
+	];
 }
 function tlv(tag: number, ...parts: Uint8Array[]): Uint8Array {
 	let total = 0;
@@ -103,6 +110,17 @@ function oid(dotted: string): Uint8Array {
 		}
 		if (part < 128) {
 			bytes.push(part);
+		} else if (part < 16384) {
+			bytes.push(0x80 | (part >> 7), part & 0x7f);
+		} else if (part < 2097152) {
+			bytes.push(0x80 | (part >> 14), 0x80 | ((part >> 7) & 0x7f), part & 0x7f);
+		} else if (part < 268435456) {
+			bytes.push(
+				0x80 | (part >> 21),
+				0x80 | ((part >> 14) & 0x7f),
+				0x80 | ((part >> 7) & 0x7f),
+				part & 0x7f,
+			);
 		} else {
 			const chunk: number[] = [part & 0x7f];
 			for (let n = part >> 7; n > 0; n >>= 7) chunk.unshift(0x80 | (n & 0x7f));
@@ -150,7 +168,8 @@ for (let i = 0; i < 256; i++)
 	HEX_LOWER_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 const HEX_UPPER_BYTE: string[] = new Array(256);
 for (let i = 0; i < 256; i++)
-	HEX_UPPER_BYTE[i] = '0123456789ABCDEF'[i >>> 4]! + '0123456789ABCDEF'[i & 15]!;
+	HEX_UPPER_BYTE[i] =
+		'0123456789ABCDEF'[i >>> 4]! + '0123456789ABCDEF'[i & 15]!;
 
 const hex = (bytes: Uint8Array) => {
 	let out = '';
@@ -202,7 +221,8 @@ export async function generateCertificate(): Promise<Certificate> {
 	);
 	let fp =
 		digest.length > 0 ? `sha-256 ${HEX_UPPER_BYTE[digest[0]!]}` : 'sha-256 ';
-	for (let i = 1; i < digest.length; i++) fp += `:${HEX_UPPER_BYTE[digest[i]!]}`;
+	for (let i = 1; i < digest.length; i++)
+		fp += `:${HEX_UPPER_BYTE[digest[i]!]}`;
 	const fingerprint = fp;
 	return { certificate, privateKey, fingerprint, expires };
 }
