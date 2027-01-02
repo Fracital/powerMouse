@@ -2142,7 +2142,7 @@ fn parse_signed_number_prefix(s: &str) -> Option<(f64, &str)> {
     Some((num, &s[i..]))
 }
 
-fn resolve_root_relative_units_in_math_expr(value: &str) -> String {
+fn resolve_root_relative_units_in_math_expr(value: &str) -> Cow<'_, str> {
     let bytes = value.as_bytes();
     let len = bytes.len();
     let mut out = String::new();
@@ -2219,12 +2219,12 @@ fn resolve_root_relative_units_in_math_expr(value: &str) -> String {
     }
 
     if out.is_empty() && last_copy == 0 {
-        return value.to_string();
+        return Cow::Borrowed(value);
     }
     if last_copy < len {
         out.push_str(&value[last_copy..]);
     }
-    out
+    Cow::Owned(out)
 }
 
 pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
@@ -2264,7 +2264,7 @@ pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
         || lower.starts_with("max(")
         || lower.starts_with("clamp(")
     {
-        return Some(resolve_root_relative_units_in_math_expr(trimmed));
+        return Some(resolve_root_relative_units_in_math_expr(trimmed).into_owned());
     }
     if has_rem_hint(trimmed.as_bytes()) {
         return Some(scope_rem_units_in_value(trimmed, "16px").into_owned());

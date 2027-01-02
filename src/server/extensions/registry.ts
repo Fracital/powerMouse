@@ -2415,7 +2415,16 @@ export class ExtensionRegistry {
 				filtered.push(name);
 			}
 		}
-		if (filtered.length > 1) filtered.sort();
+		if (filtered.length > 1) {
+			let sorted = true;
+			for (let i = 1; i < filtered.length; i++) {
+				if (filtered[i] < filtered[i - 1]) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) filtered.sort();
+		}
 		if (!actionKey) return filtered;
 		const out = new Array<string>(filtered.length + 1);
 		out[0] = actionKey;

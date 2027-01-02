@@ -90,7 +90,19 @@ export async function identityState(
 	]);
 	const closed = record(closedRaw);
 	const ids = Object.keys(accounts);
-	if (ids.length > 1) ids.sort((a, b) => accounts[b] - accounts[a]);
+	if (ids.length > 1) {
+		let sorted = true;
+		let prev = accounts[ids[0]];
+		for (let i = 1; i < ids.length; i++) {
+			const cur = accounts[ids[i]];
+			if (cur > prev) {
+				sorted = false;
+				break;
+			}
+			prev = cur;
+		}
+		if (!sorted) ids.sort((a, b) => accounts[b] - accounts[a]);
+	}
 	return {
 		accounts: ids,
 		quiet:
@@ -127,7 +139,17 @@ export async function identityDone(
 			accounts[account] = now;
 			const keys = Object.keys(accounts);
 			if (keys.length > MAX_ACCOUNTS) {
-				keys.sort((a, b) => accounts[a] - accounts[b]);
+				let sorted = true;
+				let prev = accounts[keys[0]];
+				for (let i = 1; i < keys.length; i++) {
+					const cur = accounts[keys[i]];
+					if (cur < prev) {
+						sorted = false;
+						break;
+					}
+					prev = cur;
+				}
+				if (!sorted) keys.sort((a, b) => accounts[a] - accounts[b]);
 				for (let i = 0; i < keys.length - MAX_ACCOUNTS; i++) {
 					delete accounts[keys[i]];
 				}

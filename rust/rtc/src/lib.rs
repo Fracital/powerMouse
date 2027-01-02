@@ -1139,8 +1139,8 @@ impl Conn {
 					exts.push(':');
 					exts.push_str(extension.as_uri());
 				}
-				let direction = media.direction().to_string();
-				self.result(&[("codecs", &codecs), ("exts", &exts), ("dir", &direction)]);
+				let direction = media::direction_str(media.direction());
+				self.result(&[("codecs", &codecs), ("exts", &exts), ("dir", direction)]);
 			}
 			// redundant audio (RFC 2198) on or off for what this side sends
 			"red" => {

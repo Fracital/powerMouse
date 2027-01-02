@@ -123,8 +123,26 @@ export function managementInfo(loaded: Loaded): Record<string, unknown> {
 		if (name === '<all_urls>' || name.includes('://')) hosts.push(name);
 		else apis.push(name);
 	}
-	apis.sort();
-	hosts.sort();
+	if (apis.length > 1) {
+		let sorted = true;
+		for (let i = 1; i < apis.length; i++) {
+			if (apis[i] < apis[i - 1]) {
+				sorted = false;
+				break;
+			}
+		}
+		if (!sorted) apis.sort();
+	}
+	if (hosts.length > 1) {
+		let sorted = true;
+		for (let i = 1; i < hosts.length; i++) {
+			if (hosts[i] < hosts[i - 1]) {
+				sorted = false;
+				break;
+			}
+		}
+		if (!sorted) hosts.sort();
+	}
 	const options = manifest.options_ui?.page ?? manifest.options_page;
 	const iconKeys = manifest.icons ? Object.keys(manifest.icons) : [];
 	const raw = record.manifest as Manifest & {

@@ -8002,7 +8002,19 @@ function extractRootCustomPropRules(
 			openBraces[braceIdx++] = openBrace;
 		}
 	}
-	if (openBraces.length > 1) openBraces.sort((a, b) => a - b);
+	if (openBraces.length > 1) {
+		let sorted = true;
+		let prev = openBraces[0];
+		for (let i = 1; i < openBraces.length; i++) {
+			const cur = openBraces[i];
+			if (cur < prev) {
+				sorted = false;
+				break;
+			}
+			prev = cur;
+		}
+		if (!sorted) openBraces.sort((a, b) => a - b);
+	}
 	const compiled: CompiledRule[] = [];
 	let totalDecls = 0;
 	for (let i = 0; i < openBraces.length; i++) {
@@ -8973,7 +8985,16 @@ export class ScopedStyleEngine {
 			}
 		}
 
-		if (matched.length > 1) matched.sort(compareMatchedRules);
+		if (matched.length > 1) {
+			let sorted = true;
+			for (let i = 1; i < matched.length; i++) {
+				if (compareMatchedRules(matched[i - 1], matched[i]) > 0) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) matched.sort(compareMatchedRules);
+		}
 		return matched;
 	}
 
@@ -9083,7 +9104,14 @@ export class ScopedStyleEngine {
 		}
 		const out = matched as MatchedRule[] | null;
 		if (out && out.length > 1) {
-			out.sort(compareMatchedRules);
+			let sorted = true;
+			for (let i = 1; i < out.length; i++) {
+				if (compareMatchedRules(out[i - 1], out[i]) > 0) {
+					sorted = false;
+					break;
+				}
+			}
+			if (!sorted) out.sort(compareMatchedRules);
 		}
 		if (domVer >= 0) {
 			this.hasRuleCache.set(element, {

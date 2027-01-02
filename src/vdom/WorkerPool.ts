@@ -1564,7 +1564,19 @@ export class WorkerPool {
 			}
 		}
 		if (idleSlots.length <= keep) return evicted;
-		idleSlots.sort((a, b) => a.activity - b.activity);
+		if (idleSlots.length > 1) {
+			let sorted = true;
+			let prev = idleSlots[0].activity;
+			for (let i = 1; i < idleSlots.length; i++) {
+				const cur = idleSlots[i].activity;
+				if (cur < prev) {
+					sorted = false;
+					break;
+				}
+				prev = cur;
+			}
+			if (!sorted) idleSlots.sort((a, b) => a.activity - b.activity);
+		}
 		const toEvict = idleSlots.length - keep;
 		for (let i = 0; i < toEvict; i++) {
 			const { slot } = idleSlots[i];

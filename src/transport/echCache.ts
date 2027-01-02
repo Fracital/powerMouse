@@ -114,7 +114,17 @@ async function load(): Promise<EchCacheEntry[]> {
 			);
 		}
 		if (fresh.length > ECH_KEPT) {
-			fresh.sort((a, b) => b.until - a.until);
+			let sorted = true;
+			let prev = fresh[0].until;
+			for (let i = 1; i < fresh.length; i++) {
+				const cur = fresh[i].until;
+				if (cur > prev) {
+					sorted = false;
+					break;
+				}
+				prev = cur;
+			}
+			if (!sorted) fresh.sort((a, b) => b.until - a.until);
 			for (let i = ECH_KEPT; i < fresh.length; i++) store.delete(fresh[i].key);
 			fresh.length = ECH_KEPT;
 		}
