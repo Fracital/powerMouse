@@ -202,12 +202,14 @@ pub fn encode_digest(bytes: &[u8], encoding: &str) -> JsVal {
 	match encoding.len() {
 		0 => JsVal::Bytes(bytes.to_vec()),
 		3 if encoding.eq_ignore_ascii_case("hex") => JsVal::Str(hex::encode(bytes)),
-		4 if encoding.eq_ignore_ascii_case("utf8") => {
-			JsVal::Str(String::from_utf8_lossy(bytes).into_owned())
-		}
-		5 if encoding.eq_ignore_ascii_case("utf-8") => {
-			JsVal::Str(String::from_utf8_lossy(bytes).into_owned())
-		}
+		4 if encoding.eq_ignore_ascii_case("utf8") => JsVal::Str(match std::str::from_utf8(bytes) {
+			Ok(s) => s.to_owned(),
+			Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+		}),
+		5 if encoding.eq_ignore_ascii_case("utf-8") => JsVal::Str(match std::str::from_utf8(bytes) {
+			Ok(s) => s.to_owned(),
+			Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+		}),
 		6 if encoding.eq_ignore_ascii_case("base64") => {
 			JsVal::Str(base64::engine::general_purpose::STANDARD.encode(bytes))
 		}

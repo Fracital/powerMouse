@@ -40,10 +40,10 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				}
 				Err(e) => {
 					let valid_up_to = e.valid_up_to();
-					let out = String::from_utf8_lossy(&buf[..valid_up_to]).into_owned();
+					// SAFETY: Utf8Error::valid_up_to guarantees buf[..valid_up_to] is valid UTF-8.
+					let out = unsafe { std::str::from_utf8_unchecked(&buf[..valid_up_to]) }.to_owned();
 					if e.error_len().is_none() {
-						let rem = buf[valid_up_to..].to_vec();
-						*buf = rem;
+						buf.drain(..valid_up_to);
 					} else {
 						buf.clear();
 					}
@@ -58,7 +58,10 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			if let Some(extra) = args.get(1) {
 				buf.extend_from_slice(&extra.as_bytes());
 			}
-			let out = String::from_utf8_lossy(buf).into_owned();
+			let out = match std::str::from_utf8(buf) {
+				Ok(valid) => valid.to_owned(),
+				Err(_) => String::from_utf8_lossy(buf).into_owned(),
+			};
 			buf.clear();
 			Ok(JsVal::Str(out))
 		}

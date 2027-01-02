@@ -265,11 +265,38 @@ pub fn decode_request(buf: &[u8]) -> Result<PageBundleRequest, WireError> {
 
     let mut key = [0u8; KEY_LEN];
     key.copy_from_slice(&buf[..KEY_LEN]);
+    let version = buf[KEY_LEN] ^ key[0];
+    if version != WIRE_VERSION {
+        return Err(WireError::UnsupportedVersion(version));
+    }
 
     let mut unmasked = buf[KEY_LEN..].to_vec();
     xor_mask_in_place(&mut unmasked, &key);
+    decode_request_unmasked(key, &unmasked)
+}
 
-    let mut cur = Cursor::new(&unmasked);
+pub fn decode_request_in_place(buf: &mut [u8]) -> Result<PageBundleRequest, WireError> {
+    if buf.len() > MAX_REQ_BYTES {
+        return Err(WireError::Oversized);
+    }
+    if buf.len() < KEY_LEN + 2 {
+        return Err(WireError::Truncated);
+    }
+
+    let mut key = [0u8; KEY_LEN];
+    key.copy_from_slice(&buf[..KEY_LEN]);
+    let version = buf[KEY_LEN] ^ key[0];
+    if version != WIRE_VERSION {
+        return Err(WireError::UnsupportedVersion(version));
+    }
+
+    let payload = &mut buf[KEY_LEN..];
+    xor_mask_in_place(payload, &key);
+    decode_request_unmasked(key, payload)
+}
+
+fn decode_request_unmasked(key: [u8; KEY_LEN], unmasked: &[u8]) -> Result<PageBundleRequest, WireError> {
+    let mut cur = Cursor::new(unmasked);
     let version = cur.read_u8()?;
     if version != WIRE_VERSION {
         return Err(WireError::UnsupportedVersion(version));

@@ -62,7 +62,10 @@ impl JsVal {
 			Self::Bool(false) => out.push_str("false"),
 			Self::Number(n) => out.push_str(&format_js_number(*n)),
 			Self::Str(s) => out.push_str(s),
-			Self::Bytes(b) => out.push_str(&String::from_utf8_lossy(b)),
+			Self::Bytes(b) => match std::str::from_utf8(b) {
+				Ok(s) => out.push_str(s),
+				Err(_) => out.push_str(&String::from_utf8_lossy(b)),
+			},
 			Self::Array(items) => {
 				for (i, v) in items.iter().enumerate() {
 					if i > 0 {

@@ -228,7 +228,10 @@ pub fn pre_dial_discord_qr(
 
     // 1. Read hello
     let hello = conn.recv_frame(deadline)?;
-    let hello_str = String::from_utf8_lossy(&hello.payload);
+    let hello_str = match std::str::from_utf8(&hello.payload) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(&hello.payload),
+    };
     if json_extract_str(&hello_str, "op").as_deref() != Some("hello") {
         return Err("expected discord remote-auth hello".into());
     }
@@ -244,7 +247,10 @@ pub fn pre_dial_discord_qr(
 
     // 3. Read nonce_proof -> RSA-OAEP-SHA256 decrypt -> base64url(SHA256(nonce))
     let nonce_frame = conn.recv_frame(deadline)?;
-    let nonce_str = String::from_utf8_lossy(&nonce_frame.payload);
+    let nonce_str = match std::str::from_utf8(&nonce_frame.payload) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(&nonce_frame.payload),
+    };
     if json_extract_str(&nonce_str, "op").as_deref() != Some("nonce_proof") {
         return Err("expected discord remote-auth nonce_proof".into());
     }
@@ -267,7 +273,10 @@ pub fn pre_dial_discord_qr(
 
     // 4. Read pending_remote_init -> fingerprint
     let pending_frame = conn.recv_frame(deadline)?;
-    let pending_str = String::from_utf8_lossy(&pending_frame.payload);
+    let pending_str = match std::str::from_utf8(&pending_frame.payload) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(&pending_frame.payload),
+    };
     if json_extract_str(&pending_str, "op").as_deref() != Some("pending_remote_init") {
         return Err("expected discord remote-auth pending_remote_init".into());
     }

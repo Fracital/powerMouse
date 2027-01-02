@@ -48,7 +48,10 @@ pub fn decode_bytes(bytes: &[u8], encoding: &str) -> JsVal {
 		9 if encoding.eq_ignore_ascii_case("base64url") => {
 			base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 		}
-		_ => String::from_utf8_lossy(bytes).into_owned(),
+		_ => match std::str::from_utf8(bytes) {
+			Ok(s) => s.to_owned(),
+			Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+		},
 	};
 	JsVal::Str(s)
 }
