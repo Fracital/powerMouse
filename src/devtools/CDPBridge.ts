@@ -625,12 +625,13 @@ export class CDPBridge {
 		sessionId?: string,
 	): void {
 		if (this.disposed) return;
-		const event: CDPEvent = {
-			...(this.includeJsonRpcField ? { jsonrpc: '2.0' as const } : {}),
-			method,
-			...(params !== undefined ? { params } : {}),
-			...(sessionId !== undefined ? { sessionId } : {}),
+		const event = {} as {
+			-readonly [K in keyof CDPEvent]: CDPEvent[K];
 		};
+		if (this.includeJsonRpcField) event.jsonrpc = '2.0';
+		event.method = method;
+		if (params !== undefined) event.params = params;
+		if (sessionId !== undefined) event.sessionId = sessionId;
 		for (const listener of this.eventListeners) {
 			try {
 				listener(event);
@@ -946,12 +947,14 @@ export class CDPBridge {
 		result: Record<string, unknown>,
 		sessionId?: string,
 	): CDPResponse {
-		return {
-			...(this.includeJsonRpcField ? { jsonrpc: '2.0' as const } : {}),
-			id,
-			result,
-			...(sessionId !== undefined ? { sessionId } : {}),
+		const res = {} as {
+			-readonly [K in keyof CDPResponse]: CDPResponse[K];
 		};
+		if (this.includeJsonRpcField) res.jsonrpc = '2.0';
+		res.id = id;
+		res.result = result;
+		if (sessionId !== undefined) res.sessionId = sessionId;
+		return res;
 	}
 
 	private makeErrorResponse(
@@ -961,16 +964,19 @@ export class CDPBridge {
 		data?: unknown,
 		sessionId?: string,
 	): CDPResponse {
-		return {
-			...(this.includeJsonRpcField ? { jsonrpc: '2.0' as const } : {}),
-			id,
-			error: {
-				code,
-				message,
-				...(data !== undefined ? { data } : {}),
-			},
-			...(sessionId !== undefined ? { sessionId } : {}),
+		const error: { code: number; message: string; data?: unknown } = {
+			code,
+			message,
 		};
+		if (data !== undefined) error.data = data;
+		const res = {} as {
+			-readonly [K in keyof CDPResponse]: CDPResponse[K];
+		};
+		if (this.includeJsonRpcField) res.jsonrpc = '2.0';
+		res.id = id;
+		res.error = error;
+		if (sessionId !== undefined) res.sessionId = sessionId;
+		return res;
 	}
 
 	private assertNotDisposed(): void {

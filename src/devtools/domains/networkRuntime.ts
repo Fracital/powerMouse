@@ -527,85 +527,96 @@ export function registerNetworkRuntimeDomains(
 
 		const ts = event.timestamp ?? nowSeconds();
 		switch (event.type) {
-			case 'requestWillBeSent':
+			case 'requestWillBeSent': {
+				const request: Record<string, unknown> = {
+					url: event.url,
+					method: event.method,
+					headers: event.headers ?? {},
+				};
+				if (event.postData !== undefined) {
+					request.postData = event.postData;
+					request.hasPostData = true;
+				}
+				const payload: Record<string, unknown> = {
+					requestId: event.requestId,
+					loaderId: event.loaderId ?? event.requestId,
+					documentURL: event.documentURL ?? event.url,
+					initiator: { type: 'other' },
+					request,
+					timestamp: ts,
+					wallTime: event.wallTime ?? ts,
+					type: event.resourceType ?? 'Fetch',
+				};
+				if (event.holyWisp) payload.holyWisp = event.holyWisp;
 				bridge.emitTargetEvent(
 					options.targetId,
 					'Network.requestWillBeSent',
-					{
-						requestId: event.requestId,
-						loaderId: event.loaderId ?? event.requestId,
-						documentURL: event.documentURL ?? event.url,
-						initiator: { type: 'other' },
-						request: {
-							url: event.url,
-							method: event.method,
-							headers: event.headers ?? {},
-							...(event.postData !== undefined
-								? { postData: event.postData, hasPostData: true }
-								: {}),
-						},
-						timestamp: ts,
-						wallTime: event.wallTime ?? ts,
-						type: event.resourceType ?? 'Fetch',
-						...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
-					},
+					payload,
 					options.sessionId,
 				);
 				break;
-			case 'responseReceived':
+			}
+			case 'responseReceived': {
+				const response: Record<string, unknown> = {
+					url: event.url,
+					status: event.status,
+					statusText: event.statusText ?? '',
+					headers: event.headers ?? {},
+					mimeType: event.mimeType ?? 'application/octet-stream',
+					protocol:
+						event.protocol ??
+						(event.holyWisp ? event.holyWisp.transport : 'h2'),
+					encodedDataLength: event.encodedDataLength ?? 0,
+				};
+				if (event.holyWisp) response.holyWisp = event.holyWisp;
+				const payload: Record<string, unknown> = {
+					requestId: event.requestId,
+					loaderId: event.loaderId ?? event.requestId,
+					timestamp: ts,
+					type: event.resourceType ?? 'Fetch',
+					response,
+				};
+				if (event.holyWisp) payload.holyWisp = event.holyWisp;
 				bridge.emitTargetEvent(
 					options.targetId,
 					'Network.responseReceived',
-					{
-						requestId: event.requestId,
-						loaderId: event.loaderId ?? event.requestId,
-						timestamp: ts,
-						type: event.resourceType ?? 'Fetch',
-						response: {
-							url: event.url,
-							status: event.status,
-							statusText: event.statusText ?? '',
-							headers: event.headers ?? {},
-							mimeType: event.mimeType ?? 'application/octet-stream',
-							protocol:
-								event.protocol ??
-								(event.holyWisp ? event.holyWisp.transport : 'h2'),
-							encodedDataLength: event.encodedDataLength ?? 0,
-							...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
-						},
-						...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
-					},
+					payload,
 					options.sessionId,
 				);
 				break;
-			case 'loadingFinished':
+			}
+			case 'loadingFinished': {
+				const payload: Record<string, unknown> = {
+					requestId: event.requestId,
+					timestamp: ts,
+					encodedDataLength: event.encodedDataLength ?? 0,
+				};
+				if (event.holyWisp) payload.holyWisp = event.holyWisp;
 				bridge.emitTargetEvent(
 					options.targetId,
 					'Network.loadingFinished',
-					{
-						requestId: event.requestId,
-						timestamp: ts,
-						encodedDataLength: event.encodedDataLength ?? 0,
-						...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
-					},
+					payload,
 					options.sessionId,
 				);
 				break;
-			case 'loadingFailed':
+			}
+			case 'loadingFailed': {
+				const payload: Record<string, unknown> = {
+					requestId: event.requestId,
+					timestamp: ts,
+					type: event.resourceType ?? 'Fetch',
+					errorText: event.errorText,
+					canceled: Boolean(event.canceled),
+				};
+				if (event.holyWisp) payload.holyWisp = event.holyWisp;
 				bridge.emitTargetEvent(
 					options.targetId,
 					'Network.loadingFailed',
-					{
-						requestId: event.requestId,
-						timestamp: ts,
-						type: event.resourceType ?? 'Fetch',
-						errorText: event.errorText,
-						canceled: Boolean(event.canceled),
-						...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
-					},
+					payload,
 					options.sessionId,
 				);
 				break;
+			}
 		}
 	};
 
@@ -631,12 +642,11 @@ export function registerNetworkRuntimeDomains(
 			text: event.text,
 			lineNumber: event.lineNumber ?? 0,
 			columnNumber: event.columnNumber ?? 0,
-			...(event.url !== undefined ? { url: event.url } : {}),
-			executionContextId: event.executionContextId ?? 1,
-			...(event.exception !== undefined
-				? { exception: toRemoteObject(event.exception, false) }
-				: {}),
 		};
+		if (event.url !== undefined) details.url = event.url;
+		details.executionContextId = event.executionContextId ?? 1;
+		if (event.exception !== undefined)
+			details.exception = toRemoteObject(event.exception, false);
 		bridge.emitTargetEvent(
 			options.targetId,
 			'Runtime.exceptionThrown',

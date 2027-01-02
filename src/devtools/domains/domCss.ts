@@ -169,7 +169,7 @@ export interface DomCssRegistration {
 function getChildren(node: VirtualNodeAdapter): VirtualNodeAdapter[] {
 	const raw = node.childNodes;
 	if (!raw) return [];
-	return Array.from(raw);
+	return Array.isArray(raw) ? raw.slice() : Array.from(raw);
 }
 
 function getAttributeEntries(
@@ -805,9 +805,11 @@ export function registerDomCssDomains(
 				}
 				let matches: VirtualNodeAdapter[];
 				if (typeof node.querySelectorAll === 'function') {
-					matches = Array.from(node.querySelectorAll(selector));
+					const raw = node.querySelectorAll(selector);
+					matches = Array.isArray(raw) ? raw.slice() : Array.from(raw);
 				} else if (typeof doc.querySelectorAll === 'function') {
-					matches = Array.from(doc.querySelectorAll(selector, node));
+					const raw = doc.querySelectorAll(selector, node);
+					matches = Array.isArray(raw) ? raw.slice() : Array.from(raw);
 				} else {
 					matches = fallbackQueryAll(node, selector);
 				}
