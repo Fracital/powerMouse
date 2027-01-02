@@ -426,7 +426,13 @@ const callPageHTML = (
 			// Only HTML (or the worker's XML shell) is markup. A text file
 			// may contain arbitrary HTML and must not run it on this origin.
 			const quote = (value) => {
-				if (!/[&"<>]/.test(value)) return value;
+				if (
+					!value.includes('&') &&
+					!value.includes('"') &&
+					!value.includes('<') &&
+					!value.includes('>')
+				)
+					return value;
 				let out = '';
 				let last = 0;
 				for (let i = 0; i < value.length; i++) {

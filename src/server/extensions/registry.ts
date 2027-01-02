@@ -2373,7 +2373,11 @@ export class ExtensionRegistry {
 				continue;
 			}
 			let declared = commands[name];
-			if (!declared && ACTION_COMMANDS.includes(name)) {
+			const isAction =
+				name === '_execute_action' ||
+				name === '_execute_browser_action' ||
+				name === '_execute_page_action';
+			if (!declared && isAction) {
 				for (let i = 0; i < ACTION_COMMANDS.length; i++) {
 					const found = commands[ACTION_COMMANDS[i]];
 					if (found) {
@@ -2397,7 +2401,10 @@ export class ExtensionRegistry {
 		for (const loaded of this.enabled()) {
 			const kept = loaded.record.shortcuts ?? {};
 			for (const name of this.#commandNames(loaded.record.manifest)) {
-				const action = ACTION_COMMANDS.includes(name);
+				const action =
+					name === '_execute_action' ||
+					name === '_execute_browser_action' ||
+					name === '_execute_page_action';
 				const shortcut = kept[name]?.shortcut ?? '';
 				rows.push({
 					id: loaded.record.id,

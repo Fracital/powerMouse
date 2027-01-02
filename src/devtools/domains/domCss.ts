@@ -216,11 +216,14 @@ function getAttributeValue(
 	return null;
 }
 
-const ESCAPE_ATTR_RE = /[&"<>]/;
-const ESCAPE_TEXT_RE = /[&<>]/;
-
 function escapeAttr(value: string): string {
-	if (!ESCAPE_ATTR_RE.test(value)) return value;
+	if (
+		!value.includes('&') &&
+		!value.includes('"') &&
+		!value.includes('<') &&
+		!value.includes('>')
+	)
+		return value;
 	return value
 		.replaceAll('&', '&amp;')
 		.replaceAll('"', '&quot;')
@@ -229,7 +232,8 @@ function escapeAttr(value: string): string {
 }
 
 function escapeText(value: string): string {
-	if (!ESCAPE_TEXT_RE.test(value)) return value;
+	if (!value.includes('&') && !value.includes('<') && !value.includes('>'))
+		return value;
 	return value
 		.replaceAll('&', '&amp;')
 		.replaceAll('<', '&lt;')
