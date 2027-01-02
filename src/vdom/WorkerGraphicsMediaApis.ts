@@ -4814,7 +4814,10 @@ function ensureMediaProtoHooksInstalled(): void {
 		if (
 			!insideSrcSetter &&
 			rawName.length === 3 &&
-			(rawName === 'src' || rawName.toLowerCase() === 'src')
+			(rawName === 'src' ||
+				((rawName.charCodeAt(0) | 32) === 115 &&
+					(rawName.charCodeAt(1) | 32) === 114 &&
+					(rawName.charCodeAt(2) | 32) === 99))
 		) {
 			dispatchSrcUpdate(this, rawVal);
 		}
@@ -4829,7 +4832,10 @@ function ensureMediaProtoHooksInstalled(): void {
 		if (
 			!insideSrcSetter &&
 			rawName.length === 3 &&
-			(rawName === 'src' || rawName.toLowerCase() === 'src')
+			(rawName === 'src' ||
+				((rawName.charCodeAt(0) | 32) === 115 &&
+					(rawName.charCodeAt(1) | 32) === 114 &&
+					(rawName.charCodeAt(2) | 32) === 99))
 		) {
 			dispatchSrcUpdate(this, '');
 		}

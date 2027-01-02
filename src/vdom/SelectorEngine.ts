@@ -2971,12 +2971,17 @@ export function matchCompound(
 			(ns !== null && ns !== undefined && ns !== 'http://www.w3.org/1999/xhtml')
 		) {
 			if (el.localName !== (compound.rawTag ?? compound.tag)) return false;
-		} else if (
-			el.localName !== compound.tag &&
-			(el.localName.length !== compound.tag.length ||
-				el.localName.toLowerCase() !== compound.tag)
-		) {
-			return false;
+		} else {
+			const ln = el.localName;
+			const tag = compound.tag;
+			if (
+				ln !== tag &&
+				(ln.length !== tag.length ||
+					(ln.charCodeAt(0) | 32) !== (tag.charCodeAt(0) | 32) ||
+					ln.toLowerCase() !== tag)
+			) {
+				return false;
+			}
 		}
 	}
 	const ids = compound.ids;

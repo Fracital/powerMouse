@@ -13297,6 +13297,7 @@ function querySelectorIn(
 						(el.localName === val ||
 							(!isXmlDoc &&
 								el.localName.length === val.length &&
+								(el.localName.charCodeAt(0) | 32) === (val.charCodeAt(0) | 32) &&
 								el.localName.toLowerCase() === val)))
 				) {
 					storeDetSingle(el);

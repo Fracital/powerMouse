@@ -4590,7 +4590,10 @@ export class ShadowFrame {
 									for (const [hk, hv] of entry.headers) {
 										if (
 											hk.length === 8 &&
-											(hk === 'location' || hk.toLowerCase() === 'location') &&
+											(hk === 'location' ||
+												hk === 'Location' ||
+												((hk.charCodeAt(0) | 32) === 108 &&
+													hk.toLowerCase() === 'location')) &&
 											hv
 										) {
 											redirectLocation = hv.trim();
