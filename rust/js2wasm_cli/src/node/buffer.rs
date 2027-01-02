@@ -12,6 +12,9 @@ pub fn encode_string(input: &str, encoding: &str) -> Vec<u8> {
 	match encoding.len() {
 		3 if encoding.eq_ignore_ascii_case("hex") => hex::decode(input.trim()).unwrap_or_default(),
 		5 if encoding.eq_ignore_ascii_case("ascii") => {
+			if input.is_ascii() {
+				return input.as_bytes().to_vec();
+			}
 			input.chars().map(|c| (c as u32 & 0xff) as u8).collect()
 		}
 		6 if encoding.eq_ignore_ascii_case("base64") => base64::engine::general_purpose::STANDARD
@@ -20,6 +23,9 @@ pub fn encode_string(input: &str, encoding: &str) -> Vec<u8> {
 		6 if encoding.eq_ignore_ascii_case("latin1")
 			|| encoding.eq_ignore_ascii_case("binary") =>
 		{
+			if input.is_ascii() {
+				return input.as_bytes().to_vec();
+			}
 			input.chars().map(|c| (c as u32 & 0xff) as u8).collect()
 		}
 		9 if encoding.eq_ignore_ascii_case("base64url") => {
@@ -35,6 +41,10 @@ pub fn decode_bytes(bytes: &[u8], encoding: &str) -> JsVal {
 	let s = match encoding.len() {
 		3 if encoding.eq_ignore_ascii_case("hex") => hex::encode(bytes),
 		5 if encoding.eq_ignore_ascii_case("ascii") => {
+			if bytes.is_ascii() {
+				// SAFETY: is_ascii() guarantees every byte is valid UTF-8.
+				return JsVal::Str(unsafe { std::str::from_utf8_unchecked(bytes) }.to_owned());
+			}
 			bytes.iter().map(|&b| (b & 0x7f) as char).collect()
 		}
 		6 if encoding.eq_ignore_ascii_case("base64") => {
@@ -43,6 +53,10 @@ pub fn decode_bytes(bytes: &[u8], encoding: &str) -> JsVal {
 		6 if encoding.eq_ignore_ascii_case("latin1")
 			|| encoding.eq_ignore_ascii_case("binary") =>
 		{
+			if bytes.is_ascii() {
+				// SAFETY: is_ascii() guarantees every byte is valid UTF-8.
+				return JsVal::Str(unsafe { std::str::from_utf8_unchecked(bytes) }.to_owned());
+			}
 			bytes.iter().map(|&b| b as char).collect()
 		}
 		9 if encoding.eq_ignore_ascii_case("base64url") => {
@@ -169,11 +183,28 @@ pub fn index_of(haystack: &[u8], needle: &[u8], offset: usize) -> i64 {
 	if offset >= haystack.len() || needle.len() > haystack.len() - offset {
 		return -1;
 	}
-	haystack[offset..]
-		.windows(needle.len())
-		.position(|w| w == needle)
-		.map(|p| (offset + p) as i64)
-		.unwrap_or(-1)
+	let sub = &haystack[offset..];
+	let first = needle[0];
+	if needle.len() == 1 {
+		return sub
+			.iter()
+			.position(|&b| b == first)
+			.map(|p| (offset + p) as i64)
+			.unwrap_or(-1);
+	}
+	let limit = sub.len() - needle.len() + 1;
+	let mut pos = 0;
+	while pos < limit {
+		let Some(rel) = sub[pos..limit].iter().position(|&b| b == first) else {
+			return -1;
+		};
+		let idx = pos + rel;
+		if &sub[idx..idx + needle.len()] == needle {
+			return (offset + idx) as i64;
+		}
+		pos = idx + 1;
+	}
+	-1
 }
 
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {

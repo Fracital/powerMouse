@@ -199,7 +199,11 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"TextDecoder.decode" => {
 			let b = args.first().map(JsVal::as_bytes).unwrap_or_default();
-			Ok(JsVal::Str(String::from_utf8_lossy(&b).into_owned()))
+			let s = match String::from_utf8(b) {
+				Ok(s) => s,
+				Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+			};
+			Ok(JsVal::Str(s))
 		}
 		other => Err(super::method_not_a_function("util", other)),
 	}

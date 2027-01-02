@@ -216,7 +216,12 @@ pub fn encode_digest(bytes: &[u8], encoding: &str) -> JsVal {
 		6 if encoding.eq_ignore_ascii_case("latin1")
 			|| encoding.eq_ignore_ascii_case("binary") =>
 		{
-			JsVal::Str(bytes.iter().map(|&b| b as char).collect())
+			if bytes.is_ascii() {
+				// SAFETY: is_ascii() guarantees every byte is valid UTF-8.
+				JsVal::Str(unsafe { std::str::from_utf8_unchecked(bytes) }.to_owned())
+			} else {
+				JsVal::Str(bytes.iter().map(|&b| b as char).collect())
+			}
 		}
 		6 if encoding.eq_ignore_ascii_case("buffer") => JsVal::Bytes(bytes.to_vec()),
 		9 if encoding.eq_ignore_ascii_case("base64url") => {
