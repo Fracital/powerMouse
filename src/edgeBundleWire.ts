@@ -263,6 +263,10 @@ export function deriveResponseKey(reqKey: Uint8Array): Uint8Array {
 
 const xorRotBytes = new Uint8Array(PB_KEY_LEN);
 const xorRotWords = new Uint32Array(xorRotBytes.buffer);
+const xorRotQwords =
+	typeof BigUint64Array === 'function'
+		? new BigUint64Array(xorRotBytes.buffer)
+		: null;
 
 export function xorMaskInPlace(
 	data: Uint8Array,
@@ -278,6 +282,38 @@ export function xorMaskInPlace(
 	}
 
 	let i = 0;
+	if (xorRotQwords !== null) {
+		const head = (8 - (data.byteOffset & 7)) & 7;
+		while (i < head) {
+			data[i] ^= key[(i + startOffset) & 15];
+			i++;
+		}
+
+		const rot = (i + startOffset) & 15;
+		for (let r = 0; r < 16; r++) {
+			xorRotBytes[r] = key[(rot + r) & 15];
+		}
+		const k0 = xorRotQwords[0];
+		const k1 = xorRotQwords[1];
+
+		const wordCount = ((len - i) >>> 4) << 1;
+		const words = new BigUint64Array(
+			data.buffer,
+			data.byteOffset + i,
+			wordCount,
+		);
+		for (let j = 0; j < wordCount; j += 2) {
+			words[j] ^= k0;
+			words[j + 1] ^= k1;
+		}
+		i += wordCount * 8;
+
+		for (; i < len; i++) {
+			data[i] ^= key[(i + startOffset) & 15];
+		}
+		return;
+	}
+
 	const head = (4 - (data.byteOffset & 3)) & 3;
 	while (i < head) {
 		data[i] ^= key[(i + startOffset) & 15];
@@ -883,7 +919,7 @@ export function decodePageBundleRequest(
 	if (buf.byteLength < PB_KEY_LEN + 2) {
 		throw new RangeError('Truncated page bundle request');
 	}
-	const key = buf.slice(0, PB_KEY_LEN);
+	const key = buf.subarray(0, PB_KEY_LEN);
 	const payload = buf.slice(PB_KEY_LEN);
 	xorMaskInPlace(payload, key);
 
@@ -1030,8 +1066,10 @@ export function encodePageBundleFrame(
 		hdrBytesLen +
 		4 +
 		payload.byteLength;
-	const raw = new Uint8Array(rawLen);
-	const view = new DataView(raw.buffer);
+	const out = new Uint8Array(4 + rawLen);
+	writeU32LE(out, 0, rawLen);
+	const raw = out.subarray(4);
+	const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
 	let pos = 0;
 
 	view.setUint8(pos++, entry.entryType & 0xff);
@@ -1069,10 +1107,6 @@ export function encodePageBundleFrame(
 	raw.set(payload, pos);
 
 	xorMaskInPlace(raw, responseKey);
-
-	const out = new Uint8Array(4 + raw.byteLength);
-	writeU32LE(out, 0, raw.byteLength);
-	out.set(raw, 4);
 	return out;
 }
 
@@ -1138,7 +1172,7 @@ export function decodePageBundleFrame(
 	const payloadLen = view.getUint32(pos, true);
 	pos += 4;
 	ensure(payloadLen);
-	const payload = raw.slice(pos, pos + payloadLen);
+	const payload = raw.subarray(pos, pos + payloadLen);
 
 	const entry: PageBundleEntry = {
 		entryType,
