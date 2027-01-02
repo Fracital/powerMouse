@@ -46089,6 +46089,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6388_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6388_6388;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<section><h5>w6388</h5><u>hi</u><s>del</s></section>",
+			"<div data-e=\"&#xDC18;&#xDC88;&#xDFFF;&#x110088;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00fd}\u{26ab}\u{1f31b}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s6388\"></slot></template><datalist><option value=\"88\"></datalist>",
+			"<svg><textPath href=\"#p6388\">88</textPath><foreignObject><math><mi>z</mi></math></foreignObject></svg>",
+			"<script>const i=\"</script><style></style>\";</script><style>u{content:\"</style>\"}</style>",
+			"<textarea><i>raw6388</i></textarea><title>t6388</title><noframes><img alt=\"nf6388\"></noframes>",
+			"<input value=\"open&#x27",
+			"</datalist",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
