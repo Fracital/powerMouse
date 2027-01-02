@@ -21720,6 +21720,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4022_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4022_4022;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<figure><figcaption>f4022</figcaption><template shadowrootmode=\"open\" shadowrootdelegatesfocus><slot name=\"n4022\"></slot></template></figure>",
+			"<kbd data-m4022=\"&#xD83D;&#xDE80;&#xE500;&amp;&lt;&gt;&quot;&apos;\" data-n4022=\"\u{0430}\u{29c0}\u{1f31f}\"></kbd>",
+			"<table border=\"0\"><caption>c4022</caption><thead><tr><th scope=\"col\">h</th></tr></thead><tbody><tr><td colspan=\"1\">v</td></tr></tbody></table>",
+			"<svg><mask id=\"mk4022\"><polygon points=\"0,0 10,0 5,10\" fill=\"white\"/></mask></svg>",
+			"<script>const r4022=\"</script><style></style>\";</script><style>figure{content:\"</style>\"}</style>",
+			"<iframe sandbox=\"allow-scripts\" srcdoc=\"<div>s4022</div>\"></iframe><title>t4022</title>",
+			"<table data-y=\"open&#x4022",
+			"</figure",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
