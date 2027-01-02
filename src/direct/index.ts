@@ -525,6 +525,23 @@ function unescapeAttrVal(v: string): string {
 	return last === 0 ? v : out + v.slice(last);
 }
 
+const EMPTY_BYTES = new Uint8Array(0);
+
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len === 0) return EMPTY_BYTES;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return textEncoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return textEncoder.encode(text);
+}
+
 async function readStreamToBytes(
 	body:
 		| ReadableStream<Uint8Array>
@@ -535,10 +552,10 @@ async function readStreamToBytes(
 		| null
 		| undefined,
 ): Promise<Uint8Array> {
-	if (!body) return new Uint8Array(0);
+	if (!body) return EMPTY_BYTES;
 	if (body instanceof Uint8Array) return body;
 	if (body instanceof ArrayBuffer) return new Uint8Array(body);
-	if (typeof body === 'string') return textEncoder.encode(body);
+	if (typeof body === 'string') return encodeAsciiOrUtf8(body);
 	if ('arrayBuffer' in body) {
 		return new Uint8Array(await body.arrayBuffer());
 	}

@@ -9095,7 +9095,7 @@ export function registerRewrites(
 									url.codec.key,
 									partition!,
 								],
-								utf8Encoder.encode(source),
+								encodeAsciiOrUtf8(source),
 							)
 						: null;
 					const kept = key !== null ? await rewrites!.match(key) : null;
@@ -9162,7 +9162,7 @@ export function registerRewrites(
 									url.codec.key,
 									partition!,
 								],
-								utf8Encoder.encode(source),
+								encodeAsciiOrUtf8(source),
 							)
 						: null;
 					// (the map the rewrite handed over apart is kept beside it)

@@ -3663,6 +3663,20 @@ const isFileList = (value: unknown): value is FileList | File[] =>
 
 const UTF8_ENCODER = new TextEncoder();
 
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return UTF8_ENCODER.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return UTF8_ENCODER.encode(text);
+}
+
 async function bytesOf(value: unknown): Promise<ArrayBuffer> {
 	if (value instanceof ArrayBuffer) return value.slice(0);
 	if (ArrayBuffer.isView(value))
@@ -3672,7 +3686,7 @@ async function bytesOf(value: unknown): Promise<ArrayBuffer> {
 		) as ArrayBuffer;
 	if (value instanceof Blob) return value.arrayBuffer();
 	if (typeof value === 'string')
-		return UTF8_ENCODER.encode(value).buffer as ArrayBuffer;
+		return encodeAsciiOrUtf8(value).buffer as ArrayBuffer;
 	throw new ExtensionError(
 		'bad-source',
 		'An unpacked file must be text, bytes or a Blob.',

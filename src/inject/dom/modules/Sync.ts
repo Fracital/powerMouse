@@ -240,16 +240,34 @@ function initText(init: SyncResponseInit): string {
 		: (init.text ?? '');
 }
 
+const EMPTY_ARRAY_BUFFER = new ArrayBuffer(0);
+
+function encodeSyncAsciiOrUtf8(text: string): Uint8Array<ArrayBuffer> {
+	const len = text.length;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return encoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return encoder.encode(text);
+}
+
 function createResponse(init: SyncResponseInit): SyncResponse {
 	if (init.error) {
 		throw new TypeError(init.error.message);
 	}
 
 	// the bytes the worker read: UTF-8 text encodes back to them exactly
-	const { buffer: rawArrayBuffer } =
+	const rawArrayBuffer =
 		init.base64 !== undefined
-			? decodeBase64(init.base64)
-			: encoder.encode(init.text ?? '');
+			? decodeBase64(init.base64).buffer
+			: init.text
+				? encodeSyncAsciiOrUtf8(init.text).buffer
+				: EMPTY_ARRAY_BUFFER;
 
 	const status = init.init.status;
 	const response: Response & Partial<SyncResponse> =

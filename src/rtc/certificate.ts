@@ -60,7 +60,21 @@ function integer(bytes: Uint8Array): Uint8Array {
 	return tlv(0x02, value[0] & 0x80 ? withLeadingZero(value) : value);
 }
 const bitString = (bytes: Uint8Array) => tlv(0x03, withLeadingZero(bytes));
-const utf8 = (text: string) => tlv(0x0c, utf8Encoder.encode(text));
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return utf8Encoder.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return utf8Encoder.encode(text);
+}
+
+const utf8 = (text: string) => tlv(0x0c, encodeAsciiOrUtf8(text));
 const explicit = (n: number, inner: Uint8Array) => tlv(0xa0 | n, inner);
 const VERSION_V3 = explicit(0, integer(new Uint8Array([2])));
 const nul = new Uint8Array([0x05, 0x00]);
