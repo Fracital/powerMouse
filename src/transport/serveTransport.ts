@@ -419,6 +419,37 @@ function opensWisp(transport: ProxyTransport): boolean {
  * so peek the first 2 bytes of such streams and gunzip when raw gzip magic
  * bytes (0x1f 0x8b) are still present.
  */
+function isEncWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function isGzipEncoding(v: string): boolean {
+	if (v === 'gzip') return true;
+	let s = 0;
+	let e = v.length;
+	while (s < e && isEncWs(v.charCodeAt(s))) s++;
+	while (e > s && isEncWs(v.charCodeAt(e - 1))) e--;
+	return (
+		e - s === 4 &&
+		(v.charCodeAt(s) | 32) === 103 &&
+		(v.charCodeAt(s + 1) | 32) === 122 &&
+		(v.charCodeAt(s + 2) | 32) === 105 &&
+		(v.charCodeAt(s + 3) | 32) === 112
+	);
+}
+
 function decodeIfUndecodedGzip(
 	status: number,
 	headers: RawHeaders,
@@ -438,8 +469,7 @@ function decodeIfUndecodedGzip(
 				k === 'Content-Encoding' ||
 				k.toLowerCase() === 'content-encoding'
 			) {
-				const v = entry[1];
-				if (v === 'gzip' || v.trim().toLowerCase() === 'gzip') {
+				if (isGzipEncoding(entry[1])) {
 					isGzip = true;
 					if (hasContentRange) break;
 				}

@@ -771,7 +771,8 @@ function httpVersionFromProto(proto: string): string {
 }
 
 function contentEncodingOf(headers: RawHeaders): 'gzip' | 'deflate' | null {
-	let encoding = '';
+	let encoding: 'gzip' | 'deflate' | null = null;
+	let sawEncoding = false;
 	for (let i = 0; i < headers.length; i++) {
 		const header = headers[i];
 		const name = header[0];
@@ -782,21 +783,63 @@ function contentEncodingOf(headers: RawHeaders): 'gzip' | 'deflate' | null {
 				((name.charCodeAt(0) | 32) === 99 &&
 					name.toLowerCase() === 'content-encoding'))
 		) {
-			if (encoding) return null; // multiple encodings: leave untouched
+			if (sawEncoding) return null; // multiple encodings: leave untouched
+			sawEncoding = true;
 			const raw = header[1];
-			encoding =
-				raw === 'gzip' ||
-				raw === 'deflate' ||
-				raw === 'br' ||
-				raw === 'identity' ||
-				raw === 'zstd'
-					? raw
-					: raw.trim().toLowerCase();
+			if (raw === 'gzip') {
+				encoding = 'gzip';
+			} else if (raw === 'deflate') {
+				encoding = 'deflate';
+			} else if (raw === 'br' || raw === 'identity' || raw === 'zstd') {
+				encoding = null;
+			} else {
+				let s = 0;
+				let e = raw.length;
+				while (s < e) {
+					const c = raw.charCodeAt(s);
+					if (c !== 32 && (c < 9 || c > 13) && c !== 160 && c !== 0xfeff) break;
+					s++;
+				}
+				while (e > s) {
+					const c = raw.charCodeAt(e - 1);
+					if (c !== 32 && (c < 9 || c > 13) && c !== 160 && c !== 0xfeff) break;
+					e--;
+				}
+				const n = e - s;
+				if (
+					n === 4 &&
+					(raw.charCodeAt(s) | 32) === 103 &&
+					(raw.charCodeAt(s + 1) | 32) === 122 &&
+					(raw.charCodeAt(s + 2) | 32) === 105 &&
+					(raw.charCodeAt(s + 3) | 32) === 112
+				) {
+					encoding = 'gzip';
+				} else if (
+					n === 6 &&
+					(raw.charCodeAt(s) | 32) === 120 &&
+					raw.charCodeAt(s + 1) === 45 &&
+					(raw.charCodeAt(s + 2) | 32) === 103 &&
+					(raw.charCodeAt(s + 3) | 32) === 122 &&
+					(raw.charCodeAt(s + 4) | 32) === 105 &&
+					(raw.charCodeAt(s + 5) | 32) === 112
+				) {
+					encoding = 'gzip';
+				} else if (
+					n === 7 &&
+					(raw.charCodeAt(s) | 32) === 100 &&
+					(raw.charCodeAt(s + 1) | 32) === 101 &&
+					(raw.charCodeAt(s + 2) | 32) === 102 &&
+					(raw.charCodeAt(s + 3) | 32) === 108 &&
+					(raw.charCodeAt(s + 4) | 32) === 97 &&
+					(raw.charCodeAt(s + 5) | 32) === 116 &&
+					(raw.charCodeAt(s + 6) | 32) === 101
+				) {
+					encoding = 'deflate';
+				}
+			}
 		}
 	}
-	if (encoding === 'gzip' || encoding === 'x-gzip') return 'gzip';
-	if (encoding === 'deflate') return 'deflate';
-	return null;
+	return encoding;
 }
 
 // ---------------------------------------------------------------------------
