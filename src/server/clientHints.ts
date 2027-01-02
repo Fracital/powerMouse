@@ -131,7 +131,7 @@ export function allowlistMatches(
 			const prefixLen = star + 3;
 			const suffixStart = star + 4;
 			const suffixLen = pattern.length - suffixStart;
-			if (origin.length >= prefixLen + suffixLen) {
+			if (origin.length > prefixLen + suffixLen) {
 				let match = true;
 				for (let j = 0; j < prefixLen; j++) {
 					if (origin.charCodeAt(j) !== pattern.charCodeAt(j)) {

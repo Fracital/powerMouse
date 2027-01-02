@@ -4413,10 +4413,7 @@ function genericForward(
 			const rest: [string, string][] = [];
 			if (preloaded.rawHeaders)
 				for (const [header, field] of preloaded.rawHeaders)
-					if (
-						header.length !== 10 ||
-						(header !== 'set-cookie' && header.toLowerCase() !== 'set-cookie')
-					)
+					if (!isSetCookieHeader(header))
 						rest.push([header, field]);
 					else if (credentials)
 						await rewriter.cookies.set(
@@ -5393,10 +5390,7 @@ function genericForward(
 					for (let i = 0; i < prevRaw.length; i++) {
 						const entry = prevRaw[i];
 						const name = entry[0];
-						if (
-							name.length !== 10 ||
-							(name !== 'set-cookie' && name.toLowerCase() !== 'set-cookie')
-						) {
+						if (!isSetCookieHeader(name)) {
 							mergedHeaders.push(entry);
 						}
 					}
