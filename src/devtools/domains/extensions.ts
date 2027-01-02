@@ -403,20 +403,21 @@ export function registerExtensionsDomain(
 				);
 				if (manager.getPermissions) {
 					const perms = await manager.getPermissions(extensionId);
-					return {
+					const out: Record<string, unknown> = {
 						extensionId,
-						permissions: [...perms.permissions],
-						hostPermissions: [...perms.hostPermissions],
-						...(perms.optionalPermissions
-							? { optionalPermissions: [...perms.optionalPermissions] }
-							: {}),
-						...(perms.requestedHosts
-							? { requestedHosts: [...perms.requestedHosts] }
-							: {}),
-						...(perms.siteAccess
-							? { siteAccess: { ...perms.siteAccess } }
-							: {}),
+						permissions: perms.permissions.slice(),
+						hostPermissions: perms.hostPermissions.slice(),
 					};
+					if (perms.optionalPermissions) {
+						out.optionalPermissions = perms.optionalPermissions.slice();
+					}
+					if (perms.requestedHosts) {
+						out.requestedHosts = perms.requestedHosts.slice();
+					}
+					if (perms.siteAccess) {
+						out.siteAccess = { ...perms.siteAccess };
+					}
+					return out;
 				}
 				const ext = await findExtension(extensionId);
 				if (!ext) {
@@ -425,18 +426,23 @@ export function registerExtensionsDomain(
 						`Extension not found: ${extensionId}`,
 					);
 				}
-				return {
+				const out: Record<string, unknown> = {
 					extensionId,
-					permissions: ext.permissions ? [...ext.permissions] : [],
-					hostPermissions: ext.hostPermissions ? [...ext.hostPermissions] : [],
-					...(ext.optionalPermissions
-						? { optionalPermissions: [...ext.optionalPermissions] }
-						: {}),
-					...(ext.requestedHosts
-						? { requestedHosts: [...ext.requestedHosts] }
-						: {}),
-					...(ext.siteAccess ? { siteAccess: { ...ext.siteAccess } } : {}),
+					permissions: ext.permissions ? ext.permissions.slice() : [],
+					hostPermissions: ext.hostPermissions
+						? ext.hostPermissions.slice()
+						: [],
 				};
+				if (ext.optionalPermissions) {
+					out.optionalPermissions = ext.optionalPermissions.slice();
+				}
+				if (ext.requestedHosts) {
+					out.requestedHosts = ext.requestedHosts.slice();
+				}
+				if (ext.siteAccess) {
+					out.siteAccess = { ...ext.siteAccess };
+				}
+				return out;
 			},
 			reloadExtension: async (params) => {
 				const extensionId = requireExtensionId(
@@ -527,13 +533,14 @@ export function registerExtensionsDomain(
 				if ('opened' in res) {
 					return { ...res };
 				}
-				return {
+				const out: Record<string, unknown> = {
 					extensionId,
 					opened: Boolean(res.url),
 					popupUrl: res.url ?? null,
-					...(res.width !== undefined ? { width: res.width } : {}),
-					...(res.height !== undefined ? { height: res.height } : {}),
 				};
+				if (res.width !== undefined) out.width = res.width;
+				if (res.height !== undefined) out.height = res.height;
+				return out;
 			},
 			getBackgroundLogs: async (params) => {
 				const extensionId = requireExtensionId(

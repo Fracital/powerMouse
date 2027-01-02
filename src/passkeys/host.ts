@@ -36,12 +36,12 @@ export async function askHost<Request extends PasskeyRequest>(
 		} as Request);
 		if (abort.signal.aborted || answer === null || typeof answer !== 'object')
 			return null;
-		return {
-			...(typeof answer.credential === 'string'
-				? { credential: answer.credential }
-				: {}),
-			...(answer.userVerified === true ? { userVerified: true } : {}),
-		};
+		const out: PasskeyAnswer = {};
+		if (typeof answer.credential === 'string') {
+			out.credential = answer.credential;
+		}
+		if (answer.userVerified === true) out.userVerified = true;
+		return out;
 	} catch (error) {
 		return null;
 	} finally {

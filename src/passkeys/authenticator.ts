@@ -488,10 +488,10 @@ export interface CeremonyHost {
 function answerOf(value: unknown): PasskeyAnswer | null {
 	if (value === null || typeof value !== 'object') return null;
 	const { credential, userVerified } = value as Record<string, unknown>;
-	return {
-		...(typeof credential === 'string' ? { credential } : {}),
-		...(userVerified === true ? { userVerified: true } : {}),
-	};
+	const out: PasskeyAnswer = {};
+	if (typeof credential === 'string') out.credential = credential;
+	if (userVerified === true) out.userVerified = true;
+	return out;
 }
 
 /**
@@ -559,18 +559,16 @@ export function runCeremony(
 		};
 		abort.signal.addEventListener('abort', tell, { once: true });
 		try {
-			const answering = host.prompt(
-				{
-					...request,
-					rpId: ceremony.rpId,
-					origin: ceremony.origin,
-					...(ceremony.topOrigin !== undefined
-						? { topOrigin: ceremony.topOrigin }
-						: {}),
-					...(ceremony.client ? { client: ceremony.client } : {}),
-				},
-				channel.port2,
-			);
+			const promptArg: PasskeyPrompt = {
+				...request,
+				rpId: ceremony.rpId,
+				origin: ceremony.origin,
+			};
+			if (ceremony.topOrigin !== undefined) {
+				promptArg.topOrigin = ceremony.topOrigin;
+			}
+			if (ceremony.client) promptArg.client = ceremony.client;
+			const answering = host.prompt(promptArg, channel.port2);
 			asked();
 			return answerOf(await answering);
 		} catch (error) {
@@ -654,16 +652,17 @@ export function runCeremony(
 		}
 		// nothing to offer in the background: a passkey of the account is here
 		if (excluded && conditional) return waits();
-		const answer = await ask({
+		const createReq: Parameters<typeof ask>[0] = {
 			type: 'create',
 			user: {
 				name: options.user.name,
 				displayName: options.user.displayName,
 			},
-			...(excluded ? { excluded: true } : {}),
-			...(conditional ? { conditional: true } : {}),
 			userVerification: options.userVerification,
-		});
+		};
+		if (excluded) createReq.excluded = true;
+		if (conditional) createReq.conditional = true;
+		const answer = await ask(createReq);
 		if (abort.signal.aborted) return refused();
 		if (!answer) return no();
 		// said only now, to a user who agreed (6.3.2 step 3)
@@ -703,12 +702,12 @@ export function runCeremony(
 			privateKey: pair.privateKey,
 			algorithm,
 			publicKey,
-			...(options.prf ? { prf: [await prfKey(), await prfKey()] } : {}),
-			...(options.largeBlob && discoverable
-				? { largeBlobSupported: true }
-				: {}),
-			...(credBlob ? { credBlob } : {}),
 		};
+		if (options.prf) credential.prf = [await prfKey(), await prfKey()];
+		if (options.largeBlob && discoverable) {
+			credential.largeBlobSupported = true;
+		}
+		if (credBlob) credential.credBlob = credBlob;
 		// one credential per user handle and relying party: a new one takes
 		// the place of the old (6.3.2 step 7.4 for a discoverable one)
 		if (discoverable) {
@@ -739,26 +738,30 @@ export function runCeremony(
 		attMap.set('authData', authData);
 		const attestationObject = encodeCBOR(attMap);
 		const results = await prfResults(credential, verified, options.prf?.eval);
-		return {
-			attestation: {
-				id: buffer(id),
-				clientDataJSON: buffer(
-					clientData('webauthn.create', options.challenge, ceremony),
-				),
-				attestationObject: buffer(attestationObject),
-				authenticatorData: buffer(authData),
-				publicKey,
-				algorithm,
-				discoverable,
-				...(options.prf
-					? { prf: { enabled: true, ...(results ? { results } : {}) } }
-					: {}),
-				...(options.largeBlob
-					? { largeBlob: credential.largeBlobSupported === true }
-					: {}),
-				...(options.credBlob !== undefined ? { credBlob: !!credBlob } : {}),
-			},
+		const attestation: Extract<
+			PasskeyReply,
+			{ attestation: unknown }
+		>['attestation'] = {
+			id: buffer(id),
+			clientDataJSON: buffer(
+				clientData('webauthn.create', options.challenge, ceremony),
+			),
+			attestationObject: buffer(attestationObject),
+			authenticatorData: buffer(authData),
+			publicKey,
+			algorithm,
+			discoverable,
 		};
+		if (options.prf) {
+			attestation.prf = results ? { enabled: true, results } : { enabled: true };
+		}
+		if (options.largeBlob) {
+			attestation.largeBlob = credential.largeBlobSupported === true;
+		}
+		if (options.credBlob !== undefined) {
+			attestation.credBlob = !!credBlob;
+		}
+		return { attestation };
 	};
 
 	const get = async (options: PasskeyGetOptions): Promise<PasskeyReply> => {
@@ -782,12 +785,13 @@ export function runCeremony(
 				(a, b) => (b.lastUsed ?? b.created) - (a.lastUsed ?? a.created),
 			);
 		}
-		const answer = await ask({
+		const getReq: Parameters<typeof ask>[0] = {
 			type: 'get',
 			credentials: candidates.map(describe),
-			...(conditional ? { conditional: true } : {}),
 			userVerification: options.userVerification,
-		});
+		};
+		if (conditional) getReq.conditional = true;
+		const answer = await ask(getReq);
 		if (abort.signal.aborted) return refused();
 		if (!answer) return conditional ? waits() : refused();
 		const chosen = candidates.find(
@@ -841,19 +845,21 @@ export function runCeremony(
 			verified,
 			options.prf?.byCredential?.[chosen.id] ?? options.prf?.eval,
 		);
-		return {
-			assertion: {
-				id: buffer(fromBase64URL(chosen.id)),
-				clientDataJSON: buffer(data),
-				authenticatorData: buffer(authData),
-				signature: buffer(signature),
-				// a discoverable credential names its user (6.3.3 step 13)
-				userHandle: chosen.discoverable ? chosen.userHandle : null,
-				...(options.prf ? { prf: results ? { results } : {} } : {}),
-				...(largeBlob ? { largeBlob } : {}),
-				...(credBlob ? { credBlob } : {}),
-			},
+		const assertion: Extract<
+			PasskeyReply,
+			{ assertion: unknown }
+		>['assertion'] = {
+			id: buffer(fromBase64URL(chosen.id)),
+			clientDataJSON: buffer(data),
+			authenticatorData: buffer(authData),
+			signature: buffer(signature),
+			// a discoverable credential names its user (6.3.3 step 13)
+			userHandle: chosen.discoverable ? chosen.userHandle : null,
 		};
+		if (options.prf) assertion.prf = results ? { results } : {};
+		if (largeBlob) assertion.largeBlob = largeBlob;
+		if (credBlob) assertion.credBlob = credBlob;
+		return { assertion };
 	};
 
 	/** the signal API (5.1.10): the site's word on what it still accepts, taken without a prompt */
