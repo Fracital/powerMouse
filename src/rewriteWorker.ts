@@ -78,11 +78,8 @@ function rewrite(request: RewriteRequest): string | RewriteAnswer {
 	// src/prewrite.ts)
 	const map = request.source?.apart ? takeApart() : '';
 	if (!told.by) return output;
-	const answer: RewriteAnswer = {
-		output,
-		by: told.by,
-		...(map ? { map } : {}),
-	};
+	const answer: RewriteAnswer = { output, by: told.by };
+	if (map) answer.map = map;
 	// (an inline script the rewrite left as it was goes to the page as it is)
 	if (pack !== undefined && output !== script) {
 		const [rest, at, holder] = packRewrite(kind, script, output, pack);
@@ -147,7 +144,7 @@ function rewriteCSS(request: RewriteCSSRequest): {
 	let output = modifyCSS(request.css, url, 'stylesheet', told);
 	if (request.config.obfuscateDom)
 		output = obfuscateCSS(output, request.config.obfuscateDom);
-	return { output, ...(told.by ? { by: told.by } : {}) };
+	return told.by ? { output, by: told.by } : { output };
 }
 
 function serve(port: MessagePort) {

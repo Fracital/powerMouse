@@ -187,13 +187,15 @@ export function mixedContentVerdict(
 		// the autoupgrade looks at http images before asking whether they are
 		// mixed at all: a loopback one is warned about too
 		const exempt = notUpgraded(url);
-		if (exempt === null)
-			return {
-				action: 'upgrade',
-				url: upgradedURL(url),
-				notices: [{ kind: 'upgraded', url: pageURL }],
-				...(request.destination === 'image' ? {} : { media: true }),
-			};
+		if (exempt === null) {
+			const upgraded = upgradedURL(url);
+			const notices: MixedContentNotice[] = [
+				{ kind: 'upgraded', url: pageURL },
+			];
+			return request.destination === 'image'
+				? { action: 'upgrade', url: upgraded, notices }
+				: { action: 'upgrade', url: upgraded, notices, media: true };
+		}
 		const notices: MixedContentNotice[] = [
 			{
 				kind: exempt === 'ip' ? 'not-upgraded-ip' : 'not-upgraded-local',
@@ -214,13 +216,17 @@ export function mixedContentVerdict(
 	return {
 		action: 'block',
 		notices: [
-			{
-				kind: 'blocked',
-				...(request.type === undefined
-					? { destination: request.destination }
-					: { type: request.type }),
-				url: pageURL,
-			},
+			request.type === undefined
+				? {
+						kind: 'blocked',
+						destination: request.destination,
+						url: pageURL,
+					}
+				: {
+						kind: 'blocked',
+						type: request.type,
+						url: pageURL,
+					},
 		],
 	};
 }

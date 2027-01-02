@@ -11161,23 +11161,18 @@ export function registerRewrites(
 				// told before the answer, which unloads the page at the top
 				const action = new URL(url.url.href);
 				if (serverRequest.method === 'GET') action.search = '';
-				await postNotices(
-					[
-						{ kind: 'form', url: action.href },
-						{ kind: 'form', url: url.url.href },
-						...(nested
-							? [
-									{
-										kind: 'blocked' as const,
-										type: 'form action',
-										url: url.url.href,
-									},
-								]
-							: []),
-					],
-					undefined,
-					referrer,
-				);
+				const notices: Parameters<typeof postNotices>[0] = [
+					{ kind: 'form', url: action.href },
+					{ kind: 'form', url: url.url.href },
+				];
+				if (nested) {
+					notices.push({
+						kind: 'blocked',
+						type: 'form action',
+						url: url.url.href,
+					});
+				}
+				await postNotices(notices, undefined, referrer);
 				if (nested) return new Response(null, { status: 204 });
 				// the page writes them before it unloads for the interstitial
 				await new Promise((resolve) => setTimeout(resolve, 100));

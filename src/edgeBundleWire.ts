@@ -541,17 +541,11 @@ export function decodeDomSnapshotPayload(
 	const raw = JSON.parse(
 		textDecoder.decode(bytes),
 	) as Partial<DomSnapshotPayload>;
-	return {
+	const out: DomSnapshotPayload = {
 		version: 1,
 		html: typeof raw.html === 'string' ? raw.html : '',
 		title: typeof raw.title === 'string' ? raw.title : '',
 		finalUrl: typeof raw.finalUrl === 'string' ? raw.finalUrl : '',
-		...(typeof raw.themeColor === 'string' && raw.themeColor
-			? { themeColor: raw.themeColor }
-			: {}),
-		...(typeof raw.colorScheme === 'string' && raw.colorScheme
-			? { colorScheme: raw.colorScheme }
-			: {}),
 		executedScripts: Array.isArray(raw.executedScripts)
 			? toStringArray(raw.executedScripts)
 			: [],
@@ -560,6 +554,13 @@ export function decodeDomSnapshotPayload(
 			: [],
 		ssrNodeCount: typeof raw.ssrNodeCount === 'number' ? raw.ssrNodeCount : 0,
 	};
+	if (typeof raw.themeColor === 'string' && raw.themeColor) {
+		out.themeColor = raw.themeColor;
+	}
+	if (typeof raw.colorScheme === 'string' && raw.colorScheme) {
+		out.colorScheme = raw.colorScheme;
+	}
+	return out;
 }
 
 function toStringArray(arr: readonly unknown[]): string[] {
@@ -675,7 +676,17 @@ export function decodeStateHydratePayload(
 	}
 	const rawStats =
 		raw.stats && typeof raw.stats === 'object' ? raw.stats : undefined;
-	return {
+	const stats: NonNullable<StateHydratePayload['stats']> = {
+		ssrMs: typeof rawStats?.ssrMs === 'number' ? rawStats.ssrMs : 0,
+		scriptsExecuted:
+			typeof rawStats?.scriptsExecuted === 'number'
+				? rawStats.scriptsExecuted
+				: 0,
+		domMutations:
+			typeof rawStats?.domMutations === 'number' ? rawStats.domMutations : 0,
+	};
+	if (rawStats?.abortedByBudget) stats.abortedByBudget = true;
+	const out: StateHydratePayload = {
 		version: 1,
 		executedScripts: Array.isArray(raw.executedScripts)
 			? toStringArray(raw.executedScripts)
@@ -691,18 +702,10 @@ export function decodeStateHydratePayload(
 		pendingTimers: Array.isArray(raw.pendingTimers)
 			? (raw.pendingTimers as SerializedPendingTimer[])
 			: [],
-		...(raw.heap && typeof raw.heap === 'object' ? { heap: raw.heap } : {}),
-		stats: {
-			ssrMs: typeof rawStats?.ssrMs === 'number' ? rawStats.ssrMs : 0,
-			scriptsExecuted:
-				typeof rawStats?.scriptsExecuted === 'number'
-					? rawStats.scriptsExecuted
-					: 0,
-			domMutations:
-				typeof rawStats?.domMutations === 'number' ? rawStats.domMutations : 0,
-			...(rawStats?.abortedByBudget ? { abortedByBudget: true } : {}),
-		},
+		stats,
 	};
+	if (raw.heap && typeof raw.heap === 'object') out.heap = raw.heap;
+	return out;
 }
 
 /**
@@ -853,15 +856,16 @@ export function decodeWasmHeapPayload(bytes: Uint8Array): WasmHeapWirePayload {
 		}
 	}
 
-	return {
+	const out: WasmHeapWirePayload = {
 		version: 1,
 		wasmBinary,
 		wasmHash,
 		heapTop,
 		heapBytes,
 		listeners,
-		...(debugInfo !== undefined ? { debugInfo } : {}),
 	};
+	if (debugInfo !== undefined) out.debugInfo = debugInfo;
+	return out;
 }
 
 /**

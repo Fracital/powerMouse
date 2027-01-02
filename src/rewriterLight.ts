@@ -137,12 +137,13 @@ export function library(parts: LightParts) {
 			return run(() => {
 				const { url, config } = enter(contextJSON);
 				// (code the inject rewrites, whose map comes apart: ScriptSource.apart)
-				const source: ScriptSource = {
-					apart: true,
-					...(sourceJSON === ''
-						? {}
-						: (JSON.parse(sourceJSON) as ScriptSource)),
-				};
+				let source: ScriptSource;
+				if (sourceJSON === '') {
+					source = { apart: true };
+				} else {
+					source = JSON.parse(sourceJSON) as ScriptSource;
+					if (source.apart === undefined) source.apart = true;
+				}
 				const output = rewriteInWasm(
 					script,
 					url,
