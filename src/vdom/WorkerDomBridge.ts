@@ -3359,7 +3359,12 @@ class BridgePlugin {
 
 	namedItem(name: string): BridgeMimeType | null {
 		const key = String(name);
-		return this._mimes.find((m) => m.type === key) ?? null;
+		const mimes = this._mimes;
+		for (let i = 0, len = mimes.length; i < len; i++) {
+			const m = mimes[i];
+			if (m.type === key) return m;
+		}
+		return null;
 	}
 
 	*[Symbol.iterator](): IterableIterator<BridgeMimeType> {
@@ -3393,7 +3398,12 @@ class BridgeMimeTypeArray {
 
 	namedItem(name: string): BridgeMimeType | null {
 		const key = String(name);
-		return this._items.find((m) => m.type === key) ?? null;
+		const items = this._items;
+		for (let i = 0, len = items.length; i < len; i++) {
+			const m = items[i];
+			if (m.type === key) return m;
+		}
+		return null;
 	}
 
 	*[Symbol.iterator](): IterableIterator<BridgeMimeType> {
@@ -3427,7 +3437,12 @@ class BridgePluginArray {
 
 	namedItem(name: string): BridgePlugin | null {
 		const key = String(name);
-		return this._items.find((p) => p.name === key) ?? null;
+		const items = this._items;
+		for (let i = 0, len = items.length; i < len; i++) {
+			const p = items[i];
+			if (p.name === key) return p;
+		}
+		return null;
 	}
 
 	refresh(_reload?: boolean): void {}

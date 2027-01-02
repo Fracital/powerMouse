@@ -910,7 +910,13 @@ export class VaultClient {
 
 	getCiphers(): VaultCipher[] {
 		if (!this.#symKey) return [];
-		return this.#ciphers.filter((c) => !c.deletedDate).map((c) => ({ ...c }));
+		const out: VaultCipher[] = [];
+		const ciphers = this.#ciphers;
+		for (let i = 0, len = ciphers.length; i < len; i++) {
+			const c = ciphers[i];
+			if (!c.deletedDate) out.push({ ...c });
+		}
+		return out;
 	}
 
 	getFolders(): VaultFolder[] {
