@@ -250,18 +250,29 @@ function dataAttrToCamel(attr: string): string {
 	return runStart < len ? out + raw.slice(runStart) : out;
 }
 
+const SCRIPT_OPEN_RE = /<script/gi;
+const SCRIPT_CLOSE_RE = /<\/script\s*>/i;
+const STYLE_OPEN_RE = /<style/gi;
+const STYLE_CLOSE_RE = /<\/style\s*>/i;
+
+function lastMatchIndex(re: RegExp, buf: string): number {
+	re.lastIndex = 0;
+	let last = -1;
+	let match: RegExpExecArray | null;
+	while ((match = re.exec(buf)) !== null) {
+		last = match.index;
+	}
+	return last;
+}
+
 function splitIncompleteWrite(buf: string): [ready: string, hold: string] {
 	if (!buf.includes('<')) return [buf, ''];
-	const lower = buf.toLowerCase();
-	const lastScriptOpen = lower.lastIndexOf('<script');
-	if (
-		lastScriptOpen >= 0 &&
-		!/<\/script\s*>/i.test(lower.slice(lastScriptOpen))
-	) {
+	const lastScriptOpen = lastMatchIndex(SCRIPT_OPEN_RE, buf);
+	if (lastScriptOpen >= 0 && !SCRIPT_CLOSE_RE.test(buf.slice(lastScriptOpen))) {
 		return [buf.slice(0, lastScriptOpen), buf.slice(lastScriptOpen)];
 	}
-	const lastStyleOpen = lower.lastIndexOf('<style');
-	if (lastStyleOpen >= 0 && !/<\/style\s*>/i.test(lower.slice(lastStyleOpen))) {
+	const lastStyleOpen = lastMatchIndex(STYLE_OPEN_RE, buf);
+	if (lastStyleOpen >= 0 && !STYLE_CLOSE_RE.test(buf.slice(lastStyleOpen))) {
 		return [buf.slice(0, lastStyleOpen), buf.slice(lastStyleOpen)];
 	}
 	const lastLt = buf.lastIndexOf('<');
@@ -3400,11 +3411,7 @@ export function installDirectShim(
 					nextVal: obfuscateId(valStr, key),
 				};
 			}
-			if (
-				lower === 'class' ||
-				lower === 'part' ||
-				isListIdrefAttr(lower)
-			) {
+			if (lower === 'class' || lower === 'part' || isListIdrefAttr(lower)) {
 				return {
 					handled: false,
 					nextName: name,
@@ -3418,10 +3425,7 @@ export function installDirectShim(
 					nextVal: transformSvgUrlAttr(valStr, key, true),
 				};
 			}
-			if (
-				isDataAttr(lower) &&
-				!isInternalAttr(lower)
-			) {
+			if (isDataAttr(lower) && !isInternalAttr(lower)) {
 				return {
 					handled: false,
 					nextName: obfuscateAttrName(lower, key, ''),
@@ -3515,10 +3519,7 @@ export function installDirectShim(
 			if (stored !== undefined) return stored;
 		}
 		if (key) {
-			if (
-				isDataAttr(lower) &&
-				!isInternalAttr(lower)
-			) {
+			if (isDataAttr(lower) && !isInternalAttr(lower)) {
 				const obf = Reflect.apply(nativeGetAttr, this, [
 					obfuscateAttrName(lower, key, ''),
 				]) as string | null;
@@ -3533,10 +3534,7 @@ export function installDirectShim(
 	elProto.getAttributeNS = function (ns: string | null, localName: string) {
 		const lower = String(localName).toLowerCase();
 		if (key && (ns === null || ns === '')) {
-			if (
-				isDataAttr(lower) &&
-				!isInternalAttr(lower)
-			) {
+			if (isDataAttr(lower) && !isInternalAttr(lower)) {
 				const obf = Reflect.apply(nativeGetAttrNS, this, [
 					ns,
 					obfuscateAttrName(lower, key, ''),
@@ -3568,11 +3566,7 @@ export function installDirectShim(
 		} else if (lower === 'srcdoc' && tag === 'IFRAME') {
 			pendingFrameSrcdoc.delete(this as HTMLIFrameElement);
 		}
-		if (
-			key &&
-			isDataAttr(lower) &&
-			!isInternalAttr(lower)
-		) {
+		if (key && isDataAttr(lower) && !isInternalAttr(lower)) {
 			Reflect.apply(nativeRemoveAttr, this, [
 				obfuscateAttrName(lower, key, ''),
 			]);
@@ -3629,10 +3623,7 @@ export function installDirectShim(
 	if (key) {
 		elProto.hasAttribute = function (name: string) {
 			const lower = String(name).toLowerCase();
-			if (
-				isDataAttr(lower) &&
-				!isInternalAttr(lower)
-			) {
+			if (isDataAttr(lower) && !isInternalAttr(lower)) {
 				if (
 					Reflect.apply(nativeHasAttr, this, [
 						obfuscateAttrName(lower, key, ''),
@@ -3668,8 +3659,7 @@ export function installDirectShim(
 			elProto.toggleAttribute = function (name: string, force?: boolean) {
 				const lower = String(name).toLowerCase();
 				const mapped =
-					isDataAttr(lower) &&
-					!isInternalAttr(lower)
+					isDataAttr(lower) && !isInternalAttr(lower)
 						? obfuscateAttrName(lower, key, '')
 						: name;
 				return force === undefined
@@ -4316,10 +4306,7 @@ export function installDirectShim(
 										const a = String(obs[i]);
 										expanded.push(a);
 										const lower = a.toLowerCase();
-										if (
-											isDataAttr(lower) &&
-											!isInternalAttr(lower)
-										) {
+										if (isDataAttr(lower) && !isInternalAttr(lower)) {
 											const mapped = obfuscateAttrName(lower, key, '');
 											if (mapped !== a) expanded.push(mapped);
 										}
@@ -4521,10 +4508,7 @@ export function installDirectShim(
 						const raw = String(options.attributeFilter[i]);
 						expanded.push(raw);
 						const lower = raw.toLowerCase();
-						if (
-							isDataAttr(lower) &&
-							!isInternalAttr(lower)
-						) {
+						if (isDataAttr(lower) && !isInternalAttr(lower)) {
 							const mapped = obfuscateAttrName(lower, key, '');
 							if (mapped !== raw) expanded.push(mapped);
 						}

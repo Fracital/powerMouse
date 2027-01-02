@@ -157,7 +157,6 @@ function parseUrlSafe(raw: string): URL | null {
 	return null;
 }
 
-
 interface ParsedUriInfo {
 	protocol: string;
 	port: string;
@@ -205,10 +204,7 @@ export function matchCredentialsForUrl(
 	neverSaveHosts: string[] = [],
 ): VaultCipher[] {
 	const target = parseUrlSafe(targetUrl);
-	if (
-		!target ||
-		(target.protocol !== 'http:' && target.protocol !== 'https:')
-	)
+	if (!target || (target.protocol !== 'http:' && target.protocol !== 'https:'))
 		return [];
 
 	const targetHost = normalizeHost(target.hostname);
@@ -281,15 +277,35 @@ export function matchCredentialsForUrl(
 		}
 	}
 
-	scored.sort((a, b) => {
-		if (b.rank !== a.rank) return b.rank - a.rank;
-		if (a.cipher.favorite !== b.cipher.favorite) {
-			return a.cipher.favorite ? -1 : 1;
-		}
-		return a.cipher.name.localeCompare(b.cipher.name);
-	});
+	const len = scored.length;
+	if (len === 0) return [];
+	if (len === 1) return [scored[0].cipher];
 
-	return scored.map((s) => s.cipher);
+	let sorted = true;
+	for (let i = 1; i < len; i++) {
+		if (compareScoredCipher(scored[i - 1], scored[i]) > 0) {
+			sorted = false;
+			break;
+		}
+	}
+	if (!sorted) scored.sort(compareScoredCipher);
+
+	const result = new Array<VaultCipher>(len);
+	for (let i = 0; i < len; i++) {
+		result[i] = scored[i].cipher;
+	}
+	return result;
+}
+
+function compareScoredCipher(
+	a: { cipher: VaultCipher; rank: number },
+	b: { cipher: VaultCipher; rank: number },
+): number {
+	if (b.rank !== a.rank) return b.rank - a.rank;
+	if (a.cipher.favorite !== b.cipher.favorite) {
+		return a.cipher.favorite ? -1 : 1;
+	}
+	return a.cipher.name.localeCompare(b.cipher.name);
 }
 
 // ---- DOM Form Detection & Autofill (Worker ShadowFrame + SW/Desktop Frames) -------------------
@@ -351,8 +367,7 @@ function detectInContainer(
 		const t = el.type;
 		if (
 			isVisibleInput(el) &&
-			(t === 'password' ||
-				(t.length === 8 && t.toLowerCase() === 'password'))
+			(t === 'password' || (t.length === 8 && t.toLowerCase() === 'password'))
 		) {
 			if (passwordCount === 0) {
 				passwordInput = el;
@@ -378,7 +393,10 @@ function detectInContainer(
 			const cand = inputs[i];
 			const ct = cand.type || 'text';
 			let isTypeOk = ct === 'text' || ct === 'email' || ct === 'tel';
-			if (!isTypeOk && (ct.length === 3 || ct.length === 4 || ct.length === 5)) {
+			if (
+				!isTypeOk &&
+				(ct.length === 3 || ct.length === 4 || ct.length === 5)
+			) {
 				const low = ct.toLowerCase();
 				isTypeOk = low === 'text' || low === 'email' || low === 'tel';
 			}
