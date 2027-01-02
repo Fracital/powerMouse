@@ -739,14 +739,13 @@ export async function storeCall(
 					: Promise.reject(new StoreError(`${area} is not an area.`));
 		return { status: 200, body: { value: await value } };
 	} catch (error) {
-		if (error instanceof StoreError)
-			return {
-				status: 200,
-				body: {
-					error: error.message,
-					...(error.result !== undefined ? { result: error.result } : {}),
-				},
+		if (error instanceof StoreError) {
+			const body: { error: string; result?: unknown } = {
+				error: error.message,
 			};
+			if (error.result !== undefined) body.result = error.result;
+			return { status: 200, body };
+		}
 		return {
 			status: 200,
 			body: { error: error instanceof Error ? error.message : String(error) },

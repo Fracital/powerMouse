@@ -1157,13 +1157,12 @@ export function tabsApi(ctx: Context) {
 	const targetOf = (
 		tabId: number,
 		details: Record<string, unknown>,
-	): Target => ({
-		tabId,
-		allFrames: !!details.allFrames,
-		...(Number.isInteger(details.frameId)
-			? { frameIds: [details.frameId as number] }
-			: {}),
-	});
+	): Target => {
+		const target: Target = { tabId, allFrames: !!details.allFrames };
+		if (Number.isInteger(details.frameId))
+			target.frameIds = [details.frameId as number];
+		return target;
+	};
 	const sourceOf = (details: Record<string, unknown>) =>
 		typeof details.code === 'string'
 			? { code: details.code }
@@ -1473,13 +1472,18 @@ export function alarmsApi(ctx: Context) {
 		name: string;
 		scheduledTime: number;
 		periodInMinutes?: number;
-	}) => ({
-		name: alarm.name,
-		scheduledTime: alarm.scheduledTime,
-		...(alarm.periodInMinutes
-			? { periodInMinutes: alarm.periodInMinutes }
-			: {}),
-	});
+	}) => {
+		const out: {
+			name: string;
+			scheduledTime: number;
+			periodInMinutes?: number;
+		} = {
+			name: alarm.name,
+			scheduledTime: alarm.scheduledTime,
+		};
+		if (alarm.periodInMinutes) out.periodInMinutes = alarm.periodInMinutes;
+		return out;
+	};
 	const clear = (name: string) => {
 		const alarm = alarms.get(name);
 		if (!alarm) return false;

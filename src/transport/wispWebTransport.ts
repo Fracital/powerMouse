@@ -302,11 +302,9 @@ export function relayPlan(
 		return { key: direct, direct };
 	}
 	const discovery = new URL('/webtransport.json', url).href;
-	return {
-		key: `wisp ${wisp}`,
-		discovery,
-		...(secure && { direct: url.href, derived: true }),
-	};
+	return secure
+		? { key: `wisp ${wisp}`, discovery, direct: url.href, derived: true }
+		: { key: `wisp ${wisp}`, discovery };
 }
 
 type Verdict = 'worked' | 'failed';

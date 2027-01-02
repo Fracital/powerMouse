@@ -470,26 +470,24 @@ class ShardedTransport implements ProxyTransport {
 		this.#remotes = remotes;
 		this.#meters = meters;
 		this.#localLoad = new Saturation((saturated) => this.load(0, saturated));
-		this.#local = new Transport(
-			{
-				...given,
-				...(ech_cache !== undefined && { ech_cache }),
-				wisp: async (v2: boolean) => {
-					const connection = await this.#connect(v2);
-					if (connection.split) {
-						const pipe = connection.split.attachLocal(this.#meters[0], () =>
-							this.#localLoad.busy(),
-						);
-						return { read: pipe.read, write: promptSink(pipe.write) };
-					}
-					// asked again: its rider ended, and with it the transport
-					if (connection.taken) throw lost();
-					connection.taken = true;
-					return { read: connection.first.read, write: connection.first.write };
-				},
+		const localOpts: Record<string, unknown> = {
+			...given,
+			wisp: async (v2: boolean) => {
+				const connection = await this.#connect(v2);
+				if (connection.split) {
+					const pipe = connection.split.attachLocal(this.#meters[0], () =>
+						this.#localLoad.busy(),
+					);
+					return { read: pipe.read, write: promptSink(pipe.write) };
+				}
+				// asked again: its rider ended, and with it the transport
+				if (connection.taken) throw lost();
+				connection.taken = true;
+				return { read: connection.first.read, write: connection.first.write };
 			},
-			...rest,
-		);
+		};
+		if (ech_cache !== undefined) localOpts.ech_cache = ech_cache;
+		this.#local = new Transport(localOpts, ...rest);
 		this.fieldSupport = (
 			this.#local as { fieldSupport?: unknown }
 		).fieldSupport;

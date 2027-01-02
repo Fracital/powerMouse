@@ -10467,7 +10467,7 @@ export function registerRewrites(
 					!url.url.hostname.endsWith('.onion')
 				) {
 					const rawOnion = response.headers.get('onion-location')?.trim();
-					if (rawOnion) {
+					if (rawOnion && rawOnion.indexOf(':') !== -1) {
 						try {
 							const parsedOnion = new URL(rawOnion);
 							const onionHost = parsedOnion.hostname;
@@ -10704,7 +10704,11 @@ export function registerRewrites(
 		// the referrer names. The redirect here is the worker's own, like the
 		// link route's (HOPS_MARKER)
 		let location = target;
-		if (serverRequest.method === 'GET' && serverRequest.referrer)
+		if (
+			serverRequest.method === 'GET' &&
+			serverRequest.referrer &&
+			serverRequest.referrer.indexOf(':') !== -1
+		)
 			try {
 				const from = new URL(serverRequest.referrer);
 				if (
@@ -10988,7 +10992,8 @@ export function registerRewrites(
 				initiator.activated = false;
 				initiator.referrer = '';
 				initiator.origin = 'null';
-				if (told.referrer)
+				if (told.referrer) {
+					if (told.referrer.indexOf(':') === -1) return refused();
 					try {
 						const from = new URL(told.referrer);
 						if (!proxyOrigins(rewriter.config).includes(from.origin))
@@ -11002,6 +11007,7 @@ export function registerRewrites(
 					} catch (error) {
 						return refused();
 					}
+				}
 			}
 			recordNavigationInitiator(target.href, initiator);
 			return new Response(null, {

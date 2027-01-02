@@ -441,8 +441,8 @@ export async function constructTransport(
 		// unless the caller specified a timeout explicitly.
 		timeout: 3000,
 		...named,
-		...(sharedDns ? { dns: resolver } : {}),
 	};
+	if (sharedDns) h3.dns = resolver;
 	const h3Module = new URL('h3/stomp_h3.js', module).href;
 	useWebTransportModule(transport, h3.module ?? h3Module, h3.pem);
 	let built: ProxyTransport = effectiveHttp3
