@@ -129,7 +129,7 @@ import {
 	linkRouteURL,
 	parseRoutedURL,
 	proxyBlobUUID,
-	proxyOrigins,
+	isProxyOrigin,
 	REFUSED_ROUTE,
 	REFUSED_SOURCE_ROUTE,
 	routeBinary,
@@ -2406,7 +2406,7 @@ function genericForward(
 		// and every slot's (proxyOrigins)
 		const proxyOwn =
 			url.url.origin === oURL.origin ||
-			proxyOrigins(rewriter.config).includes(url.url.origin);
+			isProxyOrigin(rewriter.config, url.url.origin);
 		// a route of a route (a page handed a hook its raw proxy URL, routed
 		// again): the real URL is the inner route's, so the request is sent to
 		// the single route of it, a document and a subresource alike, on the
@@ -6970,17 +6970,31 @@ function genericForward(
  * decoded text contains it.
  */
 function includesASCII(bytes: Uint8Array, text: string): boolean {
-	if (!text) return true;
+	const tLen = text.length;
+	if (tLen === 0) return true;
+	const bLen = bytes.length;
+	if (tLen > bLen) return false;
 	const first = text.charCodeAt(0);
-	const last = bytes.length - text.length;
-	for (
-		let at = bytes.indexOf(first);
-		at !== -1 && at <= last;
-		at = bytes.indexOf(first, at + 1)
-	) {
-		let i = 1;
-		while (i < text.length && bytes[at + i] === text.charCodeAt(i)) i++;
-		if (i === text.length) return true;
+	const last = bLen - tLen;
+	if (tLen === 1) {
+		for (let at = 0; at <= last; at++) {
+			if (bytes[at] === first) return true;
+		}
+		return false;
+	}
+	const tailIdx = tLen - 1;
+	const tail = text.charCodeAt(tailIdx);
+	const second = text.charCodeAt(1);
+	for (let at = 0; at <= last; at++) {
+		if (
+			bytes[at] === first &&
+			bytes[at + tailIdx] === tail &&
+			bytes[at + 1] === second
+		) {
+			let i = 2;
+			while (i < tailIdx && bytes[at + i] === text.charCodeAt(i)) i++;
+			if (i >= tailIdx) return true;
+		}
 	}
 	return false;
 }
@@ -11276,7 +11290,7 @@ export function registerRewrites(
 					if (told.referrer.indexOf(':') === -1) return refused();
 					try {
 						const from = new URL(told.referrer);
-						if (!proxyOrigins(rewriter.config).includes(from.origin))
+						if (!isProxyOrigin(rewriter.config, from.origin))
 							return refused();
 						initiator.referrer = `${fastCanonicalOrigin(serverRequest.url) ?? new URL(serverRequest.url).origin}${from.pathname}${from.search}`;
 						initiator.origin = parseRoutedURL(

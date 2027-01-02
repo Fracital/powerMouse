@@ -197,6 +197,30 @@ export function proxyOrigins(config: Pick<Config, 'sites' | 'slotOrigins'>) {
 	];
 }
 
+export function isProxyOrigin(
+	config: Pick<Config, 'sites' | 'slotOrigins'>,
+	origin: string,
+): boolean {
+	const sites = config.sites;
+	if (sites) {
+		if (sites.hub === origin) return true;
+		if (sites.home && sites.home === origin) return true;
+		const origins = sites.origins;
+		if (origins) {
+			for (let i = 0; i < origins.length; i++) {
+				if (origins[i] === origin) return true;
+			}
+		}
+	}
+	const slots = config.slotOrigins;
+	if (slots) {
+		for (let i = 0; i < slots.length; i++) {
+			if (slots[i] === origin) return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Where routes live, as `<proxy origin><scope>`: the realm's own (the
  * client's) or every controller's (the service worker's). A URL under one
