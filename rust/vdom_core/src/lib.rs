@@ -22328,6 +22328,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4136_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4136_4136;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><header><nav><a href=\"/w4136\" aria-current=\"page\">4136</a></nav></header><template shadowrootmode=\"closed\"><slot name=\"s4136\"></slot></template></main>",
+			"<dfn data-m4136=\"&#xD83D;&#xDE09;&#xF800;&amp;&lt;&gt;&quot;&apos;\" data-n4136=\"\u{0560}\u{2af0}\u{1f52e}\">4136</dfn>",
+			"<progress value=\"36\" max=\"100\"></progress><datalist id=\"dl4136\"><option value=\"x\"/></datalist>",
+			"<svg><defs><pattern id=\"p4136\" width=\"4\" height=\"4\"><rect width=\"2\" height=\"2\"/></pattern></defs></svg>",
+			"<script>const r4136=\"</script><style></style>\";</script><style>dfn{content:\"</style>\"}</style>",
+			"<ruby>語<rt>go</rt><rp>(</rp></ruby><title>t4136</title>",
+			"<datalist id=\"open&#x4136",
+			"</pattern",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
