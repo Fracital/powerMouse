@@ -3,6 +3,7 @@ import {
 	IDENTITY_GONE,
 	type IdentityChooserRequest,
 } from '../transport/messages';
+import { fastCanonicalOrigin } from '../urlShape';
 
 const CHOOSER_CSS =
 	':host{all:initial}' +
@@ -18,7 +19,11 @@ const CHOOSER_CSS =
 	'.d a{color:#0b57d0}';
 
 function isSafeHttpUrl(url: string | undefined): url is string {
-	if (!url || !url.includes(':')) return false;
+	if (!url) return false;
+	if (url.charCodeAt(0) === 104 && fastCanonicalOrigin(url) !== null) {
+		return true;
+	}
+	if (!url.includes(':')) return false;
 	try {
 		const parsed = new URL(url);
 		return parsed.protocol === 'https:' || parsed.protocol === 'http:';

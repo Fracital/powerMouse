@@ -1193,7 +1193,9 @@ export class VirtualEventTarget {
 				: null;
 		if ((!list || list.length === 0) && !inlineHandler) return;
 
-		const snapshot = list ? list.slice() : [];
+		const listLen = list ? list.length : 0;
+		const single = listLen === 1 ? list![0] : undefined;
+		const snapshot = listLen > 1 ? list!.slice() : undefined;
 		const currentTarget = this._currentTargetOverride ?? this;
 		event._currentTargetRaw = this;
 		assignEventField(event, 'currentTarget', currentTarget);
@@ -1206,9 +1208,9 @@ export class VirtualEventTarget {
 			: undefined;
 
 		try {
-			for (let i = 0; i < snapshot.length; i++) {
+			for (let i = 0; i < listLen; i++) {
 				if (event._immediatePropagationStopped) break;
-				const entry = snapshot[i];
+				const entry = snapshot ? snapshot[i] : single!;
 				if (entry.removed) continue;
 				if (phase === EVENT_PHASE.CAPTURING_PHASE && !entry.capture) continue;
 				if (phase === EVENT_PHASE.BUBBLING_PHASE && entry.capture) continue;

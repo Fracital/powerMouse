@@ -3539,19 +3539,10 @@ function tidyMenu(entries: ExtensionMenuEntry[]): ExtensionMenuEntry[] {
 	return out;
 }
 
-/** declarativeContent's PageStateMatcher pageUrl (UrlFilter) against a page's URL */
-function pageUrlMatches(
+function hostMatchesUrlFilter(
 	filter: Record<string, unknown>,
-	href: string,
+	host: string,
 ): boolean {
-	if (!href || href.indexOf(':') === -1) return false;
-	let url: URL;
-	try {
-		url = new URL(href);
-	} catch (error) {
-		return false;
-	}
-	const host = url.hostname;
 	if (typeof filter.hostContains === 'string') {
 		const sub = filter.hostContains.toLowerCase();
 		if (
@@ -3580,6 +3571,34 @@ function pageUrlMatches(
 		} else if (slen > hlen || !host.endsWith(suf)) {
 			return false;
 		}
+	}
+	return true;
+}
+
+/** declarativeContent's PageStateMatcher pageUrl (UrlFilter) against a page's URL */
+function pageUrlMatches(
+	filter: Record<string, unknown>,
+	href: string,
+): boolean {
+	if (!href || href.indexOf(':') === -1) return false;
+	const fastHost =
+		typeof filter.hostContains === 'string' ||
+		typeof filter.hostEquals === 'string' ||
+		typeof filter.hostPrefix === 'string' ||
+		typeof filter.hostSuffix === 'string'
+			? fastCanonicalHost(href)
+			: null;
+	if (fastHost !== null && !hostMatchesUrlFilter(filter, fastHost)) {
+		return false;
+	}
+	let url: URL;
+	try {
+		url = new URL(href);
+	} catch (error) {
+		return false;
+	}
+	if (fastHost === null && !hostMatchesUrlFilter(filter, url.hostname)) {
+		return false;
 	}
 	const path = url.pathname;
 	if (

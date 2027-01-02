@@ -5933,21 +5933,36 @@ export class ViewportHost {
 					return 'data:,';
 				}
 			}
-			const compactLower = stripAsciiControlAndSpace(rawUrl).toLowerCase();
-			if (!compactLower) return rawUrl;
-			const cl0 = compactLower.charCodeAt(0);
-			if (
-				cl0 === 35 ||
-				(cl0 === 100 && compactLower.startsWith('data:')) ||
-				(cl0 === 98 && compactLower.startsWith('blob:'))
-			) {
-				return rawUrl;
+			let first = 0;
+			while (first < rawUrl.length && rawUrl.charCodeAt(first) <= 32) {
+				first++;
 			}
+			if (first === rawUrl.length) return rawUrl;
+			const rawC0 = rawUrl.charCodeAt(first);
+			if (rawC0 === 35) return rawUrl;
+			const rawLower0 = rawC0 | 32;
 			if (
-				(cl0 === 106 && compactLower.startsWith('javascript:')) ||
-				(cl0 === 118 && compactLower.startsWith('vbscript:'))
+				rawLower0 === 100 ||
+				rawLower0 === 98 ||
+				rawLower0 === 106 ||
+				rawLower0 === 118
 			) {
-				return 'data:,';
+				const compactLower = stripAsciiControlAndSpace(
+					first > 0 ? rawUrl.slice(first) : rawUrl,
+				).toLowerCase();
+				const cl0 = compactLower.charCodeAt(0);
+				if (
+					(cl0 === 100 && compactLower.startsWith('data:')) ||
+					(cl0 === 98 && compactLower.startsWith('blob:'))
+				) {
+					return rawUrl;
+				}
+				if (
+					(cl0 === 106 && compactLower.startsWith('javascript:')) ||
+					(cl0 === 118 && compactLower.startsWith('vbscript:'))
+				) {
+					return 'data:,';
+				}
 			}
 			const effectiveBase = base || fallbackBase;
 			let abs = fastRootRelativeUrl(rawUrl, effectiveBase);
