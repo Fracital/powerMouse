@@ -66,7 +66,9 @@ export function compileRules(rules: RequestRule[]): CompiledRule[] {
 				(methods === undefined ||
 					methods.has(hasLowerAscii(method) ? method.toUpperCase() : method)) &&
 				(destinations === undefined || destinations.has(destination)) &&
-				(sites === undefined || sites.has(site.toLowerCase())) &&
+				(sites === undefined ||
+					sites.has(site) ||
+					sites.has(site.toLowerCase())) &&
 				(pattern === null || pattern.test(url.href)),
 		});
 	}

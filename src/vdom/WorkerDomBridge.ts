@@ -9399,7 +9399,12 @@ export function installWorkerDomGlobals(
 		}
 
 		getResponseHeader(name: string): string | null {
-			return this.responseHeaders.get(String(name).toLowerCase()) ?? null;
+			const s = typeof name === 'string' ? name : String(name);
+			return (
+				this.responseHeaders.get(s) ??
+				this.responseHeaders.get(s.toLowerCase()) ??
+				null
+			);
 		}
 
 		getAllResponseHeaders(): string {

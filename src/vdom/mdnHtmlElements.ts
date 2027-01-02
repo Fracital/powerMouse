@@ -1023,15 +1023,22 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	}
 
 	supports(token: string): boolean {
+		const raw = typeof token === 'string' ? token : String(token);
 		if (!this.supportedTokens) {
 			if (this.attributeName === 'rel') {
-				return isLinkRelSupportedToken(String(token).toLowerCase());
+				return (
+					isLinkRelSupportedToken(raw) ||
+					isLinkRelSupportedToken(raw.toLowerCase())
+				);
 			}
 			throw new TypeError(
 				`${this.attributeName} does not define supported tokens`,
 			);
 		}
-		return this.supportedTokens.has(String(token).toLowerCase());
+		return (
+			this.supportedTokens.has(raw) ||
+			this.supportedTokens.has(raw.toLowerCase())
+		);
 	}
 
 	forEach(

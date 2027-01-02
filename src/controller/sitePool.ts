@@ -643,7 +643,7 @@ export function slotAllow(
 	let defaultSuffix = " 'self'";
 	for (let i = 0; i < slots.length; i++) defaultSuffix += ' ' + slots[i];
 	for (const feature of features)
-		if (!named?.has(feature.toLowerCase()))
+		if (!named || !(named.has(feature) || named.has(feature.toLowerCase())))
 			entries.push(feature + defaultSuffix);
 	let out = entries.length ? entries[0] : '';
 	for (let i = 1; i < entries.length; i++) out += '; ' + entries[i];

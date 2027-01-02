@@ -4656,7 +4656,8 @@ export function scopeCSS(
 					let value = rewriteCssUrls(d.value, options.baseUrl, fontResolver);
 					if (d.property === 'font-family') {
 						const family = unquoteFontFamily(value);
-						const mapped = fonts.get(family.toLowerCase());
+						const mapped =
+							fonts.get(family) ?? fonts.get(family.toLowerCase());
 						if (mapped) value = `"${mapped}"`;
 					}
 					const part = d.important
