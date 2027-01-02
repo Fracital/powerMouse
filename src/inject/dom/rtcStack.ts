@@ -3944,15 +3944,21 @@ export default class WebRTCStack {
 				const head = out.length - 1;
 				const candidates: string[] = [];
 				let connection = -1;
-				for (
-					;
-					at < lines.length &&
-					/^(?:[cb]=|a=rtcp:|a=candidate:)/.test(lines[at]);
-					at++
-				) {
-					if (lines[at].startsWith('c=')) connection = out.length;
-					if (lines[at].startsWith('a=c')) candidates.push(lines[at].slice(2));
-					out.push(lines[at]);
+				for (; at < lines.length; at++) {
+					const line = lines[at];
+					const c0 = line.charCodeAt(0);
+					if (c0 === 97) {
+						if (!line.startsWith('a=candidate:') && !line.startsWith('a=rtcp:'))
+							break;
+					} else if (c0 === 99 || c0 === 98) {
+						if (line.charCodeAt(1) !== 61) break;
+					} else {
+						break;
+					}
+					if (c0 === 99) connection = out.length;
+					if (c0 === 97 && line.charCodeAt(2) === 99)
+						candidates.push(line.slice(2));
+					out.push(line);
 				}
 				let fresh = false;
 				for (const entry of added)
