@@ -76,6 +76,12 @@ fn cmp_str(source: &[u8], start: usize, end: usize, reference: &[u8]) -> bool {
 /// ASCII capitals lower to their letters, and the one other character that
 /// lowers to an ASCII letter is the Kelvin sign (U+212A, to `k`)
 pub(crate) fn lower_is(text: &[u8], reference: &[u8]) -> bool {
+	if text.len() == reference.len() {
+		return text.eq_ignore_ascii_case(reference);
+	}
+	if text.len() < reference.len() {
+		return false;
+	}
 	let mut at = 0;
 	for &wanted in reference {
 		if wanted == b'k' && text[at.min(text.len())..].starts_with(&[0xE2, 0x84, 0xAA]) {
@@ -498,32 +504,44 @@ impl<'a> Parser<'a> {
 	/// `AtrulePrelude`, with the prelude parser of the at-rule `name`
 	fn atrule_prelude(&mut self, name: &[u8]) -> Parsed {
 		self.skip_sc();
-		if lower_is(name, b"container") {
-			if self.kind == IDENT {
-				let ident = self.text((self.start, self.end));
-				if !(lower_is(ident, b"none")
-					|| lower_is(ident, b"and")
-					|| lower_is(ident, b"not")
-					|| lower_is(ident, b"or"))
-				{
-					self.eat(IDENT)?;
-				}
+		match name.len() {
+			4 if name.eq_ignore_ascii_case(b"nest") || name.eq_ignore_ascii_case(b"page") => {
+				self.selector_list()?;
 			}
-			self.condition(Kind::Container)?;
-		} else if lower_is(name, b"import") || ident_is(name, b"import") {
-			self.import_prelude()?;
-		} else if lower_is(name, b"layer") {
-			self.layer_list()?;
-		} else if lower_is(name, b"media") {
-			self.media_query_list()?;
-		} else if lower_is(name, b"nest") || lower_is(name, b"page") {
-			self.selector_list()?;
-		} else if lower_is(name, b"scope") {
-			self.scope_node()?;
-		} else if lower_is(name, b"supports") {
-			self.condition(Kind::Supports)?;
-		} else {
-			self.read_sequence(Scope::AtrulePrelude)?;
+			5 if name.eq_ignore_ascii_case(b"layer") => {
+				self.layer_list()?;
+			}
+			5 if name.eq_ignore_ascii_case(b"media") => {
+				self.media_query_list()?;
+			}
+			5 if name.eq_ignore_ascii_case(b"scope") => {
+				self.scope_node()?;
+			}
+			6 if name.eq_ignore_ascii_case(b"import") => {
+				self.import_prelude()?;
+			}
+			8 if name.eq_ignore_ascii_case(b"supports") => {
+				self.condition(Kind::Supports)?;
+			}
+			9 if name.eq_ignore_ascii_case(b"container") => {
+				if self.kind == IDENT {
+					let ident = self.text((self.start, self.end));
+					if !(lower_is(ident, b"none")
+						|| lower_is(ident, b"and")
+						|| lower_is(ident, b"not")
+						|| lower_is(ident, b"or"))
+					{
+						self.eat(IDENT)?;
+					}
+				}
+				self.condition(Kind::Container)?;
+			}
+			_ if ident_is(name, b"import") => {
+				self.import_prelude()?;
+			}
+			_ => {
+				self.read_sequence(Scope::AtrulePrelude)?;
+			}
 		}
 		self.skip_sc();
 		if !self.eof && self.kind != LEFT_CURLY && self.kind != SEMICOLON {
@@ -1134,36 +1152,75 @@ impl<'a> Parser<'a> {
 			return Ok(());
 		}
 		let text = self.text(name);
-		let is = |reference: &[u8]| lower_is(text, reference);
-		if is(b"dir") {
-			self.skip_sc();
-			self.eat(IDENT)?;
-		} else if is(b"has")
-			|| is(b"matches")
-			|| is(b"is")
-			|| is(b"-moz-any")
-			|| is(b"-webkit-any")
-			|| is(b"where")
-			|| is(b"not")
-		{
-			self.skip_sc();
-			self.selector_list()?;
-		} else if is(b"lang") {
-			self.skip_sc();
-			self.language_ranges()?;
-		} else if is(b"nth-child")
-			|| is(b"nth-last-child")
-			|| is(b"nth-last-of-type")
-			|| is(b"nth-of-type")
-		{
-			self.skip_sc();
-			self.nth()?;
-		} else if is(b"slotted") || is(b"host") || is(b"host-context") {
-			self.skip_sc();
-			self.selector()?;
-		} else {
-			self.raw_leaf(until_balance_end, false);
-			return Ok(());
+		match text.len() {
+			2 if text.eq_ignore_ascii_case(b"is") => {
+				self.skip_sc();
+				self.selector_list()?;
+			}
+			3 if text.eq_ignore_ascii_case(b"dir") => {
+				self.skip_sc();
+				self.eat(IDENT)?;
+			}
+			3 if text.eq_ignore_ascii_case(b"has") || text.eq_ignore_ascii_case(b"not") => {
+				self.skip_sc();
+				self.selector_list()?;
+			}
+			4 if text.eq_ignore_ascii_case(b"lang") => {
+				self.skip_sc();
+				self.language_ranges()?;
+			}
+			4 if text.eq_ignore_ascii_case(b"host") => {
+				self.skip_sc();
+				self.selector()?;
+			}
+			5 if text.eq_ignore_ascii_case(b"where") => {
+				self.skip_sc();
+				self.selector_list()?;
+			}
+			7 if text.eq_ignore_ascii_case(b"matches") => {
+				self.skip_sc();
+				self.selector_list()?;
+			}
+			7 if text.eq_ignore_ascii_case(b"slotted") => {
+				self.skip_sc();
+				self.selector()?;
+			}
+			8 if text.eq_ignore_ascii_case(b"-moz-any") => {
+				self.skip_sc();
+				self.selector_list()?;
+			}
+			9 if text.eq_ignore_ascii_case(b"nth-child") => {
+				self.skip_sc();
+				self.nth()?;
+			}
+			11 if text.eq_ignore_ascii_case(b"-webkit-any") => {
+				self.skip_sc();
+				self.selector_list()?;
+			}
+			11 if text.eq_ignore_ascii_case(b"nth-of-type") => {
+				self.skip_sc();
+				self.nth()?;
+			}
+			12 if text.eq_ignore_ascii_case(b"host-context") => {
+				self.skip_sc();
+				self.selector()?;
+			}
+			13 if lower_is(text, b"-webkit-any") => {
+				self.skip_sc();
+				self.selector_list()?;
+			}
+			14 if text.eq_ignore_ascii_case(b"nth-last-child") => {
+				self.skip_sc();
+				self.nth()?;
+			}
+			16 if text.eq_ignore_ascii_case(b"nth-last-of-type") => {
+				self.skip_sc();
+				self.nth()?;
+			}
+			_ => {
+				self.raw_leaf(until_balance_end, false);
+				return Ok(());
+			}
 		}
 		self.skip_sc();
 		Ok(())
