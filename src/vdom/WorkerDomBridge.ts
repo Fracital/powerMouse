@@ -2477,6 +2477,49 @@ function createMessageEvent(
 	);
 }
 
+const BRIDGE_COOKIE_DATE_CACHE_MAX = 128;
+const BRIDGE_COOKIE_DATE_CACHE = new Map<string, number>();
+
+function isBridgeCookieWs(c: number): boolean {
+	return (
+		c === 32 ||
+		(c >= 9 && c <= 13) ||
+		c === 160 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x1680 ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000
+	);
+}
+
+function parseBridgeCookieDateCached(raw: string): number {
+	if (raw.length === 0 || raw.length > 64 || !raw.endsWith('GMT')) {
+		return Date.parse(raw);
+	}
+	const hit = BRIDGE_COOKIE_DATE_CACHE.get(raw);
+	if (hit !== undefined) return hit;
+	const parsed = Date.parse(raw);
+	if (BRIDGE_COOKIE_DATE_CACHE.size >= BRIDGE_COOKIE_DATE_CACHE_MAX) {
+		const oldest = BRIDGE_COOKIE_DATE_CACHE.keys().next().value;
+		if (oldest !== undefined) BRIDGE_COOKIE_DATE_CACHE.delete(oldest);
+	}
+	BRIDGE_COOKIE_DATE_CACHE.set(raw, parsed);
+	return parsed;
+}
+
+function sliceTrimmedAttrVal(attr: string, attrEq: number): string {
+	if (attrEq < 0) return '';
+	let s = attrEq + 1;
+	let e = attr.length;
+	while (s < e && isBridgeCookieWs(attr.charCodeAt(s))) s++;
+	while (e > s && isBridgeCookieWs(attr.charCodeAt(e - 1))) e--;
+	return s >= e ? '' : attr.slice(s, e);
+}
+
 function parseCookieAssignment(
 	cookieMap: Map<string, string>,
 	raw: string,
@@ -2493,6 +2536,7 @@ function parseCookieAssignment(
 
 	let expired = false;
 	if (firstSemi !== -1) {
+		let now = -1;
 		const len = str.length;
 		let start = firstSemi + 1;
 		while (start < len) {
@@ -2552,13 +2596,16 @@ function parseCookieAssignment(
 					}
 				}
 				if (kind === 1) {
-					const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : '';
+					const attrVal = sliceTrimmedAttrVal(attr, attrEq);
 					const secs = Number(attrVal);
 					if (Number.isFinite(secs) && secs <= 0) expired = true;
 				} else if (kind === 2) {
-					const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : '';
-					const ts = Date.parse(attrVal);
-					if (Number.isFinite(ts) && ts <= Date.now()) expired = true;
+					const attrVal = sliceTrimmedAttrVal(attr, attrEq);
+					const ts = parseBridgeCookieDateCached(attrVal);
+					if (Number.isFinite(ts)) {
+						if (now < 0) now = Date.now();
+						if (ts <= now) expired = true;
+					}
 				}
 			}
 			if (semi === -1) break;

@@ -10359,8 +10359,9 @@ export class VdomWorkerRuntime {
 			msg.rafMinHoldMs >= 0
 				? msg.rafMinHoldMs
 				: 6000;
-		this.offloadedAtMs = Date.now();
-		this.lastBrowserRafAt = Date.now();
+		const nowMs = Date.now();
+		this.offloadedAtMs = nowMs;
+		this.lastBrowserRafAt = nowMs;
 		this.returnToRemoteEmitted = false;
 		if (this.offloadedFromRemote) {
 			const pollMs = Math.min(
@@ -11378,8 +11379,9 @@ export class VdomWorkerRuntime {
 			} else {
 				const runStartMs = Date.now();
 				this.runScriptElement(entry.el, code, entry.url);
-				workSinceYieldMs += Date.now() - runStartMs;
-				workSinceMacroYieldMs += Date.now() - runStartMs;
+				const elapsedMs = Date.now() - runStartMs;
+				workSinceYieldMs += elapsedMs;
+				workSinceMacroYieldMs += elapsedMs;
 				entry.el.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
@@ -11904,8 +11906,9 @@ export class VdomWorkerRuntime {
 				}
 				const runStartMs = Date.now();
 				this.runScriptElement(scriptEl, code, resolvedUrl);
-				workSinceYieldMs += Date.now() - runStartMs;
-				workSinceMacroYieldMs += Date.now() - runStartMs;
+				const elapsedMs = Date.now() - runStartMs;
+				workSinceYieldMs += elapsedMs;
+				workSinceMacroYieldMs += elapsedMs;
 				this.releaseConsumedPreload(resolvedUrl, 'script');
 				scriptEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
@@ -11959,8 +11962,9 @@ export class VdomWorkerRuntime {
 					inlineCode,
 					`${this.url}#inline-script`,
 				);
-				workSinceYieldMs += Date.now() - runStartMs;
-				workSinceMacroYieldMs += Date.now() - runStartMs;
+				const elapsedMs = Date.now() - runStartMs;
+				workSinceYieldMs += elapsedMs;
+				workSinceMacroYieldMs += elapsedMs;
 				this.scheduleMutationFlush();
 			}
 		}

@@ -8,6 +8,24 @@ import { FALLBACK } from '../csp';
 import { codeAllows, type CodeItem } from '../cspJudge';
 import { sourcesMatch } from '../cspSources';
 
+const REALM_COOKIE_DATE_CACHE_MAX = 128;
+const REALM_COOKIE_DATE_CACHE = new Map<string, number>();
+
+function parseRealmCookieDateCached(raw: string): number {
+	if (raw.length === 0 || raw.length > 64 || !raw.endsWith('GMT')) {
+		return Date.parse(raw);
+	}
+	const hit = REALM_COOKIE_DATE_CACHE.get(raw);
+	if (hit !== undefined) return hit;
+	const parsed = Date.parse(raw);
+	if (REALM_COOKIE_DATE_CACHE.size >= REALM_COOKIE_DATE_CACHE_MAX) {
+		const oldest = REALM_COOKIE_DATE_CACHE.keys().next().value;
+		if (oldest !== undefined) REALM_COOKIE_DATE_CACHE.delete(oldest);
+	}
+	REALM_COOKIE_DATE_CACHE.set(raw, parsed);
+	return parsed;
+}
+
 export interface HolyWispTransportLike {
 	fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
@@ -449,16 +467,34 @@ export class VirtualCookieJar {
 				}
 			} else if (attrKind === 4) {
 				if (!hasMaxAge) {
-					const parsed = Date.parse(attrVal);
+					const parsed = parseRealmCookieDateCached(attrVal);
 					if (!Number.isNaN(parsed)) {
 						expires = parsed;
 					}
 				}
 			} else if (attrKind === 7) {
-				const lower = attrVal.toLowerCase();
-				if (lower === 'strict') sameSite = 'Strict';
-				else if (lower === 'none') sameSite = 'None';
-				else sameSite = 'Lax';
+				const aLen = attrVal.length;
+				if (
+					aLen === 6 &&
+					(attrVal.charCodeAt(0) | 32) === 115 &&
+					(attrVal.charCodeAt(1) | 32) === 116 &&
+					(attrVal.charCodeAt(2) | 32) === 114 &&
+					(attrVal.charCodeAt(3) | 32) === 105 &&
+					(attrVal.charCodeAt(4) | 32) === 99 &&
+					(attrVal.charCodeAt(5) | 32) === 116
+				) {
+					sameSite = 'Strict';
+				} else if (
+					aLen === 4 &&
+					(attrVal.charCodeAt(0) | 32) === 110 &&
+					(attrVal.charCodeAt(1) | 32) === 111 &&
+					(attrVal.charCodeAt(2) | 32) === 110 &&
+					(attrVal.charCodeAt(3) | 32) === 101
+				) {
+					sameSite = 'None';
+				} else {
+					sameSite = 'Lax';
+				}
 			}
 		}
 

@@ -8250,15 +8250,17 @@ function streamMarkup(
 						// back the rewrite workers' answers (CNN's head's table went
 						// out 160 ms after its scripts were rewritten, measured): they
 						// run every READ_SLICE_MS
-						if (performance.now() - slice >= READ_SLICE_MS) {
+						let asked = performance.now();
+						if (asked - slice >= READ_SLICE_MS) {
 							await nextTask();
-							slice = performance.now();
+							asked = performance.now();
+							slice = asked;
 						}
-						const asked = performance.now();
 						const chunk = await (next ?? reader.read());
 						if (chunk.done) break;
 						// (a read that waited let them run)
-						if (performance.now() - asked > 1) slice = performance.now();
+						const after = performance.now();
+						if (after - asked > 1) slice = after;
 						total += chunk.value.byteLength;
 						const text = decoder.decode(chunk.value, { stream: true });
 						const before = pending.length;

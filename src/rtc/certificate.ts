@@ -159,8 +159,9 @@ export async function generateCertificate(): Promise<Certificate> {
 	// 64 random bits, as Chrome's: eight bytes, or nine with the sign byte
 	const serial = crypto.getRandomValues(new Uint8Array(8));
 	const name = seq(set(seq(COMMON_NAME, utf8('WebRTC'))));
-	const notBefore = Date.now() - DAY_MS;
-	const expires = Date.now() + 30 * DAY_MS;
+	const now = Date.now();
+	const notBefore = now - DAY_MS;
+	const expires = now + 30 * DAY_MS;
 	const tbs = seq(
 		VERSION_V3,
 		integer(serial),
