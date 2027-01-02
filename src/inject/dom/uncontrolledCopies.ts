@@ -441,10 +441,17 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			targets.map(async (target) => {
 				const load = kinds.get(target) ?? null;
 				const page = unrouteURL(moduleClient, target) ?? target;
-				const copy = () =>
-					copyOf(target, page, state, depth, load, [
-						...(fragments.get(target) ?? []),
-					]);
+				const copy = () => {
+					const set = fragments.get(target);
+					return copyOf(
+						target,
+						page,
+						state,
+						depth,
+						load,
+						set && set.size > 0 ? Array.from(set) : [],
+					);
+				};
 				// a font face's source is copied when the browser needs it
 				copied.set(
 					target,

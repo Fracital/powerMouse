@@ -654,11 +654,8 @@ function callPages(): Map<string, Set<string>> {
 	for (const { config } of dialing()) {
 		const path = `${config.scope ?? config.directory}${assetName(config.assets, 'callPage')}`;
 		const origins = pages.get(path) ?? new Set([self.location.origin]);
-		for (const candidate of [
-			...proxyOrigins(config),
-			...(config.frameAncestors ?? []),
-		]) {
-			if (candidate.indexOf(':') === -1) continue;
+		const addOrigin = (candidate: string) => {
+			if (candidate.indexOf(':') === -1) return;
 			try {
 				const url = new URL(candidate);
 				if (url.protocol === 'http:' || url.protocol === 'https:')
@@ -666,7 +663,10 @@ function callPages(): Map<string, Set<string>> {
 			} catch (error) {
 				// not an origin ('self', a scheme, a wildcard): it lets no parent call
 			}
-		}
+		};
+		for (const candidate of proxyOrigins(config)) addOrigin(candidate);
+		const ancestors = config.frameAncestors;
+		if (ancestors) for (const candidate of ancestors) addOrigin(candidate);
 		pages.set(path, origins);
 	}
 	return pages;

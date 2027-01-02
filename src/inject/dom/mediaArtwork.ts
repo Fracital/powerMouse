@@ -23,9 +23,10 @@ export function routedArtwork(
 			out.push(image);
 			continue;
 		}
+		const rawSrc = image.src;
 		let url: URL;
 		try {
-			url = new URL(String(image.src), (base ??= client.baseHref));
+			url = new URL(String(rawSrc), (base ??= client.baseHref));
 		} catch (error) {
 			// the native constructor throws its own TypeError
 			out.push(image);
@@ -35,10 +36,12 @@ export function routedArtwork(
 			out.push(image);
 			continue;
 		}
-		out.push({
-			...image,
-			src: routeBinary(StompURL.from(url, client.url)),
-		});
+		const copy: Record<string, unknown> = {};
+		for (const key of Object.keys(image)) {
+			if (key !== 'src') copy[key] = (image as Record<string, unknown>)[key];
+		}
+		copy.src = routeBinary(StompURL.from(url, client.url));
+		out.push(copy);
 	}
 	return out;
 }

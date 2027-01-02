@@ -552,10 +552,10 @@ export class DnrHost {
 			this.extensions.delete(extension.id);
 			return [error instanceof Error ? error.message : String(error)];
 		}
-		warnings.push(
-			...installed,
-			...(this.engine.runtimeWarnings.get(extension.id) ?? []),
-		);
+		for (let i = 0; i < installed.length; i++) warnings.push(installed[i]);
+		const runtime = this.engine.runtimeWarnings.get(extension.id);
+		if (runtime)
+			for (let i = 0; i < runtime.length; i++) warnings.push(runtime[i]);
 		// indexed now, not by the first request that meets the rules
 		this.engine.matcherOf(extension.id)?.prepare();
 		this.lastInstall = {

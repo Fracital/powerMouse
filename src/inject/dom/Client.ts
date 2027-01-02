@@ -1832,10 +1832,10 @@ export default class DocumentClient extends Client {
 					own.push({ policy, browser, self: this.url.url });
 			this.#parsedPolicies = { count: texts.length, own };
 		}
-		return [
-			...this.#parsedPolicies.own,
-			...(this.#policyCreator()?.pagePolicies() ?? []),
-		];
+		const page = this.#policyCreator()?.pagePolicies();
+		return page && page.length > 0
+			? this.#parsedPolicies.own.concat(page)
+			: this.#parsedPolicies.own;
 	}
 	#parsedPolicies: {
 		count: number;
@@ -2760,11 +2760,12 @@ export default class DocumentClient extends Client {
 		// (none past a proxied top: the hub's page is above it)
 		const outer = last ?? this;
 		const sites = this.sites;
-		if (sites && outer.nested)
-			origins.push(
-				...(siteWindows().framedOf(outer)?.ancestors ??
-					siteWindows().ancestorsPast(this, sites, outer, origins.length)),
-			);
+		if (sites && outer.nested) {
+			const extra =
+				siteWindows().framedOf(outer)?.ancestors ??
+				siteWindows().ancestorsPast(this, sites, outer, origins.length);
+			for (let i = 0; i < extra.length; i++) origins.push(extra[i]);
+		}
 		return origins.slice(0, 64);
 	}
 	/**

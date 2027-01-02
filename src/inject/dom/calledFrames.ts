@@ -288,16 +288,18 @@ export function calledFrames(
 	// slot's descendants may be on another slot, never on the hub's origin
 	const scopePath = new URL(scope).pathname;
 	const sites = client.config.sites;
-	const origins = [
-		origin,
-		...(sites ? (sites.origins ?? []) : proxyOrigins(client.config)),
-	];
+	const extraOrigins = sites
+		? (sites.origins ?? undefined)
+		: proxyOrigins(client.config);
+	const hasOrigin = (candidate: string) =>
+		candidate === origin ||
+		(extraOrigins !== undefined && extraOrigins.includes(candidate));
 	/** `url` as a route of the pool's origin it names, else '' */
 	const routeOn = (url: string) => {
 		if (!url) return '';
 		try {
 			const to = new URL(url, page);
-			return origins.includes(to.origin) &&
+			return hasOrigin(to.origin) &&
 				to.pathname.startsWith(scopePath) &&
 				!to.username &&
 				!to.password
@@ -316,11 +318,10 @@ export function calledFrames(
 	const pageFor = (referrer: string) => {
 		if (referrer.indexOf(':') !== -1) {
 			const fast = fastCanonicalOrigin(referrer);
-			if (fast !== null)
-				return origins.includes(fast) ? pageOn(fast) : kidPage;
+			if (fast !== null) return hasOrigin(fast) ? pageOn(fast) : kidPage;
 			try {
 				const at = new URL(referrer).origin;
-				if (origins.includes(at)) return pageOn(at);
+				if (hasOrigin(at)) return pageOn(at);
 			} catch (error) {
 				// no referrer: this document's
 			}
