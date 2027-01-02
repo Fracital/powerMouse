@@ -834,29 +834,33 @@ function isKnownFrameworkAttr(lower: string): boolean {
 function isFrameworkAttr(lower: string): boolean {
 	if (lower.length < 3) return false;
 	const c0 = lower.charCodeAt(0);
-	// Fast first-char gate: j(106), y(121), t(116), n(110), _(95), s(115), a(97), q(113)
-	if (
-		c0 !== 106 &&
-		c0 !== 121 &&
-		c0 !== 116 &&
-		c0 !== 110 &&
-		c0 !== 95 &&
-		c0 !== 115 &&
-		c0 !== 97 &&
-		c0 !== 113
-	) {
-		return false;
+	switch (c0) {
+		case 121: // y
+			return (
+				isKnownFrameworkAttr(lower) ||
+				lower.startsWith('yt-') ||
+				lower.startsWith('ytd-')
+			);
+		case 116: // t
+			return isKnownFrameworkAttr(lower) || lower.startsWith('tp-yt-');
+		case 110: // n
+			return isKnownFrameworkAttr(lower) || lower.startsWith('ng-');
+		case 95: // _
+			return (
+				isKnownFrameworkAttr(lower) ||
+				lower.startsWith('_ngcontent-') ||
+				lower.startsWith('_nghost-')
+			);
+		case 115: // s
+			return isKnownFrameworkAttr(lower) || lower.startsWith('svelte-');
+		case 97: // a
+			return isKnownFrameworkAttr(lower) || lower.startsWith('astro-');
+		case 106: // j
+		case 113: // q
+			return isKnownFrameworkAttr(lower);
+		default:
+			return false;
 	}
-	if (isKnownFrameworkAttr(lower)) return true;
-	return (
-		(c0 === 121 && (lower.startsWith('yt-') || lower.startsWith('ytd-'))) ||
-		(c0 === 116 && lower.startsWith('tp-yt-')) ||
-		(c0 === 110 && lower.startsWith('ng-')) ||
-		(c0 === 95 &&
-			(lower.startsWith('_ngcontent-') || lower.startsWith('_nghost-'))) ||
-		(c0 === 115 && lower.startsWith('svelte-')) ||
-		(c0 === 97 && lower.startsWith('astro-'))
-	);
 }
 
 export function isDataAttr(name: string, markerPrefix = ''): boolean {
@@ -894,22 +898,22 @@ export function isDataAttr(name: string, markerPrefix = ''): boolean {
 /** True when `name` is a `data-*` attribute or a known framework custom attribute to randomize. */
 export function isObfuscatedAttrName(name: string, markerPrefix = ''): boolean {
 	if (name.length < 3) return false;
-	const c0 = name.charCodeAt(0) | 32;
-	if (c0 === 100) return isDataAttr(name, markerPrefix);
-	if (
-		c0 !== 106 &&
-		c0 !== 121 &&
-		c0 !== 116 &&
-		c0 !== 110 &&
-		c0 !== 127 &&
-		name.charCodeAt(0) !== 95 &&
-		c0 !== 115 &&
-		c0 !== 97 &&
-		c0 !== 113
-	) {
-		return false;
+	const raw0 = name.charCodeAt(0);
+	if (raw0 === 95) return isFrameworkAttr(name.toLowerCase());
+	switch (raw0 | 32) {
+		case 100: // d
+			return isDataAttr(name, markerPrefix);
+		case 97: // a
+		case 106: // j
+		case 110: // n
+		case 113: // q
+		case 115: // s
+		case 116: // t
+		case 121: // y
+			return isFrameworkAttr(name.toLowerCase());
+		default:
+			return false;
 	}
-	return isFrameworkAttr(name.toLowerCase());
 }
 
 export function obfuscateAttrName(
@@ -925,17 +929,7 @@ export function obfuscateAttrName(
 	const lc0 = lower.charCodeAt(0);
 	if (lc0 === 100 && isDataAttr(lower, markerPrefix)) {
 		out = `data-${obfuscateToken(lower.slice(5), key)}`;
-	} else if (
-		(lc0 === 106 ||
-			lc0 === 121 ||
-			lc0 === 116 ||
-			lc0 === 110 ||
-			lc0 === 95 ||
-			lc0 === 115 ||
-			lc0 === 97 ||
-			lc0 === 113) &&
-		isFrameworkAttr(lower)
-	) {
+	} else if (isFrameworkAttr(lower)) {
 		if (
 			lower.length >= 8 &&
 			lower.charCodeAt(0) === ks.p0 &&
@@ -971,9 +965,12 @@ export function deobfuscateAttrName(name: string, key: string): string {
 	const lower = name.toLowerCase();
 	let out = name;
 	if (
+		lower.length > 5 &&
 		lower.charCodeAt(0) === 100 &&
-		lower.startsWith('data-') &&
-		lower.length > 5
+		lower.charCodeAt(1) === 97 &&
+		lower.charCodeAt(2) === 116 &&
+		lower.charCodeAt(3) === 97 &&
+		lower.charCodeAt(4) === 45
 	) {
 		const decoded = deobfuscateToken(lower.slice(5), key);
 		if (decoded !== null) out = `data-${decoded}`;
