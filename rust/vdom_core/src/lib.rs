@@ -23858,6 +23858,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4352_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4352_4352;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4352\" data-q='r' inert>",
+			"</div>",
+			"<script>var t='</scr'+'ipt>';const u=new Array(8);</script>",
+			"<style>.w4352>i::after{content:\"</style>\";min-width:0}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&quot;&bad52;</textarea>",
+			"<!-- c4352 --!> -- >",
+			"<svg><foreignObject><section>4352</section></foreignObject></svg>",
+			"<template shadowrootmode=open><samp>s</samp></template>",
+			"<table cellpadding=2><tr><td valign=middle>m</td></tr></table>",
+			"<p unquoted=q/r==s controls>",
+			"&#0;&#x0;&#xDC00;&#x110000;&divide;&err52;",
+			"<![CDATA[raw<4352>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"date\" value=\"&quot;t&apos;u&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
