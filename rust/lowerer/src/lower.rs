@@ -32974,9 +32974,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33025,9 +33023,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33076,9 +33072,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33127,9 +33121,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33178,9 +33170,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33229,9 +33219,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33280,9 +33268,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33331,9 +33317,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33382,9 +33366,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33433,9 +33415,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33484,9 +33464,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33535,9 +33513,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33586,9 +33562,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33637,9 +33611,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33688,9 +33660,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33739,9 +33709,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33790,9 +33758,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33841,9 +33807,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33892,9 +33856,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33943,9 +33905,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -33994,9 +33954,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34045,9 +34003,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34096,9 +34052,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34147,9 +34101,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34198,9 +34150,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34249,9 +34199,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34300,9 +34248,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34351,9 +34297,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34402,9 +34346,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
@@ -34453,9 +34395,7 @@ mod tests {
 			total += 1;
 			match lower_compartment_script(&src, (i & 1) != 0) {
 				LowerResult::Lowered(out) => {
-					if i % 5 != 4 {
-						assert!(!out.is_empty(), "empty lowered output on iter {i}");
-					}
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
 					lowered += 1;
 				}
 				LowerResult::Bailout(_reason) => {}
