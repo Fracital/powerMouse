@@ -1321,7 +1321,7 @@ export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
 	}
 
 	rotateAxisAngleSelf(x = 0, y = 0, z = 0, angle = 0): this {
-		const len = Math.hypot(x, y, z);
+		const len = Math.sqrt(x * x + y * y + z * z);
 		if (len === 0) return this;
 		const nx = x / len;
 		const ny = y / len;
@@ -1851,10 +1851,16 @@ export class VirtualPath2D {
 			start = { x: cp1x, y: cp1y };
 		}
 		const sp = this._currentSubpath()!;
+		const s1x = cp1x - start.x;
+		const s1y = cp1y - start.y;
+		const s2x = cp2x - cp1x;
+		const s2y = cp2y - cp1y;
+		const s3x = x - cp2x;
+		const s3y = y - cp2y;
 		const approxLen =
-			Math.hypot(cp1x - start.x, cp1y - start.y) +
-			Math.hypot(cp2x - cp1x, cp2y - cp1y) +
-			Math.hypot(x - cp2x, y - cp2y);
+			Math.sqrt(s1x * s1x + s1y * s1y) +
+			Math.sqrt(s2x * s2x + s2y * s2y) +
+			Math.sqrt(s3x * s3x + s3y * s3y);
 		const steps = Math.max(12, Math.min(128, Math.ceil(approxLen / 2)));
 		const x0 = start.x;
 		const y0 = start.y;
@@ -1902,8 +1908,12 @@ export class VirtualPath2D {
 			start = { x: cpx, y: cpy };
 		}
 		const sp = this._currentSubpath()!;
+		const d1x = cpx - start.x;
+		const d1y = cpy - start.y;
+		const d2x = x - cpx;
+		const d2y = y - cpy;
 		const approxLen =
-			Math.hypot(cpx - start.x, cpy - start.y) + Math.hypot(x - cpx, y - cpy);
+			Math.sqrt(d1x * d1x + d1y * d1y) + Math.sqrt(d2x * d2x + d2y * d2y);
 		const steps = Math.max(10, Math.min(128, Math.ceil(approxLen / 2)));
 		for (let i = 1; i <= steps; i++) {
 			const t = i / steps;
@@ -1974,8 +1984,8 @@ export class VirtualPath2D {
 		const dy0 = p0.y - y1;
 		const dx1 = x2 - x1;
 		const dy1 = y2 - y1;
-		const len0 = Math.hypot(dx0, dy0);
-		const len1 = Math.hypot(dx1, dy1);
+		const len0 = Math.sqrt(dx0 * dx0 + dy0 * dy0);
+		const len1 = Math.sqrt(dx1 * dx1 + dy1 * dy1);
 		if (radius === 0 || len0 === 0 || len1 === 0) {
 			this.lineTo(x1, y1);
 			return;
@@ -1998,7 +2008,7 @@ export class VirtualPath2D {
 		const t1y = y1 + u1y * dist;
 		const bisX = u0x + u1x;
 		const bisY = u0y + u1y;
-		const bisLen = Math.hypot(bisX, bisY);
+		const bisLen = Math.sqrt(bisX * bisX + bisY * bisY);
 		const centerDist = radius / Math.sin(halfAngle);
 		const cx = x1 + (bisX / bisLen) * centerDist;
 		const cy = y1 + (bisY / bisLen) * centerDist;
@@ -2637,7 +2647,7 @@ export class VirtualPath2D {
 			vy: number,
 		): number => {
 			const dot = ux * vx + uy * vy;
-			const l = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+			const l = Math.sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy));
 			const cos = l > 0 ? Math.max(-1, Math.min(1, dot / l)) : 1;
 			const sign = ux * vy - uy * vx < 0 ? -1 : 1;
 			return sign * Math.acos(cos);
@@ -4068,7 +4078,9 @@ export class VirtualCanvasGradient {
 			t = lenSq > 0 ? ((x - x0) * dx + (y - y0) * dy) / lenSq : 0;
 		} else if (this.kind === 'radial') {
 			const [x0, y0, r0, x1, y1, r1] = this.params;
-			const dist = Math.hypot(x - x1, y - y1);
+			const dx = x - x1;
+			const dy = y - y1;
+			const dist = Math.sqrt(dx * dx + dy * dy);
 			const dr = r1 - r0;
 			t = dr !== 0 ? (dist - r0) / dr : dist <= r1 ? 0 : 1;
 			void x0;
@@ -14208,8 +14220,8 @@ export class VirtualCanvasRenderingContext2D {
 
 	private _averageScale(): number {
 		const m = this._state.matrix;
-		const sx = Math.hypot(m[0], m[1]);
-		const sy = Math.hypot(m[2], m[3]);
+		const sx = Math.sqrt(m[0] * m[0] + m[1] * m[1]);
+		const sy = Math.sqrt(m[2] * m[2] + m[3] * m[3]);
 		return (sx + sy) / 2;
 	}
 
@@ -21854,7 +21866,7 @@ export class VirtualCanvasRenderingContext2D {
 		for (const [a, b] of segs) {
 			const dx = b.x - a.x;
 			const dy = b.y - a.y;
-			const segLen = Math.hypot(dx, dy);
+			const segLen = Math.sqrt(dx * dx + dy * dy);
 			if (segLen === 0) continue;
 			let walked = 0;
 			while (walked < segLen) {

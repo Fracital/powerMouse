@@ -70,7 +70,7 @@ function oid(dotted: string): Uint8Array {
 }
 function utcTime(at: number): Uint8Array {
 	const d = new Date(at);
-	const two = (n: number) => String(n).padStart(2, '0');
+	const two = (n: number) => (n < 10 ? '0' + n : '' + n);
 	const text = `${two(d.getUTCFullYear() % 100)}${two(d.getUTCMonth() + 1)}${two(
 		d.getUTCDate(),
 	)}${two(d.getUTCHours())}${two(d.getUTCMinutes())}${two(d.getUTCSeconds())}Z`;

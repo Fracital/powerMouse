@@ -8679,7 +8679,7 @@ function appendEllipticalArc(
 
 	const vecAngle = (ux: number, uy: number, vx: number, vy: number): number => {
 		const dot = ux * vx + uy * vy;
-		const len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+		const len = Math.sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy));
 		const cos = len > 0 ? Math.max(-1, Math.min(1, dot / len)) : 1;
 		const sign = ux * vy - uy * vx < 0 ? -1 : 1;
 		return sign * Math.acos(cos);
@@ -9860,10 +9860,9 @@ export class VirtualSVGCircleElement extends VirtualSVGGeometryElement {
 		const p = point ?? {};
 		const r = this.r.baseVal.value;
 		if (r <= 0) return false;
-		const dist = Math.hypot(
-			Number(p.x ?? 0) - this.cx.baseVal.value,
-			Number(p.y ?? 0) - this.cy.baseVal.value,
-		);
+		const dx = Number(p.x ?? 0) - this.cx.baseVal.value;
+		const dy = Number(p.y ?? 0) - this.cy.baseVal.value;
+		const dist = Math.sqrt(dx * dx + dy * dy);
 		return Math.abs(dist - r) <= parseStrokeWidth(this) / 2 + 1e-9;
 	}
 

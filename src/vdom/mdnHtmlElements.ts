@@ -2266,8 +2266,10 @@ function parseDateInputValue(raw: string): number {
 
 function formatDateInputValue(d: Date): string {
 	const year = String(d.getUTCFullYear()).padStart(4, '0');
-	const month = String(d.getUTCMonth() + 1).padStart(2, '0');
-	const day = String(d.getUTCDate()).padStart(2, '0');
+	const m = d.getUTCMonth() + 1;
+	const dom = d.getUTCDate();
+	const month = m < 10 ? '0' + m : '' + m;
+	const day = dom < 10 ? '0' + dom : '' + dom;
 	return `${year}-${month}-${day}`;
 }
 

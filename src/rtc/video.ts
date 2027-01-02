@@ -193,7 +193,7 @@ export function videoCodec(payload: Payload): string | null {
 			)
 				return null;
 			const depth = profile === 2 ? '10' : '08';
-			return `av01.${profile}.${String(level).padStart(2, '0')}M.${depth}`;
+			return `av01.${profile}.${level < 10 ? '0' + level : '' + level}M.${depth}`;
 		}
 		default:
 			return null;
