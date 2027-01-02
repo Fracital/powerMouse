@@ -2006,18 +2006,11 @@ export class Connection {
 		let hash = 0x811c9dc5;
 		for (const char of `${type}/${this.#name}/${server}`)
 			hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
-		return [
-			`candidate:${hash}`,
-			'1',
-			'udp',
-			priority,
-			address,
-			port,
-			'typ',
-			type,
-			...(related ? ['raddr', related[0], 'rport', related[1]] : []),
-			...this.#trailer(),
-		].join(' ');
+		let line = `candidate:${hash} 1 udp ${priority} ${address} ${port} typ ${type}`;
+		if (related) line += ` raddr ${related[0]} rport ${related[1]}`;
+		const trailer = this.#trailer();
+		for (let i = 0; i < trailer.length; i++) line += ' ' + trailer[i];
+		return line;
 	}
 
 	/**

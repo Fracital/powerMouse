@@ -1792,7 +1792,9 @@ export class Chooser {
 
 	/** the WebSocket, opened as epoxy's own would be */
 	socket(): Promise<OpenCarrier> {
-		const protocols = [...(this.#first.wisp_ws_protocols ?? [])];
+		const protocols = this.#first.wisp_ws_protocols
+			? this.#first.wisp_ws_protocols.slice()
+			: [];
 		// epoxy asks for v2 with a protocol of its own; holyWisp takes any
 		if (this.#v2) protocols.push(crypto.randomUUID());
 		return socketCarrier(

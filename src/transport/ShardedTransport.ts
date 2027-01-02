@@ -569,7 +569,9 @@ class ShardedTransport implements ProxyTransport {
 				pipe = await (this.#wisp as (v2: boolean) => Promise<WispPipe>)(v2);
 			else {
 				const first = this.#options[0] as { wisp_ws_protocols?: string[] };
-				const protocols = [...(first.wisp_ws_protocols ?? [])];
+				const protocols = first.wisp_ws_protocols
+					? first.wisp_ws_protocols.slice()
+					: [];
 				// epoxy asks for v2 with a protocol of its own; holyWisp takes any
 				if (v2) protocols.push(crypto.randomUUID());
 				pipe = await wispSocketPipe(String(this.#wisp), protocols);

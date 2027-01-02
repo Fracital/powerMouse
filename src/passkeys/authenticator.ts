@@ -468,10 +468,9 @@ async function prfResults(
 ): Promise<PrfValues | undefined> {
 	if (!held.prf || !values) return undefined;
 	const key = held.prf[verified ? 1 : 0];
-	return {
-		first: await prfOutput(key, values.first),
-		...(values.second ? { second: await prfOutput(key, values.second) } : {}),
-	};
+	const out: PrfValues = { first: await prfOutput(key, values.first) };
+	if (values.second) out.second = await prfOutput(key, values.second);
+	return out;
 }
 
 /** what a ceremony needs of the worker around it */
