@@ -2249,12 +2249,17 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				walker.drop_rest_dots(&rests);
 				walker.under(false, |walker| walker.visit_binding_pattern(&declarator.id));
 			});
-			self.replace(decl.span.start, decl.span.end, format!("const {temp}"));
-			let declaration = format!(
-				"{} {};",
-				decl.kind.as_str(),
-				self.moved_declarator(&moved, page, &temp, Some(&spec), false)
-			);
+			let mut const_temp = String::with_capacity(6 + temp.len());
+			const_temp.push_str("const ");
+			const_temp.push_str(&temp);
+			self.replace(decl.span.start, decl.span.end, const_temp);
+			let kind = decl.kind.as_str();
+			let moved_decl = self.moved_declarator(&moved, page, &temp, Some(&spec), false);
+			let mut declaration = String::with_capacity(kind.len() + 2 + moved_decl.len());
+			declaration.push_str(kind);
+			declaration.push(' ');
+			declaration.push_str(&moved_decl);
+			declaration.push(';');
 			return Some(if assignments.is_empty() {
 				declaration
 			} else {
@@ -2287,8 +2292,13 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			walker.drop_rest_dots(&rests);
 			walker.under(true, |walker| walker.visit_assignment_target_pattern(pattern));
 		});
-		self.replace(span.start, span.end, format!("const {temp}"));
-		Some(format!("{};", self.moved_declarator(&moved, page, &temp, Some(&spec), true)))
+		let mut const_temp = String::with_capacity(6 + temp.len());
+		const_temp.push_str("const ");
+		const_temp.push_str(&temp);
+		self.replace(span.start, span.end, const_temp);
+		let mut decl_out = self.moved_declarator(&moved, page, &temp, Some(&spec), true);
+		decl_out.push(';');
+		Some(decl_out)
 	}
 
 	/// a function's body with `hoisted` at its top, after the directive prologue
@@ -2304,7 +2314,12 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 					let end = if self.slice(directive.span).ends_with(';') { "" } else { ";" };
 					self.wrap(directive.span, String::new(), format!("{end}{hoisted}"));
 				}
-				None => self.replace(body.span.start, body.span.start + 1, format!("{{{hoisted}")),
+				None => {
+					let mut open = String::with_capacity(1 + hoisted.len());
+					open.push('{');
+					open.push_str(&hoisted);
+					self.replace(body.span.start, body.span.start + 1, open);
+				}
 			}
 		}
 		self.visit_function_body(body);
@@ -2494,7 +2509,10 @@ impl<'a> Walker<'a, '_, '_> {
 			walker.cx = Cx::default();
 			walker.visit_expression(&it.right);
 			if !assignments.is_empty() {
-				walker.wrap(it.body.span(), format!("{{{assignments}"), "}".into());
+				let mut open = String::with_capacity(1 + assignments.len());
+				open.push('{');
+				open.push_str(&assignments);
+				walker.wrap(it.body.span(), open, "}".into());
 			}
 			walker.visit_statement(&it.body);
 		});
@@ -2530,9 +2548,15 @@ impl<'a> Walker<'a, '_, '_> {
 			// (the body stays a statement of its own: a block may declare a
 			// name the head binds)
 			if let Some(first) = first {
-				walker.wrap(it.body.span(), format!("{{{first}"), "}".into());
+				let mut open = String::with_capacity(1 + first.len());
+				open.push('{');
+				open.push_str(&first);
+				walker.wrap(it.body.span(), open, "}".into());
 			} else if !assignments.is_empty() {
-				walker.wrap(it.body.span(), format!("{{{assignments}"), "}".into());
+				let mut open = String::with_capacity(1 + assignments.len());
+				open.push('{');
+				open.push_str(&assignments);
+				walker.wrap(it.body.span(), open, "}".into());
 			}
 			walker.visit_statement(&it.body);
 		});
@@ -2774,8 +2798,13 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 				if self.rewriting && self.options.config.passes.import_meta =>
 			{
 				let api = self.api();
-				let url = quote(&self.options.params.url);
-				self.replace(meta.span.start, meta.span.end, format!("{api}.meta({url})"));
+				let url = &self.options.params.url;
+				let mut out = String::with_capacity(api.len() + url.len() + 9);
+				out.push_str(api);
+				out.push_str(".meta(\"");
+				push_quoted(&mut out, url);
+				out.push_str("\")");
+				self.replace(meta.span.start, meta.span.end, out);
 			}
 			Expression::V8IntrinsicExpression(_) => self.decline(Decline::Invalid),
 			_ => walk::walk_expression(self, e),
@@ -2869,11 +2898,16 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 				self.early.reference(name);
 				if self.shapes.routes(name) {
 					let api = self.api();
-					self.wrap(
-						id.span,
-						format!("{name}: {api}.get("),
-						format!(", {})", quote(name)),
-					);
+					let mut before = String::with_capacity(name.len() + api.len() + 7);
+					before.push_str(name);
+					before.push_str(": ");
+					before.push_str(api);
+					before.push_str(".get(");
+					let mut after = String::with_capacity(name.len() + 5);
+					after.push_str(", \"");
+					push_quoted(&mut after, name);
+					after.push_str("\")");
+					self.wrap(id.span, before, after);
 				}
 				return;
 			}
@@ -3131,7 +3165,11 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		}
 		let api = self.api();
 		let object = it.object.span();
-		self.replace(it.span.start, object.start, format!("with ({api}.scope("));
+		let mut open = String::with_capacity(13 + api.len());
+		open.push_str("with (");
+		open.push_str(api);
+		open.push_str(".scope(");
+		self.replace(it.span.start, object.start, open);
 		if matches!(it.object, Expression::SequenceExpression(_)) {
 			// `with (a, b)`: one argument of the helper, not two
 			self.wrap(object, "(".into(), ")".into());
@@ -3139,7 +3177,11 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		self.operand(&it.object);
 		// (the second head is evaluated as soon as the first is entered, by
 		// a call no name of the first's object can stand in for)
-		self.replace(object.end, it.body.span().start, format!(")) with ({api}.scoped()) "));
+		let mut mid = String::with_capacity(19 + api.len());
+		mid.push_str(")) with (");
+		mid.push_str(api);
+		mid.push_str(".scoped()) ");
+		self.replace(object.end, it.body.span().start, mid);
 		self.cx = Cx::default();
 		self.under(false, |walker| walker.visit_statement(&it.body));
 	}
@@ -3189,10 +3231,20 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 				format!(", {}, {})", spec_text(spec, &|key| quote(key)), text()),
 			)),
 			(BindingPattern::ArrayPattern(_), None) if self.shapes.prints_helper(init) => {
-				Some((self.head(start, "iter"), format!(", \"array\", {})", source())))
+				let slice = self.slice(inner_span(init));
+				let mut tail = String::with_capacity(slice.len() + 13);
+				tail.push_str(", \"array\", \"");
+				push_quoted(&mut tail, slice);
+				tail.push_str("\")");
+				Some((self.head(start, "iter"), tail))
 			}
 			(BindingPattern::ObjectPattern(_), None) if self.shapes.prints_helper(init) => {
-				Some((self.head(start, "coerce"), format!(", {})", text())))
+				let slice = self.slice(it.span);
+				let mut tail = String::with_capacity(slice.len() + 5);
+				tail.push_str(", \"");
+				push_quoted(&mut tail, slice);
+				tail.push_str("\")");
+				Some((self.head(start, "coerce"), tail))
 			}
 			_ => None,
 		};
