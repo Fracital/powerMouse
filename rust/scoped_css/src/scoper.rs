@@ -180,7 +180,15 @@ fn prune_legacy_font_face_src(raw_value: &str) -> Option<String> {
         let kept: Vec<&str> = modern
             .into_iter()
             .filter(|part| {
-                (part.len() >= 6 && part.as_bytes()[..6].eq_ignore_ascii_case(b"local("))
+                (part.len() >= 6 && {
+                    let b = part.as_bytes();
+                    (b[0] | 32) == b'l'
+                        && (b[1] | 32) == b'o'
+                        && (b[2] | 32) == b'c'
+                        && (b[3] | 32) == b'a'
+                        && (b[4] | 32) == b'l'
+                        && b[5] == b'('
+                })
                     || is_woff2(part)
             })
             .collect();
