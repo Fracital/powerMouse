@@ -22200,6 +22200,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4112_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x4112_4112;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><header><template shadowrootmode=\"open\" shadowrootclonable shadowrootserializable><slot name=\"s4112\"></slot></template></header></main>",
+			"<mark data-m4112=\"&#xD83D;&#xDE09;&#xF400;&amp;&lt;&gt;&quot;&apos;\" data-n4112=\"\u{0520}\u{2ab0}\u{1f511}\">4112</mark>",
+			"<input type=\"datetime-local\" min=\"2027-01-01T00:00\" max=\"2027-12-31T23:59\" step=\"60\"/>",
+			"<svg><defs><filter id=\"fl4112\"><feOffset dx=\"2\" dy=\"2\"/></filter></defs></svg>",
+			"<script>const r4112=\"</script><textarea></textarea>\";</script><style>mark{content:\"</style>\"}</style>",
+			"<fieldset disabled><legend>lg4112</legend><input type=\"text\" value=\"v\"/></fieldset><title>t4112</title>",
+			"<input type=\"datetime-local\" min=\"open&#x4112",
+			"</filter",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
