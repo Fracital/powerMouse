@@ -36010,4 +36010,59 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave5197_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x5197_5197;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let sels = [
+            "svg:is(.anim, .spin) > animateTransform",
+            ":root, :host(.anm)",
+            "marker > path, pattern > rect",
+            "foreignObject > div.embedded",
+            ".eof-unclosed",
+            "/* w5197 comment */ .safe",
+        ];
+        let decls = [
+            "animation: w5197_spin var(--dur, 1s) linear infinite;",
+            "background-image: url('https://example.invalid/w5197.svg');",
+            "content: \"\\23F1 w5197\"; transform-origin: center;",
+            "transition: opacity 150ms ease, transform calc(120ms * 2) linear;",
+        ];
+        for i in 0..200usize {
+            let n1 = next_u64();
+            let n2 = next_u64();
+            let r1 = sels[(n1 as usize + i) % sels.len()];
+            let d1 = decls[(n2 as usize + i) % decls.len()];
+            let mut css = match i % 5 {
+                0 => format!("{r1} {{ {d1} }}"),
+                1 => format!("@media (prefers-reduced-motion: no-preference) {{ {r1} {{ {d1} }} }}"),
+                2 => format!("@keyframes w5197_{i} {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}"),
+                3 => format!("@layer w5197 {{ {r1} {{ {d1} }} }}"),
+                _ => {
+                    let raw = format!("{r1} {{ {d1} }}");
+                    let cut = ((n2 as usize) % (raw.len() + 1)).min(raw.len());
+                    let mut s = raw;
+                    let mut safe = cut;
+                    while safe > 0 && !s.is_char_boundary(safe) {
+                        safe -= 1;
+                    }
+                    s.truncate(safe);
+                    s
+                }
+            };
+            if i % 7 == 0 {
+                css.push_str(" /* tail */");
+            }
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
