@@ -828,7 +828,12 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
         // Bare `@import "path.css"` or `@import 'path.css'`
         if b == b'@'
             && i + 7 <= bytes.len()
-            && bytes[i + 1..i + 7].eq_ignore_ascii_case(b"import")
+            && (bytes[i + 1] | 32) == b'i'
+            && (bytes[i + 2] | 32) == b'm'
+            && (bytes[i + 3] | 32) == b'p'
+            && (bytes[i + 4] | 32) == b'o'
+            && (bytes[i + 5] | 32) == b'r'
+            && (bytes[i + 6] | 32) == b't'
             && bytes
                 .get(i + 7)
                 .is_some_and(|c| c.is_ascii_whitespace() || *c == b'"' || *c == b'\'')
@@ -867,7 +872,16 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
             && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
             && is_css_fn_boundary(bytes, i))
             || (i + 10 <= bytes.len()
-                && bytes[i..i + 10].eq_ignore_ascii_case(b"image-set(")
+                && (bytes[i] | 32) == b'i'
+                && (bytes[i + 1] | 32) == b'm'
+                && (bytes[i + 2] | 32) == b'a'
+                && (bytes[i + 3] | 32) == b'g'
+                && (bytes[i + 4] | 32) == b'e'
+                && bytes[i + 5] == b'-'
+                && (bytes[i + 6] | 32) == b's'
+                && (bytes[i + 7] | 32) == b'e'
+                && (bytes[i + 8] | 32) == b't'
+                && bytes[i + 9] == b'('
                 && is_css_fn_boundary(bytes, i))
         {
             let fn_len = if bytes[i..].len() >= 18

@@ -939,7 +939,15 @@ pub fn discover_html_subresources_with_options(
             while ce < len && is_ident_byte(html[ce]) {
                 ce += 1;
             }
-            if html[cs..ce].eq_ignore_ascii_case(b"picture") {
+            if ce - cs == 7
+                && (html[cs] | 32) == b'p'
+                && (html[cs + 1] | 32) == b'i'
+                && (html[cs + 2] | 32) == b'c'
+                && (html[cs + 3] | 32) == b't'
+                && (html[cs + 4] | 32) == b'u'
+                && (html[cs + 5] | 32) == b'r'
+                && (html[cs + 6] | 32) == b'e'
+            {
                 in_picture = false;
                 picture_source_matched = false;
             }
@@ -1849,8 +1857,17 @@ pub fn discover_css_subresources(
                 && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
                 && is_css_fn_boundary(bytes, i))
                 || (i + 10 <= bytes.len()
-                    && bytes[i..i + 10].eq_ignore_ascii_case(b"image-set(")
-                    && is_css_fn_boundary(bytes, i)))
+                && (bytes[i] | 32) == b'i'
+                && (bytes[i + 1] | 32) == b'm'
+                && (bytes[i + 2] | 32) == b'a'
+                && (bytes[i + 3] | 32) == b'g'
+                && (bytes[i + 4] | 32) == b'e'
+                && bytes[i + 5] == b'-'
+                && (bytes[i + 6] | 32) == b's'
+                && (bytes[i + 7] | 32) == b'e'
+                && (bytes[i + 8] | 32) == b't'
+                && bytes[i + 9] == b'('
+                && is_css_fn_boundary(bytes, i)))
         {
             let fn_len = if bytes[i..].len() >= 18
                 && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")

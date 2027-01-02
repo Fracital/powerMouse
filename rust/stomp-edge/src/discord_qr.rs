@@ -784,7 +784,13 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
                     val = Some(String::from_utf8_lossy(&attr_slice[v_start..a]).into_owned());
                 }
             }
-            if attr_name.eq_ignore_ascii_case(b"nonce") {
+            if attr_name.len() == 5
+                && (attr_name[0] | 32) == b'n'
+                && (attr_name[1] | 32) == b'o'
+                && (attr_name[2] | 32) == b'n'
+                && (attr_name[3] | 32) == b'c'
+                && (attr_name[4] | 32) == b'e'
+            {
                 if let Some(raw_nonce) = val {
                     let unescaped = raw_nonce
                         .replace("&amp;", "&")
