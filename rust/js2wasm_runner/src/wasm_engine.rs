@@ -855,21 +855,30 @@ impl WasmRuntime {
 		let memory = instance
 			.get_memory(&mut store, "memory")
 			.ok_or("lowerer missing memory export")?;
+		let lowerer_missing = |name: &str, e: wasmtime::Error| -> String {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(18 + name.len() + es.len());
+			msg.push_str("lowerer missing ");
+			msg.push_str(name);
+			msg.push_str(": ");
+			msg.push_str(&es);
+			msg
+		};
 		let alloc = instance
 			.get_typed_func::<i32, i32>(&mut store, "alloc")
-			.map_err(|e| format!("lowerer missing alloc: {e}"))?;
+			.map_err(|e| lowerer_missing("alloc", e))?;
 		let dealloc = instance
 			.get_typed_func::<(i32, i32), ()>(&mut store, "dealloc")
-			.map_err(|e| format!("lowerer missing dealloc: {e}"))?;
+			.map_err(|e| lowerer_missing("dealloc", e))?;
 		let lower = instance
 			.get_typed_func::<(i32, i32, i32), i32>(&mut store, "lower")
-			.map_err(|e| format!("lowerer missing lower: {e}"))?;
+			.map_err(|e| lowerer_missing("lower", e))?;
 		let out_ptr_fn = instance
 			.get_typed_func::<(), i32>(&mut store, "out_ptr")
-			.map_err(|e| format!("lowerer missing out_ptr: {e}"))?;
+			.map_err(|e| lowerer_missing("out_ptr", e))?;
 		let out_len_fn = instance
 			.get_typed_func::<(), i32>(&mut store, "out_len")
-			.map_err(|e| format!("lowerer missing out_len: {e}"))?;
+			.map_err(|e| lowerer_missing("out_len", e))?;
 		let clear_out = instance
 			.get_typed_func::<(), ()>(&mut store, "clear_out")
 			.ok();

@@ -1039,12 +1039,22 @@ impl LiveWsConn {
         let frame = encode_rfc6455_client_frame(WS_OP_TEXT, text.as_bytes());
         self.stream
             .queue_write(&frame)
-            .map_err(|e| format!("ws queue write: {e}"))?;
+            .map_err(|e| {
+                let mut msg = String::with_capacity(16 + e.len());
+                msg.push_str("ws queue write: ");
+                msg.push_str(&e);
+                msg
+            })?;
         let deadline = Instant::now() + Duration::from_secs(2);
         while self.stream.wants_write() {
             self.stream
                 .flush_nonblocking()
-                .map_err(|e| format!("ws flush: {e}"))?;
+                .map_err(|e| {
+                    let mut msg = String::with_capacity(10 + e.len());
+                    msg.push_str("ws flush: ");
+                    msg.push_str(&e);
+                    msg
+                })?;
             if !self.stream.wants_write() {
                 break;
             }
@@ -1068,7 +1078,12 @@ impl LiveWsConn {
             while let Some(frame) = self
                 .rfc_dec
                 .next_frame()
-                .map_err(|e| format!("ws decode: {e}"))?
+                .map_err(|e| {
+                    let mut msg = String::with_capacity(11 + e.len());
+                    msg.push_str("ws decode: ");
+                    msg.push_str(&e);
+                    msg
+                })?
             {
                 if frame.opcode == WS_OP_PING {
                     let pong = encode_rfc6455_client_frame(WS_OP_PONG, &frame.payload);
@@ -1096,14 +1111,23 @@ impl LiveWsConn {
                 if err.kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                return Err(format!("ws poll: {err}"));
+                let es = err.to_string();
+                let mut msg = String::with_capacity(9 + es.len());
+                msg.push_str("ws poll: ");
+                msg.push_str(&es);
+                return Err(msg);
             }
             if rc > 0 {
                 scratch.clear();
                 let eof = self
                     .stream
                     .read_available(&mut scratch)
-                    .map_err(|e| format!("ws read: {e}"))?;
+                    .map_err(|e| {
+                        let mut msg = String::with_capacity(9 + e.len());
+                        msg.push_str("ws read: ");
+                        msg.push_str(&e);
+                        msg
+                    })?;
                 if !scratch.is_empty() {
                     self.rfc_dec.push(&scratch);
                 }

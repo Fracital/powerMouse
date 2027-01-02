@@ -256,7 +256,12 @@ pub fn parse_url(raw: &str, base: Option<&str>) -> Result<JsVal, String> {
 pub fn file_url_to_path(url: &str) -> Result<String, String> {
 	let rest = url
 		.strip_prefix("file://")
-		.ok_or_else(|| format!("TypeError: The URL must be of scheme file: {url}"))?;
+		.ok_or_else(|| {
+			let mut msg = String::with_capacity(43 + url.len());
+			msg.push_str("TypeError: The URL must be of scheme file: ");
+			msg.push_str(url);
+			msg
+		})?;
 	let path = rest.strip_prefix("localhost").unwrap_or(rest);
 	Ok(percent_decode_str(path).decode_utf8_lossy().into_owned())
 }

@@ -426,6 +426,37 @@ struct Reader<'a> {
 	strings: Vec<String>,
 }
 
+fn push_usize_dec(out: &mut String, mut n: usize) {
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	if n == 0 {
+		i -= 1;
+		buf[i] = b'0';
+	} else {
+		while n > 0 {
+			i -= 1;
+			buf[i] = b'0' + (n % 10) as u8;
+			n /= 10;
+		}
+	}
+	out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+}
+
+fn unexpected_eof_err(pos: usize) -> String {
+	let mut msg = String::with_capacity(45);
+	msg.push_str("unexpected EOF at offset ");
+	push_usize_dec(&mut msg, pos);
+	msg
+}
+
+fn string_ref_oob_err(idx: usize) -> String {
+	let mut msg = String::with_capacity(45);
+	msg.push_str("string ref ");
+	push_usize_dec(&mut msg, idx);
+	msg.push_str(" out of bounds");
+	msg
+}
+
 impl<'a> Reader<'a> {
 	fn new(buf: &'a [u8], start: usize) -> Self {
 		Self {
@@ -437,7 +468,7 @@ impl<'a> Reader<'a> {
 
 	fn read_u8(&mut self) -> Result<u8, String> {
 		if self.pos >= self.buf.len() {
-			return Err(format!("unexpected EOF at offset {}", self.pos));
+			return Err(unexpected_eof_err(self.pos));
 		}
 		let b = self.buf[self.pos];
 		self.pos += 1;
@@ -503,7 +534,7 @@ impl<'a> Reader<'a> {
 				self.strings
 					.get(idx)
 					.cloned()
-					.ok_or_else(|| format!("string ref {} out of bounds", idx))
+					.ok_or_else(|| string_ref_oob_err(idx))
 			}
 			TAG_STRING => self.read_string_body(),
 			other => Err(format!("expected string tag, got 0x{other:02x}")),
@@ -537,7 +568,7 @@ impl<'a> Reader<'a> {
 					.strings
 					.get(idx)
 					.cloned()
-					.ok_or_else(|| format!("string ref {} out of bounds", idx))?;
+					.ok_or_else(|| string_ref_oob_err(idx))?;
 				Ok(WireValue::String(s))
 			}
 			TAG_BYTES => {

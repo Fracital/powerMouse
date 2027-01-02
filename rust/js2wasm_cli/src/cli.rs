@@ -183,10 +183,13 @@ fn parse_input_type(val: &str) -> Result<InputType, CliError> {
 	match val {
 		"commonjs" => Ok(InputType::CommonJs),
 		"module" => Ok(InputType::Module),
-		other => Err(CliError::custom(
-			format!("js2wasm: --input-type must be \"module\" or \"commonjs\", got \"{other}\""),
-			9,
-		)),
+		other => {
+			let mut msg = String::with_capacity(60 + other.len());
+			msg.push_str("js2wasm: --input-type must be \"module\" or \"commonjs\", got \"");
+			msg.push_str(other);
+			msg.push('"');
+			Err(CliError::custom(msg, 9))
+		}
 	}
 }
 
@@ -242,17 +245,19 @@ fn parse_node_options_into(
 		) || tok.starts_with("--eval=")
 			|| tok.starts_with("--print=")
 		{
-			return Err(CliError::custom(
-				format!("js2wasm: {tok} is not allowed in NODE_OPTIONS"),
-				9,
-			));
+			let mut msg = String::with_capacity(40 + tok.len());
+			msg.push_str("js2wasm: ");
+			msg.push_str(tok);
+			msg.push_str(" is not allowed in NODE_OPTIONS");
+			return Err(CliError::custom(msg, 9));
 		} else if tok.starts_with('-') {
 			return Err(CliError::bad_option(tok));
 		} else {
-			return Err(CliError::custom(
-				format!("js2wasm: {tok} is not allowed in NODE_OPTIONS"),
-				9,
-			));
+			let mut msg = String::with_capacity(40 + tok.len());
+			msg.push_str("js2wasm: ");
+			msg.push_str(tok);
+			msg.push_str(" is not allowed in NODE_OPTIONS");
+			return Err(CliError::custom(msg, 9));
 		}
 		i += 1;
 	}
@@ -460,7 +465,11 @@ pub fn parse_args(
 					preloads.push(val.clone());
 				}
 				_ => {
-					return Err(CliError::bad_option(&format!("-{ch}")));
+					let mut buf = [0u8; 5];
+					buf[0] = b'-';
+					let n = ch.encode_utf8(&mut buf[1..]).len();
+					let opt = std::str::from_utf8(&buf[..1 + n]).unwrap();
+					return Err(CliError::bad_option(opt));
 				}
 			}
 			ci += 1;

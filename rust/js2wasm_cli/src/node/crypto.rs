@@ -160,7 +160,13 @@ pub fn random_uuid() -> JsVal {
 
 pub fn random_bytes(size: usize) -> Result<JsVal, String> {
 	let mut buf = vec![0u8; size];
-	getrandom::getrandom(&mut buf).map_err(|e| format!("randomBytes failed: {e}"))?;
+	getrandom::getrandom(&mut buf).map_err(|e| {
+		let es = e.to_string();
+		let mut msg = String::with_capacity(20 + es.len());
+		msg.push_str("randomBytes failed: ");
+		msg.push_str(&es);
+		msg
+	})?;
 	Ok(JsVal::Bytes(buf))
 }
 
@@ -170,7 +176,13 @@ pub fn random_int(min: i64, max: i64) -> Result<JsVal, String> {
 	}
 	let span = (max as i128 - min as i128) as u64;
 	let mut buf = [0u8; 8];
-	getrandom::getrandom(&mut buf).map_err(|e| format!("randomInt failed: {e}"))?;
+	getrandom::getrandom(&mut buf).map_err(|e| {
+		let es = e.to_string();
+		let mut msg = String::with_capacity(18 + es.len());
+		msg.push_str("randomInt failed: ");
+		msg.push_str(&es);
+		msg
+	})?;
 	let val = min + (u64::from_le_bytes(buf) % span) as i64;
 	Ok(JsVal::Number(val as f64))
 }
@@ -781,20 +793,54 @@ fn invalid_key_len_err(got: usize, expected: usize) -> String {
 	msg
 }
 
+fn push_usize_dec(out: &mut String, mut v: usize) {
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	if v == 0 {
+		i -= 1;
+		buf[i] = b'0';
+	} else {
+		while v > 0 {
+			i -= 1;
+			buf[i] = b'0' + (v % 10) as u8;
+			v /= 10;
+		}
+	}
+	out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+}
+
+fn unsupported_cipher_err(lower: &str) -> String {
+	let mut msg = String::with_capacity(75 + lower.len());
+	msg.push_str("Error: Unsupported cipher algorithm: ");
+	msg.push_str(lower);
+	msg.push_str(" (supported: aes-128-cbc, aes-256-cbc)");
+	msg
+}
+
+fn invalid_len_err(prefix: &str, got: usize, expected: &str) -> String {
+	let mut msg = String::with_capacity(prefix.len() + 20 + expected.len() + 12);
+	msg.push_str(prefix);
+	push_usize_dec(&mut msg, got);
+	msg.push_str(" (expected ");
+	msg.push_str(expected);
+	msg.push(')');
+	msg
+}
+
 pub fn aes_cbc_encrypt(alg: &str, key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
 	let expected_key = match alg.len() {
 		11 if alg.eq_ignore_ascii_case("aes-128-cbc") => 16,
 		11 if alg.eq_ignore_ascii_case("aes-256-cbc") => 32,
 		_ => {
 			let lower = alg.to_ascii_lowercase();
-			return Err(format!("Error: Unsupported cipher algorithm: {lower} (supported: aes-128-cbc, aes-256-cbc)"));
+			return Err(unsupported_cipher_err(&lower));
 		}
 	};
 	if key.len() != expected_key {
 		return Err(invalid_key_len_err(key.len(), expected_key));
 	}
 	if iv.len() != 16 {
-		return Err(format!("RangeError: Invalid IV length {} (expected 16)", iv.len()));
+		return Err(invalid_len_err("RangeError: Invalid IV length ", iv.len(), "16"));
 	}
 	let (nr, rk) = aes_key_expansion(key);
 	let pad_len = 16 - (plaintext.len() % 16);
@@ -821,7 +867,7 @@ pub fn aes_cbc_decrypt(alg: &str, key: &[u8], iv: &[u8], ciphertext: &[u8]) -> R
 		11 if alg.eq_ignore_ascii_case("aes-256-cbc") => 32,
 		_ => {
 			let lower = alg.to_ascii_lowercase();
-			return Err(format!("Error: Unsupported cipher algorithm: {lower} (supported: aes-128-cbc, aes-256-cbc)"));
+			return Err(unsupported_cipher_err(&lower));
 		}
 	};
 	if key.len() != expected_key {
@@ -914,10 +960,10 @@ pub fn aes_256_gcm_encrypt(
 	plaintext: &[u8],
 ) -> Result<(Vec<u8>, [u8; 16]), String> {
 	if key.len() != 32 {
-		return Err(format!("RangeError: Invalid AES-256-GCM key length {} (expected 32)", key.len()));
+		return Err(invalid_len_err("RangeError: Invalid AES-256-GCM key length ", key.len(), "32"));
 	}
 	if iv.len() != 12 {
-		return Err(format!("RangeError: Invalid AES-256-GCM IV length {} (expected 12)", iv.len()));
+		return Err(invalid_len_err("RangeError: Invalid AES-256-GCM IV length ", iv.len(), "12"));
 	}
 	let (nr, rk) = aes_key_expansion(key);
 	let h = aes_encrypt_block(&[0u8; 16], nr, &rk);
@@ -953,10 +999,10 @@ pub fn aes_256_gcm_decrypt(
 	expected_tag: &[u8; 16],
 ) -> Result<Vec<u8>, String> {
 	if key.len() != 32 {
-		return Err(format!("RangeError: Invalid AES-256-GCM key length {} (expected 32)", key.len()));
+		return Err(invalid_len_err("RangeError: Invalid AES-256-GCM key length ", key.len(), "32"));
 	}
 	if iv.len() != 12 {
-		return Err(format!("RangeError: Invalid AES-256-GCM IV length {} (expected 12)", iv.len()));
+		return Err(invalid_len_err("RangeError: Invalid AES-256-GCM IV length ", iv.len(), "12"));
 	}
 	let (nr, rk) = aes_key_expansion(key);
 	let h = aes_encrypt_block(&[0u8; 16], nr, &rk);

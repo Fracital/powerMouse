@@ -425,7 +425,26 @@ impl Session {
 				errors_out: Vec::new(),
 				raw_stdout: String::new(),
 				raw_stderr: String::new(),
-				error: Some(format!("Error: callback slot {slot} is not registered")),
+				error: Some({
+					let mut msg = String::with_capacity(50);
+					msg.push_str("Error: callback slot ");
+					let mut buf = [0u8; 10];
+					let mut i = buf.len();
+					let mut v = slot;
+					if v == 0 {
+						i -= 1;
+						buf[i] = b'0';
+					} else {
+						while v > 0 {
+							i -= 1;
+							buf[i] = b'0' + (v % 10) as u8;
+							v /= 10;
+						}
+					}
+					msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+					msg.push_str(" is not registered");
+					msg
+				}),
 				process_exit: None,
 			};
 		};
@@ -946,10 +965,26 @@ unsafe extern "C" fn cb_global_call(
 							Ok(c)
 						} else if resolved.ends_with(".json") {
 							std::fs::read_to_string(&resolved)
-								.map_err(|e| format!("Error: reading '{resolved}': {e}"))
+								.map_err(|e| {
+									let es = e.to_string();
+									let mut msg = String::with_capacity(19 + resolved.len() + es.len());
+									msg.push_str("Error: reading '");
+									msg.push_str(&resolved);
+									msg.push_str("': ");
+									msg.push_str(&es);
+									msg
+								})
 								.and_then(|raw| {
 									serde_json::from_str::<serde_json::Value>(&raw)
-										.map_err(|e| format!("SyntaxError: invalid JSON in '{resolved}': {e}"))
+										.map_err(|e| {
+											let es = e.to_string();
+											let mut msg = String::with_capacity(33 + resolved.len() + es.len());
+											msg.push_str("SyntaxError: invalid JSON in '");
+											msg.push_str(&resolved);
+											msg.push_str("': ");
+											msg.push_str(&es);
+											msg
+										})
 								})
 								.map(|json| {
 									let val = JsVal::from_json(json);
@@ -962,7 +997,15 @@ unsafe extern "C" fn cb_global_call(
 								})
 						} else {
 							std::fs::read_to_string(&resolved)
-								.map_err(|e| format!("Error: reading module '{resolved}': {e}"))
+								.map_err(|e| {
+									let es = e.to_string();
+									let mut msg = String::with_capacity(26 + resolved.len() + es.len());
+									msg.push_str("Error: reading module '");
+									msg.push_str(&resolved);
+									msg.push_str("': ");
+									msg.push_str(&es);
+									msg
+								})
 								.and_then(|src| {
 									let mut child = Session::create();
 									if let Some(parent) = Path::new(&resolved).parent() {
@@ -1174,7 +1217,12 @@ unsafe extern "C" fn cb_global_call(
 						} else {
 							vec![
 								JsVal::obj_from_pairs([
-									("message", JsVal::Str(format!("Command failed: {cmd}"))),
+									("message", JsVal::Str({
+										let mut msg = String::with_capacity(16 + cmd.len());
+										msg.push_str("Command failed: ");
+										msg.push_str(&cmd);
+										msg
+									})),
 									("code", JsVal::Number(status as f64)),
 								]),
 								stdout,
