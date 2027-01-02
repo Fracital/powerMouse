@@ -1624,24 +1624,54 @@ fn dial_upstream_ws(
                 msg
             })?;
         let mut conn = ClientConnection::new(shared_tls_config(), server_name)
-            .map_err(|e| format!("ws tls init: {e}"))?;
+            .map_err(|e| {
+                let es = e.to_string();
+                let mut msg = String::with_capacity(13 + es.len());
+                msg.push_str("ws tls init: ");
+                msg.push_str(&es);
+                msg
+            })?;
         let mut tcp = tcp;
         {
             let mut tls_stream = rustls::Stream::new(&mut conn, &mut tcp);
             tls_stream
                 .write_all(req.as_bytes())
-                .map_err(|e| format!("ws tls write: {e}"))?;
+                .map_err(|e| {
+                    let es = e.to_string();
+                    let mut msg = String::with_capacity(14 + es.len());
+                    msg.push_str("ws tls write: ");
+                    msg.push_str(&es);
+                    msg
+                })?;
             tls_stream
                 .flush()
-                .map_err(|e| format!("ws tls flush: {e}"))?;
+                .map_err(|e| {
+                    let es = e.to_string();
+                    let mut msg = String::with_capacity(14 + es.len());
+                    msg.push_str("ws tls flush: ");
+                    msg.push_str(&es);
+                    msg
+                })?;
             let (protocol, leftover) = read_ws_upgrade_response(&mut tls_stream, &expected_accept)?;
             return Ok((UpstreamStream::Tls { tcp, conn }, protocol, leftover));
         }
     } else {
         let mut tcp = tcp;
         tcp.write_all(req.as_bytes())
-            .map_err(|e| format!("ws tcp write: {e}"))?;
-        tcp.flush().map_err(|e| format!("ws tcp flush: {e}"))?;
+            .map_err(|e| {
+                let es = e.to_string();
+                let mut msg = String::with_capacity(14 + es.len());
+                msg.push_str("ws tcp write: ");
+                msg.push_str(&es);
+                msg
+            })?;
+        tcp.flush().map_err(|e| {
+            let es = e.to_string();
+            let mut msg = String::with_capacity(14 + es.len());
+            msg.push_str("ws tcp flush: ");
+            msg.push_str(&es);
+            msg
+        })?;
         let (protocol, leftover) = read_ws_upgrade_response(&mut tcp, &expected_accept)?;
         Ok((
             UpstreamStream::Plain {

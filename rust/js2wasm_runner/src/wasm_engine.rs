@@ -911,7 +911,13 @@ impl WasmRuntime {
 		let ptr = if len > 0 {
 			let p = alloc
 				.call(&mut store, len)
-				.map_err(|e| format!("lowerer alloc trapped: {e:#}"))?;
+				.map_err(|e| {
+					let es = format!("{e:#}");
+					let mut msg = String::with_capacity(23 + es.len());
+					msg.push_str("lowerer alloc trapped: ");
+					msg.push_str(&es);
+					msg
+				})?;
 			if p == 0 {
 				return Err("lowerer alloc returned 0".to_owned());
 			}
@@ -954,14 +960,21 @@ impl WasmRuntime {
 				if status == 0 || status == 1 {
 					Ok((status, out_text))
 				} else {
-					Err(format!("lowerer returned unexpected status {status}"))
+					let mut msg = String::with_capacity(46);
+					msg.push_str("lowerer returned unexpected status ");
+					crate::push_i32_dec(&mut msg, status);
+					Err(msg)
 				}
 			}
 			Err(e) => {
 				if ptr != 0 {
 					let _ = dealloc.call(&mut store, (ptr, len));
 				}
-				Err(format!("lowerer trapped: {e:#}"))
+				let es = format!("{e:#}");
+				let mut msg = String::with_capacity(17 + es.len());
+				msg.push_str("lowerer trapped: ");
+				msg.push_str(&es);
+				Err(msg)
 			}
 		};
 

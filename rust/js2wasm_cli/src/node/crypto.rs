@@ -270,37 +270,73 @@ pub fn hmac_bytes(algorithm: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, S
 		5 if algorithm.eq_ignore_ascii_case("sha-1") => Ok(hmac_raw(key, data, 64, sha1_vec)),
 		6 if algorithm.eq_ignore_ascii_case("sha256") => {
 			let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-				.map_err(|e| format!("HMAC error: {e}"))?;
+				.map_err(|e| {
+					let es = e.to_string();
+					let mut msg = String::with_capacity(12 + es.len());
+					msg.push_str("HMAC error: ");
+					msg.push_str(&es);
+					msg
+				})?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
 		6 if algorithm.eq_ignore_ascii_case("sha384") => {
 			let mut mac = <Hmac<Sha384> as Mac>::new_from_slice(key)
-				.map_err(|e| format!("HMAC error: {e}"))?;
+				.map_err(|e| {
+					let es = e.to_string();
+					let mut msg = String::with_capacity(12 + es.len());
+					msg.push_str("HMAC error: ");
+					msg.push_str(&es);
+					msg
+				})?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
 		6 if algorithm.eq_ignore_ascii_case("sha512") => {
 			let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(key)
-				.map_err(|e| format!("HMAC error: {e}"))?;
+				.map_err(|e| {
+					let es = e.to_string();
+					let mut msg = String::with_capacity(12 + es.len());
+					msg.push_str("HMAC error: ");
+					msg.push_str(&es);
+					msg
+				})?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
 		7 if algorithm.eq_ignore_ascii_case("sha-256") => {
 			let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-				.map_err(|e| format!("HMAC error: {e}"))?;
+				.map_err(|e| {
+					let es = e.to_string();
+					let mut msg = String::with_capacity(12 + es.len());
+					msg.push_str("HMAC error: ");
+					msg.push_str(&es);
+					msg
+				})?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
 		7 if algorithm.eq_ignore_ascii_case("sha-384") => {
 			let mut mac = <Hmac<Sha384> as Mac>::new_from_slice(key)
-				.map_err(|e| format!("HMAC error: {e}"))?;
+				.map_err(|e| {
+					let es = e.to_string();
+					let mut msg = String::with_capacity(12 + es.len());
+					msg.push_str("HMAC error: ");
+					msg.push_str(&es);
+					msg
+				})?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}
 		7 if algorithm.eq_ignore_ascii_case("sha-512") => {
 			let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(key)
-				.map_err(|e| format!("HMAC error: {e}"))?;
+				.map_err(|e| {
+					let es = e.to_string();
+					let mut msg = String::with_capacity(12 + es.len());
+					msg.push_str("HMAC error: ");
+					msg.push_str(&es);
+					msg
+				})?;
 			mac.update(data);
 			Ok(mac.finalize().into_bytes().to_vec())
 		}

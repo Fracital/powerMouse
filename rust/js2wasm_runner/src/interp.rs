@@ -332,7 +332,12 @@ unsafe fn call_env_import(
 	args: &[Val],
 ) -> Option<Val> {
 	if module != "env" {
-		unsafe { set_interp_err(vmctx, format!("unsupported import {module}::{name}")) };
+		let mut msg = String::with_capacity(21 + module.len() + name.len());
+		msg.push_str("unsupported import ");
+		msg.push_str(module);
+		msg.push_str("::");
+		msg.push_str(name);
+		unsafe { set_interp_err(vmctx, msg) };
 		return None;
 	}
 	match name {
@@ -471,7 +476,11 @@ unsafe fn call_env_import(
 			None
 		}
 		other => {
-			unsafe { set_interp_err(vmctx, format!("unsupported env import '{other}'")) };
+			let mut msg = String::with_capacity(25 + other.len());
+			msg.push_str("unsupported env import '");
+			msg.push_str(other);
+			msg.push('\'');
+			unsafe { set_interp_err(vmctx, msg) };
 			None
 		}
 	}

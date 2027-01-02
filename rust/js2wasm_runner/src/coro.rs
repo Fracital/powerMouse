@@ -1553,7 +1553,10 @@ impl CoroScheduler {
 		self.pump_events();
 
 		let Some(coro) = self.coroutines.get_mut(&id) else {
-			return ResumeResult::Error(format!("unknown coroutine {id}"));
+			let mut msg = String::with_capacity(38);
+			msg.push_str("unknown coroutine ");
+			crate::push_u64_dec(&mut msg, id);
+			return ResumeResult::Error(msg);
 		};
 
 		// Remove from ready queue if present.

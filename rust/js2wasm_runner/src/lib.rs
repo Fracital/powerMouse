@@ -2492,7 +2492,7 @@ pub(crate) fn push_u64_dec(out: &mut String, mut n: u64) {
 	out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
 }
 
-fn push_i32_dec(out: &mut String, n: i32) {
+pub(crate) fn push_i32_dec(out: &mut String, n: i32) {
 	let mut buf = [0u8; 11];
 	let mut i = buf.len();
 	let mut u = n.unsigned_abs();

@@ -133,7 +133,13 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"match" => {
 			let s = a.as_str_lossy();
 			let pat = b.as_str_lossy();
-			let re = Regex::new(&pat).map_err(|e| assertion_error(&format!("invalid pattern: {e}")))?;
+			let re = Regex::new(&pat).map_err(|e| {
+				let es = e.to_string();
+				let mut msg = String::with_capacity(17 + es.len());
+				msg.push_str("invalid pattern: ");
+				msg.push_str(&es);
+				assertion_error(&msg)
+			})?;
 			if !re.is_match(&s) {
 				let m = msg().unwrap_or_else(|| {
 					let mut out = String::with_capacity(49 + pat.len());
@@ -149,7 +155,13 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		"doesNotMatch" => {
 			let s = a.as_str_lossy();
 			let pat = b.as_str_lossy();
-			let re = Regex::new(&pat).map_err(|e| assertion_error(&format!("invalid pattern: {e}")))?;
+			let re = Regex::new(&pat).map_err(|e| {
+				let es = e.to_string();
+				let mut msg = String::with_capacity(17 + es.len());
+				msg.push_str("invalid pattern: ");
+				msg.push_str(&es);
+				assertion_error(&msg)
+			})?;
 			if re.is_match(&s) {
 				let m = msg().unwrap_or_else(|| {
 					let mut out = String::with_capacity(38 + pat.len());

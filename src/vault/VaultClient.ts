@@ -981,8 +981,13 @@ export class VaultClient {
 		if (isAscii) {
 			asciiRe = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 		}
-		const matchField = (s: string): boolean =>
-			asciiRe !== null ? asciiRe.test(s) : s.toLowerCase().includes(q);
+		const matchField = (s: string): boolean => {
+			if (asciiRe === null) return s.toLowerCase().includes(q);
+			for (let i = 0; i < s.length; i++) {
+				if (s.charCodeAt(i) > 127) return s.toLowerCase().includes(q);
+			}
+			return asciiRe.test(s);
+		};
 		return this.getCiphers().filter((c) => {
 			if (type !== undefined && c.type !== type) return false;
 			if (matchField(c.name)) return true;
