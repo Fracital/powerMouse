@@ -44809,6 +44809,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6148_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6148_6148;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<article><canvas width=\"64\" height=\"32\">fallback</canvas><audio controls><source src=\"a.ogg\"></audio></article>",
+			"<div data-e=\"&#xDB48;&#xDC48;&#xDFFF;&#x110048;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00f1}\u{260e}\u{1f3b5}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s6148\"></slot></template><datalist id=\"dl6148\"><option value=\"6148\"></datalist>",
+			"<svg><radialGradient id=\"rg6148\"><foreignObject><math><msqrt><mi>z</mi></msqrt></math></foreignObject></radialGradient></svg>",
+			"<script>const z=\"</script><style></style>\";</script><style>ol{content:\"</style>\"}</style>",
+			"<textarea><var>raw</var></textarea><title>t6148</title><noframes><span>ok</span></noframes>",
+			"<link rel=\"open&#x3c",
+			"</select",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
