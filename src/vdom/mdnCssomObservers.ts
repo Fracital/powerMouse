@@ -124,8 +124,10 @@ function makeRect(
 	});
 }
 
+const ZERO_RECT: VirtualDOMRect = makeRect(0, 0, 0, 0);
+
 function zeroRect(): VirtualDOMRect {
-	return makeRect(0, 0, 0, 0);
+	return ZERO_RECT;
 }
 
 function intersectRects(a: VirtualDOMRect, b: VirtualDOMRect): VirtualDOMRect {
