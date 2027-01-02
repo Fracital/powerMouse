@@ -251,12 +251,21 @@ export class DnrEngine {
 			return;
 		}
 		// ExtensionRulesetData::operator<: descending install time, then id
-		this.sorted = [...this.extensions.values()].sort((a, b) => {
+		const cmp = (a: Installed, b: Installed) => {
 			const ta = a.info.installTime ?? 0;
 			const tb = b.info.installTime ?? 0;
 			if (ta !== tb) return tb - ta;
 			return a.info.id < b.info.id ? 1 : a.info.id > b.info.id ? -1 : 0;
-		});
+		};
+		const out = new Array<Installed>(size);
+		let oi = 0;
+		let sorted = true;
+		for (const ext of this.extensions.values()) {
+			if (oi > 0 && cmp(ext, out[oi - 1]) < 0) sorted = false;
+			out[oi++] = ext;
+		}
+		if (!sorted) out.sort(cmp);
+		this.sorted = out;
 	}
 
 	// --- the global static rule pool (GlobalRulesTracker) ---

@@ -256,9 +256,9 @@ fn pool_put(key: PoolKey, conn: PooledConn, peer_addr: SocketAddr) {
     if total >= POOL_MAX_IDLE_TOTAL {
         if let Some(evict_key) = pool
             .iter()
-            .filter_map(|(k, b)| b.front().map(|e| (k.clone(), e.idle_since)))
+            .filter_map(|(k, b)| b.front().map(|e| (k, e.idle_since)))
             .min_by_key(|(_, ts)| *ts)
-            .map(|(k, _)| k)
+            .map(|(k, _)| k.clone())
         {
             if let Some(b) = pool.get_mut(&evict_key) {
                 b.pop_front();

@@ -1868,9 +1868,16 @@ export class ExtensionRegistry {
 	 */
 	async #replaceThemes(id: string, installer: string | null) {
 		await extensionState.put(id, 'replacedBy', null);
-		for (const loaded of [...this.#loaded.values()]) {
+		let themes: Loaded[] | null = null;
+		for (const loaded of this.#loaded.values()) {
+			if (!loaded.theme || loaded.record.id === id) continue;
+			if (themes === null) themes = [loaded];
+			else themes.push(loaded);
+		}
+		if (themes === null) return;
+		for (let i = 0; i < themes.length; i++) {
+			const loaded = themes[i];
 			const other = loaded.record.id;
-			if (!loaded.theme || other === id) continue;
 			if (installer) {
 				if (loaded.record.enabled) {
 					loaded.record = { ...loaded.record, enabled: false };
@@ -1903,9 +1910,16 @@ export class ExtensionRegistry {
 	sweepThemes(): Promise<number> {
 		const run = async () => {
 			await this.ready();
-			let waiting = 0;
-			for (const loaded of [...this.#loaded.values()]) {
+			let themes: Loaded[] | null = null;
+			for (const loaded of this.#loaded.values()) {
 				if (!loaded.theme || loaded.record.enabled) continue;
+				if (themes === null) themes = [loaded];
+				else themes.push(loaded);
+			}
+			if (themes === null) return 0;
+			let waiting = 0;
+			for (let i = 0; i < themes.length; i++) {
+				const loaded = themes[i];
 				const installer = await extensionState.get(
 					loaded.record.id,
 					'replacedBy',

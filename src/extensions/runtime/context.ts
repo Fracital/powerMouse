@@ -444,18 +444,31 @@ export class ChromeEvent {
 			},
 			getRules: (ids?: unknown, cb?: unknown) => {
 				if (typeof ids === 'function') [cb, ids] = [ids, undefined];
-				const all = [...this.#rules.values()];
-				answer(
-					cb,
-					Array.isArray(ids)
-						? ids.length < 8
-							? all.filter((rule) => ids.includes(rule.id))
-							: (() => {
-									const want = new Set(ids);
-									return all.filter((rule) => want.has(rule.id));
-								})()
-						: all,
-				);
+				if (!Array.isArray(ids)) {
+					answer(cb, [...this.#rules.values()]);
+					return;
+				}
+				if (ids.length === 0) {
+					answer(cb, []);
+					return;
+				}
+				if (ids.length === 1) {
+					const hit = this.#rules.get(String(ids[0]));
+					answer(cb, hit ? [hit] : []);
+					return;
+				}
+				const out: (Record<string, unknown> & { id: string })[] = [];
+				if (ids.length < 8) {
+					for (const rule of this.#rules.values()) {
+						if (ids.includes(rule.id)) out.push(rule);
+					}
+				} else {
+					const want = new Set(ids);
+					for (const rule of this.#rules.values()) {
+						if (want.has(rule.id)) out.push(rule);
+					}
+				}
+				answer(cb, out);
 			},
 		};
 		const answer = (cb: unknown, value: unknown) => {

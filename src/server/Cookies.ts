@@ -2191,5 +2191,10 @@ export function registerCookies(router: Router, cookies: Cookies): Cookies {
 
 /** the cookies page script may see: HttpOnly ones never reach it */
 export function forScript<T extends { httpOnly: boolean }>(cookies: T[]): T[] {
-	return cookies.filter((cookie) => !cookie.httpOnly);
+	for (let i = 0; i < cookies.length; i++) {
+		if (cookies[i].httpOnly) {
+			return cookies.filter((cookie) => !cookie.httpOnly);
+		}
+	}
+	return cookies;
 }
