@@ -515,11 +515,13 @@ fn contains_ci(haystack: &str, needle_lower: &[u8]) -> bool {
 	if hay.len() < nlen {
 		return false;
 	}
-	let first = needle_lower[0];
+	let f0 = needle_lower[0];
+	let f1 = f0.to_ascii_uppercase();
 	let last = hay.len() - nlen;
 	let mut i = 0;
 	while i <= last {
-		if hay[i].to_ascii_lowercase() == first && hay[i..i + nlen].eq_ignore_ascii_case(needle_lower) {
+		let b = hay[i];
+		if (b == f0 || b == f1) && hay[i..i + nlen].eq_ignore_ascii_case(needle_lower) {
 			return true;
 		}
 		i += 1;

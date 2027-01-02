@@ -1557,6 +1557,7 @@ class DirectLoaderImpl implements DirectLoader {
 					return ` ${name}=${q}${escapeAttrVal(this.rewriteScript(val, baseUrl, false))}${q}`;
 				}
 				if (!key) return attrFull;
+				if (nameLen < 2) return attrFull;
 				if (nameLen === 2 && name === 'id') {
 					const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
@@ -1566,6 +1567,19 @@ class DirectLoaderImpl implements DirectLoader {
 					const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
 					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 					return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
+				}
+				const c0 = name.charCodeAt(0) | 32;
+				if (
+					c0 !== 105 &&
+					c0 !== 99 &&
+					c0 !== 100 &&
+					c0 !== 97 &&
+					c0 !== 102 &&
+					c0 !== 108 &&
+					c0 !== 112 &&
+					c0 !== 104
+				) {
+					return attrFull;
 				}
 				const lower = name.toLowerCase();
 				if (lower === 'id' || isSingleIdrefAttr(lower)) {
@@ -1839,6 +1853,35 @@ class DirectLoaderImpl implements DirectLoader {
 						uq: string | undefined,
 					) => {
 						const nameLen = name.length;
+						if (!key) {
+							if (nameLen < 3) return attrFull;
+							const c0 = name.charCodeAt(0) | 32;
+							if (c0 === 111 && (name.charCodeAt(1) | 32) === 110) {
+								const val = unescapeAttrVal(dq ?? sq ?? uq ?? '');
+								const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+								const rewritten = this.rewriteScript(val, baseUrl, false);
+								return ` ${name}=${q}${escapeAttrVal(rewritten)}${q}`;
+							}
+							switch (nameLen) {
+								case 3:
+									if (c0 !== 115) return attrFull;
+									break;
+								case 4:
+									if (c0 !== 104) return attrFull;
+									break;
+								case 5:
+									if (c0 !== 115) return attrFull;
+									break;
+								case 6:
+									if (c0 !== 115 && c0 !== 112) return attrFull;
+									break;
+								case 10:
+									if (c0 !== 120) return attrFull;
+									break;
+								default:
+									return attrFull;
+							}
+						}
 						const lower =
 							nameLen === 2
 								? name === 'id'

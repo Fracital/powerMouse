@@ -3646,61 +3646,95 @@ export function installDirectShim(
 	};
 
 	elProto.removeAttribute = function (name: string) {
-		const lower = String(name).toLowerCase();
-		const tag = this.tagName;
-		if (lower === 'name' && isObfuscatedNameTag(tag)) {
-			host.rawIframeNames.delete(this as HTMLIFrameElement);
-		} else if (lower === 'src') {
-			if (tag === 'IMG') virtualImgSrc.delete(this as HTMLImageElement);
-			else if (tag === 'SCRIPT') {
-				pendingScriptSrc.delete(this as HTMLScriptElement);
-				Reflect.apply(nativeRemoveAttr, this, [ATTR_SCRIPT_CURSRC]);
-			} else if (tag === 'IFRAME') {
-				pendingFrameSrc.delete(this as HTMLIFrameElement);
+		const raw = typeof name === 'string' ? name : String(name);
+		const len = raw.length;
+		if (len === 3 || len === 4 || len === 6) {
+			const c0 = raw.charCodeAt(0) | 32;
+			if (c0 === 115 || c0 === 110 || c0 === 104) {
+				const lower =
+					raw === 'src' || raw === 'name' || raw === 'href' || raw === 'srcdoc'
+						? raw
+						: raw.toLowerCase();
+				const tag = this.tagName;
+				if (lower === 'name' && isObfuscatedNameTag(tag)) {
+					host.rawIframeNames.delete(this as HTMLIFrameElement);
+				} else if (lower === 'src') {
+					if (tag === 'IMG') virtualImgSrc.delete(this as HTMLImageElement);
+					else if (tag === 'SCRIPT') {
+						pendingScriptSrc.delete(this as HTMLScriptElement);
+						Reflect.apply(nativeRemoveAttr, this, [ATTR_SCRIPT_CURSRC]);
+					} else if (tag === 'IFRAME') {
+						pendingFrameSrc.delete(this as HTMLIFrameElement);
+					}
+				} else if (lower === 'href' && tag === 'LINK') {
+					pendingLinkHref.delete(this as HTMLLinkElement);
+				} else if (lower === 'srcdoc' && tag === 'IFRAME') {
+					pendingFrameSrcdoc.delete(this as HTMLIFrameElement);
+				}
 			}
-		} else if (lower === 'href' && tag === 'LINK') {
-			pendingLinkHref.delete(this as HTMLLinkElement);
-		} else if (lower === 'srcdoc' && tag === 'IFRAME') {
-			pendingFrameSrcdoc.delete(this as HTMLIFrameElement);
 		}
-		if (key && isDataAttr(lower) && !isInternalAttr(lower)) {
-			Reflect.apply(nativeRemoveAttr, this, [
-				obfuscateAttrName(lower, key, ''),
-			]);
+		if (
+			key &&
+			len >= 5 &&
+			(raw.charCodeAt(0) | 32) === 100 &&
+			raw.charCodeAt(4) === 45
+		) {
+			const lower = raw.toLowerCase();
+			if (isDataAttr(lower) && !isInternalAttr(lower)) {
+				Reflect.apply(nativeRemoveAttr, this, [
+					obfuscateAttrName(lower, key, ''),
+				]);
+			}
 		}
 		return Reflect.apply(nativeRemoveAttr, this, [name]);
 	};
 
 	elProto.removeAttributeNS = function (ns: string | null, localName: string) {
-		const lower = String(localName).toLowerCase();
 		if (ns === null || ns === '') {
-			const tag = this.tagName;
-			if (lower === 'name' && isObfuscatedNameTag(tag)) {
-				host.rawIframeNames.delete(this as HTMLIFrameElement);
-			} else if (lower === 'src') {
-				if (tag === 'IMG') virtualImgSrc.delete(this as HTMLImageElement);
-				else if (tag === 'SCRIPT') {
-					pendingScriptSrc.delete(this as HTMLScriptElement);
-					Reflect.apply(nativeRemoveAttr, this, [ATTR_SCRIPT_CURSRC]);
-				} else if (tag === 'IFRAME') {
-					pendingFrameSrc.delete(this as HTMLIFrameElement);
+			const raw = typeof localName === 'string' ? localName : String(localName);
+			const len = raw.length;
+			if (len === 3 || len === 4 || len === 6) {
+				const c0 = raw.charCodeAt(0) | 32;
+				if (c0 === 115 || c0 === 110 || c0 === 104) {
+					const lower =
+						raw === 'src' ||
+						raw === 'name' ||
+						raw === 'href' ||
+						raw === 'srcdoc'
+							? raw
+							: raw.toLowerCase();
+					const tag = this.tagName;
+					if (lower === 'name' && isObfuscatedNameTag(tag)) {
+						host.rawIframeNames.delete(this as HTMLIFrameElement);
+					} else if (lower === 'src') {
+						if (tag === 'IMG') virtualImgSrc.delete(this as HTMLImageElement);
+						else if (tag === 'SCRIPT') {
+							pendingScriptSrc.delete(this as HTMLScriptElement);
+							Reflect.apply(nativeRemoveAttr, this, [ATTR_SCRIPT_CURSRC]);
+						} else if (tag === 'IFRAME') {
+							pendingFrameSrc.delete(this as HTMLIFrameElement);
+						}
+					} else if (lower === 'href' && tag === 'LINK') {
+						pendingLinkHref.delete(this as HTMLLinkElement);
+					} else if (lower === 'srcdoc' && tag === 'IFRAME') {
+						pendingFrameSrcdoc.delete(this as HTMLIFrameElement);
+					}
 				}
-			} else if (lower === 'href' && tag === 'LINK') {
-				pendingLinkHref.delete(this as HTMLLinkElement);
-			} else if (lower === 'srcdoc' && tag === 'IFRAME') {
-				pendingFrameSrcdoc.delete(this as HTMLIFrameElement);
 			}
-		}
-		if (
-			key &&
-			(ns === null || ns === '') &&
-			isDataAttr(lower) &&
-			!isInternalAttr(lower)
-		) {
-			Reflect.apply(nativeRemoveAttrNS, this, [
-				ns,
-				obfuscateAttrName(lower, key, ''),
-			]);
+			if (
+				key &&
+				len >= 5 &&
+				(raw.charCodeAt(0) | 32) === 100 &&
+				raw.charCodeAt(4) === 45
+			) {
+				const lower = raw.toLowerCase();
+				if (isDataAttr(lower) && !isInternalAttr(lower)) {
+					Reflect.apply(nativeRemoveAttrNS, this, [
+						ns,
+						obfuscateAttrName(lower, key, ''),
+					]);
+				}
+			}
 		}
 		return Reflect.apply(nativeRemoveAttrNS, this, [ns, localName]);
 	};

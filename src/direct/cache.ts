@@ -208,16 +208,25 @@ export function parseCacheControl(header: string | undefined): {
 	maxAgeMs?: number;
 } {
 	if (!header) return { cacheable: true };
-	if (
-		header === 'no-store' ||
-		header === 'no-cache' ||
-		header === 'no-store, no-cache' ||
-		header === 'no-cache, no-store'
-	) {
-		return { cacheable: false };
-	}
-	if (header === 'public' || header === 'private' || header === 'immutable') {
-		return { cacheable: true };
+	switch (header) {
+		case 'no-store':
+		case 'no-cache':
+		case 'no-store, no-cache':
+		case 'no-cache, no-store':
+		case 'private, no-cache':
+		case 'private, no-store':
+		case 'no-cache, no-store, must-revalidate':
+		case 'max-age=0':
+		case 'private, max-age=0':
+		case 'public, max-age=0':
+		case 'no-cache, max-age=0':
+		case 'max-age=0, must-revalidate':
+			return { cacheable: false };
+		case 'public':
+		case 'private':
+		case 'immutable':
+		case 'must-revalidate':
+			return { cacheable: true };
 	}
 	const lower = header.toLowerCase();
 	if (lower.includes('no-store') || lower.includes('no-cache')) {
