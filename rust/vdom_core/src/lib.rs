@@ -23076,6 +23076,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4250_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4250_4250;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4250\" data-i='j' itemscope>",
+			"</div>",
+			"<script>var l='</scr'+'ipt>';let m=a?.b??0;</script>",
+			"<style>.w4250>b::after{content:\"</style>\";flex:1}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&gt;&bad50;</textarea>",
+			"<!-- c4250 --!> -- >",
+			"<svg><foreignObject><nav>4250</nav></foreignObject></svg>",
+			"<template shadowrootmode=open><kbd>k</kbd></template>",
+			"<table cellpadding=2><tr><td align=right>r</td></tr></table>",
+			"<p unquoted=k/l==m ismap>",
+			"&#0;&#x0;&#xDC00;&#x110000;&times;&err50;",
+			"<![CDATA[raw<4250>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"month\" value=\"&quot;m&apos;n&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
