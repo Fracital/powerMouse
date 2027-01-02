@@ -140,7 +140,12 @@ class ParseError {
 type CC = Uint8Array;
 const ccNew = (): CC => new Uint8Array(256);
 function ccAdd(cc: CC, lo: number, hi: number) {
-	for (let r = lo, e = Math.min(hi, 255); r <= e; r++) cc[r] = 1;
+	const e = hi > 255 ? 255 : hi;
+	if (e - lo >= 8) {
+		cc.fill(1, lo, e + 1);
+		return;
+	}
+	for (let r = lo; r <= e; r++) cc[r] = 1;
 }
 /** CharClassBuilder::AddRangeFlags (ClassNL is always on, NeverNL off) */
 function ccAddFlags(cc: CC, lo: number, hi: number, flags: number) {

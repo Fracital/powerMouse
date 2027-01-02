@@ -175,7 +175,13 @@ export function transformUrl(
 	if (path && path[0] !== '/') path = `/${path}`;
 	// a replaced component is canonicalized as that component (GURL's
 	// ReplaceComponents), never reparsed as a URL: what would end it is escaped
-	if (transform.path !== undefined && !transform.clearPath)
+	if (
+		transform.path !== undefined &&
+		!transform.clearPath &&
+		(path.indexOf(' ') !== -1 ||
+			path.indexOf('?') !== -1 ||
+			path.indexOf('#') !== -1)
+	)
 		path = path.replace(PATH_ESC_RE, pathEscChar);
 	let query: string | null;
 	if (transform.clearQuery) query = null;

@@ -224,9 +224,54 @@ export function parseCacheControl(header: string | undefined): {
 		return { cacheable: false };
 	}
 	if (!lower.includes('max-age')) return { cacheable: true };
-	const m = MAX_AGE_RE.exec(lower);
-	if (m) {
-		const secs = Number(m[1] ?? m[2]);
+	const len = lower.length;
+	for (
+		let idx = lower.indexOf('max-age');
+		idx !== -1;
+		idx = lower.indexOf('max-age', idx + 7)
+	) {
+		if (idx > 0) {
+			const prev = lower.charCodeAt(idx - 1);
+			if (prev !== 44 && prev > 32) {
+				if (prev === 160 || prev >= 0x1680) {
+					const m = MAX_AGE_RE.exec(lower);
+					if (m) {
+						const secs = Number(m[1] ?? m[2]);
+						if (secs <= 0) return { cacheable: false };
+						return {
+							cacheable: true,
+							maxAgeMs: Math.min(secs * 1000, 30 * 60 * 1000),
+						};
+					}
+					return { cacheable: true };
+				}
+				continue;
+			}
+		}
+		let p = idx + 7;
+		while (p < len && lower.charCodeAt(p) <= 32) p++;
+		if (p >= len || lower.charCodeAt(p) !== 61) continue;
+		p++;
+		while (p < len && lower.charCodeAt(p) <= 32) p++;
+		if (p >= len) return { cacheable: true };
+		const quoted = lower.charCodeAt(p) === 34;
+		if (quoted) p++;
+		let neg = false;
+		if (p < len && lower.charCodeAt(p) === 45) {
+			neg = true;
+			p++;
+		}
+		const numStart = p;
+		let val = 0;
+		while (p < len) {
+			const d = lower.charCodeAt(p) - 48;
+			if (d < 0 || d > 9) break;
+			val = val * 10 + d;
+			p++;
+		}
+		if (p === numStart) continue;
+		if (quoted && (p >= len || lower.charCodeAt(p) !== 34)) continue;
+		const secs = neg ? -val : val;
 		if (secs <= 0) return { cacheable: false };
 		return { cacheable: true, maxAgeMs: Math.min(secs * 1000, 30 * 60 * 1000) };
 	}
