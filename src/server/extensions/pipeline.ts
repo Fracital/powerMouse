@@ -67,6 +67,7 @@ function beforeDnr(
 	visible: RawHeaders,
 	dnr: ReadonlyMap<string, string | null>,
 ): RawHeaders {
+	if (dnr.size === 0) return visible;
 	const shown: RawHeaders = [];
 	const done = new Set<string>();
 	for (let i = 0; i < visible.length; i++) {
@@ -97,6 +98,16 @@ function mergedWithDnr(
 	answered: RawHeaders,
 	dnr: ReadonlyMap<string, string | null>,
 ): RawHeaders {
+	if (shown.length === answered.length) {
+		let same = true;
+		for (let i = 0; i < shown.length; i++) {
+			if (shown[i][0] !== answered[i][0] || shown[i][1] !== answered[i][1]) {
+				same = false;
+				break;
+			}
+		}
+		if (same) return visible;
+	}
 	const before = valuesOf(shown);
 	const after = valuesOf(answered);
 	const now = valuesOf(visible);
