@@ -1986,6 +1986,31 @@ function isDisableableElement(tag: string): boolean {
 	);
 }
 
+function isSimpleLowerLang(s: string): boolean {
+	if (s.length === 2) {
+		const c0 = s.charCodeAt(0);
+		const c1 = s.charCodeAt(1);
+		return c0 >= 97 && c0 <= 122 && c1 >= 97 && c1 <= 122;
+	}
+	if (s.length === 5 && s.charCodeAt(2) === 45) {
+		const c0 = s.charCodeAt(0);
+		const c1 = s.charCodeAt(1);
+		const c3 = s.charCodeAt(3);
+		const c4 = s.charCodeAt(4);
+		return (
+			c0 >= 97 &&
+			c0 <= 122 &&
+			c1 >= 97 &&
+			c1 <= 122 &&
+			c3 >= 97 &&
+			c3 <= 122 &&
+			c4 >= 97 &&
+			c4 <= 122
+		);
+	}
+	return false;
+}
+
 function isReadWriteElement(el: SelectorElement): boolean {
 	const tag = el.localName;
 	if (tag === 'textarea') {
@@ -2361,12 +2386,14 @@ function matchPseudo(
 			while (cur !== null) {
 				const attr = cur.getAttribute('lang');
 				if (attr !== null) {
-					lang = attr.trim().toLowerCase();
+					lang = isSimpleLowerLang(attr) ? attr : attr.trim().toLowerCase();
 					break;
 				}
 				const xmlLang = cur.getAttribute('xml:lang');
 				if (xmlLang !== null) {
-					lang = xmlLang.trim().toLowerCase();
+					lang = isSimpleLowerLang(xmlLang)
+						? xmlLang
+						: xmlLang.trim().toLowerCase();
 					break;
 				}
 				cur = cur.parentElement;
