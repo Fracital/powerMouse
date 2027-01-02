@@ -1520,16 +1520,23 @@ function parseEvalOutput(stdout: string): unknown {
 	try {
 		return JSON.parse(trimmed);
 	} catch {
-		const lines = trimmed
-			.split(/\r?\n/)
-			.map((l) => l.trim())
-			.filter(Boolean);
-		for (let i = lines.length - 1; i >= 0; i--) {
-			try {
-				return JSON.parse(lines[i]);
-			} catch {
-				// Try previous line.
+		let end = trimmed.length;
+		while (end > 0) {
+			const nl = trimmed.lastIndexOf('\n', end - 1);
+			const start = nl === -1 ? 0 : nl + 1;
+			let s = start;
+			let e = end;
+			while (s < e && trimmed.charCodeAt(s) <= 32) s++;
+			while (e > s && trimmed.charCodeAt(e - 1) <= 32) e--;
+			if (s < e) {
+				try {
+					return JSON.parse(trimmed.slice(s, e));
+				} catch {
+					// Try previous line.
+				}
 			}
+			if (nl === -1) break;
+			end = nl;
 		}
 		throw new Error(
 			`stomp-webview --eval returned non-JSON output: ${trimmed.slice(0, 300)}`,
@@ -2106,13 +2113,11 @@ async function runWebviewSmokeCheck(
 			hasSettingsButton: boolean;
 		};
 
-		const pageErrors = res.stderr
-			.split(/\r?\n/)
-			.filter((line) =>
-				/\[(error|onerror|unhandledrejection)\]|Uncaught |ReferenceError|TypeError|SyntaxError/i.test(
-					line,
-				),
-			);
+		const errRe =
+			/\[(error|onerror|unhandledrejection)\]|Uncaught |ReferenceError|TypeError|SyntaxError/i;
+		const pageErrors = errRe.test(res.stderr)
+			? res.stderr.split(/\r?\n/).filter((line) => errRe.test(line))
+			: [];
 
 		const failures: string[] = [];
 		if (!data.uptimeReady) {

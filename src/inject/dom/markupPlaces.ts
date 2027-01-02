@@ -341,14 +341,30 @@ function decodeMarkupReferences(value: string): string {
 					end = start + 4;
 					rep = '"';
 				} else if (l0 === 97 && l1 === 112 && l2 === 111 && l3 === 115) {
-					end = start + 4;
-					rep = "'";
+					if (start + 4 < len && value.charCodeAt(start + 4) === 59) {
+						end = start + 4;
+						rep = "'";
+					}
 				} else if (l0 === 110 && l1 === 98 && l2 === 115 && l3 === 112) {
 					end = start + 4;
 					rep = '\u00a0';
 				}
 			}
-			if (rep !== null && end < len && value.charCodeAt(end) === 59) end++;
+			if (rep !== null) {
+				if (end < len && value.charCodeAt(end) === 59) {
+					end++;
+				} else if (end < len) {
+					const after = value.charCodeAt(end);
+					if (
+						after === 61 ||
+						(after >= 48 && after <= 57) ||
+						(after >= 65 && after <= 90) ||
+						(after >= 97 && after <= 122)
+					) {
+						rep = null;
+					}
+				}
+			}
 		}
 		if (rep !== null) {
 			out += value.slice(last, amp) + rep;

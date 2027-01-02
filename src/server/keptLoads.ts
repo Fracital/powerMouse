@@ -45,10 +45,11 @@ export function noteKeptLoad(
 		// the URL noted longest ago gives up its oldest
 		const first = loads.entries().next().value;
 		if (first) {
-			const [oldest, its] = first;
-			its.shift();
+			const oldest = first[0];
+			const its = first[1];
+			if (its.length <= 1) loads.delete(oldest);
+			else its.shift();
 			count--;
-			if (!its.length) loads.delete(oldest);
 		}
 	}
 	if (!clientId || typeof clients === 'undefined') return;

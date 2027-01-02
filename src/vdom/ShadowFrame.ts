@@ -6380,8 +6380,10 @@ export class ShadowFrame {
 						const bytes = await this.readPreloadedEdgeBody(hit);
 						if (bytes) {
 							const headers: Record<string, string> = Object.create(null);
-							for (const [k, v] of hit.headers) {
-								headers[k.toLowerCase()] = v;
+							const hh = hit.headers;
+							for (let i = 0; i < hh.length; i++) {
+								const h = hh[i];
+								headers[h[0].toLowerCase()] = h[1];
 							}
 							if (hit.contentType && !headers['content-type']) {
 								headers['content-type'] = hit.contentType;

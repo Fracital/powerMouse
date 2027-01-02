@@ -402,7 +402,12 @@ function encodedKey(encoded: string, subs: string): string {
 function textOf(key: string, entry: Kept): string | null {
 	const contested = (entry.holders?.length ?? 0) > 1;
 	while (entry.text === undefined && entry.holders?.length) {
-		const [ref, subs] = entry.holders.shift()!;
+		const pair =
+			entry.holders.length === 1
+				? entry.holders.pop()!
+				: entry.holders.shift()!;
+		const ref = pair[0];
+		const subs = pair[1];
 		const holder = holderOf(ref);
 		// a holder of a realm that is gone, whose functions are gone with it
 		if (!holder) continue;

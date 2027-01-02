@@ -500,10 +500,12 @@ export default class ResourceTimingModule extends Module<Client> {
 			if (list) list.push(load);
 			else keptNotes.set(url, [load]);
 			if (++keptNoted > KEPT_NOTES) {
-				const [oldest, its] = keptNotes.entries().next().value!;
-				its.shift();
+				const first = keptNotes.entries().next().value!;
+				const oldest = first[0];
+				const its = first[1];
+				if (its.length <= 1) keptNotes.delete(oldest);
+				else its.shift();
 				keptNoted--;
-				if (!its.length) keptNotes.delete(oldest);
 			}
 		};
 		client.onServiceWorkerMessage((data) => {

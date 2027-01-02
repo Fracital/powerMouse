@@ -1803,7 +1803,10 @@ export class WorkerPool {
 		}
 
 		const id = this.nextSlotId++;
-		const claimedStandby = this.standbyWorkers.shift();
+		const claimedStandby =
+			this.standbyWorkers.length === 1
+				? this.standbyWorkers.pop()
+				: this.standbyWorkers.shift();
 		let worker: PoolWorkerLike;
 		if (claimedStandby) {
 			worker = claimedStandby;

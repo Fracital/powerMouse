@@ -1292,22 +1292,37 @@ export class StompContext extends SimpleEmitter {
 				})
 				.catch(() => ({ cookie: '', host: '', path: '/' }));
 			if (raw.cookie) {
-				for (const part of raw.cookie.split(';')) {
-					const eq = part.indexOf('=');
-					if (eq === -1) continue;
-					const name = part.slice(0, eq).trim();
-					const value = part.slice(eq + 1).trim();
-					if (!name) continue;
-					out.push({
-						name,
-						value,
-						domain: raw.host,
-						path: raw.path,
-						expires: -1,
-						httpOnly: false,
-						secure: false,
-						sameSite: 'Lax',
-					});
+				const cookie = raw.cookie;
+				const cLen = cookie.length;
+				let pos = 0;
+				while (pos <= cLen) {
+					let semi = cookie.indexOf(';', pos);
+					if (semi === -1) semi = cLen;
+					const eq = cookie.indexOf('=', pos);
+					if (eq !== -1 && eq < semi) {
+						let nLo = pos;
+						let nHi = eq;
+						while (nLo < nHi && cookie.charCodeAt(nLo) <= 32) nLo++;
+						while (nHi > nLo && cookie.charCodeAt(nHi - 1) <= 32) nHi--;
+						if (nLo < nHi) {
+							let vLo = eq + 1;
+							let vHi = semi;
+							while (vLo < vHi && cookie.charCodeAt(vLo) <= 32) vLo++;
+							while (vHi > vLo && cookie.charCodeAt(vHi - 1) <= 32) vHi--;
+							out.push({
+								name: cookie.slice(nLo, nHi),
+								value: cookie.slice(vLo, vHi),
+								domain: raw.host,
+								path: raw.path,
+								expires: -1,
+								httpOnly: false,
+								secure: false,
+								sameSite: 'Lax',
+							});
+						}
+					}
+					if (semi === cLen) break;
+					pos = semi + 1;
 				}
 			}
 		}
@@ -1345,12 +1360,22 @@ export class StompContext extends SimpleEmitter {
 			await page
 				.evaluate(() => {
 					try {
-						for (const part of document.cookie.split(';')) {
-							const eq = part.indexOf('=');
-							const name = (eq === -1 ? part : part.slice(0, eq)).trim();
-							if (name) {
-								document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+						const cookie = document.cookie;
+						const cLen = cookie.length;
+						let pos = 0;
+						while (pos <= cLen) {
+							let semi = cookie.indexOf(';', pos);
+							if (semi === -1) semi = cLen;
+							const eq = cookie.indexOf('=', pos);
+							let nLo = pos;
+							let nHi = eq !== -1 && eq < semi ? eq : semi;
+							while (nLo < nHi && cookie.charCodeAt(nLo) <= 32) nLo++;
+							while (nHi > nLo && cookie.charCodeAt(nHi - 1) <= 32) nHi--;
+							if (nLo < nHi) {
+								document.cookie = `${cookie.slice(nLo, nHi)}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
 							}
+							if (semi === cLen) break;
+							pos = semi + 1;
 						}
 					} catch {
 						// Ignore opaque origins.

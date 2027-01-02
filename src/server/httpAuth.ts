@@ -526,10 +526,23 @@ function remember(url: URL, sent: Sent, challenge: Challenge) {
 	entry.basicHeader = sent.scheme === 'basic' ? sent.authorization : undefined;
 	entry.digestHa1 = undefined;
 	const directory = directoryOf(url);
-	if (!entry.paths.some((path) => directory.startsWith(path))) {
-		entry.paths = entry.paths.filter((path) => !path.startsWith(directory));
-		entry.paths.push(directory);
-		if (entry.paths.length > PATHS_KEPT) entry.paths.shift();
+	const paths = entry.paths;
+	let covered = false;
+	for (let i = 0; i < paths.length; i++) {
+		if (directory.startsWith(paths[i])) {
+			covered = true;
+			break;
+		}
+	}
+	if (!covered) {
+		let write = 0;
+		for (let i = 0; i < paths.length; i++) {
+			const p = paths[i];
+			if (!p.startsWith(directory)) paths[write++] = p;
+		}
+		paths.length = write;
+		paths.push(directory);
+		if (paths.length > PATHS_KEPT) paths.shift();
 	}
 	entries.push(entry);
 	if (entries.length > ENTRIES_KEPT) entries.shift();

@@ -1167,15 +1167,32 @@ export function obfuscateDomHooks(
 						if (prop === 'setNamedItem' || prop === 'setNamedItemNS') {
 							const fn = t[prop];
 							return (attr: Attr) => {
-								const next =
-									attr && typeof attr === 'object' ? unwrapAttr(attr) : attr;
-								return wrapAttr(Reflect.apply(fn, t, [next]) as Attr | null);
+								if (attr && typeof attr === 'object') {
+									return setAttrNodeTrap(
+										() => Reflect.apply(fn, t, [unwrapAttr(attr)]) as Attr | null,
+										that,
+										[attr],
+									);
+								}
+								return wrapAttr(Reflect.apply(fn, t, [attr]) as Attr | null);
 							};
 						}
 						if (prop === 'removeNamedItem') {
 							return (name: string) => {
 								const targetName = getAttrInfo(String(name)).obfName ?? name;
-								return wrapAttr(t.removeNamedItem(targetName));
+								const removed = t.removeNamedItem(targetName);
+								if (removed && typeof removed.name === 'string') {
+									const kind = getAttrInfo(removed.name).kind;
+									if (kind !== 0 && kind !== 8) {
+										const decoded = decodeAttrValueKind(
+											kind,
+											removed.value,
+											that,
+										);
+										if (decoded !== removed.value) removed.value = decoded;
+									}
+								}
+								return wrapAttr(removed);
 							};
 						}
 						if (prop === 'removeNamedItemNS') {
@@ -1184,7 +1201,19 @@ export function obfuscateDomHooks(
 									ns === null || ns === ''
 										? (getAttrInfo(String(localName)).obfName ?? localName)
 										: localName;
-								return wrapAttr(t.removeNamedItemNS(ns, targetName));
+								const removed = t.removeNamedItemNS(ns, targetName);
+								if (removed && typeof removed.name === 'string') {
+									const kind = getAttrInfo(removed.name).kind;
+									if (kind !== 0 && kind !== 8) {
+										const decoded = decodeAttrValueKind(
+											kind,
+											removed.value,
+											that,
+										);
+										if (decoded !== removed.value) removed.value = decoded;
+									}
+								}
+								return wrapAttr(removed);
 							};
 						}
 						if (prop === 'item') {
