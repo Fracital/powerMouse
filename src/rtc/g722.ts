@@ -95,14 +95,12 @@ const ILA = [
 ];
 
 /**
- * Transmit and receive QMF taps, in delay line order. The reference stores
- * each doubled and shifts the doubled sums back; these are the ITU values
- * and the shifts are one less, which is the same arithmetic.
+ * Transmit and receive QMF taps are unrolled in G722Encoder.#pair and
+ * G722Decoder.decode (in delay line order: 3, -11, -11, 53, 12, -156, 32,
+ * 362, -210, -805, 951, 3876, ...). The reference stores each doubled and
+ * shifts the doubled sums back; these are the ITU values and the shifts
+ * are one less, which is the same arithmetic.
  */
-const QMF = [
-	3, -11, -11, 53, 12, -156, 32, 362, -210, -805, 951, 3876, 3876, 951, -805,
-	-210, 362, 32, -156, 12, 53, -11, -11, 3,
-];
 
 /** one sub-band's ADPCM state, as the reference's g722_state halves */
 class Band {
@@ -144,11 +142,25 @@ class Band {
 		// upzero: sign-sign update of the zeros, and the delay line shift
 		const step = difference === 0 ? 0 : 128;
 		const sg0 = d[0] >> 15;
-		for (let at = 6; at > 0; at--) {
-			const wd2 = sg0 === d[at] >> 15 ? step : -step;
-			b[at] = sat(wd2 + mult(b[at], 32640));
-			d[at] = d[at - 1];
-		}
+		const d0 = d[0];
+		const d1 = d[1];
+		const d2 = d[2];
+		const d3 = d[3];
+		const d4 = d[4];
+		const d5 = d[5];
+		const d6 = d[6];
+		b[6] = sat((sg0 === d6 >> 15 ? step : -step) + mult(b[6], 32640));
+		b[5] = sat((sg0 === d5 >> 15 ? step : -step) + mult(b[5], 32640));
+		b[4] = sat((sg0 === d4 >> 15 ? step : -step) + mult(b[4], 32640));
+		b[3] = sat((sg0 === d3 >> 15 ? step : -step) + mult(b[3], 32640));
+		b[2] = sat((sg0 === d2 >> 15 ? step : -step) + mult(b[2], 32640));
+		b[1] = sat((sg0 === d1 >> 15 ? step : -step) + mult(b[1], 32640));
+		d[6] = d5;
+		d[5] = d4;
+		d[4] = d3;
+		d[3] = d2;
+		d[2] = d1;
+		d[1] = d0;
 
 		// uppol2, then uppol1 against the new second pole (its stability
 		// bound depends on it)
@@ -297,12 +309,32 @@ export class G722Encoder {
 		x[h + 1] = first;
 		x[h + 24] = second;
 		x[h + 25] = first;
-		let even = 0;
-		let odd = 0;
-		for (let at = 0; at < 24; at += 2) {
-			even += QMF[at] * x[h + at];
-			odd += QMF[at + 1] * x[h + at + 1];
-		}
+		const even =
+			3 * x[h] -
+			11 * x[h + 2] +
+			12 * x[h + 4] +
+			32 * x[h + 6] -
+			210 * x[h + 8] +
+			951 * x[h + 10] +
+			3876 * x[h + 12] -
+			805 * x[h + 14] +
+			362 * x[h + 16] -
+			156 * x[h + 18] +
+			53 * x[h + 20] -
+			11 * x[h + 22];
+		const odd =
+			-11 * x[h + 1] +
+			53 * x[h + 3] -
+			156 * x[h + 5] +
+			362 * x[h + 7] -
+			805 * x[h + 9] +
+			3876 * x[h + 11] +
+			951 * x[h + 13] -
+			210 * x[h + 15] +
+			32 * x[h + 17] +
+			12 * x[h + 19] -
+			11 * x[h + 21] +
+			3 * x[h + 23];
 		// the reference holds the sub-bands to 15 bits here, which only
 		// full-scale input with overshoot reaches; ffmpeg's encoder does not,
 		// so on such input its codes differ from the reference's (check.mjs)
@@ -346,12 +378,32 @@ export class G722Decoder {
 			x[head + 24] = s0;
 			x[head + 1] = s1;
 			x[head + 25] = s1;
-			let even = 0;
-			let odd = 0;
-			for (let tap = 0; tap < 24; tap += 2) {
-				even += QMF[tap] * x[head + tap];
-				odd += QMF[tap + 1] * x[head + tap + 1];
-			}
+			const even =
+				3 * x[head] -
+				11 * x[head + 2] +
+				12 * x[head + 4] +
+				32 * x[head + 6] -
+				210 * x[head + 8] +
+				951 * x[head + 10] +
+				3876 * x[head + 12] -
+				805 * x[head + 14] +
+				362 * x[head + 16] -
+				156 * x[head + 18] +
+				53 * x[head + 20] -
+				11 * x[head + 22];
+			const odd =
+				-11 * x[head + 1] +
+				53 * x[head + 3] -
+				156 * x[head + 5] +
+				362 * x[head + 7] -
+				805 * x[head + 9] +
+				3876 * x[head + 11] +
+				951 * x[head + 13] -
+				210 * x[head + 15] +
+				32 * x[head + 17] +
+				12 * x[head + 19] -
+				11 * x[head + 21] +
+				3 * x[head + 23];
 			out[at * 2] = sat(even >> 11);
 			out[at * 2 + 1] = sat(odd >> 11);
 		}
@@ -365,10 +417,17 @@ export class G722Decoder {
 	}
 }
 
+let encodeScratch = new Int16Array(0);
+
 /** 16 kHz samples between -1 and 1 as G.722 bytes */
 export function g722Encode(encoder: G722Encoder, samples: Float32Array) {
-	const scaled = new Int16Array(samples.length);
-	for (let at = 0; at < samples.length; at++)
+	const len = samples.length;
+	if (encodeScratch.length < len) encodeScratch = new Int16Array(len);
+	const scaled =
+		encodeScratch.length === len
+			? encodeScratch
+			: encodeScratch.subarray(0, len);
+	for (let at = 0; at < len; at++)
 		scaled[at] = sat(Math.round(samples[at] * 32767));
 	return encoder.encode(scaled);
 }
