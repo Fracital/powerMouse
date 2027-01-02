@@ -168,5 +168,7 @@ export function focusAllow(allow: string | null, frame: FrameFocus): string {
 	}
 	if (at === -1) return `${base.trim() ? `${base}; ` : ''}${directive}`;
 	directives[at] = at > 0 ? ` ${directive}` : directive;
-	return directives.join(';');
+	let out = directives[0];
+	for (let i = 1; i < directives.length; i++) out += ';' + directives[i];
+	return out;
 }

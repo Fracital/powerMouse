@@ -71,10 +71,12 @@ export function animatedHref(
 		if (attribute === 'values') {
 			writtenParts = value.split(';');
 			routedParts = new Array<string>(writtenParts.length);
+			routed = '';
 			for (let i = 0; i < writtenParts.length; i++) {
-				routedParts[i] = route(writtenParts[i]);
+				const part = route(writtenParts[i]);
+				routedParts[i] = part;
+				routed = i === 0 ? part : routed + ';' + part;
 			}
-			routed = routedParts.join(';');
 		} else {
 			routed = route(value);
 		}

@@ -966,7 +966,11 @@ export class BrowserCookieArray extends Array<JarCookie> {
 			encoded[i] = part;
 			total += part.length;
 		}
-		if (total <= MAX_COOKIE_HEADER_BYTES) return encoded.join('; ');
+		if (total <= MAX_COOKIE_HEADER_BYTES) {
+			let out = encoded[0];
+			for (let i = 1; i < n; i++) out += '; ' + encoded[i];
+			return out;
+		}
 		const ranked = new Array<{ cookie: JarCookie; index: number; len: number }>(
 			n,
 		);

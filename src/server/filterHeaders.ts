@@ -424,7 +424,10 @@ function browserDisposition(
 				kept.push(part);
 			}
 		}
-		return kept === null ? null : kept.join(';');
+		if (kept === null) return null;
+		let out = kept.length ? kept[0] : '';
+		for (let i = 1; i < kept.length; i++) out += ';' + kept[i];
+		return out;
 	}
 	let name: string;
 	if (plain !== -1) {
@@ -439,7 +442,9 @@ function browserDisposition(
 	} else if (navigation) name = urlName(url);
 	else return null;
 	parts.push(` filename*=UTF-8''${extendedValue(name)}`);
-	return parts.join(';');
+	let out = parts.length ? parts[0] : '';
+	for (let i = 1; i < parts.length; i++) out += ';' + parts[i];
+	return out;
 }
 
 /**

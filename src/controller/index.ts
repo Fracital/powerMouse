@@ -6437,16 +6437,16 @@ export class StompController extends EventTarget {
 				(a, b) =>
 					b.path.length - a.path.length || b.domain.length - a.domain.length,
 			);
-			const pairs: string[] = [];
 			let byteLen = 0;
+			let out = '';
 			for (const rec of matched) {
 				const crumb = `${rec.name}=${rec.value}`;
-				const addLen = pairs.length > 0 ? crumb.length + 2 : crumb.length;
+				const addLen = out.length > 0 ? crumb.length + 2 : crumb.length;
 				if (byteLen + addLen > 32 * 1024) break;
-				pairs.push(crumb);
+				out = out.length > 0 ? `${out}; ${crumb}` : crumb;
 				byteLen += addLen;
 			}
-			return pairs.join('; ');
+			return out;
 		}
 		if (command.op === 'list') {
 			let filterHost = '';

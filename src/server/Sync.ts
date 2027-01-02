@@ -152,12 +152,11 @@ async function askedAnswer(id: string, wait: number): Promise<Response> {
 	} else if (answer.length === 1) {
 		text = `${answer[0][0]}=${answer[0][1]}`;
 	} else {
-		const parts = new Array<string>(answer.length);
-		for (let i = 0; i < answer.length; i++) {
+		text = `${answer[0][0]}=${answer[0][1]}`;
+		for (let i = 1; i < answer.length; i++) {
 			const entry = answer[i];
-			parts[i] = `${entry[0]}=${entry[1]}`;
+			text += `; ${entry[0]}=${entry[1]}`;
 		}
-		text = parts.join('; ');
 	}
 	return new Response(text, ANSWER_INIT);
 }
