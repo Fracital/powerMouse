@@ -329,6 +329,12 @@ export default class FragmentModule extends Module<DocumentClient> {
 			const rawTarget =
 				link.getAttribute('target') || baseTarget(global.document);
 			if (
+				rawTarget === '_blank' ||
+				rawTarget === '_top' ||
+				rawTarget === '_parent'
+			)
+				return;
+			if (
 				!isSameFrame(rawTarget) &&
 				!client.hasFrameNamed(rawTarget.toLowerCase())
 			)

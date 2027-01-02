@@ -116,7 +116,13 @@ export default class SearchBuilder {
 			}
 		}
 		if (scheme && !isPortSuffix) {
-			if (!isPassedScheme((scheme[1] ?? '').toLowerCase())) return search();
+			const rawScheme = scheme[1] ?? '';
+			if (
+				rawScheme !== 'https' &&
+				rawScheme !== 'http' &&
+				!isPassedScheme(rawScheme.toLowerCase())
+			)
+				return search();
 			try {
 				return new URL(text).href;
 			} catch (error) {

@@ -64,7 +64,14 @@ export default class OpenModule extends Module<DocumentClient> {
 			const modifier =
 				!isClick || event.ctrlKey || event.metaKey || event.shiftKey;
 			if (!modifier && isSameFrame(effectiveTarget)) return;
-			const target = effectiveTarget.toLowerCase();
+			const target =
+				!effectiveTarget ||
+				effectiveTarget === '_blank' ||
+				effectiveTarget === '_self' ||
+				effectiveTarget === '_top' ||
+				effectiveTarget === '_parent'
+					? effectiveTarget
+					: effectiveTarget.toLowerCase();
 			// a frame of this page by that name: the browser navigates it; a
 			// frame of the tab by that name: the Sandbox module does; a popup
 			// the tab opened: the browser does (DocumentClient namedWindow)

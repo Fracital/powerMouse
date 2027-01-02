@@ -58,8 +58,15 @@ function applyWrite(list: JarCookie[], cookie: JarCookie, now: number) {
 
 /** Avoids allocating a filtered array when the server already stripped HttpOnly cookies. */
 const withoutHttpOnly = <T extends { httpOnly?: boolean }>(list: T[]): T[] => {
-	for (let i = 0; i < list.length; i++) {
-		if (list[i].httpOnly) return list.filter((cookie) => !cookie.httpOnly);
+	const len = list.length;
+	for (let i = 0; i < len; i++) {
+		if (list[i].httpOnly) {
+			const out = list.slice(0, i);
+			for (let j = i + 1; j < len; j++) {
+				if (!list[j].httpOnly) out.push(list[j]);
+			}
+			return out;
+		}
 	}
 	return list;
 };
@@ -184,7 +191,7 @@ export class CookiesModule extends Module<DocumentClient> {
 				(view = {
 					known:
 						seed?.key === this.client.storageKey
-							? seed.cookies.filter((cookie) => !cookie.httpOnly)
+							? withoutHttpOnly(seed.cookies)
 							: null,
 					fresh: false,
 					version: '',
