@@ -52,7 +52,19 @@ function find(
 		const at = text.indexOf(sub, from);
 		return at < 0 || at + sub.length > end ? -1 : at;
 	}
-	for (let at = from; at + sub.length <= end; at++)
+	const subLen = sub.length;
+	const maxAt = end - subLen;
+	const caret = sub.indexOf('^');
+	if (caret > 0) {
+		const prefix = sub.slice(0, caret);
+		let at = text.indexOf(prefix, from);
+		while (at !== -1 && at <= maxAt) {
+			if (fuzzyAt(text, at, sub)) return at;
+			at = text.indexOf(prefix, at + 1);
+		}
+		return -1;
+	}
+	for (let at = from; at <= maxAt; at++)
 		if (fuzzyAt(text, at, sub)) return at;
 	return -1;
 }
