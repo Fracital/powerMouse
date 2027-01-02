@@ -4628,26 +4628,29 @@ export class VirtualHTMLLinkElement extends VirtualHTMLElement {
 		if (rel === 'stylesheet') {
 			isStylesheet = true;
 		} else if (rel && rel.length >= 10) {
-			const lower = rel.toLowerCase();
-			const len = lower.length;
+			const len = rel.length;
 			let i = 0;
 			while (i < len) {
-				let c = lower.charCodeAt(i);
+				let c = rel.charCodeAt(i);
 				if (c === 32 || (c >= 9 && c <= 13)) {
 					i++;
 					continue;
 				}
 				// Fall back to regex splitting so non-ASCII JS whitespace keeps exact parity.
 				if (c > 127) {
-					isStylesheet = lower.split(TOKEN_WS_SPLIT_RE).includes('stylesheet');
+					isStylesheet = rel
+						.toLowerCase()
+						.split(TOKEN_WS_SPLIT_RE)
+						.includes('stylesheet');
 					break;
 				}
 				const start = i++;
 				while (i < len) {
-					c = lower.charCodeAt(i);
+					c = rel.charCodeAt(i);
 					if (c === 32 || (c >= 9 && c <= 13)) break;
 					if (c > 127) {
-						isStylesheet = lower
+						isStylesheet = rel
+							.toLowerCase()
 							.split(TOKEN_WS_SPLIT_RE)
 							.includes('stylesheet');
 						i = len;
@@ -4655,7 +4658,19 @@ export class VirtualHTMLLinkElement extends VirtualHTMLElement {
 					}
 					i++;
 				}
-				if (i - start === 10 && lower.slice(start, i) === 'stylesheet') {
+				if (
+					i - start === 10 &&
+					(rel.charCodeAt(start) | 32) === 115 &&
+					(rel.charCodeAt(start + 1) | 32) === 116 &&
+					(rel.charCodeAt(start + 2) | 32) === 121 &&
+					(rel.charCodeAt(start + 3) | 32) === 108 &&
+					(rel.charCodeAt(start + 4) | 32) === 101 &&
+					(rel.charCodeAt(start + 5) | 32) === 115 &&
+					(rel.charCodeAt(start + 6) | 32) === 104 &&
+					(rel.charCodeAt(start + 7) | 32) === 101 &&
+					(rel.charCodeAt(start + 8) | 32) === 101 &&
+					(rel.charCodeAt(start + 9) | 32) === 116
+				) {
 					isStylesheet = true;
 					break;
 				}

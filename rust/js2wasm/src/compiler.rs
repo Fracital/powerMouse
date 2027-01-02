@@ -21829,9 +21829,25 @@ fn skip_js_trivia(bytes: &[u8], mut at: usize) -> usize {
 				at += 1;
 			}
 		} else if bytes[at..].starts_with(b"/*") {
-			match bytes[at + 2..].windows(2).position(|pair| pair == b"*/") {
-				Some(found) => at += 2 + found + 2,
-				None => return bytes.len(),
+			let mut pos = at + 2;
+			let mut closed = false;
+			while pos + 1 < bytes.len() {
+				let Some(rel) = bytes[pos..bytes.len() - 1]
+					.iter()
+					.position(|&b| b == b'*')
+				else {
+					break;
+				};
+				let star = pos + rel;
+				if bytes[star + 1] == b'/' {
+					at = star + 2;
+					closed = true;
+					break;
+				}
+				pos = star + 1;
+			}
+			if !closed {
+				return bytes.len();
 			}
 		} else {
 			return at;

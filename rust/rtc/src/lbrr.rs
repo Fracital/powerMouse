@@ -158,8 +158,9 @@ impl Encoder {
 			self.carry(0);
 		}
 		// the decoder reads zeros past the end: trailing ones are left out
+		// self.out[0] is the TOC byte; keep at least one payload byte
 		let mut length = self.out.len();
-		while length > 1 && self.out[length - 1] == 0 {
+		while length > 2 && self.out[length - 1] == 0 {
 			length -= 1;
 		}
 		self.out.truncate(length);
@@ -330,16 +331,16 @@ pub fn repack(packet: &[u8]) -> Option<Vec<u8>> {
 		return None;
 	}
 	let symbols = read_frame(&mut decoder, rate);
-	let mut encoder = Encoder { range: TOP, low: 0, rest: -1, extra: 0, out: Vec::new() };
+	let mut out = Vec::with_capacity(packet.len());
+	out.push(toc);
+	let mut encoder = Encoder { range: TOP, low: 0, rest: -1, extra: 0, out };
 	// a voiced frame with no copy of its own
 	encoder.bit(true, 1);
 	encoder.bit(false, 1);
 	for (table, value) in symbols {
 		encoder.icdf(value, table);
 	}
-	let mut out = vec![toc];
-	out.extend(encoder.done());
-	Some(out)
+	Some(encoder.done())
 }
 
 /// the symbols of a packet's first frame, or of its LBRR copy (for tests)
