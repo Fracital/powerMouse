@@ -2553,7 +2553,14 @@ export class VirtualRequest extends VirtualBodyMixin {
 		}
 
 		const method = normalizeHttpMethod(opts.method ?? baseReq?.method ?? 'GET');
-		const upperMethod = method.toUpperCase();
+		const upperMethod =
+			method === 'GET' ||
+			method === 'POST' ||
+			method === 'HEAD' ||
+			method === 'PUT' ||
+			method === 'DELETE'
+				? method
+				: method.toUpperCase();
 		if (
 			upperMethod === 'CONNECT' ||
 			upperMethod === 'TRACE' ||

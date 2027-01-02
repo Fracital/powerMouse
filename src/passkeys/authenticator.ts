@@ -420,7 +420,11 @@ function derSignature(raw: Uint8Array): Uint8Array {
 		...integer(raw.subarray(0, half)),
 		...integer(raw.subarray(half)),
 	];
-	return new Uint8Array([0x30, body.length, ...body]);
+	const out = new Uint8Array(2 + body.length);
+	out[0] = 0x30;
+	out[1] = body.length;
+	out.set(body, 2);
+	return out;
 }
 
 /**

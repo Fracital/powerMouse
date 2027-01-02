@@ -25,6 +25,8 @@ const STREAM_UDP = 0x02;
 
 const CLOSE_NORMAL = 0x02;
 const CLOSE_NET_ERR = 0x03;
+const SOCKS5_GREETING_AUTH = new Uint8Array([0x05, 0x02, 0x00, 0x02]);
+const SOCKS5_GREETING_NOAUTH = new Uint8Array([0x05, 0x01, 0x00]);
 const CLOSE_UNREACHABLE = 0x42;
 const CLOSE_TIMEOUT = 0x43;
 const CLOSE_REFUSED = 0x44;
@@ -614,9 +616,7 @@ function createSocks5Handshake(
 
 	return {
 		initial() {
-			return hasAuth
-				? new Uint8Array([0x05, 0x02, 0x00, 0x02])
-				: new Uint8Array([0x05, 0x01, 0x00]);
+			return hasAuth ? SOCKS5_GREETING_AUTH : SOCKS5_GREETING_NOAUTH;
 		},
 		feed(chunk: Uint8Array): HandshakeResult {
 			buf = concatBytes(buf, chunk);

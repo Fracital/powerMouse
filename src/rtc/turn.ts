@@ -40,6 +40,10 @@ import {
 } from './stun';
 
 const ALLOCATE = 0x0003;
+const UDP_TRANSPORT: Attribute = [
+	ATTR_REQUESTED_TRANSPORT,
+	new Uint8Array([17, 0, 0, 0]),
+];
 const REFRESH = 0x0004;
 const CHANNEL_BIND = 0x0009;
 const DATA_INDICATION = 0x0017;
@@ -117,12 +121,8 @@ export class TurnAllocation {
 	}
 
 	async #allocate() {
-		const transport: Attribute = [
-			ATTR_REQUESTED_TRANSPORT,
-			new Uint8Array([17, 0, 0, 0]),
-		];
 		try {
-			const answer = await this.#request(ALLOCATE, () => [transport]);
+			const answer = await this.#request(ALLOCATE, () => [UDP_TRANSPORT]);
 			if (this.#closed) return;
 			const relayed = attributeOf(answer, ATTR_XOR_RELAYED_ADDRESS);
 			const address = relayed ? decodeAddress(relayed, answer.id) : null;

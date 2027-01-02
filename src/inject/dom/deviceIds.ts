@@ -18,6 +18,7 @@ const HEX_DIGITS = '0123456789abcdef';
 const isLiteral = (v: string) =>
 	v === '' || v === 'default' || v === 'communications';
 const INFO_KEYS = ['deviceId', 'groupId', 'label'] as const;
+const LITERAL_DEVICE_IDS = new Set(['', 'default', 'communications']);
 const CAP_KEYS: IdKey[] = ['deviceId', 'groupId'];
 const TRACK_METHODS = ['getSettings', 'getCapabilities', 'getConstraints'];
 const AUDIO_CTORS = ['AudioContext', 'webkitAudioContext'];
@@ -173,7 +174,7 @@ export function installDeviceIds(
 		(turned ??= deferred('deviceConstraints')({
 			global,
 			isArray,
-			LITERAL: new Set(['', 'default', 'communications']),
+			LITERAL: LITERAL_DEVICE_IDS,
 			shownOf,
 			realOf,
 			written,

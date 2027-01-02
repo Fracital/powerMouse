@@ -234,6 +234,20 @@ function loopbackConnect(packet: Uint8Array): Uint8Array {
 const CONTINUE = 0x03;
 const CLOSE = 0x04;
 const INFO = 0x05;
+const V1_INFO_FRAME = new Uint8Array([
+	INFO,
+	0,
+	0,
+	0,
+	0,
+	2,
+	0,
+	0x01,
+	0,
+	0,
+	0,
+	0,
+]);
 const UDP = 0x02;
 /** the lanes extension in a relay's INFO (u8: the most lanes, lane 0 counted) and the packet that opens a lane */
 const LANES_EXTENSION = 0xe1;
@@ -1358,10 +1372,7 @@ function pipeOf(
 	const sayInfo = () => {
 		if (infoSaid || opening.v2) return;
 		infoSaid = true;
-		void send(
-			lanes[0],
-			new Uint8Array([INFO, 0, 0, 0, 0, 2, 0, 0x01, 0, 0, 0, 0]),
-		);
+		void send(lanes[0], V1_INFO_FRAME);
 	};
 	const openLanes = () => {
 		const count = stats.lanes;

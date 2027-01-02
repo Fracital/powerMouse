@@ -5790,7 +5790,7 @@ export class StompController extends EventTarget {
 				url: resUrl,
 				source: sourceUrl && sourceUrl !== 'about:blank' ? sourceUrl : resUrl,
 				destination,
-				method: method.toUpperCase(),
+				method: fastUpperMethod(method),
 				navigation: false,
 				topLevel: false,
 				ping: destination === 'report',
@@ -7075,7 +7075,7 @@ export class StompController extends EventTarget {
 			const destination = rawDest === 'empty' ? 'fetch' : rawDest;
 			const event: RequestEvent = {
 				url: finalUrl,
-				method: (reqInit?.method ?? 'GET').toUpperCase(),
+				method: fastUpperMethod(reqInit?.method ?? 'GET'),
 				destination,
 				status,
 				ms: Math.max(0, Math.round(now - startedAt)),
@@ -7117,7 +7117,7 @@ export class StompController extends EventTarget {
 				`Unsupported URL scheme for transport fetch: ${currentUrl.protocol}`,
 			);
 		}
-		const methodUpper = (reqInit?.method ?? 'GET').toUpperCase();
+		const methodUpper = fastUpperMethod(reqInit?.method ?? 'GET');
 		const destLower = (reqInit?.fetchDest ?? '').toLowerCase();
 		const isCacheableStatic =
 			methodUpper === 'GET' &&
@@ -7219,7 +7219,7 @@ export class StompController extends EventTarget {
 			}
 			transportReady = true;
 		};
-		let method = (reqInit?.method ?? 'GET').toUpperCase();
+		let method = fastUpperMethod(reqInit?.method ?? 'GET');
 		let body: BodyInit | null = null;
 		if (reqInit?.body !== undefined && reqInit?.body !== null) {
 			if (typeof reqInit.body === 'string') {
@@ -8020,7 +8020,7 @@ export class StompController extends EventTarget {
 		},
 	): Promise<{ text: string; finalUrl: string; status: number }> {
 		const isDocGet =
-			(!reqInit?.method || reqInit.method.toUpperCase() === 'GET') &&
+			(!reqInit?.method || fastUpperMethod(reqInit.method) === 'GET') &&
 			!reqInit?.body &&
 			reqInit?.fetchDest === 'document';
 		if (isDocGet) {
@@ -11358,6 +11358,16 @@ function isExtensionId(id: string): boolean {
 		if (c < 97 || c > 112) return false;
 	}
 	return true;
+}
+
+function fastUpperMethod(method: string): string {
+	return method === 'GET' ||
+		method === 'POST' ||
+		method === 'HEAD' ||
+		method === 'PUT' ||
+		method === 'DELETE'
+		? method
+		: method.toUpperCase();
 }
 
 export function fastLowerHost(raw: string): string | null {

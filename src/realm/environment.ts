@@ -779,7 +779,15 @@ export class RealmEnvironment {
 						? reqObj.url
 						: String(input);
 		const resolved = new URL(rawUrl, this.location.internalUrl.href);
-		const method = (init?.method ?? reqObj?.method ?? 'GET').toUpperCase();
+		const rawMethod = init?.method ?? reqObj?.method ?? 'GET';
+		const method =
+			rawMethod === 'GET' ||
+			rawMethod === 'POST' ||
+			rawMethod === 'HEAD' ||
+			rawMethod === 'PUT' ||
+			rawMethod === 'DELETE'
+				? rawMethod
+				: rawMethod.toUpperCase();
 
 		if (!this.checkCSP({ directive: cspDirective, url: resolved.href })) {
 			throw new TypeError(
