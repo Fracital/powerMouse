@@ -345,8 +345,9 @@ export class FrameMessageRouter {
 		if (this.disposed) {
 			throw new Error('FrameMessageRouter is disposed');
 		}
-		if (this.ports.has(peerId)) {
-			this.detachPort(peerId);
+		const existing = this.ports.get(peerId);
+		if (existing) {
+			this.detachPort(peerId, !(peerProxy && existing.proxy === peerProxy));
 		}
 
 		const proxy =
@@ -425,7 +426,7 @@ export class FrameMessageRouter {
 		return proxy;
 	}
 
-	detachPort(peerId: string): boolean {
+	detachPort(peerId: string, closeProxy = true): boolean {
 		const entry = this.ports.get(peerId);
 		if (!entry) return false;
 		this.ports.delete(peerId);
@@ -448,10 +449,12 @@ export class FrameMessageRouter {
 		} catch {
 			// Port may already be closed.
 		}
-		try {
-			entry.proxy.close();
-		} catch {
-			// Proxy may already be closed.
+		if (closeProxy) {
+			try {
+				entry.proxy.close();
+			} catch {
+				// Proxy may already be closed.
+			}
 		}
 		return true;
 	}

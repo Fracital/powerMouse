@@ -1081,6 +1081,10 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 					Date: typeof Date === 'function' ? Date : g.Date,
 					RegExp: typeof RegExp === 'function' ? RegExp : g.RegExp,
 					URL: typeof URL === 'function' ? URL : g.URL,
+					URLSearchParams:
+						typeof URLSearchParams === 'function'
+							? URLSearchParams
+							: g.URLSearchParams,
 					Error: typeof Error === 'function' ? Error : g.Error,
 					TypeError: typeof TypeError === 'function' ? TypeError : g.TypeError,
 					RangeError: typeof RangeError === 'function' ? RangeError : g.RangeError,
@@ -1090,6 +1094,7 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 					EvalError: typeof EvalError === 'function' ? EvalError : g.EvalError,
 					AggregateError: typeof AggregateError === 'function' ? AggregateError : g.AggregateError,
 					ArrayBuffer: typeof ArrayBuffer === 'function' ? ArrayBuffer : g.ArrayBuffer,
+					DataView: typeof DataView === 'function' ? DataView : g.DataView,
 					Int8Array: typeof Int8Array === 'function' ? Int8Array : g.Int8Array,
 					Uint8Array: typeof Uint8Array === 'function' ? Uint8Array : g.Uint8Array,
 					Uint8ClampedArray: typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray : g.Uint8ClampedArray,

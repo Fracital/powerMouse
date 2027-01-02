@@ -1858,12 +1858,14 @@ export const VirtualCSS = {
 		const str = String(value);
 		const length = str.length;
 		let result = '';
+		let last = 0;
 		const firstCodeUnit = length > 0 ? str.charCodeAt(0) : -1;
 
 		for (let i = 0; i < length; i++) {
 			const codeUnit = str.charCodeAt(i);
 			if (codeUnit === 0x0000) {
-				result += '\uFFFD';
+				result += str.slice(last, i) + '\uFFFD';
+				last = i + 1;
 				continue;
 			}
 			if (
@@ -1875,12 +1877,12 @@ export const VirtualCSS = {
 					codeUnit <= 0x0039 &&
 					firstCodeUnit === 0x002d)
 			) {
-				result += CSS_HEX_ESC[codeUnit];
+				result += str.slice(last, i) + CSS_HEX_ESC[codeUnit];
+				last = i + 1;
 				continue;
 			}
 			if (i === 0 && length === 1 && codeUnit === 0x002d) {
-				result += '\\-';
-				continue;
+				return '\\-';
 			}
 			if (
 				codeUnit >= 0x0080 ||
@@ -1890,12 +1892,13 @@ export const VirtualCSS = {
 				(codeUnit >= 0x0041 && codeUnit <= 0x005a) ||
 				(codeUnit >= 0x0061 && codeUnit <= 0x007a)
 			) {
-				result += str.charAt(i);
 				continue;
 			}
-			result += `\\${str.charAt(i)}`;
+			result += `${str.slice(last, i)}\\${str[i]}`;
+			last = i + 1;
 		}
-		return result;
+		if (last === 0) return str;
+		return last < length ? result + str.slice(last) : result;
 	},
 
 	supports(conditionOrProperty: string, value?: string): boolean {
