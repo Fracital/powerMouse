@@ -166,10 +166,20 @@ export interface DomCssRegistration {
 	dispose: () => void;
 }
 
+function copyArrayLike<T>(raw: Iterable<T> | ArrayLike<T>): T[] {
+	if ('length' in raw && typeof raw.length === 'number') {
+		const len = raw.length;
+		const out = new Array<T>(len);
+		for (let i = 0; i < len; i++) out[i] = (raw as ArrayLike<T>)[i];
+		return out;
+	}
+	return Array.from(raw);
+}
+
 function getChildren(node: VirtualNodeAdapter): VirtualNodeAdapter[] {
 	const raw = node.childNodes;
 	if (!raw) return [];
-	return Array.isArray(raw) ? raw.slice() : Array.from(raw);
+	return Array.isArray(raw) ? raw.slice() : copyArrayLike(raw);
 }
 
 function getAttributeEntries(
@@ -806,10 +816,10 @@ export function registerDomCssDomains(
 				let matches: VirtualNodeAdapter[];
 				if (typeof node.querySelectorAll === 'function') {
 					const raw = node.querySelectorAll(selector);
-					matches = Array.isArray(raw) ? raw.slice() : Array.from(raw);
+					matches = Array.isArray(raw) ? raw.slice() : copyArrayLike(raw);
 				} else if (typeof doc.querySelectorAll === 'function') {
 					const raw = doc.querySelectorAll(selector, node);
-					matches = Array.isArray(raw) ? raw.slice() : Array.from(raw);
+					matches = Array.isArray(raw) ? raw.slice() : copyArrayLike(raw);
 				} else {
 					matches = fallbackQueryAll(node, selector);
 				}

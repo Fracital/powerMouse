@@ -2001,8 +2001,13 @@ class DirectLoaderImpl implements DirectLoader {
 		if (isBrowserUa) out.userAgent = nav?.userAgent;
 		if (typeof nav?.language === 'string' && nav.language)
 			out.language = nav.language;
-		if (Array.isArray(nav?.languages) && nav.languages.length > 0)
-			out.languages = Array.from(nav.languages);
+		if (Array.isArray(nav?.languages) && nav.languages.length > 0) {
+			const langs = nav.languages;
+			const lLen = langs.length;
+			const outLangs = new Array<string>(lLen);
+			for (let i = 0; i < lLen; i++) outLangs[i] = langs[i];
+			out.languages = outLangs;
+		}
 		if (typeof nav?.platform === 'string' && nav.platform)
 			out.platform = nav.platform;
 		if (typeof nav?.hardwareConcurrency === 'number')

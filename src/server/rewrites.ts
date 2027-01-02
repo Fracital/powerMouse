@@ -8935,14 +8935,19 @@ export function registerRewrites(
 				const entry = (
 					output: string,
 					map: string,
-				): Prewritten['scripts'][number] => [
-					kind,
-					start,
-					end,
-					...packRewrite(kind, source, output, access),
-					map,
-					places[index]!,
-				];
+				): Prewritten['scripts'][number] => {
+					const packed = packRewrite(kind, source, output, access);
+					return [
+						kind,
+						start,
+						end,
+						packed[0],
+						packed[1],
+						packed[2],
+						map,
+						places[index]!,
+					];
+				};
 				let sent!: () => void;
 				dispatches.push(new Promise((resolve) => (sent = resolve)));
 				try {

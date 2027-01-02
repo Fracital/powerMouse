@@ -2785,7 +2785,11 @@ export function installDirectShim(
 	// Snapshot DocumentFragment element children BEFORE native insertion empties the fragment!
 	const snapshotInserted = (node: Node): Element[] | null => {
 		if (node.nodeType === 11) {
-			return Array.from((node as DocumentFragment).children);
+			const ch = (node as DocumentFragment).children;
+			const chLen = ch.length;
+			const out = new Array<Element>(chLen);
+			for (let i = 0; i < chLen; i++) out[i] = ch[i];
+			return out;
 		}
 		return null;
 	};

@@ -301,13 +301,21 @@ export function extractSchemefulSite(url: string): string {
 	let scheme: string;
 	let rawHost: string;
 	const fastOrigin =
-		target.length > 0 && target.charCodeAt(0) === 104
+		target.length > 0 && (target.charCodeAt(0) | 32) === 104
 			? fastCanonicalOrigin(target)
 			: null;
 	if (fastOrigin !== null) {
 		const isHttps = fastOrigin.charCodeAt(4) === 115;
 		scheme = isHttps ? 'https:' : 'http:';
-		rawHost = fastOrigin.slice(isHttps ? 8 : 7);
+		const rawAuthority = fastOrigin.slice(isHttps ? 8 : 7);
+		if (rawAuthority.charCodeAt(0) === 91) {
+			const closeBracket = rawAuthority.indexOf(']');
+			rawHost =
+				closeBracket !== -1 ? rawAuthority.slice(0, closeBracket + 1) : rawAuthority;
+		} else {
+			const colonAt = rawAuthority.lastIndexOf(':');
+			rawHost = colonAt !== -1 ? rawAuthority.slice(0, colonAt) : rawAuthority;
+		}
 	} else {
 		if (!target.includes(':')) return 'null';
 		let parsed: URL;
