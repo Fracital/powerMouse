@@ -8828,23 +8828,45 @@ export class ScopedStyleEngine {
 			const lowerLen = lower.length;
 			let isPlainNum = lowerLen > 0;
 			let ni = 0;
+			let sign = 1;
 			if (isPlainNum) {
 				const c0 = lower.charCodeAt(0);
-				if (c0 === 43 || c0 === 45) {
+				if (c0 === 43) {
+					ni = 1;
+					if (ni >= lowerLen) isPlainNum = false;
+				} else if (c0 === 45) {
+					sign = -1;
 					ni = 1;
 					if (ni >= lowerLen) isPlainNum = false;
 				}
 			}
 			let seenDot = false;
 			let seenDigit = false;
+			let intVal = 0;
+			let fracVal = 0;
+			let fracScale = 1;
+			let digits = 0;
 			for (; isPlainNum && ni < lowerLen; ni++) {
 				const c = lower.charCodeAt(ni);
-				if (c >= 48 && c <= 57) seenDigit = true;
-				else if (c === 46 && !seenDot) seenDot = true;
+				if (c >= 48 && c <= 57) {
+					seenDigit = true;
+					if (digits < 15) {
+						if (seenDot) {
+							fracVal = fracVal * 10 + (c - 48);
+							fracScale *= 10;
+						} else {
+							intVal = intVal * 10 + (c - 48);
+						}
+					}
+					digits++;
+				} else if (c === 46 && !seenDot) seenDot = true;
 				else isPlainNum = false;
 			}
 			if (isPlainNum && seenDigit && lower.charCodeAt(lowerLen - 1) !== 46) {
-				const factor = Number.parseFloat(lower);
+				const factor =
+					digits <= 15
+						? sign * (seenDot ? intVal + fracVal / fracScale : intVal)
+						: Number.parseFloat(lower);
 				if (Number.isFinite(factor) && factor >= 0) {
 					return formatComputedPx(factor * selfPx);
 				}
@@ -8928,8 +8950,8 @@ export class ScopedStyleEngine {
 				return String(Math.round(n * 1e6) / 1e6);
 			};
 			const parseLen = (tok: string, pctBase: number): number => {
-				const t = tok.trim().toLowerCase();
-				if (!t || t === '0') return 0;
+				const t = tok.trim();
+				if (!t || t === '0' || t === '0px') return 0;
 				const num = parseComputedLengthPx(t, {
 					rootPx,
 					emPx: selfPx,
