@@ -258,19 +258,62 @@ export default class Storage {
 		const raw = request.url;
 		const hash = raw.indexOf('#');
 		const q = raw.indexOf('?');
-		const params = new URLSearchParams(
+		const qs =
 			q === -1 || (hash !== -1 && hash < q)
 				? ''
 				: hash === -1
 					? raw.slice(q + 1)
-					: raw.slice(q + 1, hash),
-		);
-		const sender = params.get('sender');
-		const seq = Number(params.get('seq'));
-		const base = Number(params.get('base'));
-		const name = params.get('name') ?? '';
-		const sealed = (param: string): string | null | undefined => {
-			const value = params.get(param);
+					: raw.slice(q + 1, hash);
+		let sender: string | null = null;
+		let seqStr: string | null = null;
+		let baseStr: string | null = null;
+		let nameRaw: string | null = null;
+		let originRaw: string | null = null;
+		let keyRaw: string | null = null;
+		let argsRaw: string | null = null;
+		if (qs) {
+			if (qs.includes('%') || qs.includes('+')) {
+				const params = new URLSearchParams(qs);
+				sender = params.get('sender');
+				seqStr = params.get('seq');
+				baseStr = params.get('base');
+				nameRaw = params.get('name');
+				originRaw = params.get('origin');
+				keyRaw = params.get('key');
+				argsRaw = params.get('args');
+			} else {
+				let start = 0;
+				while (start <= qs.length) {
+					let amp = qs.indexOf('&', start);
+					if (amp === -1) amp = qs.length;
+					const eq = qs.indexOf('=', start);
+					if (eq !== -1 && eq < amp) {
+						const k = qs.slice(start, eq);
+						if (k === 'sender' && sender === null) {
+							sender = qs.slice(eq + 1, amp);
+						} else if (k === 'seq' && seqStr === null) {
+							seqStr = qs.slice(eq + 1, amp);
+						} else if (k === 'base' && baseStr === null) {
+							baseStr = qs.slice(eq + 1, amp);
+						} else if (k === 'name' && nameRaw === null) {
+							nameRaw = qs.slice(eq + 1, amp);
+						} else if (k === 'origin' && originRaw === null) {
+							originRaw = qs.slice(eq + 1, amp);
+						} else if (k === 'key' && keyRaw === null) {
+							keyRaw = qs.slice(eq + 1, amp);
+						} else if (k === 'args' && argsRaw === null) {
+							argsRaw = qs.slice(eq + 1, amp);
+						}
+					}
+					if (amp === qs.length) break;
+					start = amp + 1;
+				}
+			}
+		}
+		const name = nameRaw ?? '';
+		const seq = Number(seqStr);
+		const base = Number(baseStr);
+		const sealed = (value: string | null): string | null | undefined => {
 			if (value === null) return null;
 			try {
 				return codec.decode(value);
@@ -278,9 +321,9 @@ export default class Storage {
 				return undefined;
 			}
 		};
-		const originVal = sealed('origin');
-		const keyVal = sealed('key');
-		const inURL = sealed('args');
+		const originVal = sealed(originRaw);
+		const keyVal = sealed(keyRaw);
+		const inURL = sealed(argsRaw);
 		const origin = originVal || null;
 		if (
 			sender === null ||

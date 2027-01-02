@@ -54,7 +54,7 @@ export function profileWorker(profile: string): string {
 		// no storage: a worker of its own for every registration
 		name ||= randomName();
 	}
-	return `?${new URLSearchParams({ profile, worker: name })}`;
+	return `?profile=${encodeURIComponent(profile)}&worker=${encodeURIComponent(name)}`;
 }
 
 function randomName(): string {
