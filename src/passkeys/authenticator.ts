@@ -776,7 +776,9 @@ export function runCeremony(
 			discoverable,
 		};
 		if (options.prf) {
-			attestation.prf = results ? { enabled: true, results } : { enabled: true };
+			attestation.prf = results
+				? { enabled: true, results }
+				: { enabled: true };
 		}
 		if (options.largeBlob) {
 			attestation.largeBlob = credential.largeBlobSupported === true;
@@ -804,9 +806,21 @@ export function runCeremony(
 				: credential.discoverable,
 		);
 		if (candidates.length > 1) {
-			candidates.sort(
-				(a, b) => (b.lastUsed ?? b.created) - (a.lastUsed ?? a.created),
-			);
+			let sorted = true;
+			let prevTime = candidates[0].lastUsed ?? candidates[0].created;
+			for (let i = 1; i < candidates.length; i++) {
+				const t = candidates[i].lastUsed ?? candidates[i].created;
+				if (t > prevTime) {
+					sorted = false;
+					break;
+				}
+				prevTime = t;
+			}
+			if (!sorted) {
+				candidates.sort(
+					(a, b) => (b.lastUsed ?? b.created) - (a.lastUsed ?? a.created),
+				);
+			}
 		}
 		const getReq: Parameters<typeof ask>[0] = {
 			type: 'get',
