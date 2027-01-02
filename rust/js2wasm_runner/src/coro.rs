@@ -1114,7 +1114,27 @@ fn run_js_on_coro(src: &str, url: &str) -> Result<String, String> {
 		return Err(msg);
 	}
 	if exit_code != 0 {
-		return Err(format!("wasm trap exit_code={exit_code}"));
+		let mut msg = String::with_capacity(31);
+		msg.push_str("wasm trap exit_code=");
+		let mut buf = [0u8; 11];
+		let mut i = buf.len();
+		let mut u = exit_code.unsigned_abs();
+		if u == 0 {
+			i -= 1;
+			buf[i] = b'0';
+		} else {
+			while u > 0 {
+				i -= 1;
+				buf[i] = b'0' + (u % 10) as u8;
+				u /= 10;
+			}
+			if exit_code < 0 {
+				i -= 1;
+				buf[i] = b'-';
+			}
+		}
+		msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+		return Err(msg);
 	}
 	Ok(json_encode_logs(&logs))
 }
@@ -1168,7 +1188,27 @@ unsafe fn run_js_on_session_coro(
 		return Err(msg);
 	}
 	if exit_code != 0 {
-		return Err(format!("wasm trap exit_code={exit_code}"));
+		let mut msg = String::with_capacity(31);
+		msg.push_str("wasm trap exit_code=");
+		let mut buf = [0u8; 11];
+		let mut i = buf.len();
+		let mut u = exit_code.unsigned_abs();
+		if u == 0 {
+			i -= 1;
+			buf[i] = b'0';
+		} else {
+			while u > 0 {
+				i -= 1;
+				buf[i] = b'0' + (u % 10) as u8;
+				u /= 10;
+			}
+			if exit_code < 0 {
+				i -= 1;
+				buf[i] = b'-';
+			}
+		}
+		msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+		return Err(msg);
 	}
 	Ok(json_encode_logs(&logs))
 }

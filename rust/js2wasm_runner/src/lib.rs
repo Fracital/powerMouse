@@ -1145,7 +1145,12 @@ impl Js2wasmSession {
 				None if trapped == TRAP_TERMINATED => {
 					"TerminationError: execution terminated".to_owned()
 				}
-				None => format!("wasm trap exit_code={trapped}"),
+				None => {
+					let mut msg = String::with_capacity(31);
+					msg.push_str("wasm trap exit_code=");
+					push_i32_dec(&mut msg, trapped);
+					msg
+				}
 			};
 			self.record_coro_error(&msg);
 			return 0;
@@ -1891,7 +1896,10 @@ impl Js2wasmSession {
 		self.last_error_utf8.clear();
 		self.host.trap_trace.clear();
 		let Some(&raw_val) = self.host.globals.get(name) else {
-			let msg = format!("global '{name}' is not defined");
+			let mut msg = String::with_capacity(24 + name.len());
+			msg.push_str("global '");
+			msg.push_str(name);
+			msg.push_str("' is not defined");
 			self.last_error_utf8 = msg.as_bytes().to_vec();
 			return Err(msg);
 		};
@@ -1899,7 +1907,10 @@ impl Js2wasmSession {
 		let hi = (bits >> 32) as u32;
 		let lo = (bits & 0xffff_ffff) as u32;
 		if hi != TAG_HI_CLOSURE {
-			let msg = format!("global '{name}' is not a function");
+			let mut msg = String::with_capacity(27 + name.len());
+			msg.push_str("global '");
+			msg.push_str(name);
+			msg.push_str("' is not a function");
 			self.last_error_utf8 = msg.as_bytes().to_vec();
 			return Err(msg);
 		}
@@ -2438,6 +2449,42 @@ pub unsafe extern "C" fn js2wasm_session_terminate(sess: *mut Js2wasmSession) {
 	}
 }
 
+fn push_u64_dec(out: &mut String, mut n: u64) {
+	if n == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	while n > 0 {
+		i -= 1;
+		buf[i] = b'0' + (n % 10) as u8;
+		n /= 10;
+	}
+	out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+}
+
+fn push_i32_dec(out: &mut String, n: i32) {
+	let mut buf = [0u8; 11];
+	let mut i = buf.len();
+	let mut u = n.unsigned_abs();
+	if u == 0 {
+		i -= 1;
+		buf[i] = b'0';
+	} else {
+		while u > 0 {
+			i -= 1;
+			buf[i] = b'0' + (u % 10) as u8;
+			u /= 10;
+		}
+		if n < 0 {
+			i -= 1;
+			buf[i] = b'-';
+		}
+	}
+	out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+}
+
 /// Reset a session's atomic trap flag and clear any sticky TerminationError
 /// so subsequent eval/call_global calls can run cleanly after a timeout.
 #[unsafe(no_mangle)]
@@ -2447,18 +2494,24 @@ pub extern "C" fn js2wasm_session_clear_trap(sess: *mut Js2wasmSession) {
 	}
 	let s = unsafe { &mut *sess };
 	if !s.host.trap_trace.is_empty() {
-		let frames: Vec<String> = s
-			.host
-			.trap_trace
-			.iter()
-			.map(|(kind, idx, mb)| format!("{kind}#{idx}/{mb}"))
-			.collect();
-		let msg = format!(
-			"[rw-watchdog] trap_trace: {} [jit_promoted={} skips={}]",
-			frames.join(" <- "),
-			s.host.lazy_jit_compiled,
-			s.host.lazy_jit_skips
-		);
+		let cap = 64 + s.host.trap_trace.len() * 24;
+		let mut msg = String::with_capacity(cap);
+		msg.push_str("[rw-watchdog] trap_trace: ");
+		for (i, (kind, idx, mb)) in s.host.trap_trace.iter().enumerate() {
+			if i > 0 {
+				msg.push_str(" <- ");
+			}
+			msg.push_str(kind);
+			msg.push('#');
+			push_u64_dec(&mut msg, u64::from(*idx));
+			msg.push('/');
+			push_u64_dec(&mut msg, u64::from(*mb));
+		}
+		msg.push_str(" [jit_promoted=");
+		push_u64_dec(&mut msg, s.host.lazy_jit_compiled as u64);
+		msg.push_str(" skips=");
+		push_u64_dec(&mut msg, s.host.lazy_jit_skips as u64);
+		msg.push(']');
 		if let Some(cb) = s.host.log_cb {
 			unsafe { cb(s.host.user_data, 3, msg.as_ptr(), msg.len()) };
 			// Exact match each frame by `(mod_bodies, local_idx)`.
