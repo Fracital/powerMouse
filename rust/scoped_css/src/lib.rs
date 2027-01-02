@@ -45947,4 +45947,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave6585_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x6585_6585;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".w6585-a:is(.kk, .ll):where(:not([open])) { margin: calc(100svh - var(--g6585, 1rem)); }",
+            "@media (aspect-ratio >= 4/3) { .w6585-b { background: url(\"https://example.test/6585.svg\"); } }",
+            "@keyframes k6585 { from { gap: 0; } to { gap: 2rem; } }",
+            "@supports (accent-color: auto) { .w6585-c::before { content: \"\\0101 \\2611\"; } }",
+            ".bad\\:t[title=\"</style>\" i][data-s= { padding: var(--t, calc(269vw + 1rem)); }",
+            "/* unclosed </style> .skip { display: none; }",
+            ".eof[data-u=\"open { background: url('eof",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w6585-{i} {{ padding: calc(var(--t, 0px) + 1rem);")
+            } else {
+                format!("{r1} {r2} .w6585-{i} {{ border: 0; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
