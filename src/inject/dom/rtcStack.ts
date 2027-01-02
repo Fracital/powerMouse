@@ -3733,20 +3733,23 @@ export default class WebRTCStack {
 				// simulcast layer's 4, 2 and 1 from the smallest
 				if (given.length || (kind === 'video' && !isLegacy())) {
 					const count = Math.max(1, given.length);
+					const isVideo = kind === 'video';
+					const legacy = isLegacy();
 					slot.encodings = [];
-					for (let at = 0; at < count; at++)
+					for (let at = 0; at < count; at++) {
+						const cur = given[at];
+						const rawEnc: Record<string, unknown> = cur ? { ...cur } : {};
+						if (isVideo && !legacy && !('scaleResolutionDownBy' in rawEnc)) {
+							rawEnc.scaleResolutionDownBy = 2 ** (count - 1 - at);
+						}
 						slot.encodings.push(
 							encodingOf(
-								{
-									...(kind === 'video' && !isLegacy()
-										? { scaleResolutionDownBy: 2 ** (count - 1 - at) }
-										: {}),
-									...(given[at] ?? {}),
-								},
-								kind === 'video',
+								rawEnc,
+								isVideo,
 								rids.length ? rids[at] : undefined,
 							),
 						);
+					}
 					sendEncoding(slot);
 				}
 				if (track) sendTrack(slot).catch(() => {});
@@ -4377,26 +4380,27 @@ export default class WebRTCStack {
 				if (outbound) {
 					const id = `OT01${tag}${outbound.ssrc}`;
 					const codecId = codec('O', outbound.codec);
+					const outFields: Record<string, unknown> = {
+						active: outbound.active,
+						headerBytesSent: outbound.header,
+						mid: slot.mid,
+						nackCount: 0,
+						packetsSentWithEct1: 0,
+						remoteId: remoteInbound ? `RI${tag}${outbound.ssrc}` : undefined,
+						retransmittedBytesSent: 0,
+						retransmittedPacketsSent: 0,
+						targetBitrate: outbound.bitrate,
+						totalPacketSendDelay: 0,
+					};
+					if (isAudio) {
+						outFields.mediaSourceId = `SA${slot.track ? slot.source : 0}`;
+					}
 					add(
 						id,
 						'outbound-rtp',
 						stream(slot.kind, codecId, outbound.ssrc),
 						{ bytesSent: outbound.bytes, packetsSent: outbound.packets },
-						{
-							active: outbound.active,
-							headerBytesSent: outbound.header,
-							...(isAudio
-								? { mediaSourceId: `SA${slot.track ? slot.source : 0}` }
-								: {}),
-							mid: slot.mid,
-							nackCount: 0,
-							packetsSentWithEct1: 0,
-							remoteId: remoteInbound ? `RI${tag}${outbound.ssrc}` : undefined,
-							retransmittedBytesSent: 0,
-							retransmittedPacketsSent: 0,
-							targetBitrate: outbound.bitrate,
-							totalPacketSendDelay: 0,
-						},
+						outFields,
 					);
 					if (remoteInbound)
 						add(

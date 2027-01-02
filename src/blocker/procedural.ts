@@ -289,10 +289,7 @@ export function compileFilter(json: string): CompiledFilter | null {
 		filter.selector.length === 1 && filter.selector[0].type === 'css-selector'
 			? filter.selector[0].arg
 			: null;
-	return {
-		...(plain !== null && action?.type === 'style'
-			? { css: `${plain}{${action.arg ?? ''}}` }
-			: {}),
+	const compiled: CompiledFilter = {
 		hides: !action,
 		matches(dom) {
 			let nodes: Element[] | null = null;
@@ -320,6 +317,10 @@ export function compileFilter(json: string): CompiledFilter | null {
 			}
 		},
 	};
+	if (plain !== null && action?.type === 'style') {
+		compiled.css = `${plain}{${action.arg ?? ''}}`;
+	}
+	return compiled;
 }
 
 /** XPathResult.ORDERED_NODE_SNAPSHOT_TYPE */

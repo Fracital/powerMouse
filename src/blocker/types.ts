@@ -446,23 +446,23 @@ export function resolveAdblockOptions(
 	const hours = Number(options.refresh);
 	const maxSlots = Number(options.maxSlots);
 	const useDefaultLists = !options.lists && !options.engine;
-	return {
+	const out: AdblockInit = {
 		lists,
 		resources: options.resources ?? resources,
-		...(options.engine ? { engine: options.engine } : {}),
 		refreshMs:
 			(Number.isFinite(hours) && hours > 0 ? hours : DEFAULT_REFRESH_HOURS) *
 			3600_000,
-		...(options.cosmetic === false ? { cosmetic: false } : {}),
-		...(options.mode ? { mode: options.mode } : {}),
-		...(Number.isFinite(maxSlots) && maxSlots >= 0
-			? { maxSlots: Math.floor(maxSlots) }
-			: {}),
-		...(options.sdkShims === false ? { sdkShims: false } : {}),
-		...(options.lazyMount ? { lazyMount: true } : {}),
-		...(useDefaultLists && snapshot ? { snapshot } : {}),
-		...(given === undefined || given === null ? { byDefault: true } : {}),
 	};
+	if (options.engine) out.engine = options.engine;
+	if (options.cosmetic === false) out.cosmetic = false;
+	if (options.mode) out.mode = options.mode;
+	if (Number.isFinite(maxSlots) && maxSlots >= 0)
+		out.maxSlots = Math.floor(maxSlots);
+	if (options.sdkShims === false) out.sdkShims = false;
+	if (options.lazyMount) out.lazyMount = true;
+	if (useDefaultLists && snapshot) out.snapshot = snapshot;
+	if (given === undefined || given === null) out.byDefault = true;
+	return out;
 }
 
 /**
@@ -480,18 +480,19 @@ export function withAdblockLists(
 ): AdblockInit {
 	// kept: the resources, refresh interval and cosmetic setting; dropped: a
 	// prebuilt engine (it is the old lists compiled) and byDefault
-	return {
+	const out: AdblockInit = {
 		lists: lists.map((list) =>
 			typeof list === 'string' ? { url: list } : { ...list },
 		),
 		resources: base.resources,
 		refreshMs: base.refreshMs,
-		...(base.cosmetic === false ? { cosmetic: false } : {}),
-		...(base.mode ? { mode: base.mode } : {}),
-		...(base.maxSlots !== undefined ? { maxSlots: base.maxSlots } : {}),
-		...(base.sdkShims === false ? { sdkShims: false } : {}),
-		...(base.lazyMount ? { lazyMount: true } : {}),
 	};
+	if (base.cosmetic === false) out.cosmetic = false;
+	if (base.mode) out.mode = base.mode;
+	if (base.maxSlots !== undefined) out.maxSlots = base.maxSlots;
+	if (base.sdkShims === false) out.sdkShims = false;
+	if (base.lazyMount) out.lazyMount = true;
+	return out;
 }
 
 /**
