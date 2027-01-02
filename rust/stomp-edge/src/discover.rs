@@ -804,7 +804,10 @@ pub fn discover_embedded_media_urls(html: &[u8], doc_url: &str, max_urls: usize)
     if cap == 0 {
         return Vec::new();
     }
-    let text = String::from_utf8_lossy(html);
+    let text = match std::str::from_utf8(html) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(html),
+    };
     let prefixes = [
         "https://i.ytimg.com/vi/",
         "https:\\/\\/i.ytimg.com\\/vi\\/",
@@ -1949,7 +1952,10 @@ pub fn discover_css_subresources(
         Ok(u) => u,
         Err(_) => return Vec::new(),
     };
-    let text = String::from_utf8_lossy(css_bytes);
+    let text = match std::str::from_utf8(css_bytes) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(css_bytes),
+    };
     let clean = strip_css_comments(&text);
     let bytes = clean.as_bytes();
     let mut out = Vec::with_capacity(4);

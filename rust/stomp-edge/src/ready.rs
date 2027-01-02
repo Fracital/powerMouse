@@ -1367,7 +1367,10 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
         {
             continue;
         }
-        let css = String::from_utf8_lossy(&resp.body);
+        let css = match std::str::from_utf8(&resp.body) {
+            Ok(s) => std::borrow::Cow::Borrowed(s),
+            Err(_) => String::from_utf8_lossy(&resp.body),
+        };
         let base_src = if resp.final_url.is_empty() {
             abs.as_str()
         } else {
@@ -1558,7 +1561,10 @@ pub(crate) fn prepare_bundled_dom(
         if inlined_css_bytes.saturating_add(body.len()) > css_budget {
             continue;
         }
-        let css = String::from_utf8_lossy(body).into_owned();
+        let css = match std::str::from_utf8(body) {
+            Ok(s) => std::borrow::Cow::Borrowed(s),
+            Err(_) => String::from_utf8_lossy(body),
+        };
         let media = attr_of(&link, "media");
         if let Some(parent) = parent_of(&link) {
             inlined_css_bytes += body.len();
@@ -1917,7 +1923,10 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
     if html_out.len() > MAX_SNAPSHOT_BYTES || (inlined > 0 && html_out.len() > inlined_cap) {
         return fb(Fallback::SnapshotTooLarge);
     }
-    let html_str = String::from_utf8_lossy(&html_out);
+    let html_str = match std::str::from_utf8(&html_out) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(&html_out),
+    };
 
     let mut snapshot: Vec<u8> = Vec::with_capacity(html_out.len() + 256);
     snapshot.extend_from_slice(b"{\"version\":1,\"html\":");

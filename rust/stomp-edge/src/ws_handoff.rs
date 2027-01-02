@@ -799,7 +799,10 @@ impl WsHandoffAnnouncement {
             push_u64(&mut out, frame.opcode as u64);
             match frame.opcode {
                 WS_OP_TEXT => {
-                    let text = String::from_utf8_lossy(&frame.payload);
+                    let text = match std::str::from_utf8(&frame.payload) {
+                        Ok(s) => std::borrow::Cow::Borrowed(s),
+                        Err(_) => String::from_utf8_lossy(&frame.payload),
+                    };
                     out.push_str(",\"data\":\"");
                     push_json_escaped(&mut out, &text);
                     out.push('"');
@@ -807,7 +810,10 @@ impl WsHandoffAnnouncement {
                 WS_OP_CLOSE => {
                     if frame.payload.len() >= 2 {
                         let code = u16::from_be_bytes([frame.payload[0], frame.payload[1]]);
-                        let reason = String::from_utf8_lossy(&frame.payload[2..]);
+                        let reason = match std::str::from_utf8(&frame.payload[2..]) {
+                            Ok(s) => std::borrow::Cow::Borrowed(s),
+                            Err(_) => String::from_utf8_lossy(&frame.payload[2..]),
+                        };
                         out.push_str(",\"code\":");
                         push_u64(&mut out, code as u64);
                         out.push_str(",\"reason\":\"");

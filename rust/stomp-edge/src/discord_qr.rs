@@ -930,9 +930,12 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
 /// Build the instant Discord login overlay (`#313338` modal + live `<svg data-ready-qr="1">`)
 /// and inject it right into `discord.com/login` HTML so first paint already shows a live QR code.
 pub fn inject_discord_qr_shell(html: &[u8], session: &DiscordQrSession) -> Vec<u8> {
-    let raw = String::from_utf8_lossy(html);
+    let raw = match std::str::from_utf8(html) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(html),
+    };
     if raw.contains("stomp-ready-qr-root") {
-        return raw.into_owned().into_bytes();
+        return html.to_vec();
     }
     let fp_esc = escape_js_str(&session.fingerprint);
     let pkcs8_esc = escape_js_str(&session.pkcs8_b64);
