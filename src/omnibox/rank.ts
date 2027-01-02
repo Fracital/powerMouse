@@ -80,7 +80,7 @@ export const fold = (s: string): string => {
 	let out = PAST_ASCII_RE.test(s)
 		? s.normalize('NFKD').replace(DIAC_RE, '')
 		: s;
-	out = out.toLowerCase();
+	out = out.toLowerCase().trim();
 	if (out.startsWith('https://')) {
 		out = out.slice(out.startsWith('www.', 8) ? 12 : 8);
 	} else if (out.startsWith('http://')) {
@@ -97,7 +97,7 @@ export const fold = (s: string): string => {
 	) {
 		out = out.replace(WS_RUN_RE, ' ');
 	}
-	const result = out.trim();
+	const result = out;
 	if (cacheable) {
 		if (foldCache.size >= FOLD_CACHE_MAX) {
 			foldCache.delete(foldCache.keys().next().value!);

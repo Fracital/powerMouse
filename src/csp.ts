@@ -306,9 +306,19 @@ export function isLocalScheme(value: string): boolean {
 			return false;
 		}
 		case 11:
-			return value.toLowerCase() === 'filesystem:';
+			return (
+				value === 'filesystem:' ||
+				(value.charCodeAt(10) === 58 &&
+					(value.charCodeAt(0) | 32) === 102 &&
+					value.toLowerCase() === 'filesystem:')
+			);
 		case 12:
-			return value.toLowerCase() === 'mediastream:';
+			return (
+				value === 'mediastream:' ||
+				(value.charCodeAt(11) === 58 &&
+					(value.charCodeAt(0) | 32) === 109 &&
+					value.toLowerCase() === 'mediastream:')
+			);
 		default:
 			return false;
 	}
@@ -338,12 +348,31 @@ export const NETWORK = /^(https?|wss?):$/i;
 export function isNetworkScheme(value: string): boolean {
 	const len = value.length;
 	if (len < 3 || len > 6 || value.charCodeAt(len - 1) !== 58) return false;
-	const lower = value.toLowerCase();
+	const c0 = value.charCodeAt(0) | 32;
+	if (len === 3) {
+		return c0 === 119 && (value.charCodeAt(1) | 32) === 115;
+	}
+	if (len === 4) {
+		return (
+			c0 === 119 &&
+			(value.charCodeAt(1) | 32) === 115 &&
+			(value.charCodeAt(2) | 32) === 115
+		);
+	}
+	if (len === 5) {
+		return (
+			c0 === 104 &&
+			(value.charCodeAt(1) | 32) === 116 &&
+			(value.charCodeAt(2) | 32) === 116 &&
+			(value.charCodeAt(3) | 32) === 112
+		);
+	}
 	return (
-		lower === 'https:' ||
-		lower === 'http:' ||
-		lower === 'wss:' ||
-		lower === 'ws:'
+		c0 === 104 &&
+		(value.charCodeAt(1) | 32) === 116 &&
+		(value.charCodeAt(2) | 32) === 116 &&
+		(value.charCodeAt(3) | 32) === 112 &&
+		(value.charCodeAt(4) | 32) === 115
 	);
 }
 
@@ -559,15 +588,18 @@ export const CODE_DIRECTIVES = [
 
 /** whether `sources` names anything by its URL ('self', a host, a network scheme, `*`) */
 function namesURLs(sources: string[]): boolean {
-	return sources.some((source) => {
-		const lower = source.toLowerCase();
-		return (
-			lower === "'self'" ||
-			lower === '*' ||
-			isNetworkScheme(lower) ||
-			(!lower.startsWith("'") && !isScheme(lower))
-		);
-	});
+	for (let i = 0; i < sources.length; i++) {
+		const source = sources[i];
+		if (source === "'self'" || source === '*') return true;
+		const len = source.length;
+		if (len === 0) return true;
+		if (source.charCodeAt(0) === 39) {
+			if (len === 6 && source.toLowerCase() === "'self'") return true;
+			continue;
+		}
+		if (isNetworkScheme(source) || !isScheme(source)) return true;
+	}
+	return false;
 }
 
 /** whether any of `policies` governs scripts or styles (the inject enforces those against the page's code) */
@@ -785,6 +817,7 @@ export function policySandbox(policies: Policy[]): Set<string> | null {
 			for (const token of flags) {
 				if (!own.has(token)) flags.delete(token);
 			}
+			if (flags.size === 0) return flags;
 		}
 	}
 	return flags;

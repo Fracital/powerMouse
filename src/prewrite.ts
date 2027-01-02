@@ -320,7 +320,7 @@ function* elements(
 		return;
 	}
 	pattern.lastIndex = 0;
-	for (let match; (match = pattern.exec(markup)) !== null; ) {
+	for (let match; (match = pattern.exec(markup)) !== null;) {
 		const text = match[2]!;
 		const end = match.index + match[0].lastIndexOf('</');
 		yield [match[1]!, text, end - text.length, end];
@@ -379,31 +379,25 @@ const RAW_CLOSE_NOFRAMES = /<\/noframes(?=[\s/>])/gi;
 const RAW_CLOSE_NOSCRIPT = /<\/noscript(?=[\s/>])/gi;
 const RAW_CLOSE_PLAINTEXT = /<\/plaintext(?=[\s/>])/gi;
 
+const RAW_CLOSE: Record<string, RegExp> = Object.assign(Object.create(null), {
+	script: RAW_CLOSE_SCRIPT,
+	style: RAW_CLOSE_STYLE,
+	textarea: RAW_CLOSE_TEXTAREA,
+	title: RAW_CLOSE_TITLE,
+	xmp: RAW_CLOSE_XMP,
+	iframe: RAW_CLOSE_IFRAME,
+	noembed: RAW_CLOSE_NOEMBED,
+	noframes: RAW_CLOSE_NOFRAMES,
+	noscript: RAW_CLOSE_NOSCRIPT,
+	plaintext: RAW_CLOSE_PLAINTEXT,
+});
+
 function rawCloseRe(tag: string): RegExp {
-	switch (tag.toLowerCase()) {
-		case 'script':
-			return RAW_CLOSE_SCRIPT;
-		case 'style':
-			return RAW_CLOSE_STYLE;
-		case 'textarea':
-			return RAW_CLOSE_TEXTAREA;
-		case 'title':
-			return RAW_CLOSE_TITLE;
-		case 'xmp':
-			return RAW_CLOSE_XMP;
-		case 'iframe':
-			return RAW_CLOSE_IFRAME;
-		case 'noembed':
-			return RAW_CLOSE_NOEMBED;
-		case 'noframes':
-			return RAW_CLOSE_NOFRAMES;
-		case 'noscript':
-			return RAW_CLOSE_NOSCRIPT;
-		case 'plaintext':
-			return RAW_CLOSE_PLAINTEXT;
-		default:
-			return new RegExp(`</${tag}(?=[\\s/>])`, 'gi');
-	}
+	return (
+		RAW_CLOSE[tag] ??
+		RAW_CLOSE[tag.toLowerCase()] ??
+		new RegExp(`</${tag}(?=[\\s/>])`, 'gi')
+	);
 }
 
 /** what holds no tags: a comment, or a raw text element's start tag (its text follows) */
