@@ -44681,6 +44681,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6124_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6124_6124;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<header><hgroup><h1>w6124</h1><p>sub</p></hgroup></header><footer><address>a</address></footer>",
+			"<div data-e=\"&#xDB24;&#xDC24;&#xDFFF;&#x110024;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00f6}\u{2713}\u{1f525}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s6124\"></slot></template><select><optgroup label=\"g\"><option>6124</option></optgroup></select>",
+			"<svg><clipPath id=\"c6124\"><foreignObject><math><mo>+</mo></math></foreignObject></clipPath></svg>",
+			"<script>const z=\"</script><style></style>\";</script><style>p{content:\"</style>\"}</style>",
+			"<textarea><em>raw</em></textarea><title>t6124</title><xmp><span>ok</span></xmp>",
+			"<track kind=\"open&#x3e",
+			"</tbody",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
