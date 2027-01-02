@@ -3882,10 +3882,9 @@ export class ShadowFrame {
 		this.setLoading(true);
 		let pendingRedirectUrl: string | null = null;
 		try {
-			const fetchInit: ShadowNavigateInit = {
-				...(init ?? {}),
-				signal: navSignal,
-			};
+			const fetchInit: ShadowNavigateInit = init
+				? { ...init, signal: navSignal }
+				: { signal: navSignal };
 			const methodUpper = (fetchInit.method ?? 'GET').toUpperCase();
 			if (
 				this.edgeBundleClient &&
@@ -4137,9 +4136,9 @@ export class ShadowFrame {
 					});
 				};
 				try {
-					const bundleHeaders: Record<string, string> = {
-						...(fetchInit.headers ?? {}),
-					};
+					const bundleHeaders: Record<string, string> = fetchInit.headers
+						? { ...fetchInit.headers }
+						: {};
 					const vw =
 						this.lastViewportWidth > 0
 							? this.lastViewportWidth

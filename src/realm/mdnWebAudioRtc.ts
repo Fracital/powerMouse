@@ -3848,7 +3848,7 @@ export class VirtualMediaStreamTrack extends VirtualAudioRtcEventTarget {
 		this.enabled = Boolean(opts.enabled ?? true);
 		this.#muted = Boolean(opts.muted ?? false);
 		this.contentHint = String(opts.contentHint ?? '');
-		this.#constraints = { ...(opts.constraints ?? {}) };
+		this.#constraints = opts.constraints ? { ...opts.constraints } : {};
 		const settings: Record<string, unknown> =
 			this.kind === 'video'
 				? {
@@ -4691,7 +4691,9 @@ export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
 
 	setConfiguration(configuration: VirtualRTCConfiguration | null = {}): void {
 		this.#assertNotClosed();
-		this.#configuration = { ...this.#configuration, ...(configuration ?? {}) };
+		this.#configuration = configuration
+			? { ...this.#configuration, ...configuration }
+			: { ...this.#configuration };
 	}
 
 	async createOffer(): Promise<VirtualRTCSessionDescription> {

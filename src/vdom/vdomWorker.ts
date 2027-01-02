@@ -6154,12 +6154,14 @@ export class VdomWorkerRuntime {
 				);
 				return;
 			}
-			this.wireTarget.postMessage({
-				type: plainType,
-				...(typeof payload === 'object' && payload !== null
-					? (payload as Record<string, unknown>)
-					: { payload }),
-			});
+			this.wireTarget.postMessage(
+				typeof payload === 'object' && payload !== null
+					? Object.assign(
+							{ type: plainType },
+							payload as Record<string, unknown>,
+						)
+					: { type: plainType, payload },
+			);
 		} catch {
 			// Guard against DataCloneError or detached buffers crashing the worker.
 		}
@@ -13200,10 +13202,11 @@ export class VdomWorkerRuntime {
 									winLoc.hash = nextHash;
 								}
 							} else {
-								this.emitNavigate(resolved, {
+								const navInit: { method: string; target?: string } = {
 									method: 'GET',
-									...(targetAttr ? { target: targetAttr } : {}),
-								});
+								};
+								if (targetAttr) navInit.target = targetAttr;
+								this.emitNavigate(resolved, navInit);
 							}
 						}
 					}

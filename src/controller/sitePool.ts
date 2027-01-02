@@ -640,7 +640,8 @@ export function slotAllow(
 	// 'self' as well: a document of the frame may be of this page's origin
 	// after all (a slot that does not answer, Fallbacks in docs/site-pool.md),
 	// which the attribute's absence let have them
-	const defaultSuffix = slots.length ? ` 'self' ${slots.join(' ')}` : " 'self'";
+	let defaultSuffix = " 'self'";
+	for (let i = 0; i < slots.length; i++) defaultSuffix += ' ' + slots[i];
 	for (const feature of features)
 		if (!named?.has(feature.toLowerCase()))
 			entries.push(feature + defaultSuffix);

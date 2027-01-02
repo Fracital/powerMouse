@@ -10450,11 +10450,11 @@ export class Frame extends EventTarget {
 		const slots = controller.siteOrigins;
 		if (slots.length && globalThis.crossOriginIsolated === true) {
 			const allow = element.getAttribute('allow')?.trim() ?? '';
-			if (!/(^|;)\s*cross-origin-isolated(\s|;|$)/.test(allow))
-				element.setAttribute(
-					'allow',
-					`${allow}${allow && !allow.endsWith(';') ? '; ' : allow ? ' ' : ''}cross-origin-isolated 'self' ${slots.join(' ')}`,
-				);
+			if (!/(^|;)\s*cross-origin-isolated(\s|;|$)/.test(allow)) {
+				let nextAllow = `${allow}${allow && !allow.endsWith(';') ? '; ' : allow ? ' ' : ''}cross-origin-isolated 'self'`;
+				for (let i = 0; i < slots.length; i++) nextAllow += ' ' + slots[i];
+				element.setAttribute('allow', nextAllow);
+			}
 		}
 		this.#tellActivation(element);
 	}

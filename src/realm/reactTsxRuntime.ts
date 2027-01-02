@@ -3664,11 +3664,11 @@ export function createFastRefreshHmrBridge(
 			injectImports: opts.injectImports ?? false,
 			fastRefresh: opts.fastRefresh ?? true,
 		});
-		const mergedGlobals: Record<string, unknown> = {
-			...(opts.globals ?? {}),
-			...(loadOpts.globals ?? {}),
-			...refreshRuntime.getGlobals(),
-		};
+		const mergedGlobals: Record<string, unknown> = opts.globals
+			? { ...opts.globals }
+			: {};
+		if (loadOpts.globals) Object.assign(mergedGlobals, loadOpts.globals);
+		Object.assign(mergedGlobals, refreshRuntime.getGlobals());
 		let latestReport: FastRefreshReport | null = null;
 		const unsubOnce = refreshRuntime.subscribe((report) => {
 			latestReport = report;

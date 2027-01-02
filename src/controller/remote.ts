@@ -1393,10 +1393,9 @@ export class RemoteFrame extends EventTarget {
 	#allowIsolation(origins: string[]) {
 		const allow = this.#allowBase;
 		if (allow === null) return;
-		this.element.setAttribute(
-			'allow',
-			`${allow}${allow && !allow.endsWith(';') ? '; ' : allow ? ' ' : ''}cross-origin-isolated ${origins.join(' ')}`,
-		);
+		let nextAllow = `${allow}${allow && !allow.endsWith(';') ? '; ' : allow ? ' ' : ''}cross-origin-isolated`;
+		for (let i = 0; i < origins.length; i++) nextAllow += ' ' + origins[i];
+		this.element.setAttribute('allow', nextAllow);
 	}
 	/** hosts waiting for the next report (go, reload) */
 	#awaitingReport = new Set<() => void>();

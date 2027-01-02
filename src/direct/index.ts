@@ -2454,7 +2454,9 @@ class DirectLoaderImpl implements DirectLoader {
 			) => {
 				const resolvedUrl = resolveMaybe(targetUrl, currentUrl) ?? targetUrl;
 				const method = init?.method || 'GET';
-				const headers: Record<string, string> = { ...(init?.headers ?? {}) };
+				const headers: Record<string, string> = init?.headers
+					? { ...init.headers }
+					: {};
 				if (!headers.accept && !headers.Accept) {
 					if (init?.kind === 'script') {
 						headers.accept = '*/*';
@@ -2481,7 +2483,9 @@ class DirectLoaderImpl implements DirectLoader {
 			) => {
 				const resolvedUrl = resolveMaybe(targetUrl, currentUrl) ?? targetUrl;
 				const method = init?.method || 'GET';
-				const headers: Record<string, string> = { ...(init?.headers ?? {}) };
+				const headers: Record<string, string> = init?.headers
+					? { ...init.headers }
+					: {};
 				const entry = await this.fetchRaw(resolvedUrl, {
 					method,
 					headers: Object.keys(headers).length > 0 ? headers : undefined,
