@@ -21,6 +21,7 @@ import type {
 import { RpcHelper } from '../transport/rpc';
 import type { TransportNote } from '../transport/transportLog';
 import type { CarrierInfo } from '../transport/wispWebTransport';
+import { fastCanonicalOrigin } from '../urlShape';
 import { isApartAgent, outOfReach, runApartAgent } from './apart';
 import { schemeOf } from './colorScheme';
 import type { HubTabs } from './extensions';
@@ -103,8 +104,10 @@ function embedderOrigin(): string | null {
 		const parent = ancestors[0];
 		return parent && parent !== 'null' ? parent : null;
 	}
+	const ref = document.referrer;
+	if (!ref || ref.indexOf(':') === -1) return null;
 	try {
-		const origin = new URL(document.referrer).origin;
+		const origin = fastCanonicalOrigin(ref) ?? new URL(ref).origin;
 		return origin === 'null' ? null : origin;
 	} catch (error) {
 		return null;
@@ -181,7 +184,8 @@ else if (window === window.parent) {
 				http3 &&
 				http3 !== true &&
 				http3.module &&
-				new URL(http3.module).origin !== location.origin
+				(fastCanonicalOrigin(http3.module) ?? new URL(http3.module).origin) !==
+					location.origin
 			)
 				throw new Error('The HTTP/3 module must live on the proxy origin');
 			return resolved;

@@ -21,6 +21,7 @@
 
 import { storeName } from '../profile';
 import { isQuotaExceededError, registerQuotaReclaimer } from '../storeDB';
+import { fastCanonicalOrigin } from '../urlShape';
 import { fieldList } from './fieldList';
 
 const STORE = 'stomp-http-cache';
@@ -1428,7 +1429,10 @@ export class HttpCache {
 				let kept: string;
 				try {
 					// (partitionedKey: the real URL is the last segment)
-					kept = new URL(decodeURIComponent(reqUrl.slice(start))).origin;
+					const raw = reqUrl.slice(start);
+					const decoded = raw.indexOf('%') === -1 ? raw : decodeURIComponent(raw);
+					if (decoded.indexOf(':') === -1) continue;
+					kept = fastCanonicalOrigin(decoded) ?? new URL(decoded).origin;
 				} catch (error) {
 					continue;
 				}

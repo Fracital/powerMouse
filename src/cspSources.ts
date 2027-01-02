@@ -95,6 +95,7 @@ function defaultPort(scheme: string): number | null {
 }
 
 function decodePath(text: string): string {
+	if (text.indexOf('%') === -1) return text;
 	try {
 		return decodeURIComponent(text);
 	} catch (error) {

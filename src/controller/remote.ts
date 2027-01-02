@@ -29,6 +29,7 @@ import type {
 	PasskeysInit,
 } from '../passkeys/types';
 import { checkProfile, releaseProfile, useProfile } from '../profile';
+import { fastCanonicalOrigin } from '../urlShape';
 import type { DnrCommand } from '../server/dnr';
 import type {
 	NavigateInfo,
@@ -446,7 +447,8 @@ export class RemoteController extends EventTarget {
 		this.#init = init;
 		// before the id is claimed: this page's kept id is the profile's
 		this.profile = useProfile(init.profile);
-		this.proxyOrigin = new URL(init.proxyOrigin).origin;
+		this.proxyOrigin =
+			fastCanonicalOrigin(init.proxyOrigin) ?? new URL(init.proxyOrigin).origin;
 		this.directory = init.directory ?? '/stomp/';
 		// kept on the host's origin, where no proxied page reads it, and
 		// handed to the controller frame as its id: that one never keeps any

@@ -7,6 +7,7 @@ import { SITE_FOCUS } from '../config';
 import { helperNames } from '../helperNames';
 import { EXTENSION_BUS_PREFIX } from '../transport/messages';
 import { RpcHelper } from '../transport/rpc';
+import { fastCanonicalOrigin } from '../urlShape';
 import { shareGeometry } from './geometry';
 import {
 	answerRun,
@@ -44,7 +45,7 @@ function allowedOrigins(): string[] {
 	const ref = document.referrer;
 	if (!ref || !ref.includes(':')) return [];
 	try {
-		return [new URL(ref).origin];
+		return [fastCanonicalOrigin(ref) ?? new URL(ref).origin];
 	} catch (error) {
 		return [];
 	}
@@ -53,7 +54,9 @@ function allowedOrigins(): string[] {
 let hostOrigin: string | null = null;
 if (document.referrer && document.referrer.includes(':')) {
 	try {
-		const embedder = new URL(document.referrer).origin;
+		const embedder =
+			fastCanonicalOrigin(document.referrer) ??
+			new URL(document.referrer).origin;
 		if (allowedOrigins().includes(embedder)) hostOrigin = embedder;
 	} catch (error) {
 		// no referrer: nobody may drive this frame
