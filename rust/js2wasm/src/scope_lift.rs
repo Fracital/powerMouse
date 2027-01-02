@@ -1528,12 +1528,6 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					.copied()
 				{
 					if self.ctx.scopes[f_scope].lifted {
-						let f_var = self.ctx.scopes[f_scope].var_name.clone();
-						let parent_expr = self
-							.active_lifted
-							.map(|i| self.ctx.scopes[i].var_name.as_str())
-							.unwrap_or("null")
-							.to_owned();
 						let init_text = if let Some(ForStatementInit::VariableDeclaration(decl)) =
 							&for_stmt.init
 						{
@@ -1566,16 +1560,21 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 									exprs.push(e);
 								}
 							}
+							let f_var = self.ctx.scopes[f_scope].var_name.as_str();
+							let parent_expr = self
+								.active_lifted
+								.map(|i| self.ctx.scopes[i].var_name.as_str())
+								.unwrap_or("null");
 							if exprs.is_empty() {
 								let mut s = String::with_capacity(
 									24 + f_var.len() + STOMP_SCOPE_TAG_KEY.len() + parent_expr.len(),
 								);
 								s.push_str("let ");
-								s.push_str(&f_var);
+								s.push_str(f_var);
 								s.push_str(" = { ");
 								s.push_str(STOMP_SCOPE_TAG_KEY);
 								s.push_str(": 1, $parent: ");
-								s.push_str(&parent_expr);
+								s.push_str(parent_expr);
 								s.push_str(" }");
 								s
 							} else {
@@ -1585,11 +1584,11 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 									48 + f_var.len() + parent_expr.len() + extra,
 								);
 								s.push_str("let ");
-								s.push_str(&f_var);
+								s.push_str(f_var);
 								s.push_str(" = { ");
 								s.push_str(STOMP_SCOPE_TAG_KEY);
 								s.push_str(": 1, $parent: ");
-								s.push_str(&parent_expr);
+								s.push_str(parent_expr);
 								s.push_str(" }, __for_init_");
 								push_usize_dec(&mut s, f_scope);
 								s.push_str(" = (");
@@ -1603,15 +1602,20 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 								s
 							}
 						} else {
+							let f_var = self.ctx.scopes[f_scope].var_name.as_str();
+							let parent_expr = self
+								.active_lifted
+								.map(|i| self.ctx.scopes[i].var_name.as_str())
+								.unwrap_or("null");
 							let mut s = String::with_capacity(
 								24 + f_var.len() + STOMP_SCOPE_TAG_KEY.len() + parent_expr.len(),
 							);
 							s.push_str("let ");
-							s.push_str(&f_var);
+							s.push_str(f_var);
 							s.push_str(" = { ");
 							s.push_str(STOMP_SCOPE_TAG_KEY);
 							s.push_str(": 1, $parent: ");
-							s.push_str(&parent_expr);
+							s.push_str(parent_expr);
 							s.push_str(" }");
 							s
 						};
@@ -1623,17 +1627,22 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 									.rewrite_expr_slice(t, f_scope, Some(f_scope))
 							})
 							.unwrap_or_default();
+						let f_var = self.ctx.scopes[f_scope].var_name.as_str();
+						let parent_expr = self
+							.active_lifted
+							.map(|i| self.ctx.scopes[i].var_name.as_str())
+							.unwrap_or("null");
 						let bindings = &self.ctx.scopes[f_scope].ordered_bindings;
 						let clone_expr = if bindings.is_empty() {
 							let mut s = String::with_capacity(
 								22 + f_var.len() + STOMP_SCOPE_TAG_KEY.len() + parent_expr.len(),
 							);
 							s.push('(');
-							s.push_str(&f_var);
+							s.push_str(f_var);
 							s.push_str(" = { ");
 							s.push_str(STOMP_SCOPE_TAG_KEY);
 							s.push_str(": 1, $parent: ");
-							s.push_str(&parent_expr);
+							s.push_str(parent_expr);
 							s.push_str(" })");
 							s
 						} else {
@@ -1643,16 +1652,16 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 								36 + f_var.len() + parent_expr.len() + extra,
 							);
 							s.push('(');
-							s.push_str(&f_var);
+							s.push_str(f_var);
 							s.push_str(" = { ");
 							s.push_str(STOMP_SCOPE_TAG_KEY);
 							s.push_str(": 1, $parent: ");
-							s.push_str(&parent_expr);
+							s.push_str(parent_expr);
 							for b in bindings {
 								s.push_str(", ");
 								s.push_str(b);
 								s.push_str(": ");
-								s.push_str(&f_var);
+								s.push_str(f_var);
 								s.push('.');
 								s.push_str(b);
 							}
@@ -1940,12 +1949,6 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 			.copied()
 		{
 			if self.ctx.scopes[b_scope].lifted {
-				let b_var = self.ctx.scopes[b_scope].var_name.clone();
-				let parent_expr = self
-					.active_lifted
-					.map(|i| self.ctx.scopes[i].var_name.as_str())
-					.unwrap_or("null")
-					.to_owned();
 				let inner_start = (block.span.start as usize).saturating_add(1);
 				let inner_end = (block.span.end as usize).saturating_sub(1);
 				let (hoisted_decls, inner_text) = self.ctx.rewrite_block_inner(
@@ -1955,13 +1958,18 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					b_scope,
 					Some(b_scope),
 				);
+				let b_var = self.ctx.scopes[b_scope].var_name.as_str();
+				let parent_expr = self
+					.active_lifted
+					.map(|i| self.ctx.scopes[i].var_name.as_str())
+					.unwrap_or("null");
 				let mut text = String::with_capacity(inner_text.len() + 64);
 				text.push_str("{\nconst ");
-				text.push_str(&b_var);
+				text.push_str(b_var);
 				text.push_str(" = { ");
 				text.push_str(STOMP_SCOPE_TAG_KEY);
 				text.push_str(": 1, $parent: ");
-				text.push_str(&parent_expr);
+				text.push_str(parent_expr);
 				text.push_str(" };\n");
 				for decl in &hoisted_decls {
 					text.push_str(decl);
@@ -2106,11 +2114,6 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 			self.active_lifted = active;
 			if lifted {
 				if let Some(body) = &func.body {
-					let f_var = self.ctx.scopes[f_scope].var_name.clone();
-					let parent_expr = saved_act
-						.map(|i| self.ctx.scopes[i].var_name.as_str())
-						.unwrap_or("null")
-						.to_owned();
 					let mut param_names = Vec::new();
 					collect_formal_params_names(&func.params, &mut param_names);
 					let inner_start = (body.span.start as usize).saturating_add(1);
@@ -2122,13 +2125,17 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						f_scope,
 						Some(f_scope),
 					);
+					let f_var = self.ctx.scopes[f_scope].var_name.as_str();
+					let parent_expr = saved_act
+						.map(|i| self.ctx.scopes[i].var_name.as_str())
+						.unwrap_or("null");
 					let mut text = String::with_capacity(inner_text.len() + param_names.len() * 8 + 64);
 					text.push_str("{\nconst ");
-					text.push_str(&f_var);
+					text.push_str(f_var);
 					text.push_str(" = { ");
 					text.push_str(STOMP_SCOPE_TAG_KEY);
 					text.push_str(": 1, $parent: ");
-					text.push_str(&parent_expr);
+					text.push_str(parent_expr);
 					for name in &param_names {
 						text.push_str(", ");
 						text.push_str(name);

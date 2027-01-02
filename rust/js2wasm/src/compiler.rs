@@ -1256,6 +1256,21 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	}
 
 	pub(crate) fn add_type(&mut self, params: &[u8], results: &[u8]) -> u32 {
+		if self.types.len() <= 32 {
+			for (i, t) in self.types.iter().enumerate() {
+				if t.params.as_slice() == params && t.results.as_slice() == results {
+					return i as u32;
+				}
+			}
+			let sig = FuncTypeSig {
+				params: params.to_vec(),
+				results: results.to_vec(),
+			};
+			let idx = self.types.len() as u32;
+			self.types.push(sig.clone());
+			self.type_map.insert(sig, idx);
+			return idx;
+		}
 		let sig = FuncTypeSig {
 			params: params.to_vec(),
 			results: results.to_vec(),

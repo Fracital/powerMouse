@@ -698,7 +698,7 @@ impl ScoperState {
         &mut self,
         list: &[CssRule<'_>],
         inherited_root_rem_inline: bool,
-        inherited_root_selectors: Option<&[String]>,
+        inherited_root_selectors: Option<&[&str]>,
         mut inherited_root_rem_decls: Option<&mut Vec<String>>,
     ) -> bool {
         let mut emitted_any = false;
@@ -726,13 +726,10 @@ impl ScoperState {
                             &self.body_type_sel,
                         )
                     };
-                    let (all_root, root_selectors): (bool, Vec<String>) =
+                    let (all_root, root_selectors): (bool, Vec<&str>) =
                         if self.scope_rem_units && !self.shadow_root_mode {
                             let c = classify_root_selectors(&scoped_selector, &self.html_sel);
-                            (
-                                c.all_root,
-                                c.root_selectors.into_iter().map(|s| s.to_string()).collect(),
-                            )
+                            (c.all_root, c.root_selectors)
                         } else {
                             (false, Vec::new())
                         };
