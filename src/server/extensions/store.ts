@@ -10,6 +10,7 @@ import { extensionURL } from '../../extensions/origin';
 import type { Manifest } from '../../extensions/types';
 import { storeName } from '../../profile';
 import { openStoreDB } from '../../storeDB';
+
 const HAS_OWN = Object.prototype.hasOwnProperty;
 
 export const EXTENSIONS_DATABASE = 'extension-store';
@@ -97,7 +98,7 @@ export function mimeOf(path: string): string {
 	if (dot <= slash || dot === path.length - 1)
 		return 'application/octet-stream';
 	const ext = path.slice(dot + 1);
-	return TYPES[ext.toLowerCase()] ?? 'application/octet-stream';
+	return TYPES[ext] ?? TYPES[ext.toLowerCase()] ?? 'application/octet-stream';
 }
 
 let database: Promise<IDBPDatabase> | null = null;

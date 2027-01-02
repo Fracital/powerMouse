@@ -8,38 +8,16 @@
 
 import { decodeManifestPayload, PB_FLAG } from '../edgeBundleWire';
 import { suggestUrlTypo } from '../omnibox/typoSuggest';
-import { fastHttpStripHash } from '../urlShape';
 import {
 	decodeReadyStatePayload,
 	verifyReadyBundle,
 	type ReadyStatePayload,
 } from '../readyStateWire';
-import { fastCanonicalOrigin } from '../urlShape';
-
-const FONT_EXT_RE = /\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i;
-const GSTATIC_FONT_RE = /^https?:\/\/fonts\.gstatic\.com\//i;
-
-function isFontAsset(mime: string, href: string): boolean {
-	if (
-		mime.length >= 5 &&
-		(mime.charCodeAt(0) | 32) === 102 &&
-		(mime.charCodeAt(1) | 32) === 111 &&
-		(mime.charCodeAt(2) | 32) === 110 &&
-		(mime.charCodeAt(3) | 32) === 116 &&
-		mime.charCodeAt(4) === 47
-	) {
-		return true;
-	}
-	if (FONT_EXT_RE.test(href)) return true;
-	if (
-		href.length >= 26 &&
-		((href.charCodeAt(7) | 32) === 102 || (href.charCodeAt(8) | 32) === 102) &&
-		GSTATIC_FONT_RE.test(href)
-	) {
-		return true;
-	}
-	return false;
-}
+import {
+	fastCanonicalOrigin,
+	fastHttpStripHash,
+	fastPathnameOf,
+} from '../urlShape';
 import {
 	buildBrowserIdentityHeaders,
 	ClientCacheManifest,
@@ -119,6 +97,31 @@ import {
 	type AdoptWsHandoffResult,
 	type OpenTcpStreamFn,
 } from './wsHandoff';
+
+const FONT_EXT_RE = /\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i;
+const GSTATIC_FONT_RE = /^https?:\/\/fonts\.gstatic\.com\//i;
+
+function isFontAsset(mime: string, href: string): boolean {
+	if (
+		mime.length >= 5 &&
+		(mime.charCodeAt(0) | 32) === 102 &&
+		(mime.charCodeAt(1) | 32) === 111 &&
+		(mime.charCodeAt(2) | 32) === 110 &&
+		(mime.charCodeAt(3) | 32) === 116 &&
+		mime.charCodeAt(4) === 47
+	) {
+		return true;
+	}
+	if (FONT_EXT_RE.test(href)) return true;
+	if (
+		href.length >= 26 &&
+		((href.charCodeAt(7) | 32) === 102 || (href.charCodeAt(8) | 32) === 102) &&
+		GSTATIC_FONT_RE.test(href)
+	) {
+		return true;
+	}
+	return false;
+}
 
 const EMPTY_BYTES = new Uint8Array(0);
 
@@ -437,9 +440,7 @@ export interface ShadowFrameOptions {
 	/** Called when the active page URL changes (navigation or History API). */
 	onUrlChange?: (url: string, meta?: { replace?: boolean }) => void;
 	/** Optional adblock lookup returning cosmetic CSS selectors and pre-page scriptlets. */
-	getAdblockPage?: (
-		url: string,
-	) => Promise<{
+	getAdblockPage?: (url: string) => Promise<{
 		hide?: string[];
 		procedural?: string[];
 		script?: string;
@@ -1299,7 +1300,9 @@ function readContainerExplicitColorScheme(
 			while (at !== -1) {
 				const b = at === 0 ? 32 : raw.charCodeAt(at - 1);
 				const beforeOk =
-					b === 32 || (b >= 9 && b <= 13) || (b > 127 && csWsRe.test(raw[at - 1]));
+					b === 32 ||
+					(b >= 9 && b <= 13) ||
+					(b > 127 && csWsRe.test(raw[at - 1]));
 				const end = at + tlen;
 				const a = end === raw.length ? 32 : raw.charCodeAt(end);
 				const afterOk =
@@ -1742,9 +1745,7 @@ export class ShadowFrame {
 		url: string,
 		meta?: { replace?: boolean },
 	) => void;
-	private readonly getAdblockPage?: (
-		url: string,
-	) => Promise<{
+	private readonly getAdblockPage?: (url: string) => Promise<{
 		hide?: string[];
 		procedural?: string[];
 		script?: string;
@@ -3024,7 +3025,8 @@ export class ShadowFrame {
 		if (initialLocalStorage)
 			remoteMsg.initialLocalStorage = initialLocalStorage;
 		remoteMsg.adblockEnabled = this.lastAdblockEnabled;
-		if (this.lastAdblockScript) remoteMsg.adblockScript = this.lastAdblockScript;
+		if (this.lastAdblockScript)
+			remoteMsg.adblockScript = this.lastAdblockScript;
 		this.sendToWorker(WIRE_OP.CUSTOM, remoteMsg);
 
 		const endMs =
@@ -6118,7 +6120,9 @@ export class ShadowFrame {
 											dest: 'image',
 											mode: 'no-cors',
 										}
-									: { signal: linked.controller.signal }) as Parameters<WorkerBinaryFetchFn>[1],
+									: {
+											signal: linked.controller.signal,
+										}) as Parameters<WorkerBinaryFetchFn>[1],
 							);
 							const cleanupInflight = (): void => {
 								if (this.inflightBinaryGets.get(targetHref) === started) {
@@ -7574,13 +7578,20 @@ export class ShadowFrame {
 						!isJavascriptUrl(nextUrl) &&
 						nextUrl !== this.urlValue
 					) {
+						const prevFastPath = fastPathnameOf(this.urlValue);
+						const nextFastPath =
+							prevFastPath !== null ? fastPathnameOf(nextUrl) : null;
 						let pathnameChanged: boolean;
-						try {
-							const prevParsed = new URL(this.urlValue);
-							const nextParsed = new URL(nextUrl, this.urlValue);
-							pathnameChanged = prevParsed.pathname !== nextParsed.pathname;
-						} catch {
-							pathnameChanged = true;
+						if (prevFastPath !== null && nextFastPath !== null) {
+							pathnameChanged = prevFastPath !== nextFastPath;
+						} else {
+							try {
+								const prevParsed = new URL(this.urlValue);
+								const nextParsed = new URL(nextUrl, this.urlValue);
+								pathnameChanged = prevParsed.pathname !== nextParsed.pathname;
+							} catch {
+								pathnameChanged = true;
+							}
 						}
 						this.urlValue = nextUrl;
 						this.originValue = originOf(nextUrl);
@@ -8712,7 +8723,10 @@ export class ShadowFrame {
 			if (!blank) return false;
 		}
 		const trimmed = src.trim();
-		if (!trimmed) return true;
+		const tLen = trimmed.length;
+		if (!tLen) return true;
+		if (tLen !== 11 && tLen !== 12) return false;
+		if (trimmed === 'about:blank' || trimmed === 'about:srcdoc') return true;
 		const lower = trimmed.toLowerCase();
 		return lower === 'about:blank' || lower === 'about:srcdoc';
 	}
@@ -8733,10 +8747,7 @@ export class ShadowFrame {
 		}
 		const childTabId = `${this.tabId}:child:${nodeId}`;
 		let resolvedSrc = src.trim();
-		if (
-			resolvedSrc &&
-			!hasKnownNavScheme(resolvedSrc)
-		) {
+		if (resolvedSrc && !hasKnownNavScheme(resolvedSrc)) {
 			try {
 				resolvedSrc = new URL(resolvedSrc, this.urlValue).href;
 			} catch {
@@ -9844,10 +9855,7 @@ export class ShadowFrame {
 			return;
 		}
 		let trimmed = src.trim();
-		if (
-			trimmed &&
-			!hasKnownNavScheme(trimmed)
-		) {
+		if (trimmed && !hasKnownNavScheme(trimmed)) {
 			try {
 				trimmed = new URL(trimmed, this.urlValue).href;
 			} catch {
