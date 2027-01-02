@@ -147,49 +147,124 @@ const RAW_CLOSE_NOFRAMES = /<\/noframes(?=[\s/>])/gi;
 const RAW_CLOSE_NOSCRIPT = /<\/noscript(?=[\s/>])/gi;
 const RAW_CLOSE_PLAINTEXT = /<\/plaintext(?=[\s/>])/gi;
 
-function rawCloseOfLower(key: string): RegExp | undefined {
-	switch (key) {
-		case 'script':
-			return RAW_CLOSE_SCRIPT;
-		case 'style':
-			return RAW_CLOSE_STYLE;
-		case 'textarea':
-			return RAW_CLOSE_TEXTAREA;
-		case 'title':
-			return RAW_CLOSE_TITLE;
-		case 'xmp':
-			return RAW_CLOSE_XMP;
-		case 'iframe':
-			return RAW_CLOSE_IFRAME;
-		case 'noembed':
-			return RAW_CLOSE_NOEMBED;
-		case 'noframes':
-			return RAW_CLOSE_NOFRAMES;
-		case 'noscript':
-			return RAW_CLOSE_NOSCRIPT;
-		case 'plaintext':
-			return RAW_CLOSE_PLAINTEXT;
+function rawCloseOf(tag: string): RegExp | undefined {
+	switch (tag.length) {
+		case 3:
+			if (
+				(tag.charCodeAt(0) | 32) === 120 &&
+				(tag.charCodeAt(1) | 32) === 109 &&
+				(tag.charCodeAt(2) | 32) === 112
+			)
+				return RAW_CLOSE_XMP;
+			return undefined;
+		case 5: {
+			const c0 = tag.charCodeAt(0) | 32;
+			if (
+				c0 === 115 &&
+				(tag.charCodeAt(1) | 32) === 116 &&
+				(tag.charCodeAt(2) | 32) === 121 &&
+				(tag.charCodeAt(3) | 32) === 108 &&
+				(tag.charCodeAt(4) | 32) === 101
+			)
+				return RAW_CLOSE_STYLE;
+			if (
+				c0 === 116 &&
+				(tag.charCodeAt(1) | 32) === 105 &&
+				(tag.charCodeAt(2) | 32) === 116 &&
+				(tag.charCodeAt(3) | 32) === 108 &&
+				(tag.charCodeAt(4) | 32) === 101
+			)
+				return RAW_CLOSE_TITLE;
+			return undefined;
+		}
+		case 6: {
+			const c0 = tag.charCodeAt(0) | 32;
+			if (
+				c0 === 115 &&
+				(tag.charCodeAt(1) | 32) === 99 &&
+				(tag.charCodeAt(2) | 32) === 114 &&
+				(tag.charCodeAt(3) | 32) === 105 &&
+				(tag.charCodeAt(4) | 32) === 112 &&
+				(tag.charCodeAt(5) | 32) === 116
+			)
+				return RAW_CLOSE_SCRIPT;
+			if (
+				c0 === 105 &&
+				(tag.charCodeAt(1) | 32) === 102 &&
+				(tag.charCodeAt(2) | 32) === 114 &&
+				(tag.charCodeAt(3) | 32) === 97 &&
+				(tag.charCodeAt(4) | 32) === 109 &&
+				(tag.charCodeAt(5) | 32) === 101
+			)
+				return RAW_CLOSE_IFRAME;
+			return undefined;
+		}
+		case 7:
+			if (
+				(tag.charCodeAt(0) | 32) === 110 &&
+				(tag.charCodeAt(1) | 32) === 111 &&
+				(tag.charCodeAt(2) | 32) === 101 &&
+				(tag.charCodeAt(3) | 32) === 109 &&
+				(tag.charCodeAt(4) | 32) === 98 &&
+				(tag.charCodeAt(5) | 32) === 101 &&
+				(tag.charCodeAt(6) | 32) === 100
+			)
+				return RAW_CLOSE_NOEMBED;
+			return undefined;
+		case 8: {
+			const c0 = tag.charCodeAt(0) | 32;
+			if (
+				c0 === 116 &&
+				(tag.charCodeAt(1) | 32) === 101 &&
+				(tag.charCodeAt(2) | 32) === 120 &&
+				(tag.charCodeAt(3) | 32) === 116 &&
+				(tag.charCodeAt(4) | 32) === 97 &&
+				(tag.charCodeAt(5) | 32) === 114 &&
+				(tag.charCodeAt(6) | 32) === 101 &&
+				(tag.charCodeAt(7) | 32) === 97
+			)
+				return RAW_CLOSE_TEXTAREA;
+			if (
+				c0 === 110 &&
+				(tag.charCodeAt(1) | 32) === 111 &&
+				(tag.charCodeAt(2) | 32) === 115 &&
+				(tag.charCodeAt(3) | 32) === 99 &&
+				(tag.charCodeAt(4) | 32) === 114 &&
+				(tag.charCodeAt(5) | 32) === 105 &&
+				(tag.charCodeAt(6) | 32) === 112 &&
+				(tag.charCodeAt(7) | 32) === 116
+			)
+				return RAW_CLOSE_NOSCRIPT;
+			if (
+				c0 === 110 &&
+				(tag.charCodeAt(1) | 32) === 111 &&
+				(tag.charCodeAt(2) | 32) === 102 &&
+				(tag.charCodeAt(3) | 32) === 114 &&
+				(tag.charCodeAt(4) | 32) === 97 &&
+				(tag.charCodeAt(5) | 32) === 109 &&
+				(tag.charCodeAt(6) | 32) === 101 &&
+				(tag.charCodeAt(7) | 32) === 115
+			)
+				return RAW_CLOSE_NOFRAMES;
+			return undefined;
+		}
+		case 9:
+			if (
+				(tag.charCodeAt(0) | 32) === 112 &&
+				(tag.charCodeAt(1) | 32) === 108 &&
+				(tag.charCodeAt(2) | 32) === 97 &&
+				(tag.charCodeAt(3) | 32) === 105 &&
+				(tag.charCodeAt(4) | 32) === 110 &&
+				(tag.charCodeAt(5) | 32) === 116 &&
+				(tag.charCodeAt(6) | 32) === 101 &&
+				(tag.charCodeAt(7) | 32) === 120 &&
+				(tag.charCodeAt(8) | 32) === 116
+			)
+				return RAW_CLOSE_PLAINTEXT;
+			return undefined;
 		default:
 			return undefined;
 	}
-}
-
-function rawCloseOf(tag: string): RegExp | undefined {
-	const len = tag.length;
-	if (len < 3 || len > 9) return undefined;
-	const c0 = tag.charCodeAt(0) | 32;
-	// s(115), t(116), x(120), i(105), n(110), p(112)
-	if (
-		c0 !== 115 &&
-		c0 !== 116 &&
-		c0 !== 120 &&
-		c0 !== 105 &&
-		c0 !== 110 &&
-		c0 !== 112
-	) {
-		return undefined;
-	}
-	return rawCloseOfLower(tag) ?? rawCloseOfLower(tag.toLowerCase());
 }
 /** an attribute and its value, quoted or not */
 const ATTRIBUTE = /[\s/]([^\s"'>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
