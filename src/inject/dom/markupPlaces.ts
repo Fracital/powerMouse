@@ -136,18 +136,61 @@ export function codePlace(
 const TAGS =
 	/<!--(?:>|->|[\s\S]*?(?:--!?>|$))|<([a-zA-Z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
 /** the closing tag of each element whose text holds no tags */
-const RAW_CLOSE: Record<string, RegExp> = {
-	script: /<\/script(?=[\s/>])/gi,
-	style: /<\/style(?=[\s/>])/gi,
-	textarea: /<\/textarea(?=[\s/>])/gi,
-	title: /<\/title(?=[\s/>])/gi,
-	xmp: /<\/xmp(?=[\s/>])/gi,
-	iframe: /<\/iframe(?=[\s/>])/gi,
-	noembed: /<\/noembed(?=[\s/>])/gi,
-	noframes: /<\/noframes(?=[\s/>])/gi,
-	noscript: /<\/noscript(?=[\s/>])/gi,
-	plaintext: /<\/plaintext(?=[\s/>])/gi,
-};
+const RAW_CLOSE_SCRIPT = /<\/script(?=[\s/>])/gi;
+const RAW_CLOSE_STYLE = /<\/style(?=[\s/>])/gi;
+const RAW_CLOSE_TEXTAREA = /<\/textarea(?=[\s/>])/gi;
+const RAW_CLOSE_TITLE = /<\/title(?=[\s/>])/gi;
+const RAW_CLOSE_XMP = /<\/xmp(?=[\s/>])/gi;
+const RAW_CLOSE_IFRAME = /<\/iframe(?=[\s/>])/gi;
+const RAW_CLOSE_NOEMBED = /<\/noembed(?=[\s/>])/gi;
+const RAW_CLOSE_NOFRAMES = /<\/noframes(?=[\s/>])/gi;
+const RAW_CLOSE_NOSCRIPT = /<\/noscript(?=[\s/>])/gi;
+const RAW_CLOSE_PLAINTEXT = /<\/plaintext(?=[\s/>])/gi;
+
+function rawCloseOfLower(key: string): RegExp | undefined {
+	switch (key) {
+		case 'script':
+			return RAW_CLOSE_SCRIPT;
+		case 'style':
+			return RAW_CLOSE_STYLE;
+		case 'textarea':
+			return RAW_CLOSE_TEXTAREA;
+		case 'title':
+			return RAW_CLOSE_TITLE;
+		case 'xmp':
+			return RAW_CLOSE_XMP;
+		case 'iframe':
+			return RAW_CLOSE_IFRAME;
+		case 'noembed':
+			return RAW_CLOSE_NOEMBED;
+		case 'noframes':
+			return RAW_CLOSE_NOFRAMES;
+		case 'noscript':
+			return RAW_CLOSE_NOSCRIPT;
+		case 'plaintext':
+			return RAW_CLOSE_PLAINTEXT;
+		default:
+			return undefined;
+	}
+}
+
+function rawCloseOf(tag: string): RegExp | undefined {
+	const len = tag.length;
+	if (len < 3 || len > 9) return undefined;
+	const c0 = tag.charCodeAt(0) | 32;
+	// s(115), t(116), x(120), i(105), n(110), p(112)
+	if (
+		c0 !== 115 &&
+		c0 !== 116 &&
+		c0 !== 120 &&
+		c0 !== 105 &&
+		c0 !== 110 &&
+		c0 !== 112
+	) {
+		return undefined;
+	}
+	return rawCloseOfLower(tag) ?? rawCloseOfLower(tag.toLowerCase());
+}
 /** an attribute and its value, quoted or not */
 const ATTRIBUTE = /[\s/]([^\s"'>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
 /** the character references a handler is likely written with */
@@ -180,19 +223,24 @@ export function handlerPlace(
 	for (let tag; (tag = TAGS.exec(markup));) {
 		if (!tag[1]) continue;
 		const end = TAGS.lastIndex;
-		const rawKey = tag[1].toLowerCase();
-		if (Object.hasOwn(RAW_CLOSE, rawKey)) {
-			const close = RAW_CLOSE[rawKey]!;
+		const close = rawCloseOf(tag[1]);
+		if (close) {
 			close.lastIndex = end;
 			TAGS.lastIndex = close.test(markup) ? close.lastIndex : markup.length;
 		}
 		if (!tag[2]) continue;
-		for (const [, attribute, double, single, bare] of tag[2].matchAll(
-			ATTRIBUTE,
-		)) {
-			if (attribute!.toLowerCase() !== targetName) continue;
+		ATTRIBUTE.lastIndex = 0;
+		for (let attr; (attr = ATTRIBUTE.exec(tag[2])); ) {
+			const attribute = attr[1]!;
+			if (
+				attribute !== targetName &&
+				(attribute.length !== targetName.length ||
+					attribute.toLowerCase() !== targetName)
+			) {
+				continue;
+			}
 			// (the first of a name is the element's)
-			let value = double ?? single ?? bare!;
+			let value = attr[2] ?? attr[3] ?? attr[4]!;
 			value = normalizeCR(value);
 			if (value.includes('&')) {
 				value = value.replace(REFERENCE, (whole, decimal, hex, named) =>

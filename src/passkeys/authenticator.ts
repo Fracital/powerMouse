@@ -77,7 +77,7 @@ const ALGORITHMS: Record<
 let ed25519: Promise<boolean> | null = null;
 function makes(algorithm: number): Promise<boolean> {
 	if (algorithm !== EDDSA)
-		return Promise.resolve(Object.hasOwn(ALGORITHMS, algorithm));
+		return Promise.resolve(algorithm === ES256 || algorithm === RS256);
 	ed25519 ??= crypto.subtle
 		.generateKey(ALGORITHMS[EDDSA], false, ['sign'])
 		.then(

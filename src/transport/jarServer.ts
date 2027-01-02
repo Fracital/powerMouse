@@ -109,12 +109,20 @@ function keptDatabase(name: string, storeName: string): Promise<IDBDatabase> {
 }
 
 /** the stores kept besides the jar, by store, and their databases */
-const KEPT: Record<string, string> = {
-	[PERMISSIONS_STORE]: PERMISSIONS_DATABASE,
-	[DEVICE_GRANTS_STORE]: DEVICE_GRANTS_DATABASE,
-	[PASSKEYS_STORE]: PASSKEYS_DATABASE,
-	[HSTS_STORE]: HSTS_DATABASE,
-};
+function keptDatabaseOf(store: string): string | undefined {
+	switch (store) {
+		case PERMISSIONS_STORE:
+			return PERMISSIONS_DATABASE;
+		case DEVICE_GRANTS_STORE:
+			return DEVICE_GRANTS_DATABASE;
+		case PASSKEYS_STORE:
+			return PASSKEYS_DATABASE;
+		case HSTS_STORE:
+			return HSTS_DATABASE;
+		default:
+			return undefined;
+	}
+}
 
 function settled<T>(request: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
@@ -179,15 +187,16 @@ function runJarOp(
 
 async function answer(call: JarCall): Promise<unknown> {
 	const rawStore = String(call.args[0]);
-	const kept = Object.hasOwn(KEPT, rawStore);
+	const keptDb = keptDatabaseOf(rawStore);
+	const kept = keptDb !== undefined;
 	const name = kept ? rawStore : JAR_STORE;
-	const db = await (kept ? keptDatabase(KEPT[name], name) : database());
+	const db = await (kept ? keptDatabase(keptDb, name) : database());
 	try {
 		return await runJarOp(db, kept, name, call);
 	} catch (error) {
 		if (!isClosingError(error)) throw error;
 		if (kept) {
-			keptOpen.delete(KEPT[name]);
+			keptOpen.delete(keptDb);
 		} else {
 			opened = undefined;
 		}
@@ -196,7 +205,7 @@ async function answer(call: JarCall): Promise<unknown> {
 		} catch {
 			// Ignore close errors on already-closing connections.
 		}
-		const fresh = await (kept ? keptDatabase(KEPT[name], name) : database());
+		const fresh = await (kept ? keptDatabase(keptDb, name) : database());
 		return await runJarOp(fresh, kept, name, call);
 	}
 }
@@ -209,7 +218,7 @@ let writes: BroadcastChannel | null | undefined;
  */
 function wrote({ op, args }: JarCall) {
 	if (op !== 'put' && op !== 'delete' && op !== 'clear') return;
-	if (Object.hasOwn(KEPT, String(args[0]))) return;
+	if (keptDatabaseOf(String(args[0])) !== undefined) return;
 	if (typeof BroadcastChannel === 'undefined') return;
 	try {
 		writes ??= new BroadcastChannel(profileName(JAR_WRITES));
