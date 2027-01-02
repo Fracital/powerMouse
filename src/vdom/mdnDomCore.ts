@@ -2370,6 +2370,8 @@ export type DOMParserSupportedType =
 	| 'application/xhtml+xml'
 	| 'image/svg+xml';
 
+const STANDARDS_DOCTYPE_RE = /^<!doctype\s+html(?:\s|>)/i;
+
 function hasStandardsDoctype(html: string): boolean {
 	let i = 0;
 	const len = html.length;
@@ -2387,7 +2389,14 @@ function hasStandardsDoctype(html: string): boolean {
 		}
 		break;
 	}
-	return /^<!doctype\s+html(?:\s|>)/i.test(html.slice(i, i + 20));
+	if (
+		i + 15 > html.length ||
+		html.charCodeAt(i) !== 60 ||
+		html.charCodeAt(i + 1) !== 33
+	) {
+		return false;
+	}
+	return STANDARDS_DOCTYPE_RE.test(html.slice(i, i + 20));
 }
 
 export class VirtualDOMParser {

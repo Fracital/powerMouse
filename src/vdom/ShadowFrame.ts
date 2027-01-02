@@ -5810,7 +5810,10 @@ export class ShadowFrame {
 			const blobUrl = URL.createObjectURL(blob);
 			this.setActiveBlobUrl(targetHref, blobUrl);
 			if (
-				/^font\//i.test(mime) ||
+				mime.startsWith('font/') ||
+				(mime.length >= 5 &&
+					(mime.charCodeAt(0) | 32) === 102 &&
+					/^font\//i.test(mime)) ||
 				/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
 				/^https?:\/\/fonts\.gstatic\.com\//i.test(targetHref)
 			) {
@@ -6006,7 +6009,10 @@ export class ShadowFrame {
 								);
 								this.setActiveBlobUrl(targetHref, blobUrl);
 								if (
-									/^font\//i.test(contentType) ||
+									contentType.startsWith('font/') ||
+									(contentType.length >= 5 &&
+										(contentType.charCodeAt(0) | 32) === 102 &&
+										/^font\//i.test(contentType)) ||
 									/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
 									/^https?:\/\/fonts\.gstatic\.com\//i.test(targetHref)
 								) {

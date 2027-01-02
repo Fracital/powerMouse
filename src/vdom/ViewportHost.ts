@@ -1101,18 +1101,23 @@ const SAFE_ATTRS = new Set([
 	'data-vdom-defined',
 ]);
 
-const SINGLE_URL_ATTRS = new Set([
-	'href',
-	'xlink:href',
-	'src',
-	'action',
-	'formaction',
-	'poster',
-	'data',
-	'background',
-	'cite',
-	'manifest',
-]);
+function isSingleUrlAttr(attr: string): boolean {
+	switch (attr) {
+		case 'href':
+		case 'xlink:href':
+		case 'src':
+		case 'action':
+		case 'formaction':
+		case 'poster':
+		case 'data':
+		case 'background':
+		case 'cite':
+		case 'manifest':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const SAFE_DATA_IMAGE_RE =
 	/^data:image\/(?:(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;[^,]*)?;base64,|svg\+xml(?:;[a-z0-9.+_-]+(?:=[^;,]+)?)*(?:;base64)?,)/i;
@@ -1777,25 +1782,30 @@ export function bridgeDocumentToRing(
 }
 
 const MAX_NODE_ARRAY_LENGTH = 16384;
-const SVG_CSS_VAR_ATTRS = new Set([
-	'fill',
-	'stroke',
-	'stop-color',
-	'flood-color',
-	'lighting-color',
-	'color',
-	'stroke-width',
-	'stroke-dasharray',
-	'stroke-dashoffset',
-	'stroke-opacity',
-	'fill-opacity',
-	'stop-opacity',
-	'flood-opacity',
-	'opacity',
-	'font-size',
-	'font-family',
-	'transform-origin',
-]);
+function isSvgCssVarAttr(attr: string): boolean {
+	switch (attr) {
+		case 'fill':
+		case 'stroke':
+		case 'stop-color':
+		case 'flood-color':
+		case 'lighting-color':
+		case 'color':
+		case 'stroke-width':
+		case 'stroke-dasharray':
+		case 'stroke-dashoffset':
+		case 'stroke-opacity':
+		case 'fill-opacity':
+		case 'stop-opacity':
+		case 'flood-opacity':
+		case 'opacity':
+		case 'font-size':
+		case 'font-family':
+		case 'transform-origin':
+			return true;
+		default:
+			return false;
+	}
+}
 const MAX_RESOLVED_BLOB_URLS = 512;
 const MAX_EAGER_LAYOUT_READS_WITH_SAB = 64;
 const MAX_EAGER_LAYOUT_READS_NO_SAB = 512;
@@ -7471,7 +7481,7 @@ export class ViewportHost {
 						const safeOutValue =
 						this.namespaceCustomProps &&
 						this.svgNodeIds.has(cmd.nodeId) &&
-						SVG_CSS_VAR_ATTRS.has(attrLower) &&
+						isSvgCssVarAttr(attrLower) &&
 						cmd.value.indexOf('--') >= 0 &&
 						cmd.value.indexOf('(') >= 0
 							? namespaceCustomPropertiesInValue(cmd.value, this.cssPrefix)
@@ -7501,7 +7511,7 @@ export class ViewportHost {
 					const safeOutValue =
 						this.namespaceCustomProps &&
 						this.svgNodeIds.has(cmd.nodeId) &&
-						SVG_CSS_VAR_ATTRS.has(attrLower) &&
+						isSvgCssVarAttr(attrLower) &&
 						cmd.value.indexOf('--') >= 0 &&
 						cmd.value.indexOf('(') >= 0
 							? namespaceCustomPropertiesInValue(cmd.value, this.cssPrefix)
@@ -7539,7 +7549,7 @@ export class ViewportHost {
 					attrLower === 'data' ||
 					isSvgHref ||
 					(isInertNode && (attrLower === 'href' || attrLower === 'xlink:href'));
-				if (SINGLE_URL_ATTRS.has(attrLower)) {
+				if (isSingleUrlAttr(attrLower)) {
 					if (!isSafeUrlAttrValue(outValue)) return;
 					if (
 						isFetchedMediaAttr &&
@@ -7855,7 +7865,7 @@ export class ViewportHost {
 				if (
 					this.namespaceCustomProps &&
 					this.svgNodeIds.has(cmd.nodeId) &&
-					SVG_CSS_VAR_ATTRS.has(attrLower) &&
+					isSvgCssVarAttr(attrLower) &&
 					outValue.indexOf('--') >= 0 &&
 					outValue.indexOf('(') >= 0
 				) {
@@ -7914,7 +7924,7 @@ export class ViewportHost {
 					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 				} else {
 					if (
-						SINGLE_URL_ATTRS.has(attrLower) ||
+						isSingleUrlAttr(attrLower) ||
 						attrLower === 'srcset' ||
 						attrLower === 'imagesrcset' ||
 						attrLower === 'style'

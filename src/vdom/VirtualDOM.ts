@@ -6882,16 +6882,21 @@ function isShadowHostAllowed(tag: string): boolean {
 	}
 }
 
-const FORBIDDEN_CUSTOM_ELEMENT_NAMES = new Set([
-	'annotation-xml',
-	'color-profile',
-	'font-face',
-	'font-face-src',
-	'font-face-uri',
-	'font-face-format',
-	'font-face-name',
-	'missing-glyph',
-]);
+function isForbiddenCustomElementName(name: string): boolean {
+	switch (name) {
+		case 'annotation-xml':
+		case 'color-profile':
+		case 'font-face':
+		case 'font-face-src':
+		case 'font-face-uri':
+		case 'font-face-format':
+		case 'font-face-name':
+		case 'missing-glyph':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isValidShadowHost(
 	namespaceURI: string | null,
@@ -6899,22 +6904,10 @@ function isValidShadowHost(
 ): boolean {
 	if (namespaceURI !== HTML_NS) return false;
 	if (isShadowHostAllowed(localName)) return true;
-	return (
-		localName.includes('-') && !FORBIDDEN_CUSTOM_ELEMENT_NAMES.has(localName)
-	);
+	return localName.includes('-') && !isForbiddenCustomElementName(localName);
 }
 
 const elementPrefixes = new WeakMap<VirtualElement, string>();
-
-/** @internal */
-const FOCUSABLE_TAGS = new Set([
-	'input',
-	'button',
-	'select',
-	'textarea',
-	'summary',
-	'iframe',
-]);
 
 function parseFastTabIndex(raw: string): number {
 	const len = raw.length;
@@ -6936,7 +6929,7 @@ function hasValidTabIndex(el: VirtualElement): boolean {
 
 function isNativelyFocusable(el: VirtualElement): boolean {
 	const tag = el.localName;
-	if (FOCUSABLE_TAGS.has(tag)) return true;
+	if (isFocusableTag(tag)) return true;
 	if ((tag === 'a' || tag === 'area') && el.hasAttribute('href')) return true;
 	if ((tag === 'audio' || tag === 'video') && el.hasAttribute('controls')) {
 		return true;
@@ -14976,22 +14969,27 @@ function getElementsByTagNameIn(
 
 // --- HTML parser & serializer ---
 
-const VOID_ELEMENTS = new Set([
-	'area',
-	'base',
-	'br',
-	'col',
-	'embed',
-	'hr',
-	'img',
-	'input',
-	'link',
-	'meta',
-	'param',
-	'source',
-	'track',
-	'wbr',
-]);
+function isVoidElement(tag: string): boolean {
+	switch (tag) {
+		case 'area':
+		case 'base':
+		case 'br':
+		case 'col':
+		case 'embed':
+		case 'hr':
+		case 'img':
+		case 'input':
+		case 'link':
+		case 'meta':
+		case 'param':
+		case 'source':
+		case 'track':
+		case 'wbr':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function isRawTextElement(tag: string): boolean {
 	return (
@@ -15550,7 +15548,7 @@ function serializeNodeTo(
 			}
 		}
 		out += '>';
-		if (VOID_ELEMENTS.has(name)) {
+		if (isVoidElement(name)) {
 			return out;
 		}
 		const sr = el._vdomShadowRoot;
@@ -16089,19 +16087,31 @@ const P_IMPLICIT_CLOSERS = new Set([
 	'ul',
 ]);
 
-const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+function isHeadingTag(tag: string): boolean {
+	return (
+		tag.length === 2 &&
+		tag.charCodeAt(0) === 104 &&
+		tag.charCodeAt(1) >= 49 &&
+		tag.charCodeAt(1) <= 54
+	);
+}
 
-const ANCHOR_SCOPE_BOUNDARIES = new Set([
-	'table',
-	'template',
-	'td',
-	'th',
-	'caption',
-	'object',
-	'marquee',
-	'applet',
-	'foreignobject',
-]);
+function isAnchorScopeBoundary(tag: string): boolean {
+	switch (tag) {
+		case 'table':
+		case 'template':
+		case 'td':
+		case 'th':
+		case 'caption':
+		case 'object':
+		case 'marquee':
+		case 'applet':
+		case 'foreignobject':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function applyImplicitOpenRules(
 	tagName: string,
@@ -16124,7 +16134,7 @@ function applyImplicitOpenRules(
 				changed = true;
 				break;
 			}
-			if (ANCHOR_SCOPE_BOUNDARIES.has(name)) break;
+			if (isAnchorScopeBoundary(name)) break;
 		}
 	}
 	while (stack.length > 1) {
@@ -16191,7 +16201,7 @@ function applyImplicitOpenRules(
 			changed = true;
 			continue;
 		}
-		if (HEADING_TAGS.has(topTag) && HEADING_TAGS.has(tagName)) {
+		if (isHeadingTag(topTag) && isHeadingTag(tagName)) {
 			stack.pop();
 			changed = true;
 			continue;
@@ -16451,7 +16461,7 @@ function parseHTMLInto(
 						node.localName !== 'p' &&
 						(node.namespaceURI !== HTML_NS ||
 							node.localName === 'button' ||
-							ANCHOR_SCOPE_BOUNDARIES.has(node.localName))
+							isAnchorScopeBoundary(node.localName))
 					) {
 						break;
 					}
@@ -16771,7 +16781,7 @@ function parseHTMLInto(
 			if (shadowDepth > 0 && tagName === 'slot') {
 				scheduleSlotChangeEvent(el);
 			}
-			if (!(selfClosing && inSvg) && !VOID_ELEMENTS.has(tagName)) {
+			if (!(selfClosing && inSvg) && !isVoidElement(tagName)) {
 				stack.push(el);
 				if (tagName === 'template') {
 					templateDepth++;
