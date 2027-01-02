@@ -51,7 +51,9 @@ export function sourcePolicy(
 			? source
 			: ((source as HTMLButtonElement).form ?? source);
 		const rel = owner.getAttribute('rel');
-		if (rel) {
+		if (rel && rel.length >= 10) {
+			if (rel === 'noreferrer' || rel === 'noopener noreferrer')
+				return 'no-referrer';
 			const lower = rel.toLowerCase();
 			if (lower === 'noreferrer' || hasWordToken(lower, 'noreferrer'))
 				return 'no-referrer';

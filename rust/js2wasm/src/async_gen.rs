@@ -440,7 +440,9 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 		}
 		let prev = self.push_loop_renames(key);
 		if self.blocks[self.cur_bb as usize].ops.is_empty() {
-			self.blocks[self.cur_bb as usize].coro_renames = self.active_renames.clone();
+			self.blocks[self.cur_bb as usize]
+				.coro_renames
+				.clone_from(&self.active_renames);
 		} else {
 			let bb = self.new_block();
 			self.set_term(Terminator::Jump(bb));
@@ -453,7 +455,9 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 		if let Some(prev) = prev {
 			self.pop_loop_renames(prev);
 			if self.blocks[self.cur_bb as usize].ops.is_empty() {
-				self.blocks[self.cur_bb as usize].coro_renames = self.active_renames.clone();
+				self.blocks[self.cur_bb as usize]
+					.coro_renames
+					.clone_from(&self.active_renames);
 			} else {
 				let bb = self.new_block();
 				self.set_term(Terminator::Jump(bb));
@@ -500,7 +504,9 @@ impl<'a, 'b> CfgBuilder<'a, 'b> {
 		self.cur_bb = bb;
 		self.blocks[bb as usize].catch_target = self.active_catch();
 		self.blocks[bb as usize].finally_target = self.active_finally();
-		self.blocks[bb as usize].coro_renames = self.active_renames.clone();
+		self.blocks[bb as usize]
+			.coro_renames
+			.clone_from(&self.active_renames);
 	}
 
 	fn lower_stmts(&mut self, stmts: &'a [Statement<'a>]) {
@@ -2432,7 +2438,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				.op(OP_I32_EQ)
 				.if_(T_VOID);
 			ctx.block_depth += 1;
-			ctx.coro_renames = bb.coro_renames.clone();
+			ctx.coro_renames.clone_from(&bb.coro_renames);
 			// Cover EvalExpr, pattern bindings, and BranchExpr so synchronous
 			// throws inside coroutine basic blocks dispatch to catch/finally
 			// instead of returning directly out of emit_coro_step_fn.

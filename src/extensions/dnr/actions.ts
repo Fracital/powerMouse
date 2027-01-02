@@ -8,7 +8,6 @@ import { requestAppendDelimiter } from './indexRule';
 import type { IndexedHeader, IndexedTransform } from './indexRule';
 import type { DnrAction } from './types';
 
-
 /** GetModifiedQuery: null when the query is left as it is */
 export function modifiedQuery(
 	query: string,
@@ -179,8 +178,7 @@ export function transformUrl(
 			const c = path.charCodeAt(i);
 			if (c === 32 || c === 63 || c === 35) {
 				out +=
-					path.slice(last, i) +
-					(c === 32 ? '%20' : c === 63 ? '%3F' : '%23');
+					path.slice(last, i) + (c === 32 ? '%20' : c === 63 ? '%3F' : '%23');
 				last = i + 1;
 			}
 		}
@@ -203,8 +201,7 @@ export function transformUrl(
 			}
 			query = out + q.slice(last);
 		}
-	}
-	else {
+	} else {
 		// the URL's own query: "?" alone is an empty one, kept as it is
 		const own = url.search
 			? url.search.slice(1)
@@ -346,12 +343,16 @@ export function applyResponseHeaders(
 	let lines: HeaderLines | null = null;
 	const removeHeader = (header: string): boolean => {
 		const src = lines ?? original;
+		const headerLen = header.length;
+		const header0 = headerLen > 0 ? header.charCodeAt(0) | 32 : -1;
 		let first = -1;
 		for (let i = 0; i < src.length; i++) {
 			const name = src[i][0];
 			if (
-				name.length === header.length &&
-				(name === header || name.toLowerCase() === header)
+				name.length === headerLen &&
+				(name === header ||
+					((name.charCodeAt(0) | 32) === header0 &&
+						name.toLowerCase() === header))
 			) {
 				first = i;
 				break;
@@ -363,8 +364,10 @@ export function applyResponseHeaders(
 		for (let i = first + 1; i < dst.length; i++) {
 			const name = dst[i][0];
 			if (
-				name.length !== header.length ||
-				(name !== header && name.toLowerCase() !== header)
+				name.length !== headerLen ||
+				(name !== header &&
+					((name.charCodeAt(0) | 32) !== header0 ||
+						name.toLowerCase() !== header))
 			) {
 				dst[write++] = dst[i];
 			}
