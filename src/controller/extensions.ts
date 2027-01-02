@@ -1373,15 +1373,14 @@ export class ExtensionHub {
 					} catch (error) {
 						return;
 					}
-					this.#broadcast('tabs.onCreated', [
-						{
-							...tab,
-							status: 'loading',
-							url: '',
-							title: '',
-							...(event.url ? { pendingUrl: event.url } : {}),
-						},
-					]);
+					const created: Record<string, unknown> = {
+						...tab,
+						status: 'loading',
+						url: '',
+						title: '',
+					};
+					if (event.url) created.pendingUrl = event.url;
+					this.#broadcast('tabs.onCreated', [created]);
 					// a tab a page opened (a link's target, window.open)
 					if (event.openerTabId !== undefined)
 						this.#webNavigation('onCreatedNavigationTarget', {

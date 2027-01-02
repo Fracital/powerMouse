@@ -352,18 +352,20 @@ export default class Storage {
 		// calls after this one
 		const late = out();
 		if (!late.length) return;
-		await Promise.all(
-			late
-				.filter((op) => !op.started)
-				.map((op) => this.lose(op, `not applied within ${SETTLE_WAIT_MS} ms`)),
-		);
+		const lost: Promise<void>[] = [];
+		const applying: Promise<void>[] = [];
+		for (let i = 0; i < late.length; i++) {
+			const op = late[i];
+			if (!op.started) {
+				lost.push(this.lose(op, `not applied within ${SETTLE_WAIT_MS} ms`));
+			} else {
+				applying.push(op.finished);
+			}
+		}
+		if (lost.length) await Promise.all(lost);
 		// one being applied now is in the store in a moment
-		const applying = late.filter((op) => op.started);
 		if (applying.length)
-			await waitAtMost(
-				Promise.allSettled(applying.map((op) => op.finished)),
-				APPLY_WAIT_MS,
-			);
+			await waitAtMost(Promise.allSettled(applying), APPLY_WAIT_MS);
 	}
 	/**
 	 * An operation that will not be applied in time, or ever: its key (every

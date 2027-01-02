@@ -2233,20 +2233,30 @@ export default class WebRTCStack {
 			mediaSlots.set(slot.sender, slot);
 			mediaSlots.set(slot.receiver, slot);
 			state.slots.push(slot);
-			if (added)
-				state
-					.call({
-						op: 'addMedia',
-						handle,
-						kind,
-						direction,
-						streams: added.streams,
-						track: added.id,
-						byTrack: added.byTrack,
-						...(added.rids?.length ? { rids: added.rids } : {}),
-						...(added.layered ? { layered: true } : {}),
-					})
-					.catch(() => {});
+			if (added) {
+				const msg: {
+					op: 'addMedia';
+					handle: number;
+					kind: 'audio' | 'video';
+					direction: Direction;
+					streams: string[];
+					track: string;
+					byTrack: boolean;
+					rids?: string[];
+					layered?: boolean;
+				} = {
+					op: 'addMedia',
+					handle,
+					kind,
+					direction,
+					streams: added.streams,
+					track: added.id,
+					byTrack: added.byTrack,
+				};
+				if (added.rids?.length) msg.rids = added.rids;
+				if (added.layered) msg.layered = true;
+				state.call(msg).catch(() => {});
+			}
 			state
 				.call({ op: 'receiveTrack', handle, writable }, [writable])
 				.catch(() => {});

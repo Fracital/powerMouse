@@ -248,10 +248,12 @@ export default class WorkerClient extends Client {
 			for (const policy of parsePolicies(text, disposition, 'header'))
 				if (governsWorkerRequests(policy)) parsed.push({ policy, self: url });
 		}
-		this.#policies = {
-			policies: parsed,
-			...(named === 'blob' || named === 'data' ? { named } : {}),
-		};
+		const policiesObj: {
+			policies: typeof parsed;
+			named?: 'blob' | 'data';
+		} = { policies: parsed };
+		if (named === 'blob' || named === 'data') policiesObj.named = named;
+		this.#policies = policiesObj;
 		this.#trustViolations();
 	}
 	/** the browser policies this worker's realm inherited (WorkerPolicies.browser) */
@@ -297,15 +299,16 @@ export default class WorkerClient extends Client {
 	connectInheritance(): WorkerPolicies | null {
 		const policies = this.#policies?.policies ?? [];
 		if (!policies.length) return null;
-		return {
+		const out: WorkerPolicies = {
 			policies: policies.map(({ policy, self }) => [
 				policy.text,
 				policy.disposition,
 				self.href,
 			]),
 			named: 'blob',
-			...(this.#browser.length ? { browser: this.#browser } : {}),
 		};
+		if (this.#browser.length) out.browser = this.#browser;
+		return out;
 	}
 	override apply(deferPost = false) {
 		super.apply(deferPost);

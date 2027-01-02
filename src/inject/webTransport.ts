@@ -382,7 +382,7 @@ export async function carry(ctx: Context, session: Session): Promise<boolean> {
 			return new Promise((resolve, reject) => {
 				streams.set(id, { opened: [resolve, reject, undefined] });
 				streams.get(id)!.opened![2] = pageStream(id, uni, false);
-				send({ t: 'o', id, ...(uni ? { uni } : {}) });
+				send(uni ? { t: 'o', id, uni } : { t: 'o', id });
 			});
 		},
 		close: (code, reason) => {
