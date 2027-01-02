@@ -953,8 +953,25 @@ function cloneValueInternal(
 	}
 
 	if (Array.isArray(value)) {
-		const arr = new Array(value.length);
+		const len = value.length;
+		const arr = new Array(len);
 		memo.set(value, arr);
+		let dense = true;
+		for (let i = 0; i < len; i++) {
+			if (!Object.prototype.hasOwnProperty.call(value, i)) {
+				dense = false;
+				break;
+			}
+		}
+		if (dense) {
+			const keys = Object.keys(value);
+			if (keys.length === len) {
+				for (let i = 0; i < len; i++) {
+					arr[i] = cloneValueInternal(value[i], memo, transferred);
+				}
+				return arr;
+			}
+		}
 		for (const key of Object.keys(value)) {
 			const idx = Number(key);
 			if (Number.isInteger(idx) && idx >= 0) {

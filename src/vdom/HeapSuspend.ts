@@ -719,7 +719,9 @@ export function suspendHeap(
 
 	// 1. Capture user-defined global properties on `window` / `globalThis`.
 	const globals: Record<string, HeapValue> = Object.create(null);
-	for (const key of Object.keys(globalObject)) {
+	const hasOwn = Object.prototype.hasOwnProperty;
+	for (const key in globalObject) {
+		if (!hasOwn.call(globalObject, key)) continue;
 		if (baselineGlobalKeys.has(key) || INTERNAL_GLOBAL_KEYS.has(key)) continue;
 		let val: unknown;
 		try {

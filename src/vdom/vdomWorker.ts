@@ -5898,7 +5898,9 @@ export class VdomWorkerRuntime {
 			return true;
 		};
 		const globals: Record<string, unknown> = {};
-		for (const key of Object.keys(globalObj)) {
+		const hasOwn = Object.prototype.hasOwnProperty;
+		for (const key in globalObj) {
+			if (!hasOwn.call(globalObj, key)) continue;
 			if (baseline.has(key)) continue;
 			let val: unknown;
 			try {

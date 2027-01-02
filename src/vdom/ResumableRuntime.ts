@@ -1097,7 +1097,9 @@ export async function renderPageServerSide(
 
 		// 5. Also capture plain JSON-safe globals diff (for SW mode / non-heap consumers).
 		const globals: Record<string, unknown> = Object.create(null);
-		for (const key of Object.keys(globalObj)) {
+		const hasOwn = Object.prototype.hasOwnProperty;
+		for (const key in globalObj) {
+			if (!hasOwn.call(globalObj, key)) continue;
 			if (baselineGlobalKeys.has(key) || isInternalSsrGlobalKey(key)) {
 				continue;
 			}

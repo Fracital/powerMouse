@@ -2953,8 +2953,24 @@ export class VirtualCookieStore extends VirtualEventTarget {
 			}
 		}
 		if (sameSite) {
-			const cap =
-				sameSite.charAt(0).toUpperCase() + sameSite.slice(1).toLowerCase();
+			const raw: string = sameSite;
+			let cap: string;
+			switch (raw) {
+				case 'lax':
+				case 'Lax':
+					cap = 'Lax';
+					break;
+				case 'strict':
+				case 'Strict':
+					cap = 'Strict';
+					break;
+				case 'none':
+				case 'None':
+					cap = 'None';
+					break;
+				default:
+					cap = raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+			}
 			parts.push(`SameSite=${cap}`);
 		}
 		if (this.#url.protocol === 'https:') {
