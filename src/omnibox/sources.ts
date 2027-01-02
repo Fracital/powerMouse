@@ -134,10 +134,10 @@ export function historyPicks(
 ): Pick<PickParts, 'recentSites' | 'topSites'> {
 	const open = new Set(openUrls.map(canonicalUrl));
 	const all = frecent(visits).filter((s) => !open.has(s.canonical));
-	return {
-		recentSites: [...all]
-			.sort((a, b) => b.lastAt - a.lastAt)
-			.map((s) => siteRow(s.url, s.title, safeIcon(s.icon), 1)),
-		topSites: all.map((s) => siteRow(s.url, s.title, safeIcon(s.icon), 1)),
-	};
+	const topSites = all.map((s) => siteRow(s.url, s.title, safeIcon(s.icon), 1));
+	const recentSites = all
+		.map((s, i) => ({ lastAt: s.lastAt, row: topSites[i] }))
+		.sort((a, b) => b.lastAt - a.lastAt)
+		.map((p) => p.row);
+	return { recentSites, topSites };
 }

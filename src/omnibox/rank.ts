@@ -67,8 +67,16 @@ const PAST_ASCII_RE = /[\u0080-\uffff]/;
 const DIAC_RE = /[\u0300-\u036f]/g;
 const WS_RUN_RE = /\s+/g;
 
+const FOLD_CACHE_MAX = 256;
+const foldCache = new Map<string, string>();
+
 /** Lowercase, unaccented, single-spaced, without a web address's scheme, "www." and trailing slash. */
 export const fold = (s: string): string => {
+	const cacheable = s.length <= 256;
+	if (cacheable) {
+		const cached = foldCache.get(s);
+		if (cached !== undefined) return cached;
+	}
 	let out = PAST_ASCII_RE.test(s)
 		? s.normalize('NFKD').replace(DIAC_RE, '')
 		: s;
@@ -89,7 +97,14 @@ export const fold = (s: string): string => {
 	) {
 		out = out.replace(WS_RUN_RE, ' ');
 	}
-	return out.trim();
+	const result = out.trim();
+	if (cacheable) {
+		if (foldCache.size >= FOLD_CACHE_MAX) {
+			foldCache.delete(foldCache.keys().next().value!);
+		}
+		foldCache.set(s, result);
+	}
+	return result;
 };
 
 const tierOf = (word: string, text: string): number => {
@@ -318,11 +333,25 @@ export const canonicalUrl = (url: string) => {
 	}
 };
 
+let lastUrlMatchQ: string | null = null;
+let lastUrlMatchFq = '';
+let lastUrlMatchWords: string[] | null = null;
+
 /** The best of matching the site's name ("youtube"), its host, the whole address and the title. */
 export const urlMatch = (q: string, url: string, title?: string) => {
-	const fq = fold(q);
+	let fq: string;
+	let words: string[] | null;
+	if (q === lastUrlMatchQ) {
+		fq = lastUrlMatchFq;
+		words = lastUrlMatchWords;
+	} else {
+		fq = fold(q);
+		words = fq.indexOf(' ') === -1 ? null : fq.split(' ');
+		lastUrlMatchQ = q;
+		lastUrlMatchFq = fq;
+		lastUrlMatchWords = words;
+	}
 	if (!fq) return 0;
-	const words = fq.indexOf(' ') === -1 ? null : fq.split(' ');
 	const host = hostOf(url);
 	const dot = host.lastIndexOf('.');
 	const baseHost =
