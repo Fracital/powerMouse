@@ -335,7 +335,7 @@ export class SiteRuns {
 		let to: string | null = null;
 		if (sent) {
 			to = fastCanonicalOrigin(sent);
-			if (to === null) {
+			if (to === null && sent.indexOf(':') !== -1) {
 				try {
 					to = new URL(sent).origin;
 				} catch {

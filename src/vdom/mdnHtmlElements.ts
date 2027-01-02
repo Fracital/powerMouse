@@ -2811,10 +2811,14 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		}
 
 		if (t === 'url' && val.length > 0) {
-			try {
-				new URL(val);
-			} catch {
+			if (val.indexOf(':') === -1) {
 				flags.typeMismatch = true;
+			} else {
+				try {
+					new URL(val);
+				} catch {
+					flags.typeMismatch = true;
+				}
 			}
 		}
 

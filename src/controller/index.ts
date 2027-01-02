@@ -6173,6 +6173,7 @@ export class StompController extends EventTarget {
 			return undefined;
 		}
 		if (command.op === 'set') {
+			if (!command.url || command.url.indexOf(':') === -1) return undefined;
 			let parsed: URL;
 			try {
 				parsed = new URL(command.url);
@@ -6368,6 +6369,7 @@ export class StompController extends EventTarget {
 			return undefined;
 		}
 		if (command.op === 'get') {
+			if (!command.url || command.url.indexOf(':') === -1) return '';
 			let parsed: URL;
 			try {
 				parsed = new URL(command.url);

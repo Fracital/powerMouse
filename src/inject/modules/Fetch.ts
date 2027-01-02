@@ -736,6 +736,8 @@ export default class FetchModule extends Module<Client> {
 						if (url === undefined) return origin;
 						const fast = fastCanonicalOrigin(url);
 						if (fast !== null) return fast;
+						if (!url || url.indexOf(':') === -1 || url === 'about:blank')
+							return origin;
 						try {
 							return new URL(url).origin;
 						} catch {
@@ -1111,7 +1113,11 @@ export default class FetchModule extends Module<Client> {
 				const fastFinal = fastCanonicalOrigin(pageURL);
 				if (fastFinal !== null) {
 					finalOrigin = fastFinal;
-				} else {
+				} else if (
+					pageURL &&
+					pageURL.indexOf(':') !== -1 &&
+					pageURL !== 'about:blank'
+				) {
 					try {
 						finalOrigin = new URL(pageURL).origin;
 					} catch (error) {

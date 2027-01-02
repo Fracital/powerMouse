@@ -725,6 +725,7 @@ function decodeJavascriptUrlBody(raw: string): string {
 
 function deriveOrigin(url: string, explicitOrigin?: string): string {
 	if (explicitOrigin) return explicitOrigin;
+	if (!url || url === 'about:blank' || url.indexOf(':') === -1) return 'null';
 	const fast = fastCanonicalOrigin(url);
 	if (fast !== null) return fast;
 	try {

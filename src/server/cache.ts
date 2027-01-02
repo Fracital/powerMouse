@@ -241,12 +241,14 @@ export function freshnessLifetime(
 	const control = parseCacheControl(headers.get('cache-control'));
 	const value = control.get('max-age');
 	if (value !== undefined && isAsciiDigits(value)) return Number(value);
+	const expires = headers.get('expires');
+	if (expires !== null && (expires === '' || expires === '0' || expires === '-1'))
+		return 0;
 	const rawDate = headers.get('date');
 	const parsedDate = rawDate ? Date.parse(rawDate) : Number.NaN;
 	const date = Number.isNaN(parsedDate) ? at : parsedDate;
-	const expires = headers.get('expires');
 	if (expires !== null) {
-		const until = expires ? Date.parse(expires) : Number.NaN;
+		const until = Date.parse(expires);
 		return Number.isNaN(until) ? 0 : Math.max(0, (until - date) / 1000);
 	}
 	if (isHeuristic(status)) {

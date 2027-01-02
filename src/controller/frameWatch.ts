@@ -24,6 +24,7 @@ function frameError(message: string): Error {
 }
 
 const originOf = (url: string) => {
+	if (!url || url.indexOf(':') === -1) return null;
 	try {
 		return new URL(url);
 	} catch (error) {
