@@ -147,7 +147,12 @@ const B64_STD_RE = /[-_]/g;
 const toB64StdChar = (match: string): string => (match === '-' ? '+' : '/');
 
 export function toBase64URL(value: ArrayBuffer | Uint8Array): string {
-	return encodeBase64(bytes(value)).replace(B64_URL_RE, toB64UrlChar);
+	const b64 = encodeBase64(bytes(value));
+	return b64.indexOf('+') === -1 &&
+		b64.indexOf('/') === -1 &&
+		b64.indexOf('=') === -1
+		? b64
+		: b64.replace(B64_URL_RE, toB64UrlChar);
 }
 
 function fromBase64URL(text: string): Uint8Array {

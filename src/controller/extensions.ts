@@ -3084,6 +3084,7 @@ function hasAllUrlsScheme(url: string): boolean {
 	return false;
 }
 const URL_PATTERN_ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
+const URL_PATTERN_ESCAPE_TEST_RE = /[.+?^${}()|[\]\\]/;
 
 function parseUrlPatternParts(
 	pattern: string,
@@ -3105,7 +3106,9 @@ function parseUrlPatternParts(
 	];
 }
 const escapePatternPart = (text: string) =>
-	text.replace(URL_PATTERN_ESCAPE_RE, '\\$&');
+	URL_PATTERN_ESCAPE_TEST_RE.test(text)
+		? text.replace(URL_PATTERN_ESCAPE_RE, '\\$&')
+		: text;
 const filterRegexCache = new Map<string, RegExp | null>();
 const urlMatchRegexCache = new Map<string, RegExp | null>();
 

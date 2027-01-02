@@ -38,6 +38,7 @@ const HAS_SURROGATE_RE = /[\uD800-\uDFFF]/;
 const LONE_SURROGATE_RE =
 	/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const SUBPROTO_ESCAPE_RE = /[^\x20-\x7e]|\\/g;
+const SUBPROTO_ESCAPE_TEST_RE = /[^\x20-\x7e]|\\/;
 
 /** a WebSocket stand-in's state (the class's one field) */
 export interface SocketState {
@@ -189,17 +190,19 @@ const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
  */
 const HEX_UPPER = '0123456789ABCDEF';
 const subprotocolText = (protocol: string) =>
-	protocol.replace(SUBPROTO_ESCAPE_RE, (char) => {
-		if (char === '\\') return '\\\\';
-		const c = char.charCodeAt(0);
-		return (
-			'\\u' +
-			HEX_UPPER[(c >>> 12) & 15] +
-			HEX_UPPER[(c >>> 8) & 15] +
-			HEX_UPPER[(c >>> 4) & 15] +
-			HEX_UPPER[c & 15]
-		);
-	});
+	!SUBPROTO_ESCAPE_TEST_RE.test(protocol)
+		? protocol
+		: protocol.replace(SUBPROTO_ESCAPE_RE, (char) => {
+				if (char === '\\') return '\\\\';
+				const c = char.charCodeAt(0);
+				return (
+					'\\u' +
+					HEX_UPPER[(c >>> 12) & 15] +
+					HEX_UPPER[(c >>> 8) & 15] +
+					HEX_UPPER[(c >>> 4) & 15] +
+					HEX_UPPER[c & 15]
+				);
+			});
 
 /**
  * The constructor's `protocols`, as the bindings convert it: none
