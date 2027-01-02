@@ -1130,17 +1130,22 @@ export class BridgeDataTransferItemList {
 	}
 }
 
-const VALID_EFFECT_ALLOWED = new Set([
-	'none',
-	'copy',
-	'copyLink',
-	'copyMove',
-	'link',
-	'linkMove',
-	'move',
-	'all',
-	'uninitialized',
-]);
+function isValidEffectAllowed(v: string): boolean {
+	switch (v) {
+		case 'none':
+		case 'copy':
+		case 'copyLink':
+		case 'copyMove':
+		case 'link':
+		case 'linkMove':
+		case 'move':
+		case 'all':
+		case 'uninitialized':
+			return true;
+		default:
+			return false;
+	}
+}
 
 export class BridgeDataTransfer {
 	private _dropEffect: 'none' | 'copy' | 'link' | 'move' = 'none';
@@ -1164,7 +1169,7 @@ export class BridgeDataTransfer {
 
 	set effectAllowed(value: string) {
 		const v = String(value);
-		if (VALID_EFFECT_ALLOWED.has(v)) {
+		if (isValidEffectAllowed(v)) {
 			this._effectAllowed = v;
 		}
 	}
@@ -1940,14 +1945,41 @@ const EXTRA_SUPPORTED_CSS_PROPS = new Set([
 	'y',
 ]);
 
-const ENUM_CSS_VALUES: Record<string, ReadonlySet<string>> = {
-	position: new Set(['static', 'relative', 'absolute', 'fixed', 'sticky']),
-	'container-type': new Set(['normal', 'size', 'inline-size']),
-	visibility: new Set(['visible', 'hidden', 'collapse']),
-	'box-sizing': new Set(['content-box', 'border-box']),
-	'flex-direction': new Set(['row', 'row-reverse', 'column', 'column-reverse']),
-	'text-wrap': new Set(['wrap', 'nowrap', 'balance', 'pretty', 'stable']),
-};
+function checkEnumCssValue(prop: string, val: string): boolean | null {
+	switch (prop) {
+		case 'position':
+			return (
+				val === 'static' ||
+				val === 'relative' ||
+				val === 'absolute' ||
+				val === 'fixed' ||
+				val === 'sticky'
+			);
+		case 'container-type':
+			return val === 'normal' || val === 'size' || val === 'inline-size';
+		case 'visibility':
+			return val === 'visible' || val === 'hidden' || val === 'collapse';
+		case 'box-sizing':
+			return val === 'content-box' || val === 'border-box';
+		case 'flex-direction':
+			return (
+				val === 'row' ||
+				val === 'row-reverse' ||
+				val === 'column' ||
+				val === 'column-reverse'
+			);
+		case 'text-wrap':
+			return (
+				val === 'wrap' ||
+				val === 'nowrap' ||
+				val === 'balance' ||
+				val === 'pretty' ||
+				val === 'stable'
+			);
+		default:
+			return null;
+	}
+}
 const isCssWideKeyword = (val: string): boolean =>
 	val === 'initial' ||
 	val === 'inherit' ||
@@ -15222,14 +15254,9 @@ export function installWorkerDomGlobals(
 			lowerVal = lowerVal.replace(IMPORTANT_CSS_SUFFIX_RE, '');
 		}
 		if (!lowerVal) return false;
-		const enumSet = Object.prototype.hasOwnProperty.call(
-			ENUM_CSS_VALUES,
-			unprefixed,
-		)
-			? ENUM_CSS_VALUES[unprefixed]
-			: undefined;
-		if (enumSet && !isCssWideKeyword(lowerVal) && !lowerVal.includes('var(')) {
-			return enumSet.has(lowerVal);
+		if (!isCssWideKeyword(lowerVal) && !lowerVal.includes('var(')) {
+			const enumOk = checkEnumCssValue(unprefixed, lowerVal);
+			if (enumOk !== null) return enumOk;
 		}
 		if (VirtualCSS.supports(p, v)) return true;
 		if (
