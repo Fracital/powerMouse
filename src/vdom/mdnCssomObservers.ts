@@ -35,6 +35,63 @@ const MAX_CSS_NAME_CACHE_SIZE = 512;
 const camelToKebabCache = new Map<string, string>();
 const kebabToCamelCache = new Map<string, string>();
 
+function fastCssPropName(prop: string): string {
+	switch (prop) {
+		case 'display':
+		case 'position':
+		case 'top':
+		case 'left':
+		case 'right':
+		case 'bottom':
+		case 'width':
+		case 'height':
+		case 'min-width':
+		case 'max-width':
+		case 'min-height':
+		case 'max-height':
+		case 'margin':
+		case 'margin-top':
+		case 'margin-right':
+		case 'margin-bottom':
+		case 'margin-left':
+		case 'padding':
+		case 'padding-top':
+		case 'padding-right':
+		case 'padding-bottom':
+		case 'padding-left':
+		case 'color':
+		case 'background':
+		case 'background-color':
+		case 'border':
+		case 'border-radius':
+		case 'font':
+		case 'font-size':
+		case 'font-weight':
+		case 'font-family':
+		case 'line-height':
+		case 'text-align':
+		case 'opacity':
+		case 'visibility':
+		case 'overflow':
+		case 'overflow-x':
+		case 'overflow-y':
+		case 'z-index':
+		case 'flex':
+		case 'flex-direction':
+		case 'align-items':
+		case 'justify-content':
+		case 'gap':
+		case 'transform':
+		case 'transition':
+		case 'cursor':
+		case 'pointer-events':
+		case 'box-sizing':
+			return prop;
+		default:
+			return prop.toLowerCase();
+	}
+}
+
 function normalizeCssPropertyName(property: string): string {
 	const name = String(property);
 	if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
@@ -364,9 +421,11 @@ export class VirtualCSSStyleDeclaration {
 		const decls = parseDeclarations(text);
 		for (const decl of decls) {
 			if (!decl.property || !decl.value) continue;
-			const key = decl.property.startsWith('--')
-				? decl.property
-				: decl.property.toLowerCase();
+			const prop = decl.property;
+			const key =
+				prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45
+					? prop
+					: fastCssPropName(prop);
 			const existing = this._props.get(key);
 			if (existing?.priority === 'important' && !decl.important) {
 				continue;
@@ -416,10 +475,21 @@ export class VirtualCSSStyleDeclaration {
 		) {
 			return;
 		}
-		const rawPriority =
-			priority === null || priority === undefined ? '' : String(priority);
-		const normPriority = rawPriority.toLowerCase();
-		if (normPriority !== '' && normPriority !== 'important') return;
+		let normPriority = '';
+		if (priority !== null && priority !== undefined && priority !== '') {
+			const rawPriority = String(priority);
+			if (rawPriority === 'important') {
+				normPriority = 'important';
+			} else if (rawPriority.length === 9) {
+				if (rawPriority.toLowerCase() === 'important') {
+					normPriority = 'important';
+				} else {
+					return;
+				}
+			} else {
+				return;
+			}
+		}
 		this._props.set(key, {
 			value: trimmed,
 			priority: normPriority,
@@ -444,7 +514,7 @@ export class VirtualCSSStyleDeclaration {
 			const key =
 				prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45
 					? prop
-					: prop.toLowerCase();
+					: fastCssPropName(prop);
 			const existing = props.get(key);
 			if (existing?.priority === 'important' && !decl.important) {
 				continue;

@@ -881,6 +881,63 @@ function resolveEventTarget(raw: unknown): VirtualEventTarget | null {
 	return null;
 }
 
+function fastInlineCssProp(prop: string): string {
+	switch (prop) {
+		case 'display':
+		case 'position':
+		case 'top':
+		case 'left':
+		case 'right':
+		case 'bottom':
+		case 'width':
+		case 'height':
+		case 'min-width':
+		case 'max-width':
+		case 'min-height':
+		case 'max-height':
+		case 'margin':
+		case 'margin-top':
+		case 'margin-right':
+		case 'margin-bottom':
+		case 'margin-left':
+		case 'padding':
+		case 'padding-top':
+		case 'padding-right':
+		case 'padding-bottom':
+		case 'padding-left':
+		case 'color':
+		case 'background':
+		case 'background-color':
+		case 'border':
+		case 'border-radius':
+		case 'font':
+		case 'font-size':
+		case 'font-weight':
+		case 'font-family':
+		case 'line-height':
+		case 'text-align':
+		case 'opacity':
+		case 'visibility':
+		case 'overflow':
+		case 'overflow-x':
+		case 'overflow-y':
+		case 'z-index':
+		case 'flex':
+		case 'flex-direction':
+		case 'align-items':
+		case 'justify-content':
+		case 'gap':
+		case 'transform':
+		case 'transition':
+		case 'cursor':
+		case 'pointer-events':
+		case 'box-sizing':
+			return prop;
+		default:
+			return prop.toLowerCase();
+	}
+}
+
 function fastEventKey(type: string): string {
 	switch (type) {
 		case 'click':
@@ -6002,7 +6059,10 @@ export class VirtualStyleDeclaration {
 			const colon = part.indexOf(':');
 			if (colon < 0) continue;
 			const rawName = part.slice(0, colon).trim();
-			const name = rawName.startsWith('--') ? rawName : rawName.toLowerCase();
+			const name =
+				rawName.charCodeAt(0) === 45 && rawName.charCodeAt(1) === 45
+					? rawName
+					: fastInlineCssProp(rawName);
 			let val = part.slice(colon + 1).trim();
 			if (!name || !val) continue;
 			let important = false;
@@ -6110,7 +6170,10 @@ export class VirtualStyleDeclaration {
 	}
 
 	setProperty(name: string, value: string, priority = ''): void {
-		const prop = name.startsWith('--') ? name : name.toLowerCase();
+		const prop =
+			name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45
+				? name
+				: fastInlineCssProp(name);
 		const prio =
 			priority === '' || priority === 'important'
 				? priority

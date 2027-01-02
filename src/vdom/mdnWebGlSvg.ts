@@ -7753,9 +7753,17 @@ export class VirtualSVGLength {
 			return;
 		}
 		this._valueInSpecifiedUnits = n;
-		const suffix = (m[2] ?? '').toLowerCase();
-		this._unitType =
-			SVG_UNIT_BY_SUFFIX[suffix] ?? VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
+		const rawSuffix = m[2];
+		if (!rawSuffix) {
+			this._unitType = VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
+		} else {
+			this._unitType =
+				(Object.prototype.hasOwnProperty.call(SVG_UNIT_BY_SUFFIX, rawSuffix)
+					? SVG_UNIT_BY_SUFFIX[rawSuffix]
+					: undefined) ??
+				SVG_UNIT_BY_SUFFIX[rawSuffix.toLowerCase()] ??
+				VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
+		}
 	}
 
 	private _notify(): void {
@@ -7821,9 +7829,17 @@ export class VirtualSVGLength {
 			);
 		}
 		this._valueInSpecifiedUnits = n;
-		const suffix = (m[2] ?? '').toLowerCase();
-		this._unitType =
-			SVG_UNIT_BY_SUFFIX[suffix] ?? VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
+		const rawSuffix = m[2];
+		if (!rawSuffix) {
+			this._unitType = VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
+		} else {
+			this._unitType =
+				(Object.prototype.hasOwnProperty.call(SVG_UNIT_BY_SUFFIX, rawSuffix)
+					? SVG_UNIT_BY_SUFFIX[rawSuffix]
+					: undefined) ??
+				SVG_UNIT_BY_SUFFIX[rawSuffix.toLowerCase()] ??
+				VirtualSVGLength.SVG_LENGTHTYPE_NUMBER;
+		}
 		this._notify();
 	}
 
@@ -8026,7 +8042,15 @@ export class VirtualSVGAngle {
 				'SyntaxError',
 			);
 		}
-		const suffix = (m[2] ?? '').toLowerCase();
+		const rawSuffix = m[2] ?? '';
+		const suffix =
+			rawSuffix === '' ||
+			rawSuffix === 'deg' ||
+			rawSuffix === 'rad' ||
+			rawSuffix === 'grad' ||
+			rawSuffix === 'turn'
+				? rawSuffix
+				: rawSuffix.toLowerCase();
 		if (suffix === 'deg') {
 			this.unitType = VirtualSVGAngle.SVG_ANGLETYPE_DEG;
 			this.valueInSpecifiedUnits = n;
@@ -8892,32 +8916,34 @@ function parseSvgPathData(d: string): Subpath[] {
 	};
 	const nextNum = (): number => readNum() ?? 0;
 
-	let cmd = '';
+	let cmd = 0;
 	let curX = 0;
 	let curY = 0;
 	let startX = 0;
 	let startY = 0;
 	let lastCtrlX = 0;
 	let lastCtrlY = 0;
-	let prevCmd = '';
+	let prevCmd = 0;
 
 	while (pos < len) {
 		skipSep();
 		if (pos >= len) break;
-		if (isCmdChar(d.charCodeAt(pos))) {
-			cmd = d[pos++];
+		const nextCh = d.charCodeAt(pos);
+		if (isCmdChar(nextCh)) {
+			cmd = nextCh;
+			pos++;
 		} else if (!cmd) {
 			break;
 		}
 
-		const rel = cmd === cmd.toLowerCase();
-		const upper = cmd.toUpperCase();
+		const rel = cmd >= 97;
+		const upper = cmd & ~32;
 
 		switch (upper) {
-			case 'M': {
+			case 77: {
 				const rawX = readNum();
 				if (rawX === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const x = rawX + (rel ? curX : 0);
@@ -8928,14 +8954,14 @@ function parseSvgPathData(d: string): Subpath[] {
 				startY = y;
 				current = { points: [[x, y]], closed: false };
 				subpaths.push(current);
-				cmd = rel ? 'l' : 'L';
+				cmd = rel ? 108 : 76;
 				prevCmd = upper;
 				break;
 			}
-			case 'L': {
+			case 76: {
 				const rawX = readNum();
 				if (rawX === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const x = rawX + (rel ? curX : 0);
@@ -8950,10 +8976,10 @@ function parseSvgPathData(d: string): Subpath[] {
 				prevCmd = upper;
 				break;
 			}
-			case 'H': {
+			case 72: {
 				const rawX = readNum();
 				if (rawX === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const x = rawX + (rel ? curX : 0);
@@ -8966,10 +8992,10 @@ function parseSvgPathData(d: string): Subpath[] {
 				prevCmd = upper;
 				break;
 			}
-			case 'V': {
+			case 86: {
 				const rawY = readNum();
 				if (rawY === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const y = rawY + (rel ? curY : 0);
@@ -8982,10 +9008,10 @@ function parseSvgPathData(d: string): Subpath[] {
 				prevCmd = upper;
 				break;
 			}
-			case 'C': {
+			case 67: {
 				const rawX1 = readNum();
 				if (rawX1 === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const x1 = rawX1 + (rel ? curX : 0);
@@ -9006,16 +9032,16 @@ function parseSvgPathData(d: string): Subpath[] {
 				prevCmd = upper;
 				break;
 			}
-			case 'S': {
+			case 83: {
 				const rawX2 = readNum();
 				if (rawX2 === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const x1 =
-					prevCmd === 'C' || prevCmd === 'S' ? 2 * curX - lastCtrlX : curX;
+					prevCmd === 67 || prevCmd === 83 ? 2 * curX - lastCtrlX : curX;
 				const y1 =
-					prevCmd === 'C' || prevCmd === 'S' ? 2 * curY - lastCtrlY : curY;
+					prevCmd === 67 || prevCmd === 83 ? 2 * curY - lastCtrlY : curY;
 				const x2 = rawX2 + (rel ? curX : 0);
 				const y2 = nextNum() + (rel ? curY : 0);
 				const x = nextNum() + (rel ? curX : 0);
@@ -9032,10 +9058,10 @@ function parseSvgPathData(d: string): Subpath[] {
 				prevCmd = upper;
 				break;
 			}
-			case 'Q': {
+			case 81: {
 				const rawX1 = readNum();
 				if (rawX1 === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const x1 = rawX1 + (rel ? curX : 0);
@@ -9054,16 +9080,16 @@ function parseSvgPathData(d: string): Subpath[] {
 				prevCmd = upper;
 				break;
 			}
-			case 'T': {
+			case 84: {
 				const rawX = readNum();
 				if (rawX === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const x1 =
-					prevCmd === 'Q' || prevCmd === 'T' ? 2 * curX - lastCtrlX : curX;
+					prevCmd === 81 || prevCmd === 84 ? 2 * curX - lastCtrlX : curX;
 				const y1 =
-					prevCmd === 'Q' || prevCmd === 'T' ? 2 * curY - lastCtrlY : curY;
+					prevCmd === 81 || prevCmd === 84 ? 2 * curY - lastCtrlY : curY;
 				const x = rawX + (rel ? curX : 0);
 				const y = nextNum() + (rel ? curY : 0);
 				if (!current) {
@@ -9078,10 +9104,10 @@ function parseSvgPathData(d: string): Subpath[] {
 				prevCmd = upper;
 				break;
 			}
-			case 'A': {
+			case 65: {
 				const rx = readNum();
 				if (rx === null) {
-					cmd = '';
+					cmd = 0;
 					break;
 				}
 				const ry = nextNum();
@@ -9111,7 +9137,7 @@ function parseSvgPathData(d: string): Subpath[] {
 				prevCmd = upper;
 				break;
 			}
-			case 'Z': {
+			case 90: {
 				if (current && current.points.length > 0) {
 					if (curX !== startX || curY !== startY) {
 						current.points.push([startX, startY]);
@@ -9121,11 +9147,11 @@ function parseSvgPathData(d: string): Subpath[] {
 				curX = startX;
 				curY = startY;
 				prevCmd = upper;
-				cmd = '';
+				cmd = 0;
 				break;
 			}
 			default:
-				cmd = '';
+				cmd = 0;
 				break;
 		}
 	}
@@ -10414,6 +10440,30 @@ export function createSvgElementForTag(
 	tagName: string,
 	nodeId: number,
 ): VirtualSVGElement {
+	switch (tagName) {
+		case 'svg':
+			return new VirtualSVGSVGElement(doc, nodeId, tagName);
+		case 'path':
+			return new VirtualSVGPathElement(doc, nodeId, tagName);
+		case 'circle':
+			return new VirtualSVGCircleElement(doc, nodeId, tagName);
+		case 'rect':
+			return new VirtualSVGRectElement(doc, nodeId, tagName);
+		case 'line':
+			return new VirtualSVGLineElement(doc, nodeId, tagName);
+		case 'polygon':
+			return new VirtualSVGPolygonElement(doc, nodeId, tagName);
+		case 'g':
+			return new VirtualSVGGElement(doc, nodeId, tagName);
+		case 'defs':
+			return new VirtualSVGDefsElement(doc, nodeId, tagName);
+		case 'use':
+			return new VirtualSVGUseElement(doc, nodeId, tagName);
+		case 'text':
+			return new VirtualSVGTextElement(doc, nodeId, tagName);
+		default:
+			break;
+	}
 	const lower = tagName.toLowerCase();
 	switch (lower) {
 		case 'svg':

@@ -615,7 +615,7 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 		const el = this._element;
 		const isHtml =
 			el !== null && el.namespaceURI === 'http://www.w3.org/1999/xhtml';
-		const key = isHtml ? raw.toLowerCase() : raw;
+		let key = raw;
 		if (el !== null) {
 			const attrEl = el as unknown as {
 				_attrMap?: ReadonlyMap<string, string>;
@@ -623,7 +623,14 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 			};
 			const attrMap = attrEl._attrMap ?? attrEl.attrs;
 			if (attrMap) {
-				const val = attrMap.get(key);
+				let val = attrMap.get(raw);
+				if (val === undefined && isHtml) {
+					const lower = raw.toLowerCase();
+					if (lower !== raw) {
+						key = lower;
+						val = attrMap.get(lower);
+					}
+				}
 				if (val === undefined) {
 					const existing = this._attrs.get(key);
 					if (existing !== undefined) {
@@ -2099,294 +2106,301 @@ function parseXMLDocument(
 				continue;
 			}
 
-		// Processing instruction: <?target data?>
-		if (xml.startsWith('<?', pos)) {
-			const end = xml.indexOf('?>', pos + 2);
-			if (end < 0) {
-				return createParserErrorDocument(
-					'XML parsing error: unterminated processing instruction',
-				);
-			}
-			const raw = xml.slice(pos + 2, end);
-			let targetEnd = 0;
-			while (targetEnd < raw.length && !isXmlWs(raw, targetEnd)) {
-				targetEnd++;
-			}
-			const target = raw.slice(0, targetEnd);
-			if (target && !(pos === 0 && target === 'xml')) {
-				let dataStart = targetEnd;
-				while (dataStart < raw.length && isXmlWs(raw, dataStart)) {
-					dataStart++;
+			// Processing instruction: <?target data?>
+			if (xml.startsWith('<?', pos)) {
+				const end = xml.indexOf('?>', pos + 2);
+				if (end < 0) {
+					return createParserErrorDocument(
+						'XML parsing error: unterminated processing instruction',
+					);
 				}
-				const data = raw.slice(dataStart);
-				const pi = new VirtualProcessingInstruction(
-					doc,
-					doc.createDocumentFragment().nodeId,
-					target,
-					data,
-				);
-				if (stack.length === 1) {
-					if (rootEl === null) {
-						(docPisBefore ??= []).push(pi);
-					} else {
-						(docPisAfter ??= []).push(pi);
+				const raw = xml.slice(pos + 2, end);
+				let targetEnd = 0;
+				while (targetEnd < raw.length && !isXmlWs(raw, targetEnd)) {
+					targetEnd++;
+				}
+				const target = raw.slice(0, targetEnd);
+				if (target && !(pos === 0 && target === 'xml')) {
+					let dataStart = targetEnd;
+					while (dataStart < raw.length && isXmlWs(raw, dataStart)) {
+						dataStart++;
 					}
-				} else {
-					stack[stack.length - 1]._appendParsedChild(pi, doc);
-				}
-			}
-			pos = end + 2;
-			continue;
-		}
-
-		// DOCTYPE: <! ... >
-		if (xml.startsWith('<!', pos)) {
-			const end = xml.indexOf('>', pos + 2);
-			if (end < 0) {
-				return createParserErrorDocument(
-					'XML parsing error: unterminated declaration',
-				);
-			}
-			pos = end + 1;
-			continue;
-		}
-
-		// Closing tag: </name>
-		if (xml[pos + 1] === '/') {
-			const gt = xml.indexOf('>', pos + 2);
-			if (gt < 0) {
-				return createParserErrorDocument(
-					'XML parsing error: unterminated closing tag',
-				);
-			}
-			const closeName = xml.slice(pos + 2, gt).trim();
-			const top = stack[stack.length - 1];
-			if (
-				!(top instanceof VirtualElement) ||
-				(top.tagName !== closeName && top.localName !== closeName.toLowerCase())
-			) {
-				return createParserErrorDocument(
-					`XML parsing error: mismatched closing tag </${closeName}>`,
-				);
-			}
-			stack.pop();
-			nsStack.pop();
-			pos = gt + 1;
-			continue;
-		}
-
-		// Opening tag: <name attr="val" ... /?>
-		let p = pos + 1;
-		while (p < len && isXmlTagNameChar(xml.charCodeAt(p))) {
-			p++;
-		}
-		if (p === pos + 1) {
-			return createParserErrorDocument(
-				'XML parsing error: invalid opening tag',
-			);
-		}
-		const tagName = xml.slice(pos + 1, p);
-		const seenAttrs = new Set<string>();
-		const pendingAttrs: Array<[string, string]> = [];
-		let selfClosing = false;
-		let closed = false;
-
-		while (p < len) {
-			while (p < len && isXmlWs(xml, p)) p++;
-			if (p >= len) break;
-			const ch = xml.charCodeAt(p);
-			if (ch === 62) {
-				p++;
-				closed = true;
-				break;
-			}
-			if (ch === 47 && xml.charCodeAt(p + 1) === 62) {
-				selfClosing = true;
-				closed = true;
-				p += 2;
-				break;
-			}
-			const nameStart = p;
-			while (p < len) {
-				const c = xml.charCodeAt(p);
-				if (c === 61 || c === 47 || c === 62 || c === 32 || (c >= 9 && c <= 13))
-					break;
-				if (c > 127 && XML_WS_RE.test(xml[p])) break;
-				p++;
-			}
-			const attrName = xml.slice(nameStart, p);
-			if (!attrName) {
-				return createParserErrorDocument(
-					'XML parsing error: invalid attribute name',
-				);
-			}
-			while (p < len && isXmlWs(xml, p)) p++;
-			if (xml.charCodeAt(p) !== 61) {
-				return createParserErrorDocument(
-					`XML parsing error: expected '=' after attribute '${attrName}'`,
-				);
-			}
-			p++;
-			while (p < len && isXmlWs(xml, p)) p++;
-			const quote = xml[p];
-			if (quote !== '"' && quote !== "'") {
-				return createParserErrorDocument(
-					`XML parsing error: expected quote for attribute '${attrName}'`,
-				);
-			}
-			p++;
-			const valStart = p;
-			const endQ = xml.indexOf(quote, p);
-			if (endQ < 0) {
-				return createParserErrorDocument(
-					`XML parsing error: unterminated attribute '${attrName}'`,
-				);
-			}
-			if (seenAttrs.has(attrName)) {
-				return createParserErrorDocument(
-					`XML parsing error: duplicate attribute '${attrName}'`,
-				);
-			}
-			seenAttrs.add(attrName);
-			const rawAttrVal = xml.slice(valStart, endQ);
-			if (rawAttrVal.includes('<')) {
-				return createParserErrorDocument(
-					`XML parsing error: unescaped '<' in attribute '${attrName}'`,
-				);
-			}
-			const attrVal = decodeXmlEntities(rawAttrVal);
-			if (attrVal === null) {
-				return createParserErrorDocument(
-					'XML parsing error: undefined or invalid entity reference',
-				);
-			}
-			pendingAttrs.push([attrName, attrVal]);
-			p = endQ + 1;
-		}
-
-		if (!closed) {
-			return createParserErrorDocument(
-				`XML parsing error: unterminated tag <${tagName}>`,
-			);
-		}
-
-		const parentScope = nsStack[nsStack.length - 1];
-		let scope = parentScope;
-		let clonedScope = false;
-		for (let i = 0; i < pendingAttrs.length; i++) {
-			const entry = pendingAttrs[i];
-			const attrName = entry[0];
-			const attrVal = entry[1];
-			if (attrName === 'xmlns') {
-				if (!clonedScope) {
-					scope = {
-						defaultNs: parentScope.defaultNs,
-						prefixes: parentScope.prefixes
-							? new Map(parentScope.prefixes)
-							: null,
-					};
-					clonedScope = true;
-				}
-				scope.defaultNs = attrVal === '' ? null : attrVal;
-			} else if (attrName.startsWith('xmlns:')) {
-				const pfx = attrName.slice(6);
-				if (!pfx) {
-					return createParserErrorDocument(
-						'XML parsing error: invalid namespace declaration',
+					const data = raw.slice(dataStart);
+					const pi = new VirtualProcessingInstruction(
+						doc,
+						doc.createDocumentFragment().nodeId,
+						target,
+						data,
 					);
+					if (stack.length === 1) {
+						if (rootEl === null) {
+							(docPisBefore ??= []).push(pi);
+						} else {
+							(docPisAfter ??= []).push(pi);
+						}
+					} else {
+						stack[stack.length - 1]._appendParsedChild(pi, doc);
+					}
 				}
-				if (!clonedScope) {
-					scope = {
-						defaultNs: parentScope.defaultNs,
-						prefixes: parentScope.prefixes
-							? new Map(parentScope.prefixes)
-							: new Map(),
-					};
-					clonedScope = true;
-				} else if (!scope.prefixes) {
-					scope.prefixes = new Map();
-				}
-				const prefixes = scope.prefixes ?? (scope.prefixes = new Map());
-				if (attrVal === '') {
-					prefixes.delete(pfx);
-				} else {
-					prefixes.set(pfx, attrVal);
-				}
-			}
-		}
-
-		let elNs: string | null = scope.defaultNs;
-		const tagColon = tagName.indexOf(':');
-		if (tagColon > 0) {
-			const pfx = tagName.slice(0, tagColon);
-			if (pfx === 'xml') {
-				elNs = 'http://www.w3.org/XML/1998/namespace';
-			} else if (pfx === 'xmlns') {
-				elNs = 'http://www.w3.org/2000/xmlns/';
-			} else {
-				const bound = scope.prefixes?.get(pfx);
-				if (!bound) {
-					return createParserErrorDocument(
-						`XML parsing error: unbound namespace prefix '${pfx}' on <${tagName}>`,
-					);
-				}
-				elNs = bound;
-			}
-		}
-
-		let el: VirtualElement;
-		try {
-			el = doc.createElementNS(elNs, tagName);
-		} catch {
-			return createParserErrorDocument(
-				`XML parsing error: invalid tag name <${tagName}>`,
-			);
-		}
-
-		for (let i = 0; i < pendingAttrs.length; i++) {
-			const entry = pendingAttrs[i];
-			const attrName = entry[0];
-			const attrVal = entry[1];
-			if (attrName === 'xmlns' || attrName.startsWith('xmlns:')) {
-				el.setAttribute(attrName, attrVal);
+				pos = end + 2;
 				continue;
 			}
-			const attrColon = attrName.indexOf(':');
-			if (attrColon > 0) {
-				const pfx = attrName.slice(0, attrColon);
-				let attrNs: string | undefined;
-				if (pfx === 'xml') {
-					attrNs = 'http://www.w3.org/XML/1998/namespace';
-				} else {
-					attrNs = scope.prefixes?.get(pfx);
-				}
-				if (!attrNs) {
+
+			// DOCTYPE: <! ... >
+			if (xml.startsWith('<!', pos)) {
+				const end = xml.indexOf('>', pos + 2);
+				if (end < 0) {
 					return createParserErrorDocument(
-						`XML parsing error: unbound namespace prefix '${pfx}' on attribute '${attrName}'`,
+						'XML parsing error: unterminated declaration',
 					);
 				}
-				el.setAttributeNS(attrNs, attrName, attrVal);
-			} else {
-				el.setAttribute(attrName, attrVal);
+				pos = end + 1;
+				continue;
 			}
-		}
 
-		if (stack.length === 1) {
-			rootCount++;
-			if (rootCount > 1) {
+			// Closing tag: </name>
+			if (xml[pos + 1] === '/') {
+				const gt = xml.indexOf('>', pos + 2);
+				if (gt < 0) {
+					return createParserErrorDocument(
+						'XML parsing error: unterminated closing tag',
+					);
+				}
+				const closeName = xml.slice(pos + 2, gt).trim();
+				const top = stack[stack.length - 1];
+				if (
+					!(top instanceof VirtualElement) ||
+					(top.tagName !== closeName &&
+						top.localName !== closeName.toLowerCase())
+				) {
+					return createParserErrorDocument(
+						`XML parsing error: mismatched closing tag </${closeName}>`,
+					);
+				}
+				stack.pop();
+				nsStack.pop();
+				pos = gt + 1;
+				continue;
+			}
+
+			// Opening tag: <name attr="val" ... /?>
+			let p = pos + 1;
+			while (p < len && isXmlTagNameChar(xml.charCodeAt(p))) {
+				p++;
+			}
+			if (p === pos + 1) {
 				return createParserErrorDocument(
-					'XML parsing error: multiple root elements',
+					'XML parsing error: invalid opening tag',
 				);
 			}
-			rootEl = el;
-		} else {
-			stack[stack.length - 1]._appendParsedChild(el, doc);
-		}
-		if (!selfClosing) {
-			stack.push(el);
-			nsStack.push(scope);
-		}
-		pos = p;
+			const tagName = xml.slice(pos + 1, p);
+			const seenAttrs = new Set<string>();
+			const pendingAttrs: Array<[string, string]> = [];
+			let selfClosing = false;
+			let closed = false;
+
+			while (p < len) {
+				while (p < len && isXmlWs(xml, p)) p++;
+				if (p >= len) break;
+				const ch = xml.charCodeAt(p);
+				if (ch === 62) {
+					p++;
+					closed = true;
+					break;
+				}
+				if (ch === 47 && xml.charCodeAt(p + 1) === 62) {
+					selfClosing = true;
+					closed = true;
+					p += 2;
+					break;
+				}
+				const nameStart = p;
+				while (p < len) {
+					const c = xml.charCodeAt(p);
+					if (
+						c === 61 ||
+						c === 47 ||
+						c === 62 ||
+						c === 32 ||
+						(c >= 9 && c <= 13)
+					)
+						break;
+					if (c > 127 && XML_WS_RE.test(xml[p])) break;
+					p++;
+				}
+				const attrName = xml.slice(nameStart, p);
+				if (!attrName) {
+					return createParserErrorDocument(
+						'XML parsing error: invalid attribute name',
+					);
+				}
+				while (p < len && isXmlWs(xml, p)) p++;
+				if (xml.charCodeAt(p) !== 61) {
+					return createParserErrorDocument(
+						`XML parsing error: expected '=' after attribute '${attrName}'`,
+					);
+				}
+				p++;
+				while (p < len && isXmlWs(xml, p)) p++;
+				const quote = xml[p];
+				if (quote !== '"' && quote !== "'") {
+					return createParserErrorDocument(
+						`XML parsing error: expected quote for attribute '${attrName}'`,
+					);
+				}
+				p++;
+				const valStart = p;
+				const endQ = xml.indexOf(quote, p);
+				if (endQ < 0) {
+					return createParserErrorDocument(
+						`XML parsing error: unterminated attribute '${attrName}'`,
+					);
+				}
+				if (seenAttrs.has(attrName)) {
+					return createParserErrorDocument(
+						`XML parsing error: duplicate attribute '${attrName}'`,
+					);
+				}
+				seenAttrs.add(attrName);
+				const rawAttrVal = xml.slice(valStart, endQ);
+				if (rawAttrVal.includes('<')) {
+					return createParserErrorDocument(
+						`XML parsing error: unescaped '<' in attribute '${attrName}'`,
+					);
+				}
+				const attrVal = decodeXmlEntities(rawAttrVal);
+				if (attrVal === null) {
+					return createParserErrorDocument(
+						'XML parsing error: undefined or invalid entity reference',
+					);
+				}
+				pendingAttrs.push([attrName, attrVal]);
+				p = endQ + 1;
+			}
+
+			if (!closed) {
+				return createParserErrorDocument(
+					`XML parsing error: unterminated tag <${tagName}>`,
+				);
+			}
+
+			const parentScope = nsStack[nsStack.length - 1];
+			let scope = parentScope;
+			let clonedScope = false;
+			for (let i = 0; i < pendingAttrs.length; i++) {
+				const entry = pendingAttrs[i];
+				const attrName = entry[0];
+				const attrVal = entry[1];
+				if (attrName === 'xmlns') {
+					if (!clonedScope) {
+						scope = {
+							defaultNs: parentScope.defaultNs,
+							prefixes: parentScope.prefixes
+								? new Map(parentScope.prefixes)
+								: null,
+						};
+						clonedScope = true;
+					}
+					scope.defaultNs = attrVal === '' ? null : attrVal;
+				} else if (attrName.startsWith('xmlns:')) {
+					const pfx = attrName.slice(6);
+					if (!pfx) {
+						return createParserErrorDocument(
+							'XML parsing error: invalid namespace declaration',
+						);
+					}
+					if (!clonedScope) {
+						scope = {
+							defaultNs: parentScope.defaultNs,
+							prefixes: parentScope.prefixes
+								? new Map(parentScope.prefixes)
+								: new Map(),
+						};
+						clonedScope = true;
+					} else if (!scope.prefixes) {
+						scope.prefixes = new Map();
+					}
+					const prefixes = scope.prefixes ?? (scope.prefixes = new Map());
+					if (attrVal === '') {
+						prefixes.delete(pfx);
+					} else {
+						prefixes.set(pfx, attrVal);
+					}
+				}
+			}
+
+			let elNs: string | null = scope.defaultNs;
+			const tagColon = tagName.indexOf(':');
+			if (tagColon > 0) {
+				const pfx = tagName.slice(0, tagColon);
+				if (pfx === 'xml') {
+					elNs = 'http://www.w3.org/XML/1998/namespace';
+				} else if (pfx === 'xmlns') {
+					elNs = 'http://www.w3.org/2000/xmlns/';
+				} else {
+					const bound = scope.prefixes?.get(pfx);
+					if (!bound) {
+						return createParserErrorDocument(
+							`XML parsing error: unbound namespace prefix '${pfx}' on <${tagName}>`,
+						);
+					}
+					elNs = bound;
+				}
+			}
+
+			let el: VirtualElement;
+			try {
+				el = doc.createElementNS(elNs, tagName);
+			} catch {
+				return createParserErrorDocument(
+					`XML parsing error: invalid tag name <${tagName}>`,
+				);
+			}
+
+			for (let i = 0; i < pendingAttrs.length; i++) {
+				const entry = pendingAttrs[i];
+				const attrName = entry[0];
+				const attrVal = entry[1];
+				if (attrName === 'xmlns' || attrName.startsWith('xmlns:')) {
+					el.setAttribute(attrName, attrVal);
+					continue;
+				}
+				const attrColon = attrName.indexOf(':');
+				if (attrColon > 0) {
+					const pfx = attrName.slice(0, attrColon);
+					let attrNs: string | undefined;
+					if (pfx === 'xml') {
+						attrNs = 'http://www.w3.org/XML/1998/namespace';
+					} else {
+						attrNs = scope.prefixes?.get(pfx);
+					}
+					if (!attrNs) {
+						return createParserErrorDocument(
+							`XML parsing error: unbound namespace prefix '${pfx}' on attribute '${attrName}'`,
+						);
+					}
+					el.setAttributeNS(attrNs, attrName, attrVal);
+				} else {
+					el.setAttribute(attrName, attrVal);
+				}
+			}
+
+			if (stack.length === 1) {
+				rootCount++;
+				if (rootCount > 1) {
+					return createParserErrorDocument(
+						'XML parsing error: multiple root elements',
+					);
+				}
+				rootEl = el;
+			} else {
+				stack[stack.length - 1]._appendParsedChild(el, doc);
+			}
+			if (!selfClosing) {
+				stack.push(el);
+				nsStack.push(scope);
+			}
+			pos = p;
 		}
 	} finally {
 		doc._skipDetachedRegister = prevSkipDetached;
