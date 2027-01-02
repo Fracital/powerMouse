@@ -6182,7 +6182,7 @@ const WORKER_REALM_BOOTSTRAP = `
 		onLine: true,
 		webdriver: false,
 	};
-	const mergedNav = Object.assign({}, navDefaults, navData);
+	const mergedNav = navData ? { ...navDefaults, ...navData } : { ...navDefaults };
 	if (Array.isArray(mergedNav.languages)) {
 		mergedNav.languages = Object.freeze(mergedNav.languages.slice());
 	}
@@ -7527,7 +7527,7 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 		onLine: true,
 		webdriver: false,
 	};
-	const mergedNav = Object.assign({}, navDefaults, navData);
+	const mergedNav = navData ? { ...navDefaults, ...navData } : { ...navDefaults };
 	if (Array.isArray(mergedNav.languages)) {
 		mergedNav.languages = Object.freeze(mergedNav.languages.slice());
 	}

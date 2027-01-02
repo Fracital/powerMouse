@@ -96,16 +96,29 @@ function oid(dotted: string): Uint8Array {
 	}
 	return tlv(0x06, new Uint8Array(bytes));
 }
-const DIGIT_LUT: string[] = Array.from({ length: 100 }, (_, i) =>
-	i < 10 ? '0' + i : '' + i,
-);
-
 function utcTime(at: number): Uint8Array {
 	const d = new Date(at);
-	const text = `${DIGIT_LUT[d.getUTCFullYear() % 100]}${DIGIT_LUT[d.getUTCMonth() + 1]}${
-		DIGIT_LUT[d.getUTCDate()]
-	}${DIGIT_LUT[d.getUTCHours()]}${DIGIT_LUT[d.getUTCMinutes()]}${DIGIT_LUT[d.getUTCSeconds()]}Z`;
-	return tlv(0x17, new TextEncoder().encode(text));
+	const out = new Uint8Array(13);
+	const y = d.getUTCFullYear() % 100;
+	const m = d.getUTCMonth() + 1;
+	const day = d.getUTCDate();
+	const h = d.getUTCHours();
+	const min = d.getUTCMinutes();
+	const s = d.getUTCSeconds();
+	out[0] = 48 + Math.floor(y / 10);
+	out[1] = 48 + (y % 10);
+	out[2] = 48 + Math.floor(m / 10);
+	out[3] = 48 + (m % 10);
+	out[4] = 48 + Math.floor(day / 10);
+	out[5] = 48 + (day % 10);
+	out[6] = 48 + Math.floor(h / 10);
+	out[7] = 48 + (h % 10);
+	out[8] = 48 + Math.floor(min / 10);
+	out[9] = 48 + (min % 10);
+	out[10] = 48 + Math.floor(s / 10);
+	out[11] = 48 + (s % 10);
+	out[12] = 90;
+	return tlv(0x17, out);
 }
 
 const ECDSA_WITH_SHA256 = seq(oid('1.2.840.10045.4.3.2'));
