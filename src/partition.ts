@@ -232,6 +232,26 @@ export interface NestedEmbedder {
  * is the top origin either way, and without an embedder it is what it was
  * before there were any.
  */
+const ORIGIN_PART_CACHE_MAX = 256;
+const ORIGIN_PART_CACHE = new Map<string, string>();
+
+function encodeOriginPart(origin: string): string {
+	const hit = ORIGIN_PART_CACHE.get(origin);
+	if (hit !== undefined) return hit;
+	const encoded = encodeURIComponent(origin);
+	if (origin.length <= 256) {
+		if (ORIGIN_PART_CACHE.size >= ORIGIN_PART_CACHE_MAX) {
+			let drop = Math.max(1, ORIGIN_PART_CACHE_MAX >> 3);
+			for (const oldest of ORIGIN_PART_CACHE.keys()) {
+				ORIGIN_PART_CACHE.delete(oldest);
+				if (--drop === 0) break;
+			}
+		}
+		ORIGIN_PART_CACHE.set(origin, encoded);
+	}
+	return encoded;
+}
+
 export function nestedMark(
 	topOrigin: string,
 	crossAncestor: boolean,
@@ -276,7 +296,7 @@ export function nestedMark(
 	const extra = embedder?.origins;
 	let query = '';
 	if (!extra || extra.length === 0) {
-		if (ownOrigin) query = `?${encodeURIComponent(ownOrigin)}`;
+		if (ownOrigin) query = `?${encodeOriginPart(ownOrigin)}`;
 	} else {
 		let hasAny = ownOrigin !== '';
 		if (!hasAny) {
@@ -288,9 +308,9 @@ export function nestedMark(
 			}
 		}
 		if (hasAny) {
-			query = `?${encodeURIComponent(ownOrigin)}`;
+			query = `?${encodeOriginPart(ownOrigin)}`;
 			for (let i = 0; i < extra.length; i++) {
-				query += `&${encodeURIComponent(extra[i])}`;
+				query += `&${encodeOriginPart(extra[i])}`;
 			}
 		}
 	}

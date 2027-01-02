@@ -105,6 +105,35 @@ function cachedIsoString(ms: number): string {
 	isoSecondCache.set(ms, iso);
 	return iso;
 }
+
+const COOKIE_DATE_CACHE_MAX = 256;
+const cookieDateCache = new Map<string, number>();
+
+function isExplicitUtcDate(raw: string): boolean {
+	const len = raw.length;
+	if (len < 10 || len > 64) return false;
+	const c1 = raw.charCodeAt(len - 1) | 32;
+	if (c1 === 122) return true;
+	const c2 = raw.charCodeAt(len - 2) | 32;
+	const c3 = raw.charCodeAt(len - 3) | 32;
+	return (
+		(c3 === 103 && c2 === 109 && c1 === 116) ||
+		(c3 === 117 && c2 === 116 && c1 === 99)
+	);
+}
+
+function parseCookieDateCached(raw: string): number {
+	if (!isExplicitUtcDate(raw)) return Date.parse(raw);
+	const hit = cookieDateCache.get(raw);
+	if (hit !== undefined) return hit;
+	const parsed = Date.parse(raw);
+	if (cookieDateCache.size >= COOKIE_DATE_CACHE_MAX) {
+		const oldest = cookieDateCache.keys().next().value;
+		if (oldest !== undefined) cookieDateCache.delete(oldest);
+	}
+	cookieDateCache.set(raw, parsed);
+	return parsed;
+}
 import {
 	HolyWispControlClient,
 	isLoopbackHost,
@@ -6301,7 +6330,7 @@ export class StompController extends EventTarget {
 							}
 						}
 					} else if (aKey === 'expires' && aVal && !expired && !expires) {
-						const ms = Date.parse(aVal);
+						const ms = parseCookieDateCached(aVal);
 						if (Number.isFinite(ms)) {
 							if (ms <= now) expired = true;
 							else {
@@ -6402,7 +6431,7 @@ export class StompController extends EventTarget {
 					for (const [k, rec] of this.#directCookies.entries()) {
 						if (rec.domain === domain) {
 							if (rec.expires !== null) {
-								const expMs = Date.parse(rec.expires);
+								const expMs = parseCookieDateCached(rec.expires);
 								if (Number.isFinite(expMs) && expMs <= now) {
 									this.#directCookies.delete(k);
 									this.#directCookieCreated.delete(k);
@@ -6475,7 +6504,7 @@ export class StompController extends EventTarget {
 			const expiredOps: Array<{ op: 'delete'; id: string }> = [];
 			for (const [key, rec] of this.#directCookies.entries()) {
 				if (rec.expires !== null) {
-					const expMs = Date.parse(rec.expires);
+					const expMs = parseCookieDateCached(rec.expires);
 					if (Number.isFinite(expMs) && expMs <= now) {
 						this.#directCookies.delete(key);
 						this.#directCookieCreated.delete(key);
@@ -6527,7 +6556,7 @@ export class StompController extends EventTarget {
 			const expiredOps: Array<{ op: 'delete'; id: string }> = [];
 			for (const [key, rec] of this.#directCookies.entries()) {
 				if (rec.expires !== null) {
-					const expMs = Date.parse(rec.expires);
+					const expMs = parseCookieDateCached(rec.expires);
 					if (Number.isFinite(expMs) && expMs <= now) {
 						this.#directCookies.delete(key);
 						this.#directCookieCreated.delete(key);

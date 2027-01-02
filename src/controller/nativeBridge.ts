@@ -71,9 +71,23 @@ function getBridge(): StompNativeBridge | null {
 
 const UTF8_ENCODER = new TextEncoder();
 
+function encodeAsciiOrUtf8(text: string): Uint8Array {
+	const len = text.length;
+	if (len <= 128) {
+		const out = new Uint8Array(len);
+		for (let i = 0; i < len; i++) {
+			const c = text.charCodeAt(i);
+			if (c >= 0x80) return UTF8_ENCODER.encode(text);
+			out[i] = c;
+		}
+		return out;
+	}
+	return UTF8_ENCODER.encode(text);
+}
+
 function encodeBase64(input: Uint8Array | string): string {
 	if (input === '') return '';
-	const bytes = typeof input === 'string' ? UTF8_ENCODER.encode(input) : input;
+	const bytes = typeof input === 'string' ? encodeAsciiOrUtf8(input) : input;
 	if (bytes.byteLength === 0) return '';
 	return encodeBase64Bytes(bytes);
 }
