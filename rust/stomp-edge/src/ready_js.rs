@@ -14,8 +14,8 @@ use rquickjs::{Context, Ctx, Function, Runtime};
 use url::Url;
 
 use crate::ready::{
-    attr_of, elapsed_ms, finalize_tree_bundle, finalize_tree_bundle_with_state_and_raw_len,
-    json_str, parent_of, prepare_bundled_dom, resolve_attr_url, selector_matches, tag_of,
+    attr_eq, attr_of, elapsed_ms, finalize_tree_bundle, finalize_tree_bundle_with_state_and_raw_len,
+    is_tag, json_str, parent_of, prepare_bundled_dom, resolve_attr_url, selector_matches, tag_of,
     text_content, walk, CaptureOutcome, Fallback, ReadyRule, SsrStatePayload, Tier,
 };
 use crate::wire::fnv1a_64;
@@ -582,9 +582,15 @@ fn node_matches_selector_list(node: &Handle, selector_list: &str) -> bool {
 }
 
 fn matches_simple_compound(node: &Handle, pat: &str) -> bool {
-    let Some(node_tag) = tag_of(node) else {
+    let NodeData::Element {
+        name: node_name,
+        attrs: node_attrs,
+        ..
+    } = &node.data
+    else {
         return false;
     };
+    let node_tag = &*node_name.local;
     let bytes = pat.as_bytes();
     let mut i = 0usize;
     let mut parsed_any = false;
@@ -603,7 +609,7 @@ fn matches_simple_compound(node: &Handle, pat: &str) -> bool {
                     i += 1;
                 }
                 let want = &pat[st..i];
-                if attr_of(node, "id").as_deref() != Some(want) {
+                if !attr_eq(node, "id", want) {
                     return false;
                 }
                 parsed_any = true;
@@ -617,15 +623,11 @@ fn matches_simple_compound(node: &Handle, pat: &str) -> bool {
                     i += 1;
                 }
                 let want = &pat[st..i];
-                let ok = if let NodeData::Element { attrs, .. } = &node.data {
-                    attrs
-                        .borrow()
-                        .iter()
-                        .find(|a| &*a.name.local == "class")
-                        .is_some_and(|a| a.value.split_ascii_whitespace().any(|c| c == want))
-                } else {
-                    false
-                };
+                let ok = node_attrs
+                    .borrow()
+                    .iter()
+                    .find(|a| &*a.name.local == "class")
+                    .is_some_and(|a| a.value.split_ascii_whitespace().any(|c| c == want));
                 if !ok {
                     return false;
                 }
@@ -639,7 +641,7 @@ fn matches_simple_compound(node: &Handle, pat: &str) -> bool {
                 }
                 let name = pat[st..i].trim();
                 let mut op: u8 = 0;
-                let mut val = String::new();
+                let mut val: &str = "";
                 if i < bytes.len() && (bytes[i] == b'=' || (bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'='))) {
                     op = if bytes[i] == b'*' { b'*' } else { b'=' };
                     i += if op == b'*' { 2 } else { 1 };
@@ -650,7 +652,7 @@ fn matches_simple_compound(node: &Handle, pat: &str) -> bool {
                         while i < bytes.len() && bytes[i] != q {
                             i += 1;
                         }
-                        val = pat[vs..i].to_owned();
+                        val = &pat[vs..i];
                         if i < bytes.len() {
                             i += 1;
                         }
@@ -659,20 +661,25 @@ fn matches_simple_compound(node: &Handle, pat: &str) -> bool {
                         while i < bytes.len() && bytes[i] != b']' {
                             i += 1;
                         }
-                        val = pat[vs..i].trim().to_owned();
+                        val = pat[vs..i].trim();
                     }
                 }
                 if i >= bytes.len() || bytes[i] != b']' {
                     return false;
                 }
                 i += 1;
-                let Some(actual) = attr_of(node, name) else {
+                let borrowed = node_attrs.borrow();
+                let Some(actual) = borrowed
+                    .iter()
+                    .find(|a| &*a.name.local == name)
+                    .map(|a| &*a.value)
+                else {
                     return false;
                 };
                 if op == b'=' && actual != val {
                     return false;
                 }
-                if op == b'*' && !actual.contains(&val) {
+                if op == b'*' && !actual.contains(val) {
                     return false;
                 }
                 parsed_any = true;
@@ -735,7 +742,7 @@ fn install_bridge<'js>(
             let mut found = None;
             let root = s.root.clone();
             walk(&root, &mut |n| {
-                if found.is_none() && attr_of(n, "id").as_deref() == Some(id_str.as_str()) {
+                if found.is_none() && attr_eq(n, "id", id_str.as_str()) {
                     found = Some(n.clone());
                 }
             });
@@ -760,14 +767,15 @@ fn install_bridge<'js>(
             let Some(scope) = s.get(scope_id) else {
                 return "[]".into();
             };
-            let want_all = tag.trim() == "*";
+            let tag_trimmed = tag.trim();
+            let want_all = tag_trimmed == "*";
             let mut ids = Vec::new();
             walk(&scope, &mut |n| {
                 if Rc::ptr_eq(n, &scope) {
                     return;
                 }
-                if let Some(t) = tag_of(n) {
-                    if want_all || t.eq_ignore_ascii_case(tag.trim()) {
+                if let NodeData::Element { name, .. } = &n.data {
+                    if want_all || name.local.eq_ignore_ascii_case(tag_trimmed) {
                         ids.push(s.intern(n));
                     }
                 }
@@ -786,24 +794,36 @@ fn install_bridge<'js>(
             let mut ids = Vec::new();
             if let Some(first) = want_iter.next() {
                 let second = want_iter.next();
+                let rest: Vec<&str> = if second.is_some() {
+                    want_iter.collect()
+                } else {
+                    Vec::new()
+                };
                 walk(&scope, &mut |n| {
                     if Rc::ptr_eq(n, &scope) {
                         return;
                     }
-                    if let Some(c) = attr_of(n, "class") {
-                        let matched = if let Some(sec) = second {
+                    let NodeData::Element { attrs, .. } = &n.data else {
+                        return;
+                    };
+                    let matched = {
+                        let borrowed = attrs.borrow();
+                        let Some(cls_attr) = borrowed.iter().find(|a| &*a.name.local == "class") else {
+                            return;
+                        };
+                        let c = &*cls_attr.value;
+                        if let Some(sec) = second {
                             c.split_ascii_whitespace().any(|t| t == first)
                                 && c.split_ascii_whitespace().any(|t| t == sec)
-                                && cls_query
-                                    .split_ascii_whitespace()
-                                    .skip(2)
-                                    .all(|w| c.split_ascii_whitespace().any(|t| t == w))
+                                && rest
+                                    .iter()
+                                    .all(|&w| c.split_ascii_whitespace().any(|t| t == w))
                         } else {
                             c.split_ascii_whitespace().any(|t| t == first)
-                        };
-                        if matched {
-                            ids.push(s.intern(n));
                         }
+                    };
+                    if matched {
+                        ids.push(s.intern(n));
                     }
                 });
             }
@@ -2604,7 +2624,7 @@ pub fn capture_tier1_bundled(
     let root = dom.document.clone();
     let mut script_nodes: Vec<Handle> = Vec::new();
     walk(&root, &mut |n| {
-        if tag_of(n).as_deref() == Some("script") {
+        if is_tag(n, "script") {
             script_nodes.push(n.clone());
         }
     });

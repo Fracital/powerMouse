@@ -928,23 +928,30 @@ fn parse_css_url_call(css: &str, after_open: usize) -> Option<(String, usize)> {
 }
 
 fn is_skipped_stylesheet_link(node: &Handle) -> bool {
-    if attr_of(node, "disabled").is_some() {
-        return true;
-    }
-    if let Some(rel) = attr_of(node, "rel") {
-        if rel
-            .split_ascii_whitespace()
-            .any(|t| t.len() == 9 && t.eq_ignore_ascii_case("alternate"))
-        {
-            return true;
-        }
-    }
-    if let Some(media) = attr_of(node, "media") {
-        let m = media.trim();
-        if (m.len() == 5 && m.eq_ignore_ascii_case("print"))
-            || (m.len() == 10 && m.eq_ignore_ascii_case("only print"))
-        {
-            return true;
+    let NodeData::Element { attrs, .. } = &node.data else {
+        return false;
+    };
+    for attr in attrs.borrow().iter() {
+        match &*attr.name.local {
+            "disabled" => return true,
+            "rel" => {
+                if attr
+                    .value
+                    .split_ascii_whitespace()
+                    .any(|t| t.len() == 9 && t.eq_ignore_ascii_case("alternate"))
+                {
+                    return true;
+                }
+            }
+            "media" => {
+                let m = attr.value.trim();
+                if (m.len() == 5 && m.eq_ignore_ascii_case("print"))
+                    || (m.len() == 10 && m.eq_ignore_ascii_case("only print"))
+                {
+                    return true;
+                }
+            }
+            _ => {}
         }
     }
     false
@@ -1289,17 +1296,23 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
     };
     let mut links: Vec<Handle> = Vec::new();
     walk(&root, &mut |n| {
-        if tag_of(n).as_deref() == Some("link")
-            && attr_of(n, "rel")
-                .map(|r| {
-                    r.split_ascii_whitespace()
-                        .any(|t| t.len() == 10 && t.eq_ignore_ascii_case("stylesheet"))
-                })
-                .unwrap_or(false)
-            && !is_skipped_stylesheet_link(n)
-            && attr_of(n, "href").is_some()
-        {
-            links.push(n.clone());
+        if is_tag(n, "link") && has_attr(n, "href") && !is_skipped_stylesheet_link(n) {
+            let is_style = if let NodeData::Element { attrs, .. } = &n.data {
+                attrs
+                    .borrow()
+                    .iter()
+                    .find(|a| &*a.name.local == "rel")
+                    .is_some_and(|a| {
+                        a.value
+                            .split_ascii_whitespace()
+                            .any(|t| t.len() == 10 && t.eq_ignore_ascii_case("stylesheet"))
+                    })
+            } else {
+                false
+            };
+            if is_style {
+                links.push(n.clone());
+            }
         }
     });
     let mut inlined = 0u32;
@@ -1442,12 +1455,19 @@ pub(crate) fn prepare_bundled_dom(
     let mut style_links: Vec<Handle> = Vec::new();
     let mut icon_links: Vec<Handle> = Vec::new();
     let mut imgs: Vec<Handle> = Vec::new();
-    walk(&root, &mut |n| match tag_of(n).as_deref() {
-        Some("link") if attr_of(n, "href").is_some() => {
-            if let Some(rel) = attr_of(n, "rel") {
+    walk(&root, &mut |n| {
+        let NodeData::Element { name, attrs, .. } = &n.data else {
+            return;
+        };
+        if &*name.local == "link" {
+            let borrowed = attrs.borrow();
+            if !borrowed.iter().any(|a| &*a.name.local == "href") {
+                return;
+            }
+            if let Some(rel_attr) = borrowed.iter().find(|a| &*a.name.local == "rel") {
                 let mut is_style = false;
                 let mut is_icon = false;
-                for t in rel.split_ascii_whitespace() {
+                for t in rel_attr.value.split_ascii_whitespace() {
                     match t.len() {
                         10 if t.eq_ignore_ascii_case("stylesheet") => {
                             is_style = true;
@@ -1466,9 +1486,9 @@ pub(crate) fn prepare_bundled_dom(
                     icon_links.push(n.clone());
                 }
             }
+        } else if &*name.local == "img" {
+            imgs.push(n.clone());
         }
-        Some("img") => imgs.push(n.clone()),
-        _ => {}
     });
 
     // Prioritize `@font-face` stylesheets so typography declarations land inline before byte budget caps.
@@ -1749,7 +1769,7 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
 
     // Stamp the root the way the TypeScript snapshot does.
     walk(&root, &mut |n| {
-        if tag_of(n).as_deref() == Some("html") {
+        if is_tag(n, "html") {
             if let NodeData::Element { attrs, .. } = &n.data {
                 let mut a = attrs.borrow_mut();
                 a.retain(|x| &*x.name.local != "data-stomp-ssr");
@@ -1766,51 +1786,57 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
     let mut styles: Vec<String> = Vec::new();
     let mut theme_color: Option<String> = None;
     let mut color_scheme_meta: Option<String> = None;
-    walk(&root, &mut |n| match tag_of(n).as_deref() {
-        Some("title") if title.is_empty() => title = text_content(n).trim().to_string(),
-        Some("style") => {
-            // Skip edge-inlined `<style data-ready-src>` nodes so their CSS is not
-            // duplicated verbatim in both `html` and `inlineStyles`.
-            if attr_of(n, "data-ready-src").is_none() {
-                let t = text_content(n);
-                if !t.trim().is_empty() {
-                    styles.push(t.trim().to_string());
-                }
-            }
-        }
-        Some("meta") => {
-            if let Some(meta_name) = attr_of(n, "name") {
-                let name = meta_name.trim();
-                if name.len() == 11
-                    && name.eq_ignore_ascii_case("theme-color")
-                    && theme_color.is_none()
-                {
-                    if let Some(c) = attr_of(n, "content") {
-                        let trimmed = c.trim();
-                        if !trimmed.is_empty() {
-                            theme_color = Some(trimmed.to_owned());
-                        }
-                    }
-                } else if name.len() == 12
-                    && name.eq_ignore_ascii_case("color-scheme")
-                    && color_scheme_meta.is_none()
-                {
-                    if let Some(c) = attr_of(n, "content") {
-                        let trimmed = c.trim();
-                        if !trimmed.is_empty() {
-                            color_scheme_meta = Some(trimmed.to_owned());
-                        }
+    walk(&root, &mut |n| {
+        let NodeData::Element { name, .. } = &n.data else {
+            return;
+        };
+        match &*name.local {
+            "title" if title.is_empty() => title = text_content(n).trim().to_string(),
+            "style" => {
+                // Skip edge-inlined `<style data-ready-src>` nodes so their CSS is not
+                // duplicated verbatim in both `html` and `inlineStyles`.
+                if !has_attr(n, "data-ready-src") {
+                    let t = text_content(n);
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        styles.push(trimmed.to_string());
                     }
                 }
             }
+            "meta" => {
+                if let Some(meta_name) = attr_of(n, "name") {
+                    let mname = meta_name.trim();
+                    if mname.len() == 11
+                        && mname.eq_ignore_ascii_case("theme-color")
+                        && theme_color.is_none()
+                    {
+                        if let Some(c) = attr_of(n, "content") {
+                            let trimmed = c.trim();
+                            if !trimmed.is_empty() {
+                                theme_color = Some(trimmed.to_owned());
+                            }
+                        }
+                    } else if mname.len() == 12
+                        && mname.eq_ignore_ascii_case("color-scheme")
+                        && color_scheme_meta.is_none()
+                    {
+                        if let Some(c) = attr_of(n, "content") {
+                            let trimmed = c.trim();
+                            if !trimmed.is_empty() {
+                                color_scheme_meta = Some(trimmed.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
-        _ => {}
     });
     let doc_el = root
         .children
         .borrow()
         .iter()
-        .find(|c| tag_of(c).as_deref() == Some("html"))
+        .find(|c| is_tag(c, "html"))
         .cloned();
     let Some(doc_el) = doc_el else {
         return fb(Fallback::Unsupported("no html element".into()));
