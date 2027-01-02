@@ -146,7 +146,16 @@ export function htmlName(node: Node): string {
 		return Reflect.apply(nodeNameGet, node, []) as string;
 	const name = Reflect.apply(nodeNameGet, node, []) as string;
 	return Reflect.apply(namespaceGet, node, []) === HTML_NAMESPACE
-		? name.toUpperCase()
+		? name === 'DIV' ||
+			name === 'SPAN' ||
+			name === 'A' ||
+			name === 'P' ||
+			name === 'LI' ||
+			name === 'IMG' ||
+			name === 'SCRIPT' ||
+			name === 'STYLE'
+			? name
+			: name.toUpperCase()
 		: name;
 }
 

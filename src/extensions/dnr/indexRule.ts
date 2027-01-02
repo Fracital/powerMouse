@@ -711,7 +711,12 @@ function canonicalize(
 const maskOf = <T extends string>(
 	list: T[] | undefined,
 	table: Record<T, number>,
-) => (list || []).reduce((mask, entry) => mask | table[entry], 0);
+) => {
+	if (!list) return 0;
+	let mask = 0;
+	for (let i = 0; i < list.length; i++) mask |= table[list[i]];
+	return mask;
+};
 
 const indexHeaders = (headers: ModifyHeaderInfo[]): IndexedHeader[] =>
 	headers.map((info) => {

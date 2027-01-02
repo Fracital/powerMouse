@@ -1332,24 +1332,23 @@ export class ExtensionMatcher {
 	indexStats() {
 		this.build();
 		return this.groups.map((group) =>
-			group.stages.map((stage) => ({
-				rules: stage.count,
-				ngramBuckets: stage.table.size,
-				requestDomainBuckets: stage.requestTable.size,
-				initiatorDomainBuckets: stage.initiatorTable.size,
-				fallback: stage.fallback.length,
-				largestBucket: [
-					stage.table,
-					stage.requestTable,
-					stage.initiatorTable,
-				].reduce(
-					(largest, table) =>
-						table
-							.values()
-							.reduce((most, list) => Math.max(most, list.length), largest),
-					0,
-				),
-			})),
+			group.stages.map((stage) => {
+				let largestBucket = 0;
+				for (const list of stage.table.values())
+					if (list.length > largestBucket) largestBucket = list.length;
+				for (const list of stage.requestTable.values())
+					if (list.length > largestBucket) largestBucket = list.length;
+				for (const list of stage.initiatorTable.values())
+					if (list.length > largestBucket) largestBucket = list.length;
+				return {
+					rules: stage.count,
+					ngramBuckets: stage.table.size,
+					requestDomainBuckets: stage.requestTable.size,
+					initiatorDomainBuckets: stage.initiatorTable.size,
+					fallback: stage.fallback.length,
+					largestBucket,
+				};
+			}),
 		);
 	}
 }

@@ -734,10 +734,20 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		}
 		// HTML hooks are keyed by the uppercase nodeName of an HTML document;
 		// an XHTML document's elements carry the same names in lowercase
+		const rawName = element.nodeName;
 		const name =
 			element.namespaceURI === 'http://www.w3.org/1999/xhtml'
-				? element.nodeName.toUpperCase()
-				: element.nodeName;
+				? rawName === 'DIV' ||
+					rawName === 'SPAN' ||
+					rawName === 'A' ||
+					rawName === 'P' ||
+					rawName === 'LI' ||
+					rawName === 'IMG' ||
+					rawName === 'SCRIPT' ||
+					rawName === 'STYLE'
+					? rawName
+					: rawName.toUpperCase()
+				: rawName;
 		// every attribute write and insertion asks: the list is filtered once
 		// per name and watched attribute (useAttributes starts again)
 		let byAttribute = this.#hooksByName.get(name);
