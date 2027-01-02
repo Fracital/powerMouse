@@ -2940,7 +2940,6 @@ function resolveColorSchemeDual(
 }
 
 export function scopeViewportUnitsInValue(value: string): string {
-	if (value.indexOf('v') < 0 && value.indexOf('V') < 0) return value;
 	if (!VIEWPORT_UNIT_HINT_RE.test(value)) return value;
 	let out = '';
 	const len = value.length;
@@ -4460,10 +4459,7 @@ export function scopeCSS(
 					value = namespaceCustomPropertiesInValue(value, prefix);
 				}
 			}
-			if (
-				scopeViewportUnits &&
-				(value.indexOf('v') >= 0 || value.indexOf('V') >= 0)
-			) {
+			if (scopeViewportUnits && VIEWPORT_UNIT_HINT_RE.test(value)) {
 				value = scopeViewportUnitsInValue(value);
 			}
 			let rootRemDecl = '';
@@ -4483,11 +4479,7 @@ export function scopeCSS(
 					}
 				}
 			}
-			if (
-				scopeRemUnits &&
-				value.length >= 4 &&
-				(value.indexOf('r') >= 0 || value.indexOf('R') >= 0)
-			) {
+			if (scopeRemUnits && value.length >= 4 && REM_UNIT_HINT_RE.test(value)) {
 				value = scopeRemUnitsInValue(value);
 			}
 			if (

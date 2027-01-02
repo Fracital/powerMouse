@@ -290,7 +290,14 @@ function splitInput(raw: string): {
 	}
 
 	// Split host from path/query/hash
-	const slashIdx = rest.search(/[/?#]/);
+	let slashIdx = -1;
+	for (let i = 0; i < rest.length; i++) {
+		const c = rest.charCodeAt(i);
+		if (c === 47 || c === 63 || c === 35) {
+			slashIdx = i;
+			break;
+		}
+	}
 	let rawHost = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
 	let suffix = slashIdx === -1 ? '' : rest.slice(slashIdx);
 
