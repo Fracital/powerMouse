@@ -9373,7 +9373,11 @@ export class StompController extends EventTarget {
 											}
 										}
 									}
-									applyCosmeticCss(rules.join('\n'));
+									let cosmeticCss = rules.length ? rules[0] : '';
+									for (let i = 1; i < rules.length; i++) {
+										cosmeticCss += '\n' + rules[i];
+									}
+									applyCosmeticCss(cosmeticCss);
 									let pagePath = '';
 									if (nextUrl && nextUrl.indexOf(':') !== -1) {
 										try {

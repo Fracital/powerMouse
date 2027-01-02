@@ -774,7 +774,10 @@ export default class StorageModule extends Module<DocumentClient> {
 						),
 					);
 				}
-				if (cache?.values.has(key)) return cache.values.get(key)!;
+				if (cache) {
+					const cached = cache.values.get(key);
+					if (cached !== undefined) return cached;
+				}
 				if (cache?.whole && !cache.keys!.includes(key)) return null;
 
 				const result = readItem(this.#directory, key);

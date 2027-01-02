@@ -3273,7 +3273,11 @@ export function installDirectShim(
 					});
 				}
 				return { handled: false, nextName: name, nextVal: value };
-			} else if (lower.startsWith('on') && lower.length > 2) {
+			} else if (
+				lower.length > 2 &&
+				lower.charCodeAt(0) === 111 &&
+				lower.charCodeAt(1) === 110
+			) {
 				return {
 					handled: false,
 					nextName: name,

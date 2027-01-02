@@ -1311,7 +1311,11 @@ class DirectLoaderImpl implements DirectLoader {
 			) => {
 				const lower = name.toLowerCase();
 				const rawVal = dq ?? sq ?? uq ?? '';
-				if (lower.startsWith('on') && lower.length > 2) {
+				if (
+					lower.length > 2 &&
+					lower.charCodeAt(0) === 111 &&
+					lower.charCodeAt(1) === 110
+				) {
 					const val = unescapeAttrVal(rawVal);
 					const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
 					return ` ${name}=${q}${escapeAttrVal(this.rewriteScript(val, baseUrl, false))}${q}`;
@@ -1633,7 +1637,11 @@ class DirectLoaderImpl implements DirectLoader {
 								return ` ${name}=${q}${escapeAttrVal(value)}${q}`;
 							return attrFull;
 						}
-						if (lower.startsWith('on') && lower.length > 2) {
+						if (
+							lower.length > 2 &&
+							lower.charCodeAt(0) === 111 &&
+							lower.charCodeAt(1) === 110
+						) {
 							const rewritten = this.rewriteScript(val, baseUrl, false);
 							return ` ${name}=${q}${escapeAttrVal(rewritten)}${q}`;
 						}

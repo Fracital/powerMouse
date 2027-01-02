@@ -394,7 +394,6 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			const prefix = scopePrefix(moduleClient);
 			if (
 				value.startsWith(prefix) &&
-				!value.includes('/..') &&
 				!value.includes('/.') &&
 				!value.includes('\\')
 			)
