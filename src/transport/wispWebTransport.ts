@@ -721,26 +721,31 @@ function readDocument(
 	body: NonNullable<KeptDocument['document']>,
 ): Discovery {
 	const listed = Array.isArray(body.hashes) ? body.hashes : [];
-	const hashes = listed
-		.filter(
-			(hash): hash is { algorithm: string; value: string } =>
-				typeof hash?.algorithm === 'string' &&
-				typeof hash?.value === 'string' &&
-				(hash.algorithm === 'sha-256' ||
-					hash.algorithm === 'SHA-256' ||
-					(hash.algorithm.length === 7 &&
-						(hash.algorithm.charCodeAt(0) | 32) === 115 &&
-						(hash.algorithm.charCodeAt(1) | 32) === 104 &&
-						(hash.algorithm.charCodeAt(2) | 32) === 97 &&
-						hash.algorithm.charCodeAt(3) === 45 &&
-						hash.algorithm.charCodeAt(4) === 50 &&
-						hash.algorithm.charCodeAt(5) === 53 &&
-						hash.algorithm.charCodeAt(6) === 54)),
-		)
-		.map((hash) => ({
-			algorithm: 'sha-256',
-			value: fromBase64(hash.value),
-		}));
+	const hashes: Discovery['hashes'] = [];
+	for (let i = 0; i < listed.length; i++) {
+		const hash = listed[i];
+		const alg = hash?.algorithm;
+		const val = hash?.value;
+		if (
+			typeof alg === 'string' &&
+			typeof val === 'string' &&
+			(alg === 'sha-256' ||
+				alg === 'SHA-256' ||
+				(alg.length === 7 &&
+					(alg.charCodeAt(0) | 32) === 115 &&
+					(alg.charCodeAt(1) | 32) === 104 &&
+					(alg.charCodeAt(2) | 32) === 97 &&
+					alg.charCodeAt(3) === 45 &&
+					alg.charCodeAt(4) === 50 &&
+					alg.charCodeAt(5) === 53 &&
+					alg.charCodeAt(6) === 54))
+		) {
+			hashes.push({
+				algorithm: 'sha-256',
+				value: fromBase64(val),
+			});
+		}
+	}
 	// a document without `url` names its own origin, never the page's or
 	// the wisp URL's: a relay behind Cloudflare takes UDP only on a host of
 	// its own, which `discovery` points at

@@ -2817,11 +2817,14 @@ export class Connection {
 					state.paused = !request.active;
 					if (state.sender instanceof VideoSender && request.encodings) {
 						state.sender.setEncodings(request.encodings);
-						state.ridsOff = new Set(
-							request.encodings
-								.filter((encoding) => encoding.rid && !encoding.active)
-								.map((encoding) => encoding.rid),
-						);
+						const ridsOff = new Set<string>();
+						for (let i = 0; i < request.encodings.length; i++) {
+							const encoding = request.encodings[i];
+							if (encoding.rid && !encoding.active) {
+								ridsOff.add(encoding.rid);
+							}
+						}
+						state.ridsOff = ridsOff;
 					}
 					this.#activate(state);
 					reply(null);

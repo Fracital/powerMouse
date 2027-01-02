@@ -488,13 +488,38 @@ export function partitionLegacyFileSystem(
 				real = page.origin;
 			}
 		}
-		const encoded =
-			path === '/'
-				? ''
-				: path
+		let encoded = '';
+		if (path !== '/') {
+			let needsEncode = false;
+			for (let i = 0; i < path.length; i++) {
+				const c = path.charCodeAt(i);
+				if (
+					!(
+						(c >= 47 && c <= 57) || // / 0-9
+						(c >= 65 && c <= 90) || // A-Z
+						(c >= 97 && c <= 122) || // a-z
+						c === 45 || // -
+						c === 95 || // _
+						c === 46 || // .
+						c === 33 || // !
+						c === 126 || // ~
+						c === 42 || // *
+						c === 39 || // '
+						c === 40 || // (
+						c === 41 // )
+					)
+				) {
+					needsEncode = true;
+					break;
+				}
+			}
+			encoded = needsEncode
+				? path
 						.split('/')
 						.map((part) => encodeURIComponent(part))
-						.join('/');
+						.join('/')
+				: path;
+		}
 		return `filesystem:${real}/${type}${prefix}${encoded}`;
 	};
 
