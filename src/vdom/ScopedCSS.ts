@@ -3948,7 +3948,7 @@ function fingerprintSharedMap(map: Map<string, string> | undefined): string {
 	if (!map || map.size === 0) return '';
 	let h = 2166136261 ^ map.size;
 	if (map.size > 8) {
-		map.forEach((v, k) => {
+		for (const [k, v] of map) {
 			const kl = k.length;
 			h = Math.imul(h ^ kl, 0x01000193);
 			if (kl > 0) {
@@ -3971,7 +3971,7 @@ function fingerprintSharedMap(map: Map<string, string> | undefined): string {
 					0x01000193,
 				);
 			}
-		});
+		}
 		return `${map.size}:${(h >>> 0).toString(36)}`;
 	}
 	for (const [k, v] of map) {

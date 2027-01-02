@@ -6038,9 +6038,9 @@ export class ViewportHost {
 		if (this.pendingSourceSrcsets.size === 0) return;
 		const entries = this.pendingSourceSrcsets;
 		const batch: Array<[number, (typeof entries extends Map<number, infer V> ? V : never)]> = [];
-		entries.forEach((entry, nodeId) => {
+		for (const [nodeId, entry] of entries) {
 			batch.push([nodeId, entry]);
-		});
+		}
 		entries.clear();
 		for (let i = 0; i < batch.length; i++) {
 			const [nodeId, entry] = batch[i];

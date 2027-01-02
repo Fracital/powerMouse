@@ -2526,12 +2526,12 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			'imagesrcset',
 		];
 		const marker = markerPrefix().replace(':', '\\:');
-		const written = LOADS.map((name) => name.replace(':', '\\:'))
-			.map(
-				(name) =>
-					`[${marker}${name}]:not([${name}]):not(script:not([type=module]))`,
-			)
-			.join(',');
+		let written = '';
+		for (let i = 0; i < LOADS.length; i++) {
+			const name = LOADS[i].replace(':', '\\:');
+			const sel = `[${marker}${name}]:not([${name}]):not(script:not([type=module]))`;
+			written = i === 0 ? sel : written + ',' + sel;
+		}
 		// a document a worker controls loads its elements itself, but for an
 		// <object>'s data and an <embed>'s src: Chrome sends no such load
 		// through a worker, so those are copies in every document (proxiedLoad)
@@ -2539,9 +2539,12 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			['object', 'data'],
 			['embed', 'src'],
 		];
-		const writtenObjects = OBJECT_LOADS.map(
-			([tag, name]) => `${tag}[${marker}${name}]:not([${name}])`,
-		).join(',');
+		let writtenObjects = '';
+		for (let i = 0; i < OBJECT_LOADS.length; i++) {
+			const [tag, name] = OBJECT_LOADS[i];
+			const sel = `${tag}[${marker}${name}]:not([${name}])`;
+			writtenObjects = i === 0 ? sel : writtenObjects + ',' + sel;
+		}
 		moduleClient.writtenLoads = (root) => {
 			const all = uncontrolled();
 			let elements: Element[];
