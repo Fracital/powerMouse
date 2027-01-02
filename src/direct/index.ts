@@ -294,7 +294,17 @@ function hasOwnKey(obj: Record<string, unknown>): boolean {
 
 function normalizeScriptType(raw: string | null): string {
 	if (!raw) return '';
-	if (raw === 'module' || raw === 'text/javascript') return raw;
+	switch (raw) {
+		case 'module':
+		case 'text/javascript':
+		case 'application/javascript':
+		case 'application/json':
+		case 'application/ld+json':
+		case 'importmap':
+		case 'text/plain':
+		case 'text/template':
+			return raw;
+	}
 	const semi = raw.indexOf(';');
 	return (semi === -1 ? raw : raw.slice(0, semi)).trim().toLowerCase();
 }
