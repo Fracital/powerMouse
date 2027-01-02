@@ -130,7 +130,7 @@ export default class StorageModule extends Module<DocumentClient> {
 			return cut === -1 ? client.storageKey : area.slice(cut + 1);
 		};
 		// this document, so it never hears its own changes
-		const sender = Math.random().toString(36).slice(2);
+		const sender = `${STORAGE_STAMP_NONCE}${(++storageStampSeq).toString(36)}`;
 		const here = () => client.url.toString();
 
 		// Every call below is a synchronous beacon to the worker, and Chrome

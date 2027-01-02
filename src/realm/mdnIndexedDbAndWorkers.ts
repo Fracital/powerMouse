@@ -4282,9 +4282,12 @@ export class VirtualMessagePort extends VirtualEventTarget {
 				? (transferOrOptions as { transfer: readonly unknown[] }).transfer
 				: [];
 		const ports: VirtualMessagePort[] = [];
+		const buffers: ArrayBuffer[] = [];
 		for (let i = 0; i < rawTransfer.length; i++) {
 			const item = rawTransfer[i];
-			if (
+			if (item instanceof ArrayBuffer) {
+				buffers.push(item);
+			} else if (
 				item !== null &&
 				typeof item === 'object' &&
 				typeof (item as { postMessage?: unknown }).postMessage === 'function' &&
@@ -4294,6 +4297,19 @@ export class VirtualMessagePort extends VirtualEventTarget {
 					'onmessage' in item)
 			) {
 				ports.push(item as VirtualMessagePort);
+			}
+		}
+		for (let i = 0; i < buffers.length; i++) {
+			const buf = buffers[i]!;
+			if ((buf as ArrayBuffer & { detached?: boolean }).detached === true)
+				continue;
+			const transferable = buf as ArrayBuffer & {
+				transfer?: (newByteLength?: number) => ArrayBuffer;
+			};
+			if (typeof transferable.transfer === 'function') {
+				transferable.transfer();
+			} else if (typeof globalThis.structuredClone === 'function') {
+				globalThis.structuredClone(buf, { transfer: [buf] });
 			}
 		}
 		const target = this.#peer;

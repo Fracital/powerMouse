@@ -488,10 +488,11 @@ export interface Presence {
 
 export type BusMessage = Record<string, unknown> & { t: string };
 
+const CONTEXT_NONCE = Math.random().toString(36).slice(2);
 let contexts = 0;
 
 export class Context {
-	readonly id = `${Math.random().toString(36).slice(2)}${++contexts}`;
+	readonly id = `${CONTEXT_NONCE}${(++contexts).toString(36)}`;
 	readonly events = new Map<string, ChromeEvent>();
 	lastError: { message: string } | undefined;
 	lastErrorChecked = false;

@@ -52,9 +52,9 @@ const isVisit = (v: unknown): v is Visit =>
 	typeof (v as Visit).title === 'string' &&
 	typeof (v as Visit).at === 'number';
 
+const ID_NONCE = Math.random().toString(36).slice(2);
 let counter = 0;
-const newId = (now: number) =>
-	`${now.toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+const newId = (_now: number) => `${ID_NONCE}${(++counter).toString(36)}`;
 
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const DEFAULT_MAX_ICON_LENGTH = 16 * 1024;

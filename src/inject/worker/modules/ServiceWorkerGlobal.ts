@@ -24,6 +24,9 @@ import ServiceWorkerObjects from '../../serviceWorkerObjects';
 import { getServiceWorkerPort } from '../Client';
 import type WorkerClient from '../Client';
 
+const SW_SENDER_NONCE = Math.random().toString(36).slice(2);
+let swSenderSeq = 0;
+
 /** an emulated event's lifetime, as ExtendableEvent keeps it */
 interface Extension {
 	trusted: boolean;
@@ -782,7 +785,7 @@ export default class ServiceWorkerGlobalModule extends Module<WorkerClient> {
 			const loc = String(global.location.href);
 			return `${fastCanonicalOrigin(loc) ?? new URL(loc).origin}${moduleClient.directory}cookies/${route}`;
 		};
-		const sender = `sw-${info.version.id}-${Math.random().toString(36).slice(2)}`;
+		const sender = `sw-${info.version.id}-${SW_SENDER_NONCE}${(++swSenderSeq).toString(36)}`;
 		// the registration's partition: its Partitioned cookies are that
 		// top-level site's, and a worker in one reads the jar as another
 		// site's (no SameSite=Lax or Strict cookie), as a document there does

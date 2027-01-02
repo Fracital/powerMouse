@@ -21,6 +21,9 @@ import { Pool } from '../pool';
 import { siteWindows } from '../siteWindows';
 import HistoryModule from './History';
 
+const NAV_TOKEN_NONCE = Math.random().toString(36).slice(2);
+let navTokenSeq = 0;
+
 const isNonActivatingKey = (key: string): boolean =>
 	key === 'Escape' ||
 	key === 'Shift' ||
@@ -172,7 +175,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 		// origin): one the host's input or another site's frame gave every
 		// proxied document of the one origin is not this document's
 		const transient = () => input && (activationState(moduleClient) & 1) !== 0;
-		const token = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`;
+		const token = `${NAV_TOKEN_NONCE}.${(++navTokenSeq).toString(36)}`;
 		moduleClient.historyActivation = {
 			start,
 			activated,

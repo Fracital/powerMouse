@@ -23,6 +23,9 @@ function getter<T>(target: object, name: string): (that: unknown) => T {
 	return (that) => (that as Record<string, T>)[name];
 }
 
+const FALLBACK_UUID_NONCE = Math.random().toString(16).slice(2);
+let fallbackUuidSeq = 0;
+
 /** a function as itself (the page's realm calls its own) */
 const same = <T extends Function>(fn: T): T => fn;
 
@@ -38,8 +41,7 @@ export function webNatives(global: Global) {
 		BroadcastChannel: global.BroadcastChannel,
 		/** an id as Chrome makes one for a notification (a secure context's UUID) */
 		randomUUID: (): string =>
-			uuid?.() ??
-			`${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
+			uuid?.() ?? `${FALLBACK_UUID_NONCE}-${(++fallbackUuidSeq).toString(16)}`,
 		fetch: global.fetch.bind(global),
 		/** (setIcon's path decoded as Chrome's bindings decode it) */
 		createImageBitmap: (

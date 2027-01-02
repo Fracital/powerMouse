@@ -18,6 +18,9 @@ import { createMembrane } from './membrane';
 import { ModuleLoader } from './modules';
 import type { PageSide, WorldConfig } from './page';
 
+const WORLD_NONCE = Math.random().toString(36).slice(2);
+let worldSeq = 0;
+
 /** what the page's runtime does with a world */
 export interface World {
 	/** where the world's context is, as JSON, once the hub said */
@@ -69,7 +72,7 @@ export function makeWorld(page: PageSide, config: WorldConfig): World {
 		const policy =
 			factory &&
 			(page.reflect.apply(factory.createPolicy, factory, [
-				`world-${Math.random().toString(36).slice(2)}`,
+				`world-${WORLD_NONCE}${(++worldSeq).toString(36)}`,
 				{ createHTML: same, createScript: same, createScriptURL: same },
 			]) as Record<string, Function>);
 		if (policy) {

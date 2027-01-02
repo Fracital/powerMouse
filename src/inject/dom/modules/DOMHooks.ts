@@ -307,11 +307,9 @@ export class CustomElement extends Element {
 		return tab;
 	}
 	getAttribute(attribute: string): string | null {
-		if (this.attributeTab.has(attribute)) {
-			return this.attributeTab.get(attribute)!;
-		} else {
-			return Reflect.apply(nativeElement.getAttribute, this, [attribute]);
-		}
+		const cached = this.attributeTab.get(attribute);
+		if (cached !== undefined) return cached;
+		return Reflect.apply(nativeElement.getAttribute, this, [attribute]);
 	}
 	setAttribute(attribute: string, value: string) {
 		this.attributeTab.set(attribute, value);
@@ -320,10 +318,8 @@ export class CustomElement extends Element {
 		this.attributeTab.set(attribute, null);
 	}
 	hasAttribute(attribute: string) {
-		if (this.attributeTab.has(attribute)) {
-			return this.attributeTab.get(attribute) !== null;
-		}
-
+		const cached = this.attributeTab.get(attribute);
+		if (cached !== undefined) return cached !== null;
 		return Reflect.apply(nativeElement.hasAttribute, this, [attribute]);
 	}
 	applyAttributes() {

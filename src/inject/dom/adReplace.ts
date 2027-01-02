@@ -614,7 +614,8 @@ export function createAdReplace(
 			};
 			const csCache = new Map<Element, CSSStyleDeclaration | null>();
 			const csOf = (node: Element): CSSStyleDeclaration | null => {
-				if (csCache.has(node)) return csCache.get(node)!;
+				const cached = csCache.get(node);
+				if (cached !== undefined) return cached;
 				let cs: CSSStyleDeclaration | null = null;
 				try {
 					cs = Reflect.apply(natives.getComputedStyle, global, [

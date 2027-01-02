@@ -230,7 +230,7 @@ export class CookiesModule extends Module<DocumentClient> {
 	// go to the worker with fetch, numbered so it applies them in order, and
 	// while any is in flight every later write follows it. Until each lands,
 	// reads answer with it applied over what the jar says.
-	#sender = Math.random().toString(36).slice(2);
+	#sender = `${COOKIE_STAMP_NONCE}${(++cookieStampSeq).toString(36)}`;
 	#seq = 0;
 	#inflight = new LazySet<number>();
 	#unsettled = new LazyMap<string, Unsettled>();
@@ -460,6 +460,7 @@ export class CookiesModule extends Module<DocumentClient> {
 		this.#inflight.add(seq);
 		const base = this.#inflight.values().next().value ?? seq;
 		if (cookie) {
+			this.#unsettled.delete(cookie.id);
 			this.#unsettled.set(cookie.id, { cookie, seq });
 			const view = this.#view;
 			if (view.known) {
@@ -642,9 +643,7 @@ export class CookiesModule extends Module<DocumentClient> {
 			applyWrite(list, only.cookie, now);
 			return list;
 		}
-		for (const { cookie } of [...this.#unsettled.values()].sort(
-			(a, b) => a.seq - b.seq,
-		))
+		for (const { cookie } of this.#unsettled.values())
 			applyWrite(list, cookie, now);
 		return list;
 	}
