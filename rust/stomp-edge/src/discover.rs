@@ -1890,11 +1890,9 @@ fn is_latin_font_face_block(block: &str, url: &str) -> bool {
     false
 }
 
+#[inline]
 fn is_css_fn_boundary(bytes: &[u8], i: usize) -> bool {
-    i == 0
-        || !(bytes[i - 1].is_ascii_alphanumeric()
-            || bytes[i - 1] == b'-'
-            || bytes[i - 1] == b'_')
+    i == 0 || (IDENT_BYTE_LUT[bytes[i - 1] as usize] & IDENT_PROP_BIT) == 0
 }
 
 fn parse_image_set_items(

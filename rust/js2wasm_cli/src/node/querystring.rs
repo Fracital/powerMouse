@@ -2,49 +2,61 @@
 
 use std::collections::BTreeMap;
 
-use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+use percent_encoding::percent_decode_str;
 
 use crate::value::JsVal;
 
-const QS_ENCODE: &AsciiSet = &CONTROLS
-	.add(b' ')
-	.add(b'!')
-	.add(b'"')
-	.add(b'#')
-	.add(b'$')
-	.add(b'%')
-	.add(b'&')
-	.add(b'\'')
-	.add(b'(')
-	.add(b')')
-	.add(b'*')
-	.add(b'+')
-	.add(b',')
-	.add(b'/')
-	.add(b':')
-	.add(b';')
-	.add(b'<')
-	.add(b'=')
-	.add(b'>')
-	.add(b'?')
-	.add(b'@')
-	.add(b'[')
-	.add(b'\\')
-	.add(b']')
-	.add(b'^')
-	.add(b'`')
-	.add(b'{')
-	.add(b'|')
-	.add(b'}');
+const QS_SAFE: [bool; 256] = {
+	let mut t = [false; 256];
+	let mut i = b'0';
+	while i <= b'9' {
+		t[i as usize] = true;
+		i += 1;
+	}
+	let mut i = b'A';
+	while i <= b'Z' {
+		t[i as usize] = true;
+		i += 1;
+	}
+	let mut i = b'a';
+	while i <= b'z' {
+		t[i as usize] = true;
+		i += 1;
+	}
+	t[b'-' as usize] = true;
+	t[b'.' as usize] = true;
+	t[b'_' as usize] = true;
+	t[b'~' as usize] = true;
+	t
+};
 
 pub fn push_escape(out: &mut String, s: &str) {
-	for chunk in utf8_percent_encode(s, QS_ENCODE) {
-		out.push_str(chunk);
+	const HEX: &[u8; 16] = b"0123456789ABCDEF";
+	let bytes = s.as_bytes();
+	let mut start = 0usize;
+	for (i, &b) in bytes.iter().enumerate() {
+		if !QS_SAFE[b as usize] {
+			if start < i {
+				out.push_str(&s[start..i]);
+			}
+			out.push('%');
+			out.push(HEX[(b >> 4) as usize] as char);
+			out.push(HEX[(b & 0x0f) as usize] as char);
+			start = i + 1;
+		}
+	}
+	if start < bytes.len() {
+		out.push_str(&s[start..]);
 	}
 }
 
 pub fn escape(s: &str) -> String {
-	utf8_percent_encode(s, QS_ENCODE).to_string()
+	if s.as_bytes().iter().all(|&b| QS_SAFE[b as usize]) {
+		return s.to_owned();
+	}
+	let mut out = String::with_capacity(s.len() + 6);
+	push_escape(&mut out, s);
+	out
 }
 
 pub fn unescape(s: &str) -> String {

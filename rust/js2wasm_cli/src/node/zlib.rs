@@ -25,7 +25,7 @@ pub fn gzip_sync(input: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn gunzip_sync(input: &[u8]) -> Result<Vec<u8>, String> {
 	let mut dec = GzDecoder::new(input);
-	let mut out = Vec::new();
+	let mut out = Vec::with_capacity(input.len().saturating_mul(2));
 	dec.read_to_end(&mut out).map_err(|e| zlib_err("gunzip error", e))?;
 	Ok(out)
 }
@@ -38,7 +38,7 @@ pub fn deflate_sync(input: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn inflate_sync(input: &[u8]) -> Result<Vec<u8>, String> {
 	let mut dec = ZlibDecoder::new(input);
-	let mut out = Vec::new();
+	let mut out = Vec::with_capacity(input.len().saturating_mul(2));
 	dec.read_to_end(&mut out).map_err(|e| zlib_err("inflate error", e))?;
 	Ok(out)
 }
@@ -51,7 +51,7 @@ pub fn deflate_raw_sync(input: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn inflate_raw_sync(input: &[u8]) -> Result<Vec<u8>, String> {
 	let mut dec = DeflateDecoder::new(input);
-	let mut out = Vec::new();
+	let mut out = Vec::with_capacity(input.len().saturating_mul(2));
 	dec.read_to_end(&mut out).map_err(|e| zlib_err("inflateRaw error", e))?;
 	Ok(out)
 }
@@ -67,7 +67,7 @@ pub fn brotli_compress_sync(input: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn brotli_decompress_sync(input: &[u8]) -> Result<Vec<u8>, String> {
 	let mut dec = brotli::Decompressor::new(input, 4096);
-	let mut out = Vec::new();
+	let mut out = Vec::with_capacity(input.len().saturating_mul(2));
 	dec.read_to_end(&mut out).map_err(|e| zlib_err("brotliDecompress error", e))?;
 	Ok(out)
 }

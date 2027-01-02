@@ -132,6 +132,48 @@ const MATH_METHODS: &[&str] = &[
 	"hypot", "random",
 ];
 
+#[inline]
+fn is_math_method(name: &str) -> bool {
+	matches!(
+		name,
+		"abs"
+			| "floor"
+			| "ceil"
+			| "trunc"
+			| "sqrt"
+			| "sign"
+			| "clz32"
+			| "imul"
+			| "fround"
+			| "min"
+			| "max"
+			| "round"
+			| "sin"
+			| "cos"
+			| "tan"
+			| "asin"
+			| "acos"
+			| "atan"
+			| "atan2"
+			| "sinh"
+			| "cosh"
+			| "tanh"
+			| "asinh"
+			| "acosh"
+			| "atanh"
+			| "exp"
+			| "expm1"
+			| "log"
+			| "log1p"
+			| "log2"
+			| "log10"
+			| "cbrt"
+			| "pow"
+			| "hypot"
+			| "random"
+	)
+}
+
 const MATH_CONSTANTS: &[(&str, f64)] = &[
 	("E", std::f64::consts::E),
 	("LN10", std::f64::consts::LN_10),
@@ -10321,7 +10363,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		if let Expression::Identifier(id) = obj_node
 			&& id.name.as_str() == "Math"
 			&& self.resolve_var(ctx.plan_idx, "Math").is_none()
-			&& MATH_METHODS.contains(&prop_name)
+			&& is_math_method(prop_name)
 			&& !args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
 		{
 			if prop_name == "min" || prop_name == "max" {

@@ -55,7 +55,43 @@ pub fn normalize_specifier(spec: &str) -> &str {
 
 pub fn is_builtin(spec: &str) -> bool {
 	let name = normalize_specifier(spec);
-	BUILTIN_MODULES.contains(&name)
+	matches!(
+		name,
+		"assert"
+			| "async_hooks"
+			| "buffer"
+			| "child_process"
+			| "cluster"
+			| "console"
+			| "crypto"
+			| "dgram"
+			| "diagnostics_channel"
+			| "dns"
+			| "events"
+			| "fs"
+			| "http"
+			| "https"
+			| "inspector"
+			| "module"
+			| "net"
+			| "os"
+			| "path"
+			| "perf_hooks"
+			| "process"
+			| "querystring"
+			| "readline"
+			| "repl"
+			| "string_decoder"
+			| "timers"
+			| "tls"
+			| "tty"
+			| "url"
+			| "util"
+			| "v8"
+			| "vm"
+			| "worker_threads"
+			| "zlib"
+	)
 }
 
 /// Return Node's `require.resolve.paths()` search list including `NODE_PATH`.
