@@ -491,18 +491,46 @@ export function syncIframePresentationAttribute(
 	value: string | null,
 	explicitInlineStyle?: string | null,
 ): void {
-	const attrLen = attrName.length;
-	if (attrLen !== 5 && attrLen !== 6 && attrLen !== 9 && attrLen !== 11) {
-		return;
-	}
-	const lower = attrName.toLowerCase();
-	if (
-		lower !== 'width' &&
-		lower !== 'height' &&
-		lower !== 'frameborder' &&
-		lower !== 'scrolling'
-	) {
-		return;
+	let lower: string;
+	switch (attrName.length) {
+		case 5:
+			if (attrName === 'width') lower = 'width';
+			else if (
+				(attrName.charCodeAt(0) | 32) === 119 &&
+				attrName.toLowerCase() === 'width'
+			) {
+				lower = 'width';
+			} else return;
+			break;
+		case 6:
+			if (attrName === 'height') lower = 'height';
+			else if (
+				(attrName.charCodeAt(0) | 32) === 104 &&
+				attrName.toLowerCase() === 'height'
+			) {
+				lower = 'height';
+			} else return;
+			break;
+		case 9:
+			if (attrName === 'scrolling') lower = 'scrolling';
+			else if (
+				(attrName.charCodeAt(0) | 32) === 115 &&
+				attrName.toLowerCase() === 'scrolling'
+			) {
+				lower = 'scrolling';
+			} else return;
+			break;
+		case 11:
+			if (attrName === 'frameborder') lower = 'frameborder';
+			else if (
+				(attrName.charCodeAt(0) | 32) === 102 &&
+				attrName.toLowerCase() === 'frameborder'
+			) {
+				lower = 'frameborder';
+			} else return;
+			break;
+		default:
+			return;
 	}
 	const inlineStyle = (
 		explicitInlineStyle ??
@@ -529,12 +557,21 @@ export function syncIframePresentationAttribute(
 			inlineStyle.indexOf('border') !== -1 &&
 			INLINE_BORDER_RE.test(inlineStyle);
 		if (hasExplicitBorder) return;
-		const trimmed = String(value ?? '')
-			.trim()
-			.toLowerCase();
+		if (value === null || value === '') {
+			targetEl.style.removeProperty?.('border');
+			return;
+		}
+		if (value === '0' || value === 'no') {
+			targetEl.style.setProperty('border', '0');
+			return;
+		}
+		if (value === '1' || value === 'yes') {
+			return;
+		}
+		const trimmed = String(value).trim().toLowerCase();
 		if (trimmed === '0' || trimmed === 'no') {
 			targetEl.style.setProperty('border', '0');
-		} else if (value === null || trimmed === '') {
+		} else if (trimmed === '') {
 			targetEl.style.removeProperty?.('border');
 		}
 		return;
