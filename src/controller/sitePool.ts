@@ -108,7 +108,7 @@ export class SiteSlots {
 	/** the kept assignments, null where the page has no IndexedDB */
 	#db: Promise<IDBPDatabase | null>;
 	/** when each slot last took a navigation in this page */
-	#used: number[];
+	#used: Uint32Array;
 	/** what this page read or gave, by site (all there is without a database) */
 	#sites = new Map<string, number>();
 	/** the sites being read or given now: a page and its frame ask once */
@@ -126,7 +126,7 @@ export class SiteSlots {
 				this.#originIndex.set(origins[i], i);
 		this.#storage = storage;
 		this.#db = db.catch(returnNull);
-		this.#used = new Array<number>(origins.length).fill(0);
+		this.#used = new Uint32Array(origins.length);
 	}
 	/** the first of a site's kept slots that is one of this pool's, -1 when none is */
 	#own(kept: string[]): number {
@@ -137,8 +137,8 @@ export class SiteSlots {
 		return -1;
 	}
 	/** how many sites each slot has, as far as this page knows (without a database) */
-	#counts(): number[] {
-		const count = new Array<number>(this.origins.length).fill(0);
+	#counts(): Uint32Array {
+		const count = new Uint32Array(this.origins.length);
 		for (const taken of this.#sites.values()) count[taken]++;
 		return count;
 	}
@@ -298,7 +298,11 @@ export class SiteSlots {
 		return index === -1 ? null : this.origins[index];
 	}
 	/** the slot a new site gets (see originOf) given each slot's sites, -1 when every slot is dead */
-	#pick(count: number[], from?: string, dead?: Set<string>): number {
+	#pick(
+		count: number[] | Uint32Array,
+		from?: string,
+		dead?: Set<string>,
+	): number {
 		const avoid =
 			this.origins.length > 1 && from
 				? (this.#originIndex.get(from) ?? -1)
