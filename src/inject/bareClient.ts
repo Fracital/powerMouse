@@ -186,9 +186,9 @@ const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
  * A subprotocol as Chrome's message writes it: a character outside the
  * printable ASCII as `\uXXXX`, a backslash doubled
  */
-const HEX_UPPER_BYTE = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).toUpperCase().padStart(2, '0'),
-);
+const HEX_UPPER_BYTE: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_UPPER_BYTE[i] = '0123456789ABCDEF'[i >>> 4]! + '0123456789ABCDEF'[i & 15]!;
 function subprotocolText(protocol: string): string {
 	const len = protocol.length;
 	let out = '';

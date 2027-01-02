@@ -1541,9 +1541,9 @@ export class VirtualObjectURLRegistry {
 
 const HostURL = globalThis.URL;
 
-const HEX_LOWER_BYTE: string[] = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_LOWER_BYTE: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LOWER_BYTE[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 export class VirtualURL {
 	static #defaultObjectURLRegistry = new VirtualObjectURLRegistry('null');

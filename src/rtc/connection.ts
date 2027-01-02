@@ -147,9 +147,9 @@ const OPENING_QUEUE = 64;
 const LOCAL_NET = '198.51.100.';
 /** the addresses that stand for other documents' .local names (TEST-NET-3) */
 const BRIDGE_NET = '203.0.113.';
-const HEX_BYTES = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_BYTES: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_BYTES[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 function uuid(): string {
 	const bytes = crypto.getRandomValues(new Uint8Array(16));

@@ -518,12 +518,78 @@ export function corpBlocks(
 ): boolean {
 	const rawPolicy = headers.get('cross-origin-resource-policy');
 	if (!rawPolicy) return false;
-	const policy =
-		rawPolicy === 'cross-origin' ||
-		rawPolicy === 'same-origin' ||
-		rawPolicy === 'same-site'
-			? rawPolicy
-			: rawPolicy.trim().toLowerCase();
+	if (rawPolicy === 'cross-origin') return false;
+	if (rawPolicy === 'same-origin') return origin !== target.origin;
+	if (rawPolicy === 'same-site') {
+		return (
+			origin === 'null' ||
+			!sameSite ||
+			(target.protocol === 'https:' && !origin.startsWith('https:'))
+		);
+	}
+	let s = 0;
+	let e = rawPolicy.length;
+	let nonAscii = false;
+	while (s < e) {
+		const c = rawPolicy.charCodeAt(s);
+		if (c > 127) {
+			nonAscii = true;
+			break;
+		}
+		if (c !== 32 && (c < 9 || c > 13)) break;
+		s++;
+	}
+	if (!nonAscii) {
+		while (e > s) {
+			const c = rawPolicy.charCodeAt(e - 1);
+			if (c > 127) {
+				nonAscii = true;
+				break;
+			}
+			if (c !== 32 && (c < 9 || c > 13)) break;
+			e--;
+		}
+	}
+	if (!nonAscii) {
+		const span = e - s;
+		if (span === 11) {
+			if (
+				(rawPolicy.charCodeAt(s) | 32) === 115 &&
+				(rawPolicy.charCodeAt(s + 1) | 32) === 97 &&
+				(rawPolicy.charCodeAt(s + 2) | 32) === 109 &&
+				(rawPolicy.charCodeAt(s + 3) | 32) === 101 &&
+				rawPolicy.charCodeAt(s + 4) === 45 &&
+				(rawPolicy.charCodeAt(s + 5) | 32) === 111 &&
+				(rawPolicy.charCodeAt(s + 6) | 32) === 114 &&
+				(rawPolicy.charCodeAt(s + 7) | 32) === 105 &&
+				(rawPolicy.charCodeAt(s + 8) | 32) === 103 &&
+				(rawPolicy.charCodeAt(s + 9) | 32) === 105 &&
+				(rawPolicy.charCodeAt(s + 10) | 32) === 110
+			) {
+				return origin !== target.origin;
+			}
+		} else if (span === 9) {
+			if (
+				(rawPolicy.charCodeAt(s) | 32) === 115 &&
+				(rawPolicy.charCodeAt(s + 1) | 32) === 97 &&
+				(rawPolicy.charCodeAt(s + 2) | 32) === 109 &&
+				(rawPolicy.charCodeAt(s + 3) | 32) === 101 &&
+				rawPolicy.charCodeAt(s + 4) === 45 &&
+				(rawPolicy.charCodeAt(s + 5) | 32) === 115 &&
+				(rawPolicy.charCodeAt(s + 6) | 32) === 105 &&
+				(rawPolicy.charCodeAt(s + 7) | 32) === 116 &&
+				(rawPolicy.charCodeAt(s + 8) | 32) === 101
+			) {
+				return (
+					origin === 'null' ||
+					!sameSite ||
+					(target.protocol === 'https:' && !origin.startsWith('https:'))
+				);
+			}
+		}
+		return false;
+	}
+	const policy = rawPolicy.trim().toLowerCase();
 	if (policy === 'same-origin') return origin !== target.origin;
 	if (policy === 'same-site')
 		return (

@@ -58,9 +58,9 @@ function openPersistentLowerCache(): Promise<Cache | null> {
 }
 
 const FAST_HASH_THRESHOLD = 4 * 1024;
-const HEX_LUT: string[] = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 const u32hex = (w: number): string =>
 	HEX_LUT[(w >>> 24) & 255]! +
 	HEX_LUT[(w >>> 16) & 255]! +

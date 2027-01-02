@@ -542,8 +542,13 @@ function toCss(color: unknown): string {
 		const a = len > 3 && color[3] !== undefined ? Number(color[3]) : 255;
 		return `rgba(${r}, ${g}, ${b}, ${a / 255})`;
 	}
+	if (typeof color === 'string') {
+		const direct = NAMED[color];
+		if (direct) return direct;
+	}
 	const text = String(color).trim().toLowerCase();
-	if (NAMED[text]) return NAMED[text];
+	const named = NAMED[text];
+	if (named) return named;
 	if (isHexOrRgbColor(text)) return text;
 	throw new ApiError('The color specification could not be parsed.');
 }

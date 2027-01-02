@@ -72,9 +72,9 @@ function hasVaryStar(vary: string): boolean {
 	return false;
 }
 
-const IDB_HEX_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const IDB_HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	IDB_HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 const utcStringCache = new Map<number, string>();
 function cachedUtcString(ts: number): string {

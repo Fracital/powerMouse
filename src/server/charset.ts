@@ -64,9 +64,9 @@ const xmlEncodingLabel = (head: string): string | null =>
 	head.startsWith('<?') ? (XML_ENCODING_RE.exec(head)?.[1] ?? null) : null;
 const isUserDefinedLabel = (label: string): boolean =>
 	label.length === 14 && label.toLowerCase() === 'x-user-defined';
-const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 export const utf8Encoder = new TextEncoder();
 
@@ -432,11 +432,21 @@ function labelEncoding(label: string | undefined): string | null {
 	) {
 		return 'utf-8';
 	}
+	const rawCached = labelCache.get(label);
+	if (rawCached !== undefined) return rawCached;
 	const trimmed = label.trim().toLowerCase();
 	if (!trimmed) return null;
-	if (trimmed === 'utf-8' || trimmed === 'utf8') return 'utf-8';
+	if (trimmed === 'utf-8' || trimmed === 'utf8') {
+		if (labelCache.size >= 128) evictMapBatch(labelCache, 128);
+		labelCache.set(label, 'utf-8');
+		return 'utf-8';
+	}
 	const cached = labelCache.get(trimmed);
-	if (cached !== undefined) return cached;
+	if (cached !== undefined) {
+		if (labelCache.size >= 128) evictMapBatch(labelCache, 128);
+		labelCache.set(label, cached);
+		return cached;
+	}
 	let encoding: string | null;
 	try {
 		const decoder = new TextDecoder(trimmed);
@@ -450,6 +460,10 @@ function labelEncoding(label: string | undefined): string | null {
 	}
 	if (labelCache.size >= 128) evictMapBatch(labelCache, 128);
 	labelCache.set(trimmed, encoding);
+	if (label !== trimmed) {
+		if (labelCache.size >= 128) evictMapBatch(labelCache, 128);
+		labelCache.set(label, encoding);
+	}
 	return encoding;
 }
 

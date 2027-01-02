@@ -145,12 +145,12 @@ function derSignature(raw: Uint8Array): Uint8Array {
 	return seq(integer(raw.subarray(0, half)), integer(raw.subarray(half)));
 }
 
-const HEX_LOWER_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
-const HEX_UPPER_BYTE = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).toUpperCase().padStart(2, '0'),
-);
+const HEX_LOWER_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LOWER_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
+const HEX_UPPER_BYTE: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_UPPER_BYTE[i] = '0123456789ABCDEF'[i >>> 4]! + '0123456789ABCDEF'[i & 15]!;
 
 const hex = (bytes: Uint8Array) => {
 	let out = '';

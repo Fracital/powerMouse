@@ -3658,9 +3658,9 @@ const OWN_BUNDLES: [BundleAsset, string][] = [
 	['rewriterLib', LIBRARY],
 ];
 
-const FILE_HASH_HEX = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const FILE_HASH_HEX: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	FILE_HASH_HEX[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 /** the first 16 hex digits of the SHA-256 of `bytes`, as build.js names a file */
 async function fileHash(bytes: ArrayBuffer): Promise<string> {

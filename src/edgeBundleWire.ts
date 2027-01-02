@@ -2193,9 +2193,21 @@ export class ClientCacheManifest {
 	 * Return cached URL hashes ordered from most-recently-used to least-recently-used.
 	 */
 	getHashes(limit = this.maxEntries): bigint[] {
-		const all = Array.from(this.entries.keys());
-		all.reverse();
-		return limit < all.length ? all.slice(0, limit) : all;
+		const size = this.entries.size;
+		if (size === 0 || limit <= 0) return [];
+		const take = limit < size ? limit : size;
+		const skip = size - take;
+		const out: bigint[] = new Array(take);
+		let skipped = 0;
+		let idx = take - 1;
+		for (const k of this.entries.keys()) {
+			if (skipped < skip) {
+				skipped++;
+				continue;
+			}
+			out[idx--] = k;
+		}
+		return out;
 	}
 }
 

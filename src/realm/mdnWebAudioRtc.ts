@@ -199,9 +199,9 @@ export class VirtualAudioRtcEventTarget {
 }
 
 let virtualIdCounter = 0;
-const HEX2 = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX2: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX2[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 function hex4(v: number): string {
 	return HEX2[(v >>> 8) & 0xff] + HEX2[v & 0xff];

@@ -816,6 +816,56 @@ export function refusesAncestors(
 				return false;
 		}
 		if (raw.length < 4) return false;
+		let s = 0;
+		let e = raw.length;
+		let nonAscii = false;
+		while (s < e) {
+			const c = raw.charCodeAt(s);
+			if (c > 127) {
+				nonAscii = true;
+				break;
+			}
+			if (c !== 32 && (c < 9 || c > 13)) break;
+			s++;
+		}
+		if (!nonAscii) {
+			while (e > s) {
+				const c = raw.charCodeAt(e - 1);
+				if (c > 127) {
+					nonAscii = true;
+					break;
+				}
+				if (c !== 32 && (c < 9 || c > 13)) break;
+				e--;
+			}
+		}
+		if (!nonAscii) {
+			const span = e - s;
+			if (span === 4) {
+				return (
+					(raw.charCodeAt(s) | 32) === 100 &&
+					(raw.charCodeAt(s + 1) | 32) === 101 &&
+					(raw.charCodeAt(s + 2) | 32) === 110 &&
+					(raw.charCodeAt(s + 3) | 32) === 121
+				);
+			}
+			if (span === 10) {
+				return (
+					(raw.charCodeAt(s) | 32) === 115 &&
+					(raw.charCodeAt(s + 1) | 32) === 97 &&
+					(raw.charCodeAt(s + 2) | 32) === 109 &&
+					(raw.charCodeAt(s + 3) | 32) === 101 &&
+					(raw.charCodeAt(s + 4) | 32) === 111 &&
+					(raw.charCodeAt(s + 5) | 32) === 114 &&
+					(raw.charCodeAt(s + 6) | 32) === 105 &&
+					(raw.charCodeAt(s + 7) | 32) === 103 &&
+					(raw.charCodeAt(s + 8) | 32) === 105 &&
+					(raw.charCodeAt(s + 9) | 32) === 110 &&
+					ancestors.some((o) => o !== url.origin)
+				);
+			}
+			return false;
+		}
 		const single = raw.trim().toLowerCase();
 		if (single === 'deny') return true;
 		return single === 'sameorigin' && ancestors.some((o) => o !== url.origin);

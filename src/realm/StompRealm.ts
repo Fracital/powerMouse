@@ -152,9 +152,9 @@ export function tryGetNodeVM(): NodeVMLike | null {
 }
 
 /** Fast deterministic 64-bit FNV-1a hex content hash (zero crypto/WASM overhead). */
-const HEX2 = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX2: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX2[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 
 function quoteJsonStr(s: string): string {
 	for (let i = 0; i < s.length; i++) {

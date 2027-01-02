@@ -15,9 +15,9 @@ export const CACHE_SECRET_KEY = 'cacheMarkSecret';
 const MARK_LENGTH = 16;
 
 const MAX_MARKS = 4096;
-const HEX_LUT = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_LUT: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_LUT[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 const isHex64 = (value: string): boolean => {
 	if (value.length !== 64) return false;
 	for (let i = 0; i < 64; i++) {

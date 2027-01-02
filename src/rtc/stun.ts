@@ -243,9 +243,9 @@ export function decodeAddress(
 	return null;
 }
 
-const HEX_BYTE = Array.from({ length: 256 }, (_, i) =>
-	i.toString(16).padStart(2, '0'),
-);
+const HEX_BYTE: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	HEX_BYTE[i] = '0123456789abcdef'[i >>> 4]! + '0123456789abcdef'[i & 15]!;
 const HEX_BYTE_NO_PAD = Array.from({ length: 256 }, (_, i) => i.toString(16));
 const hexWord = (hi: number, lo: number): string =>
 	hi === 0 ? HEX_BYTE_NO_PAD[lo] : HEX_BYTE_NO_PAD[hi] + HEX_BYTE[lo];

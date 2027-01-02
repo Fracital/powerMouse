@@ -368,9 +368,12 @@ async function createMemoryDB<T>(
 				return s.autoIncrement;
 			},
 			get indexNames() {
-				return makeDOMStringList(
-					s.indexes.size === 0 ? [] : Array.from(s.indexes.keys()),
-				);
+				const sz = s.indexes.size;
+				if (sz === 0) return makeDOMStringList([]);
+				const out: string[] = new Array(sz);
+				let i = 0;
+				for (const k of s.indexes.keys()) out[i++] = k;
+				return makeDOMStringList(out);
 			},
 			createIndex(
 				name: string,
@@ -480,9 +483,12 @@ async function createMemoryDB<T>(
 			return version;
 		},
 		get objectStoreNames() {
-			return makeDOMStringList(
-				stores.size === 0 ? [] : Array.from(stores.keys()),
-			);
+			const sz = stores.size;
+			if (sz === 0) return makeDOMStringList([]);
+			const out: string[] = new Array(sz);
+			let i = 0;
+			for (const k of stores.keys()) out[i++] = k;
+			return makeDOMStringList(out);
 		},
 		createObjectStore(name: string, options?: IDBObjectStoreParameters) {
 			stores.set(name, {

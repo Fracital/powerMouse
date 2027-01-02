@@ -1978,10 +1978,9 @@ function flattenedSize(prog: Prog): number {
 }
 
 // ---- the JS translation
-const ESC_X = Array.from(
-	{ length: 256 },
-	(_, i) => `\\x${i.toString(16).padStart(2, '0')}`,
-);
+const ESC_X: string[] = new Array(256);
+for (let i = 0; i < 256; i++)
+	ESC_X[i] = `\\x${'0123456789abcdef'[i >>> 4]}${'0123456789abcdef'[i & 15]}`;
 const hex2 = (r: number) =>
 	r >= 0 && r < 256 ? ESC_X[r]! : `\\x${r.toString(16).padStart(2, '0')}`;
 function litChar(r: number) {
@@ -2257,13 +2256,18 @@ function bestClause(cs: string[][]): string[] | null {
 }
 function prefilter(re: Re): Info {
 	switch (re.op) {
-		case Lit:
-			return { exact: new Set([lower(re.rune)]), and: [] };
+		case Lit: {
+			const exact = new Set<string>();
+			exact.add(lower(re.rune));
+			return { exact, and: [] };
+		}
 		case LitStr: {
 			const runes = re.runes;
 			let s = '';
 			for (let i = 0; i < runes.length; i++) s += lower(runes[i]);
-			return { exact: new Set([s]), and: [] };
+			const exact = new Set<string>();
+			exact.add(s);
+			return { exact, and: [] };
 		}
 		case EmptyMatch:
 		case BeginLine:
@@ -2271,17 +2275,27 @@ function prefilter(re: Re): Info {
 		case BeginText:
 		case EndText:
 		case WordB:
-		case NoWordB:
-			return { exact: new Set(['']), and: [] };
+		case NoWordB: {
+			const exact = new Set<string>();
+			exact.add('');
+			return { exact, and: [] };
+		}
 		case CharClass: {
 			const set = new Set<string>();
-			for (let r = 0; r < 256; r++) if (re.cc![r]) set.add(lower(r));
-			return set.size <= 4 ? { exact: set, and: [] } : anyInfo();
+			for (let r = 0; r < 256; r++) {
+				if (re.cc![r]) {
+					if (set.size === 4) return anyInfo();
+					set.add(lower(r));
+				}
+			}
+			return { exact: set, and: [] };
 		}
 		case Capture:
 			return prefilter(re.sub[0]);
 		case Concat: {
-			let acc: Info = { exact: new Set(['']), and: [] };
+			const init = new Set<string>();
+			init.add('');
+			let acc: Info = { exact: init, and: [] };
 			for (const s of re.sub) {
 				const b = prefilter(s);
 				if (acc.exact && b.exact && acc.exact.size * b.exact.size <= MaxExact) {

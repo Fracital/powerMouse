@@ -656,7 +656,7 @@ FORM_URLENCODED_SAFE[0x5f] = 1; // _
 
 const FORM_URLENCODED_PCT = new Array<string>(256);
 for (let i = 0; i < 256; i++)
-	FORM_URLENCODED_PCT[i] = `%${i.toString(16).toUpperCase().padStart(2, '0')}`;
+	FORM_URLENCODED_PCT[i] = `%${'0123456789ABCDEF'[i >>> 4]}${'0123456789ABCDEF'[i & 15]}`;
 
 function encodeFormComponent(str: string): string {
 	const len = str.length;
