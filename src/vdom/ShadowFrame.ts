@@ -5864,10 +5864,16 @@ export class ShadowFrame {
 						let binPromise = this.inflightBinaryGets.get(targetHref);
 						if (!binPromise) {
 							const isImageAsset = IMAGE_ASSET_DEST_RE.test(targetHref);
-							const started = fetcher(targetHref, {
-								signal: linked.controller.signal,
-								...(isImageAsset ? { dest: 'image', mode: 'no-cors' } : {}),
-							} as Parameters<WorkerBinaryFetchFn>[1]);
+							const started = fetcher(
+								targetHref,
+								(isImageAsset
+									? {
+											signal: linked.controller.signal,
+											dest: 'image',
+											mode: 'no-cors',
+										}
+									: { signal: linked.controller.signal }) as Parameters<WorkerBinaryFetchFn>[1],
+							);
 							const cleanupInflight = (): void => {
 								if (this.inflightBinaryGets.get(targetHref) === started) {
 									this.inflightBinaryGets.delete(targetHref);

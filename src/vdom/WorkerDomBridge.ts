@@ -7328,11 +7328,12 @@ export function installWorkerDomGlobals(
 	doc._onRequestPointerLock = (el, opts) => {
 		if (disposed) return Promise.resolve();
 		if (options.mediaBridge) {
-			options.mediaBridge.sendMediaCommand({
+			const cmd: Record<string, unknown> = {
 				op: 'pointer_lock',
 				nodeId: el.nodeId,
-				...(opts !== undefined ? { options: opts } : {}),
-			});
+			};
+			if (opts !== undefined) cmd.options = opts;
+			options.mediaBridge.sendMediaCommand(cmd);
 			return Promise.resolve();
 		}
 		doc._pointerLockElement = el;
@@ -7403,11 +7404,12 @@ export function installWorkerDomGlobals(
 	doc._onRequestFullscreen = (el, opts) => {
 		if (disposed) return Promise.resolve();
 		if (options.mediaBridge) {
-			options.mediaBridge.sendMediaCommand({
+			const cmd: Record<string, unknown> = {
 				op: 'fullscreen_enter',
 				nodeId: el.nodeId,
-				...(opts !== undefined ? { options: opts } : {}),
-			});
+			};
+			if (opts !== undefined) cmd.options = opts;
+			options.mediaBridge.sendMediaCommand(cmd);
 			return Promise.resolve();
 		}
 		doc._fullscreenElement = el;
@@ -7454,11 +7456,12 @@ export function installWorkerDomGlobals(
 		if (disposed) return;
 		if (options.mediaBridge) {
 			options.onFlushMutations?.();
-			options.mediaBridge.sendMediaCommand({
+			const cmd: Record<string, unknown> = {
 				op: 'scroll_into_view',
 				nodeId,
-				...(arg !== undefined ? { arg } : {}),
-			});
+			};
+			if (arg !== undefined) cmd.arg = arg;
+			options.mediaBridge.sendMediaCommand(cmd);
 		}
 	};
 

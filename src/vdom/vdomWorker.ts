@@ -6868,9 +6868,9 @@ export class VdomWorkerRuntime {
 			if (width > 0 && height > 0) {
 				this.domBridge?.setViewport(width, height, dpr);
 			}
-			this.styleEngine?.setMediaEnv({
-				...(width > 0 ? { width } : {}),
-				...(height > 0 ? { height } : {}),
+			const mediaEnv: Parameters<
+				NonNullable<VdomWorkerRuntime['styleEngine']>['setMediaEnv']
+			>[0] = {
 				dpr: this.lastViewportDpr,
 				colorScheme: this.hostColorScheme,
 				reducedMotion: this.hostReducedMotion,
@@ -6883,7 +6883,10 @@ export class VdomWorkerRuntime {
 				anyHover: this.hostAnyHover,
 				pointer: this.hostPointer,
 				anyPointer: this.hostAnyPointer,
-			});
+			};
+			if (width > 0) mediaEnv.width = width;
+			if (height > 0) mediaEnv.height = height;
+			this.styleEngine?.setMediaEnv(mediaEnv);
 			if (
 				changed &&
 				this.initialized &&
@@ -12566,13 +12569,14 @@ export class VdomWorkerRuntime {
 					return;
 				}
 				this.flushMutations();
-				this.emitNavigate(targetUrl, {
+				const iframeNavInfo: Parameters<VdomWorkerRuntime['emitNavigate']>[1] = {
 					method,
-					...(body !== undefined ? { body } : {}),
-					...(contentType !== undefined ? { contentType } : {}),
 					target: targetAttr,
 					targetNodeId: namedIframe.nodeId,
-				});
+				};
+				if (body !== undefined) iframeNavInfo.body = body;
+				if (contentType !== undefined) iframeNavInfo.contentType = contentType;
+				this.emitNavigate(targetUrl, iframeNavInfo);
 				return;
 			}
 		}

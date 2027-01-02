@@ -599,12 +599,13 @@ export function suspendHeap(
 			const id = objects.length;
 			seen.set(objRef, id);
 			const err = val as Error;
-			objects.push({
+			const rec: Extract<HeapObjectRecord, { k: 'err' }> = {
 				k: 'err',
 				name: String(err.name),
 				message: String(err.message),
-				...(typeof err.stack === 'string' ? { stack: err.stack } : {}),
-			});
+			};
+			if (typeof err.stack === 'string') rec.stack = err.stack;
+			objects.push(rec);
 			return { $tag: 'ref', id };
 		}
 		if (val instanceof ArrayBuffer || tag === '[object ArrayBuffer]') {
