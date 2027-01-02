@@ -652,7 +652,9 @@ impl Writer {
 	}
 
 	fn write_string_interned(&mut self, s: &str) {
-		if s.len() <= 256 || s.encode_utf16().count() <= 256 {
+		if s.len() <= 256
+			|| (s.len() <= 768 && !s.is_ascii() && s.encode_utf16().take(257).count() <= 256)
+		{
 			if let Some(&idx) = self.strings.get(s) {
 				self.write_u8(TAG_STRING_REF);
 				self.write_varuint(idx);

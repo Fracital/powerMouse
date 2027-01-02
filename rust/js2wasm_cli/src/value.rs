@@ -232,7 +232,13 @@ impl JsVal {
 				}
 			}
 			Self::Bytes(b) if key == "length" => Self::Number(b.len() as f64),
-			Self::Str(s) if key == "length" => Self::Number(s.encode_utf16().count() as f64),
+			Self::Str(s) if key == "length" => Self::Number(
+				if s.is_ascii() {
+					s.len()
+				} else {
+					s.encode_utf16().count()
+				} as f64,
+			),
 			Self::Error { name, message, stack } => match key {
 				"name" => Self::Str(name.clone()),
 				"message" => Self::Str(message.clone()),
@@ -270,7 +276,8 @@ impl JsVal {
 			(Self::Object(a), Self::Object(b)) => {
 				a.len() == b.len()
 					&& a.iter()
-						.all(|(k, v)| b.get(k).is_some_and(|ov| v.deep_strict_equal(ov)))
+						.zip(b.iter())
+						.all(|((ak, av), (bk, bv))| ak == bk && av.deep_strict_equal(bv))
 			}
 			(Self::Function { name: a }, Self::Function { name: b }) => a == b,
 			(
