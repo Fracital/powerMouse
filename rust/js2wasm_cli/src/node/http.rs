@@ -195,11 +195,16 @@ fn err_listen(bind_addr: &str, e: &std::io::Error) -> String {
 
 pub fn http_request_sync(method: &str, url_str: &str) -> Result<JsVal, String> {
 	let parsed = crate::node::url::parse_url(url_str, None)?;
-	let host = parsed.get("hostname").as_str_lossy();
-	let port = parsed.get("port").as_str_lossy();
+	let (host, port, pathname, search) = match parsed {
+		JsVal::Object(mut m) => (
+			m.remove("hostname").map(|v| v.as_str_lossy()).unwrap_or_default(),
+			m.remove("port").map(|v| v.as_str_lossy()).unwrap_or_default(),
+			m.remove("pathname").map(|v| v.as_str_lossy()).unwrap_or_default(),
+			m.remove("search").map(|v| v.as_str_lossy()).unwrap_or_default(),
+		),
+		_ => (String::new(), String::new(), String::new(), String::new()),
+	};
 	let port_num: u16 = if port.is_empty() { 80 } else { port.parse().unwrap_or(80) };
-	let pathname = parsed.get("pathname").as_str_lossy();
-	let search = parsed.get("search").as_str_lossy();
 	let mut stream = TcpStream::connect((host.as_str(), port_num)).map_err(|e| {
 		let es = e.to_string();
 		let mut msg = String::with_capacity(23 + host.len() + es.len());

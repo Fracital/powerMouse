@@ -320,11 +320,16 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				.map(JsVal::borrow_bytes);
 			let res = spawn_sync(&cmd, &cmd_args, shell, cwd.as_deref(), input.as_deref(), enc.as_deref())?;
 			if method == "execFileSync" {
-				let status = res.get("status").as_i64();
-				if status != 0 {
-					return Err(command_failed_err(&cmd, status));
+				match res {
+					JsVal::Object(mut m) => {
+						let status = m.get("status").map(JsVal::as_i64).unwrap_or(0);
+						if status != 0 {
+							return Err(command_failed_err(&cmd, status));
+						}
+						Ok(m.remove("stdout").unwrap_or(JsVal::Undefined))
+					}
+					_ => Ok(JsVal::Undefined),
 				}
-				Ok(res.get("stdout"))
 			} else {
 				Ok(res)
 			}
@@ -341,11 +346,16 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 				.and_then(|m| m.get("encoding"))
 				.map(JsVal::borrow_str);
 			let res = spawn_sync(&cmd, &[], true, cwd.as_deref(), None, enc.as_deref())?;
-			let status = res.get("status").as_i64();
-			if status != 0 {
-				return Err(command_failed_err(&cmd, status));
+			match res {
+				JsVal::Object(mut m) => {
+					let status = m.get("status").map(JsVal::as_i64).unwrap_or(0);
+					if status != 0 {
+						return Err(command_failed_err(&cmd, status));
+					}
+					Ok(m.remove("stdout").unwrap_or(JsVal::Undefined))
+				}
+				_ => Ok(JsVal::Undefined),
 			}
-			Ok(res.get("stdout"))
 		}
 		other => Err(super::method_not_a_function("child_process", other)),
 	}

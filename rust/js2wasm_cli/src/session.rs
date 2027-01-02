@@ -1163,10 +1163,10 @@ unsafe extern "C" fn cb_global_call(
 				});
 				Ok(JsVal::Undefined)
 			} else if target == "fs.readFile" && args.len() >= 2 && matches!(args.last(), Some(JsVal::Number(_))) {
-				let path = args[0].as_str_lossy();
+				let path = args[0].borrow_str();
 				let cb_slot = args.last().unwrap().as_i64() as u32;
 				let enc = if args.len() >= 3 {
-					Some(args[1].as_str_lossy())
+					Some(args[1].borrow_str())
 				} else {
 					None
 				};
@@ -1214,13 +1214,18 @@ unsafe extern "C" fn cb_global_call(
 				});
 				Ok(JsVal::Undefined)
 			} else if target == "child_process.exec" && args.len() >= 2 && matches!(args.last(), Some(JsVal::Number(_))) {
-				let cmd = args[0].as_str_lossy();
+				let cmd = args[0].borrow_str();
 				let cb_slot = args.last().unwrap().as_i64() as u32;
 				let cb_args = match node::child_process::spawn_sync(&cmd, &[], true, None, None, Some("utf8")) {
 					Ok(res) => {
-						let status = res.get("status").as_i64();
-						let stdout = res.get("stdout");
-						let stderr = res.get("stderr");
+						let (status, stdout, stderr) = match res {
+							JsVal::Object(mut m) => (
+								m.get("status").map(JsVal::as_i64).unwrap_or(0),
+								m.remove("stdout").unwrap_or(JsVal::Undefined),
+								m.remove("stderr").unwrap_or(JsVal::Undefined),
+							),
+							_ => (0, JsVal::Undefined, JsVal::Undefined),
+						};
 						if status == 0 {
 							vec![JsVal::Null, stdout, stderr]
 						} else {
@@ -1252,21 +1257,24 @@ unsafe extern "C" fn cb_global_call(
 				});
 				Ok(JsVal::Undefined)
 			} else if target == "diagnostics_channel.subscribe" && args.len() >= 2 {
-				let ch = args[0].as_str_lossy();
+				let ch = args[0].borrow_str();
 				let cb_slot = args[1].as_i64() as u32;
 				node::diagnostics_channel::subscribe_slot(&ch, cb_slot);
 				Ok(JsVal::Undefined)
 			} else if target == "diagnostics_channel.publish" && !args.is_empty() {
-				let ch = args[0].as_str_lossy();
-				let msg = args.get(1).cloned().unwrap_or(JsVal::Undefined);
+				let ch = args[0].borrow_str();
 				let slots = node::diagnostics_channel::subscriber_slots(&ch);
-				ACTIVE_HOST.with(|slot| {
-					if let Some(h) = slot.borrow_mut().as_mut() {
-						for s in slots {
-							h.pending_invokes.push((s, vec![msg.clone()]));
+				if !slots.is_empty() {
+					let msg = args.get(1);
+					ACTIVE_HOST.with(|slot| {
+						if let Some(h) = slot.borrow_mut().as_mut() {
+							for s in slots {
+								let val = msg.cloned().unwrap_or(JsVal::Undefined);
+								h.pending_invokes.push((s, vec![val]));
+							}
 						}
-					}
-				});
+					});
+				}
 				Ok(JsVal::Undefined)
 			} else {
 				let mut local_logs = Vec::new();

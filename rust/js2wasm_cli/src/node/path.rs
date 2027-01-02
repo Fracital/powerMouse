@@ -288,20 +288,21 @@ pub fn parse(p: &str) -> JsVal {
 }
 
 pub fn format(obj: &JsVal) -> String {
-	let dir_v = obj.get("dir");
-	let root_v = obj.get("root");
-	let base_v = obj.get("base");
-	let name_v = obj.get("name");
-	let ext_v = obj.get("ext");
-	let dir = dir_v.borrow_str();
-	let root = root_v.borrow_str();
-	let base = base_v.borrow_str();
-	let name = name_v.borrow_str();
-	let ext = ext_v.borrow_str();
-	let use_base = !matches!(base_v, JsVal::Undefined) && !base.is_empty();
+	let Some(m) = obj.as_object() else {
+		return String::new();
+	};
+	let dir_v = m.get("dir");
+	let root_v = m.get("root");
+	let base_v = m.get("base");
+	let dir = dir_v.map(JsVal::borrow_str).unwrap_or_default();
+	let root = root_v.map(JsVal::borrow_str).unwrap_or_default();
+	let base = base_v.map(JsVal::borrow_str).unwrap_or_default();
+	let name = m.get("name").map(JsVal::borrow_str).unwrap_or_default();
+	let ext = m.get("ext").map(JsVal::borrow_str).unwrap_or_default();
+	let use_base = !matches!(base_v, None | Some(JsVal::Undefined)) && !base.is_empty();
 	let base_len = if use_base { base.len() } else { name.len() + ext.len() };
-	let has_dir = !matches!(dir_v, JsVal::Undefined) && !dir.is_empty();
-	let has_root = !matches!(root_v, JsVal::Undefined) && !root.is_empty();
+	let has_dir = !matches!(dir_v, None | Some(JsVal::Undefined)) && !dir.is_empty();
+	let has_root = !matches!(root_v, None | Some(JsVal::Undefined)) && !root.is_empty();
 	let mut out = String::with_capacity(
 		base_len + if has_dir { dir.len() + 1 } else if has_root { root.len() } else { 0 },
 	);

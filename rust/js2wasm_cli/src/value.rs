@@ -303,22 +303,23 @@ impl JsVal {
 		}
 	}
 
-	/// Format a value like Node's `util.inspect`.
-	pub fn inspect(&self, depth: usize, indent: usize) -> String {
+	/// Format a value like Node's `util.inspect` into `out`.
+	pub fn inspect_into(&self, out: &mut String, depth: usize, indent: usize) {
 		match self {
-			Self::Undefined => "undefined".to_owned(),
-			Self::Null => "null".to_owned(),
-			Self::Bool(true) => "true".to_owned(),
-			Self::Bool(false) => "false".to_owned(),
-			Self::Number(n) => format_js_number(*n),
-			Self::Str(s) => format_js_string_literal(s),
+			Self::Undefined => out.push_str("undefined"),
+			Self::Null => out.push_str("null"),
+			Self::Bool(true) => out.push_str("true"),
+			Self::Bool(false) => out.push_str("false"),
+			Self::Number(n) => out.push_str(&format_js_number(*n)),
+			Self::Str(s) => push_js_string_literal(out, s),
 			Self::Bytes(b) => {
 				if b.is_empty() {
-					return "<Buffer >".to_owned();
+					out.push_str("<Buffer >");
+					return;
 				}
 				const HEX: &[u8; 16] = b"0123456789abcdef";
 				let shown = b.len().min(50);
-				let mut out = String::with_capacity(9 + shown * 3 + 24);
+				out.reserve(9 + shown * 3 + 24);
 				out.push_str("<Buffer ");
 				for (i, &byte) in b[..shown].iter().enumerate() {
 					if i > 0 {
@@ -328,39 +329,42 @@ impl JsVal {
 					out.push(HEX[(byte & 0x0f) as usize] as char);
 				}
 				if b.len() > 50 {
-					use std::fmt::Write as _;
-					let _ = write!(out, " ... {} more bytes>", b.len() - 50);
+					out.push_str(" ... ");
+					push_usize_dec(out, b.len() - 50);
+					out.push_str(" more bytes>");
 				} else {
 					out.push('>');
 				}
-				out
 			}
 			Self::Array(items) => {
 				if items.is_empty() {
-					return "[]".to_owned();
+					out.push_str("[]");
+					return;
 				}
 				if depth == 0 {
-					return "[Array]".to_owned();
+					out.push_str("[Array]");
+					return;
 				}
-				let mut out = String::with_capacity(items.len() * 8 + 4);
+				out.reserve(items.len() * 8 + 4);
 				out.push_str("[ ");
 				for (i, v) in items.iter().enumerate() {
 					if i > 0 {
 						out.push_str(", ");
 					}
-					out.push_str(&v.inspect(depth - 1, indent + 2));
+					v.inspect_into(out, depth - 1, indent + 2);
 				}
 				out.push_str(" ]");
-				out
 			}
 			Self::Object(map) => {
 				if map.is_empty() {
-					return "{}".to_owned();
+					out.push_str("{}");
+					return;
 				}
 				if depth == 0 {
-					return "[Object]".to_owned();
+					out.push_str("[Object]");
+					return;
 				}
-				let mut out = String::with_capacity(map.len() * 16 + 4);
+				out.reserve(map.len() * 16 + 4);
 				out.push_str("{ ");
 				for (i, (k, v)) in map.iter().enumerate() {
 					if i > 0 {
@@ -369,37 +373,48 @@ impl JsVal {
 					if is_simple_ident(k) {
 						out.push_str(k);
 					} else {
-						out.push_str(&format_js_string_literal(k));
+						push_js_string_literal(out, k);
 					}
 					out.push_str(": ");
-					out.push_str(&v.inspect(depth - 1, indent + 2));
+					v.inspect_into(out, depth - 1, indent + 2);
 				}
 				out.push_str(" }");
-				out
 			}
 			Self::Function { name } => {
 				if name.is_empty() {
-					"[Function (anonymous)]".to_owned()
+					out.push_str("[Function (anonymous)]");
 				} else {
-					let mut out = String::with_capacity(name.len() + 12);
 					out.push_str("[Function: ");
 					out.push_str(name);
 					out.push(']');
-					out
 				}
 			}
 			Self::Error { name, message, stack } => {
 				if !stack.is_empty() {
-					stack.clone()
+					out.push_str(stack);
 				} else if message.is_empty() {
-					name.clone()
+					out.push_str(name);
 				} else {
-					let mut out = String::with_capacity(name.len() + message.len() + 2);
 					out.push_str(name);
 					out.push_str(": ");
 					out.push_str(message);
-					out
 				}
+			}
+		}
+	}
+
+	/// Format a value like Node's `util.inspect`.
+	pub fn inspect(&self, depth: usize, indent: usize) -> String {
+		match self {
+			Self::Undefined => "undefined".to_owned(),
+			Self::Null => "null".to_owned(),
+			Self::Bool(true) => "true".to_owned(),
+			Self::Bool(false) => "false".to_owned(),
+			Self::Number(n) => format_js_number(*n),
+			_ => {
+				let mut out = String::with_capacity(128);
+				self.inspect_into(&mut out, depth, indent);
+				out
 			}
 		}
 	}
@@ -517,9 +532,25 @@ pub fn format_js_number(n: f64) -> String {
 	}
 }
 
-fn format_js_string_literal(s: &str) -> String {
+fn push_usize_dec(out: &mut String, mut v: usize) {
+	if v == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut i = buf.len();
+	while v > 0 {
+		i -= 1;
+		buf[i] = b'0' + (v % 10) as u8;
+		v /= 10;
+	}
+	// SAFETY: buf[i..20] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
+
+fn push_js_string_literal(out: &mut String, s: &str) {
 	let bytes = s.as_bytes();
-	let mut out = String::with_capacity(bytes.len() + 2);
+	out.reserve(bytes.len() + 2);
 	out.push('\'');
 	let mut start = 0usize;
 	for (i, &b) in bytes.iter().enumerate() {
@@ -542,7 +573,6 @@ fn format_js_string_literal(s: &str) -> String {
 		out.push_str(&s[start..]);
 	}
 	out.push('\'');
-	out
 }
 
 const JS_IDENT_START: u8 = 1;
