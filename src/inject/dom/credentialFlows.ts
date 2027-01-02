@@ -481,13 +481,15 @@ export function identityFlow({
 		configAbsolute: string,
 		how: 'chosen' | 'auto' | 'closed' | 'prevent' | 'disconnected',
 		account?: string,
-	) =>
-		ask({
+	) => {
+		const msg: Extract<PermissionOp, { op: 'identityDone' }> = {
 			op: 'identityDone',
 			idp: originOf(configAbsolute),
 			how,
-			...(account === undefined ? {} : { account }),
-		});
+		};
+		if (account !== undefined) msg.account = account;
+		return ask(msg);
+	};
 
 	// --- IdentityCredential.disconnect: config, then the disconnect POST ---
 

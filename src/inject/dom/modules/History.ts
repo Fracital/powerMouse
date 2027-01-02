@@ -442,6 +442,7 @@ export default class HistoryModule extends Module<DocumentClient> {
 			const real = unrouteURL(moduleClient, raw) ?? raw;
 			const fast = fastCanonicalOrigin(real);
 			if (fast !== null) return fast;
+			if (!real || real.indexOf(':') === -1) return 'null';
 			try {
 				return new URL(real).origin;
 			} catch (error) {

@@ -587,13 +587,20 @@ function makeSiteWindows() {
 				(policy[2] === 'enforce' || policy[2] === 'report') &&
 				typeof policy[3] === 'string',
 		);
-		return {
+		const out: { policies: HopPolicy[]; ancestors?: string[] } = {
 			policies: kept,
-			...(Array.isArray(ancestors) &&
-			ancestors.every((origin) => typeof origin === 'string')
-				? { ancestors: ancestors as string[] }
-				: {}),
 		};
+		if (Array.isArray(ancestors)) {
+			let allStrings = true;
+			for (let i = 0; i < ancestors.length; i++) {
+				if (typeof ancestors[i] !== 'string') {
+					allStrings = false;
+					break;
+				}
+			}
+			if (allStrings) out.ancestors = ancestors as string[];
+		}
+		return out;
 	}
 
 	/**

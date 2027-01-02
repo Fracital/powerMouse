@@ -18,7 +18,8 @@ export default class AnchorModule extends Module<DocumentClient> {
 		const linkURL = (element: HTMLAnchorElement | HTMLAreaElement) => {
 			try {
 				const href = element.href;
-				if (!href || typeof href !== 'string') return null;
+				if (!href || typeof href !== 'string' || href.indexOf(':') === -1)
+					return null;
 				return new URL(href);
 			} catch {
 				return null;
@@ -29,7 +30,8 @@ export default class AnchorModule extends Module<DocumentClient> {
 		const cachedLinkURL = (element: HTMLAnchorElement | HTMLAreaElement) => {
 			try {
 				const href = element.href;
-				if (!href || typeof href !== 'string') return null;
+				if (!href || typeof href !== 'string' || href.indexOf(':') === -1)
+					return null;
 				if (href === lastHref) return lastURL!;
 				const url = new URL(href);
 				lastHref = href;
