@@ -2939,6 +2939,8 @@ export interface VirtualNotificationOptions {
 	actions?: VirtualNotificationAction[];
 }
 
+const EMPTY_FROZEN_ARRAY: readonly number[] = Object.freeze([]);
+
 export class VirtualNotification extends VirtualEventTarget {
 	get [Symbol.toStringTag](): string {
 		return 'Notification';
@@ -3034,7 +3036,7 @@ export class VirtualNotification extends VirtualEventTarget {
 					: 0,
 			]);
 		} else {
-			this.vibrate = Object.freeze([]);
+			this.vibrate = EMPTY_FROZEN_ARRAY;
 		}
 		this.timestamp = timestamp !== undefined ? Number(timestamp) : Date.now();
 		this.renotify = Boolean(renotify);

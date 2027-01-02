@@ -157,7 +157,9 @@ function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
 	if (ArrayBuffer.isView(value)) {
 		const buf = new ArrayBuffer(value.byteLength);
 		new Uint8Array(buf).set(
-			new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+			value instanceof Uint8Array
+				? value
+				: new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
 		);
 		const Ctor = value.constructor as new (
 			buf: ArrayBuffer,

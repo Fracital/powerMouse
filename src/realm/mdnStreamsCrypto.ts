@@ -33,7 +33,9 @@ function cloneToFreshArrayBuffer(
 	}
 	const out = new ArrayBuffer(source.byteLength);
 	new Uint8Array(out).set(
-		new Uint8Array(source.buffer, source.byteOffset, source.byteLength),
+		source instanceof Uint8Array
+			? source
+			: new Uint8Array(source.buffer, source.byteOffset, source.byteLength),
 	);
 	return out;
 }
