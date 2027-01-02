@@ -1968,28 +1968,28 @@ export function managementApi(ctx: Context) {
 	);
 }
 
+const CONTEXT_TYPE: Record<string, string> = {
+	ALL: 'all',
+	PAGE: 'page',
+	FRAME: 'frame',
+	SELECTION: 'selection',
+	LINK: 'link',
+	EDITABLE: 'editable',
+	IMAGE: 'image',
+	VIDEO: 'video',
+	AUDIO: 'audio',
+	LAUNCHER: 'launcher',
+	BROWSER_ACTION: 'browser_action',
+	PAGE_ACTION: 'page_action',
+	ACTION: 'action',
+};
+
 export function contextMenusApi(ctx: Context) {
 	let next = 1;
 	const m = ctx.method.bind(ctx);
 	return {
 		ACTION_MENU_TOP_LEVEL_LIMIT: 6,
-		ContextType: Object.fromEntries(
-			[
-				'ALL',
-				'PAGE',
-				'FRAME',
-				'SELECTION',
-				'LINK',
-				'EDITABLE',
-				'IMAGE',
-				'VIDEO',
-				'AUDIO',
-				'LAUNCHER',
-				'BROWSER_ACTION',
-				'PAGE_ACTION',
-				'ACTION',
-			].map((type) => [type, type.toLowerCase()]),
-		),
+		ContextType: CONTEXT_TYPE,
 		create: (
 			properties: Record<string, unknown> | null = {},
 			callback?: () => void,
@@ -2051,28 +2051,28 @@ export function notificationsApi(ctx: Context) {
 	};
 }
 
+const OFFSCREEN_REASON: Record<string, string> = {
+	TESTING: 'TESTING',
+	AUDIO_PLAYBACK: 'AUDIO_PLAYBACK',
+	IFRAME_SCRIPTING: 'IFRAME_SCRIPTING',
+	DOM_SCRAPING: 'DOM_SCRAPING',
+	BLOBS: 'BLOBS',
+	DOM_PARSER: 'DOM_PARSER',
+	USER_MEDIA: 'USER_MEDIA',
+	DISPLAY_MEDIA: 'DISPLAY_MEDIA',
+	WEB_RTC: 'WEB_RTC',
+	CLIPBOARD: 'CLIPBOARD',
+	LOCAL_STORAGE: 'LOCAL_STORAGE',
+	WORKERS: 'WORKERS',
+	BATTERY_STATUS: 'BATTERY_STATUS',
+	MATCH_MEDIA: 'MATCH_MEDIA',
+	GEOLOCATION: 'GEOLOCATION',
+};
+
 export function offscreenApi(ctx: Context) {
 	const m = ctx.method.bind(ctx);
 	return {
-		Reason: Object.fromEntries(
-			[
-				'TESTING',
-				'AUDIO_PLAYBACK',
-				'IFRAME_SCRIPTING',
-				'DOM_SCRAPING',
-				'BLOBS',
-				'DOM_PARSER',
-				'USER_MEDIA',
-				'DISPLAY_MEDIA',
-				'WEB_RTC',
-				'CLIPBOARD',
-				'LOCAL_STORAGE',
-				'WORKERS',
-				'BATTERY_STATUS',
-				'MATCH_MEDIA',
-				'GEOLOCATION',
-			].map((reason) => [reason, reason]),
-		),
+		Reason: OFFSCREEN_REASON,
 		createDocument: m(
 			(parameters: { url: string }) =>
 				ctx.hub('offscreen.create', ownPath(String(parameters?.url ?? ''))),
