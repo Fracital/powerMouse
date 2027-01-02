@@ -27680,4 +27680,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4099_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4099_4099;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4099:picture-in-picture { object-fit: cover; object-position: center; }",
+            "@media (inverted-colors: none) { .b4099 { background: url(\"https://cdn.example/4099.svg\"); } }",
+            "@keyframes kf4099 { 0% { text-shadow: none; } 100% { text-shadow: 0 2px 4px #000; } }",
+            "@layer theme { .c4099::before { content: \"\\04f0\\2a80\"; } }",
+            "/* unclosed comment 4099",
+            ".eof4099 { background: url('eof4099",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4099-{i} {{ list-style: none;")
+            } else {
+                format!("{r1} {r2} .w4099-{i} {{ break-inside: avoid; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
