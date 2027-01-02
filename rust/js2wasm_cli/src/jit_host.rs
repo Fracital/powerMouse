@@ -103,6 +103,25 @@ struct ControlFrame {
 	end_reachable: bool,
 }
 
+fn prefix_err(prefix: &str, e: &dyn std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(prefix.len() + 2 + 48);
+	msg.push_str(prefix);
+	msg.push_str(": ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
+fn decl_err(prefix: &str, name: &str, e: &dyn std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(prefix.len() + name.len() + 2 + 48);
+	msg.push_str(prefix);
+	msg.push_str(name);
+	msg.push_str(": ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
 /// Compile and execute a parsed `WasmModule` via `cranelift-jit`, invoking `__vdom_main`
 /// with custom Node host import callbacks.
 pub fn jit_execute_with_callbacks(
@@ -110,7 +129,7 @@ pub fn jit_execute_with_callbacks(
 	callbacks: &HostCallbacks,
 ) -> Result<ExecOutput, String> {
 	let mut builder = JITBuilder::new(cranelift_module::default_libcall_names())
-		.map_err(|e| format!("JITBuilder::new failed: {e}"))?;
+		.map_err(|e| prefix_err("JITBuilder::new failed", &e))?;
 
 	// Register runtime helpers
 	builder.symbol("__rt_memory_grow", rt_memory_grow as *const u8);
@@ -141,14 +160,14 @@ pub fn jit_execute_with_callbacks(
 		sig.params.push(AbiParam::new(types::I32));
 		sig.returns.push(AbiParam::new(types::I32));
 		jit.declare_function("__rt_memory_grow", Linkage::Import, &sig)
-			.map_err(|e| format!("declare __rt_memory_grow: {e}"))?
+			.map_err(|e| prefix_err("declare __rt_memory_grow", &e))?
 	};
 	let rt_trap_id = {
 		let mut sig = jit.make_signature();
 		sig.params.push(AbiParam::new(ptr_ty));
 		sig.params.push(AbiParam::new(types::I32));
 		jit.declare_function("__rt_trap", Linkage::Import, &sig)
-			.map_err(|e| format!("declare __rt_trap: {e}"))?
+			.map_err(|e| prefix_err("declare __rt_trap", &e))?
 	};
 
 	// Declare all WASM functions (imports first, then defined functions)
@@ -156,10 +175,16 @@ pub fn jit_execute_with_callbacks(
 	let mut func_ids: Vec<FuncId> = Vec::with_capacity(total_funcs);
 
 	for imp in &wasm.imports {
-		let ft = wasm
-			.types
-			.get(imp.type_idx as usize)
-			.ok_or_else(|| format!("import {}::{} bad type idx {}", imp.module, imp.name, imp.type_idx))?;
+		let ft = wasm.types.get(imp.type_idx as usize).ok_or_else(|| {
+			let mut msg = String::with_capacity(imp.module.len() + imp.name.len() + 34);
+			msg.push_str("import ");
+			msg.push_str(&imp.module);
+			msg.push_str("::");
+			msg.push_str(&imp.name);
+			msg.push_str(" bad type idx ");
+			push_usize_dec(&mut msg, imp.type_idx as usize);
+			msg
+		})?;
 		let sig = build_signature(&jit, ft);
 		let mut sym = String::with_capacity(imp.module.len() + 2 + imp.name.len());
 		sym.push_str(&imp.module);
@@ -167,22 +192,26 @@ pub fn jit_execute_with_callbacks(
 		sym.push_str(&imp.name);
 		let id = jit
 			.declare_function(&sym, Linkage::Import, &sig)
-			.map_err(|e| format!("declare import {sym}: {e}"))?;
+			.map_err(|e| decl_err("declare import ", &sym, &e))?;
 		func_ids.push(id);
 	}
 
 	for (i, &type_idx) in wasm.func_type_indices.iter().enumerate() {
-		let ft = wasm
-			.types
-			.get(type_idx as usize)
-			.ok_or_else(|| format!("func {i} bad type idx {type_idx}"))?;
+		let ft = wasm.types.get(type_idx as usize).ok_or_else(|| {
+			let mut msg = String::with_capacity(44);
+			msg.push_str("func ");
+			push_usize_dec(&mut msg, i);
+			msg.push_str(" bad type idx ");
+			push_usize_dec(&mut msg, type_idx as usize);
+			msg
+		})?;
 		let sig = build_signature(&jit, ft);
 		let mut sym = String::with_capacity(16);
 		sym.push_str("wasm_fn_");
 		push_usize_dec(&mut sym, i);
 		let id = jit
 			.declare_function(&sym, Linkage::Local, &sig)
-			.map_err(|e| format!("declare {sym}: {e}"))?;
+			.map_err(|e| decl_err("declare ", &sym, &e))?;
 		func_ids.push(id);
 	}
 
@@ -207,13 +236,20 @@ pub fn jit_execute_with_callbacks(
 			body,
 		)?;
 
-		jit.define_function(func_ids[func_idx], &mut ctx)
-			.map_err(|e| format!("define wasm_fn_{local_idx}: {e}"))?;
+		jit.define_function(func_ids[func_idx], &mut ctx).map_err(|e| {
+			use std::fmt::Write as _;
+			let mut msg = String::with_capacity(80);
+			msg.push_str("define wasm_fn_");
+			push_usize_dec(&mut msg, local_idx);
+			msg.push_str(": ");
+			let _ = write!(msg, "{e}");
+			msg
+		})?;
 		jit.clear_context(&mut ctx);
 	}
 
 	jit.finalize_definitions()
-		.map_err(|e| format!("finalize_definitions: {e}"))?;
+		.map_err(|e| prefix_err("finalize_definitions", &e))?;
 
 	// Build runtime linear memory and initialize data segments
 	let initial_pages = wasm.mem_min.max(1);
@@ -243,9 +279,12 @@ pub fn jit_execute_with_callbacks(
 			if slot >= host.table_backing.len() {
 				host.table_backing.resize(slot + 1, std::ptr::null());
 			}
-			let fid = *func_ids
-				.get(fidx as usize)
-				.ok_or_else(|| format!("element references invalid func {fidx}"))?;
+			let fid = *func_ids.get(fidx as usize).ok_or_else(|| {
+				let mut msg = String::with_capacity(52);
+				msg.push_str("element references invalid func ");
+				push_usize_dec(&mut msg, fidx as usize);
+				msg
+			})?;
 			host.table_backing[slot] = jit.get_finalized_function(fid);
 		}
 	}
@@ -682,7 +721,11 @@ fn translate_function(
 				let callee_ft = wasm.func_type(fidx as u32)?;
 				let nparams = callee_ft.params.len();
 				if stack.len() < nparams {
-					return Err(format!("call {fidx}: stack underflow"));
+					let mut msg = String::with_capacity(42);
+					msg.push_str("call ");
+					push_usize_dec(&mut msg, fidx);
+					msg.push_str(": stack underflow");
+					return Err(msg);
 				}
 				let split = stack.len() - nparams;
 				let mut call_args = Vec::with_capacity(1 + nparams);
@@ -706,10 +749,12 @@ fn translate_function(
 				let type_idx = cur.read_uleb128_u32()? as usize;
 				let _table_idx = cur.read_u8()?;
 				let elem_idx = stack.pop().ok_or("call_indirect: missing table index")?;
-				let callee_ft = wasm
-					.types
-					.get(type_idx)
-					.ok_or_else(|| format!("call_indirect bad type {type_idx}"))?;
+				let callee_ft = wasm.types.get(type_idx).ok_or_else(|| {
+					let mut msg = String::with_capacity(44);
+					msg.push_str("call_indirect bad type ");
+					push_usize_dec(&mut msg, type_idx);
+					msg
+				})?;
 				let nparams = callee_ft.params.len();
 				if stack.len() < nparams {
 					return Err("call_indirect: stack underflow".to_owned());

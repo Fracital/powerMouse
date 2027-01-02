@@ -182,25 +182,73 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 	buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
+fn prefix_err(prefix: &str, e: &dyn std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(prefix.len() + 2 + 48);
+	msg.push_str(prefix);
+	msg.push_str(": ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
+fn push_u16(out: &mut String, mut n: u16) {
+	let mut buf = [0u8; 5];
+	let mut pos = buf.len();
+	if n == 0 {
+		pos -= 1;
+		buf[pos] = b'0';
+	} else {
+		while n > 0 {
+			pos -= 1;
+			buf[pos] = b'0' + (n % 10) as u8;
+			n /= 10;
+		}
+	}
+	if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
+		out.push_str(s);
+	}
+}
+
+fn addr_err(prefix: &str, host: &str, port: u16, e: &dyn std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(prefix.len() + host.len() + 16 + 48);
+	msg.push_str(prefix);
+	msg.push_str(host);
+	msg.push(':');
+	push_u16(&mut msg, port);
+	msg.push_str(" failed: ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
+fn no_addr_err(host: &str, port: u16) -> String {
+	let mut msg = String::with_capacity(21 + host.len());
+	msg.push_str("no address for ");
+	msg.push_str(host);
+	msg.push(':');
+	push_u16(&mut msg, port);
+	msg
+}
+
 fn run(opts: &Opts) -> Result<ClientResult, String> {
 	let deadline = Instant::now() + Duration::from_millis(opts.timeout_ms);
 	let addr = (opts.host.as_str(), opts.port)
 		.to_socket_addrs()
-		.map_err(|e| format!("resolve {}:{} failed: {e}", opts.host, opts.port))?
+		.map_err(|e| addr_err("resolve ", &opts.host, opts.port, &e))?
 		.next()
-		.ok_or_else(|| format!("no address for {}:{}", opts.host, opts.port))?;
+		.ok_or_else(|| no_addr_err(&opts.host, opts.port))?;
 
 	let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(opts.timeout_ms))
-		.map_err(|e| format!("connect {}:{} failed: {e}", opts.host, opts.port))?;
+		.map_err(|e| addr_err("connect ", &opts.host, opts.port, &e))?;
 	stream
 		.set_read_timeout(Some(Duration::from_millis(250)))
-		.map_err(|e| format!("set_read_timeout failed: {e}"))?;
+		.map_err(|e| prefix_err("set_read_timeout failed", &e))?;
 	stream
 		.set_write_timeout(Some(Duration::from_secs(5)))
-		.map_err(|e| format!("set_write_timeout failed: {e}"))?;
+		.map_err(|e| prefix_err("set_write_timeout failed", &e))?;
 
 	let mut key_raw = [0u8; 16];
-	getrandom::getrandom(&mut key_raw).map_err(|e| format!("getrandom failed: {e}"))?;
+	getrandom::getrandom(&mut key_raw).map_err(|e| prefix_err("getrandom failed", &e))?;
 	let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_raw);
 
 	let handshake = format!(
@@ -214,10 +262,10 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 	);
 	stream
 		.write_all(handshake.as_bytes())
-		.map_err(|e| format!("handshake write failed: {e}"))?;
+		.map_err(|e| prefix_err("handshake write failed", &e))?;
 	stream
 		.flush()
-		.map_err(|e| format!("handshake flush failed: {e}"))?;
+		.map_err(|e| prefix_err("handshake flush failed", &e))?;
 
 	let mut rx: Vec<u8> = Vec::with_capacity(65536);
 	let mut tmp = [0u8; 65536];
@@ -253,7 +301,7 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 			{
 				continue;
 			}
-			Err(e) => return Err(format!("socket read failed: {e}")),
+			Err(e) => return Err(prefix_err("socket read failed", &e)),
 		}
 
 		if !upgraded {
@@ -399,10 +447,10 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 
 				if frames.len() == 1 && opts.send_scroll {
 					ws_send_text(&mut stream, r#"{"cmd":"scroll","y":260}"#)
-						.map_err(|e| format!("send scroll failed: {e}"))?;
+						.map_err(|e| prefix_err("send scroll failed", &e))?;
 				} else if frames.len() == 2 && opts.send_mutate {
 					ws_send_text(&mut stream, r#"{"cmd":"mutate"}"#)
-						.map_err(|e| format!("send mutate failed: {e}"))?;
+						.map_err(|e| prefix_err("send mutate failed", &e))?;
 				} else if frames.len() >= opts.expect {
 					let _ = ws_send_frame(&mut stream, 0x08, &[0x03, 0xe8]);
 					return Ok(ClientResult {

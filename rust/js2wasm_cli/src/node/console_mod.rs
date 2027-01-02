@@ -112,7 +112,14 @@ pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<S
 				}
 			};
 			if let Some(ms) = elapsed {
-				out.push(format!("{indent}{label}: {ms:.3}ms"));
+				use std::fmt::Write as _;
+				let mut line = String::with_capacity(indent.len() + label.len() + 24);
+				line.push_str(&indent);
+				line.push_str(&label);
+				line.push_str(": ");
+				let _ = write!(line, "{ms:.3}");
+				line.push_str("ms");
+				out.push(line);
 			} else {
 				let mut line = String::with_capacity(indent.len() + label.len() + 23);
 				line.push_str(&indent);

@@ -852,7 +852,11 @@ fn run_trace(opts: &TraceOpts) -> ExitCode {
 				continue;
 			}
 			Err(e) => {
-				error = Some(format!("socket read failed: {e}"));
+				use std::fmt::Write as _;
+				let mut msg = String::with_capacity(20 + 48);
+				msg.push_str("socket read failed: ");
+				let _ = write!(msg, "{e}");
+				error = Some(msg);
 				break;
 			}
 		}

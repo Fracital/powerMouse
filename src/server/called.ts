@@ -436,9 +436,9 @@ const callPageHTML = (
 			}
 			let markup;
 			let jsonText, prettyText;
-			const head = semi < 0 ? type : type.slice(0, semi);
-			let mime: string;
-			switch (head) {
+			const mimeHead = semi < 0 ? type : type.slice(0, semi);
+			let mime;
+			switch (mimeHead) {
 				case 'text/html':
 				case 'text/plain':
 				case 'application/json':
@@ -453,10 +453,10 @@ const callPageHTML = (
 				case 'font/woff2':
 				case 'application/xml':
 				case 'text/xml':
-					mime = head;
+					mime = mimeHead;
 					break;
 				default:
-					mime = head.trim().toLowerCase();
+					mime = mimeHead.trim().toLowerCase();
 					break;
 			}
 			const media =

@@ -14,8 +14,17 @@ fn preload_modules(session: &mut Session, preloads: &[String]) -> Result<(), Exi
 	let mut stdout = io::stdout();
 	let mut stderr = io::stderr();
 	for spec in preloads {
-		let escaped = serde_json::to_string(spec).unwrap_or_else(|_| format!("\"{spec}\""));
-		let stmt = format!("require({escaped});");
+		let escaped = serde_json::to_string(spec).unwrap_or_else(|_| {
+			let mut q = String::with_capacity(2 + spec.len());
+			q.push('"');
+			q.push_str(spec);
+			q.push('"');
+			q
+		});
+		let mut stmt = String::with_capacity(10 + escaped.len());
+		stmt.push_str("require(");
+		stmt.push_str(&escaped);
+		stmt.push_str(");");
 		let mut res = session.eval(&stmt, "[preload]");
 		let _ = session.run_event_loop_with_output(
 			64,

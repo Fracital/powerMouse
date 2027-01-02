@@ -217,6 +217,61 @@ pub fn open_sync(path: &str, flags: &str) -> Result<i32, String> {
 	Ok(fd)
 }
 
+fn fd_io_err(op: &str, fd: i32, e: &dyn std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(13 + op.len() + 20 + 48);
+	msg.push_str("Error: ");
+	msg.push_str(op);
+	msg.push_str(" fd ");
+	let mut buf = [0u8; 20];
+	let mut n = fd.unsigned_abs() as u64;
+	let mut pos = buf.len();
+	if n == 0 {
+		pos -= 1;
+		buf[pos] = b'0';
+	} else {
+		while n > 0 {
+			pos -= 1;
+			buf[pos] = b'0' + (n % 10) as u8;
+			n /= 10;
+		}
+	}
+	if fd < 0 {
+		pos -= 1;
+		buf[pos] = b'-';
+	}
+	msg.push_str(std::str::from_utf8(&buf[pos..]).unwrap_or("0"));
+	msg.push_str(": ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
+fn path_io_err(op: &str, path: &str, e: &dyn std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(12 + op.len() + path.len() + 48);
+	msg.push_str("Error: ");
+	msg.push_str(op);
+	msg.push_str(" '");
+	msg.push_str(path);
+	msg.push_str("': ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
+fn two_path_io_err(op: &str, a: &str, b: &str, e: &dyn std::fmt::Display) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(18 + op.len() + a.len() + b.len() + 48);
+	msg.push_str("Error: ");
+	msg.push_str(op);
+	msg.push_str(" '");
+	msg.push_str(a);
+	msg.push_str("' -> '");
+	msg.push_str(b);
+	msg.push_str("': ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
 pub fn read_sync(fd: i32, length: usize, position: Option<u64>) -> Result<JsVal, String> {
 	let mut tbl = fd_table().lock().map_err(|_| "fd table poisoned".to_owned())?;
 	let file = tbl
@@ -225,10 +280,10 @@ pub fn read_sync(fd: i32, length: usize, position: Option<u64>) -> Result<JsVal,
 		.ok_or_else(|| ebadf_err("read", fd))?;
 	if let Some(pos) = position {
 		file.seek(SeekFrom::Start(pos))
-			.map_err(|e| format!("Error: seek fd {fd}: {e}"))?;
+			.map_err(|e| fd_io_err("seek", fd, &e))?;
 	}
 	let mut buf = vec![0u8; length];
-	let n = file.read(&mut buf).map_err(|e| format!("Error: read fd {fd}: {e}"))?;
+	let n = file.read(&mut buf).map_err(|e| fd_io_err("read", fd, &e))?;
 	buf.truncate(n);
 	Ok(JsVal::obj_from_pairs([
 		("bytesRead", JsVal::Number(n as f64)),
@@ -244,9 +299,9 @@ pub fn write_sync(fd: i32, data: &[u8], position: Option<u64>) -> Result<usize, 
 		.ok_or_else(|| ebadf_err("write", fd))?;
 	if let Some(pos) = position {
 		file.seek(SeekFrom::Start(pos))
-			.map_err(|e| format!("Error: seek fd {fd}: {e}"))?;
+			.map_err(|e| fd_io_err("seek", fd, &e))?;
 	}
-	file.write(data).map_err(|e| format!("Error: write fd {fd}: {e}"))
+	file.write(data).map_err(|e| fd_io_err("write", fd, &e))
 }
 
 pub fn close_sync(fd: i32) -> Result<(), String> {
@@ -259,11 +314,11 @@ pub fn close_sync(fd: i32) -> Result<(), String> {
 }
 
 pub fn readdir_with_types(path: &str) -> Result<JsVal, String> {
-	let rd = fs::read_dir(path).map_err(|e| format!("Error: readdir '{path}': {e}"))?;
+	let rd = fs::read_dir(path).map_err(|e| path_io_err("readdir", path, &e))?;
 	let mut entries = Vec::new();
 	for entry in rd {
-		let entry = entry.map_err(|e| format!("Error: readdir entry '{path}': {e}"))?;
-		let ft = entry.file_type().map_err(|e| format!("Error: file_type '{path}': {e}"))?;
+		let entry = entry.map_err(|e| path_io_err("readdir entry", path, &e))?;
+		let ft = entry.file_type().map_err(|e| path_io_err("file_type", path, &e))?;
 		entries.push(JsVal::obj_from_pairs([
 			("name", JsVal::Str(entry.file_name().to_string_lossy().into_owned())),
 			("_isFile", JsVal::Bool(ft.is_file())),
@@ -293,16 +348,16 @@ pub fn create_write_stream(path: &str) -> Result<JsVal, String> {
 }
 
 pub fn pipe_stream(src_path: &str, dst_path: &str, chunk_size: usize) -> Result<usize, String> {
-	let mut src = File::open(src_path).map_err(|e| format!("Error: pipe open src '{src_path}': {e}"))?;
-	let mut dst = File::create(dst_path).map_err(|e| format!("Error: pipe create dst '{dst_path}': {e}"))?;
+	let mut src = File::open(src_path).map_err(|e| path_io_err("pipe open src", src_path, &e))?;
+	let mut dst = File::create(dst_path).map_err(|e| path_io_err("pipe create dst", dst_path, &e))?;
 	let mut buf = vec![0u8; chunk_size.max(4096)];
 	let mut total = 0usize;
 	loop {
-		let n = src.read(&mut buf).map_err(|e| format!("Error: pipe read '{src_path}': {e}"))?;
+		let n = src.read(&mut buf).map_err(|e| path_io_err("pipe read", src_path, &e))?;
 		if n == 0 {
 			break;
 		}
-		dst.write_all(&buf[..n]).map_err(|e| format!("Error: pipe write '{dst_path}': {e}"))?;
+		dst.write_all(&buf[..n]).map_err(|e| path_io_err("pipe write", dst_path, &e))?;
 		total += n;
 	}
 	Ok(total)
@@ -431,29 +486,29 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"rmdirSync" | "rmdir" => {
 			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			fs::remove_dir(&p).map_err(|e| format!("Error: rmdir '{p}': {e}"))?;
+			fs::remove_dir(&p).map_err(|e| path_io_err("rmdir", &p, &e))?;
 			Ok(JsVal::Undefined)
 		}
 		"unlinkSync" | "unlink" => {
 			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			fs::remove_file(&p).map_err(|e| format!("Error: unlink '{p}': {e}"))?;
+			fs::remove_file(&p).map_err(|e| path_io_err("unlink", &p, &e))?;
 			Ok(JsVal::Undefined)
 		}
 		"renameSync" | "rename" => {
 			let old_p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
 			let new_p = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
-			fs::rename(&old_p, &new_p).map_err(|e| format!("Error: rename '{old_p}' -> '{new_p}': {e}"))?;
+			fs::rename(&old_p, &new_p).map_err(|e| two_path_io_err("rename", &old_p, &new_p, &e))?;
 			Ok(JsVal::Undefined)
 		}
 		"copyFileSync" | "copyFile" => {
 			let src = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
 			let dst = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
-			fs::copy(&src, &dst).map_err(|e| format!("Error: copyFile '{src}' -> '{dst}': {e}"))?;
+			fs::copy(&src, &dst).map_err(|e| two_path_io_err("copyFile", &src, &dst, &e))?;
 			Ok(JsVal::Undefined)
 		}
 		"realpathSync" | "realpath" => {
 			let p = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
-			let rp = fs::canonicalize(&p).map_err(|e| format!("Error: realpath '{p}': {e}"))?;
+			let rp = fs::canonicalize(&p).map_err(|e| path_io_err("realpath", &p, &e))?;
 			Ok(JsVal::Str(rp.to_string_lossy().into_owned()))
 		}
 		"accessSync" | "access" => {

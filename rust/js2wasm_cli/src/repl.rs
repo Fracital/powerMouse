@@ -293,7 +293,13 @@ pub fn handle_dot_command(
 				} else {
 					ident
 				};
-				let escaped = serde_json::to_string(arg).unwrap_or_else(|_| format!("\"{arg}\""));
+				let escaped = serde_json::to_string(arg).unwrap_or_else(|_| {
+					let mut q = String::with_capacity(2 + arg.len());
+					q.push('"');
+					q.push_str(arg);
+					q.push('"');
+					q
+				});
 				let mut stmt = String::with_capacity(19 + ident.len() + escaped.len());
 				stmt.push_str("const ");
 				stmt.push_str(&ident);

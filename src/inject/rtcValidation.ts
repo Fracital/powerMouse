@@ -462,23 +462,39 @@ export function candidateLine(text: string): string | ParseFailure {
 	const body = line.startsWith('a=') ? line.slice(2) : line;
 	if (!body.startsWith('candidate:'))
 		return fail('Expect line: candidate:<candidate-str>');
-	const fields = body.slice(10).split(' ');
-	if (fields.length < 8 || fields[6] !== 'typ')
+	const rawLen = body.length;
+	let fp = 10;
+	const nextField = (): string | null => {
+		if (fp > rawLen) return null;
+		const sp = body.indexOf(' ', fp);
+		const f = sp < 0 ? body.slice(fp) : body.slice(fp, sp);
+		fp = sp < 0 ? rawLen + 1 : sp + 1;
+		return f;
+	};
+	const f0 = nextField();
+	const f1 = nextField();
+	const f2 = nextField();
+	const f3 = nextField();
+	const f4 = nextField();
+	const f5 = nextField();
+	const f6 = nextField();
+	const f7 = nextField();
+	if (f0 === null || f1 === null || f2 === null || f3 === null || f4 === null || f5 === null || f6 !== 'typ' || f7 === null)
 		return fail('Expect at least 8 fields.');
 	const number = (field: string, max = 0) =>
 		max ? unsigned(field, max) : integer(field);
 	const bad = (field: string) => fail(`Invalid value: ${field}.`);
-	const component = number(fields[1]);
-	if (component === null) return bad(fields[1]);
-	const priority = number(fields[3], 0xffffffff);
-	if (priority === null) return bad(fields[3]);
-	let port = number(fields[5]);
-	if (port === null) return bad(fields[5]);
+	const component = number(f1);
+	if (component === null) return bad(f1);
+	const priority = number(f3, 0xffffffff);
+	if (priority === null) return bad(f3);
+	let port = number(f5);
+	if (port === null) return bad(f5);
 	if (port < 0 || port > 65535) return fail('Invalid port');
-	const protocol = fields[2].toLowerCase();
+	const protocol = f2.toLowerCase();
 	if (protocol !== 'udp' && protocol !== 'tcp' && protocol !== 'ssltcp')
 		return fail('Unsupported transport type');
-	const type = fields[7];
+	const type = f7;
 	if (
 		type !== 'host' &&
 		type !== 'srflx' &&
@@ -486,34 +502,37 @@ export function candidateLine(text: string): string | ParseFailure {
 		type !== 'prflx'
 	)
 		return fail('Unsupported candidate type');
-	let at = 8;
+	let curName = nextField();
+	let curVal = curName !== null ? nextField() : null;
+	const advance = () => {
+		curName = nextField();
+		curVal = curName !== null ? nextField() : null;
+	};
 	let related = '';
-	const follows = (name: string) =>
-		fields.length >= at + 2 && fields[at] === name;
-	if (follows('raddr')) {
-		related = ` raddr ${fields[at + 1]} rport 0`;
-		at += 2;
+	if (curName === 'raddr' && curVal !== null) {
+		related = ` raddr ${curVal} rport 0`;
+		advance();
 	}
-	if (follows('rport')) {
-		const rport = number(fields[at + 1]);
-		if (rport === null) return bad(fields[at + 1]);
+	if (curName === 'rport' && curVal !== null) {
+		const rport = number(curVal);
+		if (rport === null) return bad(curVal);
 		if (rport < 0 || rport > 65535) return fail('Invalid port');
 		related = `${related ? related.slice(0, -8) : ' raddr '} rport ${rport}`;
-		at += 2;
+		advance();
 	}
 	let tcptype = '';
-	if (follows('tcptype')) {
-		tcptype = fields[at + 1];
-		at += 2;
+	if (curName === 'tcptype' && curVal !== null) {
+		tcptype = curVal;
+		advance();
 		if (tcptype !== 'active' && tcptype !== 'passive' && tcptype !== 'so')
 			return fail('Invalid TCP candidate type');
 		if (protocol === 'udp') return fail('Invalid non-TCP candidate');
 	} else if (protocol !== 'udp') tcptype = 'passive';
 	let generation = 0;
 	let extensions = '';
-	for (let i = at; i + 1 < fields.length; i += 2) {
-		const name = fields[i];
-		const value = fields[i + 1];
+	while (curName !== null && curVal !== null) {
+		const name = curName;
+		const value = curVal;
 		if (name === 'generation') {
 			const read = number(value, 0xffffffff);
 			if (read === null) return bad(value);
@@ -524,11 +543,12 @@ export function candidateLine(text: string): string | ParseFailure {
 			if (read > 0)
 				extensions += ` ${name} ${name === 'network-cost' ? Math.min(read, 999) : read}`;
 		}
+		advance();
 	}
 	// an active TCP candidate has no port to connect to
 	if (tcptype === 'active' && protocol === 'tcp') port = 9;
 	return (
-		`candidate:${fields[0]} ${component} ${protocol} ${priority} ${fields[4]} ${port} typ ${type}${related}` +
+		`candidate:${f0} ${component} ${protocol} ${priority} ${f4} ${port} typ ${type}${related}` +
 		`${protocol === 'tcp' ? ` tcptype ${tcptype}` : ''} generation ${generation}${extensions}`
 	);
 }
@@ -695,8 +715,20 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 	const bundles: string[][] = [];
 	while ((line = next('a')) !== null) {
 		if (has(line, 'group')) {
-			if (line.startsWith('a=group:BUNDLE '))
-				bundles.push(line.slice(15).split(' '));
+			if (line.startsWith('a=group:BUNDLE ')) {
+				const mids: string[] = [];
+				let gp = 15;
+				while (gp <= line.length) {
+					const sp = line.indexOf(' ', gp);
+					if (sp < 0) {
+						mids.push(line.slice(gp));
+						break;
+					}
+					mids.push(line.slice(gp, sp));
+					gp = sp + 1;
+				}
+				bundles.push(mids);
+			}
 			continue;
 		}
 		if (has(line, 'fingerprint') && session.fingerprint)
@@ -711,16 +743,20 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 
 	const sections: Section[] = [];
 	while ((line = next('m')) !== null) {
-		const fields = line.slice(2).split(' ');
 		const fail = (description: string): ParseFailure => ({
 			line: line!,
 			description,
 		});
-		if (fields.length < 4) return fail('Expects at least 4 fields.');
-		const port = integer(fields[1]);
+		const sp0 = line.indexOf(' ', 2);
+		const sp1 = sp0 >= 0 ? line.indexOf(' ', sp0 + 1) : -1;
+		const sp2 = sp1 >= 0 ? line.indexOf(' ', sp1 + 1) : -1;
+		if (sp2 < 0) return fail('Expects at least 4 fields.');
+		const f0 = line.slice(2, sp0);
+		const f1 = line.slice(sp0 + 1, sp1);
+		const protocol = line.slice(sp1 + 1, sp2);
+		const port = integer(f1);
 		if (port === null || port < 0 || port > 65535)
 			return fail('The port number is invalid');
-		const protocol = fields[2];
 		const at = protocol.indexOf('RTP/');
 		const prev = at > 0 ? protocol.charCodeAt(at - 1) : 0;
 		const rtp =
@@ -728,18 +764,25 @@ export function parseDescription(sdp: string): Description | ParseFailure {
 			at === 0 ||
 			(at > 0 &&
 				!((prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122)));
-		if (rtp)
-			for (let i = 3; i < fields.length; i++)
-				if (integer(fields[i]) === null)
-					return fail(`Invalid value: ${fields[i]}.`);
-		const media = fields[0] === 'audio' || fields[0] === 'video';
+		const sp3 = line.indexOf(' ', sp2 + 1);
+		const f3 = sp3 < 0 ? line.slice(sp2 + 1) : line.slice(sp2 + 1, sp3);
+		if (rtp) {
+			let mp = sp2 + 1;
+			while (mp <= line.length) {
+				const sp = line.indexOf(' ', mp);
+				const tok = sp < 0 ? line.slice(mp) : line.slice(mp, sp);
+				if (integer(tok) === null) return fail(`Invalid value: ${tok}.`);
+				if (sp < 0) break;
+				mp = sp + 1;
+			}
+		}
+		const media = f0 === 'audio' || f0 === 'video';
 		if (media && !rtp) return fail('Unsupported protocol for media type');
-		const data = fields[0] === 'application' && DTLS_SCTP_RE.test(protocol);
+		const data = f0 === 'application' && DTLS_SCTP_RE.test(protocol);
 		// the old form names the port in the m= line and an a=sctpmap
-		const sctpmap =
-			integer(fields[3]) !== null || fields[3] !== 'webrtc-datachannel';
+		const sctpmap = integer(f3) !== null || f3 !== 'webrtc-datachannel';
 		const section: Section & { bundleOnly: boolean } = {
-			kind: data ? 'data' : media ? (fields[0] as 'audio') : 'unsupported',
+			kind: data ? 'data' : media ? (f0 as 'audio') : 'unsupported',
 			mid: '',
 			rejected: false,
 			rtp,
