@@ -289,7 +289,7 @@ fn split_trailing_sizes_length(item: &str) -> Option<usize> {
         }
         let open = open_idx?;
         let mut start = open;
-        while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'-') {
+        while start > 0 && (IDENT_BYTE_LUT[bytes[start - 1] as usize] & IDENT_FN_BIT) != 0 {
             start -= 1;
         }
         if start == open {
@@ -612,28 +612,30 @@ fn resolve_http_url(base: &Url, raw: &str) -> Option<String> {
     }
 }
 
-const IDENT_PROP_BIT: u8 = 1;
-const IDENT_COLON_BIT: u8 = 2;
+const IDENT_FN_BIT: u8 = 1;
+const IDENT_US_BIT: u8 = 2;
+const IDENT_COLON_BIT: u8 = 4;
+const IDENT_PROP_BIT: u8 = IDENT_FN_BIT | IDENT_US_BIT;
 
 const IDENT_BYTE_LUT: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = b'0';
     while i <= b'9' {
-        t[i as usize] = IDENT_PROP_BIT;
+        t[i as usize] = IDENT_FN_BIT;
         i += 1;
     }
     let mut i = b'A';
     while i <= b'Z' {
-        t[i as usize] = IDENT_PROP_BIT;
+        t[i as usize] = IDENT_FN_BIT;
         i += 1;
     }
     let mut i = b'a';
     while i <= b'z' {
-        t[i as usize] = IDENT_PROP_BIT;
+        t[i as usize] = IDENT_FN_BIT;
         i += 1;
     }
-    t[b'-' as usize] = IDENT_PROP_BIT;
-    t[b'_' as usize] = IDENT_PROP_BIT;
+    t[b'-' as usize] = IDENT_FN_BIT;
+    t[b'_' as usize] = IDENT_US_BIT;
     t[b':' as usize] = IDENT_COLON_BIT;
     t
 };
@@ -698,7 +700,12 @@ fn parse_attributes<'a>(slice: &'a [u8]) -> Vec<(Cow<'a, str>, Cow<'a, str>)> {
             // SAFETY: all bytes are verified ASCII.
             Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(raw_name) })
         } else {
-            Cow::Owned(String::from_utf8_lossy(raw_name).to_ascii_lowercase())
+            let mut s = match std::str::from_utf8(raw_name) {
+                Ok(valid) => valid.to_owned(),
+                Err(_) => String::from_utf8_lossy(raw_name).into_owned(),
+            };
+            s.make_ascii_lowercase();
+            Cow::Owned(s)
         };
         while i < len && slice[i].is_ascii_whitespace() {
             i += 1;

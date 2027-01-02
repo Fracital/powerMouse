@@ -903,22 +903,28 @@ fn sanitize_tree(root: &Handle) -> u32 {
 // Capture
 // ---------------------------------------------------------------------------
 
+#[inline]
 fn is_css_fn_boundary(bytes: &[u8], i: usize) -> bool {
-    i == 0
-        || !(bytes[i - 1].is_ascii_alphanumeric()
-            || bytes[i - 1] == b'-'
-            || bytes[i - 1] == b'_')
+    i == 0 || CSS_IDENT_LUT[bytes[i - 1] as usize] == 0
 }
 
 fn resolve_css_ref(base: &Url, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('#')
-        || trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:")
-        || trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("blob:")
-        || trimmed.len() >= 11 && trimmed[..11].eq_ignore_ascii_case("javascript:")
-        || trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("mailto:")
-    {
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tb = trimmed.as_bytes();
+    if tb[0] == b'#' {
+        return None;
+    }
+    let is_ignored_scheme = match tb[0] | 32 {
+        b'd' => tb.len() >= 5 && tb[..5].eq_ignore_ascii_case(b"data:"),
+        b'b' => tb.len() >= 5 && tb[..5].eq_ignore_ascii_case(b"blob:"),
+        b'j' => tb.len() >= 11 && tb[..11].eq_ignore_ascii_case(b"javascript:"),
+        b'm' => tb.len() >= 7 && tb[..7].eq_ignore_ascii_case(b"mailto:"),
+        _ => false,
+    };
+    if is_ignored_scheme {
         return None;
     }
     let resolved = base.join(trimmed).ok()?;

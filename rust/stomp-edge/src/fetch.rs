@@ -1062,6 +1062,16 @@ fn read_line_bytes_capped<R: BufRead>(
     }
 }
 
+#[inline]
+fn trim_crlf(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut e = bytes.len();
+    while e > 0 && (bytes[e - 1] == b'\n' || bytes[e - 1] == b'\r') {
+        e -= 1;
+    }
+    &line[..e]
+}
+
 /// Read a single `\n`-terminated line up to `max_bytes`, tolerating non-UTF-8 (ISO-8859-1 / obs-text) bytes.
 fn read_line_lossy_capped<R: BufRead>(
     reader: &mut R,
@@ -1114,7 +1124,7 @@ fn read_http1_response_inner<R: Read>(
             else {
                 return Err(FetchError::ProtocolError("empty response".into()));
             };
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+            let trimmed = trim_crlf(&line);
             if !trimmed.is_empty() {
                 break line;
             }
@@ -1145,7 +1155,7 @@ fn read_http1_response_inner<R: Read>(
             else {
                 break;
             };
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+            let trimmed = trim_crlf(&line);
             if trimmed.is_empty() {
                 break;
             }
