@@ -202,32 +202,32 @@ export function decodeAddress(
 	if (value[1] === 0x02 && value.length >= 20) {
 		const m2 = xor ? 0xa4 : 0;
 		const m3 = xor ? 0x42 : 0;
-		const w0 = (((value[4] ^ m0) << 8) | (value[5] ^ m1)).toString(16);
-		const w1 = (((value[6] ^ m2) << 8) | (value[7] ^ m3)).toString(16);
-		const w2 = (
-			((value[8] ^ (xor ? id[0] : 0)) << 8) |
-			(value[9] ^ (xor ? id[1] : 0))
-		).toString(16);
-		const w3 = (
-			((value[10] ^ (xor ? id[2] : 0)) << 8) |
-			(value[11] ^ (xor ? id[3] : 0))
-		).toString(16);
-		const w4 = (
-			((value[12] ^ (xor ? id[4] : 0)) << 8) |
-			(value[13] ^ (xor ? id[5] : 0))
-		).toString(16);
-		const w5 = (
-			((value[14] ^ (xor ? id[6] : 0)) << 8) |
-			(value[15] ^ (xor ? id[7] : 0))
-		).toString(16);
-		const w6 = (
-			((value[16] ^ (xor ? id[8] : 0)) << 8) |
-			(value[17] ^ (xor ? id[9] : 0))
-		).toString(16);
-		const w7 = (
-			((value[18] ^ (xor ? id[10] : 0)) << 8) |
-			(value[19] ^ (xor ? id[11] : 0))
-		).toString(16);
+		const w0 = hexWord(value[4] ^ m0, value[5] ^ m1);
+		const w1 = hexWord(value[6] ^ m2, value[7] ^ m3);
+		const w2 = hexWord(
+			value[8] ^ (xor ? id[0] : 0),
+			value[9] ^ (xor ? id[1] : 0),
+		);
+		const w3 = hexWord(
+			value[10] ^ (xor ? id[2] : 0),
+			value[11] ^ (xor ? id[3] : 0),
+		);
+		const w4 = hexWord(
+			value[12] ^ (xor ? id[4] : 0),
+			value[13] ^ (xor ? id[5] : 0),
+		);
+		const w5 = hexWord(
+			value[14] ^ (xor ? id[6] : 0),
+			value[15] ^ (xor ? id[7] : 0),
+		);
+		const w6 = hexWord(
+			value[16] ^ (xor ? id[8] : 0),
+			value[17] ^ (xor ? id[9] : 0),
+		);
+		const w7 = hexWord(
+			value[18] ^ (xor ? id[10] : 0),
+			value[19] ^ (xor ? id[11] : 0),
+		);
 		return {
 			address: `${w0}:${w1}:${w2}:${w3}:${w4}:${w5}:${w6}:${w7}`,
 			port,
@@ -235,6 +235,13 @@ export function decodeAddress(
 	}
 	return null;
 }
+
+const HEX_BYTE = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
+const HEX_BYTE_NO_PAD = Array.from({ length: 256 }, (_, i) => i.toString(16));
+const hexWord = (hi: number, lo: number): string =>
+	hi === 0 ? HEX_BYTE_NO_PAD[lo] : HEX_BYTE_NO_PAD[hi] + HEX_BYTE[lo];
 
 /** the bytes of an IPv6 address in text (with `::`), `null` for anything else */
 function ipv6Bytes(text: string): Uint8Array | null {

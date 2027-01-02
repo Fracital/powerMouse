@@ -105,7 +105,11 @@ export const messages: [level: 'log' | 'warn' | 'error', text: string][] = [];
 const logger =
 	(level: 'log' | 'warn' | 'error') =>
 	(...args: unknown[]) => {
-		messages.push([level, args.map((arg) => String(arg)).join(' ')]);
+		let text = '';
+		for (let i = 0; i < args.length; i++) {
+			text = i === 0 ? String(args[0]) : `${text} ${String(args[i])}`;
+		}
+		messages.push([level, text]);
 	};
 export const console = {
 	log: logger('log'),

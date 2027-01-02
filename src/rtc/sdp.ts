@@ -216,17 +216,9 @@ export function candidateFields(value: string): CandidateFields | null {
 	};
 }
 export function candidateLine(fields: CandidateFields): string {
-	return [
-		`candidate:${fields.foundation}`,
-		fields.component,
-		fields.protocol,
-		fields.priority,
-		fields.address,
-		fields.port,
-		'typ',
-		fields.type,
-		...fields.rest,
-	].join(' ');
+	let line = `candidate:${fields.foundation} ${fields.component} ${fields.protocol} ${fields.priority} ${fields.address} ${fields.port} typ ${fields.type}`;
+	for (let i = 0; i < fields.rest.length; i++) line += ' ' + fields.rest[i];
+	return line;
 }
 
 export function isIPv4(host: string): boolean {
@@ -425,8 +417,11 @@ export function renderChrome(
 						options.cname ?? '',
 					)
 				: null;
+		const fmts = shape?.formats ?? media.formats;
+		let fmtStr = fmts.length ? fmts[0] : '';
+		for (let i = 1; i < fmts.length; i++) fmtStr += ' ' + fmts[i];
 		lines.push(
-			`m=${media.kind} ${media.port === '0' || style?.rejected ? '0' : (preferred?.port ?? media.port)} ${media.protocol} ${(shape?.formats ?? media.formats).join(' ')}`,
+			`m=${media.kind} ${media.port === '0' || style?.rejected ? '0' : (preferred?.port ?? media.port)} ${media.protocol} ${fmtStr}`,
 		);
 		lines.push(
 			preferred
@@ -1037,7 +1032,9 @@ export function offerForStack(
 		if (fields[0] === 'm=application' && fields[2] === 'TCP/DTLS/SCTP') {
 			protocols[index] = fields[2];
 			fields[2] = 'UDP/DTLS/SCTP';
-			lines[start] = fields.join(' ');
+			let joined = fields[0];
+			for (let i = 1; i < fields.length; i++) joined += ' ' + fields[i];
+			lines[start] = joined;
 		}
 		let named = -1;
 		let last = start;
