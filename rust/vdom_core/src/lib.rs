@@ -25466,6 +25466,59 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4538_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4538_4538;
+		let mut next = || -> u64 {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		};
+		let tags = [
+			"div", "span", "section", "article", "script", "style", "textarea", "title", "xmp",
+			"svg", "math", "table", "tr", "td", "template", "noscript", "iframe", "form", "input",
+			"meta",
+		];
+		let attrs = [
+			"id", "class", "data-w", "href", "src", "style", "title", "aria-label", "tabindex",
+			"role", "name", "value",
+		];
+		let entities = [
+			"&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&#x1f600;", "&#55296;", "&#57343;",
+			"&#x0;", "&#99999999;", "&nonexistent;", "&#x;", "&;",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::with_capacity(256);
+			let depth = ((next() % 10) + 1) as usize;
+			for d in 0..depth {
+				let tag = tags[(next() as usize + d + i) % tags.len()];
+				let attr = attrs[(next() as usize + i) % attrs.len()];
+				let ent = entities[(next() as usize + d) % entities.len()];
+				match next() % 5 {
+					0 => doc.push_str(&format!("<{tag} {attr}=\"v{i}_{ent}\">")),
+					1 => doc.push_str(&format!("<{tag} {attr}='x{d}'>txt{ent}")),
+					2 => doc.push_str(&format!("<{tag} {attr}=unquoted_{i} disabled>")),
+					3 => doc.push_str(&format!("<{tag}><!-- c{i} --><!doctype html>")),
+					_ => doc.push_str(&format!("<{tag}/>raw{ent}")),
+				}
+			}
+			if (i & 3) == 0 {
+				let cut = (next() as usize) % doc.len().max(1);
+				let mut safe = cut.min(doc.len());
+				while safe > 0 && !doc.is_char_boundary(safe) {
+					safe -= 1;
+				}
+				doc.truncate(safe);
+			}
+			out.clear();
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
