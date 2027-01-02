@@ -817,6 +817,10 @@ export function extensionErrorOf(error: unknown): Error {
  * @internal The hub: one per controller that talks to the worker (the
  * StompController, or a RemoteController's controller frame)
  */
+const HEX_UPPER: string[] = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).toUpperCase().padStart(2, '0'),
+);
+
 export class ExtensionHub {
 	#host: HubHost;
 	#extensions = new Map<string, HubExtension>();
@@ -1271,7 +1275,11 @@ export class ExtensionHub {
 			for (let index = 0; index < client.length; index++)
 				hash = Math.imul(hash ^ client.charCodeAt(index), 0x01000193) >>> 0;
 			hash = Math.imul(hash ^ round, 0x01000193) >>> 0;
-			out += hash.toString(16).toUpperCase().padStart(8, '0');
+			out +=
+				HEX_UPPER[(hash >>> 24) & 255] +
+				HEX_UPPER[(hash >>> 16) & 255] +
+				HEX_UPPER[(hash >>> 8) & 255] +
+				HEX_UPPER[hash & 255];
 		}
 		return out;
 	}

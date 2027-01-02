@@ -1475,8 +1475,10 @@ export class VirtualObjectURLRegistry {
 				'Failed to execute createObjectURL: argument must be a VirtualBlob.',
 			);
 		}
-		this.#counter++;
-		const id = `00000000-0000-4000-8000-${this.#counter.toString(16).padStart(12, '0')}`;
+		const c = ++this.#counter;
+		const hi = Math.floor(c / 0x100000000);
+		const lo = c >>> 0;
+		const id = `00000000-0000-4000-8000-${HEX_LOWER_BYTE[(hi >>> 8) & 255]}${HEX_LOWER_BYTE[hi & 255]}${HEX_LOWER_BYTE[(lo >>> 24) & 255]}${HEX_LOWER_BYTE[(lo >>> 16) & 255]}${HEX_LOWER_BYTE[(lo >>> 8) & 255]}${HEX_LOWER_BYTE[lo & 255]}`;
 		const url = `blob:${this.#origin}/${id}`;
 		this.#blobs.set(url, blob);
 		return url;
@@ -1500,6 +1502,10 @@ export class VirtualObjectURLRegistry {
 }
 
 const HostURL = globalThis.URL;
+
+const HEX_LOWER_BYTE: string[] = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0'),
+);
 
 export class VirtualURL {
 	static #defaultObjectURLRegistry = new VirtualObjectURLRegistry('null');

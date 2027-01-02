@@ -788,13 +788,18 @@ export class TransportStats {
 			dtlsRole: this.#dtlsRole,
 		};
 		if (hello) {
-			out.tlsVersion = hello.version.toString(16).toUpperCase().padStart(4, '0');
+			const v = hello.version;
+			out.tlsVersion = HEX_UPPER_BYTE[(v >>> 8) & 255] + HEX_UPPER_BYTE[v & 255];
 			out.dtlsCipher = CIPHERS[hello.cipher];
 			if (hello.srtp !== null) out.srtpCipher = SRTP_PROFILES[hello.srtp];
 		}
 		return out as unknown as TransportReport;
 	}
 }
+
+const HEX_UPPER_BYTE: string[] = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).toUpperCase().padStart(2, '0'),
+);
 
 function isMdnsLocal(address: string): boolean {
 	const len = address.length;

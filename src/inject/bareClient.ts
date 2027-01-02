@@ -187,12 +187,19 @@ const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
  * A subprotocol as Chrome's message writes it: a character outside the
  * printable ASCII as `\uXXXX`, a backslash doubled
  */
+const HEX_UPPER = '0123456789ABCDEF';
 const subprotocolText = (protocol: string) =>
-	protocol.replace(SUBPROTO_ESCAPE_RE, (char) =>
-		char === '\\'
-			? '\\\\'
-			: `\\u${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`,
-	);
+	protocol.replace(SUBPROTO_ESCAPE_RE, (char) => {
+		if (char === '\\') return '\\\\';
+		const c = char.charCodeAt(0);
+		return (
+			'\\u' +
+			HEX_UPPER[(c >>> 12) & 15] +
+			HEX_UPPER[(c >>> 8) & 15] +
+			HEX_UPPER[(c >>> 4) & 15] +
+			HEX_UPPER[c & 15]
+		);
+	});
 
 /**
  * The constructor's `protocols`, as the bindings convert it: none

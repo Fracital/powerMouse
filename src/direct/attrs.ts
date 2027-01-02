@@ -100,11 +100,22 @@ export function isObfuscatedNameTag(tag: string | undefined): boolean {
 	const len = tag.length;
 	if (len === 6) {
 		return (
-			tag === 'IFRAME' || tag === 'iframe' || tag.toUpperCase() === 'IFRAME'
+			(tag.charCodeAt(0) | 32) === 105 &&
+			(tag.charCodeAt(1) | 32) === 102 &&
+			(tag.charCodeAt(2) | 32) === 114 &&
+			(tag.charCodeAt(3) | 32) === 97 &&
+			(tag.charCodeAt(4) | 32) === 109 &&
+			(tag.charCodeAt(5) | 32) === 101
 		);
 	}
 	if (len === 5) {
-		return tag === 'FRAME' || tag === 'frame' || tag.toUpperCase() === 'FRAME';
+		return (
+			(tag.charCodeAt(0) | 32) === 102 &&
+			(tag.charCodeAt(1) | 32) === 114 &&
+			(tag.charCodeAt(2) | 32) === 97 &&
+			(tag.charCodeAt(3) | 32) === 109 &&
+			(tag.charCodeAt(4) | 32) === 101
+		);
 	}
 	return false;
 }
