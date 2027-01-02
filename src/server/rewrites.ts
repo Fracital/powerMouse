@@ -64,7 +64,7 @@ import {
 	type IsolationEngine,
 	type IsolationPolicy,
 } from '../isolation';
-import { MARK_DIRECTIVES, MARKED_KINDS, OPAQUE_MARK } from '../memoryMark';
+import { MARK_DIRECTIVES, isMarkedKind, OPAQUE_MARK } from '../memoryMark';
 import {
 	insecure,
 	metaUpgradesInsecureRequests,
@@ -4678,7 +4678,7 @@ function genericForward(
 		const siteShared =
 			memoryDestination &&
 			!transformBody &&
-			MARKED_KINDS.has(resource) &&
+			isMarkedKind(resource) &&
 			routeMark !== '' &&
 			routeMark === siteMark;
 		// The request's cache mode, as Chrome's HTTP cache takes it

@@ -3,7 +3,7 @@ import GenericCodec from './Codecs';
 import { assetName, type Assets, type Config } from './config';
 import {
 	CACHE_MARK,
-	MARKED_KINDS,
+	isMarkedKind,
 	realmCacheMark,
 	splitCacheMark,
 } from './memoryMark';
@@ -407,7 +407,7 @@ export function routeURL(resourceType: string, url: StompURL) {
 
 	// what a renderer's memory cache keeps carries its document's site's
 	// mark (src/memoryMark.ts)
-	const mark = MARKED_KINDS.has(resourceType)
+	const mark = isMarkedKind(resourceType)
 		? (url.mark ?? realmCacheMark())
 		: '';
 	return `${url.directory}${resourceType}${mark ? CACHE_MARK + mark : ''}/${url.encode(isDocumentKind(resourceType))}`;

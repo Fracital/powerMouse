@@ -2672,7 +2672,8 @@ export class VirtualCache {
 		if (response.status === 206) {
 			throw new TypeError('Cache.put does not support 206 Partial Content.');
 		}
-		if (response.headers.get('vary')?.trim() === '*') {
+		const vary = response.headers.get('vary');
+		if (vary && vary.split(',').some((token) => token.trim() === '*')) {
 			throw new TypeError('Cache.put does not support Vary: * responses.');
 		}
 		const clonedResponse = response.clone();

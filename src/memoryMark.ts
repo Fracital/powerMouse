@@ -26,10 +26,8 @@ export const CACHE_MARK = ';m=';
  * fonts, text tracks, a video's poster), never a body it rewrites (scripts
  * and stylesheets stay no-cache: a rewrite is the worker's output)
  */
-export const MARKED_KINDS: ReadonlySet<string> = new Set([
-	'binary',
-	'binary:set',
-]);
+export const isMarkedKind = (kind: string): boolean =>
+	kind === 'binary' || kind === 'binary:set';
 
 /**
  * The policy directives that judge the loads of MARKED_KINDS: a document

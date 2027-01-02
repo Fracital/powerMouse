@@ -9,7 +9,7 @@ import {
 	OPAQUE_COPY_HEADER,
 	OPAQUE_HEADER,
 	OPAQUE_MARKER,
-	PROXY_METRIC_SET,
+	isProxyMetric,
 	RESPONSE_TYPE_HEADER,
 	siteMetrics,
 	TIMING_ONLY_MARKER,
@@ -326,7 +326,7 @@ export function withoutProxyMetrics(value: string): string | null {
 		const semi = metric.indexOf(';');
 		const name = (semi === -1 ? metric : metric.slice(0, semi)).trim();
 		if (name === TIMING_ONLY_MARKER) return null;
-		if (!PROXY_METRIC_SET.has(name)) {
+		if (!isProxyMetric(name)) {
 			kept = hasKept ? `${kept},${metric}` : metric;
 			hasKept = true;
 		}

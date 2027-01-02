@@ -53,9 +53,26 @@ export const SIMULATED_PERMISSIONS = [
 	'local-network-access',
 ];
 
-export const SIMULATED_PERMISSION_SET: ReadonlySet<string> = new Set(
-	SIMULATED_PERMISSIONS,
-);
+export function isSimulatedPermission(name: string): boolean {
+	switch (name) {
+		case 'geolocation':
+		case 'camera':
+		case 'microphone':
+		case 'notifications':
+		case 'clipboard-read':
+		case 'midi':
+		case 'persistent-storage':
+		case 'local-fonts':
+		case 'idle-detection':
+		case 'window-management':
+		case 'display-capture':
+		case 'captured-surface-control':
+		case 'local-network-access':
+			return true;
+		default:
+			return false;
+	}
+}
 
 /** the policy-controlled features of a WebAuthn request: creating a credential, asking for an assertion */
 export const PASSKEY_FEATURES = [

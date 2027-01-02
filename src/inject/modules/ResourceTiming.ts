@@ -12,7 +12,7 @@ import {
 	MEMORY_MARKER,
 	OPAQUE_MARKER,
 	PROTOCOL_MARKER,
-	PROXY_METRIC_SET,
+	isProxyMetric,
 	REVALIDATED_MARKER,
 	siteMetrics,
 	SIZE_MARKER,
@@ -1075,7 +1075,7 @@ export default class ResourceTimingModule extends Module<Client> {
 				metrics.filter(
 					(metric) =>
 						!metricName ||
-						!PROXY_METRIC_SET.has(
+						!isProxyMetric(
 							String(Reflect.apply(metricName, metric, [])),
 						),
 				),

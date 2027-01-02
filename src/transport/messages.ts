@@ -453,8 +453,34 @@ export const PROXY_METRICS: readonly string[] = [
 	BYTES_MARKER,
 	JAR_MARKER,
 ];
-/** O(1) lookup set for PROXY_METRICS */
-export const PROXY_METRIC_SET: ReadonlySet<string> = new Set(PROXY_METRICS);
+/** fast check for whether a Server-Timing metric belongs to the worker */
+export function isProxyMetric(name: string): boolean {
+	switch (name) {
+		case TAO_MARKER:
+		case TIMING_DENIED_MARKER:
+		case CORS_MARKER:
+		case SIZE_MARKER:
+		case PROTOCOL_MARKER:
+		case CONNECTION_MARKER:
+		case UNREPORTED_MARKER:
+		case ENCODING_MARKER:
+		case WORKER_SCRIPT_MARKER:
+		case OPAQUE_MARKER:
+		case AWAY_MARKER:
+		case TIMING_ONLY_MARKER:
+		case XHR_MARKER:
+		case CACHED_MARKER:
+		case REVALIDATED_MARKER:
+		case MEMORY_MARKER:
+		case KEPT_MARKER:
+		case HOPS_MARKER:
+		case BYTES_MARKER:
+		case JAR_MARKER:
+			return true;
+		default:
+			return false;
+	}
+}
 /**
  * On the answer of a page's emulated service worker: `<type> <url>`, the
  * response's type (basic, cors, opaque) and URL as the worker's Response

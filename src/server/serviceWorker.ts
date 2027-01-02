@@ -179,7 +179,7 @@ import {
 	documentStates,
 	forgetDeviceIds,
 	settle,
-	SIMULATED_PERMISSION_SET,
+	isSimulatedPermission,
 } from './permissions';
 import { RemoteBlocker, serveBlocker } from './remoteBlocker';
 import { RemoteExtensions, serveExtensions } from './remoteExtensions';
@@ -2007,7 +2007,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 			}
 			const devices = deviceOp(site, message);
 			if (devices) return devices;
-			if (!SIMULATED_PERMISSION_SET.has(name)) return null;
+			if (!isSimulatedPermission(name)) return null;
 			if (message.op === 'request')
 				return decide(
 					site,

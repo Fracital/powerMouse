@@ -168,8 +168,14 @@ function safeCloneData(data: unknown): unknown {
 }
 
 function formatError(err: unknown): string {
-	if (err instanceof Error) {
-		return err.message || err.name;
+	if (typeof err === 'object' && err !== null) {
+		const rec = err as { message?: unknown; name?: unknown };
+		if (typeof rec.message === 'string' && rec.message.length > 0) {
+			return rec.message;
+		}
+		if (typeof rec.name === 'string' && rec.name.length > 0) {
+			return rec.name;
+		}
 	}
 	return String(err);
 }
