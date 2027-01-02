@@ -23950,6 +23950,52 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave4364_dom_ops_attr_deep_surrogate_rawtext_trunc_fuzz() {
+		let mut state: u64 = 0x4364_4364;
+		let mut next_u64 = || {
+			state = state
+				.wrapping_mul(6364136223846793005)
+				.wrapping_add(1442695040888963407);
+			state
+		};
+		let frags = [
+			"<div id=\"w4364\" data-u='v' hidden>",
+			"</div>",
+			"<script>var x='</scr'+'ipt>';const y=Math.round(1.5*100)/100;</script>",
+			"<style>.w4364>p::before{content:\"</style>\";pointer-events:none}</style>",
+			"<textarea>&lt;&amp;&#xD800;&#x10FFFF;&quot;&bad64;</textarea>",
+			"<!-- c4364 --!> -- >",
+			"<svg><foreignObject><section>4364</section></foreignObject></svg>",
+			"<template shadowrootmode=open><kbd>k</kbd></template>",
+			"<table cellspacing=2><tr><td align=center>c</td></tr></table>",
+			"<p unquoted=u/v==w novalidate>",
+			"&#0;&#x0;&#xDC00;&#x110000;&pound;&err64;",
+			"<![CDATA[raw<4364>]]>",
+			"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+			"<input type=\"month\" value=\"&quot;x&apos;y&quot;\"/>",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let mut doc = String::new();
+			let count = 1 + (next_u64() as usize % 8);
+			for _ in 0..count {
+				doc.push_str(frags[next_u64() as usize % frags.len()]);
+			}
+			if (next_u64() & 3) == 0 && !doc.is_empty() {
+				let cut = next_u64() as usize % doc.len();
+				let mut end = cut;
+				while end > 0 && !doc.is_char_boundary(end) {
+					end -= 1;
+				}
+				doc.truncate(end);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
