@@ -184,21 +184,23 @@ function normalizeCrossOrigin(raw: string | null): string | null {
 	return 'anonymous';
 }
 
-const REFERRER_POLICIES = new Set([
-	'no-referrer',
-	'no-referrer-when-downgrade',
-	'same-origin',
-	'origin',
-	'strict-origin',
-	'origin-when-cross-origin',
-	'strict-origin-when-cross-origin',
-	'unsafe-url',
-]);
+function isReferrerPolicy(value: string): boolean {
+	return (
+		value === 'no-referrer' ||
+		value === 'no-referrer-when-downgrade' ||
+		value === 'same-origin' ||
+		value === 'origin' ||
+		value === 'strict-origin' ||
+		value === 'origin-when-cross-origin' ||
+		value === 'strict-origin-when-cross-origin' ||
+		value === 'unsafe-url'
+	);
+}
 
 function getReferrerPolicy(raw: string | null): string {
 	if (!raw) return '';
 	const lower = asciiLower(raw);
-	return REFERRER_POLICIES.has(lower) ? lower : '';
+	return isReferrerPolicy(lower) ? lower : '';
 }
 
 function isAsciiFalse(raw: string): boolean {
@@ -767,27 +769,32 @@ export const SANDBOX_TOKENS = new Set([
 	'allow-top-navigation-to-custom-protocols',
 ]);
 
-const LINK_REL_SUPPORTED_TOKENS = new Set([
-	'alternate',
-	'canonical',
-	'dns-prefetch',
-	'icon',
-	'manifest',
-	'modulepreload',
-	'next',
-	'nofollow',
-	'noopener',
-	'noreferrer',
-	'pingback',
-	'preconnect',
-	'prefetch',
-	'preload',
-	'prerender',
-	'prev',
-	'search',
-	'shortcut',
-	'stylesheet',
-]);
+function isLinkRelSupportedToken(token: string): boolean {
+	switch (token) {
+		case 'alternate':
+		case 'canonical':
+		case 'dns-prefetch':
+		case 'icon':
+		case 'manifest':
+		case 'modulepreload':
+		case 'next':
+		case 'nofollow':
+		case 'noopener':
+		case 'noreferrer':
+		case 'pingback':
+		case 'preconnect':
+		case 'prefetch':
+		case 'preload':
+		case 'prerender':
+		case 'prev':
+		case 'search':
+		case 'shortcut':
+		case 'stylesheet':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const TOKEN_WS_SPLIT_RE = /[\t\n\f\r ]+/;
 
@@ -1018,7 +1025,7 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 	supports(token: string): boolean {
 		if (!this.supportedTokens) {
 			if (this.attributeName === 'rel') {
-				return LINK_REL_SUPPORTED_TOKENS.has(String(token).toLowerCase());
+				return isLinkRelSupportedToken(String(token).toLowerCase());
 			}
 			throw new TypeError(
 				`${this.attributeName} does not define supported tokens`,
@@ -2076,30 +2083,35 @@ export class VirtualHTMLAnchorElement extends VirtualHTMLElement {
 	}
 }
 
-const KNOWN_INPUT_TYPES = new Set([
-	'hidden',
-	'text',
-	'search',
-	'tel',
-	'url',
-	'email',
-	'password',
-	'date',
-	'month',
-	'week',
-	'time',
-	'datetime-local',
-	'number',
-	'range',
-	'color',
-	'checkbox',
-	'radio',
-	'file',
-	'submit',
-	'image',
-	'reset',
-	'button',
-]);
+function isKnownInputType(type: string): boolean {
+	switch (type) {
+		case 'hidden':
+		case 'text':
+		case 'search':
+		case 'tel':
+		case 'url':
+		case 'email':
+		case 'password':
+		case 'date':
+		case 'month':
+		case 'week':
+		case 'time':
+		case 'datetime-local':
+		case 'number':
+		case 'range':
+		case 'color':
+		case 'checkbox':
+		case 'radio':
+		case 'file':
+		case 'submit':
+		case 'image':
+		case 'reset':
+		case 'button':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)*$/;
 const INPUT_PATTERN_CACHE_MAX = 256;
@@ -2339,7 +2351,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 
 	get type(): string {
 		const raw = (this.getAttribute('type') ?? 'text').toLowerCase();
-		return KNOWN_INPUT_TYPES.has(raw) ? raw : 'text';
+		return isKnownInputType(raw) ? raw : 'text';
 	}
 
 	set type(value: string) {

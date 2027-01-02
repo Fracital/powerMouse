@@ -390,6 +390,25 @@ const IFRAME_COPIED_ATTRS = new Set([
 	'tabindex',
 ]);
 
+function isIframeCopiedAttr(lower: string): boolean {
+	switch (lower) {
+		case 'class':
+		case 'id':
+		case 'title':
+		case 'name':
+		case 'role':
+		case 'width':
+		case 'height':
+		case 'frameborder':
+		case 'scrolling':
+		case 'allow':
+		case 'tabindex':
+			return true;
+		default:
+			return false;
+	}
+}
+
 const EXPLICIT_WIDTH_STYLE_RE = /(?:^|;)\s*width\s*:/;
 const EXPLICIT_HEIGHT_STYLE_RE = /(?:^|;)\s*height\s*:/;
 
@@ -492,7 +511,7 @@ export function copyIframePresentationAttributes(
 				continue;
 			}
 			if (
-				IFRAME_COPIED_ATTRS.has(lower) ||
+				isIframeCopiedAttr(lower) ||
 				lower.startsWith('aria-') ||
 				(lower.startsWith('data-') &&
 					lower !== 'data-stomp-child-viewport' &&
