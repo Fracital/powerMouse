@@ -596,10 +596,14 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 				}
 				const headersFacade = {
 					get(name) {
+						if (typeof name === 'string' && name in hdrMap) {
+							return hdrMap[name];
+						}
 						const k = StringCtor(name).toLowerCase();
 						return k in hdrMap ? hdrMap[k] : null;
 					},
 					has(name) {
+						if (typeof name === 'string' && name in hdrMap) return true;
 						return StringCtor(name).toLowerCase() in hdrMap;
 					},
 				};
@@ -4648,7 +4652,11 @@ function parseModuleExports(source: string): {
 				/(^|[\n;])\s*export\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(['"])([^'"]+)\3\s*;?/g,
 				(_m, lead: string, ns: string, _q: string, spec: string) => {
 					const idx = reexports.length;
-					reexports.push({ specifier: spec, kind: 'namespace', namespaceName: ns });
+					reexports.push({
+						specifier: spec,
+						kind: 'namespace',
+						namespaceName: ns,
+					});
 					return `${lead}__stomp_exports__[${quoteJsonStr(ns)}] = __stomp_reexports__[${idx}];`;
 				},
 			);

@@ -3916,7 +3916,12 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 	}
 
 	get method(): string {
-		const raw = (this.getAttribute('method') ?? 'get').toLowerCase();
+		const attr = this.getAttribute('method');
+		if (!attr) return 'get';
+		const len = attr.length;
+		if (len !== 3 && len !== 4 && len !== 6) return 'get';
+		if (attr === 'post' || attr === 'dialog' || attr === 'get') return attr;
+		const raw = attr.toLowerCase();
 		if (raw === 'post' || raw === 'dialog' || raw === 'get') return raw;
 		return 'get';
 	}
@@ -3976,8 +3981,10 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 	}
 
 	get autocomplete(): string {
-		const raw = (this.getAttribute('autocomplete') ?? 'on').toLowerCase();
-		return raw === 'off' ? 'off' : 'on';
+		const attr = this.getAttribute('autocomplete');
+		if (!attr || attr.length !== 3) return 'on';
+		if (attr === 'off') return 'off';
+		return attr.toLowerCase() === 'off' ? 'off' : 'on';
 	}
 
 	set autocomplete(value: string) {
@@ -4318,8 +4325,10 @@ export class VirtualHTMLImageElement extends VirtualHTMLElement {
 	}
 
 	get loading(): string {
-		const raw = (this.getAttribute('loading') ?? 'eager').toLowerCase();
-		return raw === 'lazy' ? 'lazy' : 'eager';
+		const attr = this.getAttribute('loading');
+		if (!attr || attr.length !== 4) return 'eager';
+		if (attr === 'lazy' || attr === 'eager') return attr;
+		return attr.toLowerCase() === 'lazy' ? 'lazy' : 'eager';
 	}
 
 	set loading(value: string) {
@@ -4327,7 +4336,12 @@ export class VirtualHTMLImageElement extends VirtualHTMLElement {
 	}
 
 	get decoding(): string {
-		const raw = (this.getAttribute('decoding') ?? 'auto').toLowerCase();
+		const attr = this.getAttribute('decoding');
+		if (!attr) return 'auto';
+		const len = attr.length;
+		if (len !== 4 && len !== 5) return 'auto';
+		if (attr === 'sync' || attr === 'async' || attr === 'auto') return attr;
+		const raw = attr.toLowerCase();
 		if (raw === 'sync' || raw === 'async' || raw === 'auto') return raw;
 		return 'auto';
 	}
@@ -6133,7 +6147,12 @@ export class VirtualHTMLMediaElement extends VirtualHTMLElement {
 	}
 
 	get preload(): string {
-		const raw = (this.getAttribute('preload') ?? '').toLowerCase();
+		const attr = this.getAttribute('preload');
+		if (!attr) return '';
+		const len = attr.length;
+		if (len !== 4 && len !== 8) return '';
+		if (attr === 'none' || attr === 'metadata' || attr === 'auto') return attr;
+		const raw = attr.toLowerCase();
 		if (raw === 'none' || raw === 'metadata' || raw === 'auto') return raw;
 		return '';
 	}
@@ -8469,6 +8488,62 @@ export function createHtmlElementForTag(
 	nodeId?: number,
 ): VirtualHTMLElement | VirtualSVGElement {
 	const id = nodeId ?? doc._allocateNodeId();
+	switch (tagName) {
+		case 'div':
+		case 'span':
+		case 'p':
+		case 'li':
+		case 'ul':
+		case 'h1':
+		case 'h2':
+		case 'h3':
+		case 'h4':
+		case 'h5':
+		case 'h6':
+		case 'section':
+		case 'article':
+		case 'header':
+		case 'footer':
+		case 'nav':
+		case 'main':
+		case 'aside':
+		case 'br':
+		case 'hr':
+		case 'i':
+		case 'b':
+		case 'em':
+		case 'strong':
+			return new VirtualHTMLElement(doc, id, tagName);
+		case 'a':
+			return new VirtualHTMLAnchorElement(doc, id, tagName);
+		case 'input':
+			return new VirtualHTMLInputElement(doc, id, tagName);
+		case 'button':
+			return new VirtualHTMLButtonElement(doc, id, tagName);
+		case 'img':
+			return new VirtualHTMLImageElement(doc, id, tagName);
+		case 'script':
+			return new VirtualHTMLScriptElement(doc, id, tagName);
+		case 'link':
+			return new VirtualHTMLLinkElement(doc, id, tagName);
+		case 'meta':
+			return new VirtualHTMLMetaElement(doc, id, tagName);
+		case 'form':
+			return new VirtualHTMLFormElement(doc, id, tagName);
+		case 'style':
+			return new VirtualHTMLStyleElement(doc, id, tagName);
+		case 'iframe':
+			return new VirtualHTMLIFrameElement(doc, id, tagName);
+		case 'svg':
+		case 'path':
+		case 'g':
+		case 'circle':
+		case 'rect':
+		case 'line':
+			return new VirtualSVGElement(doc, id, tagName);
+		default:
+			break;
+	}
 	const lower = tagName.toLowerCase();
 
 	switch (lower) {

@@ -430,7 +430,7 @@ export class VirtualCookieJar {
 				const candidate = lower.charCodeAt(0) === 46 ? lower.slice(1) : lower;
 				if (
 					this.#isPublicSuffix(candidate) ||
-					!this.#domainMatches(candidate, currentUrl.hostname)
+					!this.#domainMatchesNorm(candidate, currentUrl.hostname)
 				) {
 					return;
 				}

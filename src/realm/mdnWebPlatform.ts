@@ -378,13 +378,18 @@ export class VirtualTextDecoder {
 
 	constructor(label = 'utf-8', options: VirtualTextDecoderOptions | null = {}) {
 		const raw = String(label);
-		const normalized = raw.trim().toLowerCase();
-		const canonical = Object.prototype.hasOwnProperty.call(
-			DECODER_LABEL_MAP,
-			normalized,
-		)
-			? DECODER_LABEL_MAP[normalized]
-			: undefined;
+		const canonical =
+			raw === 'utf-8' || raw === 'UTF-8' || raw === 'utf8'
+				? 'utf-8'
+				: (() => {
+						const normalized = raw.trim().toLowerCase();
+						return Object.prototype.hasOwnProperty.call(
+							DECODER_LABEL_MAP,
+							normalized,
+						)
+							? DECODER_LABEL_MAP[normalized]
+							: undefined;
+					})();
 		if (!canonical) {
 			throw new RangeError(
 				`The encoding label provided ('${raw}') is invalid.`,
@@ -3022,6 +3027,35 @@ function isForbiddenXhrMethod(m: string): boolean {
 }
 
 function isForbiddenXhrRequestHeader(name: string): boolean {
+	if (name.length < 2) return false;
+	if (
+		name === 'Content-Type' ||
+		name === 'content-type' ||
+		name === 'Accept' ||
+		name === 'accept' ||
+		name === 'Authorization' ||
+		name === 'authorization'
+	) {
+		return false;
+	}
+	switch (name.charCodeAt(0) | 32) {
+		case 97: // a: accept-charset, accept-encoding, access-control-request-*
+		case 99: // c: connection, content-length, cookie, cookie2
+		case 100: // d: date, dnt
+		case 101: // e: expect
+		case 104: // h: host
+		case 107: // k: keep-alive
+		case 111: // o: origin
+		case 112: // p: proxy-*
+		case 114: // r: referer
+		case 115: // s: sec-*, set-cookie
+		case 116: // t: te, trailer, transfer-encoding
+		case 117: // u: upgrade
+		case 118: // v: via
+			break;
+		default:
+			return false;
+	}
 	const lower = name.toLowerCase();
 	const c0 = lower.charCodeAt(0);
 	if (c0 === 112 && lower.startsWith('proxy-')) return true;
