@@ -432,18 +432,26 @@ async function keepLegacy(db: IDBPDatabase, storage: Storage | null) {
 		await Promise.all(
 			[...given].map(async ([site, origins]) => {
 				const had = empty ? [] : slotList(await sites.get(site));
-				const more = had.length
-					? origins.filter((origin) => !had.includes(origin))
-					: origins;
-				if (!more.length) return;
 				const hl = had.length;
-				const ml = more.length;
-				const merged = new Array<string>(hl + ml);
-				for (let i = 0; i < hl; i++) merged[i] = had[i];
-				for (let i = 0; i < ml; i++) merged[hl + i] = more[i];
+				let merged: string[] | null = null;
+				if (!hl) {
+					if (!origins.length) return;
+					merged = origins;
+				} else {
+					for (let i = 0; i < origins.length; i++) {
+						const origin = origins[i];
+						if (!had.includes(origin)) {
+							if (!merged) merged = had.slice();
+							merged.push(origin);
+						}
+					}
+					if (!merged) return;
+				}
 				sites.put(merged, site).catch(ignore);
-				for (const origin of more)
+				for (let i = hl; i < merged.length; i++) {
+					const origin = merged[i];
 					added.set(origin, (added.get(origin) ?? 0) + 1);
+				}
 			}),
 		);
 		await Promise.all(

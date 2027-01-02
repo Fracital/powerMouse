@@ -847,6 +847,12 @@ pub fn selector_matches(root: &Handle, selector: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 fn is_script_url(v: &str) -> bool {
+    let Some(&b0) = v.as_bytes().first() else {
+        return false;
+    };
+    if b0 > 32 && b0 < 127 && !matches!(b0, b'j' | b'J' | b'v' | b'V') {
+        return false;
+    }
     const JS: &[u8] = b"javascript:";
     const VB: &[u8] = b"vbscript:";
     let mut js_ok = true;
