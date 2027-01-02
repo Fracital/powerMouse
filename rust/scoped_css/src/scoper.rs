@@ -114,29 +114,45 @@ fn has_url_ext(part: &str, exts: &[&str]) -> bool {
     false
 }
 
-fn contains_ext_token(lower: &str, ext: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let mut start = 0;
-    while let Some(rel) = lower[start..].find(ext) {
-        let end = start + rel + ext.len();
-        if end == bytes.len()
-            || matches!(
-                bytes[end],
-                b'?' | b'#' | b')' | b'\'' | b'"' | b' ' | b'\t' | b'\n' | b'\r'
-            )
-        {
-            return true;
+fn contains_ext_token_ci(value: &str, ext: &[u8]) -> bool {
+    let bytes = value.as_bytes();
+    let elen = ext.len();
+    if bytes.len() < elen {
+        return false;
+    }
+    let last = bytes.len() - elen;
+    let mut i = 0;
+    while i <= last {
+        if bytes[i] == b'.' && bytes[i..i + elen].eq_ignore_ascii_case(ext) {
+            let end = i + elen;
+            if end == bytes.len()
+                || matches!(
+                    bytes[end],
+                    b'?' | b'#' | b')' | b'\'' | b'"' | b' ' | b'\t' | b'\n' | b'\r'
+                )
+            {
+                return true;
+            }
+            i = end;
+        } else {
+            i += 1;
         }
-        start += rel + ext.len();
     }
     false
 }
 
 fn is_paul_irish_eot_src(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    contains_ext_token(&lower, ".eot")
-        && !contains_ext_token(&lower, ".woff")
-        && !contains_ext_token(&lower, ".woff2")
+    contains_ext_token_ci(value, b".eot")
+        && !contains_ext_token_ci(value, b".woff")
+        && !contains_ext_token_ci(value, b".woff2")
+}
+
+fn ascii_lower_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
 }
 
 fn prune_legacy_font_face_src(raw_value: &str) -> Option<String> {
@@ -469,13 +485,19 @@ impl ScoperState {
                                 if d.property == "font-family" {
                                     let family = unquote_font_family(d.value);
                                     if !family.is_empty() {
-                                        let key = family.to_ascii_lowercase();
-                                        let mapped = format!("{}-{}", self.prefix, family);
-                                        if self.fonts.get(&key).map(|v| v.as_str())
-                                            != Some(mapped.as_str())
-                                        {
-                                            self.fonts.insert(key.clone(), mapped.clone());
-                                            self.new_fonts.push((key, mapped));
+                                        let key = ascii_lower_cow(family);
+                                        let existing = self.fonts.get(key.as_ref());
+                                        let already_mapped = existing.is_some_and(|v| {
+                                            v.len() == self.prefix.len() + 1 + family.len()
+                                                && v.starts_with(self.prefix.as_str())
+                                                && v.as_bytes()[self.prefix.len()] == b'-'
+                                                && v[self.prefix.len() + 1..] == *family
+                                        });
+                                        if !already_mapped {
+                                            let key_owned = key.into_owned();
+                                            let mapped = format!("{}-{}", self.prefix, family);
+                                            self.fonts.insert(key_owned.clone(), mapped.clone());
+                                            self.new_fonts.push((key_owned, mapped));
                                         }
                                     }
                                 }
@@ -852,8 +874,8 @@ impl ScoperState {
                             self.font_faces_css.push_str(": ");
                             if d.property == "font-family" {
                                 let family = unquote_font_family(d.value);
-                                let key = family.to_ascii_lowercase();
-                                if let Some(mapped) = self.fonts.get(&key) {
+                                let key = ascii_lower_cow(family);
+                                if let Some(mapped) = self.fonts.get(key.as_ref()) {
                                     self.font_faces_css.push('"');
                                     push_escape_closing_style(&mut self.font_faces_css, mapped);
                                     self.font_faces_css.push('"');
