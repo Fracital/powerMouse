@@ -30859,4 +30859,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4615_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x4615_4615;
+        let mut next_u64 = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state
+        };
+        let sels = [
+            ".badge:is(.new, .beta) > i:where(:hover, :active)",
+            ":root, :host(.rtl)",
+            "em::before, strong::after",
+            "#w4615 [data-tag=\"ui\"]:not(.muted)",
+            ".eof-unclosed",
+            "/* comment only */",
+        ];
+        let decls = [
+            "color: var(--ink, #123); width: calc(100% - 1rem);",
+            "background: url('/img/badge.svg?w=4615') left;",
+            "content: '\\2728 \\1f680'; font-family: ui-monospace;",
+            "display: flex; gap: clamp(1px, 1vw, 6px);",
+            "transform: translateX(calc(var(--dx, 0) * 1px));",
+        ];
+        for i in 0..200usize {
+            let s = next_u64();
+            let d = next_u64();
+            let r1 = sels[(i + (s as usize)) % sels.len()];
+            let d1 = decls[(i + (d as usize)) % decls.len()];
+            let css = match i % 5 {
+                0 => format!("{r1} {{ {d1} }}"),
+                1 => format!("@media (max-width: {}px) {{ {r1} {{ {d1} }} }}", 640 + (i % 500)),
+                2 => format!("@keyframes v{i} {{ from {{ opacity: 0.1; }} to {{ opacity: 1; }} }}"),
+                3 => format!("@layer utilities {{ {r1} {{ {d1} }} }}"),
+                _ => {
+                    let full = format!("{r1} {{ {d1} }}");
+                    let cut = ((s as usize) % (full.len() + 1)).min(full.len());
+                    full[..cut].to_string()
+                }
+            };
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
