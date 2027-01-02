@@ -311,12 +311,13 @@ else if (window === window.parent) {
 						.filter((origin) => origin && origin !== location.origin);
 					// the descriptor goes to the controller as it is: it hosts the
 					// transport in its worker (or in this frame, `host: 'page'`)
-					controller = new StompController({
+					const controllerOptions: ConstructorParameters<
+						typeof StompController
+					>[0] = {
 						serviceworker: registration,
 						transport: onProxyOrigin(init.transport),
 						directory: init.directory,
 						id: init.id,
-						...(init.profile ? { profile: init.profile } : {}),
 						codec: init.codec,
 						userAgent: init.userAgent,
 						frameAncestors: slots.length
@@ -324,9 +325,7 @@ else if (window === window.parent) {
 							: [hostOrigin],
 						// the hub of the site pool: the proxied frames are the
 						// host page's, of the host's origin
-						...(init.sitePool
-							? { sitePool: init.sitePool, siteHost: hostOrigin }
-							: { sitePool: false as const }),
+						sitePool: false,
 						// (whose frames, this frame's siblings, the agent of the
 						// documents out of its reach finds: ./apart.ts)
 						framesUp: 1,
@@ -339,37 +338,9 @@ else if (window === window.parent) {
 						),
 						// (the host page's, which it found out: nothing to ask here)
 						hostReload: init.hostReload ?? null,
-						...(init.cache === false ? { cache: false } : {}),
-						...(init.allowInvalidJs === false ? { allowInvalidJs: false } : {}),
-						...(init.membrane === false ? { membrane: false } : {}),
-						...(init.serviceWorkers === false ? { serviceWorkers: false } : {}),
-						...(typeof init.serviceWorkerTimeout === 'number'
-							? { serviceWorkerTimeout: init.serviceWorkerTimeout }
-							: {}),
-						...(typeof init.serviceWorkerEventDelay === 'number'
-							? { serviceWorkerEventDelay: init.serviceWorkerEventDelay }
-							: {}),
-						// numbers only: the controller clamps them
-						...(typeof init.rewriteWorkers === 'number'
-							? { rewriteWorkers: init.rewriteWorkers }
-							: {}),
-						...(typeof init.rewriteTimeout === 'number'
-							? { rewriteTimeout: init.rewriteTimeout }
-							: {}),
-						...(init.rules ? { rules: init.rules } : {}),
-						...(init.assets ? { assets: init.assets } : {}),
-						...(init.adblock !== undefined ? { adblock: init.adblock } : {}),
-						...(init.adblockLists ? { adblockLists: init.adblockLists } : {}),
-						...(init.obfuscateDom !== undefined
-							? { obfuscateDom: init.obfuscateDom }
-							: {}),
-						...(init.names ? { names: init.names } : {}),
-						...(init.hooks ? { hooks: init.hooks } : {}),
 						onHookError: (info: HookErrorInfo) => {
 							rpc.call('hookError', info).catch(ignore);
 						},
-						...(init.errorPage ? { errorPage: init.errorPage } : {}),
-						...(init.fedcmTesting ? { fedcmTesting: true } : {}),
 						// the host's page draws a site's FedCM account chooser
 						identityRelay: async (
 							request: IdentityChooserRequest,
@@ -386,65 +357,91 @@ else if (window === window.parent) {
 								'extensionPrompt',
 								request,
 							)) as ExtensionPromptAnswer,
-						// a site's permission request the host asks the user about
-						...(init.permissionPrompt
-							? {
-									onPermissionRequest: (
-										request: PermissionRequest,
-									): Promise<boolean | null> =>
-										rpc.call('permission', {
-											origin: request.origin,
-											permission: request.permission,
-											...(request.client ? { client: request.client } : {}),
-										}),
-								}
-							: {}),
-						// the host asks the user: every prompt goes on to it, with
-						// the port that says the page gave up
-						...(init.passkeys
-							? {
-									passkeyRelay: {
-										config: {
-											uv: init.passkeys.uv === true,
-											testing: init.passkeys.testing === true,
-										},
-										// methods, not arrows: babel, which sorts the imports,
-										// refuses a typed async arrow in a conditional's branch
-										// (the file's imports went unchecked), and the return
-										// types break rpc's circular inference
-										async prompt(
-											request: PasskeyPrompt,
-											port: MessagePort,
-										): Promise<PasskeyAnswer | null> {
-											return (await rpc.call(
-												'passkeyPrompt',
-												{ request, port },
-												[port],
-											)) as PasskeyAnswer | null;
-										},
-										async focused(client: string): Promise<boolean> {
-											return (
-												(await rpc.call('passkeyFocused', client)) === true
-											);
-										},
-									},
-								}
-							: {}),
 						// the transport's notes go on the host's console, never this
 						// frame's (the proxy origin's)
 						debugTransport: init.debugTransport === true,
 						onTransportNote: (note: TransportNote) => {
 							rpc.call('transportNote', note).catch(ignore);
 						},
-						// the host's request log travels SW -> here -> host
-						...(init.requestLog
-							? {
-									onRequest: (info: RequestInfo) => {
-										rpc.call('request', info).catch(ignore);
-									},
-								}
-							: {}),
-					});
+					};
+					if (init.profile) controllerOptions.profile = init.profile;
+					if (init.sitePool) {
+						controllerOptions.sitePool = init.sitePool;
+						controllerOptions.siteHost = hostOrigin;
+					}
+					if (init.cache === false) controllerOptions.cache = false;
+					if (init.allowInvalidJs === false)
+						controllerOptions.allowInvalidJs = false;
+					if (init.membrane === false) controllerOptions.membrane = false;
+					if (init.serviceWorkers === false)
+						controllerOptions.serviceWorkers = false;
+					if (typeof init.serviceWorkerTimeout === 'number')
+						controllerOptions.serviceWorkerTimeout = init.serviceWorkerTimeout;
+					if (typeof init.serviceWorkerEventDelay === 'number')
+						controllerOptions.serviceWorkerEventDelay =
+							init.serviceWorkerEventDelay;
+					// numbers only: the controller clamps them
+					if (typeof init.rewriteWorkers === 'number')
+						controllerOptions.rewriteWorkers = init.rewriteWorkers;
+					if (typeof init.rewriteTimeout === 'number')
+						controllerOptions.rewriteTimeout = init.rewriteTimeout;
+					if (init.rules) controllerOptions.rules = init.rules;
+					if (init.assets) controllerOptions.assets = init.assets;
+					if (init.adblock !== undefined)
+						controllerOptions.adblock = init.adblock;
+					if (init.adblockLists)
+						controllerOptions.adblockLists = init.adblockLists;
+					if (init.obfuscateDom !== undefined)
+						controllerOptions.obfuscateDom = init.obfuscateDom;
+					if (init.names) controllerOptions.names = init.names;
+					if (init.hooks) controllerOptions.hooks = init.hooks;
+					if (init.errorPage) controllerOptions.errorPage = init.errorPage;
+					if (init.fedcmTesting) controllerOptions.fedcmTesting = true;
+					// a site's permission request the host asks the user about
+					if (init.permissionPrompt) {
+						controllerOptions.onPermissionRequest = (
+							request: PermissionRequest,
+						): Promise<boolean | null> => {
+							const payload: {
+								origin: string;
+								permission: string;
+								client?: string;
+							} = {
+								origin: request.origin,
+								permission: request.permission,
+							};
+							if (request.client) payload.client = request.client;
+							return rpc.call('permission', payload);
+						};
+					}
+					// the host asks the user: every prompt goes on to it, with
+					// the port that says the page gave up
+					if (init.passkeys) {
+						controllerOptions.passkeyRelay = {
+							config: {
+								uv: init.passkeys.uv === true,
+								testing: init.passkeys.testing === true,
+							},
+							async prompt(
+								request: PasskeyPrompt,
+								port: MessagePort,
+							): Promise<PasskeyAnswer | null> {
+								return (await rpc.call('passkeyPrompt', { request, port }, [
+									port,
+								])) as PasskeyAnswer | null;
+							},
+							async focused(client: string): Promise<boolean> {
+								return (await rpc.call('passkeyFocused', client)) === true;
+							},
+						};
+					}
+					// the host's request log travels SW -> here -> host
+					if (init.requestLog) {
+						controllerOptions.onRequest = (info: RequestInfo) => {
+							rpc.call('request', info).catch(ignore);
+						};
+					}
+					controller = new StompController(controllerOptions);
 					// the extensions' hub tells the host what changed
 					controller.addEventListener('extensions', (event) => {
 						rpc

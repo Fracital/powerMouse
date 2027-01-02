@@ -788,12 +788,16 @@ export default class TransparentHttpTransport implements ProxyTransport {
 				};
 			}
 		).fieldSupport;
-		return {
-			priority: !!inner?.priority,
-			...(inner?.partition && { partition: inner.partition }),
-			...(inner?.httpVersion && { httpVersion: true }),
-			...(inner?.acceptEncoding && { acceptEncoding: inner.acceptEncoding }),
-		};
+		const out: {
+			priority?: boolean;
+			partition?: string;
+			httpVersion?: boolean;
+			acceptEncoding?: string;
+		} = { priority: !!inner?.priority };
+		if (inner?.partition) out.partition = inner.partition;
+		if (inner?.httpVersion) out.httpVersion = true;
+		if (inner?.acceptEncoding) out.acceptEncoding = inner.acceptEncoding;
+		return out;
 	}
 
 	get ready(): boolean {

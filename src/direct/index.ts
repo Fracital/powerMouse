@@ -1918,42 +1918,33 @@ class DirectLoaderImpl implements DirectLoader {
 			typeof nav?.userAgent === 'string' &&
 			nav.userAgent.length > 0 &&
 			!nav.userAgent.startsWith('Node.js');
-		return {
-			...(isBrowserUa ? { userAgent: nav?.userAgent } : {}),
-			...(typeof nav?.language === 'string' && nav.language
-				? { language: nav.language }
-				: {}),
-			...(Array.isArray(nav?.languages) && nav.languages.length > 0
-				? { languages: Array.from(nav.languages) }
-				: {}),
-			...(typeof nav?.platform === 'string' && nav.platform
-				? { platform: nav.platform }
-				: {}),
-			...(typeof nav?.hardwareConcurrency === 'number'
-				? { hardwareConcurrency: nav.hardwareConcurrency }
-				: {}),
-			...(typeof nav?.deviceMemory === 'number'
-				? { deviceMemory: nav.deviceMemory }
-				: {}),
-			...(typeof nav?.maxTouchPoints === 'number'
-				? { maxTouchPoints: nav.maxTouchPoints }
-				: {}),
-			...(typeof g.devicePixelRatio === 'number' && g.devicePixelRatio > 0
-				? { devicePixelRatio: g.devicePixelRatio }
-				: {}),
-			...(scr && typeof scr.width === 'number' && typeof scr.height === 'number'
-				? {
-						screen: {
-							width: scr.width,
-							height: scr.height,
-							availWidth: scr.availWidth ?? scr.width,
-							availHeight: scr.availHeight ?? scr.height,
-							colorDepth: scr.colorDepth ?? 24,
-							pixelDepth: scr.pixelDepth ?? 24,
-						},
-					}
-				: {}),
-		};
+		const out: Record<string, unknown> = {};
+		if (isBrowserUa) out.userAgent = nav?.userAgent;
+		if (typeof nav?.language === 'string' && nav.language)
+			out.language = nav.language;
+		if (Array.isArray(nav?.languages) && nav.languages.length > 0)
+			out.languages = Array.from(nav.languages);
+		if (typeof nav?.platform === 'string' && nav.platform)
+			out.platform = nav.platform;
+		if (typeof nav?.hardwareConcurrency === 'number')
+			out.hardwareConcurrency = nav.hardwareConcurrency;
+		if (typeof nav?.deviceMemory === 'number')
+			out.deviceMemory = nav.deviceMemory;
+		if (typeof nav?.maxTouchPoints === 'number')
+			out.maxTouchPoints = nav.maxTouchPoints;
+		if (typeof g.devicePixelRatio === 'number' && g.devicePixelRatio > 0)
+			out.devicePixelRatio = g.devicePixelRatio;
+		if (scr && typeof scr.width === 'number' && typeof scr.height === 'number') {
+			out.screen = {
+				width: scr.width,
+				height: scr.height,
+				availWidth: scr.availWidth ?? scr.width,
+				availHeight: scr.availHeight ?? scr.height,
+				colorDepth: scr.colorDepth ?? 24,
+				pixelDepth: scr.pixelDepth ?? 24,
+			};
+		}
+		return out;
 	}
 
 	private warmHtmlAssets(

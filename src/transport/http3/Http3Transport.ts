@@ -509,13 +509,17 @@ export default class Http3Transport implements ProxyTransport {
 				};
 			}
 		).fieldSupport;
-		return {
-			priority: !!base?.priority,
-			...(base?.partition && { partition: base.partition }),
-			// an HTTP/3 response says so itself (#viaH3)
-			...(base?.httpVersion && { httpVersion: true }),
-			...(base?.acceptEncoding && { acceptEncoding: base.acceptEncoding }),
-		};
+		const out: {
+			priority?: boolean;
+			partition?: string;
+			httpVersion?: boolean;
+			acceptEncoding?: string;
+		} = { priority: !!base?.priority };
+		if (base?.partition) out.partition = base.partition;
+		// an HTTP/3 response says so itself (#viaH3)
+		if (base?.httpVersion) out.httpVersion = true;
+		if (base?.acceptEncoding) out.acceptEncoding = base.acceptEncoding;
+		return out;
 	}
 
 	get ready(): boolean {
