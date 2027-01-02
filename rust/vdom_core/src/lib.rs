@@ -45065,6 +45065,38 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn html_wave6196_dom_ops_attr_entity_cdata_rawtext_trunc_fuzz() {
+		let mut state: u32 = 0x6196_6196;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let fragments = [
+			"<main><section><h4>w6196</h4><p><abbr title=\"hypertext\">HTML</abbr> <data value=\"6196\">v</data></p></section></main>",
+			"<div data-e=\"&#xDB96;&#xDC96;&#xDFFF;&#x110096;&amp;&lt;&gt;&quot;&apos;\" data-u=\"\u{00f2}\u{262f}\u{1f343}\"></div>",
+			"<template shadowrootmode=\"open\"><slot name=\"s6196\"></slot></template><map name=\"m6196\"><area shape=\"rect\" coords=\"0,0,10,10\"></map>",
+			"<svg><circle cx=\"5\" cy=\"5\" r=\"4\"/><foreignObject><math><mi>r</mi></math></foreignObject></svg>",
+			"<script>const z=\"</script><style></style>\";</script><style>main{content:\"</style>\"}</style>",
+			"<textarea><i>raw</i></textarea><title>t6196</title><noembed><b>ok</b></noembed>",
+			"<hr data-y=\"open&#x3c",
+			"</section",
+		];
+		let mut out = Vec::new();
+		for i in 0..200 {
+			let count = 2 + ((next() as usize) % 4);
+			let mut doc = String::new();
+			for _ in 0..count {
+				doc.push_str(fragments[(next() as usize) % fragments.len()]);
+			}
+			html::tokenize_html_into(&doc, &mut out);
+			assert!(out.len() >= 4, "invalid token buffer len on iter {i}");
+			let _ = read_u32(&out, 0);
+		}
+	}
+
 	#[cfg(target_arch = "wasm32")]
 	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
