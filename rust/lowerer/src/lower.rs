@@ -32544,4 +32544,43 @@ mod tests {
 		assert_eq!(total, 200);
 		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
 	}
+
+	#[test]
+	fn deterministic_200_wave4511_async_gen_optchain_nullish_destr_static_err_fuzz() {
+		let mut state: u64 = 0x4511_4511;
+		let mut next = || -> u64 {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		};
+		let mut total = 0usize;
+		let mut lowered = 0usize;
+		for i in 0..200 {
+			let n = next() & 0xff;
+			let src = match i % 8 {
+				0 => format!("function f{i}(a){{return a+{n};}} f{i}(2);"),
+				1 => format!("const x=(a)=>a?.b??{n}; x({{b:{i}}});"),
+				2 => format!("async function g{i}(){{return await Promise.resolve({n});}}"),
+				3 => format!("function* h{i}(){{yield {n}; yield {i};}}"),
+				4 => format!("const {{a,b={n}}}=({{a:{i}}}); a+b;"),
+				5 => format!("class C{i}{{static v={n}; m(){{return C{i}.v;}}}}"),
+				6 => format!("let s=0; for(let k=0;k<{};k++) s+=k; s;", (n % 10) + 1),
+				_ => format!("try{{throw {n};}}catch(e){{e+{i};}}"),
+			};
+			let res = lower_compartment_script(&src, (i & 1) != 0);
+			total += 1;
+			match res {
+				LowerResult::Lowered(out) => {
+					assert!(!out.is_empty(), "empty lowered output on iter {i}");
+					lowered += 1;
+				}
+				LowerResult::Bailout(reason) => {
+					assert!(!reason.is_empty(), "empty bailout reason on iter {i}");
+				}
+			}
+		}
+		assert_eq!(total, 200);
+		assert!(lowered >= 100, "expected >= 100/200 lowered, got {lowered}/200");
+	}
 }
