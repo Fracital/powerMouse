@@ -30575,4 +30575,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave4032_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x4032_4032;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 3301) + 1;
+			let b = (next() % 2789) + 1;
+			let programs = [
+				format!("function cf4032_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 1913 === 0) s += k; else continue; }} return s + {a}; }} cf4032_{i}({b});"),
+				format!("function cl4032_{i}(x = {a}) {{ let g = (y) => x * 1913 + y + {b}; return g(1931); }} cl4032_{i}();"),
+				format!("function tb4032_{i}() {{ let u = new Uint16Array([{a}, {b}]); try {{ if ({a} > 2800) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb4032_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad4032_{i}() {{ let {{ a4032 = {a} = {{ a4032: {b} /* trunc")
+				} else {
+					format!("function ds4032_{i}() {{ let {{ a4032, b4032: bv }} = {{ a4032: {a}, b4032: {b} }}; let [d4032, e4032] = [a4032 + 1427, bv + 1429]; return d4032 * e4032; }} ds4032_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w4032_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
