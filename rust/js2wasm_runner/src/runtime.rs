@@ -693,13 +693,20 @@ pub unsafe fn encode_val_json(vmctx: *const VmContext, raw: i64) -> String {
 			let len = unsafe { read_mem_u32(vmctx, addr + 4) }.unwrap_or(0) as usize;
 			let items = unsafe { read_mem_u32(vmctx, addr + 12) }.unwrap_or(0) as usize;
 			let capped = len.min(16 * 1024 * 1024);
-			let mut parts = Vec::with_capacity(capped.min(4096));
+			let mut out = String::with_capacity(capped.min(4096) * 4 + 2);
+			out.push('[');
+			let mut first = true;
 			for i in 0..capped {
 				if let Some(el) = unsafe { read_mem_u64(vmctx, items + i * 8) } {
-					parts.push(unsafe { encode_val_json(vmctx, el as i64) });
+					if !first {
+						out.push(',');
+					}
+					first = false;
+					out.push_str(&unsafe { encode_val_json(vmctx, el as i64) });
 				}
 			}
-			format!("[{}]", parts.join(","))
+			out.push(']');
+			out
 		}
 		TAG_HI_OBJ => "{}".to_owned(),
 		TAG_HI_CLOSURE => "\"[Function]\"".to_owned(),
@@ -845,7 +852,17 @@ pub fn parse_json_array_elements(raw_json: &str) -> Option<Vec<String>> {
 
 /// Format a list of already-JSON-encoded argument strings as a JSON array.
 pub fn pack_json_args_array(args: &[String]) -> String {
-	format!("[{}]", args.join(","))
+	let cap = args.iter().map(|s| s.len() + 1).sum::<usize>() + 2;
+	let mut out = String::with_capacity(cap);
+	out.push('[');
+	for (i, a) in args.iter().enumerate() {
+		if i > 0 {
+			out.push(',');
+		}
+		out.push_str(a);
+	}
+	out.push(']');
+	out
 }
 
 /// Decode a JSON literal (string, number, bool, null, or first element of a JSON array)
@@ -1011,13 +1028,21 @@ pub unsafe fn format_js_val(vmctx: *const VmContext, raw: i64) -> String {
 			let addr = lo as usize;
 			let len = unsafe { read_mem_u32(vmctx, addr + 4) }.unwrap_or(0) as usize;
 			let items = unsafe { read_mem_u32(vmctx, addr + 12) }.unwrap_or(0) as usize;
-			let mut parts = Vec::with_capacity(len.min(64));
-			for i in 0..len.min(64) {
+			let cap = len.min(64);
+			let mut out = String::with_capacity(cap * 4 + 2);
+			out.push('[');
+			let mut first = true;
+			for i in 0..cap {
 				if let Some(el) = unsafe { read_mem_u64(vmctx, items + i * 8) } {
-					parts.push(unsafe { format_js_val(vmctx, el as i64) });
+					if !first {
+						out.push(',');
+					}
+					first = false;
+					out.push_str(&unsafe { format_js_val(vmctx, el as i64) });
 				}
 			}
-			format!("[{}]", parts.join(","))
+			out.push(']');
+			out
 		}
 		TAG_HI_CLOSURE => "[Function]".to_owned(),
 		TAG_HI_DOM => "[DOMNode]".to_owned(),

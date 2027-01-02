@@ -275,16 +275,24 @@ fn visit(e: &Expression) -> String {
 			}
 		}
 		Expression::ArrayExpression(a) => {
-			let parts: Vec<String> = a
-				.elements
-				.iter()
-				.map(|element| match element {
-					ArrayExpressionElement::Elision(_) => INTERMEDIATE.to_owned(),
-					ArrayExpressionElement::SpreadElement(s) => format!("(...{})", shown(&s.argument)),
-					element => shown(element.to_expression()),
-				})
-				.collect();
-			format!("[{}]", parts.join(","))
+			let mut out = String::with_capacity(a.elements.len() * 8 + 2);
+			out.push('[');
+			for (i, element) in a.elements.iter().enumerate() {
+				if i > 0 {
+					out.push(',');
+				}
+				match element {
+					ArrayExpressionElement::Elision(_) => out.push_str(INTERMEDIATE),
+					ArrayExpressionElement::SpreadElement(s) => {
+						out.push_str("(...");
+						out.push_str(&shown(&s.argument));
+						out.push(')');
+					}
+					element => out.push_str(&shown(element.to_expression())),
+				}
+			}
+			out.push(']');
+			out
 		}
 		// CallPrinter visits an object's properties without printing them
 		Expression::ObjectExpression(o) => format!("{{{}}}", INTERMEDIATE.repeat(o.properties.len())),

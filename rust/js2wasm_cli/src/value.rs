@@ -259,16 +259,22 @@ impl JsVal {
 				if depth == 0 {
 					return "[Object]".to_owned();
 				}
-				let mut parts = Vec::with_capacity(map.len());
-				for (k, v) in map {
-					let key_fmt = if is_simple_ident(k) {
-						k.clone()
+				let mut out = String::with_capacity(map.len() * 16 + 4);
+				out.push_str("{ ");
+				for (i, (k, v)) in map.iter().enumerate() {
+					if i > 0 {
+						out.push_str(", ");
+					}
+					if is_simple_ident(k) {
+						out.push_str(k);
 					} else {
-						format_js_string_literal(k)
-					};
-					parts.push(format!("{key_fmt}: {}", v.inspect(depth - 1, indent + 2)));
+						out.push_str(&format_js_string_literal(k));
+					}
+					out.push_str(": ");
+					out.push_str(&v.inspect(depth - 1, indent + 2));
 				}
-				format!("{{ {} }}", parts.join(", "))
+				out.push_str(" }");
+				out
 			}
 			Self::Function { name } => {
 				if name.is_empty() {

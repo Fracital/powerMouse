@@ -17,6 +17,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1529,14 +1530,21 @@ impl WasmRuntime {
 					};
 					WasmCallResult::Single(n)
 				} else {
-					let items: Vec<String> = results
-						.iter()
-						.map(|v| match v {
-							Val::ExternRef(opt) => extern_handle_from_ref(&scope, opt).to_string(),
-							other => wasm_val_to_json(other),
-						})
-						.collect();
-					WasmCallResult::MultiJson(format!("[{}]", items.join(",")))
+					let mut out = String::with_capacity(results.len() * 12 + 2);
+					out.push('[');
+					for (i, v) in results.iter().enumerate() {
+						if i > 0 {
+							out.push(',');
+						}
+						match v {
+							Val::ExternRef(opt) => {
+								let _ = write!(out, "{}", extern_handle_from_ref(&scope, opt));
+							}
+							other => out.push_str(&wasm_val_to_json(other)),
+						}
+					}
+					out.push(']');
+					WasmCallResult::MultiJson(out)
 				}
 			})
 		};

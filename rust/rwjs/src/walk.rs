@@ -1636,16 +1636,46 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		match place {
 			VarPlace::Statement => {
 				let end = if self.slice(decl.span).ends_with(';') { "" } else { ";" };
-				self.wrap(decl.span, "{".into(), format!("{end}{};}}", assignments.join(";")));
+				let cap = end.len() + assignments.iter().map(|s| s.len() + 1).sum::<usize>() + 1;
+				let mut tail = String::with_capacity(cap);
+				tail.push_str(end);
+				for (i, a) in assignments.iter().enumerate() {
+					if i > 0 {
+						tail.push(';');
+					}
+					tail.push_str(a);
+				}
+				tail.push_str(";}");
+				self.wrap(decl.span, "{".into(), tail);
 			}
-			VarPlace::Loop => self.loop_assignments = format!("{};", assignments.join(";")),
+			VarPlace::Loop => {
+				let cap = assignments.iter().map(|s| s.len() + 1).sum::<usize>();
+				let mut s = String::with_capacity(cap);
+				for (i, a) in assignments.iter().enumerate() {
+					if i > 0 {
+						s.push(';');
+					}
+					s.push_str(a);
+				}
+				s.push(';');
+				self.loop_assignments = s;
+			}
 			VarPlace::ForInit => {
-				let temp = format!("{access}l{}", sites.len());
-				self.wrap(
-					decl.span,
-					String::new(),
-					format!(", {temp} = ({})", assignments.join(", ")),
-				);
+				let cap = access.len() + 12 + assignments.iter().map(|s| s.len() + 2).sum::<usize>();
+				let mut tail = String::with_capacity(cap);
+				tail.push_str(", ");
+				tail.push_str(access);
+				tail.push('l');
+				let _ = write!(tail, "{}", sites.len());
+				tail.push_str(" = (");
+				for (i, a) in assignments.iter().enumerate() {
+					if i > 0 {
+						tail.push_str(", ");
+					}
+					tail.push_str(a);
+				}
+				tail.push(')');
+				self.wrap(decl.span, String::new(), tail);
 			}
 		}
 	}
@@ -1802,7 +1832,18 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let from = params.items.last().map_or(params.span.start + 1, |param| param.span.end) as usize;
 		let comma = trailing_comma(&self.src[from..close as usize]);
 		let lead = if comma { " " } else { ", " };
-		self.edits.push(Edit::insert(close, text(format!("{lead}...{{ {} }}", slots.join(", "))), 0));
+		let cap = lead.len() + 7 + slots.iter().map(|s| s.len() + 2).sum::<usize>();
+		let mut out = String::with_capacity(cap);
+		out.push_str(lead);
+		out.push_str("...{ ");
+		for (i, s) in slots.iter().enumerate() {
+			if i > 0 {
+				out.push_str(", ");
+			}
+			out.push_str(s);
+		}
+		out.push_str(" }");
+		self.edits.push(Edit::insert(close, text(out), 0));
 	}
 
 	/// `function f({ top: t }) {}`: a parameter pattern has no source to
