@@ -3483,11 +3483,15 @@ function pageUrlMatches(
 		return false;
 	}
 	const host = url.hostname;
-	if (
-		typeof filter.hostContains === 'string' &&
-		!`.${host}`.includes(filter.hostContains.toLowerCase())
-	)
-		return false;
+	if (typeof filter.hostContains === 'string') {
+		const sub = filter.hostContains.toLowerCase();
+		if (
+			!(sub.charCodeAt(0) === 46
+				? host.startsWith(sub.slice(1)) || host.includes(sub)
+				: host.includes(sub))
+		)
+			return false;
+	}
 	if (
 		typeof filter.hostEquals === 'string' &&
 		host !== filter.hostEquals.toLowerCase()
@@ -3498,11 +3502,16 @@ function pageUrlMatches(
 		!host.startsWith(filter.hostPrefix.toLowerCase())
 	)
 		return false;
-	if (
-		typeof filter.hostSuffix === 'string' &&
-		!`.${host}`.endsWith(filter.hostSuffix.toLowerCase())
-	)
-		return false;
+	if (typeof filter.hostSuffix === 'string') {
+		const suf = filter.hostSuffix.toLowerCase();
+		const slen = suf.length;
+		const hlen = host.length;
+		if (slen === hlen + 1) {
+			if (suf.charCodeAt(0) !== 46 || !suf.endsWith(host)) return false;
+		} else if (slen > hlen || !host.endsWith(suf)) {
+			return false;
+		}
+	}
 	const path = url.pathname;
 	if (
 		typeof filter.pathContains === 'string' &&

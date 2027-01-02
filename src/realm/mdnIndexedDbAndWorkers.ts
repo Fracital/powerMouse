@@ -4488,25 +4488,40 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		}
 		return out;
 	}
-	const TYPED_CTORS = {
-		Int8Array: typeof Int8Array === 'function' ? Int8Array : null,
-		Uint8Array: typeof Uint8Array === 'function' ? Uint8Array : null,
-		Uint8ClampedArray: typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray : null,
-		Int16Array: typeof Int16Array === 'function' ? Int16Array : null,
-		Uint16Array: typeof Uint16Array === 'function' ? Uint16Array : null,
-		Int32Array: typeof Int32Array === 'function' ? Int32Array : null,
-		Uint32Array: typeof Uint32Array === 'function' ? Uint32Array : null,
-		Float32Array: typeof Float32Array === 'function' ? Float32Array : null,
-		Float64Array: typeof Float64Array === 'function' ? Float64Array : null,
-		BigInt64Array: typeof BigInt64Array === 'function' ? BigInt64Array : null,
-		BigUint64Array: typeof BigUint64Array === 'function' ? BigUint64Array : null,
-		DataView: typeof DataView === 'function' ? DataView : null,
-	};
-	Object.setPrototypeOf(TYPED_CTORS, null);
+	function typedCtorOf(name) {
+		switch (name) {
+			case 'Int8Array':
+				return typeof Int8Array === 'function' ? Int8Array : null;
+			case 'Uint8Array':
+				return typeof Uint8Array === 'function' ? Uint8Array : null;
+			case 'Uint8ClampedArray':
+				return typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray : null;
+			case 'Int16Array':
+				return typeof Int16Array === 'function' ? Int16Array : null;
+			case 'Uint16Array':
+				return typeof Uint16Array === 'function' ? Uint16Array : null;
+			case 'Int32Array':
+				return typeof Int32Array === 'function' ? Int32Array : null;
+			case 'Uint32Array':
+				return typeof Uint32Array === 'function' ? Uint32Array : null;
+			case 'Float32Array':
+				return typeof Float32Array === 'function' ? Float32Array : null;
+			case 'Float64Array':
+				return typeof Float64Array === 'function' ? Float64Array : null;
+			case 'BigInt64Array':
+				return typeof BigInt64Array === 'function' ? BigInt64Array : null;
+			case 'BigUint64Array':
+				return typeof BigUint64Array === 'function' ? BigUint64Array : null;
+			case 'DataView':
+				return typeof DataView === 'function' ? DataView : null;
+			default:
+				return undefined;
+		}
+	}
 	function getViewTag(v) {
 		const tag = Object.prototype.toString.call(v);
 		const name = tag.slice(8, -1);
-		return TYPED_CTORS[name] !== undefined ? name : 'Uint8Array';
+		return typedCtorOf(name) !== undefined ? name : 'Uint8Array';
 	}
 	function isPortLikeValue(v, tag) {
 		if (tag === '[object MessagePort]') return true;
@@ -4726,7 +4741,7 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 			if (kind === 'ab') return base64ToBytes(ref[1]).buffer;
 			if (kind === 'ta') {
 				const bytes = base64ToBytes(ref[2]);
-				const Ctor = TYPED_CTORS[ref[1]];
+				const Ctor = typedCtorOf(ref[1]);
 				if (!Ctor) return bytes;
 				if (ref[1] === 'DataView')
 					return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

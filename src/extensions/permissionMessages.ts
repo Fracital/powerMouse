@@ -15,69 +15,94 @@ export interface PermissionMessage {
 }
 
 /** a manifest permission's id, where Chrome words one */
-const IDS: Record<string, string> = Object.assign(Object.create(null), {
-	debugger: 'debugger',
-	tabs: 'tab',
-	sessions: 'sessions',
-	history: 'history',
-	processes: 'processes',
-	webNavigation: 'webNavigation',
-	declarativeNetRequestFeedback: 'dnrFeedback',
-	declarativeNetRequest: 'dnr',
-	declarativeWebRequest: 'declarativeWebRequest',
-	favicon: 'favicon',
-	topSites: 'topSites',
-	printing: 'printing',
-	printingMetrics: 'printingMetrics',
-	audioCapture: 'audioCapture',
-	videoCapture: 'videoCapture',
-	geolocation: 'geolocation',
-	usb: 'usb',
-	printerProvider: 'printerProvider',
-	bluetooth: 'bluetooth',
-	serial: 'serial',
-	u2fDevices: 'u2fDevices',
-	notifications: 'notifications',
-	'accessibilityFeatures.modify': 'a11yModify',
-	'accessibilityFeatures.read': 'a11yRead',
-	'fileSystem.write': 'fileSystemWrite',
-	'fileSystem.directory': 'fileSystemDirectory',
-	'networking.onc': 'networkingOnc',
-	networkingPrivate: 'networkingPrivate',
-	vpnProvider: 'vpn',
-	bookmarks: 'bookmarks',
-	readingList: 'readingList',
-	clipboardRead: 'clipboardRead',
-	clipboardWrite: 'clipboardWrite',
-	desktopCapture: 'desktopCapture',
-	downloads: 'downloads',
-	'downloads.open': 'downloadsOpen',
-	'identity.email': 'identityEmail',
-	'system.storage': 'systemStorage',
-	contentSettings: 'contentSettings',
-	documentScan: 'documentScan',
-	input: 'input',
-	management: 'management',
-	mdns: 'mdns',
-	nativeMessaging: 'nativeMessaging',
-	privacy: 'privacy',
-	syncFileSystem: 'syncFileSystem',
-	tabGroups: 'tabGroups',
-	ttsEngine: 'ttsEngine',
-	wallpaper: 'wallpaper',
-	platformKeys: 'platformKeys',
-	certificateProvider: 'certificateProvider',
-	'enterprise.hardwarePlatform': 'enterpriseHardwarePlatform',
-	'enterprise.deviceAttributes': 'enterpriseDeviceAttributes',
-	'enterprise.webrtc': 'enterpriseWebrtc',
-	'enterprise.kioskInput': 'enterpriseKioskInput',
-	'enterprise.login': 'enterpriseLogin',
-	'enterprise.networkingAttributes': 'enterpriseNetworkingAttributes',
-	'enterprise.platformKeys': 'enterprisePlatformKeys',
-	'omnibox.directInput': 'omniboxDirectInput',
-	transientBackground: 'transientBackground',
-	webAuthenticationProxy: 'webAuthenticationProxy',
-}) as Record<string, string>;
+function permissionId(permission: string): string | undefined {
+	switch (permission) {
+		case 'debugger':
+		case 'sessions':
+		case 'history':
+		case 'processes':
+		case 'webNavigation':
+		case 'declarativeWebRequest':
+		case 'favicon':
+		case 'topSites':
+		case 'printing':
+		case 'printingMetrics':
+		case 'audioCapture':
+		case 'videoCapture':
+		case 'geolocation':
+		case 'usb':
+		case 'printerProvider':
+		case 'bluetooth':
+		case 'serial':
+		case 'u2fDevices':
+		case 'notifications':
+		case 'networkingPrivate':
+		case 'bookmarks':
+		case 'readingList':
+		case 'clipboardRead':
+		case 'clipboardWrite':
+		case 'desktopCapture':
+		case 'downloads':
+		case 'contentSettings':
+		case 'documentScan':
+		case 'input':
+		case 'management':
+		case 'mdns':
+		case 'nativeMessaging':
+		case 'privacy':
+		case 'syncFileSystem':
+		case 'tabGroups':
+		case 'ttsEngine':
+		case 'wallpaper':
+		case 'platformKeys':
+		case 'certificateProvider':
+		case 'transientBackground':
+		case 'webAuthenticationProxy':
+			return permission;
+		case 'tabs':
+			return 'tab';
+		case 'declarativeNetRequestFeedback':
+			return 'dnrFeedback';
+		case 'declarativeNetRequest':
+			return 'dnr';
+		case 'accessibilityFeatures.modify':
+			return 'a11yModify';
+		case 'accessibilityFeatures.read':
+			return 'a11yRead';
+		case 'fileSystem.write':
+			return 'fileSystemWrite';
+		case 'fileSystem.directory':
+			return 'fileSystemDirectory';
+		case 'networking.onc':
+			return 'networkingOnc';
+		case 'vpnProvider':
+			return 'vpn';
+		case 'downloads.open':
+			return 'downloadsOpen';
+		case 'identity.email':
+			return 'identityEmail';
+		case 'system.storage':
+			return 'systemStorage';
+		case 'enterprise.hardwarePlatform':
+			return 'enterpriseHardwarePlatform';
+		case 'enterprise.deviceAttributes':
+			return 'enterpriseDeviceAttributes';
+		case 'enterprise.webrtc':
+			return 'enterpriseWebrtc';
+		case 'enterprise.kioskInput':
+			return 'enterpriseKioskInput';
+		case 'enterprise.login':
+			return 'enterpriseLogin';
+		case 'enterprise.networkingAttributes':
+			return 'enterpriseNetworkingAttributes';
+		case 'enterprise.platformKeys':
+			return 'enterprisePlatformKeys';
+		case 'omnibox.directInput':
+			return 'omniboxDirectInput';
+		default:
+			return undefined;
+	}
+}
 
 /** the permissions that reach every site (kFlagImpliesFullURLAccess) */
 function isFullUrlAccess(permission: string): boolean {
@@ -344,7 +369,7 @@ export function permissionMessages(
 				continue;
 			}
 			if (isFullUrlAccess(permission)) ids.add('hostsAll');
-			const id = IDS[permission];
+			const id = permissionId(permission);
 			if (id) ids.add(id);
 		}
 	}
