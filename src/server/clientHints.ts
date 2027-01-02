@@ -1222,18 +1222,22 @@ export function warmClientHints(): Promise<unknown> {
 	return Promise.all([loadAccepted(), userAgentValues()]);
 }
 
+export const EMPTY_HINT_SET: ReadonlySet<string> = new Set();
+
 /** the hints `origin` accepted, as the browser keeps them */
-export async function acceptedHints(origin: string): Promise<Set<string>> {
+export async function acceptedHints(
+	origin: string,
+): Promise<ReadonlySet<string>> {
 	await loadAccepted();
 	const list = accepted.get(origin);
-	return list ? new Set(list) : new Set();
+	return list ? new Set(list) : EMPTY_HINT_SET;
 }
 
 /** keep a top-level response's Accept-CH for its origin; the set now accepted */
 export async function persistAcceptCH(
 	origin: string,
 	header: string | null,
-): Promise<Set<string>> {
+): Promise<ReadonlySet<string>> {
 	await loadAccepted();
 	if (header !== null) {
 		const hints = parseAcceptCH(header);
@@ -1250,7 +1254,7 @@ export async function persistAcceptCH(
 		}
 	}
 	const list = accepted.get(origin);
-	return list ? new Set(list) : new Set();
+	return list ? new Set(list) : EMPTY_HINT_SET;
 }
 
 /**
@@ -1265,7 +1269,7 @@ export function recordDocument(
 		origin: string;
 		top: string;
 		topLevel: boolean;
-		enabled: Set<string>;
+		enabled: ReadonlySet<string>;
 		permissionsPolicy: string | null;
 		/** the parent document, when the worker knows it (a frame's) */
 		parent: HintsDocument | null;
@@ -1656,7 +1660,7 @@ async function requestHints(
 	context: HintsContext,
 	origin: string,
 ): Promise<{
-	enabled: Set<string>;
+	enabled: ReadonlySet<string>;
 	allows: (feature: string) => boolean;
 	viewport: [number, number] | null;
 }> {
@@ -1674,7 +1678,10 @@ async function requestHints(
 		const top = context.top;
 		const main = top ? topDocument(top) : null;
 		// the origin's kept set, never the main frame's meta (measured)
-		const enabled = top ? await acceptedHints(top) : new Set<string>();
+		let enabled: ReadonlySet<string> = top
+			? await acceptedHints(top)
+			: EMPTY_HINT_SET;
+		let mutableEnabled: Set<string> | null = null;
 		const parent = context.doc;
 		const parentOrigin = parent?.origin ?? top ?? origin;
 		// the frame's container policy: its element's allow attribute, and
@@ -1693,7 +1700,14 @@ async function requestHints(
 			if (main && allowlistMatches(list, main.origin, parentOrigin))
 				for (let i = 0; i < HINT_NAMES.length; i++) {
 					const hint = HINT_NAMES[i];
-					if (hintFeature(hint) === feature) enabled.add(hint);
+					if (hintFeature(hint) === feature) {
+						if (mutableEnabled === null) {
+							mutableEnabled =
+								enabled === EMPTY_HINT_SET ? new Set() : new Set(enabled);
+							enabled = mutableEnabled;
+						}
+						mutableEnabled.add(hint);
+					}
 				}
 		return {
 			enabled,
@@ -1729,7 +1743,7 @@ async function requestHints(
  */
 export function criticalRetry(
 	critical: string | null,
-	accepted: Set<string>,
+	accepted: ReadonlySet<string>,
 	sent: Set<string>,
 ): boolean {
 	if (critical === null) return false;

@@ -296,6 +296,7 @@ import {
 import { clearSiteData, siteDataTypes } from './clearSiteData';
 import {
 	acceptedHints,
+	EMPTY_HINT_SET,
 	applyClientHints,
 	applyMeta,
 	browserPolicy,
@@ -5536,7 +5537,7 @@ function genericForward(
 		) {
 			const top = hintsTop ?? url.url.origin;
 			const enabled = !hintsContext.secure
-				? new Set<string>()
+				? EMPTY_HINT_SET
 				: topLevel
 					? await persistAcceptCH(top, response.headers.get('accept-ch'))
 					: await acceptedHints(top);

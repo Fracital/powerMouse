@@ -545,7 +545,13 @@ export function standIn(
 		for (const pair of given) {
 			if (pair.length !== 2) throw failed(context, 'Invalid value');
 			if (!HEADER_NAME_RE.test(pair[0])) throw failed(context, 'Invalid name');
-			const value = pair[1].replace(HTTP_SPACE, '');
+			const rawValue = pair[1];
+			const value =
+				rawValue.length === 0 ||
+				(rawValue.charCodeAt(0) > 32 &&
+					rawValue.charCodeAt(rawValue.length - 1) > 32)
+					? rawValue
+					: rawValue.replace(HTTP_SPACE, '');
 			if (HEADER_BAD_RE.test(value)) throw failed(context, 'Invalid value');
 			const name = pair[0].toLowerCase();
 			if (name === 'wt-available-protocols') reserved = true;

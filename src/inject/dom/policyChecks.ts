@@ -558,7 +558,16 @@ function takeNote(
 function jsSample(url: string): string {
 	// (as the URL parser keeps it: no tab or line break, nothing of C0 or a
 	// space around it)
-	let code = url.replace(JS_TRIM_RE, '').slice('javascript:'.length);
+	const trimmed =
+		url.length === 0 ||
+		(url.charCodeAt(0) > 32 &&
+			url.charCodeAt(url.length - 1) > 32 &&
+			url.indexOf('\t') === -1 &&
+			url.indexOf('\n') === -1 &&
+			url.indexOf('\r') === -1)
+			? url
+			: url.replace(JS_TRIM_RE, '');
+	let code = trimmed.slice('javascript:'.length);
 	if (code.includes('%'))
 		try {
 			code = decodeURIComponent(code);

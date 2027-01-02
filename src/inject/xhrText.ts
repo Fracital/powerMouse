@@ -136,8 +136,12 @@ const XML_DECLARATION =
 function declaredEncoding(view: Uint8Array): string | null {
 	if (view.length < 5 || view[0] !== 0x3c || view[1] !== 0x3f) return null;
 	let head = '';
-	for (let i = 0; i < view.length && i < 1024; i++)
-		head += String.fromCharCode(view[i]);
+	const limit = view.length < 1024 ? view.length : 1024;
+	for (let i = 0; i < limit; i++) {
+		const b = view[i];
+		head += String.fromCharCode(b);
+		if (b === 0x3e && i > 0 && view[i - 1] === 0x3f) break;
+	}
 	return XML_DECLARATION.exec(head)?.[3] ?? null;
 }
 
