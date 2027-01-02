@@ -381,6 +381,7 @@ function deriveHttpUrlFromWispUrl(rawUrl: string): string | null {
 		if (scheme === 4) return `https://${rawUrl.slice(6, end)}`;
 		return end === rawUrl.length ? rawUrl : rawUrl.slice(0, end);
 	}
+	if (!rawUrl || rawUrl.indexOf(':') === -1) return null;
 	try {
 		const u = new URL(rawUrl);
 		if (u.protocol === 'ws:') return `http://${u.host}`;
@@ -403,6 +404,7 @@ function deriveWsUrlFromHttpUrl(rawUrl: string): string | null {
 		if (scheme === 2) return `wss://${rawUrl.slice(8, end)}/wisp/`;
 		return rawUrl;
 	}
+	if (!rawUrl || rawUrl.indexOf(':') === -1) return null;
 	try {
 		const u = new URL(rawUrl);
 		if (u.protocol === 'http:') {
@@ -1160,9 +1162,11 @@ export class LoopbackRouter {
 		req: LoopbackHttpRequest,
 		hostsTable?: UnifiedHostsTable,
 	): Promise<Response | null> {
+		const rawUrl = req.url;
+		if (!rawUrl || rawUrl.indexOf(':') === -1) return null;
 		let parsed: URL;
 		try {
-			parsed = new URL(req.url);
+			parsed = new URL(rawUrl);
 		} catch {
 			return null;
 		}

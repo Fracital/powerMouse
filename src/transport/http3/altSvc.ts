@@ -170,7 +170,10 @@ export function parseAltSvc(
 									if (originHostNorm === null) {
 										originHostNorm = stripBrackets(originHost).toLowerCase();
 									}
-									hostOk = host.toLowerCase() === originHostNorm;
+									hostOk =
+										host === originHostNorm ||
+										(host.length === originHostNorm.length &&
+											host.toLowerCase() === originHostNorm);
 								}
 							}
 							if (hostOk) {
