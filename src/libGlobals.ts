@@ -33,9 +33,15 @@ export const TextDecoder: typeof globalThis.TextDecoder = take('TextDecoder');
  */
 function cloneData<T>(value: T): T {
 	if (typeof value !== 'object' || value === null) return value;
-	if (Array.isArray(value)) return value.map(cloneData) as T;
+	if (Array.isArray(value)) {
+		const len = value.length;
+		const out = new Array<unknown>(len);
+		for (let i = 0; i < len; i++) out[i] = cloneData(value[i]);
+		return out as T;
+	}
 	const copy: Record<string, unknown> = {};
-	for (const key of Object.keys(value)) {
+	for (const key in value) {
+		if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
 		const cloned = cloneData((value as Record<string, unknown>)[key]);
 		if (key === '__proto__') {
 			Object.defineProperty(copy, key, {

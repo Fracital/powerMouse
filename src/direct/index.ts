@@ -2891,7 +2891,14 @@ async function flush(cfg) {
 			v: '2', tid: cfg.measurementId, cid: clientId(), en: ev.name,
 			dl: cfg.docLocation || '', dt: cfg.pageTitle || '',
 		});
-		for (const k of Object.keys(ev.params || {})) q.set('ep.' + k, String(ev.params[k]));
+		const params = ev.params;
+		if (params) {
+			for (const k in params) {
+				if (Object.prototype.hasOwnProperty.call(params, k)) {
+					q.set('ep.' + k, String(params[k]));
+				}
+			}
+		}
 		const url = cfg.endpoint + '?' + q.toString();
 		try {
 			await fetch(url, { method: 'POST', mode: 'no-cors', keepalive: true });

@@ -6357,10 +6357,9 @@ function expandKeyframes(
 		return out;
 	}
 	if (typeof keyframes !== 'object') return [];
-	const keys = Object.keys(keyframes);
 	let maxLen = 0;
-	for (let i = 0; i < keys.length; i++) {
-		const k = keys[i];
+	for (const k in keyframes) {
+		if (!Object.prototype.hasOwnProperty.call(keyframes, k)) continue;
 		const v = keyframes[k];
 		if (!isKeyframeMetaKey(k) && Array.isArray(v) && v.length > maxLen) {
 			maxLen = v.length;
@@ -6369,6 +6368,7 @@ function expandKeyframes(
 	if (maxLen === 0) {
 		return [{ ...keyframes }];
 	}
+	const keys = Object.keys(keyframes);
 	const out: Record<string, unknown>[] = new Array(maxLen);
 	for (let i = 0; i < maxLen; i++) {
 		const frame: Record<string, unknown> = Object.create(null);
