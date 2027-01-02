@@ -1031,25 +1031,20 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
     out
 }
 
-/// Read a single `\n`-terminated line up to `max_bytes`, tolerating non-UTF-8 (ISO-8859-1 / obs-text) bytes.
-fn read_line_lossy_capped<R: BufRead>(
+/// Read a single `\n`-terminated line up to `max_bytes` into `buf` without UTF-8 decoding.
+/// Returns `Ok(false)` on clean EOF with no bytes read.
+fn read_line_bytes_capped<R: BufRead>(
     reader: &mut R,
     buf: &mut Vec<u8>,
     max_bytes: usize,
-) -> Result<Option<String>, FetchError> {
+) -> Result<bool, FetchError> {
     buf.clear();
     loop {
         let available = reader
             .fill_buf()
             .map_err(|e| FetchError::ProtocolError(proto_err("read line", &e)))?;
         if available.is_empty() {
-            if buf.is_empty() {
-                return Ok(None);
-            }
-            return Ok(Some(match std::str::from_utf8(buf) {
-                Ok(s) => s.to_owned(),
-                Err(_) => String::from_utf8_lossy(buf).into_owned(),
-            }));
+            return Ok(!buf.is_empty());
         }
         let nl_pos = available.iter().position(|&b| b == b'\n');
         let take = match nl_pos {
@@ -1062,12 +1057,24 @@ fn read_line_lossy_capped<R: BufRead>(
         buf.extend_from_slice(&available[..take]);
         reader.consume(take);
         if nl_pos.is_some() {
-            return Ok(Some(match std::str::from_utf8(buf) {
-                Ok(s) => s.to_owned(),
-                Err(_) => String::from_utf8_lossy(buf).into_owned(),
-            }));
+            return Ok(true);
         }
     }
+}
+
+/// Read a single `\n`-terminated line up to `max_bytes`, tolerating non-UTF-8 (ISO-8859-1 / obs-text) bytes.
+fn read_line_lossy_capped<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<Option<String>, FetchError> {
+    if !read_line_bytes_capped(reader, buf, max_bytes)? {
+        return Ok(None);
+    }
+    Ok(Some(match std::str::from_utf8(buf) {
+        Ok(s) => s.to_owned(),
+        Err(_) => String::from_utf8_lossy(buf).into_owned(),
+    }))
 }
 
 #[cfg(test)]
@@ -1286,6 +1293,45 @@ fn read_http1_response_inner<R: Read>(
     ))
 }
 
+/// Grow body buffer incrementally directly into `out` so an untrusted `Content-Length`
+/// never triggers a huge upfront allocation before bytes actually arrive.
+fn read_exact_incremental_into<R: Read>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    len: usize,
+) -> Result<(), FetchError> {
+    if len == 0 {
+        return Ok(());
+    }
+    let start_len = out.len();
+    let target_len = start_len.saturating_add(len);
+    out.reserve(len.min(64 * 1024));
+    let mut written = start_len;
+    while written < target_len {
+        let want = (target_len - written).min(16 * 1024);
+        out.resize(written + want, 0);
+        match reader.read(&mut out[written..written + want]) {
+            Ok(0) => {
+                out.truncate(written);
+                return Err(FetchError::ProtocolError("read body: unexpected eof".into()));
+            }
+            Ok(n) => {
+                written += n;
+                out.truncate(written);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                out.truncate(written);
+                continue;
+            }
+            Err(e) => {
+                out.truncate(written);
+                return Err(FetchError::ProtocolError(proto_err("read body", &e)));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Grow body buffer incrementally so an untrusted `Content-Length` never triggers a huge
 /// upfront allocation before bytes actually arrive.
 fn read_exact_incremental<R: Read>(reader: &mut R, len: usize) -> Result<Vec<u8>, FetchError> {
@@ -1293,19 +1339,53 @@ fn read_exact_incremental<R: Read>(reader: &mut R, len: usize) -> Result<Vec<u8>
         return Ok(Vec::new());
     }
     let mut out = Vec::with_capacity(len.min(64 * 1024));
-    let mut scratch = [0u8; 16 * 1024];
-    while out.len() < len {
-        let want = (len - out.len()).min(scratch.len());
-        match reader.read(&mut scratch[..want]) {
-            Ok(0) => {
-                return Err(FetchError::ProtocolError("read body: unexpected eof".into()));
-            }
-            Ok(n) => out.extend_from_slice(&scratch[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(FetchError::ProtocolError(proto_err("read body", &e))),
-        }
-    }
+    read_exact_incremental_into(reader, &mut out, len)?;
     Ok(out)
+}
+
+fn parse_hex_chunk_len(raw: &[u8]) -> Result<Option<usize>, FetchError> {
+    let mut s = 0usize;
+    let mut e = raw.len();
+    while s < e && raw[s].is_ascii_whitespace() {
+        s += 1;
+    }
+    while e > s && raw[e - 1].is_ascii_whitespace() {
+        e -= 1;
+    }
+    if s == e {
+        return Ok(None);
+    }
+    let line = &raw[s..e];
+    let hex_end = line.iter().position(|&b| b == b';').unwrap_or(line.len());
+    let mut he = hex_end;
+    while he > 0 && line[he - 1].is_ascii_whitespace() {
+        he -= 1;
+    }
+    let hex = &line[..he];
+    let bad = || {
+        let hs = String::from_utf8_lossy(hex);
+        let mut msg = String::with_capacity(15 + hs.len());
+        msg.push_str("bad chunk len: ");
+        msg.push_str(&hs);
+        FetchError::ProtocolError(msg)
+    };
+    if hex.is_empty() {
+        return Err(bad());
+    }
+    let mut val = 0usize;
+    for &b in hex {
+        let digit = match b {
+            b'0'..=b'9' => (b - b'0') as usize,
+            b'a'..=b'f' => (b - b'a' + 10) as usize,
+            b'A'..=b'F' => (b - b'A' + 10) as usize,
+            _ => return Err(bad()),
+        };
+        val = val
+            .checked_mul(16)
+            .and_then(|v| v.checked_add(digit))
+            .ok_or_else(bad)?;
+    }
+    Ok(Some(val))
 }
 
 /// Read an EOF-delimited HTTP/1.0 or Connection: close body, tolerating TLS peers that
@@ -1338,38 +1418,30 @@ fn read_chunked_body<R: BufRead>(
     let mut line_buf = Vec::with_capacity(64);
     let mut clean_end = false;
     loop {
-        let size_line = match read_line_lossy_capped(reader, &mut line_buf, MAX_HEADER_LINE_BYTES) {
-            Ok(Some(l)) => l,
-            Ok(None) => {
-                return Err(FetchError::ProtocolError(
-                    "chunked body truncated: unexpected eof before terminating chunk".into(),
-                ));
-            }
-            Err(e) => return Err(e),
-        };
-        let trimmed = size_line.trim();
-        if trimmed.is_empty() {
-            continue;
+        if !read_line_bytes_capped(reader, &mut line_buf, MAX_HEADER_LINE_BYTES)? {
+            return Err(FetchError::ProtocolError(
+                "chunked body truncated: unexpected eof before terminating chunk".into(),
+            ));
         }
-        let hex = trimmed.split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(hex, 16)
-            .map_err(|_| {
-                let mut msg = String::with_capacity(15 + hex.len());
-                msg.push_str("bad chunk len: ");
-                msg.push_str(hex);
-                FetchError::ProtocolError(msg)
-            })?;
+        let Some(chunk_len) = parse_hex_chunk_len(&line_buf)? else {
+            continue;
+        };
         if chunk_len == 0 {
             // Drain optional trailer headers and final CRLF so keep-alive connections stay aligned.
             for _ in 0..=MAX_TRAILER_LINES {
-                match read_line_lossy_capped(reader, &mut line_buf, MAX_HEADER_LINE_BYTES) {
-                    Ok(Some(tl)) => {
-                        if tl.trim_end_matches(&['\r', '\n'][..]).is_empty() {
+                match read_line_bytes_capped(reader, &mut line_buf, MAX_HEADER_LINE_BYTES) {
+                    Ok(true) => {
+                        let mut end = line_buf.len();
+                        while end > 0 && (line_buf[end - 1] == b'\r' || line_buf[end - 1] == b'\n')
+                        {
+                            end -= 1;
+                        }
+                        if end == 0 {
                             clean_end = true;
                             break;
                         }
                     }
-                    Ok(None) | Err(_) => {
+                    Ok(false) | Err(_) => {
                         break;
                     }
                 }
@@ -1379,17 +1451,12 @@ fn read_chunked_body<R: BufRead>(
         if out.len().saturating_add(chunk_len) > max_body_bytes {
             return Err(FetchError::BodyTooLarge);
         }
-        let chunk = read_exact_incremental(reader, chunk_len)?;
-        out.extend_from_slice(&chunk);
+        read_exact_incremental_into(reader, &mut out, chunk_len)?;
         // Consume the trailing CRLF (or bare LF) after the chunk payload.
-        match read_line_lossy_capped(reader, &mut line_buf, 64) {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(FetchError::ProtocolError(
-                    "chunked body truncated: unexpected eof after chunk payload".into(),
-                ));
-            }
-            Err(e) => return Err(e),
+        if !read_line_bytes_capped(reader, &mut line_buf, 64)? {
+            return Err(FetchError::ProtocolError(
+                "chunked body truncated: unexpected eof after chunk payload".into(),
+            ));
         }
     }
     Ok((out, clean_end))
