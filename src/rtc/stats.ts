@@ -403,18 +403,16 @@ export class TransportStats {
 		if (known && known.type !== 'prflx') return;
 		const own = fields.rest[fields.rest.indexOf('ufrag') + 1];
 		const candidate: Candidate = known ?? ({ remote: true } as Candidate);
-		Object.assign(candidate, {
-			id: candidateId(),
-			type: fields.type,
-			address: fields.address.endsWith('.local') ? '' : fields.address,
-			port: Number(fields.port),
-			priority: Number(fields.priority),
-			foundation: fields.foundation,
-			protocol: lowerProtocol(fields.protocol),
-			usernameFragment:
-				fields.rest.includes('ufrag') && own !== undefined ? own : ufrag,
-			line: remoteLine(fields, ufrag),
-		});
+		candidate.id = candidateId();
+		candidate.type = fields.type;
+		candidate.address = fields.address.endsWith('.local') ? '' : fields.address;
+		candidate.port = Number(fields.port);
+		candidate.priority = Number(fields.priority);
+		candidate.foundation = fields.foundation;
+		candidate.protocol = lowerProtocol(fields.protocol);
+		candidate.usernameFragment =
+			fields.rest.includes('ufrag') && own !== undefined ? own : ufrag;
+		candidate.line = remoteLine(fields, ufrag);
 		if (known) return;
 		this.#remotes.push(candidate);
 		this.#remoteAt.set(at, candidate);

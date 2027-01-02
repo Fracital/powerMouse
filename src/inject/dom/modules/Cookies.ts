@@ -190,14 +190,13 @@ export class CookiesModule extends Module<DocumentClient> {
 		this.jarCookies()
 			.then((known) => {
 				// a write since may be missing: the next read asks again
-				if (seq === this.#seq)
-					Object.assign(view, {
-						known,
-						fresh: true,
-						version,
-						turn,
-						cached: undefined,
-					});
+				if (seq === this.#seq) {
+					view.known = known;
+					view.fresh = true;
+					view.version = version;
+					view.turn = turn;
+					view.cached = undefined;
+				}
 			})
 			.catch(() => {})
 			.finally(() => (this.#refreshing = false));

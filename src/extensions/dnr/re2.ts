@@ -1566,17 +1566,24 @@ class Compiler {
 		if (!b.b) return a;
 		const id = this.alloc(1);
 		if (id < 0) return noFrag;
-		Object.assign(this.inst[id], { op: IAlt, out: a.b, out1: b.b });
+		const inst = this.inst[id];
+		inst.op = IAlt;
+		inst.out = a.b;
+		inst.out1 = b.b;
 		const [h, t] = this.append(a.h, a.t, b.h, b.t);
 		return { b: id, h, t, nl: a.nl || b.nl };
 	}
 	loop(a: Frag, ng: boolean): [number, number] {
 		const id = this.alloc(1);
 		if (id < 0) return [-1, 0];
-		Object.assign(
-			this.inst[id],
-			ng ? { out: 0, out1: a.b } : { out: a.b, out1: 0 },
-		);
+		const inst = this.inst[id];
+		if (ng) {
+			inst.out = 0;
+			inst.out1 = a.b;
+		} else {
+			inst.out = a.b;
+			inst.out1 = 0;
+		}
 		return [id, ng ? id << 1 : (id << 1) | 1];
 	}
 	plus(a: Frag, ng: boolean): Frag {
@@ -1600,7 +1607,15 @@ class Compiler {
 		return { b: id, h, t, nl: true };
 	}
 	byteRange(lo: number, hi: number, fold: boolean) {
-		return this.one(IByte, (ip) => Object.assign(ip, { lo, hi, fold }), false);
+		return this.one(
+			IByte,
+			(ip) => {
+				ip.lo = lo;
+				ip.hi = hi;
+				ip.fold = fold;
+			},
+			false,
+		);
 	}
 	nop() {
 		return this.one(INop, () => {}, true);
@@ -1612,8 +1627,13 @@ class Compiler {
 		if (!a.b) return noFrag;
 		const id = this.alloc(2);
 		if (id < 0) return noFrag;
-		Object.assign(this.inst[id], { op: ICap, arg: 2 * n, out: a.b });
-		Object.assign(this.inst[id + 1], { op: ICap, arg: 2 * n + 1 });
+		const open = this.inst[id];
+		open.op = ICap;
+		open.arg = 2 * n;
+		open.out = a.b;
+		const close = this.inst[id + 1];
+		close.op = ICap;
+		close.arg = 2 * n + 1;
 		this.patch(a.h, id + 1);
 		const pl = (id + 1) << 1;
 		return { b: id, h: pl, t: pl, nl: a.nl };
@@ -1623,7 +1643,7 @@ class Compiler {
 		if (lo > hi || lo > 255) return;
 		const f = this.byteRange(lo, Math.min(hi, 255), fold);
 		const [h, t] = this.append(this.range.h, this.range.t, f.h, f.t);
-		this.range = { ...this.range, h, t };
+		this.range = { b: this.range.b, h, t, nl: this.range.nl };
 		if (this.failed) return;
 		if (!this.range.b) {
 			this.range.b = f.b;
@@ -1634,7 +1654,10 @@ class Compiler {
 			this.range.b = 0;
 			return;
 		}
-		Object.assign(this.inst[alt], { op: IAlt, out: this.range.b, out1: f.b });
+		const altInst = this.inst[alt];
+		altInst.op = IAlt;
+		altInst.out = this.range.b;
+		altInst.out1 = f.b;
 		this.range.b = alt;
 	}
 	walk(re: Re): Frag {
