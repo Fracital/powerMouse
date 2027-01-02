@@ -1401,7 +1401,12 @@ impl Conn {
 				}
 				self.result(&[]);
 			}
-			op => return Err(format!("unknown op {op}")),
+			op => {
+				let mut msg = String::with_capacity(11 + op.len());
+				msg.push_str("unknown op ");
+				msg.push_str(op);
+				return Err(msg);
+			}
 		}
 		Ok(())
 	}

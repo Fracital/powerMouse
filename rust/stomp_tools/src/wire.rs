@@ -537,7 +537,14 @@ impl<'a> Reader<'a> {
 					.ok_or_else(|| string_ref_oob_err(idx))
 			}
 			TAG_STRING => self.read_string_body(),
-			other => Err(format!("expected string tag, got 0x{other:02x}")),
+			other => {
+				const HEX: &[u8; 16] = b"0123456789abcdef";
+				let mut msg = String::with_capacity(31);
+				msg.push_str("expected string tag, got 0x");
+				msg.push(HEX[(other >> 4) as usize] as char);
+				msg.push(HEX[(other & 0x0f) as usize] as char);
+				Err(msg)
+			}
 		}
 	}
 
@@ -547,7 +554,7 @@ impl<'a> Reader<'a> {
 
 	fn read_value_depth(&mut self, depth: u32) -> Result<WireValue, String> {
 		if depth >= MAX_WIRE_DEPTH {
-			return Err(format!("wire nesting depth exceeds limit {MAX_WIRE_DEPTH}"));
+			return Err("wire nesting depth exceeds limit 64".to_owned());
 		}
 		let tag = self.read_u8()?;
 		match tag {
@@ -703,7 +710,13 @@ pub fn encode_wire_message(
 		}
 	};
 	let raw_len = u32::try_from(raw_body.len())
-		.map_err(|_| format!("wire payload too large: {} bytes", raw_body.len()))?;
+		.map_err(|_| {
+			let mut msg = String::with_capacity(50);
+			msg.push_str("wire payload too large: ");
+			push_usize_dec(&mut msg, raw_body.len());
+			msg.push_str(" bytes");
+			msg
+		})?;
 
 	let mut flags: u8 = 0;
 	let compressed_body: Vec<u8>;
@@ -735,7 +748,11 @@ pub fn encode_wire_message(
 
 pub fn decode_wire_message(buf: &[u8]) -> Result<WireMessage, String> {
 	if buf.len() < WIRE_HEADER_BYTES {
-		return Err(format!("wire frame too short: {} bytes", buf.len()));
+		let mut msg = String::with_capacity(48);
+		msg.push_str("wire frame too short: ");
+		push_usize_dec(&mut msg, buf.len());
+		msg.push_str(" bytes");
+		return Err(msg);
 	}
 	if buf[0] != WIRE_MAGIC_0 || buf[1] != WIRE_MAGIC_1 || buf[2] != WIRE_VERSION {
 		return Err(format!(
@@ -864,7 +881,25 @@ pub fn ws_parse_frame(buf: &[u8]) -> Result<Option<(WsFrame, usize)>, String> {
 		arr.copy_from_slice(&buf[2..10]);
 		let len64 = u64::from_be_bytes(arr);
 		plen = usize::try_from(len64)
-			.map_err(|_| format!("websocket frame length overflow: {len64}"))?;
+			.map_err(|_| {
+				let mut msg = String::with_capacity(53);
+				msg.push_str("websocket frame length overflow: ");
+				let mut buf = [0u8; 20];
+				let mut i = buf.len();
+				let mut n = len64;
+				if n == 0 {
+					i -= 1;
+					buf[i] = b'0';
+				} else {
+					while n > 0 {
+						i -= 1;
+						buf[i] = b'0' + (n % 10) as u8;
+						n /= 10;
+					}
+				}
+				msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+				msg
+			})?;
 		off = 10;
 	}
 
@@ -919,7 +954,13 @@ pub fn inflate_zlib(data: &[u8]) -> Result<Vec<u8>, String> {
 	let limit = (MAX_WIRE_DECOMPRESSED_BYTES as u64) + 1;
 	dec.take(limit)
 		.read_to_end(&mut out)
-		.map_err(|e| format!("zlib inflate failed: {e}"))?;
+		.map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(21 + es.len());
+			msg.push_str("zlib inflate failed: ");
+			msg.push_str(&es);
+			msg
+		})?;
 	if out.len() > MAX_WIRE_DECOMPRESSED_BYTES {
 		return Err(format!(
 			"zlib output exceeds limit: > {MAX_WIRE_DECOMPRESSED_BYTES} bytes"
@@ -966,14 +1007,32 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
 	let filter_byte = [0u8];
 	for y in 0..(height as usize) {
 		enc.write_all(&filter_byte)
-			.map_err(|e| format!("png deflate write failed: {e}"))?;
+			.map_err(|e| {
+				let es = e.to_string();
+				let mut msg = String::with_capacity(26 + es.len());
+				msg.push_str("png deflate write failed: ");
+				msg.push_str(&es);
+				msg
+			})?;
 		let start = y * row_bytes;
 		enc.write_all(&rgba[start..start + row_bytes])
-			.map_err(|e| format!("png deflate write failed: {e}"))?;
+			.map_err(|e| {
+				let es = e.to_string();
+				let mut msg = String::with_capacity(26 + es.len());
+				msg.push_str("png deflate write failed: ");
+				msg.push_str(&es);
+				msg
+			})?;
 	}
 	let idat = enc
 		.finish()
-		.map_err(|e| format!("png deflate finish failed: {e}"))?;
+		.map_err(|e| {
+			let es = e.to_string();
+			let mut msg = String::with_capacity(27 + es.len());
+			msg.push_str("png deflate finish failed: ");
+			msg.push_str(&es);
+			msg
+		})?;
 
 	let mut ihdr = [0u8; 13];
 	ihdr[0..4].copy_from_slice(&width.to_be_bytes());

@@ -1525,7 +1525,10 @@ fn dial_upstream_ws(
         })
         .collect();
     if allowed.is_empty() {
-        return Err(format!("ws egress blocked for {host}"));
+        let mut msg = String::with_capacity(22 + host.len());
+        msg.push_str("ws egress blocked for ");
+        msg.push_str(host);
+        return Err(msg);
     }
     allowed.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
 
@@ -1540,7 +1543,15 @@ fn dial_upstream_ws(
             Err(e) => last_err = Some(e.to_string()),
         }
     }
-    let tcp = tcp.ok_or_else(|| last_err.unwrap_or_else(|| format!("ws connect {host} failed")))?;
+    let tcp = tcp.ok_or_else(|| {
+        last_err.unwrap_or_else(|| {
+            let mut msg = String::with_capacity(18 + host.len());
+            msg.push_str("ws connect ");
+            msg.push_str(host);
+            msg.push_str(" failed");
+            msg
+        })
+    })?;
     let _ = tcp.set_read_timeout(Some(timeout));
     let _ = tcp.set_write_timeout(Some(timeout));
     let _ = tcp.set_nodelay(true);
@@ -1587,7 +1598,12 @@ fn dial_upstream_ws(
 
     if is_tls {
         let server_name = ServerName::try_from(host.to_owned())
-            .map_err(|_| format!("invalid TLS SNI {host}"))?;
+            .map_err(|_| {
+                let mut msg = String::with_capacity(16 + host.len());
+                msg.push_str("invalid TLS SNI ");
+                msg.push_str(host);
+                msg
+            })?;
         let mut conn = ClientConnection::new(shared_tls_config(), server_name)
             .map_err(|e| format!("ws tls init: {e}"))?;
         let mut tcp = tcp;
@@ -1654,7 +1670,23 @@ fn read_ws_upgrade_response<R: Read>(
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(0);
     if status_code != 101 {
-        return Err(format!("ws upgrade rejected with HTTP {status_code}"));
+        let mut msg = String::with_capacity(35);
+        msg.push_str("ws upgrade rejected with HTTP ");
+        let mut buf = [0u8; 5];
+        let mut i = buf.len();
+        let mut v = status_code;
+        if v == 0 {
+            i -= 1;
+            buf[i] = b'0';
+        } else {
+            while v > 0 {
+                i -= 1;
+                buf[i] = b'0' + (v % 10) as u8;
+                v /= 10;
+            }
+        }
+        msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+        return Err(msg);
     }
 
     let mut accept_ok = false;

@@ -965,23 +965,45 @@ export class VaultClient {
 
 	searchCiphers(query: string, type?: CipherType): VaultCipher[] {
 		const q = query.trim().toLowerCase();
+		if (!q) {
+			return type === undefined
+				? this.getCiphers()
+				: this.getCiphers().filter((c) => c.type === type);
+		}
+		let asciiRe: RegExp | null = null;
+		let isAscii = true;
+		for (let i = 0; i < q.length; i++) {
+			if (q.charCodeAt(i) > 127) {
+				isAscii = false;
+				break;
+			}
+		}
+		if (isAscii) {
+			asciiRe = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+		}
+		const matchField = (s: string): boolean =>
+			asciiRe !== null ? asciiRe.test(s) : s.toLowerCase().includes(q);
 		return this.getCiphers().filter((c) => {
 			if (type !== undefined && c.type !== type) return false;
-			if (!q) return true;
-			if (c.name.toLowerCase().includes(q)) return true;
-			if (c.notes?.toLowerCase().includes(q)) return true;
-			if (c.login?.username?.toLowerCase().includes(q)) return true;
-			if (c.login?.uris?.some((u) => u.uri.toLowerCase().includes(q))) {
-				return true;
-			}
-			if (
-				c.login?.fido2Credentials?.some(
-					(pk) =>
-						pk.rpId.toLowerCase().includes(q) ||
-						(pk.userName ?? '').toLowerCase().includes(q),
-				)
-			) {
-				return true;
+			if (matchField(c.name)) return true;
+			if (c.notes && matchField(c.notes)) return true;
+			const login = c.login;
+			if (login) {
+				if (login.username && matchField(login.username)) return true;
+				const uris = login.uris;
+				if (uris) {
+					for (let i = 0; i < uris.length; i++) {
+						if (matchField(uris[i].uri)) return true;
+					}
+				}
+				const creds = login.fido2Credentials;
+				if (creds) {
+					for (let i = 0; i < creds.length; i++) {
+						const pk = creds[i];
+						if (matchField(pk.rpId)) return true;
+						if (pk.userName && matchField(pk.userName)) return true;
+					}
+				}
 			}
 			return false;
 		});

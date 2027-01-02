@@ -738,6 +738,7 @@ const WARM_ATTR_TYPE_RE =
 	/(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const WARM_ATTR_SRC_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const WARM_ATTR_REL_RE = /(?:^|\s)rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const STYLESHEET_RE = /stylesheet/i;
 const WARM_ATTR_HREF_RE =
 	/(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const WARM_ATTR_DATA_SRC_RE =
@@ -2343,7 +2344,7 @@ class DirectLoaderImpl implements DirectLoader {
 						case 'shortcut icon':
 							break;
 						default:
-							isSheet = rawRel.toLowerCase().includes('stylesheet');
+							isSheet = rawRel.length >= 10 && STYLESHEET_RE.test(rawRel);
 							break;
 					}
 					if (isSheet) {

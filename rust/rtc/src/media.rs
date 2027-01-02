@@ -212,18 +212,52 @@ struct Entry<'a> {
 	fmtp: &'a str,
 }
 
+fn bad_codec_err(entry: &str) -> String {
+	let mut msg = String::with_capacity(10 + entry.len());
+	msg.push_str("bad codec ");
+	msg.push_str(entry);
+	msg
+}
+
+fn bad_extension_err(entry: &str) -> String {
+	let mut msg = String::with_capacity(14 + entry.len());
+	msg.push_str("bad extension ");
+	msg.push_str(entry);
+	msg
+}
+
+fn bad_clock_err(pt: u8) -> String {
+	let mut msg = String::with_capacity(17);
+	msg.push_str("bad clock for ");
+	let mut buf = [0u8; 3];
+	let mut i = buf.len();
+	let mut v = pt;
+	if v == 0 {
+		i -= 1;
+		buf[i] = b'0';
+	} else {
+		while v > 0 {
+			i -= 1;
+			buf[i] = b'0' + (v % 10);
+			v /= 10;
+		}
+	}
+	msg.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+	msg
+}
+
 fn entries(list: &str) -> Result<Vec<Entry<'_>>, String> {
 	let mut out = Vec::new();
 	for entry in list.split('|').filter(|e| !e.is_empty()) {
 		let mut parts = entry.splitn(5, ',');
 		let mut next = || parts.next().unwrap_or("");
-		let pt = next().parse::<u8>().map_err(|_| format!("bad codec {entry}"))?;
+		let pt = next().parse::<u8>().map_err(|_| bad_codec_err(entry))?;
 		let name = next();
-		let clock = next().parse::<u32>().map_err(|_| format!("bad codec {entry}"))?;
+		let clock = next().parse::<u32>().map_err(|_| bad_codec_err(entry))?;
 		let channels = next().parse::<u8>().ok();
 		let fmtp = next();
 		if pt > 127 || name.is_empty() {
-			return Err(format!("bad codec {entry}"));
+			return Err(bad_codec_err(entry));
 		}
 		out.push(Entry {
 			pt,
@@ -283,7 +317,7 @@ pub fn codecs(config: &mut CodecConfig, list: &str) -> Result<(), String> {
 			_ => {
 				// G.722 is 16 kHz audio whose RTP clock says 8000
 				let clock = if codec == Codec::G722 { 16000 } else { entry.clock };
-				let clock = Frequency::new(clock).ok_or_else(|| format!("bad clock for {pt}"))?;
+				let clock = Frequency::new(clock).ok_or_else(|| bad_clock_err(pt))?;
 				let channels = if codec.is_video() || codec.is_tele() {
 					None
 				} else {
@@ -399,8 +433,8 @@ pub fn extensions(list: &str) -> Result<ExtensionMap, String> {
 	];
 	let mut map = ExtensionMap::empty();
 	for entry in list.split('|').filter(|e| !e.is_empty()) {
-		let (id, uri) = entry.split_once(':').ok_or_else(|| format!("bad extension {entry}"))?;
-		let id: u8 = id.parse().map_err(|_| format!("bad extension {entry}"))?;
+		let (id, uri) = entry.split_once(':').ok_or_else(|| bad_extension_err(entry))?;
+		let id: u8 = id.parse().map_err(|_| bad_extension_err(entry))?;
 		if let Some(extension) = known.iter().find(|e| e.as_uri() == uri) {
 			map.set(id, extension.clone());
 		} else if uri == dd::URI {
