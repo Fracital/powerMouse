@@ -14525,10 +14525,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				}
 				Ok(())
 			}
-			_ => Err(format!(
-				"JsToWasm: unsupported statement node at offset {}",
-				stmt.span().start
-			)),
+			_ => {
+				let mut msg = String::with_capacity(56);
+				msg.push_str("JsToWasm: unsupported statement node at offset ");
+				push_u32(&mut msg, stmt.span().start);
+				Err(msg)
+			}
 		}
 	}
 
@@ -16322,10 +16324,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 				Ok(last_repr)
 			}
 			Expression::CallExpression(call) => self.emit_call_repr(call, ctx),
-			_ => Err(format!(
-				"JsToWasm: unsupported expression node at offset {}",
-				expr.span().start
-			)),
+			_ => {
+				let mut msg = String::with_capacity(56);
+				msg.push_str("JsToWasm: unsupported expression node at offset ");
+				push_u32(&mut msg, expr.span().start);
+				Err(msg)
+			}
 		}
 	}
 
@@ -17383,10 +17387,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 			AssignmentOperator::ShiftRightZeroFill => BinaryOperator::ShiftRightZeroFill,
 			AssignmentOperator::Exponential => BinaryOperator::Exponential,
 			other => {
-				return Err(format!(
-					"JsToWasm: unsupported assignment operator \"{}\"",
-					other.as_str()
-				));
+				let op = other.as_str();
+				let mut msg = String::with_capacity(44 + op.len());
+				msg.push_str("JsToWasm: unsupported assignment operator \"");
+				msg.push_str(op);
+				msg.push('"');
+				return Err(msg);
 			}
 		};
 		self.emit_binary_op(bin, ctx)

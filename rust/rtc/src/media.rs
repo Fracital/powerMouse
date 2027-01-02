@@ -364,6 +364,23 @@ pub(crate) fn push_u32(out: &mut String, mut n: u32) {
 
 /// A negotiated payload in the words of the codec list, with its `rtx` and
 /// `red` entries after it
+pub(crate) fn codec_name(codec: Codec) -> &'static str {
+	match codec {
+		Codec::Opus => "opus",
+		Codec::PCMU => "PCMU",
+		Codec::PCMA => "PCMA",
+		Codec::G722 => "G722",
+		Codec::CN => "CN",
+		Codec::Tele => "telephone-event",
+		Codec::Vp8 => "VP8",
+		Codec::Vp9 => "VP9",
+		Codec::H264 => "H264",
+		Codec::Av1 => "AV1",
+		Codec::H265 => "H265",
+		_ => "unknown",
+	}
+}
+
 pub fn payload_entry(params: &PayloadParams, out: &mut String) {
 	let spec = params.spec();
 	let mut push = |pt: u8, name: &str, clock: u32, channels: Option<u8>, fmtp: &str| {
@@ -388,7 +405,7 @@ pub fn payload_entry(params: &PayloadParams, out: &mut String) {
 	let clock = spec.clock_rate.get();
 	push(
 		pt,
-		&spec.codec.to_string(),
+		codec_name(spec.codec),
 		clock,
 		spec.channels,
 		&spec.format.to_string(),

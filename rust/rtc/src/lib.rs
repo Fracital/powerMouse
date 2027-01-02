@@ -401,13 +401,28 @@ impl Conn {
 		}
 	}
 
-	/// `send` and `recv`: the simulcast layers each way, by rid
+	fn fmt_usize(mut n: usize, buf: &mut [u8; 20]) -> &str {
+	if n == 0 {
+		buf[19] = b'0';
+		return "0";
+	}
+	let mut pos = 20usize;
+	while n > 0 {
+		pos -= 1;
+		buf[pos] = b'0' + (n % 10) as u8;
+		n /= 10;
+	}
+	// SAFETY: buf[pos..20] contains only ASCII digits.
+	unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) }
+}
+
+/// `send` and `recv`: the simulcast layers each way, by rid
 	fn announce_one(&mut self, index: usize, send: &str, recv: &str) {
 		let slot = &self.medias[index];
 		let (Some(mid), false) = (slot.mid, slot.announced) else {
 			return;
 		};
-		let Some(direction) = self.rtc.media(mid).map(|m| m.direction().to_string()) else {
+		let Some(direction) = self.rtc.media(mid).map(|m| media::direction_str(m.direction())) else {
 			return;
 		};
 		let kind = slot.kind;
@@ -417,14 +432,15 @@ impl Conn {
 		if kind == MediaKind::Audio {
 			self.rtc.direct_api().set_red_send(mid, false);
 		}
-		let index = index.to_string();
+		let mut idx_buf = [0u8; 20];
+		let idx_str = fmt_usize(index, &mut idx_buf);
 		let mid = mid.to_string();
 		let mut pairs = vec![
 			("ev", "media"),
-			("index", index.as_str()),
+			("index", idx_str),
 			("mid", mid.as_str()),
 			("kind", media::kind_name(kind)),
-			("dir", direction.as_str()),
+			("dir", direction),
 		];
 		if !send.is_empty() {
 			pairs.push(("send_rids", send));
@@ -457,7 +473,7 @@ impl Conn {
 	/// `index:mid` of every media section that has a mid, for the host's
 	/// transceivers
 	fn mids(&self) -> String {
-		let mut out = String::new();
+		let mut out = String::with_capacity(self.medias.len() * 8);
 		for (index, slot) in self.medias.iter().enumerate() {
 			let Some(mid) = slot.mid else {
 				continue;
@@ -607,11 +623,13 @@ impl Conn {
 				}
 				None => amount,
 			};
-			let name = index.to_string();
 			if amount != self.buffered[index] {
 				self.buffered[index] = amount;
-				let amount = amount.to_string();
-				self.event(&[("ev", "buffered"), ("index", &name), ("amount", &amount)]);
+				let mut idx_buf = [0u8; 20];
+				let mut amt_buf = [0u8; 20];
+				let name = fmt_usize(index, &mut idx_buf);
+				let amt = fmt_usize(amount, &mut amt_buf);
+				self.event(&[("ev", "buffered"), ("index", name), ("amount", amt)]);
 			}
 			// low is said of what the page sent: the stack's own event counts
 			// the stand-in bytes too

@@ -13,7 +13,7 @@ use oxc::ast_visit::{Visit, walk};
 use oxc::parser::{ParseOptions, Parser};
 use oxc::span::{GetSpan, SourceType, Span};
 
-use crate::json::{json_string, push_json_str};
+use crate::json::push_json_str;
 
 const STOMP_REGISTER_FN_KEY: &str = "__vdom_register_fn__";
 const STOMP_MAKE_CLOSURE_KEY: &str = "__vdom_make_closure__";
@@ -962,18 +962,37 @@ impl<'s> LiftCtx<'s> {
 									body_active_lifted,
 								)
 								.unwrap_or_else(|| id.name.as_str().to_owned());
-							param_init_stmts.push(format!(
-								"{lhs} = {synth} === void 0 ? ({rhs}) : {synth};"
-							));
+							let mut stmt = String::with_capacity(
+								lhs.len() + synth.len() * 2 + rhs.len() + 20,
+							);
+							stmt.push_str(&lhs);
+							stmt.push_str(" = ");
+							stmt.push_str(&synth);
+							stmt.push_str(" === void 0 ? (");
+							stmt.push_str(&rhs);
+							stmt.push_str(") : ");
+							stmt.push_str(&synth);
+							stmt.push(';');
+							param_init_stmts.push(stmt);
 						} else {
 							let lhs = self.emit_lifted_pattern(
 								&p.pattern,
 								fn_scope,
 								body_active_lifted,
 							);
-							param_init_stmts.push(format!(
-								"({lhs} = {synth} === void 0 ? ({rhs}) : {synth});"
-							));
+							let mut stmt = String::with_capacity(
+								lhs.len() + synth.len() * 2 + rhs.len() + 22,
+							);
+							stmt.push('(');
+							stmt.push_str(&lhs);
+							stmt.push_str(" = ");
+							stmt.push_str(&synth);
+							stmt.push_str(" === void 0 ? (");
+							stmt.push_str(&rhs);
+							stmt.push_str(") : ");
+							stmt.push_str(&synth);
+							stmt.push_str(");");
+							param_init_stmts.push(stmt);
 						}
 					} else if let BindingPattern::AssignmentPattern(ap) = &p.pattern {
 						let rhs = self.rewrite_expr_slice(
@@ -989,18 +1008,37 @@ impl<'s> LiftCtx<'s> {
 									body_active_lifted,
 								)
 								.unwrap_or_else(|| id.name.as_str().to_owned());
-							param_init_stmts.push(format!(
-								"{lhs} = {synth} === void 0 ? ({rhs}) : {synth};"
-							));
+							let mut stmt = String::with_capacity(
+								lhs.len() + synth.len() * 2 + rhs.len() + 20,
+							);
+							stmt.push_str(&lhs);
+							stmt.push_str(" = ");
+							stmt.push_str(&synth);
+							stmt.push_str(" === void 0 ? (");
+							stmt.push_str(&rhs);
+							stmt.push_str(") : ");
+							stmt.push_str(&synth);
+							stmt.push(';');
+							param_init_stmts.push(stmt);
 						} else {
 							let lhs = self.emit_lifted_pattern(
 								&ap.left,
 								fn_scope,
 								body_active_lifted,
 							);
-							param_init_stmts.push(format!(
-								"({lhs} = {synth} === void 0 ? ({rhs}) : {synth});"
-							));
+							let mut stmt = String::with_capacity(
+								lhs.len() + synth.len() * 2 + rhs.len() + 22,
+							);
+							stmt.push('(');
+							stmt.push_str(&lhs);
+							stmt.push_str(" = ");
+							stmt.push_str(&synth);
+							stmt.push_str(" === void 0 ? (");
+							stmt.push_str(&rhs);
+							stmt.push_str(") : ");
+							stmt.push_str(&synth);
+							stmt.push_str(");");
+							param_init_stmts.push(stmt);
 						}
 					} else {
 						let lhs = self.emit_lifted_pattern(
@@ -1164,22 +1202,41 @@ impl<'s> LiftCtx<'s> {
 		}
 		factory_code.push_str(") ");
 		factory_code.push_str(&body_code);
-		self.registered_factories.push(format!(
-			"{STOMP_REGISTER_FN_KEY}({}, {}, {});",
-			json_string(&fn_id),
-			factory_code,
-			json_string(&factory_code)
-		));
+		let mut reg = String::with_capacity(
+			STOMP_REGISTER_FN_KEY.len() + fn_id.len() + factory_code.len() * 2 + 16,
+		);
+		reg.push_str(STOMP_REGISTER_FN_KEY);
+		reg.push('(');
+		push_json_str(&mut reg, &fn_id);
+		reg.push_str(", ");
+		reg.push_str(&factory_code);
+		reg.push_str(", ");
+		push_json_str(&mut reg, &factory_code);
+		reg.push_str(");");
+		self.registered_factories.push(reg);
 
 		let scope_arg = outer_param_scope
 			.map(|idx| self.scopes[idx].var_name.as_str())
 			.unwrap_or("null");
 		let this_arg = if is_arrow { "this" } else { "undefined" };
-		let closure_expr = format!(
-			"{STOMP_MAKE_CLOSURE_KEY}({}, {scope_arg}, {this_arg}, {})",
-			json_string(&fn_id),
-			json_string(fn_name)
+		let mut closure_expr = String::with_capacity(
+			STOMP_MAKE_CLOSURE_KEY.len()
+				+ fn_id.len()
+				+ scope_arg.len()
+				+ this_arg.len()
+				+ fn_name.len()
+				+ 16,
 		);
+		closure_expr.push_str(STOMP_MAKE_CLOSURE_KEY);
+		closure_expr.push('(');
+		push_json_str(&mut closure_expr, &fn_id);
+		closure_expr.push_str(", ");
+		closure_expr.push_str(scope_arg);
+		closure_expr.push_str(", ");
+		closure_expr.push_str(this_arg);
+		closure_expr.push_str(", ");
+		push_json_str(&mut closure_expr, fn_name);
+		closure_expr.push(')');
 		(fn_id, closure_expr)
 	}
 
@@ -1494,9 +1551,17 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 								}
 							}
 							if exprs.is_empty() {
-								format!(
-									"let {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }}"
-								)
+								let mut s = String::with_capacity(
+									24 + f_var.len() + STOMP_SCOPE_TAG_KEY.len() + parent_expr.len(),
+								);
+								s.push_str("let ");
+								s.push_str(&f_var);
+								s.push_str(" = { ");
+								s.push_str(STOMP_SCOPE_TAG_KEY);
+								s.push_str(": 1, $parent: ");
+								s.push_str(&parent_expr);
+								s.push_str(" }");
+								s
 							} else {
 								let extra: usize =
 									exprs.iter().map(|e| e.len() + 2).sum();
@@ -1510,7 +1575,7 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 								s.push_str(": 1, $parent: ");
 								s.push_str(&parent_expr);
 								s.push_str(" }, __for_init_");
-								s.push_str(&f_scope.to_string());
+								push_usize_dec(&mut s, f_scope);
 								s.push_str(" = (");
 								for (i, e) in exprs.iter().enumerate() {
 									if i > 0 {
@@ -1522,9 +1587,17 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 								s
 							}
 						} else {
-							format!(
-								"let {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }}"
-							)
+							let mut s = String::with_capacity(
+								24 + f_var.len() + STOMP_SCOPE_TAG_KEY.len() + parent_expr.len(),
+							);
+							s.push_str("let ");
+							s.push_str(&f_var);
+							s.push_str(" = { ");
+							s.push_str(STOMP_SCOPE_TAG_KEY);
+							s.push_str(": 1, $parent: ");
+							s.push_str(&parent_expr);
+							s.push_str(" }");
+							s
 						};
 						let test_text = for_stmt
 							.test
@@ -1536,9 +1609,17 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 							.unwrap_or_default();
 						let bindings = &self.ctx.scopes[f_scope].ordered_bindings;
 						let clone_expr = if bindings.is_empty() {
-							format!(
-								"({f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }})"
-							)
+							let mut s = String::with_capacity(
+								22 + f_var.len() + STOMP_SCOPE_TAG_KEY.len() + parent_expr.len(),
+							);
+							s.push('(');
+							s.push_str(&f_var);
+							s.push_str(" = { ");
+							s.push_str(STOMP_SCOPE_TAG_KEY);
+							s.push_str(": 1, $parent: ");
+							s.push_str(&parent_expr);
+							s.push_str(" })");
+							s
 						} else {
 							let extra: usize =
 								bindings.iter().map(|b| b.len() * 2 + f_var.len() + 5).sum();
