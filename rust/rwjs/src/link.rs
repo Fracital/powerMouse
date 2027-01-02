@@ -582,6 +582,13 @@ fn walk_member<'a>(allocator: &'a Allocator, text: &'a str, count: usize) -> Opt
 fn quote(text: &str) -> String {
 	let mut out = String::with_capacity(text.len() + 2);
 	out.push('"');
+	push_quoted(&mut out, text);
+	out.push('"');
+	out
+}
+
+#[optimize(size)]
+fn push_quoted(out: &mut String, text: &str) {
 	for c in text.chars() {
 		match c {
 			'"' => out.push_str("\\\""),
@@ -600,8 +607,6 @@ fn quote(text: &str) -> String {
 			c => out.push(c),
 		}
 	}
-	out.push('"');
-	out
 }
 
 /// `from "specifier" attributes`
@@ -820,15 +825,41 @@ impl Head<'_, '_> {
 #[optimize(size)]
 fn import(source: &Source, imported: &Imported, local: &str) -> String {
 	match imported {
-		Imported::Name(imported) => format!("import {{ {} as {local} }} {};\n", quote(imported), from(source)),
-		Imported::Namespace => format!("import * as {local} {};\n", from(source)),
+		Imported::Name(imported) => {
+			let f = from(source);
+			let mut out = String::with_capacity(20 + imported.len() + local.len() + f.len());
+			out.push_str("import { \"");
+			push_quoted(&mut out, imported);
+			out.push_str("\" as ");
+			out.push_str(local);
+			out.push_str(" } ");
+			out.push_str(&f);
+			out.push_str(";\n");
+			out
+		}
+		Imported::Namespace => {
+			let f = from(source);
+			let mut out = String::with_capacity(16 + local.len() + f.len());
+			out.push_str("import * as ");
+			out.push_str(local);
+			out.push(' ');
+			out.push_str(&f);
+			out.push_str(";\n");
+			out
+		}
 	}
 }
 
 /// `Object.defineProperty(name, "name", ...)`: the `name` a function had
 #[optimize(size)]
 fn fix(name: &str, was: &str) -> String {
-	format!("Object.defineProperty({name}, \"name\", {{ value: {} }});", quote(was))
+	let mut out = String::with_capacity(48 + name.len() + was.len());
+	out.push_str("Object.defineProperty(");
+	out.push_str(name);
+	out.push_str(", \"name\", { value: \"");
+	push_quoted(&mut out, was);
+	out.push_str("\" });");
+	out
 }
 
 /// The cycle `input` merged (see the module's comment), or None

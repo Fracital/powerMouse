@@ -488,7 +488,10 @@ impl ScoperState {
                                     && v[self.prefix.len() + 1..] == *name
                             });
                             if !already_mapped {
-                                let mapped = format!("{}-{}", self.prefix, name);
+                                let mut mapped = String::with_capacity(self.prefix.len() + 1 + name.len());
+                                mapped.push_str(&self.prefix);
+                                mapped.push('-');
+                                mapped.push_str(name);
                                 self.keyframes.insert(name.to_string(), mapped.clone());
                                 self.new_keyframes.push((name.to_string(), mapped));
                             }
@@ -509,7 +512,10 @@ impl ScoperState {
                                         });
                                         if !already_mapped {
                                             let key_owned = key.into_owned();
-                                            let mapped = format!("{}-{}", self.prefix, family);
+                                            let mut mapped = String::with_capacity(self.prefix.len() + 1 + family.len());
+                                            mapped.push_str(&self.prefix);
+                                            mapped.push('-');
+                                            mapped.push_str(family);
                                             self.fonts.insert(key_owned.clone(), mapped.clone());
                                             self.new_fonts.push((key_owned, mapped));
                                         }
@@ -592,9 +598,15 @@ impl ScoperState {
                 if let Some(fs) = raw_fs {
                     if let Some(resolved_rem) = resolve_root_font_size_for_rem(fs) {
                         if d.important {
-                            root_rem_decl = format!("--vdom-rem: {} !important;", resolved_rem);
+                            root_rem_decl.reserve(24 + resolved_rem.len());
+                            root_rem_decl.push_str("--vdom-rem: ");
+                            root_rem_decl.push_str(&resolved_rem);
+                            root_rem_decl.push_str(" !important;");
                         } else {
-                            root_rem_decl = format!("--vdom-rem: {};", resolved_rem);
+                            root_rem_decl.reserve(13 + resolved_rem.len());
+                            root_rem_decl.push_str("--vdom-rem: ");
+                            root_rem_decl.push_str(&resolved_rem);
+                            root_rem_decl.push(';');
                         }
                     }
                 }

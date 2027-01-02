@@ -29,7 +29,7 @@ use crate::shape::{
 	is_literal, iterates, post_message, pure, pure_arguments, refers_to, spreads_plain,
 	spec_text, unparen,
 };
-use crate::source::{Utf16Offsets, function_mark, quote, quote_wrapped, source_key};
+use crate::source::{Utf16Offsets, function_mark, push_quoted, quote, quote_wrapped, source_key};
 use std::fmt::Write as _;
 
 /// What a node's place says about it, handed from the parent to the next
@@ -754,7 +754,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		if self.options.config.passes.cjs && name == "require" && self.require_shadowed == 0 {
 			self.paren(id.span, cx);
 			let api = self.api();
-			self.replace(id.span.start, id.span.end, format!("{api}.require"));
+			let mut out = String::with_capacity(api.len() + 8);
+			out.push_str(api);
+			out.push_str(".require");
+			self.replace(id.span.start, id.span.end, out);
 			return;
 		}
 		if !self.options.config.passes.globals {
@@ -764,13 +767,22 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			self.paren(id.span, cx);
 			let head = self.head(id.span.start, "get");
 			if self.options.config.passes.safe_globals {
-				self.replace(
-					id.span.start,
-					id.span.end,
-					format!("{head}typeof {name} < \"u\" ? {name} : void 0, {})", quote(name)),
-				);
+				let mut out = String::with_capacity(head.len() + name.len() * 3 + 32);
+				out.push_str(&head);
+				out.push_str("typeof ");
+				out.push_str(name);
+				out.push_str(" < \"u\" ? ");
+				out.push_str(name);
+				out.push_str(" : void 0, \"");
+				push_quoted(&mut out, name);
+				out.push_str("\")");
+				self.replace(id.span.start, id.span.end, out);
 			} else {
-				self.wrap(id.span, head, format!(", {})", quote(name)));
+				let mut tail = String::with_capacity(name.len() + 5);
+				tail.push_str(", \"");
+				push_quoted(&mut tail, name);
+				tail.push_str("\")");
+				self.wrap(id.span, head, tail);
 			}
 		}
 	}
@@ -929,7 +941,11 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		match key {
 			SuperKey::Named(name) => {
 				let head = self.head(span.start, "get");
-				self.wrap(span, head, format!(", {})", quote(name)));
+				let mut tail = String::with_capacity(name.len() + 5);
+				tail.push_str(", \"");
+				push_quoted(&mut tail, name);
+				tail.push_str("\")");
+				self.wrap(span, head, tail);
 			}
 			SuperKey::Computed(k) => {
 				let open = self.open_paren(span.start);
@@ -961,7 +977,16 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let head = self.head(span.start, "smethod");
 		match key {
 			SuperKey::Named(name) => {
-				self.wrap(span, format!("{head}{api}.get("), format!(", {}){after}", quote(name)));
+				let mut open = String::with_capacity(head.len() + api.len() + 5);
+				open.push_str(&head);
+				open.push_str(api);
+				open.push_str(".get(");
+				let mut tail = String::with_capacity(name.len() + after.len() + 5);
+				tail.push_str(", \"");
+				push_quoted(&mut tail, name);
+				tail.push_str("\")");
+				tail.push_str(&after);
+				self.wrap(span, open, tail);
 			}
 			SuperKey::Computed(k) => {
 				let read = self.super_computed_read();
@@ -1038,16 +1063,23 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// left as written
 	fn super_ref(&mut self, m: Mem<'_, 'a>) -> bool {
 		let key = self.super_key(m);
+		if matches!(key, SuperKey::Leave) {
+			return false;
+		}
+		self.early.super_property();
 		let span = m.span();
 		let rest = format!(", this, {}).value", self.super_arrows());
 		let head = self.head(span.start, "sref");
-		if !matches!(key, SuperKey::Leave) {
-			self.early.super_property();
-		}
 		match key {
 			SuperKey::Leave => return false,
 			SuperKey::Named(name) => {
-				self.replace(span.start, span.end, format!("{head}{}{rest}", quote(name)))
+				let mut out = String::with_capacity(head.len() + name.len() + rest.len() + 2);
+				out.push_str(&head);
+				out.push('"');
+				push_quoted(&mut out, name);
+				out.push('"');
+				out.push_str(&rest);
+				self.replace(span.start, span.end, out);
 			}
 			SuperKey::Computed(k) => {
 				self.replace(span.start, k.span().start, format!("{head}(this, "));

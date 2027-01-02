@@ -305,7 +305,7 @@ pub fn quote_wrapped(prefix: &str, text: &str, suffix: &str) -> String {
 	out
 }
 
-fn push_quoted(out: &mut String, text: &str) {
+pub(crate) fn push_quoted(out: &mut String, text: &str) {
 	// a byte at a time, the runs with nothing to escape copied whole: what
 	// is escaped is ASCII but for the two separators (E2 80 A8, E2 80 A9)
 	let bytes = text.as_bytes();
