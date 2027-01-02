@@ -350,16 +350,29 @@ pub fn viewport_class(width: u32) -> &'static str {
 }
 
 pub fn ua_class(ua: &str) -> &'static str {
-    let l = ua.to_ascii_lowercase();
-    if l.contains("firefox/") {
-        "gecko"
-    } else if l.contains("chrome/") || l.contains("chromium/") || l.contains("edg/") {
-        "chromium"
-    } else if l.contains("safari/") {
-        "webkit"
-    } else {
-        "other"
+    let mut i = 0usize;
+    let mut found = "other";
+    let ub = ua.as_bytes();
+    while let Some(rel) = ua[i..].find('/') {
+        let slash = i + rel;
+        let head = &ub[..slash];
+        if head.len() >= 7 && head[head.len() - 7..].eq_ignore_ascii_case(b"firefox") {
+            return "gecko";
+        }
+        if (head.len() >= 6 && head[head.len() - 6..].eq_ignore_ascii_case(b"chrome"))
+            || (head.len() >= 8 && head[head.len() - 8..].eq_ignore_ascii_case(b"chromium"))
+            || (head.len() >= 3 && head[head.len() - 3..].eq_ignore_ascii_case(b"edg"))
+        {
+            found = "chromium";
+        } else if found == "other"
+            && head.len() >= 6
+            && head[head.len() - 6..].eq_ignore_ascii_case(b"safari")
+        {
+            found = "webkit";
+        }
+        i = slash + 1;
     }
+    found
 }
 
 pub fn color_scheme_class(color_scheme: &str) -> &'static str {
@@ -1278,8 +1291,10 @@ fn image_data_uri(content_type: &str, bytes: &[u8]) -> Option<String> {
     let b64_len = (bytes.len() + 2) / 3 * 4;
     let mut out = String::with_capacity(5 + raw_mime.len() + 8 + b64_len);
     out.push_str("data:");
-    for c in raw_mime.chars() {
-        out.push(c.to_ascii_lowercase());
+    let mime_start = out.len();
+    out.push_str(raw_mime);
+    if raw_mime.bytes().any(|b| b.is_ascii_uppercase()) {
+        out[mime_start..].make_ascii_lowercase();
     }
     out.push_str(";base64,");
     B64.encode_string(bytes, &mut out);

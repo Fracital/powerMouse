@@ -541,23 +541,22 @@ fn node_matches_selector_list(node: &Handle, selector_list: &str) -> bool {
         }
         // Support simple `#id`, `.class`, `tag`, and compound `[attr]` / `tag.class` segments,
         // plus descendant chains `a b`.
-        let tokens: Vec<&str> = sel.split_whitespace().collect();
-        if let Some(last) = tokens.last() {
+        let mut iter = sel.split_whitespace().rev();
+        if let Some(last) = iter.next() {
             if matches_simple_compound(node, last) {
-                if tokens.len() == 1 {
+                let Some(mut need) = iter.next() else {
                     return true;
-                }
-                let mut idx = tokens.len() - 1;
+                };
                 let mut cur = parent_of(node);
-                while idx > 0 {
+                loop {
                     let Some(p) = cur else { break };
-                    if matches_simple_compound(&p, tokens[idx - 1]) {
-                        idx -= 1;
+                    if matches_simple_compound(&p, need) {
+                        match iter.next() {
+                            Some(next_need) => need = next_need,
+                            None => return true,
+                        }
                     }
                     cur = parent_of(&p);
-                }
-                if idx == 0 {
-                    return true;
                 }
             }
         }
@@ -759,16 +758,26 @@ fn install_bridge<'js>(
             let Some(scope) = s.get(scope_id) else {
                 return "[]".into();
             };
-            let want: Vec<&str> = cls_query.split_ascii_whitespace().collect();
+            let mut want_iter = cls_query.split_ascii_whitespace();
             let mut ids = Vec::new();
-            if !want.is_empty() {
+            if let Some(first) = want_iter.next() {
+                let second = want_iter.next();
                 walk(&scope, &mut |n| {
                     if Rc::ptr_eq(n, &scope) {
                         return;
                     }
                     if let Some(c) = attr_of(n, "class") {
-                        let have: HashSet<&str> = c.split_ascii_whitespace().collect();
-                        if want.iter().all(|w| have.contains(w)) {
+                        let matched = if let Some(sec) = second {
+                            c.split_ascii_whitespace().any(|t| t == first)
+                                && c.split_ascii_whitespace().any(|t| t == sec)
+                                && cls_query
+                                    .split_ascii_whitespace()
+                                    .skip(2)
+                                    .all(|w| c.split_ascii_whitespace().any(|t| t == w))
+                        } else {
+                            c.split_ascii_whitespace().any(|t| t == first)
+                        };
+                        if matched {
                             ids.push(s.intern(n));
                         }
                     }

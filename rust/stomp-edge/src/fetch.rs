@@ -342,8 +342,16 @@ fn parse_hms(s: &str) -> Option<(i64, i64, i64)> {
 
 fn parse_http_date_unix_secs(raw: &str) -> Option<i64> {
     let s = raw.trim();
-    let tokens: Vec<&str> = s.split_whitespace().collect();
-    let (day, month, year, hms) = if tokens.len() >= 5 {
+    let mut tokens = [""; 5];
+    let mut n = 0usize;
+    for tok in s.split_whitespace() {
+        tokens[n] = tok;
+        n += 1;
+        if n == 5 {
+            break;
+        }
+    }
+    let (day, month, year, hms) = if n >= 5 {
         let tok1 = tokens[1];
         if tok1.contains('-') {
             // RFC 850: Sunday, 06-Nov-94 08:49:37 GMT
@@ -546,10 +554,6 @@ impl HttpFetcher {
     }
 
     fn resolve_allowed_addrs(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchError> {
-        let host_lower = host.to_ascii_lowercase();
-        let key = (host_lower.clone(), port);
-        let now = Instant::now();
-
         if let Ok(ip) = host.parse::<IpAddr>() {
             let addr = SocketAddr::new(ip, port);
             if !self.check_egress(&addr) {
@@ -559,6 +563,9 @@ impl HttpFetcher {
             }
             return Ok(vec![addr]);
         }
+
+        let key = (host.to_ascii_lowercase(), port);
+        let now = Instant::now();
 
         {
             let mut cache = dns_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -1097,13 +1104,14 @@ fn read_http1_response_inner<R: Read>(
                         }
                     }
                     16 if k.eq_ignore_ascii_case("content-encoding") => {
-                        let lv = v.to_ascii_lowercase();
-                        if !lv.is_empty() {
-                            if content_encoding.is_empty() {
-                                content_encoding = lv;
-                            } else {
+                        if !v.is_empty() {
+                            if !content_encoding.is_empty() {
                                 content_encoding.push_str(", ");
-                                content_encoding.push_str(&lv);
+                            }
+                            let start = content_encoding.len();
+                            content_encoding.push_str(v);
+                            if v.bytes().any(|b| b.is_ascii_uppercase()) {
+                                content_encoding[start..].make_ascii_lowercase();
                             }
                         }
                     }

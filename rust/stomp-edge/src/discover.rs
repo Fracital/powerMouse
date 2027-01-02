@@ -2027,14 +2027,16 @@ pub fn discover_css_subresources(
                             if block_bytes[k..k + 4].eq_ignore_ascii_case(b"url(") {
                                 if let Some((u, next_k)) = extract_css_url_arg(block, k + 4) {
                                     if let Some(resolved) = resolve_http_url(&base, &u) {
-                                        let path = resolved
-                                            .split(['?', '#'])
-                                            .next()
-                                            .unwrap_or(&resolved)
-                                            .to_ascii_lowercase();
+                                        let end = resolved.find(['?', '#']).unwrap_or(resolved.len());
+                                        let path = resolved[..end].as_bytes();
+                                        let ends_ci = |sfx: &[u8]| {
+                                            path.len() >= sfx.len()
+                                                && path[path.len() - sfx.len()..]
+                                                    .eq_ignore_ascii_case(sfx)
+                                        };
                                         // Skip legacy IE .eot and iOS .svg font fallbacks.
-                                        if !path.ends_with(".eot") && !path.ends_with(".svg") {
-                                            if path.ends_with(".woff2") {
+                                        if !ends_ci(b".eot") && !ends_ci(b".svg") {
+                                            if ends_ci(b".woff2") {
                                                 woff2_urls.push(resolved);
                                             } else {
                                                 other_urls.push(resolved);
