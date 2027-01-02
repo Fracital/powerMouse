@@ -50824,4 +50824,50 @@ bitOps(7);
 		assert_eq!(compiled + errors, 200);
 		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
 	}
+
+	#[test]
+	fn compile_200_wave6404_cf_closure_typed_bigint_exc_destr_trunc_fuzz() {
+		let mut state: u32 = 0x6404_6404;
+		let mut next = || -> u32 {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			state
+		};
+		let mut compiled = 0usize;
+		let mut errors = 0usize;
+		for i in 0..50 {
+			let a = (next() % 227) + 1;
+			let b = (next() % 211) + 1;
+			let programs = [
+				format!("function cf6404_{i}(n) {{ let s = 0; for (let k = 0; k < n; k++) {{ if (k % 5 === 2) s += k; else continue; }} return s + {a}; }} cf6404_{i}({b});"),
+				format!("function cl6404_{i}(x = {a}) {{ let g = (y) => x * 4 + y - {b}; return g(6); }} cl6404_{i}();"),
+				format!("function tb6404_{i}() {{ let u = new Int16Array([{a}, {b}]); try {{ if ({a} > 113) throw new Error('e'); return u[0] + Number({a}n + {b}n); }} catch (e) {{ return u[1]; }} }} tb6404_{i}();"),
+				if i % 5 == 0 {
+					format!("function bad6404_{i}() {{ let {{ d4 = {a} = {{ d4: {b} /* trunc")
+				} else {
+					format!("function ds6404_{i}() {{ let {{ d4, e4 }} = {{ d4: {a}, e4: {b} }}; let [p, q] = [d4 + 1, e4 + 2]; return p + q; }} ds6404_{i}();")
+				},
+			];
+			for (idx, src) in programs.iter().enumerate() {
+				let name = format!("w6404_{i}_{idx}.js");
+				match compile_js_to_wasm(src, &name) {
+					Ok(out) => {
+						assert_eq!(
+							&out.wasm_binary[0..8],
+							&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+							"invalid wasm header for {name}"
+						);
+						assert!(out.wasm_binary.len() > 8, "empty wasm module for {name}");
+						compiled += 1;
+					}
+					Err(_) => {
+						errors += 1;
+					}
+				}
+			}
+		}
+		assert_eq!(compiled + errors, 200);
+		assert!(compiled >= 120, "expected >= 120/200 compiled, got {compiled}");
+	}
 }
