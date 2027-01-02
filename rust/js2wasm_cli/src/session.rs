@@ -1420,20 +1420,32 @@ fn prepare_source(source: &str, existing_aliases: &HashMap<String, String>) -> P
 		}
 	}
 
-	// Apply edits in reverse span order so offsets remain valid
+	// Apply edits preserving reverse-span overlap precedence in O(N + E)
 	edits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-	let mut out = source.to_owned();
 	let mut last_start = usize::MAX;
-	for (s, e, repl) in edits {
-		if e <= last_start && s <= e && e <= out.len() {
-			out.replace_range(s..e, &repl);
+	let mut kept = 0usize;
+	for i in 0..edits.len() {
+		let (s, e, _) = edits[i];
+		if e <= last_start && s <= e && e <= source.len() {
 			last_start = s;
+			edits.swap(kept, i);
+			kept += 1;
 		}
 	}
+	edits.truncate(kept);
+	let persist_len: usize = persist_stmts.iter().map(|s| 1 + s.len()).sum();
+	let mut out = String::with_capacity(source.len() + persist_len + 16);
+	let mut cursor = 0usize;
+	for (s, e, repl) in edits.into_iter().rev() {
+		out.push_str(&source[cursor..s]);
+		out.push_str(&repl);
+		cursor = e;
+	}
+	out.push_str(&source[cursor..]);
 
-	if !persist_stmts.is_empty() {
+	for stmt in &persist_stmts {
 		out.push('\n');
-		out.push_str(&persist_stmts.join("\n"));
+		out.push_str(stmt);
 	}
 
 	PreparedSource {
@@ -1455,14 +1467,26 @@ fn apply_edits_slice(
 		.map(|(s, e, r)| (*s - range_start, *e - range_start, r.as_str()))
 		.collect();
 	inner.sort_by(|a, b| b.0.cmp(&a.0));
-	let mut buf = source[range_start..range_end].to_owned();
+	let src = &source[range_start..range_end];
 	let mut last_start = usize::MAX;
-	for (s, e, r) in inner {
-		if e <= last_start && s <= e && e <= buf.len() {
-			buf.replace_range(s..e, r);
+	let mut kept = 0usize;
+	for i in 0..inner.len() {
+		let (s, e, _) = inner[i];
+		if e <= last_start && s <= e && e <= src.len() {
 			last_start = s;
+			inner[kept] = inner[i];
+			kept += 1;
 		}
 	}
+	inner.truncate(kept);
+	let mut buf = String::with_capacity(src.len() + 16);
+	let mut cursor = 0usize;
+	for (s, e, r) in inner.into_iter().rev() {
+		buf.push_str(&src[cursor..s]);
+		buf.push_str(r);
+		cursor = e;
+	}
+	buf.push_str(&src[cursor..]);
 	buf
 }
 

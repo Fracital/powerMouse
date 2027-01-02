@@ -1416,10 +1416,28 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 									"let {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }}"
 								)
 							} else {
-								format!(
-									"let {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }}, __for_init_{f_scope} = ({})",
-									exprs.join(", ")
-								)
+								let extra: usize =
+									exprs.iter().map(|e| e.len() + 2).sum();
+								let mut s = String::with_capacity(
+									48 + f_var.len() + parent_expr.len() + extra,
+								);
+								s.push_str("let ");
+								s.push_str(&f_var);
+								s.push_str(" = { ");
+								s.push_str(STOMP_SCOPE_TAG_KEY);
+								s.push_str(": 1, $parent: ");
+								s.push_str(&parent_expr);
+								s.push_str(" }, __for_init_");
+								s.push_str(&f_scope.to_string());
+								s.push_str(" = (");
+								for (i, e) in exprs.iter().enumerate() {
+									if i > 0 {
+										s.push_str(", ");
+									}
+									s.push_str(e);
+								}
+								s.push(')');
+								s
 							}
 						} else {
 							format!(
@@ -1434,20 +1452,33 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 									.rewrite_expr_slice(t, f_scope, Some(f_scope))
 							})
 							.unwrap_or_default();
-						let clone_props: Vec<String> = self.ctx.scopes[f_scope]
-							.ordered_bindings
-							.iter()
-							.map(|b| format!("{b}: {f_var}.{b}"))
-							.collect();
-						let clone_expr = if clone_props.is_empty() {
+						let bindings = &self.ctx.scopes[f_scope].ordered_bindings;
+						let clone_expr = if bindings.is_empty() {
 							format!(
 								"({f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }})"
 							)
 						} else {
-							format!(
-								"({f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}, {} }})",
-								clone_props.join(", ")
-							)
+							let extra: usize =
+								bindings.iter().map(|b| b.len() * 2 + f_var.len() + 5).sum();
+							let mut s = String::with_capacity(
+								36 + f_var.len() + parent_expr.len() + extra,
+							);
+							s.push('(');
+							s.push_str(&f_var);
+							s.push_str(" = { ");
+							s.push_str(STOMP_SCOPE_TAG_KEY);
+							s.push_str(": 1, $parent: ");
+							s.push_str(&parent_expr);
+							for b in bindings {
+								s.push_str(", ");
+								s.push_str(b);
+								s.push_str(": ");
+								s.push_str(&f_var);
+								s.push('.');
+								s.push_str(b);
+							}
+							s.push_str(" })");
+							s
 						};
 						let update_text = if let Some(upd) = &for_stmt.update {
 							let upd_text = self.ctx.rewrite_expr_slice(
@@ -1522,44 +1553,63 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						&& let ForStatementLeft::VariableDeclaration(decl) = &for_in.left
 						&& let Some(d0) = decl.declarations.first()
 					{
-						let iter_var = format!("__it_{f_scope}");
-						let f_var = self.ctx.scopes[f_scope].var_name.clone();
-						let parent_expr = self
-							.active_lifted
-							.map(|i| self.ctx.scopes[i].var_name.as_str())
-							.unwrap_or("null")
-							.to_owned();
 						let right_text = self.ctx.rewrite_expr_slice(
 							&for_in.right,
 							self.lexical_scope,
 							self.active_lifted,
 						);
-						let init_stmt = if let BindingPattern::BindingIdentifier(id) = &d0.id {
-							let bname = id.name.as_str();
-							format!(
-								"const {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}, {bname}: {iter_var} }};"
-							)
-						} else {
-							let lhs = self.ctx.emit_lifted_pattern(
-								&d0.id,
-								f_scope,
-								Some(f_scope),
-							);
-							format!(
-								"const {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n({lhs} = {iter_var});"
-							)
-						};
 						let body_text = self.ctx.rewrite_stmt_slice(
 							&for_in.body,
 							f_scope,
 							Some(f_scope),
 						);
+						let lhs = if let BindingPattern::BindingIdentifier(_) = &d0.id {
+							None
+						} else {
+							Some(self.ctx.emit_lifted_pattern(
+								&d0.id,
+								f_scope,
+								Some(f_scope),
+							))
+						};
+						let f_var = self.ctx.scopes[f_scope].var_name.as_str();
+						let parent_expr = self
+							.active_lifted
+							.map(|i| self.ctx.scopes[i].var_name.as_str())
+							.unwrap_or("null");
+						let mut text = String::with_capacity(
+							96 + f_var.len() + parent_expr.len() + right_text.len() + body_text.len(),
+						);
+						let it_str = f_scope.to_string();
+						text.push_str("for (const __it_");
+						text.push_str(&it_str);
+						text.push_str(" in ");
+						text.push_str(&right_text);
+						text.push_str(") {\nconst ");
+						text.push_str(f_var);
+						text.push_str(" = { ");
+						text.push_str(STOMP_SCOPE_TAG_KEY);
+						text.push_str(": 1, $parent: ");
+						text.push_str(parent_expr);
+						if let BindingPattern::BindingIdentifier(id) = &d0.id {
+							text.push_str(", ");
+							text.push_str(id.name.as_str());
+							text.push_str(": __it_");
+							text.push_str(&it_str);
+							text.push_str(" };\n");
+						} else if let Some(lhs) = lhs {
+							text.push_str(" };\n(");
+							text.push_str(&lhs);
+							text.push_str(" = __it_");
+							text.push_str(&it_str);
+							text.push_str(");\n");
+						}
+						text.push_str(&body_text);
+						text.push_str("\n}");
 						self.patches.push(Patch {
 							start: for_in.span.start as usize,
 							end: for_in.span.end as usize,
-							text: format!(
-								"for (const {iter_var} in {right_text}) {{\n{init_stmt}\n{body_text}\n}}"
-							),
+							text,
 						});
 						return;
 					}
@@ -1598,45 +1648,67 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 						&& let ForStatementLeft::VariableDeclaration(decl) = &for_of.left
 						&& let Some(d0) = decl.declarations.first()
 					{
-						let iter_var = format!("__it_{f_scope}");
-						let f_var = self.ctx.scopes[f_scope].var_name.clone();
-						let parent_expr = self
-							.active_lifted
-							.map(|i| self.ctx.scopes[i].var_name.as_str())
-							.unwrap_or("null")
-							.to_owned();
 						let right_text = self.ctx.rewrite_expr_slice(
 							&for_of.right,
 							self.lexical_scope,
 							self.active_lifted,
 						);
-						let init_stmt = if let BindingPattern::BindingIdentifier(id) = &d0.id {
-							let bname = id.name.as_str();
-							format!(
-								"const {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}, {bname}: {iter_var} }};"
-							)
-						} else {
-							let lhs = self.ctx.emit_lifted_pattern(
-								&d0.id,
-								f_scope,
-								Some(f_scope),
-							);
-							format!(
-								"const {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n({lhs} = {iter_var});"
-							)
-						};
 						let body_text = self.ctx.rewrite_stmt_slice(
 							&for_of.body,
 							f_scope,
 							Some(f_scope),
 						);
-						let await_kw = if for_of.r#await { "await " } else { "" };
+						let lhs = if let BindingPattern::BindingIdentifier(_) = &d0.id {
+							None
+						} else {
+							Some(self.ctx.emit_lifted_pattern(
+								&d0.id,
+								f_scope,
+								Some(f_scope),
+							))
+						};
+						let f_var = self.ctx.scopes[f_scope].var_name.as_str();
+						let parent_expr = self
+							.active_lifted
+							.map(|i| self.ctx.scopes[i].var_name.as_str())
+							.unwrap_or("null");
+						let mut text = String::with_capacity(
+							104 + f_var.len() + parent_expr.len() + right_text.len() + body_text.len(),
+						);
+						let it_str = f_scope.to_string();
+						text.push_str("for ");
+						if for_of.r#await {
+							text.push_str("await ");
+						}
+						text.push_str("(const __it_");
+						text.push_str(&it_str);
+						text.push_str(" of ");
+						text.push_str(&right_text);
+						text.push_str(") {\nconst ");
+						text.push_str(f_var);
+						text.push_str(" = { ");
+						text.push_str(STOMP_SCOPE_TAG_KEY);
+						text.push_str(": 1, $parent: ");
+						text.push_str(parent_expr);
+						if let BindingPattern::BindingIdentifier(id) = &d0.id {
+							text.push_str(", ");
+							text.push_str(id.name.as_str());
+							text.push_str(": __it_");
+							text.push_str(&it_str);
+							text.push_str(" };\n");
+						} else if let Some(lhs) = lhs {
+							text.push_str(" };\n(");
+							text.push_str(&lhs);
+							text.push_str(" = __it_");
+							text.push_str(&it_str);
+							text.push_str(");\n");
+						}
+						text.push_str(&body_text);
+						text.push_str("\n}");
 						self.patches.push(Patch {
 							start: for_of.span.start as usize,
 							end: for_of.span.end as usize,
-							text: format!(
-								"for {await_kw}(const {iter_var} of {right_text}) {{\n{init_stmt}\n{body_text}\n}}"
-							),
+							text,
 						});
 						return;
 					}
@@ -1880,10 +1952,14 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					self.ctx
 						.resolve_lifted_ref(name, self.lexical_scope, self.active_lifted)
 				{
+					let mut text = String::with_capacity(name.len() + 2 + ref_expr.len());
+					text.push_str(name);
+					text.push_str(": ");
+					text.push_str(&ref_expr);
 					self.patches.push(Patch {
 						start: prop.span.start as usize,
 						end: prop.span.end as usize,
-						text: format!("{name}: {ref_expr}"),
+						text,
 					});
 				}
 			}
@@ -1895,25 +1971,32 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 			let (_, closure_expr) =
 				self.ctx
 					.lift_function_node(func, self.lexical_scope, self.active_lifted);
-			let key_text = if prop.computed {
-				if let Some(expr) = prop.key.as_expression() {
-					format!(
-						"[{}]",
-						self.ctx
-							.rewrite_expr_slice(expr, self.lexical_scope, self.active_lifted)
-					)
+			let mut text = if prop.computed {
+				let inner = if let Some(expr) = prop.key.as_expression() {
+					self.ctx
+						.rewrite_expr_slice(expr, self.lexical_scope, self.active_lifted)
 				} else {
 					let s = prop.key.span();
-					format!("[{}]", &self.ctx.source[s.start as usize..s.end as usize])
-				}
+					self.ctx.source[s.start as usize..s.end as usize].to_owned()
+				};
+				let mut s = String::with_capacity(inner.len() + 4 + closure_expr.len());
+				s.push('[');
+				s.push_str(&inner);
+				s.push_str("]: ");
+				s
 			} else {
 				let s = prop.key.span();
-				self.ctx.source[s.start as usize..s.end as usize].to_owned()
+				let key_src = &self.ctx.source[s.start as usize..s.end as usize];
+				let mut buf = String::with_capacity(key_src.len() + 2 + closure_expr.len());
+				buf.push_str(key_src);
+				buf.push_str(": ");
+				buf
 			};
+			text.push_str(&closure_expr);
 			self.patches.push(Patch {
 				start: prop.span.start as usize,
 				end: prop.span.end as usize,
-				text: format!("{key_text}: {closure_expr}"),
+				text,
 			});
 			return;
 		}
@@ -1933,16 +2016,27 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 				let init_text =
 					self.ctx
 						.rewrite_expr_slice(init, self.lexical_scope, self.active_lifted);
+				let mut text =
+					String::with_capacity(name.len() + ref_expr.len() + init_text.len() + 5);
+				text.push_str(name);
+				text.push_str(": ");
+				text.push_str(&ref_expr);
+				text.push_str(" = ");
+				text.push_str(&init_text);
 				self.patches.push(Patch {
 					start: prop.span.start as usize,
 					end: prop.span.end as usize,
-					text: format!("{name}: {ref_expr} = {init_text}"),
+					text,
 				});
 			} else {
+				let mut text = String::with_capacity(name.len() + 2 + ref_expr.len());
+				text.push_str(name);
+				text.push_str(": ");
+				text.push_str(&ref_expr);
 				self.patches.push(Patch {
 					start: prop.span.start as usize,
 					end: prop.span.end as usize,
-					text: format!("{name}: {ref_expr}"),
+					text,
 				});
 			}
 			return;
@@ -2071,20 +2165,44 @@ pub fn lift_scopes_for_suspend(source: &str, script_id: &str) -> LiftResult {
 	}
 
 	let transformed_body = apply_patches(source, 0, source.len(), &root_patches);
-	let mut header_parts: Vec<String> = Vec::new();
-	if !ctx.registered_factories.is_empty() {
-		header_parts.push(ctx.registered_factories.join("\n"));
+	let factories_len: usize = ctx.registered_factories.iter().map(|s| s.len() + 1).sum();
+	let hoisted_len: usize = root_hoisted_decls.iter().map(|s| s.len() + 1).sum();
+	let root_len = if root_lifted {
+		32 + root_var.len() + STOMP_SCOPE_TAG_KEY.len()
+	} else {
+		0
+	};
+	let mut final_code = String::with_capacity(
+		factories_len + root_len + hoisted_len + 1 + transformed_body.len(),
+	);
+	let mut wrote_header = false;
+	for f in &ctx.registered_factories {
+		if wrote_header {
+			final_code.push('\n');
+		}
+		final_code.push_str(f);
+		wrote_header = true;
 	}
 	if root_lifted {
-		header_parts.push(format!(
-			"const {root_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: null }};"
-		));
+		if wrote_header {
+			final_code.push('\n');
+		}
+		final_code.push_str("const ");
+		final_code.push_str(&root_var);
+		final_code.push_str(" = { ");
+		final_code.push_str(STOMP_SCOPE_TAG_KEY);
+		final_code.push_str(": 1, $parent: null };");
+		wrote_header = true;
 	}
-	if !root_hoisted_decls.is_empty() {
-		header_parts.push(root_hoisted_decls.join("\n"));
+	for d in &root_hoisted_decls {
+		if wrote_header {
+			final_code.push('\n');
+		}
+		final_code.push_str(d);
+		wrote_header = true;
 	}
-
-	let final_code = format!("{}\n{}", header_parts.join("\n"), transformed_body);
+	final_code.push('\n');
+	final_code.push_str(&transformed_body);
 	LiftResult {
 		code: final_code,
 		lifted: true,

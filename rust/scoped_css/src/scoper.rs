@@ -156,48 +156,59 @@ fn ascii_lower_cow(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn prune_legacy_font_face_src(raw_value: &str) -> Option<String> {
-    let parts: Vec<&str> = split_top_level_by_comma(raw_value)
-        .into_iter()
-        .map(trim_css)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.is_empty() {
-        return None;
+    let mut modern: Vec<(&str, bool)> = Vec::with_capacity(4);
+    let mut has_woff2 = false;
+    for raw_part in split_top_level_by_comma(raw_value) {
+        let part = trim_css(raw_part);
+        if part.is_empty() {
+            continue;
+        }
+        if has_format_arg(part, &["embedded-opentype", "svg"])
+            || has_url_ext(part, &[".eot", ".svg"])
+        {
+            continue;
+        }
+        let woff2 = has_format_arg(part, &["woff2"]) || has_url_ext(part, &[".woff2"]);
+        if woff2 {
+            has_woff2 = true;
+        }
+        modern.push((part, woff2));
     }
-    let modern: Vec<&str> = parts
-        .into_iter()
-        .filter(|part| {
-            !has_format_arg(part, &["embedded-opentype", "svg"])
-                && !has_url_ext(part, &[".eot", ".svg"])
-        })
-        .collect();
     if modern.is_empty() {
         return None;
     }
-    let is_woff2 =
-        |part: &&str| -> bool { has_format_arg(part, &["woff2"]) || has_url_ext(part, &[".woff2"]) };
-    if modern.iter().any(is_woff2) {
-        let kept: Vec<&str> = modern
-            .into_iter()
-            .filter(|part| {
-                (part.len() >= 6 && {
-                    let b = part.as_bytes();
-                    (b[0] | 32) == b'l'
-                        && (b[1] | 32) == b'o'
-                        && (b[2] | 32) == b'c'
-                        && (b[3] | 32) == b'a'
-                        && (b[4] | 32) == b'l'
-                        && b[5] == b'('
-                })
-                    || is_woff2(part)
-            })
-            .collect();
-        if kept.is_empty() {
-            return None;
+    let mut out = String::with_capacity(raw_value.len());
+    if has_woff2 {
+        for (part, woff2) in modern {
+            let is_local = part.len() >= 6 && {
+                let b = part.as_bytes();
+                (b[0] | 32) == b'l'
+                    && (b[1] | 32) == b'o'
+                    && (b[2] | 32) == b'c'
+                    && (b[3] | 32) == b'a'
+                    && (b[4] | 32) == b'l'
+                    && b[5] == b'('
+            };
+            if is_local || woff2 {
+                if !out.is_empty() {
+                    out.push_str(", ");
+                }
+                out.push_str(part);
+            }
         }
-        return Some(kept.join(", "));
+    } else {
+        for (part, _) in modern {
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(part);
+        }
     }
-    Some(modern.join(", "))
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 pub struct ScopeConfig {

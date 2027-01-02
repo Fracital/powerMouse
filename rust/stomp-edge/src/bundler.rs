@@ -109,9 +109,27 @@ impl BundlerConfig {
 }
 
 fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let pos = json.find(&needle)?;
-    let rest = &json[pos + needle.len()..];
+    let jb = json.as_bytes();
+    let kb = key.as_bytes();
+    let need = kb.len() + 2;
+    let mut start = 0usize;
+    let pos = loop {
+        if start + need > jb.len() {
+            return None;
+        }
+        let rel = json[start..].find(key)?;
+        let idx = start + rel;
+        if idx > 0
+            && jb[idx - 1] == b'"'
+            && idx + kb.len() < jb.len()
+            && jb[idx + kb.len()] == b'"'
+        {
+            break idx - 1;
+        }
+        let step = json[idx..].chars().next().map_or(1, char::len_utf8);
+        start = idx + step;
+    };
+    let rest = &json[pos + need..];
     let colon = rest.find(':')?;
     let after = rest[colon + 1..].trim_start();
     let end = after

@@ -80,32 +80,55 @@ pub fn join(parts: &[String]) -> String {
 }
 
 pub fn resolve(parts: &[String]) -> String {
-	let mut resolved = String::new();
+	let mut first = parts.len();
+	let mut count = 0usize;
+	let mut total_len = 0usize;
 	let mut resolved_abs = false;
-	for p in parts.iter().rev() {
+	for (i, p) in parts.iter().enumerate().rev() {
 		if p.is_empty() {
 			continue;
 		}
-		if resolved.is_empty() {
-			resolved = p.clone();
-		} else {
-			resolved = format!("{p}/{resolved}");
-		}
+		first = i;
+		total_len += p.len() + usize::from(count > 0);
+		count += 1;
 		if p.starts_with('/') {
 			resolved_abs = true;
 			break;
 		}
 	}
-	if !resolved_abs {
+	let resolved = if !resolved_abs {
 		let cwd = std::env::current_dir()
 			.map(|d| d.to_string_lossy().into_owned())
 			.unwrap_or_else(|_| "/".to_owned());
-		resolved = if resolved.is_empty() {
+		if count == 0 {
 			cwd
 		} else {
-			format!("{cwd}/{resolved}")
-		};
-	}
+			let mut s = String::with_capacity(cwd.len() + 1 + total_len);
+			s.push_str(&cwd);
+			for p in &parts[first..] {
+				if p.is_empty() {
+					continue;
+				}
+				s.push('/');
+				s.push_str(p);
+			}
+			s
+		}
+	} else {
+		let mut s = String::with_capacity(total_len);
+		let mut wrote = false;
+		for p in &parts[first..] {
+			if p.is_empty() {
+				continue;
+			}
+			if wrote {
+				s.push('/');
+			}
+			s.push_str(p);
+			wrote = true;
+		}
+		s
+	};
 	let norm = normalize(&resolved);
 	if norm.len() > 1 && norm.ends_with('/') {
 		norm.trim_end_matches('/').to_owned()

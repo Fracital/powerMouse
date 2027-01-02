@@ -2690,8 +2690,9 @@ pub fn capture_tier1_bundled(
 }
 
 fn find_json_field_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let needle = format!("\"{key}\"");
     let bytes = json.as_bytes();
+    let kb = key.as_bytes();
+    let need = kb.len() + 2;
     let mut i = 0usize;
     let mut depth = 0usize;
     let mut in_str = false;
@@ -2719,8 +2720,12 @@ fn find_json_field_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> 
             continue;
         }
         if b == b'"' {
-            if depth == 1 && json[i..].starts_with(&needle) {
-                let rest = &json[i + needle.len()..];
+            if depth == 1
+                && i + need <= bytes.len()
+                && &bytes[i + 1..i + 1 + kb.len()] == kb
+                && bytes[i + 1 + kb.len()] == b'"'
+            {
+                let rest = &json[i + need..];
                 let trimmed = rest.trim_start();
                 if let Some(after_colon) = trimmed.strip_prefix(':') {
                     return Some(after_colon.trim_start());

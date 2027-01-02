@@ -392,7 +392,11 @@ impl Conn {
 	/// offer it accepted, and not for the ones an answer confirmed.
 	fn announce(&mut self) {
 		for index in 0..self.medias.len() {
-			let send = self.medias[index].rids.join(",");
+			let slot = &self.medias[index];
+			if slot.mid.is_none() || slot.announced {
+				continue;
+			}
+			let send = slot.rids.join(",");
 			self.announce_one(index, &send, "");
 		}
 	}
