@@ -271,7 +271,8 @@ async function bodyText(
 		bytes = buf;
 	}
 	const type = headerOf(headers, 'content-type') ?? '';
-	const charset = CHARSET_RE.exec(type)?.[1]?.toLowerCase() ?? 'utf-8';
+	const charsetMatch = type.indexOf(';') === -1 ? null : CHARSET_RE.exec(type);
+	const charset = charsetMatch?.[1]?.toLowerCase() ?? 'utf-8';
 	let decoder: TextDecoder;
 	if (charset === 'utf-8' || charset === 'utf8') {
 		decoder = utf8();

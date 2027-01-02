@@ -2673,8 +2673,55 @@ export class VirtualCache {
 			throw new TypeError('Cache.put does not support 206 Partial Content.');
 		}
 		const vary = response.headers.get('vary');
-		if (vary && vary.split(',').some((token) => token.trim() === '*')) {
-			throw new TypeError('Cache.put does not support Vary: * responses.');
+		if (vary && vary.indexOf('*') !== -1) {
+			const len = vary.length;
+			let pos = 0;
+			while (pos < len) {
+				let star = vary.indexOf('*', pos);
+				if (star === -1) break;
+				let l = star - 1;
+				while (l >= 0) {
+					const c = vary.charCodeAt(l);
+					if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
+						l--;
+						continue;
+					}
+					if (c > 127) {
+						if (vary.split(',').some((token) => token.trim() === '*')) {
+							throw new TypeError('Cache.put does not support Vary: * responses.');
+						}
+						l = -1;
+						star = len;
+						break;
+					}
+					break;
+				}
+				if (star >= len) break;
+				if (l < 0 || vary.charCodeAt(l) === 44) {
+					let r = star + 1;
+					while (r < len) {
+						const c = vary.charCodeAt(r);
+						if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
+							r++;
+							continue;
+						}
+						if (c > 127) {
+							if (vary.split(',').some((token) => token.trim() === '*')) {
+								throw new TypeError('Cache.put does not support Vary: * responses.');
+							}
+							r = len;
+							star = len;
+							break;
+						}
+						break;
+					}
+					if (star >= len) break;
+					if (r >= len || vary.charCodeAt(r) === 44) {
+						throw new TypeError('Cache.put does not support Vary: * responses.');
+					}
+				}
+				pos = star + 1;
+			}
 		}
 		const clonedResponse = response.clone();
 		const idx = this.#entries.findIndex(

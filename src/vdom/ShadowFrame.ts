@@ -7674,9 +7674,18 @@ export class ShadowFrame {
 			});
 			return;
 		}
-		const method = (
-			typeof payload.method === 'string' ? payload.method : 'GET'
-		).toUpperCase();
+		const rawMethod =
+			typeof payload.method === 'string' ? payload.method : 'GET';
+		const method =
+			rawMethod === 'GET' ||
+			rawMethod === 'POST' ||
+			rawMethod === 'HEAD' ||
+			rawMethod === 'PUT' ||
+			rawMethod === 'DELETE' ||
+			rawMethod === 'OPTIONS' ||
+			rawMethod === 'PATCH'
+				? rawMethod
+				: rawMethod.toUpperCase();
 		const headers =
 			payload.headers && typeof payload.headers === 'object'
 				? (payload.headers as Record<string, string>)
