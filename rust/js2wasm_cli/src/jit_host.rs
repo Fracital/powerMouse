@@ -10,6 +10,23 @@ use cranelift_module::{FuncId, Linkage, Module};
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
+#[inline]
+fn push_usize_dec(out: &mut String, mut n: usize) {
+	if n == 0 {
+		out.push('0');
+		return;
+	}
+	let mut buf = [0u8; 20];
+	let mut pos = 20usize;
+	while n > 0 {
+		pos -= 1;
+		buf[pos] = b'0' + (n % 10) as u8;
+		n /= 10;
+	}
+	// SAFETY: buf[pos..20] contains only ASCII digits.
+	out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..20]) });
+}
+
 use js2wasm_runner::runtime::{
 	HostState, JsError, OFF_MEM_LEN, OFF_MEM_PAGES, OFF_MEM_PTR, OFF_TABLE_LEN, OFF_TABLE_PTR,
 	OFF_TRAPPED, VmContext, host_vdom_add_listener, host_vdom_append_child, host_vdom_create_el,
@@ -160,7 +177,9 @@ pub fn jit_execute_with_callbacks(
 			.get(type_idx as usize)
 			.ok_or_else(|| format!("func {i} bad type idx {type_idx}"))?;
 		let sig = build_signature(&jit, ft);
-		let sym = format!("wasm_fn_{i}");
+		let mut sym = String::with_capacity(16);
+		sym.push_str("wasm_fn_");
+		push_usize_dec(&mut sym, i);
 		let id = jit
 			.declare_function(&sym, Linkage::Local, &sig)
 			.map_err(|e| format!("declare {sym}: {e}"))?;

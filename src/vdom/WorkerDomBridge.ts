@@ -10001,7 +10001,7 @@ export function installWorkerDomGlobals(
 						single._checkChanges(true);
 					}
 				} else if (roSize > 1) {
-					for (const obs of Array.from(activeResizeObservers)) {
+					for (const obs of [...activeResizeObservers]) {
 						if (obs._hasZeroSizedTargets()) {
 							obs._checkChanges(true);
 						}
@@ -10019,7 +10019,7 @@ export function installWorkerDomGlobals(
 			const single = activeResizeObservers.values().next().value;
 			if (single) single._checkChanges();
 		} else if (roSize > 1) {
-			for (const obs of Array.from(activeResizeObservers)) {
+			for (const obs of [...activeResizeObservers]) {
 				obs._checkChanges();
 			}
 		}
@@ -10028,7 +10028,7 @@ export function installWorkerDomGlobals(
 			const single = activeIntersectionObservers.values().next().value;
 			if (single) single._checkChanges();
 		} else if (ioSize > 1) {
-			for (const obs of Array.from(activeIntersectionObservers)) {
+			for (const obs of [...activeIntersectionObservers]) {
 				obs._checkChanges();
 			}
 		}

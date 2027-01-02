@@ -553,7 +553,7 @@ export class FrameMessageRouter {
 		if (this.disposed) return;
 		this.disposed = true;
 		if (this.ports.size > 0) {
-			for (const peerId of Array.from(this.ports.keys())) {
+			for (const peerId of this.ports.keys()) {
 				this.detachPort(peerId);
 			}
 			this.ports.clear();

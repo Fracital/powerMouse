@@ -11361,7 +11361,7 @@ export class ViewportHost {
 
 	private cleanupAudioContexts(): void {
 		if (this.audioContexts.size > 0) {
-			for (const ctxId of Array.from(this.audioContexts.keys())) {
+			for (const ctxId of this.audioContexts.keys()) {
 				this.cleanupHostAudioContext(ctxId);
 			}
 			this.audioContexts.clear();

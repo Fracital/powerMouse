@@ -98,13 +98,14 @@ pub fn walk_heap(
 			.ok_or_else(|| format!("block {p}: size {size} overruns heap end {end}"))?;
 		let foot = rd32(mem, next - 8).ok_or_else(|| format!("block {p}: footer unreadable"))?;
 		if (foot & !BLK_FLAG_MASK) as usize != size {
-			let mut words = String::new();
+			use std::fmt::Write as _;
 			let n = ((size.saturating_sub(8)) / 4).min(12);
+			let mut words = String::with_capacity(n * 12);
 			for i in 0..n {
 				if i > 0 {
 					words.push(',');
 				}
-				words.push_str(&format!("{:#x}", rd32(mem, p + 8 + i * 4).unwrap_or(0)));
+				let _ = write!(words, "{:#x}", rd32(mem, p + 8 + i * 4).unwrap_or(0));
 			}
 			return Err(format!(
 				"block {p}: footer size {} ({foot:#x}) != header size {size} ({word:#x}) words=[{words}]",

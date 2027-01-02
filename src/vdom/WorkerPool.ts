@@ -604,7 +604,7 @@ function createInProcessPortPair(): {
 					const first = listeners.values().next().value;
 					if (first) first(event);
 				} else if (n > 1) {
-					for (const fn of Array.from(listeners)) {
+					for (const fn of [...listeners]) {
 						fn(event);
 					}
 				}
@@ -685,7 +685,7 @@ function createInProcessPortPair(): {
 					const first = listeners.values().next().value;
 					if (first) first(event);
 				} else if (n > 1) {
-					for (const fn of Array.from(listeners)) {
+					for (const fn of [...listeners]) {
 						fn(event);
 					}
 				}
@@ -773,7 +773,7 @@ function defaultWorkerFactory(siteKey: string): PoolWorkerLike {
 				const first = listeners.values().next().value;
 				if (first) first(event);
 			} else if (n > 1) {
-				for (const fn of Array.from(listeners)) {
+				for (const fn of [...listeners]) {
 					fn(event);
 				}
 			}
@@ -1686,12 +1686,12 @@ export class WorkerPool {
 		this.standbyTargetCount = 0;
 		this.unregisterOomReclaimer();
 		if (this.channels.size > 0) {
-			for (const channelId of Array.from(this.channels.keys())) {
+			for (const channelId of this.channels.keys()) {
 				this.disconnectChannel(channelId);
 			}
 		}
 		if (this.tabs.size > 0) {
-			for (const tabId of Array.from(this.tabs.keys())) {
+			for (const tabId of this.tabs.keys()) {
 				this.release(tabId);
 			}
 		}
