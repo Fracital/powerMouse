@@ -94,9 +94,11 @@ struct ScopeInfo {
 }
 
 impl ScopeInfo {
-	fn add_binding(&mut self, name: String) {
-		if self.bindings.insert(name.clone()) {
-			self.ordered_bindings.push(name);
+	fn add_binding(&mut self, name: &str) {
+		if !self.bindings.contains(name) {
+			let owned = name.to_owned();
+			self.bindings.insert(owned.clone());
+			self.ordered_bindings.push(owned);
 		}
 	}
 }
@@ -283,17 +285,17 @@ impl ScopeAnalyzer {
 		// Top-level FunctionDeclarations (cur == 0) stay bound onto globalThis
 		// so cross-script globals and suspendHeap global scanning see them.
 		if is_decl && cur != 0 && let Some(id) = &func.id {
-			self.scopes[cur].add_binding(id.name.as_str().to_owned());
+			self.scopes[cur].add_binding(id.name.as_str());
 		}
 		self.mark_ancestors_have_nested_fn(cur);
 		let fn_scope = self.make_scope(cur, true);
 		self.node_scopes.insert((span.start, span.end), fn_scope);
 		if !is_decl && let Some(id) = &func.id {
-			self.scopes[fn_scope].add_binding(id.name.as_str().to_owned());
+			self.scopes[fn_scope].add_binding(id.name.as_str());
 		}
 		let mut names = Vec::new();
 		collect_formal_params_names(&func.params, &mut names);
-		for n in names {
+		for n in &names {
 			self.scopes[fn_scope].add_binding(n);
 		}
 		let saved = self.current_scope;
@@ -313,7 +315,7 @@ impl ScopeAnalyzer {
 			.insert((arrow.span.start, arrow.span.end), fn_scope);
 		let mut names = Vec::new();
 		collect_formal_params_names(&arrow.params, &mut names);
-		for n in names {
+		for n in &names {
 			self.scopes[fn_scope].add_binding(n);
 		}
 		let saved = self.current_scope;
@@ -343,7 +345,7 @@ impl ScopeAnalyzer {
 		if let Some(param) = &catch.param {
 			let mut names = Vec::new();
 			collect_binding_pattern_names(&param.pattern, &mut names);
-			for n in names {
+			for n in &names {
 				self.scopes[catch_scope].add_binding(n);
 			}
 		}
@@ -374,7 +376,7 @@ impl<'a> Visit<'a> for ScopeAnalyzer {
 			if !is_top_var {
 				let mut names = Vec::new();
 				collect_binding_pattern_names(&d.id, &mut names);
-				for n in names {
+				for n in &names {
 					self.scopes[target_scope].add_binding(n);
 				}
 			}
@@ -396,8 +398,7 @@ impl<'a> Visit<'a> for ScopeAnalyzer {
 			}
 			Statement::ClassDeclaration(cls) => {
 				if let Some(id) = &cls.id {
-					self.scopes[self.current_scope]
-						.add_binding(id.name.as_str().to_owned());
+					self.scopes[self.current_scope].add_binding(id.name.as_str());
 				}
 				walk::walk_class(self, cls);
 			}
