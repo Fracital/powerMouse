@@ -40162,4 +40162,43 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave5727_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u64 = 0x5727_5727;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let rules = [
+            ".card{i} > .title:hover {{ color: var(--fg-{i}, #123456); padding: calc(10px + {v}px); }}",
+            "@media (min-width: {v}px) {{ .box{i} {{ background: url(\"https://example.com/a{i}.png\"); }} }}",
+            "@supports (display: grid) {{ .grid{i} {{ display: grid; gap: {v}px; }} }}",
+            "@keyframes k{i} {{ from {{ opacity: 0; }} to {{ opacity: 1; transform: translateX({v}px); }} }}",
+            ".u{i}::before {{ content: \"\\2022 {v}\"; font-weight: bold; }}",
+            ":root {{ --c-{i}: rgb({v}, 10, 20); }} .eof{i} {{ color: var(--c-{i}); }}",
+            "/* comment {i} */ .cmt{i} {{ margin: {v}px; }}",
+        ];
+        for i in 0..200usize {
+            let v = (next() % 200) as usize;
+            let r1 = rules[(next() as usize) % rules.len()]
+                .replace("{i}", &i.to_string())
+                .replace("{v}", &v.to_string());
+            let mut css = r1.clone();
+            if i % 5 == 4 && css.len() > 6 {
+                let cut = ((next() as usize) % (css.len() - 1)) + 1;
+                let mut c = cut;
+                while c > 0 && !css.is_char_boundary(c) {
+                    c -= 1;
+                }
+                css.truncate(c);
+            }
+            let out = scope_css_core(&css, default_cfg());
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") && i % 5 != 4 {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
