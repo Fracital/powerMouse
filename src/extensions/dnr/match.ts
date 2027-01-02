@@ -782,7 +782,7 @@ function matchesHeaderConditions(
 ): boolean {
 	for (let ci = 0; ci < conditions.length; ci++) {
 		const condition = conditions[ci];
-		const name = condition.header.toLowerCase();
+		const name = condition.header;
 		const nameLen = name.length;
 		const name0 = nameLen > 0 ? name.charCodeAt(0) : -1;
 		const presenceOnly = !condition.values && !condition.excludedValues;

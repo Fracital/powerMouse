@@ -742,8 +742,8 @@ function validateHeaderMatching(
 	excluded: HeaderInfo[],
 ): ParseError | null {
 	const valuesValid = (info: HeaderInfo) =>
-		(info.values || []).every(isValidHeaderValue) &&
-		(info.excludedValues || []).every(isValidHeaderValue);
+		(!info.values || info.values.every(isValidHeaderValue)) &&
+		(!info.excludedValues || info.excludedValues.every(isValidHeaderValue));
 	const names = new Set<string>();
 	for (const info of included) {
 		if (!isValidHeaderName(info.header))
@@ -783,7 +783,7 @@ function isValueWithoutHostAccess(header: string): boolean {
 
 function indexHeaderConditions(infos: HeaderInfo[]): HeaderCondition[] {
 	return infos.map((info) => {
-		const out: HeaderCondition = { header: info.header };
+		const out: HeaderCondition = { header: info.header.toLowerCase() };
 		// BuildVectorOfSharedStringsImpl stores no empty list: [] reads as absent
 		if (info.values?.length)
 			out.values = info.values.map((v) => v.toLowerCase());

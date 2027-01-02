@@ -5061,7 +5061,30 @@ export class StompController extends EventTarget {
 		let origin: RawHeaders[number] | undefined;
 		for (let i = 0; i < given.length; i++) {
 			const header = given[i];
-			const lower = header[0].toLowerCase();
+			const name = header[0];
+			const nlen = name.length;
+			let lower: string;
+			if (nlen === 6) {
+				if (name === 'origin' || name === 'Origin') lower = 'origin';
+				else if (name === 'pragma' || name === 'Pragma') lower = 'pragma';
+				else lower = name.toLowerCase();
+			} else if (nlen === 13) {
+				lower =
+					name === 'cache-control' || name === 'Cache-Control'
+						? 'cache-control'
+						: name.toLowerCase();
+			} else if (nlen === 15) {
+				lower =
+					name === 'accept-language' || name === 'Accept-Language'
+						? 'accept-language'
+						: name.toLowerCase();
+			} else if (nlen === SOCKET_PARTITION.length) {
+				lower =
+					name === SOCKET_PARTITION ? SOCKET_PARTITION : name.toLowerCase();
+			} else {
+				headers.push(header);
+				continue;
+			}
 			if (marked === undefined && lower === SOCKET_PARTITION) {
 				marked = header;
 				continue;
@@ -8399,7 +8422,6 @@ export class StompController extends EventTarget {
 				rawBytes.byteLength > 0 &&
 				rawBytes.byteLength <= 4 * 1024 * 1024
 			) {
-				const cc = String(responseHeaders['cache-control'] ?? '').toLowerCase();
 				let hasSetCookie = false;
 				for (const k in responseHeaders) {
 					if (
@@ -8410,13 +8432,42 @@ export class StompController extends EventTarget {
 						break;
 					}
 				}
-				if (
-					!hasSetCookie &&
-					!cc.includes('no-store') &&
-					!cc.includes('private') &&
-					!cc.includes('no-cache')
-				) {
-					const parsedSec = parseMaxAge(cc);
+				const rawCc = hasSetCookie
+					? ''
+					: String(responseHeaders['cache-control'] ?? '');
+				let ccBlocked = hasSetCookie;
+				let cc = '';
+				if (!ccBlocked && rawCc) {
+					switch (rawCc) {
+						case 'no-store':
+						case 'no-cache':
+						case 'private':
+						case 'no-store, no-cache':
+						case 'no-cache, no-store':
+						case 'private, no-cache':
+						case 'private, no-store':
+						case 'no-cache, no-store, must-revalidate':
+							ccBlocked = true;
+							break;
+						case 'public':
+						case 'immutable':
+						case 'must-revalidate':
+							cc = rawCc;
+							break;
+						default:
+							cc = rawCc.toLowerCase();
+							if (
+								cc.includes('no-store') ||
+								cc.includes('private') ||
+								cc.includes('no-cache')
+							) {
+								ccBlocked = true;
+							}
+							break;
+					}
+				}
+				if (!ccBlocked) {
+					const parsedSec = cc ? parseMaxAge(cc) : null;
 					if (
 						parsedSec !== null &&
 						Number.isFinite(parsedSec) &&
@@ -8551,11 +8602,36 @@ export class StompController extends EventTarget {
 		let m: RegExpExecArray | null;
 		while ((m = PRELOAD_LINK_RE.exec(htmlRes.text)) && assets.length < 24) {
 			const tag = m[0];
-			const rel = (PRELOAD_REL_RE.exec(tag)?.[1] ?? '').toLowerCase();
-			if (rel.includes('stylesheet')) {
+			const rawRel = PRELOAD_REL_RE.exec(tag)?.[1] ?? '';
+			if (rawRel.length < 7) continue;
+			let relKind = 0;
+			switch (rawRel) {
+				case 'stylesheet':
+					relKind = 1;
+					break;
+				case 'preload':
+				case 'modulepreload':
+					relKind = 2;
+					break;
+				case 'preconnect':
+				case 'dns-prefetch':
+				case 'canonical':
+				case 'alternate':
+				case 'manifest':
+				case 'apple-touch-icon':
+				case 'shortcut icon':
+					continue;
+				default: {
+					const rel = rawRel.toLowerCase();
+					if (rel.includes('stylesheet')) relKind = 1;
+					else if (rel.includes('preload')) relKind = 2;
+					break;
+				}
+			}
+			if (relKind === 1) {
 				const href = PRELOAD_HREF_RE.exec(tag)?.[1];
 				if (href) addAsset(href, 'style');
-			} else if (rel.includes('preload')) {
+			} else if (relKind === 2) {
 				const as = (PRELOAD_AS_RE.exec(tag)?.[1] ?? '').toLowerCase();
 				if (as === 'script' || as === 'style' || as === 'font') {
 					const href = PRELOAD_HREF_RE.exec(tag)?.[1];
@@ -9456,21 +9532,30 @@ export class StompController extends EventTarget {
 				const trimmed = raw.trim();
 				if (!trimmed) return trimmed;
 				if (trimmed.charCodeAt(0) === 35) return trimmed;
-				const lower = trimmed.toLowerCase();
-				const lc0 = lower.charCodeAt(0);
+				const lc0 = trimmed.charCodeAt(0) | 32;
 				if (
-					(lc0 === 100 && lower.startsWith('data:')) ||
-					(lc0 === 98 && lower.startsWith('blob:')) ||
-					(lc0 === 109 && lower.startsWith('mailto:')) ||
-					(lc0 === 116 && lower.startsWith('tel:'))
+					lc0 === 100 ||
+					lc0 === 98 ||
+					lc0 === 109 ||
+					lc0 === 116 ||
+					lc0 === 106 ||
+					lc0 === 118
 				) {
-					return trimmed;
-				}
-				if (
-					(lc0 === 106 && lower.startsWith('javascript:')) ||
-					(lc0 === 118 && lower.startsWith('vbscript:'))
-				) {
-					return '';
+					const lower = trimmed.toLowerCase();
+					if (
+						(lc0 === 100 && lower.startsWith('data:')) ||
+						(lc0 === 98 && lower.startsWith('blob:')) ||
+						(lc0 === 109 && lower.startsWith('mailto:')) ||
+						(lc0 === 116 && lower.startsWith('tel:'))
+					) {
+						return trimmed;
+					}
+					if (
+						(lc0 === 106 && lower.startsWith('javascript:')) ||
+						(lc0 === 118 && lower.startsWith('vbscript:'))
+					) {
+						return '';
+					}
 				}
 				let abs: string;
 				try {

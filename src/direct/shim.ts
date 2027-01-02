@@ -3629,19 +3629,34 @@ export function installDirectShim(
 	};
 
 	elProto.getAttributeNS = function (ns: string | null, localName: string) {
-		const lower = String(localName).toLowerCase();
+		let lower: string | null = null;
+		let strName: string | null = null;
 		if (key && (ns === null || ns === '')) {
-			if (isDataAttr(lower) && !isInternalAttr(lower)) {
-				const obf = Reflect.apply(nativeGetAttrNS, this, [
-					ns,
-					obfuscateAttrName(lower, key, ''),
-				]) as string | null;
-				if (obf !== null) return obf;
+			strName = typeof localName === 'string' ? localName : String(localName);
+			if (
+				strName.length >= 5 &&
+				(strName.charCodeAt(0) | 32) === 100 &&
+				strName.charCodeAt(4) === 45
+			) {
+				lower = strName.toLowerCase();
+				if (isDataAttr(lower) && !isInternalAttr(lower)) {
+					const obf = Reflect.apply(nativeGetAttrNS, this, [
+						ns,
+						obfuscateAttrName(lower, key, ''),
+					]) as string | null;
+					if (obf !== null) return obf;
+				}
 			}
 		}
 		const raw = Reflect.apply(nativeGetAttrNS, this, [ns, localName]) as
 			string | null;
 		if (raw === null) return null;
+		if (lower === null) {
+			if (strName === null) {
+				strName = typeof localName === 'string' ? localName : String(localName);
+			}
+			lower = strName.toLowerCase();
+		}
 		return decodeAttrValue(this, lower, raw);
 	};
 

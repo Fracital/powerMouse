@@ -113,6 +113,14 @@ export function resolveExtensionURL(url: string): string {
 	if (url.length < 51) return url;
 	const c0 = url.charCodeAt(0);
 	if (c0 !== 99 && c0 !== 67) return url;
+	if (
+		c0 === 99 &&
+		url.startsWith('chrome-extension://') &&
+		isExtIdAt(url, 19) &&
+		(url.length === 51 || url.charCodeAt(51) === 47)
+	) {
+		return extensionURL(url.slice(19, 51), url.slice(51));
+	}
 	const chrome = CHROME_URL.exec(url);
 	return chrome ? extensionURL(chrome[1].toLowerCase(), chrome[2] ?? '') : url;
 }
@@ -232,7 +240,11 @@ export function cleanPath(path: string): string {
 		const slash = base.indexOf('/', pos);
 		const segEnd = slash === -1 ? bLen : slash;
 		const segLen = segEnd - pos;
-		if (segLen === 2 && base.charCodeAt(pos) === 46 && base.charCodeAt(pos + 1) === 46) {
+		if (
+			segLen === 2 &&
+			base.charCodeAt(pos) === 46 &&
+			base.charCodeAt(pos + 1) === 46
+		) {
 			parts.pop();
 		} else if (segLen > 0 && !(segLen === 1 && base.charCodeAt(pos) === 46)) {
 			parts.push(base.slice(pos, segEnd));

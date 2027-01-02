@@ -1453,7 +1453,11 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					else if (
 						relAttr.length >= 13 &&
 						(relAttr === 'modulepreload' ||
-							hasRelToken(relAttr.toLowerCase(), 'modulepreload'))
+							(relAttr !== 'apple-touch-icon' &&
+								relAttr !== 'apple-touch-icon-precomposed' &&
+								relAttr !== 'shortcut icon' &&
+								(relAttr.length > 13 || (relAttr.charCodeAt(0) | 32) === 109) &&
+								hasRelToken(relAttr.toLowerCase(), 'modulepreload')))
 					)
 						placeLoad(
 							element,
