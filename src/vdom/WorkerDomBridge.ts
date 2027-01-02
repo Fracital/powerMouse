@@ -3011,14 +3011,26 @@ class BridgeTrustedTypePolicyFactory {
 			if (aLen !== 3 && aLen !== 4 && aLen !== 6 && aLen !== 8) {
 				return null;
 			}
-			const attr = rawAttr.toLowerCase();
+			let attr: string;
 			if (
-				attr !== 'src' &&
-				attr !== 'srcdoc' &&
-				attr !== 'data' &&
-				attr !== 'codebase'
+				rawAttr === 'src' ||
+				rawAttr === 'srcdoc' ||
+				rawAttr === 'data' ||
+				rawAttr === 'codebase'
 			) {
-				return null;
+				attr = rawAttr;
+			} else {
+				const c0 = rawAttr.charCodeAt(0) | 32;
+				if (c0 !== 115 && c0 !== 100 && c0 !== 99) return null;
+				attr = rawAttr.toLowerCase();
+				if (
+					attr !== 'src' &&
+					attr !== 'srcdoc' &&
+					attr !== 'data' &&
+					attr !== 'codebase'
+				) {
+					return null;
+				}
 			}
 			const tag = String(tagName).toLowerCase();
 			if (tag === 'script' && attr === 'src') return 'TrustedScriptURL';
@@ -9719,11 +9731,7 @@ export function installWorkerDomGlobals(
 
 		getResponseHeader(name: string): string | null {
 			const s = typeof name === 'string' ? name : String(name);
-			return (
-				this.responseHeaders.get(s) ??
-				this.responseHeaders.get(s.toLowerCase()) ??
-				null
-			);
+			return this.responseHeaders.get(s.toLowerCase()) ?? null;
 		}
 
 		getAllResponseHeaders(): string {
@@ -11974,7 +11982,9 @@ export function installWorkerDomGlobals(
 			}
 		}
 		// SVG
-		const lowerType = contentType.toLowerCase();
+		const isSvgType =
+			contentType === 'image/svg+xml' ||
+			(contentType.length >= 3 && contentType.toLowerCase().includes('svg'));
 		const maybeXmlStart =
 			len > 4 &&
 			(bytes[0] === 0x3c ||
@@ -11983,12 +11993,12 @@ export function installWorkerDomGlobals(
 				bytes[0] === 0x09 ||
 				bytes[0] === 0x0d ||
 				bytes[0] === 0xef);
-		if (lowerType.includes('svg') || maybeXmlStart) {
+		if (isSvgType || maybeXmlStart) {
 			try {
 				const text = sharedUtf8Decoder.decode(
 					bytes.subarray(0, Math.min(len, 4096)),
 				);
-				if (lowerType.includes('svg') || BRIDGE_SVG_TAG_RE.test(text)) {
+				if (isSvgType || BRIDGE_SVG_TAG_RE.test(text)) {
 					const wMatch = BRIDGE_SVG_W_ATTR_RE.exec(text);
 					const hMatch = BRIDGE_SVG_H_ATTR_RE.exec(text);
 					if (wMatch && hMatch) {
@@ -12483,11 +12493,21 @@ export function installWorkerDomGlobals(
 			): void {
 				const str = String(value);
 				VirtualElement.prototype.setAttribute.call(this, name, str);
-				const lower = String(name).toLowerCase();
-				if (lower === 'src') {
-					startImageLoad(this, str);
+				const rawName = typeof name === 'string' ? name : String(name);
+				const nlen = rawName.length;
+				if (nlen === 3) {
+					if (
+						rawName === 'src' ||
+						((rawName.charCodeAt(0) | 32) === 115 &&
+							rawName.toLowerCase() === 'src')
+					) {
+						startImageLoad(this, str);
+					}
 				} else if (
-					lower === 'srcset' &&
+					nlen === 6 &&
+					(rawName === 'srcset' ||
+						((rawName.charCodeAt(0) | 32) === 115 &&
+							rawName.toLowerCase() === 'srcset')) &&
 					!(this.getAttribute('src') ?? '').trim()
 				) {
 					const firstCandidate = firstSrcsetCandidate(str);
@@ -12506,11 +12526,25 @@ export function installWorkerDomGlobals(
 				name: string,
 			): void {
 				VirtualElement.prototype.removeAttribute.call(this, name);
-				const lower = String(name).toLowerCase();
-				if (lower !== 'src' && lower !== 'srcset') return;
+				const rawName = typeof name === 'string' ? name : String(name);
+				const nlen = rawName.length;
+				let isSrc = false;
+				let isSrcset = false;
+				if (nlen === 3) {
+					isSrc =
+						rawName === 'src' ||
+						((rawName.charCodeAt(0) | 32) === 115 &&
+							rawName.toLowerCase() === 'src');
+				} else if (nlen === 6) {
+					isSrcset =
+						rawName === 'srcset' ||
+						((rawName.charCodeAt(0) | 32) === 115 &&
+							rawName.toLowerCase() === 'srcset');
+				}
+				if (!isSrc && !isSrcset) return;
 				const remainingSrc = (this.getAttribute('src') ?? '').trim();
-				if (lower === 'srcset' && remainingSrc) return;
-				if (lower === 'src' && !remainingSrc) {
+				if (isSrcset && remainingSrc) return;
+				if (isSrc && !remainingSrc) {
 					const srcset = this.getAttribute('srcset') ?? '';
 					const firstCandidate = firstSrcsetCandidate(srcset);
 					if (firstCandidate) {
@@ -12748,8 +12782,12 @@ export function installWorkerDomGlobals(
 		}
 
 		get loading(): string {
-			const raw = (this.getAttribute('loading') ?? 'eager').toLowerCase();
-			return raw === 'lazy' ? 'lazy' : 'eager';
+			const attr = this.getAttribute('loading');
+			if (!attr || attr === 'eager') return 'eager';
+			if (attr === 'lazy') return 'lazy';
+			return attr.length === 4 && attr.toLowerCase() === 'lazy'
+				? 'lazy'
+				: 'eager';
 		}
 
 		set loading(value: string) {
