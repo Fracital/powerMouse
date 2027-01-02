@@ -987,9 +987,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				self.wrap(span, head, tail);
 			}
 			SuperKey::Computed(k) => {
-				let open = self.open_paren(span.start);
+				let mut open = self.open_paren(span.start);
 				let read = self.super_computed_read();
-				self.replace(span.start, k.span().start, format!("{open}{}", &read[1..]));
+				open.push_str(&read[1..]);
+				self.replace(span.start, k.span().start, open);
 				self.operand(k);
 				self.replace(k.span().end, span.end, ")))".into());
 			}
@@ -1008,11 +1009,12 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		self.early.super_property();
 		let span = m.span();
 		let api = self.api();
-		let after = format!(
-			", this, {}{})",
-			self.call_text(&c.callee, &c.arguments, c.optional, false),
-			if c.optional { ", true" } else { "" }
-		);
+		let call_text = self.call_text(&c.callee, &c.arguments, c.optional, false);
+		let opt_tail = if c.optional { ", true)" } else { ")" };
+		let mut after = String::with_capacity(8 + call_text.len() + opt_tail.len());
+		after.push_str(", this, ");
+		after.push_str(&call_text);
+		after.push_str(opt_tail);
 		let head = self.head(span.start, "smethod");
 		match key {
 			SuperKey::Named(name) => {
@@ -1093,7 +1095,9 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				None
 			}
 			SuperKey::Computed(k) => {
-				self.replace(span.start, k.span().start, format!("{head}(this, "));
+				let mut open = head;
+				open.push_str("(this, ");
+				self.replace(span.start, k.span().start, open);
 				self.operand(k);
 				Some(k.span().end)
 			}
@@ -1101,10 +1105,20 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		};
 		match (key_end, value) {
 			(Some(at), Some(value)) => {
-				self.replace(at, value.span().start, format!("){rest}"));
+				let mut mid = String::with_capacity(1 + rest.len());
+				mid.push(')');
+				mid.push_str(&rest);
+				self.replace(at, value.span().start, mid);
 				self.operand(value);
 			}
-			(Some(at), None) => self.replace(at, span.end, format!("){rest}undefined){end}")),
+			(Some(at), None) => {
+				let mut tail = String::with_capacity(11 + rest.len() + end.len());
+				tail.push(')');
+				tail.push_str(&rest);
+				tail.push_str("undefined)");
+				tail.push_str(end);
+				self.replace(at, span.end, tail);
+			}
 			(None, Some(value)) => self.operand(value),
 			(None, None) => {}
 		}
@@ -1135,9 +1149,14 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				self.replace(span.start, span.end, out);
 			}
 			SuperKey::Computed(k) => {
-				self.replace(span.start, k.span().start, format!("{head}(this, "));
+				let mut open = head;
+				open.push_str("(this, ");
+				self.replace(span.start, k.span().start, open);
 				self.operand(k);
-				self.replace(k.span().end, span.end, format!("){rest}"));
+				let mut tail = String::with_capacity(1 + rest.len());
+				tail.push(')');
+				tail.push_str(&rest);
+				self.replace(k.span().end, span.end, tail);
 			}
 		}
 		true
@@ -1541,7 +1560,15 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 						self.cx = Cx::default();
 						return self.under(true, |walker| walker.visit_expression(&a.right));
 					}
-					let operate = self.setter(|slot, value| format!("{slot} {operator} {value}"));
+					let operate = self.setter(|slot, value| {
+						let mut s = String::with_capacity(slot.len() + operator.len() + value.len() + 2);
+						s.push_str(slot);
+						s.push(' ');
+						s.push_str(operator);
+						s.push(' ');
+						s.push_str(value);
+						s
+					});
 					if self.super_write(a.span, m, operate, Some(&a.right), "") {
 						return;
 					}
@@ -2795,10 +2822,20 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 					// the options pick the route and the browser checks
 					// them, so the import stays the page's own, given the
 					// routed URL: the specifier first, then the options
-					Some(_) => format!(
-						"{}(s, o) => {api}.imported(import({api}.importRoute({base}, s, o), {api}.importOptions())))(",
-						self.open_paren(i.span.start)
-					),
+					Some(_) => {
+						let mut h = self.open_paren(i.span.start);
+						h.reserve(64 + api.len() * 3 + base.len());
+						h.push_str("(s, o) => ");
+						h.push_str(api);
+						h.push_str(".imported(import(");
+						h.push_str(api);
+						h.push_str(".importRoute(");
+						h.push_str(&base);
+						h.push_str(", s, o), ");
+						h.push_str(api);
+						h.push_str(".importOptions())))(");
+						h
+					}
 				};
 				self.replace(i.span.start, i.source.span().start, head);
 				let last = i.options.as_ref().unwrap_or(&i.source);

@@ -986,27 +986,29 @@ function extractCspScriptNonce(
 		)
 			continue;
 		if (!v.includes("'") || !CSP_NONCE_RE.test(v)) continue;
-		const policies = v.indexOf(',') === -1 ? [v] : v.split(',');
-		for (let p = 0; p < policies.length; p++) {
-			const policy = policies[p];
+		const vLen = v.length;
+		let pStart = 0;
+		while (pStart <= vLen) {
+			let pEnd = v.indexOf(',', pStart);
+			if (pEnd === -1) pEnd = vLen;
 			let scriptDir: string | null = null;
 			let defaultDir: string | null = null;
-			const pLen = policy.length;
-			let dStart = 0;
-			while (dStart <= pLen) {
-				let dEnd = policy.indexOf(';', dStart);
-				if (dEnd === -1) dEnd = pLen;
+			let dStart = pStart;
+			pStart = pEnd + 1;
+			while (dStart <= pEnd) {
+				let dEnd = v.indexOf(';', dStart);
+				if (dEnd === -1 || dEnd > pEnd) dEnd = pEnd;
 				let ds = dStart;
 				let de = dEnd;
 				dStart = dEnd + 1;
-				while (ds < de && policy.charCodeAt(ds) <= 32) ds++;
-				while (de > ds && policy.charCodeAt(de - 1) <= 32) de--;
+				while (ds < de && v.charCodeAt(ds) <= 32) ds++;
+				while (de > ds && v.charCodeAt(de - 1) <= 32) de--;
 				if (ds >= de) continue;
-				const c0 = policy.charCodeAt(ds) | 32;
+				const c0 = v.charCodeAt(ds) | 32;
 				if (c0 !== 115 && c0 !== 100) continue;
-				const q = policy.indexOf("'", ds);
+				const q = v.indexOf("'", ds);
 				if (q === -1 || q >= de) continue;
-				const dir = policy.slice(ds, de);
+				const dir = v.slice(ds, de);
 				const dLen = dir.length;
 				if (dLen > 16 && dir.charCodeAt(15) === 32) {
 					if (
