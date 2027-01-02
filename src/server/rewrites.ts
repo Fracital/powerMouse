@@ -6137,34 +6137,31 @@ function genericForward(
 		// sent and its site, so a chain through another origin keeps both
 		const redirectCrossOrigin =
 			redirect && crossOriginLocation(response.headers.get('location'), url);
-		if (redirect)
+		if (redirect) {
+			const hop = {} as RedirectHop;
+			if (carried !== undefined || refererSource) hop.referer = referer;
+			hop.site = site;
+			hop.user = activated;
+			// a chain only a hint named the initiator of keeps it
+			if (!known && initiator) hop.initiator = initiator.origin;
+			if (crossOrigin && (previousHop?.tainted || redirectCrossOrigin))
+				hop.tainted = true;
+			if (chainCrossed) hop.crossed = true;
+			if (unauthorized || redirectCrossOrigin) hop.unauthorized = true;
+			if (timingDenied) hop.timingDenied = true;
+			if (grant !== null && loadToken !== null)
+				hop.grant = { token: loadToken, load: grant };
+			hop.first = previousHop?.first ?? serverRequest.url;
+			// (filled below, when this hop's cookies are stored)
+			hop.jar = jarHosts;
 			rememberRedirect(
 				hopClient,
 				serverRequest.referrer,
 				responseHeaders.get('location')!,
 				serverRequest.url,
-				{
-					...(carried !== undefined || refererSource ? { referer } : {}),
-					site,
-					user: activated,
-					// a chain only a hint named the initiator of keeps it
-					...(!known && initiator ? { initiator: initiator.origin } : {}),
-					...(crossOrigin && (previousHop?.tainted || redirectCrossOrigin)
-						? { tainted: true }
-						: {}),
-					...(chainCrossed ? { crossed: true } : {}),
-					...(unauthorized || redirectCrossOrigin
-						? { unauthorized: true }
-						: {}),
-					...(timingDenied ? { timingDenied: true } : {}),
-					...(grant !== null && loadToken !== null
-						? { grant: { token: loadToken, load: grant } }
-						: {}),
-					first: previousHop?.first ?? serverRequest.url,
-					// (filled below, when this hop's cookies are stored)
-					jar: jarHosts,
-				},
+				hop,
 			);
+		}
 
 		// a navigation that began at a link route (src/visited.ts) goes on
 		// through the link route of the URL the site redirected to, in the

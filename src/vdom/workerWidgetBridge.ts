@@ -817,17 +817,20 @@ export class WidgetPostMessageRelay {
 				nestedStarts,
 			);
 			try {
-				this.sendEnvelope({
+				const env = {
 					kind: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
 					type: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
 					direction,
 					nodeId,
-					...(targetNodeId !== undefined ? { targetNodeId } : {}),
-					...(targetFrameName !== undefined ? { targetFrameName } : {}),
-					portId,
-					data: safeCloneWidgetPayload(ev?.data),
-					portIds: nestedPortIds,
-				});
+				} as {
+					-readonly [K in keyof WidgetPortMessageEnvelope]: WidgetPortMessageEnvelope[K];
+				};
+				if (targetNodeId !== undefined) env.targetNodeId = targetNodeId;
+				if (targetFrameName !== undefined) env.targetFrameName = targetFrameName;
+				env.portId = portId;
+				env.data = safeCloneWidgetPayload(ev?.data);
+				env.portIds = nestedPortIds;
+				this.sendEnvelope(env);
 			} catch (err) {
 				this.detachPortIds(nestedPortIds, false);
 				throw err;
@@ -841,18 +844,20 @@ export class WidgetPostMessageRelay {
 		// Register the bridged port before attaching the listener and calling
 		// port.start(): VirtualMessagePort.start() flushes queued messages
 		// synchronously, and onMessage drops events when portsById lacks the record.
-		const record: BridgedPortRecord = {
+		const record = {
 			portId,
 			peerKey,
 			direction,
 			nodeId,
-			...(targetNodeId !== undefined ? { targetNodeId } : {}),
-			...(targetFrameName !== undefined ? { targetFrameName } : {}),
-			port,
-			onMessage,
-			usedAddEventListener,
-			closed: false,
+		} as {
+			-readonly [K in keyof BridgedPortRecord]: BridgedPortRecord[K];
 		};
+		if (targetNodeId !== undefined) record.targetNodeId = targetNodeId;
+		if (targetFrameName !== undefined) record.targetFrameName = targetFrameName;
+		record.port = port;
+		record.onMessage = onMessage;
+		record.usedAddEventListener = usedAddEventListener;
+		record.closed = false;
 		this.portsById.set(portId, record);
 
 		if (usedAddEventListener) {

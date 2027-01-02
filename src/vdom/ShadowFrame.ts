@@ -2341,10 +2341,10 @@ export class ShadowFrame {
 		this.sendToWorker(WIRE_OP.CUSTOM, workerMsg);
 		for (const [nodeId, sendChild] of this.childSenders.entries()) {
 			const child = this.children.get(nodeId);
-			sendChild(WIRE_OP.CUSTOM, {
-				...workerMsg,
-				...(child ? { tabId: child.tabId } : {}),
-			});
+			sendChild(
+				WIRE_OP.CUSTOM,
+				child ? { ...workerMsg, tabId: child.tabId } : workerMsg,
+			);
 		}
 	}
 
