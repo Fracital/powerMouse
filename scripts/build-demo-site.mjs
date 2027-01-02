@@ -38,7 +38,12 @@ import {
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import {
+	brotliCompressSync,
+	constants as zlibConstants,
+	gunzipSync,
+	gzipSync,
+} from 'node:zlib';
 import { parse as parseScript } from 'acorn';
 import { createUserAgents } from '../demo/userAgent.js';
 import { keepNativeRealms } from './estrogen-realms.mjs';
@@ -546,6 +551,25 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 	// with O_NOFOLLOW. SW-mode Tor loads its worker and assets from /runtime-tor/.
 	const runtimeDir = join(finalOut, 'runtime');
 	if (existsSync(runtimeDir)) {
+		let sidecarCount = 0;
+		for (const entry of readdirSync(runtimeDir, { withFileTypes: true })) {
+			if (!entry.isFile() || !/\.(?:m?js)$/.test(entry.name)) continue;
+			const fullPath = join(runtimeDir, entry.name);
+			const raw = readFileSync(fullPath);
+			const br = brotliCompressSync(raw, {
+				params: {
+					[zlibConstants.BROTLI_PARAM_QUALITY]: 6,
+					[zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+				},
+			});
+			if (br.length < raw.length) writeFileSync(`${fullPath}.br`, br);
+			const gz = gzipSync(raw, { level: 9 });
+			if (gz.length < raw.length) writeFileSync(`${fullPath}.gz`, gz);
+			sidecarCount++;
+		}
+		console.log(
+			`build-demo-site: precompressed ${sidecarCount} runtime JS/MJS file(s) (.br/.gz)`,
+		);
 		cpSync(runtimeDir, join(finalOut, 'runtime-tor'), { recursive: true });
 	}
 	// Hash each transport directory so a new estrogen build never collides with
