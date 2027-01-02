@@ -470,13 +470,57 @@ export function metaPolicies(markup: string): Policy[] {
 	for (const tag of collectMetaTags(head, true)) {
 		if (!META_CSP_HINT_RE.test(tag)) continue;
 		const equiv = metaAttr(tag, 'http-equiv');
-		if (
-			equiv === null ||
-			equiv.length < 23 ||
-			(equiv !== 'content-security-policy' &&
-				equiv.trim().toLowerCase() !== 'content-security-policy')
-		)
-			continue;
+		if (equiv === null || equiv.length < 23) continue;
+		if (equiv !== 'content-security-policy') {
+			let s = 0;
+			let e = equiv.length;
+			while (
+				s < e &&
+				(equiv.charCodeAt(s) === 32 ||
+					(equiv.charCodeAt(s) >= 9 && equiv.charCodeAt(s) <= 13))
+			)
+				s++;
+			while (
+				e > s &&
+				(equiv.charCodeAt(e - 1) === 32 ||
+					(equiv.charCodeAt(e - 1) >= 9 && equiv.charCodeAt(e - 1) <= 13))
+			)
+				e--;
+			if (
+				(s < e && equiv.charCodeAt(s) > 127) ||
+				(e > s && equiv.charCodeAt(e - 1) > 127)
+			) {
+				if (equiv.slice(s, e).trim().toLowerCase() !== 'content-security-policy')
+					continue;
+			} else if (
+				e - s !== 23 ||
+				(equiv.charCodeAt(s) | 32) !== 99 ||
+				(equiv.charCodeAt(s + 1) | 32) !== 111 ||
+				(equiv.charCodeAt(s + 2) | 32) !== 110 ||
+				(equiv.charCodeAt(s + 3) | 32) !== 116 ||
+				(equiv.charCodeAt(s + 4) | 32) !== 101 ||
+				(equiv.charCodeAt(s + 5) | 32) !== 110 ||
+				(equiv.charCodeAt(s + 6) | 32) !== 116 ||
+				equiv.charCodeAt(s + 7) !== 45 ||
+				(equiv.charCodeAt(s + 8) | 32) !== 115 ||
+				(equiv.charCodeAt(s + 9) | 32) !== 101 ||
+				(equiv.charCodeAt(s + 10) | 32) !== 99 ||
+				(equiv.charCodeAt(s + 11) | 32) !== 117 ||
+				(equiv.charCodeAt(s + 12) | 32) !== 114 ||
+				(equiv.charCodeAt(s + 13) | 32) !== 105 ||
+				(equiv.charCodeAt(s + 14) | 32) !== 116 ||
+				(equiv.charCodeAt(s + 15) | 32) !== 121 ||
+				equiv.charCodeAt(s + 16) !== 45 ||
+				(equiv.charCodeAt(s + 17) | 32) !== 112 ||
+				(equiv.charCodeAt(s + 18) | 32) !== 111 ||
+				(equiv.charCodeAt(s + 19) | 32) !== 108 ||
+				(equiv.charCodeAt(s + 20) | 32) !== 105 ||
+				(equiv.charCodeAt(s + 21) | 32) !== 99 ||
+				(equiv.charCodeAt(s + 22) | 32) !== 121
+			) {
+				continue;
+			}
+		}
 		const value = metaAttr(tag, 'content');
 		if (value !== null)
 			for (const policy of parsePolicies(
