@@ -28160,4 +28160,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn deterministic_200_wave4171_selectors_atrules_calc_var_url_unicode_trunc_fuzz() {
+        let mut state: u32 = 0x4171_4171;
+        let mut next = || -> u32 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let rules = [
+            ".a4171:disabled { opacity: 0.5; pointer-events: none; }",
+            "@media (prefers-color-scheme: dark) { .b4171 { background: url(\"https://cdn.example/4171.svg\"); } }",
+            "@keyframes kf4171 { from { opacity: 0; } to { opacity: 1; } }",
+            "@layer utilities { .c4171::after { content: \"\\05b0\\2b40\"; } }",
+            "/* unclosed comment 4171",
+            ".eof4171 { background: url('eof4171",
+        ];
+        for i in 0..200 {
+            let r1 = rules[(next() as usize) % rules.len()];
+            let r2 = rules[(next() as usize) % rules.len()];
+            let css = if i % 6 == 0 {
+                format!("{r1} .w4171-{i} {{ margin: 0.5rem;")
+            } else {
+                format!("{r1} {r2} .w4171-{i} {{ display: grid; }}")
+            };
+            let mut cfg = default_cfg();
+            cfg.scope_rem_units = (i & 1) == 0;
+            cfg.scope_viewport_units = (i & 2) == 0;
+            let out = scope_css_core(&css, cfg);
+            assert!(
+                !out.css.to_ascii_lowercase().contains("</style"),
+                "unescaped </style> leak in iter {i}: {}",
+                out.css
+            );
+            if !r1.starts_with(".eof") && !r1.starts_with("/*") {
+                assert!(!out.css.is_empty(), "empty output on iter {i}");
+            }
+        }
+    }
 }
