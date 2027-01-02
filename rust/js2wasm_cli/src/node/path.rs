@@ -12,13 +12,34 @@ pub fn delimiter() -> &'static str {
 	if cfg!(windows) { ";" } else { ":" }
 }
 
+#[inline]
+fn is_already_normalized(p: &str) -> bool {
+	if p == "/" {
+		return true;
+	}
+	let rest = p.strip_prefix('/').unwrap_or(p);
+	let rest = rest.strip_suffix('/').unwrap_or(rest);
+	if rest.is_empty() {
+		return false;
+	}
+	for seg in rest.split('/') {
+		if seg.is_empty() || seg == "." || seg == ".." {
+			return false;
+		}
+	}
+	true
+}
+
 pub fn normalize(p: &str) -> String {
 	if p.is_empty() {
 		return ".".to_owned();
 	}
+	if is_already_normalized(p) {
+		return p.to_owned();
+	}
 	let is_abs = p.starts_with('/');
 	let trailing_slash = p.ends_with('/');
-	let mut parts: Vec<&str> = Vec::new();
+	let mut parts: Vec<&str> = Vec::with_capacity(8);
 	for seg in p.split('/') {
 		if seg.is_empty() || seg == "." {
 			continue;
@@ -96,45 +117,73 @@ pub fn resolve(parts: &[String]) -> String {
 			break;
 		}
 	}
-	let resolved = if !resolved_abs {
-		let cwd = std::env::current_dir()
-			.map(|d| d.to_string_lossy().into_owned())
-			.unwrap_or_else(|_| "/".to_owned());
-		if count == 0 {
-			cwd
+	let mut norm = if count == 1 && resolved_abs {
+		normalize(&parts[first])
+	} else {
+		let resolved = if !resolved_abs {
+			let cwd = std::env::current_dir()
+				.map(|d| d.to_string_lossy().into_owned())
+				.unwrap_or_else(|_| "/".to_owned());
+			if count == 0 {
+				cwd
+			} else {
+				let mut s = String::with_capacity(cwd.len() + 1 + total_len);
+				s.push_str(&cwd);
+				for p in &parts[first..] {
+					if p.is_empty() {
+						continue;
+					}
+					s.push('/');
+					s.push_str(p);
+				}
+				s
+			}
 		} else {
-			let mut s = String::with_capacity(cwd.len() + 1 + total_len);
-			s.push_str(&cwd);
+			let mut s = String::with_capacity(total_len);
+			let mut wrote = false;
 			for p in &parts[first..] {
 				if p.is_empty() {
 					continue;
 				}
-				s.push('/');
+				if wrote {
+					s.push('/');
+				}
 				s.push_str(p);
+				wrote = true;
 			}
 			s
-		}
-	} else {
-		let mut s = String::with_capacity(total_len);
-		let mut wrote = false;
-		for p in &parts[first..] {
-			if p.is_empty() {
-				continue;
-			}
-			if wrote {
-				s.push('/');
-			}
-			s.push_str(p);
-			wrote = true;
-		}
-		s
+		};
+		normalize(&resolved)
 	};
-	let norm = normalize(&resolved);
 	if norm.len() > 1 && norm.ends_with('/') {
-		norm.trim_end_matches('/').to_owned()
-	} else {
-		norm
+		let trimmed = norm.trim_end_matches('/').len();
+		norm.truncate(trimmed.max(1));
 	}
+	norm
+}
+
+fn resolve_one(p: &str) -> String {
+	let mut norm = if p.starts_with('/') {
+		normalize(p)
+	} else {
+		let cwd = std::env::current_dir()
+			.map(|d| d.to_string_lossy().into_owned())
+			.unwrap_or_else(|_| "/".to_owned());
+		if p.is_empty() {
+			normalize(&cwd)
+		} else {
+			let mut s = String::with_capacity(cwd.len() + 1 + p.len());
+			s.push_str(&cwd);
+			s.push('/');
+			s.push_str(p);
+			normalize(&s)
+		}
+	};
+	if norm.len() > 1 && norm.ends_with('/') {
+		let trimmed = norm.trim_end_matches('/').len();
+		norm.truncate(trimmed.max(1));
+	}
+	norm
 }
 
 pub fn is_absolute(p: &str) -> bool {
@@ -185,8 +234,8 @@ pub fn extname(p: &str) -> String {
 }
 
 pub fn relative(from: &str, to: &str) -> String {
-	let f = resolve(&[from.to_owned()]);
-	let t = resolve(&[to.to_owned()]);
+	let f = resolve_one(from);
+	let t = resolve_one(to);
 	if f == t {
 		return String::new();
 	}
