@@ -155,6 +155,15 @@ export function calledNavigation(
 		Object,
 		crypto,
 	} = global;
+	const cloneState = (value: unknown): unknown =>
+		value === null ||
+		value === undefined ||
+		typeof value === 'string' ||
+		typeof value === 'number' ||
+		typeof value === 'boolean' ||
+		typeof value === 'bigint'
+			? value
+			: structuredClone(value);
 	const getter = (from: object, name: string) =>
 		Reflect.getOwnPropertyDescriptor(from, name)?.get;
 	const eventProto = Event.prototype;
@@ -336,8 +345,7 @@ export function calledNavigation(
 		(that) => factsOf(that).document === ownDocument,
 		isEntry,
 	);
-	const clone = (value: unknown) =>
-		value === undefined ? undefined : structuredClone(value);
+	const clone = cloneState;
 	method(
 		EntryProto,
 		'getState',
@@ -1053,7 +1061,7 @@ export function calledNavigation(
 			facts.url = url;
 			const options = args[1] as Record<string, unknown> | undefined;
 			if (options && 'state' in options)
-				own.navState = { value: structuredClone(options.state) };
+				own.navState = { value: cloneState(options.state) };
 		},
 		(that) => precommitControllers.has(that),
 	);
@@ -1447,7 +1455,7 @@ export function calledNavigation(
 			if (!ours(that)) return Reflect.apply(target, that, args);
 			// (throws for a document that is not fully active, as natively)
 			Reflect.apply(lengthGetter, that, []);
-			const value = structuredClone(args[0]);
+			const value = cloneState(args[0]);
 			let url = client.locationHref;
 			if (args[2] !== undefined && args[2] !== null && args[2] !== '') {
 				const own = pageURL();
@@ -1660,7 +1668,7 @@ export function calledNavigation(
 						"Failed to execute 'updateCurrentEntry' on 'Navigation': Failed to read the 'state' property from 'NavigationUpdateCurrentEntryOptions': Required member is undefined.",
 					),
 				);
-			const value = structuredClone(options.state);
+			const value = cloneState(options.state);
 			current().navState = value;
 			tell({ op: 'update', navState: value });
 			const entry = entryObject(current());

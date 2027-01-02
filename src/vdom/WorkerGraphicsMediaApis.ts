@@ -5936,7 +5936,11 @@ export type VirtualServiceWorkerState =
 
 const SW_PLAIN_CLONE_FALLBACK = Symbol('sw-plain-clone-fallback');
 
-function clonePlainSwMessage(value: unknown, depth: number): unknown {
+function clonePlainSwMessage(
+	value: unknown,
+	depth: number,
+	seen: Set<object> | null,
+): unknown {
 	if (depth > 16) return SW_PLAIN_CLONE_FALLBACK;
 	if (
 		value === null ||
@@ -5948,6 +5952,11 @@ function clonePlainSwMessage(value: unknown, depth: number): unknown {
 		return value;
 	}
 	if (typeof value !== 'object') return SW_PLAIN_CLONE_FALLBACK;
+	let visited = seen;
+	if (visited !== null) {
+		if (visited.has(value)) return SW_PLAIN_CLONE_FALLBACK;
+		visited.add(value);
+	}
 	if (Array.isArray(value)) {
 		const len = value.length;
 		const out = new Array(len);
@@ -5955,7 +5964,12 @@ function clonePlainSwMessage(value: unknown, depth: number): unknown {
 			if (!Object.prototype.hasOwnProperty.call(value, i)) {
 				return SW_PLAIN_CLONE_FALLBACK;
 			}
-			const c = clonePlainSwMessage(value[i], depth + 1);
+			const elem = value[i];
+			if (elem !== null && typeof elem === 'object' && visited === null) {
+				visited = new Set<object>();
+				visited.add(value);
+			}
+			const c = clonePlainSwMessage(elem, depth + 1, visited);
 			if (c === SW_PLAIN_CLONE_FALLBACK) return SW_PLAIN_CLONE_FALLBACK;
 			out[i] = c;
 		}
@@ -5970,7 +5984,12 @@ function clonePlainSwMessage(value: unknown, depth: number): unknown {
 		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
 		const desc = Object.getOwnPropertyDescriptor(rec, k);
 		if (!desc || desc.get || desc.set) return SW_PLAIN_CLONE_FALLBACK;
-		const c = clonePlainSwMessage(desc.value, depth + 1);
+		const prop = desc.value;
+		if (prop !== null && typeof prop === 'object' && visited === null) {
+			visited = new Set<object>();
+			visited.add(value);
+		}
+		const c = clonePlainSwMessage(prop, depth + 1, visited);
 		if (c === SW_PLAIN_CLONE_FALLBACK) return SW_PLAIN_CLONE_FALLBACK;
 		if (k === '__proto__') {
 			Object.defineProperty(out, k, {
@@ -6041,7 +6060,7 @@ export class VirtualServiceWorker extends VirtualEventTarget {
 			}
 		}
 		let cloned: unknown;
-		const fast = clonePlainSwMessage(message, 0);
+		const fast = clonePlainSwMessage(message, 0, null);
 		if (fast !== SW_PLAIN_CLONE_FALLBACK) {
 			cloned = fast;
 		} else {

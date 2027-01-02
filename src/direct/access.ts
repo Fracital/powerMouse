@@ -279,7 +279,15 @@ export function createDirectAccess(
 						data = cloned.data;
 						ports = cloned.ports;
 					} else {
-						data = structuredClone(rawData);
+						data =
+							rawData === null ||
+							rawData === undefined ||
+							typeof rawData === 'string' ||
+							typeof rawData === 'number' ||
+							typeof rawData === 'boolean' ||
+							typeof rawData === 'bigint'
+								? rawData
+								: structuredClone(rawData);
 					}
 				}
 			} catch {

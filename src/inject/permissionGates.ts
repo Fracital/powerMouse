@@ -473,8 +473,19 @@ export function notificationParts(ctx: GateContext, Native: Function) {
 			throw fail(
 				'Notifications which set the renotify flag must specify a non-empty tag.',
 			);
-		const data =
-			'data' in options ? global.structuredClone(options.data) : null;
+		let data: unknown = null;
+		if ('data' in options) {
+			const rawData = options.data;
+			data =
+				rawData === null ||
+				rawData === undefined ||
+				typeof rawData === 'string' ||
+				typeof rawData === 'number' ||
+				typeof rawData === 'boolean' ||
+				typeof rawData === 'bigint'
+					? rawData
+					: global.structuredClone(rawData);
+		}
 		const standIn = Reflect.construct(
 			global.EventTarget,
 			EMPTY,

@@ -1271,10 +1271,9 @@ function originOf(url: string): string {
 }
 
 function filterRules(rules: Rule[], filter: { ruleIds?: number[] }): Rule[] {
-	const copy = structuredClone(rules);
-	if (!filter.ruleIds) return copy;
+	if (!filter.ruleIds) return structuredClone(rules);
 	const ids = new Set(filter.ruleIds);
-	return copy.filter((rule) => ids.has(rule.id));
+	return structuredClone(rules.filter((rule) => ids.has(rule.id)));
 }
 
 export { STAGE_BEFORE_REQUEST, STAGE_HEADERS_RECEIVED };

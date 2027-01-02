@@ -154,7 +154,11 @@ function containsPreservedValue(
 
 const IDB_PLAIN_CLONE_FALLBACK = Symbol('idb-plain-clone-fallback');
 
-function clonePlainIdb(value: unknown, depth: number): unknown {
+function clonePlainIdb(
+	value: unknown,
+	depth: number,
+	seen: Set<object> | null,
+): unknown {
 	if (depth > 16) return IDB_PLAIN_CLONE_FALLBACK;
 	if (
 		value === null ||
@@ -166,6 +170,11 @@ function clonePlainIdb(value: unknown, depth: number): unknown {
 		return value;
 	}
 	if (typeof value !== 'object') return IDB_PLAIN_CLONE_FALLBACK;
+	let visited = seen;
+	if (visited !== null) {
+		if (visited.has(value)) return IDB_PLAIN_CLONE_FALLBACK;
+		visited.add(value);
+	}
 	if (Array.isArray(value)) {
 		const len = value.length;
 		const out = new Array(len);
@@ -173,7 +182,12 @@ function clonePlainIdb(value: unknown, depth: number): unknown {
 			if (!Object.prototype.hasOwnProperty.call(value, i)) {
 				return IDB_PLAIN_CLONE_FALLBACK;
 			}
-			const c = clonePlainIdb(value[i], depth + 1);
+			const elem = value[i];
+			if (elem !== null && typeof elem === 'object' && visited === null) {
+				visited = new Set<object>();
+				visited.add(value);
+			}
+			const c = clonePlainIdb(elem, depth + 1, visited);
 			if (c === IDB_PLAIN_CLONE_FALLBACK) return IDB_PLAIN_CLONE_FALLBACK;
 			out[i] = c;
 		}
@@ -188,7 +202,12 @@ function clonePlainIdb(value: unknown, depth: number): unknown {
 		if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
 		const desc = Object.getOwnPropertyDescriptor(rec, k);
 		if (!desc || desc.get || desc.set) return IDB_PLAIN_CLONE_FALLBACK;
-		const c = clonePlainIdb(desc.value, depth + 1);
+		const prop = desc.value;
+		if (prop !== null && typeof prop === 'object' && visited === null) {
+			visited = new Set<object>();
+			visited.add(value);
+		}
+		const c = clonePlainIdb(prop, depth + 1, visited);
 		if (c === IDB_PLAIN_CLONE_FALLBACK) return IDB_PLAIN_CLONE_FALLBACK;
 		if (k === '__proto__') {
 			Object.defineProperty(out, k, {
@@ -218,7 +237,7 @@ function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
 		return value;
 	}
 	if (!seen && !containsPreservedValue(value)) {
-		const fast = clonePlainIdb(value, 0);
+		const fast = clonePlainIdb(value, 0, null);
 		if (fast !== IDB_PLAIN_CLONE_FALLBACK) return fast as T;
 	}
 	if (

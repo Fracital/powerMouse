@@ -163,7 +163,15 @@ function workerObjects(ctx: Context, script: string) {
 }
 
 /** a message's data as postMessage takes it: cloned now (a DataCloneError is thrown here, as natively) */
-const cloned = (data: unknown) => natives.structuredClone(data);
+const cloned = (data: unknown) =>
+	data === null ||
+	data === undefined ||
+	typeof data === 'string' ||
+	typeof data === 'number' ||
+	typeof data === 'boolean' ||
+	typeof data === 'bigint'
+		? data
+		: natives.structuredClone(data);
 
 // the SW-side events
 
