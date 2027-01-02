@@ -135,11 +135,34 @@ function binaryHas(sorted: string[], key: string): boolean {
  * and the others, which WHATWG's setters refuse and GURL allows). Null for
  * an invalid result
  */
+function protocolName(protocol: string): string {
+	switch (protocol) {
+		case 'https:':
+			return 'https';
+		case 'http:':
+			return 'http';
+		case 'ws:':
+			return 'ws';
+		case 'wss:':
+			return 'wss';
+		case 'data:':
+			return 'data';
+		case 'blob:':
+			return 'blob';
+		case 'about:':
+			return 'about';
+		case 'file:':
+			return 'file';
+		default:
+			return protocol.slice(0, -1);
+	}
+}
+
 export function transformUrl(
 	url: URL,
 	transform: IndexedTransform,
 ): string | null {
-	const scheme = transform.scheme ?? url.protocol.slice(0, -1);
+	const scheme = transform.scheme ?? protocolName(url.protocol);
 	const username = transform.username ?? url.username;
 	const password = transform.password ?? url.password;
 	const rawHost = transform.host ?? url.hostname;

@@ -252,11 +252,34 @@ function violationDocument(client: DocumentClient): {
 } {
 	try {
 		const protocol = client.global.location.protocol;
-		if (protocol !== 'http:' && protocol !== 'https:')
+		if (protocol !== 'http:' && protocol !== 'https:') {
+			let documentURI: string;
+			switch (protocol) {
+				case 'about:':
+					documentURI = 'about';
+					break;
+				case 'blob:':
+					documentURI = 'blob';
+					break;
+				case 'data:':
+					documentURI = 'data';
+					break;
+				case 'javascript:':
+					documentURI = 'javascript';
+					break;
+				case 'file:':
+					documentURI = 'file';
+					break;
+				default:
+					documentURI = protocol.endsWith(':')
+						? protocol.slice(0, -1)
+						: protocol;
+			}
 			return {
-				documentURI: protocol.endsWith(':') ? protocol.slice(0, -1) : protocol,
+				documentURI,
 				statusCode: 0,
 			};
+		}
 	} catch (error) {
 		// location unreadable
 	}

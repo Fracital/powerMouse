@@ -251,7 +251,37 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 		)
 			continue;
 		if (Array.isArray(filter.schemes)) {
-			if (scheme === null) scheme = url!.protocol.slice(0, -1);
+			if (scheme === null) {
+				const proto = url!.protocol;
+				switch (proto) {
+					case 'https:':
+						scheme = 'https';
+						break;
+					case 'http:':
+						scheme = 'http';
+						break;
+					case 'ws:':
+						scheme = 'ws';
+						break;
+					case 'wss:':
+						scheme = 'wss';
+						break;
+					case 'data:':
+						scheme = 'data';
+						break;
+					case 'blob:':
+						scheme = 'blob';
+						break;
+					case 'about:':
+						scheme = 'about';
+						break;
+					case 'file:':
+						scheme = 'file';
+						break;
+					default:
+						scheme = proto.slice(0, -1);
+				}
+			}
 			if (!filter.schemes.includes(scheme)) continue;
 		}
 		if (Array.isArray(filter.ports)) {
