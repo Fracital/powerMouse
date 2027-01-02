@@ -638,43 +638,53 @@ const REGEX_PRECEDER_PUNCT = new Set([
 	'=>',
 ]);
 
-const REGEX_PRECEDER_KEYWORDS = new Set([
-	'return',
-	'throw',
-	'case',
-	'delete',
-	'void',
-	'typeof',
-	'yield',
-	'await',
-	'in',
-	'instanceof',
-	'new',
-	'else',
-	'do',
-	'of',
-	'export',
-	'default',
-	'extends',
-]);
+function isRegexPrecederKeyword(kw: string): boolean {
+	switch (kw) {
+		case 'return':
+		case 'throw':
+		case 'case':
+		case 'delete':
+		case 'void':
+		case 'typeof':
+		case 'yield':
+		case 'await':
+		case 'in':
+		case 'instanceof':
+		case 'new':
+		case 'else':
+		case 'do':
+		case 'of':
+		case 'export':
+		case 'default':
+		case 'extends':
+			return true;
+		default:
+			return false;
+	}
+}
 
-const NON_STMT_BLOCK_KEYWORDS = new Set([
-	'return',
-	'throw',
-	'case',
-	'delete',
-	'void',
-	'typeof',
-	'yield',
-	'await',
-	'in',
-	'instanceof',
-	'new',
-	'of',
-	'export',
-	'default',
-	'extends',
-]);
+function isNonStmtBlockKeyword(kw: string): boolean {
+	switch (kw) {
+		case 'return':
+		case 'throw':
+		case 'case':
+		case 'delete':
+		case 'void':
+		case 'typeof':
+		case 'yield':
+		case 'await':
+		case 'in':
+		case 'instanceof':
+		case 'new':
+		case 'of':
+		case 'export':
+		case 'default':
+		case 'extends':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const JS_KEYWORDS = new Set([
 	'await',
@@ -1097,7 +1107,7 @@ function tokenize(src: string): {
 							: REGEX_PRECEDER_PUNCT.has(prev.val))) ||
 				(prev.kind === TokKind.Ident &&
 					!prev.afterDot &&
-					REGEX_PRECEDER_KEYWORDS.has(prev.val));
+					isRegexPrecederKeyword(prev.val));
 			if (canBeRegex) {
 				const start = i;
 				const startLine = line;
@@ -1406,7 +1416,7 @@ function tokenize(src: string): {
 				!(
 					prev.kind === TokKind.Ident &&
 					!prev.afterDot &&
-					NON_STMT_BLOCK_KEYWORDS.has(prev.val)
+					isNonStmtBlockKeyword(prev.val)
 				);
 			delimStack.push({
 				type: 'brace',
@@ -1630,7 +1640,7 @@ function canAttachCallBefore(prevTok: Token | null): boolean {
 			prevTok.kind === TokKind.TemplateNoSub ||
 			prevTok.kind === TokKind.TemplateTail ||
 			(prevTok.kind === TokKind.Ident &&
-				!REGEX_PRECEDER_KEYWORDS.has(prevTok.value)) ||
+				!isRegexPrecederKeyword(prevTok.value)) ||
 			(prevTok.kind === TokKind.Punct &&
 				((prevTok.value === ')' && !prevTok.isStmtCondCloseParen) ||
 					prevTok.value === ']' ||
@@ -2830,7 +2840,7 @@ export function lowerCompartmentScript(
 					(firstArg.kind === TokKind.Ident &&
 						(firstArg.value === 'super' ||
 							firstArg.value === 'import' ||
-							TYPEOF_SKIP_BASES.has(firstArg.value))) ||
+							isTypeofSkipBase(firstArg.value))) ||
 					(firstArg.kind === TokKind.Punct &&
 						(firstArg.value === '!' ||
 							firstArg.value === '~' ||
@@ -3817,21 +3827,26 @@ export function lowerCompartmentScript(
 	return finish({ code: finalCode, prelowered: true });
 }
 
-const TYPEOF_SKIP_BASES = new Set([
-	'typeof',
-	'void',
-	'delete',
-	'new',
-	'await',
-	'yield',
-	'throw',
-	'return',
-	'case',
-	'in',
-	'instanceof',
-	'of',
-	'else',
-]);
+function isTypeofSkipBase(kw: string): boolean {
+	switch (kw) {
+		case 'typeof':
+		case 'void':
+		case 'delete':
+		case 'new':
+		case 'await':
+		case 'yield':
+		case 'throw':
+		case 'return':
+		case 'case':
+		case 'in':
+		case 'instanceof':
+		case 'of':
+		case 'else':
+			return true;
+		default:
+			return false;
+	}
+}
 
 function skipBalancedBrackets(tokens: Token[], openIdx: number): number {
 	const limit = tokens.length - 1;
@@ -3896,7 +3911,7 @@ export function rewriteTypeofDocumentAll(code: string): string {
 
 		let pos: number;
 		if (first.kind === TokKind.Ident) {
-			if (TYPEOF_SKIP_BASES.has(first.value)) continue;
+			if (isTypeofSkipBase(first.value)) continue;
 			pos = argStart + 1;
 		} else if (first.kind === TokKind.Punct && first.value === '(') {
 			const close = parenMatches.get(argStart);
@@ -4002,7 +4017,7 @@ export function rewriteTypeofDocumentAll(code: string): string {
 			if (
 				baseTok.value === 'super' ||
 				baseTok.value === 'import' ||
-				TYPEOF_SKIP_BASES.has(baseTok.value)
+				isTypeofSkipBase(baseTok.value)
 			) {
 				continue;
 			}

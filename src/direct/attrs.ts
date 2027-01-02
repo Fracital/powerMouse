@@ -87,12 +87,105 @@ export const JS_MIME_TYPES = new Set([
 	'module',
 ]);
 
+export function isInternalAttr(name: string): boolean {
+	const len = name.length;
+	if (len !== 8 && len !== 9) return false;
+	if (
+		name.charCodeAt(0) !== 100 ||
+		name.charCodeAt(5) !== 100 ||
+		name.charCodeAt(6) !== 45
+	) {
+		return false;
+	}
+	switch (name) {
+		case ATTR_SCRIPT_SRC:
+		case ATTR_SCRIPT_INLINE:
+		case ATTR_IMG_SRC:
+		case ATTR_SRCSET:
+		case ATTR_SVG_IMAGE:
+		case ATTR_POSTER:
+		case ATTR_MEDIA_SRC:
+		case ATTR_LINK_HREF:
+		case ATTR_FRAME_SRC:
+		case ATTR_FRAME_SRCDOC:
+		case ATTR_SCRIPT_MODULE:
+		case ATTR_RAW_NAME:
+		case ATTR_SCRIPT_CURSRC:
+			return true;
+		default:
+			return false;
+	}
+}
+
+export function isSingleIdrefAttr(name: string): boolean {
+	return (
+		name === 'for' ||
+		name === 'form' ||
+		name === 'list' ||
+		name === 'popovertarget' ||
+		name === 'commandfor' ||
+		name === 'aria-activedescendant' ||
+		name === 'aria-details' ||
+		name === 'aria-errormessage'
+	);
+}
+
+export function isListIdrefAttr(name: string): boolean {
+	return (
+		name === 'headers' ||
+		name === 'aria-labelledby' ||
+		name === 'aria-describedby' ||
+		name === 'aria-controls' ||
+		name === 'aria-owns' ||
+		name === 'aria-flowto'
+	);
+}
+
+export function isSvgUrlAttr(name: string): boolean {
+	return (
+		name === 'fill' ||
+		name === 'stroke' ||
+		name === 'clip-path' ||
+		name === 'mask' ||
+		name === 'filter' ||
+		name === 'marker-start' ||
+		name === 'marker-mid' ||
+		name === 'marker-end'
+	);
+}
+
+export function isJsMimeType(type: string): boolean {
+	switch (type) {
+		case '':
+		case 'text/javascript':
+		case 'application/javascript':
+		case 'module':
+		case 'application/ecmascript':
+		case 'application/x-ecmascript':
+		case 'application/x-javascript':
+		case 'text/ecmascript':
+		case 'text/javascript1.0':
+		case 'text/javascript1.1':
+		case 'text/javascript1.2':
+		case 'text/javascript1.3':
+		case 'text/javascript1.4':
+		case 'text/javascript1.5':
+		case 'text/jscript':
+		case 'text/livescript':
+		case 'text/x-ecmascript':
+		case 'text/x-javascript':
+			return true;
+		default:
+			return false;
+	}
+}
+
 export function isJsScriptType(type: string | null | undefined): boolean {
 	if (!type) return true;
-	if (JS_MIME_TYPES.has(type)) return true;
+	if (isJsMimeType(type)) return true;
 	const semi = type.indexOf(';');
 	const head = (semi >= 0 ? type.slice(0, semi) : type).trim().toLowerCase();
-	return JS_MIME_TYPES.has(head);
+	return isJsMimeType(head);
 }
 
 export function isObfuscatedNameTag(tag: string | undefined): boolean {

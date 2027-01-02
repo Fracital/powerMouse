@@ -2887,51 +2887,53 @@ export class VirtualXMLHttpRequestUpload extends VirtualEventEmitter {
 	onloadend: ((event: VirtualEventLike) => void) | null = null;
 }
 
-const FORBIDDEN_XHR_REQUEST_HEADERS = new Set([
-	'accept-charset',
-	'accept-encoding',
-	'access-control-request-headers',
-	'access-control-request-method',
-	'connection',
-	'content-length',
-	'cookie',
-	'cookie2',
-	'date',
-	'dnt',
-	'expect',
-	'host',
-	'keep-alive',
-	'origin',
-	'referer',
-	'set-cookie',
-	'te',
-	'trailer',
-	'transfer-encoding',
-	'upgrade',
-	'via',
-]);
-
 function isForbiddenXhrMethod(m: string): boolean {
 	return m === 'CONNECT' || m === 'TRACE' || m === 'TRACK';
 }
 
 function isForbiddenXhrRequestHeader(name: string): boolean {
 	const lower = name.toLowerCase();
-	return (
-		FORBIDDEN_XHR_REQUEST_HEADERS.has(lower) ||
-		lower.startsWith('proxy-') ||
-		lower.startsWith('sec-')
-	);
+	const c0 = lower.charCodeAt(0);
+	if (c0 === 112 && lower.startsWith('proxy-')) return true;
+	if (c0 === 115 && lower.startsWith('sec-')) return true;
+	switch (lower) {
+		case 'accept-charset':
+		case 'accept-encoding':
+		case 'access-control-request-headers':
+		case 'access-control-request-method':
+		case 'connection':
+		case 'content-length':
+		case 'cookie':
+		case 'cookie2':
+		case 'date':
+		case 'dnt':
+		case 'expect':
+		case 'host':
+		case 'keep-alive':
+		case 'origin':
+		case 'referer':
+		case 'set-cookie':
+		case 'te':
+		case 'trailer':
+		case 'transfer-encoding':
+		case 'upgrade':
+		case 'via':
+			return true;
+		default:
+			return false;
+	}
 }
 
-const VALID_XHR_RESPONSE_TYPES = new Set<VirtualXHRResponseType>([
-	'',
-	'arraybuffer',
-	'blob',
-	'document',
-	'json',
-	'text',
-]);
+function isValidXhrResponseType(v: string): v is VirtualXHRResponseType {
+	return (
+		v === '' ||
+		v === 'arraybuffer' ||
+		v === 'blob' ||
+		v === 'document' ||
+		v === 'json' ||
+		v === 'text'
+	);
+}
 
 export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 	get [Symbol.toStringTag](): string {
@@ -3065,7 +3067,7 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 			);
 		}
 		const next = String(value);
-		if (VALID_XHR_RESPONSE_TYPES.has(next as VirtualXHRResponseType)) {
+		if (isValidXhrResponseType(next)) {
 			this.#responseType = next as VirtualXHRResponseType;
 		}
 	}

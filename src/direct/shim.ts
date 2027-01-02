@@ -40,16 +40,16 @@ import {
 	ATTR_SCRIPT_SRC,
 	ATTR_SRCSET,
 	ATTR_SVG_IMAGE,
-	INTERNAL_ATTRS,
 	isExternalUrl,
+	isInternalAttr,
 	isJsScriptType,
+	isListIdrefAttr,
 	isObfuscatedNameTag,
 	isSafeFramePayload,
-	LIST_IDREF_ATTRS,
+	isSingleIdrefAttr,
+	isSvgUrlAttr,
 	parseSrcset,
 	shortSafeFrameToken,
-	SINGLE_IDREF_ATTRS,
-	SVG_URL_ATTRS,
 	transformSvgUrlAttr,
 } from './attrs';
 import type { CachedResponse } from './cache';
@@ -3369,7 +3369,7 @@ export function installDirectShim(
 					nextVal: obfuscateClassList(valStr, key),
 				};
 			}
-			if (lower === 'id' || lower === 'slot' || SINGLE_IDREF_ATTRS.has(lower)) {
+			if (lower === 'id' || lower === 'slot' || isSingleIdrefAttr(lower)) {
 				return {
 					handled: false,
 					nextName: name,
@@ -3379,7 +3379,7 @@ export function installDirectShim(
 			if (
 				lower === 'class' ||
 				lower === 'part' ||
-				LIST_IDREF_ATTRS.has(lower)
+				isListIdrefAttr(lower)
 			) {
 				return {
 					handled: false,
@@ -3387,7 +3387,7 @@ export function installDirectShim(
 					nextVal: obfuscateClassList(valStr, key),
 				};
 			}
-			if (SVG_URL_ATTRS.has(lower) && valStr.includes('#')) {
+			if (isSvgUrlAttr(lower) && valStr.includes('#')) {
 				return {
 					handled: false,
 					nextName: name,
@@ -3402,7 +3402,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-				!INTERNAL_ATTRS.has(lower)
+				!isInternalAttr(lower)
 			) {
 				return {
 					handled: false,
@@ -3420,13 +3420,13 @@ export function installDirectShim(
 		if (lower === 'for' && el.tagName === 'OUTPUT') {
 			return deobfuscateClassList(raw, key);
 		}
-		if (lower === 'id' || lower === 'slot' || SINGLE_IDREF_ATTRS.has(lower)) {
+		if (lower === 'id' || lower === 'slot' || isSingleIdrefAttr(lower)) {
 			return deobfuscateId(raw, key);
 		}
 		if (lower === 'name' && isObfuscatedNameTag(el.tagName)) {
 			return deobfuscateId(raw, key);
 		}
-		if (lower === 'class' || lower === 'part' || LIST_IDREF_ATTRS.has(lower)) {
+		if (lower === 'class' || lower === 'part' || isListIdrefAttr(lower)) {
 			return deobfuscateClassList(raw, key);
 		}
 		if (
@@ -3437,7 +3437,7 @@ export function installDirectShim(
 		) {
 			return `#${deobfuscateId(raw.slice(1), key)}`;
 		}
-		if (SVG_URL_ATTRS.has(lower) && raw.includes('#')) {
+		if (isSvgUrlAttr(lower) && raw.includes('#')) {
 			return transformSvgUrlAttr(raw, key, false);
 		}
 		return raw;
@@ -3505,7 +3505,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-				!INTERNAL_ATTRS.has(lower)
+				!isInternalAttr(lower)
 			) {
 				const obf = Reflect.apply(nativeGetAttr, this, [
 					obfuscateAttrName(lower, key, ''),
@@ -3529,7 +3529,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-				!INTERNAL_ATTRS.has(lower)
+				!isInternalAttr(lower)
 			) {
 				const obf = Reflect.apply(nativeGetAttrNS, this, [
 					ns,
@@ -3571,7 +3571,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-			!INTERNAL_ATTRS.has(lower)
+			!isInternalAttr(lower)
 		) {
 			Reflect.apply(nativeRemoveAttr, this, [
 				obfuscateAttrName(lower, key, ''),
@@ -3610,7 +3610,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-			!INTERNAL_ATTRS.has(lower)
+			!isInternalAttr(lower)
 		) {
 			Reflect.apply(nativeRemoveAttrNS, this, [
 				ns,
@@ -3625,7 +3625,7 @@ export function installDirectShim(
 		const out: string[] = [];
 		for (let i = 0; i < names.length; i++) {
 			const n = names[i]!;
-			if (INTERNAL_ATTRS.has(n)) continue;
+			if (isInternalAttr(n)) continue;
 			out.push(key ? deobfuscateAttrName(n, key) : n);
 		}
 		return out;
@@ -3643,7 +3643,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-				!INTERNAL_ATTRS.has(lower)
+				!isInternalAttr(lower)
 			) {
 				if (
 					Reflect.apply(nativeHasAttr, this, [
@@ -3667,7 +3667,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-				!INTERNAL_ATTRS.has(lower)
+				!isInternalAttr(lower)
 			) {
 				if (
 					Reflect.apply(nativeHasAttrNS, this, [
@@ -3693,7 +3693,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-					!INTERNAL_ATTRS.has(lower)
+					!isInternalAttr(lower)
 						? obfuscateAttrName(lower, key, '')
 						: name;
 				return force === undefined
@@ -4051,7 +4051,7 @@ export function installDirectShim(
 					const keys: string[] = [];
 					for (let i = 0; i < names.length; i++) {
 						const n = names[i]!;
-						if (INTERNAL_ATTRS.has(n)) continue;
+						if (isInternalAttr(n)) continue;
 						const decoded = deobfuscateAttrName(n, key);
 						if (decoded.startsWith('data-')) {
 							keys.push(dataAttrToCamel(decoded));
@@ -4348,7 +4348,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-											!INTERNAL_ATTRS.has(lower)
+											!isInternalAttr(lower)
 										) {
 											const mapped = obfuscateAttrName(lower, key, '');
 											if (mapped !== a) expanded.push(mapped);
@@ -4559,7 +4559,7 @@ export function installDirectShim(
 				lower.charCodeAt(2) === 116 &&
 				lower.charCodeAt(3) === 97 &&
 				lower.charCodeAt(4) === 45 &&
-							!INTERNAL_ATTRS.has(lower)
+							!isInternalAttr(lower)
 						) {
 							const mapped = obfuscateAttrName(lower, key, '');
 							if (mapped !== raw) expanded.push(mapped);
