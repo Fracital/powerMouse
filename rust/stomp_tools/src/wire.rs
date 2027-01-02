@@ -522,8 +522,11 @@ impl<'a> Reader<'a> {
 			Ok(valid) => valid.to_owned(),
 			Err(_) => String::from_utf8_lossy(slice).into_owned(),
 		};
-		// UTF-16 code unit count is always <= UTF-8 byte length (1->1, 2->1, 3->1, 4->2).
-		if s.len() <= 256 || s.encode_utf16().count() <= 256 {
+		// UTF-16 code unit count is always <= UTF-8 byte length (1->1, 2->1, 3->1, 4->2),
+		// and each UTF-16 code unit is at most 3 UTF-8 bytes (256 * 3 = 768).
+		if s.len() <= 256
+			|| (s.len() <= 768 && !s.is_ascii() && s.encode_utf16().take(257).count() <= 256)
+		{
 			self.strings.push(s.clone());
 		}
 		Ok(s)
@@ -959,7 +962,9 @@ pub fn parse_dirty_rects(bytes: &[u8]) -> Vec<DirtyRect> {
 
 pub fn inflate_zlib(data: &[u8]) -> Result<Vec<u8>, String> {
 	let dec = ZlibDecoder::new(data);
-	let mut out = Vec::new();
+	let mut out = Vec::with_capacity(
+		data.len().saturating_mul(3).min(MAX_WIRE_DECOMPRESSED_BYTES).max(256),
+	);
 	let limit = (MAX_WIRE_DECOMPRESSED_BYTES as u64) + 1;
 	dec.take(limit)
 		.read_to_end(&mut out)
