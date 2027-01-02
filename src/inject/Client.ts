@@ -617,7 +617,7 @@ export default class Client {
 	codeBaseURL(code: string): StompURL {
 		if (!/\bimport\s*(?:\(|\/[/*])/.test(code)) return this.baseURL;
 		const script = this.callerScript?.();
-		if (!script) return this.baseURL;
+		if (!script || script.indexOf(':') === -1) return this.baseURL;
 		try {
 			return new StompURL(new URL(script), this.url);
 		} catch (error) {

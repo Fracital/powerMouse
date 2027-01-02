@@ -535,6 +535,7 @@ function firstSegmentOfRouted(
 			}
 		}
 	}
+	if (!routed || routed.indexOf(':') === -1) return null;
 	let pathname: string;
 	try {
 		pathname = new URL(routed).pathname;
@@ -698,6 +699,7 @@ function fastPathnameOf(url: string): string | null {
 function hostOf(url: string): string {
 	const fast = canonicalHostOf(url);
 	if (fast !== null) return fast;
+	if (!url || url.indexOf(':') === -1) return '';
 	try {
 		return new URL(url).hostname;
 	} catch (error) {
@@ -1198,12 +1200,7 @@ export async function siteDeparture(
 	const start = (hop?.first && realOf(hop.first)) || real;
 	const known = navigationChain(start);
 	if (known && hop) {
-		let url: URL | null = null;
-		try {
-			url = new URL(real);
-		} catch (error) {
-			// not a URL: nothing to judge
-		}
+		const url = urlOrNull(real);
 		const refused = url && hopRefusal(known, url, frame, start);
 		if (refused) return { refused };
 	}
@@ -1279,13 +1276,12 @@ export function siteArrived(
 		const hop = { ...(arrival.hop as RedirectHop) };
 		// the chain's first URL, a route of the slot it began on: the same
 		// route on this origin, which this worker can read
-		if (typeof hop.first === 'string')
-			try {
-				const first = new URL(hop.first);
+		if (typeof hop.first === 'string') {
+			const first = urlOrNull(hop.first);
+			if (first)
 				hop.first = `${origin}${first.pathname}${first.search}${first.hash}`;
-			} catch (error) {
-				delete hop.first;
-			}
+			else delete hop.first;
+		}
 		rememberRedirect('', referrer, request.url, request.url, hop);
 	}
 	if (arrival.hint && typeof arrival.hint === 'object')

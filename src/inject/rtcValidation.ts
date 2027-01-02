@@ -222,6 +222,9 @@ export function configuration(
 		if (!list) return refuse('Malformed RTCIceServer');
 		const urls: string[] = [];
 		for (const text of list) {
+			if (!text || text.indexOf(':') === -1) {
+				return refuse(`'${text}' is not a valid URL.`, 'SyntaxError');
+			}
 			let url: URL;
 			try {
 				url = new URL(text);

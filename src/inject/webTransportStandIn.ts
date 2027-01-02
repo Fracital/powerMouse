@@ -619,6 +619,9 @@ export function standIn(
 			args[1],
 		);
 		// (no base: a relative URL is none)
+		if (!input || input.indexOf(':') === -1) {
+			throw syntax(`The URL '${input}' is invalid.`);
+		}
 		let url: URL;
 		try {
 			url = new URL(input);

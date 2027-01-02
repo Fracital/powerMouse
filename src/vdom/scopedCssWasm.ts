@@ -490,9 +490,17 @@ function maybeShrinkScratch(): void {
 	}
 }
 
+const MAX_RETAINED_WASM_REQ_BYTES = 16 * 1024;
+let wasmReqOwner: ScopedCssWasmExports | null = null;
+let wasmReqPtr = 0;
+let wasmReqCap = 0;
+
 function maybeTrimWasmInstance(ex: ScopedCssWasmExports): void {
 	if (ex.memory.buffer.byteLength > MAX_RETAINED_WASM_MEMORY_BYTES) {
 		cachedExports = null;
+		wasmReqOwner = null;
+		wasmReqPtr = 0;
+		wasmReqCap = 0;
 	}
 }
 
@@ -717,13 +725,36 @@ export function scopeCssWithWasm(
 	const allocLen = headerLen + cssByteLen;
 
 	let reqPtr = 0;
+	let reqReused = false;
 	let buf: Uint8Array;
 	if (nativeScope) {
 		buf = ensureScratch(allocLen);
 	} else {
 		const wasmEx = ex!;
-		reqPtr = wasmEx.alloc(allocLen);
-		if (reqPtr === 0) return null;
+		if (allocLen <= MAX_RETAINED_WASM_REQ_BYTES) {
+			if (wasmReqOwner !== wasmEx) {
+				wasmReqOwner = wasmEx;
+				wasmReqPtr = 0;
+				wasmReqCap = 0;
+			}
+			if (wasmReqCap < allocLen) {
+				if (wasmReqPtr !== 0) {
+					wasmEx.dealloc(wasmReqPtr, wasmReqCap);
+					wasmReqPtr = 0;
+					wasmReqCap = 0;
+				}
+				const cap = Math.max(4096, allocLen);
+				const nextPtr = wasmEx.alloc(cap);
+				if (nextPtr === 0) return null;
+				wasmReqPtr = nextPtr;
+				wasmReqCap = cap;
+			}
+			reqPtr = wasmReqPtr;
+			reqReused = true;
+		} else {
+			reqPtr = wasmEx.alloc(allocLen);
+			if (reqPtr === 0) return null;
+		}
 		buf = new Uint8Array(wasmEx.memory.buffer, reqPtr, allocLen);
 	}
 	let pos = 0;
@@ -808,7 +839,7 @@ export function scopeCssWithWasm(
 		try {
 			status = wasmEx.scope_css(reqPtr, totalLen);
 		} finally {
-			wasmEx.dealloc(reqPtr, allocLen);
+			if (!reqReused) wasmEx.dealloc(reqPtr, allocLen);
 		}
 		if (status !== 0) {
 			maybeTrimWasmInstance(wasmEx);

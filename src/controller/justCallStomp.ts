@@ -435,12 +435,14 @@ export function callAnswerOf(data: unknown): CallAnswer | null {
 	if (!data || typeof data !== 'object') return null;
 	const { answered, failed, moved } = data as Record<string, any>;
 	if (isText(failed, 1024)) return { failed };
-	if (isText(moved))
+	if (isText(moved)) {
+		if (moved.indexOf(':') === -1) return null;
 		try {
 			return { moved: new URL(moved).href };
 		} catch (error) {
 			return null;
 		}
+	}
 	if (
 		answered &&
 		typeof answered === 'object' &&
@@ -453,7 +455,8 @@ export function callAnswerOf(data: unknown): CallAnswer | null {
 		(answered.disposition === null ||
 			answered.disposition === undefined ||
 			isText(answered.disposition, 4096))
-	)
+	) {
+		if (answered.url.indexOf(':') === -1) return null;
 		try {
 			new URL(answered.url);
 			return {
@@ -468,6 +471,7 @@ export function callAnswerOf(data: unknown): CallAnswer | null {
 		} catch (error) {
 			return null;
 		}
+	}
 	return null;
 }
 
@@ -804,6 +808,8 @@ export class CalledFrame {
 	}
 	/** the host's own navigation of the tab (a typed URL): a new entry */
 	go(url: string): Promise<void> {
+		if (!url || url.indexOf(':') === -1)
+			return Promise.reject(new TypeError(`Invalid URL: ${url}`));
 		let href: string;
 		try {
 			href = new URL(url).href;
