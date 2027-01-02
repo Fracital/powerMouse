@@ -642,7 +642,12 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 			// a setter called for itself (a descriptor's `set.call(node, html)`)
 			const sink = propertySink(setterTarget, setter);
 			if (sink >= 0) made[0] = sinkValue(made[0], sink as 0 | 1 | 2);
-			else if (typeof setter === 'string' && setter.startsWith('on'))
+			else if (
+				typeof setter === 'string' &&
+				setter.length >= 2 &&
+				setter.charCodeAt(0) === 111 &&
+				setter.charCodeAt(1) === 110
+			)
 				made[0] = handlerValue(setter, args[0]);
 			return made;
 		}
@@ -659,7 +664,12 @@ export function createMembrane(page: PageSide, trusted: Trusted | null) {
 			if (viaBind !== undefined) {
 				const sink = propertySink(made[0], viaBind);
 				if (sink >= 0) made[1] = sinkValue(made[1], sink as 0 | 1 | 2);
-				else if (typeof viaBind === 'string' && viaBind.startsWith('on'))
+				else if (
+					typeof viaBind === 'string' &&
+					viaBind.length >= 2 &&
+					viaBind.charCodeAt(0) === 111 &&
+					viaBind.charCodeAt(1) === 110
+				)
 					made[1] = handlerValue(viaBind, args[1]);
 				return made;
 			}

@@ -236,10 +236,22 @@ export function shortcutOfKey(event: KeyLike): string {
 		return mapped && MEDIA_KEY_SET.has(mapped) ? mapped : '';
 	}
 	let key = '';
-	if (code.length === 4 && code.startsWith('Key')) {
+	if (
+		code.length === 4 &&
+		code.charCodeAt(0) === 75 &&
+		code.charCodeAt(1) === 101 &&
+		code.charCodeAt(2) === 121
+	) {
 		const c = code.charCodeAt(3);
 		if (c >= 65 && c <= 90) key = code.charAt(3);
-	} else if (code.length === 6 && code.startsWith('Digit')) {
+	} else if (
+		code.length === 6 &&
+		code.charCodeAt(0) === 68 &&
+		code.charCodeAt(1) === 105 &&
+		code.charCodeAt(2) === 103 &&
+		code.charCodeAt(3) === 105 &&
+		code.charCodeAt(4) === 116
+	) {
 		const c = code.charCodeAt(5);
 		if (c >= 48 && c <= 57) key = code.charAt(5);
 	}

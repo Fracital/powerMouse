@@ -1331,8 +1331,16 @@ class DirectLoaderImpl implements DirectLoader {
 				}
 				if (
 					lower.charCodeAt(0) === 100 &&
-					lower.startsWith('data-') &&
-					!lower.startsWith('data-d-')
+					lower.length >= 5 &&
+					lower.charCodeAt(1) === 97 &&
+					lower.charCodeAt(2) === 116 &&
+					lower.charCodeAt(3) === 97 &&
+					lower.charCodeAt(4) === 45 &&
+					!(
+						lower.length >= 7 &&
+						lower.charCodeAt(5) === 100 &&
+						lower.charCodeAt(6) === 45
+					)
 				) {
 					return ` ${obfuscateAttrName(lower, key, '')}=${q}${rawVal}${q}`;
 				}
@@ -1684,8 +1692,16 @@ class DirectLoaderImpl implements DirectLoader {
 							}
 							if (
 								lower.charCodeAt(0) === 100 &&
-								lower.startsWith('data-') &&
-								!lower.startsWith('data-d-')
+								lower.length >= 5 &&
+								lower.charCodeAt(1) === 97 &&
+								lower.charCodeAt(2) === 116 &&
+								lower.charCodeAt(3) === 97 &&
+								lower.charCodeAt(4) === 45 &&
+								!(
+									lower.length >= 7 &&
+									lower.charCodeAt(5) === 100 &&
+									lower.charCodeAt(6) === 45
+								)
 							) {
 								return ` ${obfuscateAttrName(lower, key, '')}=${q}${rawVal}${q}`;
 							}
