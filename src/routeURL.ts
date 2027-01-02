@@ -799,8 +799,15 @@ function isBase64DataUri(attributes: string[]): boolean {
 	const len = attributes.length;
 	if (len === 0) return false;
 	const last = attributes[len - 1];
+	if (last.length !== 6) return false;
+	if (last === 'base64') return true;
 	return (
-		last.length === 6 && (last === 'base64' || last.toLowerCase() === 'base64')
+		(last.charCodeAt(0) === 98 || last.charCodeAt(0) === 66) &&
+		(last.charCodeAt(1) === 97 || last.charCodeAt(1) === 65) &&
+		(last.charCodeAt(2) === 115 || last.charCodeAt(2) === 83) &&
+		(last.charCodeAt(3) === 101 || last.charCodeAt(3) === 69) &&
+		last.charCodeAt(4) === 54 &&
+		last.charCodeAt(5) === 52
 	);
 }
 

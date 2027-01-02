@@ -213,7 +213,15 @@ function sourceMatchesFacts(source: string, f: UrlFacts): boolean {
 	}
 	if (c0 === 39) {
 		// 'self' (case-insensitive)
-		if (len === 6 && (source === "'self'" || source.toLowerCase() === "'self'")) {
+		if (
+			len === 6 &&
+			(source === "'self'" ||
+				(source.charCodeAt(5) === 39 &&
+					(source.charCodeAt(1) === 115 || source.charCodeAt(1) === 83) &&
+					(source.charCodeAt(2) === 101 || source.charCodeAt(2) === 69) &&
+					(source.charCodeAt(3) === 108 || source.charCodeAt(3) === 76) &&
+					(source.charCodeAt(4) === 102 || source.charCodeAt(4) === 70)))
+		) {
 			if (f.selfOrigin === 'null') return false;
 			// the page's own host and port by WebSocket too (CSP3 §6.7.2.6)
 			if (

@@ -466,7 +466,13 @@ export function browserPolicy(
 		const none = sources.every(
 			(source) =>
 				source.length === 6 &&
-				(source === "'none'" || source.toLowerCase() === "'none'"),
+				(source === "'none'" ||
+					(source.charCodeAt(0) === 39 &&
+						source.charCodeAt(5) === 39 &&
+						(source.charCodeAt(1) === 110 || source.charCodeAt(1) === 78) &&
+						(source.charCodeAt(2) === 111 || source.charCodeAt(2) === 79) &&
+						(source.charCodeAt(3) === 110 || source.charCodeAt(3) === 78) &&
+						(source.charCodeAt(4) === 101 || source.charCodeAt(4) === 69))),
 		);
 		// but for a report-only form-action, whose refusal the inject reports
 		// once, as natively (src/inject/dom/modules/NavigationHint.ts): the
