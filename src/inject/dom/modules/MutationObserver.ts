@@ -752,6 +752,22 @@ export const propertyAttribute = (property: string): string => {
 			return 'for';
 		case 'className':
 			return 'class';
+		case 'href':
+		case 'src':
+		case 'action':
+		case 'srcset':
+		case 'poster':
+		case 'data':
+		case 'cite':
+		case 'ping':
+		case 'srcdoc':
+		case 'integrity':
+		case 'target':
+			return property;
+		case 'formAction':
+			return 'formaction';
+		case 'imageSrcset':
+			return 'imagesrcset';
 		default:
 			return property.toLowerCase();
 	}

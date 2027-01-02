@@ -183,7 +183,9 @@ export const hostOf = (url: string) => {
 			i++;
 		}
 		if (ok && i > start && lastDot !== i - 1) {
-			return stripWww(url.slice(start, i));
+			const lastLabelStart = lastDot === -1 ? start : lastDot + 1;
+			const lc = url.charCodeAt(lastLabelStart);
+			if (lc < 48 || lc > 57) return stripWww(url.slice(start, i));
 		}
 	}
 	if (url.indexOf(':') === -1) return url;
@@ -239,6 +241,7 @@ const canonicalAscii = (url: string): string | null => {
 		}
 	}
 	let hostUpper = false;
+	let lastHostDot = -1;
 	for (let i = authStart; i < len; i++) {
 		const ch = url.charCodeAt(i);
 		if (ch <= 32 || ch >= 127 || ch === 92 || ch === 37) return null;
@@ -249,7 +252,8 @@ const canonicalAscii = (url: string): string | null => {
 		}
 		if (pathStart === -1 && searchStart === -1 && hashStart === -1) {
 			if (ch === 58 || ch === 64 || ch === 91) return null;
-			if (ch === 47) pathStart = i;
+			if (ch === 46) lastHostDot = i;
+			else if (ch === 47) pathStart = i;
 			else if (ch === 63) searchStart = i;
 			else if (ch === 35) hashStart = i;
 		} else if (searchStart === -1 && hashStart === -1) {
@@ -278,6 +282,9 @@ const canonicalAscii = (url: string): string | null => {
 	if (authEnd === authStart) return null;
 	// Avoid trailing dot / IPv4 oddities differing from WHATWG URL serialization
 	if (url.charCodeAt(authEnd - 1) === 46) return null;
+	const lastLabelStart = lastHostDot === -1 ? authStart : lastHostDot + 1;
+	const lastLabelFirst = url.charCodeAt(lastLabelStart);
+	if (lastLabelFirst >= 48 && lastLabelFirst <= 57) return null;
 	const rawHost = url.slice(authStart, authEnd);
 	const hostLower = hostUpper ? rawHost.toLowerCase() : rawHost;
 	const host = stripWww(hostLower);

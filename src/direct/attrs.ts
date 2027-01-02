@@ -570,7 +570,13 @@ function fastHttpOriginOf(base: string): string | null {
 			port = port * 10 + (c - 48);
 			i++;
 		}
-		if (i === pStart || port === 0 || port > 65535 || port === defaultPort)
+		if (
+			i === pStart ||
+			base.charCodeAt(pStart) === 48 ||
+			port === 0 ||
+			port > 65535 ||
+			port === defaultPort
+		)
 			return null;
 	}
 	if (i < n) {
