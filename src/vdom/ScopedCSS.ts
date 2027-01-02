@@ -1167,8 +1167,19 @@ function isUnsafeCssUrl(rawUrl: string): boolean {
 	if (rawUrl.indexOf(':') < 0 && rawUrl.indexOf('\\') < 0) return false;
 	const decoded = decodeCssEscapes(rawUrl, true);
 	if (decoded.indexOf(':') < 0) return false;
-	const compact = stripAsciiControlAndSpace(decoded).toLowerCase();
-	if (!compact) return false;
+	let first = 0;
+	const dLen = decoded.length;
+	while (first < dLen && decoded.charCodeAt(first) <= 32) {
+		first++;
+	}
+	if (first >= dLen) return false;
+	const c0 = decoded.charCodeAt(first) | 32;
+	if (c0 !== 106 && c0 !== 118 && c0 !== 108 && c0 !== 109 && c0 !== 100) {
+		return false;
+	}
+	const compact = stripAsciiControlAndSpace(
+		first > 0 ? decoded.slice(first) : decoded,
+	).toLowerCase();
 	if (
 		compact.startsWith('javascript:') ||
 		compact.startsWith('vbscript:') ||

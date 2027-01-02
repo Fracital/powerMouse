@@ -793,6 +793,19 @@ function parseSheetBaseHeader(cssText: string): {
 	let baseUrl: string | undefined;
 	let shadowRootId: number | undefined;
 	for (let pass = 0; pass < 2; pass++) {
+		let p = 0;
+		const len = css.length;
+		while (p < len) {
+			const c = css.charCodeAt(p);
+			if (c === 32 || (c >= 9 && c <= 13)) {
+				p++;
+			} else {
+				break;
+			}
+		}
+		if (p >= len) break;
+		const ch = css.charCodeAt(p);
+		if (ch < 128 && (ch !== 47 || css.charCodeAt(p + 1) !== 42)) break;
 		const srMatch = STOMP_SR_HEADER_RE.exec(css);
 		if (srMatch) {
 			const parsed = Number.parseInt(srMatch[1], 10);
