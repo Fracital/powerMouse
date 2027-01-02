@@ -197,8 +197,8 @@ export function markupSinks(context: SinkContext) {
 				...(copy.nodeType === 1 ? [copy] : []),
 				...querySelectorAllOf(copy),
 			];
-			originals.forEach((original, index) => {
-				const host = original as Element;
+			for (let index = 0; index < originals.length; index++) {
+				const host = originals[index] as Element;
 				const root =
 					(Reflect.apply(shadowRootOf, host, []) as ShadowRoot | null) ??
 					options.shadowRoots?.find((root) => root.host === host) ??
@@ -210,7 +210,7 @@ export function markupSinks(context: SinkContext) {
 						options.shadowRoots?.includes(root)
 					)
 				)
-					return;
+					continue;
 				// the root as it is: the browser decides from these, as it would
 				// from the page's own
 				const shadow = (copies[index] as Element).attachShadow({
@@ -228,7 +228,7 @@ export function markupSinks(context: SinkContext) {
 							: inertCopy(child),
 					);
 				foldMarkers(shadow);
-			});
+			}
 			foldMarkers(copy);
 			return copy;
 		});

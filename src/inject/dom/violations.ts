@@ -202,7 +202,9 @@ function placeViolation(client: DocumentClient, event: Event, site: Site) {
 	placing.add(global);
 	const prototype = global.SecurityPolicyViolationEvent.prototype;
 	const proxyModule = client.getModule(ProxyModule)!;
-	['sourceFile', 'lineNumber', 'columnNumber'].forEach((key, index) => {
+	const siteKeys = ['sourceFile', 'lineNumber', 'columnNumber'] as const;
+	for (let index = 0; index < siteKeys.length; index++) {
+		const key = siteKeys[index];
 		const descriptor = Reflect.getOwnPropertyDescriptor(prototype, key);
 		if (descriptor?.get)
 			Reflect.defineProperty(prototype, key, {
@@ -212,7 +214,7 @@ function placeViolation(client: DocumentClient, event: Event, site: Site) {
 					return site ? site[index] : Reflect.apply(target, that, args);
 				}),
 			});
-	});
+	}
 }
 
 /**

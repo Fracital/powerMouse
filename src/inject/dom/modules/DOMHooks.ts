@@ -2110,16 +2110,18 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		 */
 		const visibleNames = (names: string[]): string[] => {
 			const result: string[] = [];
-			names.forEach((name, index) => {
+			const prefix = markerPrefix();
+			for (let index = 0; index < names.length; index++) {
+				const name = names[index];
 				if (!isMarker(name)) {
-					const marker = names.indexOf(`${markerPrefix()}${name}`);
+					const marker = names.indexOf(`${prefix}${name}`);
 					if (marker === -1 || marker > index) result.push(name);
 				} else {
-					const base = names.indexOf(name.slice(markerPrefix().length));
-					if (base === -1 || base > index)
-						result.push(name.slice(markerPrefix().length));
+					const bare = name.slice(prefix.length);
+					const base = names.indexOf(bare);
+					if (base === -1 || base > index) result.push(bare);
 				}
-			});
+			}
 			return result;
 		};
 

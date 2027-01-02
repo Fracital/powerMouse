@@ -161,10 +161,11 @@ function graph(client: DocumentClient) {
 			if (!urls.length) break;
 			const next: string[] = [];
 			const modules = await Promise.all(urls.map(fetchOne));
-			urls.forEach((url, at) => {
-				settled.set(url, modules[at]);
-				for (const imp of modules[at].imports.values()) next.push(imp);
-			});
+			for (let at = 0; at < urls.length; at++) {
+				const mod = modules[at];
+				settled.set(urls[at], mod);
+				for (const imp of mod.imports.values()) next.push(imp);
+			}
 			level = next;
 		}
 	};
@@ -259,12 +260,12 @@ function graph(client: DocumentClient) {
 		const parts = typeof answer === 'string' ? answer.split('\0') : [];
 		if (parts.length !== members.length + 1) return false;
 		const merged = mint(parts[0], 'text/javascript');
-		members.forEach((url, at) =>
+		for (let at = 0; at < members.length; at++) {
 			copies.set(
-				url,
+				members[at],
 				mint(parts[at + 1].replaceAll('\x01', merged), 'text/javascript'),
-			),
-		);
+			);
+		}
 		return true;
 	};
 	/** the copy of the fetched module at `url`, made once its imports' are */
