@@ -2644,9 +2644,18 @@ function genericForward(
 					topLevel: false,
 				});
 				const backJson = JSON.stringify(back.href);
-				const safeBackJson = backJson.includes('<')
-					? backJson.replace(/</g, '\\u003c')
-					: backJson;
+				let safeBackJson = backJson;
+				let lt = backJson.indexOf('<');
+				if (lt >= 0) {
+					safeBackJson = '';
+					let from = 0;
+					while (lt >= 0) {
+						safeBackJson += `${backJson.slice(from, lt)}\\u003c`;
+						from = lt + 1;
+						lt = backJson.indexOf('<', from);
+					}
+					safeBackJson += backJson.slice(from);
+				}
 				return new Response(
 					`<!doctype html><script>location.replace(${safeBackJson} + location.hash)</script>`,
 					{ headers },

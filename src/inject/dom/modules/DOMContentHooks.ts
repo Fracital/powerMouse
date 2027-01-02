@@ -404,12 +404,20 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 							// rest would run as markup (the loadHTML rule: nothing may
 							// produce `</script` in generated code)
 							const serialized = JSON.stringify(markup);
+							let safeSerialized = serialized;
+							let lt = serialized.indexOf('<');
+							if (lt >= 0) {
+								safeSerialized = '';
+								let from = 0;
+								while (lt >= 0) {
+									safeSerialized += `${serialized.slice(from, lt)}\\u003c`;
+									from = lt + 1;
+									lt = serialized.indexOf('<', from);
+								}
+								safeSerialized += serialized.slice(from);
+							}
 							script.textContent = trustedScript(
-								`document.currentScript.outerHTML=${
-									serialized.indexOf('<') >= 0
-										? serialized.replace(/</g, '\\u003c')
-										: serialized
-								}`,
+								`document.currentScript.outerHTML=${safeSerialized}`,
 							);
 							// (its outerHTML is the inject's, which no Trusted Types judge)
 							// the page is serialized and parsed again, so the script that

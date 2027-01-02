@@ -161,8 +161,33 @@ const FRAME_LINE_COLUMN = /:\d+:\d+$/;
 // a frame line of V8's stack (`    at f (url:1:2)`, `    at url:1:2`)
 const FRAME_LINE = /^\s*at\s/;
 
-const escapeRegExp = (value: string) =>
-	value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapeRegExp = (value: string): string => {
+	let out = '';
+	let from = 0;
+	for (let i = 0; i < value.length; i++) {
+		const c = value.charCodeAt(i);
+		if (
+			c === 36 ||
+			c === 40 ||
+			c === 41 ||
+			c === 42 ||
+			c === 43 ||
+			c === 46 ||
+			c === 63 ||
+			c === 91 ||
+			c === 92 ||
+			c === 93 ||
+			c === 94 ||
+			c === 123 ||
+			c === 124 ||
+			c === 125
+		) {
+			out += `${value.slice(from, i)}\\${value[i]}`;
+			from = i + 1;
+		}
+	}
+	return from === 0 ? value : `${out}${value.slice(from)}`;
+};
 
 interface UnroutePatterns {
 	routed: string;
@@ -1378,7 +1403,7 @@ export default class UnrouteModule extends Module<Client> {
 		// routes under the address below it: one prefix covers both
 		const prefix = scopePrefix(moduleClient);
 		const internalURL = new RegExp(
-			`${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\s()'"<>,]*`,
+			`${escapeRegExp(prefix)}[^\\s()'"<>,]*`,
 			'g',
 		);
 		const pageCaller = (index: number, sites: CallSite[]) => {
