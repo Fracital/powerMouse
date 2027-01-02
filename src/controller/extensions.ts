@@ -1285,7 +1285,7 @@ export class ExtensionHub {
 		frameId: number,
 		url: string,
 		documentId: string | null,
-		more: Record<string, unknown> = {},
+		more?: Record<string, unknown>,
 		parentFrameId = frameId === 0 ? -1 : 0,
 	): Record<string, unknown> {
 		// the parent's document: the tab's top's, or a frame's the extensions reached
@@ -1293,21 +1293,23 @@ export class ExtensionHub {
 		if (parentFrameId === 0) parent = this.#tabState.get(tabId)?.documentId;
 		else if (parentFrameId > 0)
 			for (const frame of this.#subframes.values())
-				if (frame.tabId === tabId && frame.frameId === parentFrameId)
+				if (frame.tabId === tabId && frame.frameId === parentFrameId) {
 					parent = frame.documentId;
-		return {
-			...(documentId ? { documentId } : {}),
-			documentLifecycle: 'active',
-			frameId,
-			frameType: frameId === 0 ? 'outermost_frame' : 'sub_frame',
-			...(frameId !== 0 && parent ? { parentDocumentId: parent } : {}),
-			parentFrameId,
-			processId: documentId ? tabId : -1,
-			tabId,
-			timeStamp: performance.timeOrigin + performance.now(),
-			url,
-			...more,
-		};
+					break;
+				}
+		const out: Record<string, unknown> = {};
+		if (documentId) out.documentId = documentId;
+		out.documentLifecycle = 'active';
+		out.frameId = frameId;
+		out.frameType = frameId === 0 ? 'outermost_frame' : 'sub_frame';
+		if (frameId !== 0 && parent) out.parentDocumentId = parent;
+		out.parentFrameId = parentFrameId;
+		out.processId = documentId ? tabId : -1;
+		out.tabId = tabId;
+		out.timeStamp = performance.timeOrigin + performance.now();
+		out.url = url;
+		if (more) Object.assign(out, more);
+		return out;
 	}
 
 	/** a webNavigation event of a frame: the extensions that may see it */

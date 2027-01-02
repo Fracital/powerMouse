@@ -1092,15 +1092,16 @@ export function navigateReport(data: unknown): NavigateInfo | null {
 			// invalid URL
 		}
 	}
-	return {
+	const report: NavigateInfo = {
 		url,
 		title,
 		canGoBack: typeof canGoBack === 'boolean' ? canGoBack : null,
 		canGoForward: typeof canGoForward === 'boolean' ? canGoForward : null,
 		icon: typeof icon === 'string' ? icon : null,
-		...(typeof client === 'string' ? { client } : {}),
-		...(validOnion ? { onionLocation: validOnion } : {}),
 	};
+	if (typeof client === 'string') report.client = client;
+	if (validOnion) report.onionLocation = validOnion;
+	return report;
 }
 
 /** the service worker client id a document in a frame of a proxied page posted, else null */
@@ -1118,11 +1119,12 @@ export function tabLoadReport(data: unknown): TabLoad | null {
 	const { ready, how, client } = load as TabLoad;
 	if (ready !== 'loading' && ready !== 'interactive' && ready !== 'complete')
 		return null;
-	return {
+	const report: TabLoad = {
 		ready,
 		how: typeof how === 'string' ? how : null,
-		...(typeof client === 'string' ? { client } : {}),
 	};
+	if (typeof client === 'string') report.client = client;
+	return report;
 }
 /** where the document a navigate report is of is in its slot's stretch of the frame's history (HISTORY_RUN), else null */
 export function historyRunReport(data: unknown): [number, number] | null {
