@@ -1815,12 +1815,11 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
         }
         json_str(&mut ready, f);
     }
-    ready.extend_from_slice(
-        format!(
-            "],\"elapsedMs\":{},\"nodeCount\":{},\"singleUse\":{},\"capturedAt\":{},\"ttlMs\":{},\"digest\":\"{}\"}}",
-            meta.elapsed_ms, meta.node_count, meta.single_use, meta.captured_at_ms, meta.ttl_ms, meta.digest_hex
-        )
-        .as_bytes(),
+    use std::io::Write as _;
+    let _ = write!(
+        &mut ready,
+        "],\"elapsedMs\":{},\"nodeCount\":{},\"singleUse\":{},\"capturedAt\":{},\"ttlMs\":{},\"digest\":\"{}\"}}",
+        meta.elapsed_ms, meta.node_count, meta.single_use, meta.captured_at_ms, meta.ttl_ms, meta.digest_hex
     );
 
     // Shareable only when nothing single-use or cookie-bearing is in it.

@@ -409,7 +409,15 @@ fn has_strict_img_data_csp(headers: &[(String, String)]) -> bool {
     false
 }
 
-fn origin_of(url: &str) -> Option<(String, String, u16)> {
+fn ascii_lower_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+fn origin_of(url: &str) -> Option<(&'static str, std::borrow::Cow<'_, str>, u16)> {
     let rest = url
         .strip_prefix("https://")
         .map(|r| ("https", 443u16, r))
@@ -423,34 +431,41 @@ fn origin_of(url: &str) -> Option<(String, String, u16)> {
             .strip_prefix(':')
             .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(rest.1);
-        (h.to_ascii_lowercase(), p)
+        (ascii_lower_cow(h), p)
     } else if let Some((h, p_str)) = hostport.rsplit_once(':') {
         let p = p_str.parse::<u16>().unwrap_or(rest.1);
-        (h.to_ascii_lowercase(), p)
+        (ascii_lower_cow(h), p)
     } else {
-        (hostport.to_ascii_lowercase(), rest.1)
+        (ascii_lower_cow(hostport), rest.1)
     };
-    Some((rest.0.to_owned(), host, port))
+    Some((rest.0, host, port))
 }
 
-fn origin_header_value(url: &str) -> Option<String> {
-    let (scheme, host, port) = origin_of(url)?;
+fn origin_header_with_slash(scheme: &str, host: &str, port: u16, trailing_slash: bool) -> String {
     let default_port = if scheme == "https" { 443 } else { 80 };
-    let mut out = String::with_capacity(scheme.len() + 3 + host.len() + 8);
-    out.push_str(&scheme);
+    let mut out = String::with_capacity(scheme.len() + 3 + host.len() + 9);
+    out.push_str(scheme);
     out.push_str("://");
     if host.contains(':') {
         out.push('[');
-        out.push_str(&host);
+        out.push_str(host);
         out.push(']');
     } else {
-        out.push_str(&host);
+        out.push_str(host);
     }
     if port != default_port {
         use std::fmt::Write as _;
         let _ = write!(out, ":{port}");
     }
-    Some(out)
+    if trailing_slash {
+        out.push('/');
+    }
+    out
+}
+
+fn origin_header_value(url: &str) -> Option<String> {
+    let (scheme, host, port) = origin_of(url)?;
+    Some(origin_header_with_slash(scheme, &host, port, false))
 }
 
 fn is_two_label_public_suffix(s: &str) -> bool {
@@ -591,17 +606,16 @@ pub(crate) fn compute_sec_fetch_site(initiator_url: Option<&str>, target_url: &s
 }
 
 fn strict_origin_when_cross_origin_referer(doc_url: &str, target_url: &str) -> Option<String> {
-    let site = compute_sec_fetch_site(Some(doc_url), target_url);
-    if site == "same-origin" {
+    let (doc_scheme, doc_host, doc_port) = origin_of(doc_url)?;
+    let (target_scheme, target_host, target_port) = origin_of(target_url)?;
+    if doc_scheme == target_scheme && doc_host == target_host && doc_port == target_port {
         return Some(strip_url_hash(doc_url).to_owned());
     }
-    let (doc_scheme, _, _) = origin_of(doc_url)?;
-    let (target_scheme, _, _) = origin_of(target_url)?;
     // Never send Referer on HTTPS -> HTTP downgrade.
     if doc_scheme == "https" && target_scheme == "http" {
         return None;
     }
-    origin_header_value(doc_url).map(|o| format!("{o}/"))
+    Some(origin_header_with_slash(doc_scheme, &doc_host, doc_port, true))
 }
 
 fn is_internal_bundle_header(name: &str) -> bool {
@@ -1210,14 +1224,14 @@ where
             && entry.entry_type == ENTRY_ICON
             && entry.payload.len() <= 96 * 1024
         {
-            let mime = entry
+            let mime_raw = entry
                 .content_type
                 .split(';')
                 .next()
                 .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            if mime.starts_with("image/") {
+                .trim();
+            if mime_raw.len() >= 6 && mime_raw.as_bytes()[..6].eq_ignore_ascii_case(b"image/") {
+                let mime = mime_raw.to_ascii_lowercase();
                 let mut g = ready_imgs.lock().unwrap_or_else(|e| e.into_inner());
                 if g.len() < 48 {
                     g.push((entry.final_url.clone(), mime.clone(), entry.payload.clone()));
