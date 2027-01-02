@@ -55,7 +55,12 @@ export const SAME_FRAME = ['', '_self', '_top', '_parent', '_unfencedtop'];
 /** whether `raw` names a document's own frame or an ancestor of it (ASCII case-insensitive) */
 export const isSameFrame = (raw: string): boolean => {
 	if (raw === '') return true;
-	if (raw.charCodeAt(0) !== 95) return false;
+	const len = raw.length;
+	if (
+		(len !== 4 && len !== 5 && len !== 7 && len !== 12) ||
+		raw.charCodeAt(0) !== 95
+	)
+		return false;
 	if (
 		raw === '_self' ||
 		raw === '_top' ||

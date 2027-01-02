@@ -556,12 +556,10 @@ export function obfuscateDomHooks(
 			Reflect.getPrototypeOf(el) !== scriptProto
 		)
 			return false;
-		const t = (
-			(Reflect.apply(nativeGetAttr, el, ['type']) as string | null) || ''
-		)
-			.trim()
-			.toLowerCase();
-		return t === 'application/ld+json';
+		const raw = Reflect.apply(nativeGetAttr, el, ['type']) as string | null;
+		if (!raw || raw.length < 19) return false;
+		if (raw === 'application/ld+json') return true;
+		return raw.trim().toLowerCase() === 'application/ld+json';
 	};
 	const encodeJsonLd = (raw: string): string => {
 		const trimmed = raw.trim();
@@ -1169,7 +1167,8 @@ export function obfuscateDomHooks(
 							return (attr: Attr) => {
 								if (attr && typeof attr === 'object') {
 									return setAttrNodeTrap(
-										() => Reflect.apply(fn, t, [unwrapAttr(attr)]) as Attr | null,
+										() =>
+											Reflect.apply(fn, t, [unwrapAttr(attr)]) as Attr | null,
 										that,
 										[attr],
 									);

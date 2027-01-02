@@ -2039,9 +2039,22 @@ export default class WebRTCStack {
 		 */
 		const isSimpleCodec = (codec: string): boolean => {
 			const len = codec.length;
-			if (len !== 3 && len !== 4) return false;
-			const low = codec.toLowerCase();
-			return low === 'vp8' || low === 'h264';
+			if (len === 3) {
+				return (
+					(codec.charCodeAt(0) | 32) === 118 &&
+					(codec.charCodeAt(1) | 32) === 112 &&
+					codec.charCodeAt(2) === 56
+				);
+			}
+			if (len === 4) {
+				return (
+					(codec.charCodeAt(0) | 32) === 104 &&
+					codec.charCodeAt(1) === 50 &&
+					codec.charCodeAt(2) === 54 &&
+					codec.charCodeAt(3) === 52
+				);
+			}
+			return false;
 		};
 		const goodMode = (given: Record<string, unknown>, codec?: string) =>
 			given.scalabilityMode === undefined ||

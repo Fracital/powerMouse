@@ -4118,14 +4118,24 @@ export default class DocumentClient extends Client {
 			document,
 			[],
 		) as string;
+		if (encoding === 'UTF-8' || encoding === 'utf-8') return null;
 		const len = encoding.length;
-		if (len === 5 || len === 8 || len === 11) {
-			const low = encoding.toLowerCase();
+		if (len === 5) {
+			if (encoding.toLowerCase() === 'utf-8') return null;
+		} else if (len === 8) {
 			if (
-				low === 'utf-8' ||
-				low === 'utf-16le' ||
-				low === 'utf-16be' ||
-				low === 'replacement'
+				encoding === 'UTF-16LE' ||
+				encoding === 'utf-16le' ||
+				encoding === 'UTF-16BE' ||
+				encoding === 'utf-16be'
+			)
+				return null;
+			const low = encoding.toLowerCase();
+			if (low === 'utf-16le' || low === 'utf-16be') return null;
+		} else if (len === 11) {
+			if (
+				encoding === 'replacement' ||
+				encoding.toLowerCase() === 'replacement'
 			)
 				return null;
 		}
