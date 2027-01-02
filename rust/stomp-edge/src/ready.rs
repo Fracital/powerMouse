@@ -748,32 +748,50 @@ fn compound_matches(c: &Compound<'_>, n: &Handle) -> bool {
 pub fn selector_matches(root: &Handle, selector: &str) -> bool {
     for group in selector.split(',') {
         // Split on whitespace outside brackets: descendant combinators only.
-        let mut parts: Vec<String> = Vec::new();
-        let mut cur = String::new();
-        let mut depth = 0;
-        for ch in group.trim().chars() {
-            match ch {
-                '[' => {
-                    depth += 1;
-                    cur.push(ch);
+        let mut parts: Vec<&str> = Vec::with_capacity(4);
+        let trimmed = group.trim();
+        let gbytes = trimmed.as_bytes();
+        let mut start = 0usize;
+        let mut depth = 0i32;
+        let mut i = 0usize;
+        while i < gbytes.len() {
+            let b = gbytes[i];
+            if b == b'[' {
+                depth += 1;
+                i += 1;
+            } else if b == b']' {
+                depth -= 1;
+                i += 1;
+            } else if depth == 0 && b.is_ascii_whitespace() {
+                if i > start {
+                    parts.push(&trimmed[start..i]);
                 }
-                ']' => {
-                    depth -= 1;
-                    cur.push(ch);
+                i += 1;
+                while i < gbytes.len() && gbytes[i].is_ascii_whitespace() {
+                    i += 1;
                 }
-                c if c.is_whitespace() && depth == 0 => {
-                    if !cur.is_empty() {
-                        parts.push(std::mem::take(&mut cur));
+                start = i;
+            } else if b >= 0x80 {
+                let ch = trimmed[i..].chars().next().unwrap();
+                let ch_len = ch.len_utf8();
+                if depth == 0 && ch.is_whitespace() {
+                    if i > start {
+                        parts.push(&trimmed[start..i]);
                     }
+                    i += ch_len;
+                    start = i;
+                } else {
+                    i += ch_len;
                 }
-                c => cur.push(c),
+            } else {
+                i += 1;
             }
         }
-        if !cur.is_empty() {
-            parts.push(cur);
+        if start < gbytes.len() {
+            parts.push(&trimmed[start..]);
         }
         let compounds: Option<Vec<Compound<'_>>> =
-            parts.iter().map(|p| parse_compound(p.as_str())).collect();
+            parts.iter().map(|&p| parse_compound(p)).collect();
         let Some(compounds) = compounds else { continue };
         if compounds.is_empty() {
             continue;
@@ -1507,7 +1525,26 @@ pub(crate) fn prepare_bundled_dom(
         let Some(href) = attr_of(&link, "href") else { continue };
         let Some(resolved) = resolve_attr_url(&page, &href) else { continue };
         let Some(&(base_src, body)) = css_map.get(resolved.as_str()) else { continue };
-        if body.windows(10).any(|w| w.eq_ignore_ascii_case(b"@font-face")) {
+        let has_font_face = if body.len() >= 10 {
+            let limit = body.len() - 10;
+            let mut pos = 0usize;
+            let mut found = false;
+            while pos <= limit {
+                let Some(rel) = body[pos..=limit].iter().position(|&b| b == b'@') else {
+                    break;
+                };
+                let at = pos + rel;
+                if body[at + 1..at + 10].eq_ignore_ascii_case(b"font-face") {
+                    found = true;
+                    break;
+                }
+                pos = at + 1;
+            }
+            found
+        } else {
+            false
+        };
+        if has_font_face {
             font_links.push((link, base_src, body));
         } else {
             regular_links.push((link, base_src, body));

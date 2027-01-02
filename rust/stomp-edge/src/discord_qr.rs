@@ -1243,7 +1243,25 @@ mod tests {
             let (mut s, _) = listener.accept().unwrap();
             let mut req = Vec::new();
             let mut tmp = [0u8; 512];
-            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+            while {
+                let mut found = false;
+                if req.len() >= 4 {
+                    let limit = req.len() - 4;
+                    let mut pos = 0usize;
+                    while pos <= limit {
+                        let Some(rel) = req[pos..=limit].iter().position(|&b| b == b'\r') else {
+                            break;
+                        };
+                        let at = pos + rel;
+                        if req[at + 1] == b'\n' && req[at + 2] == b'\r' && req[at + 3] == b'\n' {
+                            found = true;
+                            break;
+                        }
+                        pos = at + 1;
+                    }
+                }
+                !found
+            } {
                 let n = s.read(&mut tmp).unwrap();
                 req.extend_from_slice(&tmp[..n]);
             }

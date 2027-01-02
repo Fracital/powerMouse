@@ -1808,7 +1808,22 @@ fn read_ws_upgrade_response<R: Read>(
 }
 
 fn find_crlfcrlf(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
+    if buf.len() < 4 {
+        return None;
+    }
+    let limit = buf.len() - 4;
+    let mut i = 0usize;
+    while i <= limit {
+        let Some(rel) = buf[i..=limit].iter().position(|&b| b == b'\r') else {
+            return None;
+        };
+        let pos = i + rel;
+        if buf[pos + 1] == b'\n' && buf[pos + 2] == b'\r' && buf[pos + 3] == b'\n' {
+            return Some(pos);
+        }
+        i = pos + 1;
+    }
+    None
 }
 
 /// A pre-dial target derived from a page URL.
