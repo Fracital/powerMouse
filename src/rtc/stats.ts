@@ -377,7 +377,7 @@ export class TransportStats {
 			id: candidateId(),
 			remote: false,
 			type: fields.type,
-			address: fields.address.endsWith('.local') ? '' : fields.address,
+			address: isMdnsLocal(fields.address) ? '' : fields.address,
 			port: Number(fields.port),
 			priority: Number(fields.priority),
 			foundation: fields.foundation,
@@ -405,7 +405,7 @@ export class TransportStats {
 		const candidate: Candidate = known ?? ({ remote: true } as Candidate);
 		candidate.id = candidateId();
 		candidate.type = fields.type;
-		candidate.address = fields.address.endsWith('.local') ? '' : fields.address;
+		candidate.address = isMdnsLocal(fields.address) ? '' : fields.address;
 		candidate.port = Number(fields.port);
 		candidate.priority = Number(fields.priority);
 		candidate.foundation = fields.foundation;
@@ -792,4 +792,17 @@ export class TransportStats {
 		}
 		return out as unknown as TransportReport;
 	}
+}
+
+function isMdnsLocal(address: string): boolean {
+	const len = address.length;
+	return (
+		len >= 6 &&
+		address.charCodeAt(len - 6) === 46 &&
+		address.charCodeAt(len - 5) === 108 &&
+		address.charCodeAt(len - 4) === 111 &&
+		address.charCodeAt(len - 3) === 99 &&
+		address.charCodeAt(len - 2) === 97 &&
+		address.charCodeAt(len - 1) === 108
+	);
 }
