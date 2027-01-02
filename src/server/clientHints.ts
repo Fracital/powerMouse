@@ -821,31 +821,36 @@ function browserFeatures(): string[] {
  * has them without an allow attribute (measured on Chrome 152, 156 and
  * 158); every other one's is `self`
  */
-const DEFAULT_ALL_FEATURES = new Set([
-	'aria-notify',
-	'browsing-topics',
-	'ch-save-data',
-	'ch-ua',
-	'ch-ua-high-entropy-values',
-	'ch-ua-mobile',
-	'ch-ua-platform',
-	'deferred-fetch-minimal',
-	'focus-without-user-activation',
-	'gamepad',
-	'interest-cohort',
-	'join-ad-interest-group',
-	'media-playback-while-not-visible',
-	'picture-in-picture',
-	'private-aggregation',
-	'private-state-token-issuance',
-	'private-state-token-redemption',
-	'run-ad-auction',
-	'shared-storage',
-	'shared-storage-select-url',
-	'storage-access',
-	'sync-xhr',
-	'unload',
-]);
+function isDefaultAllFeature(feature: string): boolean {
+	switch (feature) {
+		case 'aria-notify':
+		case 'browsing-topics':
+		case 'ch-save-data':
+		case 'ch-ua':
+		case 'ch-ua-high-entropy-values':
+		case 'ch-ua-mobile':
+		case 'ch-ua-platform':
+		case 'deferred-fetch-minimal':
+		case 'focus-without-user-activation':
+		case 'gamepad':
+		case 'interest-cohort':
+		case 'join-ad-interest-group':
+		case 'media-playback-while-not-visible':
+		case 'picture-in-picture':
+		case 'private-aggregation':
+		case 'private-state-token-issuance':
+		case 'private-state-token-redemption':
+		case 'run-ad-auction':
+		case 'shared-storage':
+		case 'shared-storage-select-url':
+		case 'storage-access':
+		case 'sync-xhr':
+		case 'unload':
+			return true;
+		default:
+			return false;
+	}
+}
 
 /**
  * The policy-controlled features behind the permissions a page asks for
@@ -903,7 +908,7 @@ function featuresOf(
 			(fromParent &&
 				(named
 					? allowlistMatches(named, origin, parentOrigin)
-					: DEFAULT_ALL_FEATURES.has(feature) || origin === parentOrigin));
+					: isDefaultAllFeature(feature) || origin === parentOrigin));
 		const own = declared.get(feature);
 		features.set(
 			feature,

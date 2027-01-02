@@ -35,30 +35,33 @@ function isPassedScheme(scheme: string): boolean {
  * unique and Chrome's omnibox does not upgrade it to https. (Chrome asks the
  * public suffix list; these are the common private ones.)
  */
-const PRIVATE_TLDS = new Set([
-	'localhost',
-	'local',
-	'test',
-	'example',
-	'invalid',
-	'internal',
-	'lan',
-	'home',
-	'corp',
-	'intranet',
-	'arpa',
-	'onion',
-]);
+function isPrivateTld(tld: string): boolean {
+	switch (tld) {
+		case 'localhost':
+		case 'local':
+		case 'test':
+		case 'example':
+		case 'invalid':
+		case 'internal':
+		case 'lan':
+		case 'home':
+		case 'corp':
+		case 'intranet':
+		case 'arpa':
+		case 'onion':
+			return true;
+		default:
+			return false;
+	}
+}
 
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 /** `host`: the host Chrome reaches over https when typed without a scheme */
 function upgraded(host: string, port: boolean): boolean {
 	if (port || host.startsWith('[') || IPV4.test(host)) return false;
-	const labels = host.split('.');
-	return (
-		labels.length > 1 && !PRIVATE_TLDS.has(labels[labels.length - 1] ?? '')
-	);
+	const dot = host.lastIndexOf('.');
+	return dot >= 0 && !isPrivateTld(host.slice(dot + 1));
 }
 
 /**

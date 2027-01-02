@@ -403,17 +403,19 @@ type Told = {
 
 /** the longest URL a message on a call's port names */
 const MAX_URL = 32_768;
-const OPS = new Set([
-	'navigate',
-	'push',
-	'replace',
-	'step',
-	'scroll',
-	'token',
-	'update',
-	'traversing',
-	'swapped',
-]);
+function isToldOp(op: string): boolean {
+	return (
+		op === 'navigate' ||
+		op === 'push' ||
+		op === 'replace' ||
+		op === 'step' ||
+		op === 'scroll' ||
+		op === 'token' ||
+		op === 'update' ||
+		op === 'traversing' ||
+		op === 'swapped'
+	);
+}
 const isText = (value: unknown, limit = MAX_URL): value is string =>
 	typeof value === 'string' && value.length <= limit;
 const isScroll = (value: unknown): value is [number, number] =>
@@ -430,7 +432,7 @@ const isScroll = (value: unknown): value is [number, number] =>
 export function toldOf(data: unknown): Told | null {
 	if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
 	const told = data as Record<string, unknown>;
-	if (typeof told.op !== 'string' || !OPS.has(told.op)) return null;
+	if (typeof told.op !== 'string' || !isToldOp(told.op)) return null;
 	if (
 		(told.url !== undefined && !isText(told.url)) ||
 		(told.routed !== undefined && !isText(told.routed)) ||
