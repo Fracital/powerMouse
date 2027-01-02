@@ -1514,11 +1514,19 @@ async function answerOrphan(
 	const codec = legacy ? undefined : await addressCodec(directory);
 	// a controller still in the table whose tab is gone or parked cannot take
 	// anything (and would send the request round in circles)
-	const taker = await newestAlive(
-		legacy
-			? candidates
-			: candidates.filter((ref) => codec && ref.config.codec === codec),
-	);
+	let matching = candidates;
+	if (!legacy) {
+		if (!codec) {
+			matching = [];
+		} else {
+			matching = [];
+			for (let i = 0; i < candidates.length; i++) {
+				const ref = candidates[i];
+				if (ref.config.codec === codec) matching.push(ref);
+			}
+		}
+	}
+	const taker = await newestAlive(matching);
 	if (taker) {
 		const url = new URL(request.url);
 		url.pathname = `${taker.directory}${rest}`;

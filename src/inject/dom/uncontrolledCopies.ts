@@ -326,7 +326,15 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			: full;
 		let pathOnly = '';
 		try {
-			const pathname = new URL(full).pathname;
+			const schemeEnd = full.indexOf('://');
+			const pathStart = schemeEnd >= 0 ? full.indexOf('/', schemeEnd + 3) : -1;
+			const pathname =
+				pathStart >= 0 &&
+				full.indexOf('?', pathStart) === -1 &&
+				full.indexOf('#', pathStart) === -1 &&
+				full.indexOf('/.', pathStart) === -1
+					? full.slice(pathStart)
+					: new URL(full).pathname;
 			if (pathname && pathname.startsWith('/')) {
 				pathOnly = `|${REGEX_ESCAPE_TEST_RE.test(pathname) ? pathname.replace(REGEX_ESCAPE_RE, '\\$&') : pathname}`;
 			}
@@ -756,12 +764,32 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	 */
 	const cssLoadKind = (text: string, at: number, target: string): string => {
 		try {
-			const rest = new URL(target, scopePrefix(moduleClient)).pathname.slice(
-				moduleClient.directory.length,
-			);
-			const slash = rest.indexOf('/');
-			const kind = slash === -1 ? rest : rest.slice(0, slash);
-			if (kind === 'css') return 'style no-cors';
+			const schemeEnd = target.indexOf('://');
+			const pathStart = schemeEnd >= 0 ? target.indexOf('/', schemeEnd + 3) : -1;
+			const dir = moduleClient.directory;
+			if (
+				pathStart >= 0 &&
+				target.indexOf('?', pathStart) === -1 &&
+				target.indexOf('#', pathStart) === -1 &&
+				target.indexOf('/.', pathStart) === -1
+			) {
+				if (target.startsWith(dir, pathStart)) {
+					const kStart = pathStart + dir.length;
+					if (
+						target.startsWith('css', kStart) &&
+						(kStart + 3 === target.length ||
+							target.charCodeAt(kStart + 3) === 47)
+					)
+						return 'style no-cors';
+				}
+			} else {
+				const rest = new URL(target, scopePrefix(moduleClient)).pathname.slice(
+					dir.length,
+				);
+				const slash = rest.indexOf('/');
+				const kind = slash === -1 ? rest : rest.slice(0, slash);
+				if (kind === 'css') return 'style no-cors';
+			}
 		} catch (error) {
 			// not a URL: as an image
 		}

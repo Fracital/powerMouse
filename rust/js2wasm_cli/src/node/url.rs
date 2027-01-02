@@ -148,10 +148,16 @@ pub fn parse_url(raw: &str, base: Option<&str>) -> Result<JsVal, String> {
 				out
 			}
 		} else {
-			return Err(format!("TypeError: Invalid base URL: {b}"));
+			let mut msg = String::with_capacity(29 + b.len());
+			msg.push_str("TypeError: Invalid base URL: ");
+			msg.push_str(b);
+			return Err(msg);
 		}
 	} else {
-		return Err(format!("TypeError: Invalid URL: {raw}"));
+		let mut msg = String::with_capacity(24 + raw.len());
+		msg.push_str("TypeError: Invalid URL: ");
+		msg.push_str(raw);
+		return Err(msg);
 	};
 
 	let (without_hash, hash) = match full.find('#') {
@@ -163,7 +169,10 @@ pub fn parse_url(raw: &str, base: Option<&str>) -> Result<JsVal, String> {
 		None => (without_hash, String::new()),
 	};
 	let Some(colon) = without_search.find(':') else {
-		return Err(format!("TypeError: Invalid URL: {raw}"));
+		let mut msg = String::with_capacity(24 + raw.len());
+		msg.push_str("TypeError: Invalid URL: ");
+		msg.push_str(raw);
+		return Err(msg);
 	};
 	let mut protocol = String::with_capacity(colon + 1);
 	protocol.push_str(&without_search[..colon]);

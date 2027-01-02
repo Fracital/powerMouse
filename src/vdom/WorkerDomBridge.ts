@@ -10306,10 +10306,7 @@ export function installWorkerDomGlobals(
 		_checkChanges(onlyZeroSized = false): void {
 			if (disposed || this.targets.size === 0) return;
 			if (onlyZeroSized && this.zeroSizedTargets.size === 0) return;
-			const targets = onlyZeroSized
-				? Array.from(this.zeroSizedTargets)
-				: Array.from(this.targets);
-			if (targets.length === 0) return;
+			const targets = onlyZeroSized ? this.zeroSizedTargets : this.targets;
 			const changed: BridgeResizeObserverEntry[] = [];
 			for (const el of targets) {
 				if (!el.isConnected) {
@@ -16340,7 +16337,7 @@ export function installWorkerDomGlobals(
 				observerPollTimer = null;
 			}
 			if (activeResizeObservers.size > 0) {
-				for (const obs of Array.from(activeResizeObservers)) {
+				for (const obs of activeResizeObservers) {
 					try {
 						obs.disconnect();
 					} catch {
@@ -16350,7 +16347,7 @@ export function installWorkerDomGlobals(
 				activeResizeObservers.clear();
 			}
 			if (activeIntersectionObservers.size > 0) {
-				for (const obs of Array.from(activeIntersectionObservers)) {
+				for (const obs of activeIntersectionObservers) {
 					try {
 						obs.disconnect();
 					} catch {

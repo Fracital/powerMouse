@@ -4,14 +4,29 @@ use std::net::ToSocketAddrs;
 
 use crate::value::JsVal;
 
+fn dns_err(prefix: &str, hostname: &str, e: std::io::Error) -> String {
+	use std::fmt::Write as _;
+	let mut msg = String::with_capacity(prefix.len() + hostname.len() + 2 + 64);
+	msg.push_str(prefix);
+	msg.push_str(hostname);
+	msg.push_str(": ");
+	let _ = write!(msg, "{e}");
+	msg
+}
+
 pub fn lookup(hostname: &str) -> Result<JsVal, String> {
 	let addrs: Vec<_> = (hostname, 0u16)
 		.to_socket_addrs()
-		.map_err(|e| format!("Error: getaddrinfo ENOTFOUND {hostname}: {e}"))?
+		.map_err(|e| dns_err("Error: getaddrinfo ENOTFOUND ", hostname, e))?
 		.collect();
 	let first = addrs
 		.first()
-		.ok_or_else(|| format!("Error: getaddrinfo ENOTFOUND {hostname}"))?;
+		.ok_or_else(|| {
+			let mut msg = String::with_capacity(29 + hostname.len());
+			msg.push_str("Error: getaddrinfo ENOTFOUND ");
+			msg.push_str(hostname);
+			msg
+		})?;
 	let family = if first.is_ipv4() { 4.0 } else { 6.0 };
 	Ok(JsVal::obj_from_pairs([
 		("address", JsVal::Str(first.ip().to_string())),
@@ -22,7 +37,7 @@ pub fn lookup(hostname: &str) -> Result<JsVal, String> {
 pub fn resolve_all(hostname: &str, ipv4_only: bool, ipv6_only: bool) -> Result<JsVal, String> {
 	let addrs: Vec<_> = (hostname, 0u16)
 		.to_socket_addrs()
-		.map_err(|e| format!("Error: queryA ENOTFOUND {hostname}: {e}"))?
+		.map_err(|e| dns_err("Error: queryA ENOTFOUND ", hostname, e))?
 		.filter(|a| (!ipv4_only || a.is_ipv4()) && (!ipv6_only || a.is_ipv6()))
 		.map(|a| JsVal::Str(a.ip().to_string()))
 		.collect();

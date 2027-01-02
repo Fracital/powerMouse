@@ -251,12 +251,19 @@ pub fn create_synthetic_module(export_names: &[String], identifier: &str) -> u64
 	id
 }
 
+fn invalid_vm_module_handle(mod_id: u64) -> String {
+	let mut msg = String::with_capacity(52);
+	msg.push_str("Error: invalid vm.Module handle ");
+	push_u64_dec(&mut msg, mod_id);
+	msg
+}
+
 pub fn module_link(mod_id: u64) -> Result<(), String> {
 	let mut s = store().lock().unwrap();
 	let m = s
 		.modules
 		.get_mut(&mod_id)
-		.ok_or_else(|| format!("Error: invalid vm.Module handle {mod_id}"))?;
+		.ok_or_else(|| invalid_vm_module_handle(mod_id))?;
 	m.status = ModuleStatus::Linked;
 	Ok(())
 }
@@ -267,7 +274,7 @@ pub fn module_evaluate(mod_id: u64) -> Result<JsVal, String> {
 		let m = s
 			.modules
 			.get(&mod_id)
-			.ok_or_else(|| format!("Error: invalid vm.Module handle {mod_id}"))?;
+			.ok_or_else(|| invalid_vm_module_handle(mod_id))?;
 		(m.source.clone(), m.identifier.clone())
 	};
 	if let Some(src) = src_opt {
@@ -302,7 +309,7 @@ pub fn module_set_export(mod_id: u64, name: &str, val: JsVal) -> Result<(), Stri
 	let m = s
 		.modules
 		.get_mut(&mod_id)
-		.ok_or_else(|| format!("Error: invalid vm.Module handle {mod_id}"))?;
+		.ok_or_else(|| invalid_vm_module_handle(mod_id))?;
 	m.exports.insert(name.to_owned(), val);
 	Ok(())
 }
@@ -312,7 +319,7 @@ pub fn module_get_export(mod_id: u64, name: &str) -> Result<JsVal, String> {
 	let m = s
 		.modules
 		.get(&mod_id)
-		.ok_or_else(|| format!("Error: invalid vm.Module handle {mod_id}"))?;
+		.ok_or_else(|| invalid_vm_module_handle(mod_id))?;
 	Ok(m.exports.get(name).cloned().unwrap_or(JsVal::Undefined))
 }
 
@@ -321,7 +328,7 @@ pub fn module_get_status(mod_id: u64) -> Result<&'static str, String> {
 	let m = s
 		.modules
 		.get(&mod_id)
-		.ok_or_else(|| format!("Error: invalid vm.Module handle {mod_id}"))?;
+		.ok_or_else(|| invalid_vm_module_handle(mod_id))?;
 	Ok(m.status.as_str())
 }
 
