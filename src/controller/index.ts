@@ -8212,30 +8212,34 @@ export class StompController extends EventTarget {
 					!cc.includes('private') &&
 					!cc.includes('no-cache')
 				) {
-					let ttlMs = 5 * 60_000;
 					const parsedSec = parseMaxAge(cc);
-					if (cc.includes('immutable')) {
-						ttlMs = 60 * 60_000;
-					} else if (parsedSec !== null && Number.isFinite(parsedSec)) {
-						ttlMs = Math.min(3600_000, Math.max(60_000, parsedSec * 1000));
-					}
-					const expiresAt = Date.now() + ttlMs;
-					this.#storeShadowMemCache(currentUrl.href, result, ttlMs);
-					if (typeof caches !== 'undefined') {
-						void this.#openShadowDiskCache()
-							.then((disk) => {
-								if (!disk) return;
-								const headers: Record<string, string> = {
-									'x-stomp-expires': String(expiresAt),
-								};
-								const ct = responseHeaders['content-type'];
-								if (ct) headers['content-type'] = String(ct);
-								return disk.put(
-									currentUrl.href,
-									new Response(rawBytes.slice(), { status: 200, headers }),
-								);
-							})
-							.catch(() => {});
+					if (parsedSec !== null && Number.isFinite(parsedSec) && parsedSec <= 0) {
+						// max-age=0: do not store in shadow cache
+					} else {
+						let ttlMs = 5 * 60_000;
+						if (cc.includes('immutable')) {
+							ttlMs = 60 * 60_000;
+						} else if (parsedSec !== null && Number.isFinite(parsedSec)) {
+							ttlMs = Math.min(3600_000, Math.max(60_000, parsedSec * 1000));
+						}
+						const expiresAt = Date.now() + ttlMs;
+						this.#storeShadowMemCache(currentUrl.href, result, ttlMs);
+						if (typeof caches !== 'undefined') {
+							void this.#openShadowDiskCache()
+								.then((disk) => {
+									if (!disk) return;
+									const headers: Record<string, string> = {
+										'x-stomp-expires': String(expiresAt),
+									};
+									const ct = responseHeaders['content-type'];
+									if (ct) headers['content-type'] = String(ct);
+									return disk.put(
+										currentUrl.href,
+										new Response(rawBytes.slice(), { status: 200, headers }),
+									);
+								})
+								.catch(() => {});
+						}
 					}
 				}
 			}
@@ -9467,6 +9471,13 @@ export class StompController extends EventTarget {
 									}
 									let ttlMs = 5 * 60_000;
 									const parsedAge = parseMaxAge(cc);
+									if (
+										parsedAge !== null &&
+										Number.isFinite(parsedAge) &&
+										parsedAge <= 0
+									) {
+										return;
+									}
 									if (
 										parsedAge !== null &&
 										Number.isFinite(parsedAge) &&

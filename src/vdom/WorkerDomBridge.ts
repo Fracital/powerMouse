@@ -2781,8 +2781,10 @@ function populateFormDataFromVirtualForm(
 	submitter?: unknown,
 ): void {
 	const subEl = submitter instanceof VirtualElement ? submitter : null;
-	for (const [name, value] of collectFormEntries(form, subEl)) {
-		fd.append(name, value);
+	const entries = collectFormEntries(form, subEl);
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		fd.append(entry[0], entry[1]);
 	}
 }
 

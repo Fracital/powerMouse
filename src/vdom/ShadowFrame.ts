@@ -4243,9 +4243,10 @@ export class ShadowFrame {
 					headers: ReadonlyArray<readonly [string, string]>,
 				): string[] => {
 					const out: string[] = [];
-					for (const [k, v] of headers) {
-						if (isSetCookieHeader(k) && v) {
-							out.push(v);
+					for (let i = 0; i < headers.length; i++) {
+						const h = headers[i];
+						if (isSetCookieHeader(h[0]) && h[1]) {
+							out.push(h[1]);
 						}
 					}
 					return out;
@@ -4396,14 +4397,17 @@ export class ShadowFrame {
 					identityInput.screenWidth = sw;
 					identityInput.screenHeight = sh;
 					const identityHeaders = buildBrowserIdentityHeaders(identityInput);
-					for (const [hk, hv] of identityHeaders) {
-						if (!lowerKeys.has(hk.toLowerCase())) {
-							bundleHeaders[hk] = hv;
-							lowerKeys.add(hk.toLowerCase());
+					for (let i = 0; i < identityHeaders.length; i++) {
+						const h = identityHeaders[i];
+						const hk = h[0];
+						const lk = hk.toLowerCase();
+						if (!lowerKeys.has(lk)) {
+							bundleHeaders[hk] = h[1];
+							lowerKeys.add(lk);
 						}
 					}
 					if (!lowerKeys.has('x-stomp-viewport')) {
-						for (const [hk, hv] of buildViewportRequestHeaders({
+						const vpHeaders = buildViewportRequestHeaders({
 							width: vw,
 							height: vh,
 							dpr: vdpr,
@@ -4413,10 +4417,14 @@ export class ShadowFrame {
 							reducedMotion: this.hostEnv?.reducedMotion,
 							prefersReducedTransparency:
 								this.hostEnv?.prefersReducedTransparency,
-						})) {
-							if (!lowerKeys.has(hk.toLowerCase())) {
-								bundleHeaders[hk] = hv;
-								lowerKeys.add(hk.toLowerCase());
+						});
+						for (let i = 0; i < vpHeaders.length; i++) {
+							const h = vpHeaders[i];
+							const hk = h[0];
+							const lk = hk.toLowerCase();
+							if (!lowerKeys.has(lk)) {
+								bundleHeaders[hk] = h[1];
+								lowerKeys.add(lk);
 							}
 						}
 					}
@@ -4710,7 +4718,11 @@ export class ShadowFrame {
 									entry.status === 308;
 								let redirectLocation = '';
 								if (isRedirectStatus) {
-									for (const [hk, hv] of entry.headers) {
+									const eh = entry.headers;
+									for (let i = 0; i < eh.length; i++) {
+										const h = eh[i];
+										const hk = h[0];
+										const hv = h[1];
 										if (
 											hk.length === 8 &&
 											(hk === 'location' ||
@@ -5591,25 +5603,29 @@ export class ShadowFrame {
 		const targetHref = normalizeEdgeBundleUrl(entry.finalUrl, this.urlValue);
 		if (!targetHref) return;
 		let reqHref = '';
-		const cleanHeaders: Array<[string, string]> = [];
-		for (const [k, v] of entry.headers) {
+		const eh = entry.headers;
+		let cleanHeaders: Array<[string, string]> | null = null;
+		for (let i = 0; i < eh.length; i++) {
+			const h = eh[i];
+			const k = h[0];
 			if (
 				k.length === 19 &&
 				(k === 'x-stomp-request-url' ||
 					k.toLowerCase() === 'x-stomp-request-url')
 			) {
-				if (v && !reqHref) {
-					reqHref = normalizeEdgeBundleUrl(v, this.urlValue);
+				if (!cleanHeaders) cleanHeaders = eh.slice(0, i);
+				if (h[1] && !reqHref) {
+					reqHref = normalizeEdgeBundleUrl(h[1], this.urlValue);
 				}
-			} else {
-				cleanHeaders.push([k, v]);
+			} else if (cleanHeaders) {
+				cleanHeaders.push(h);
 			}
 		}
 		const record: PreloadedEdgeResource = {
 			status: entry.status,
 			url: targetHref,
 			contentType: entry.contentType,
-			headers: cleanHeaders,
+			headers: cleanHeaders ?? eh,
 			body: entry.payload,
 			entryType: entry.entryType,
 		};

@@ -6238,15 +6238,37 @@ export class ViewportHost {
 	}
 
 	private flushPendingSourceSrcsets(): void {
-		if (this.pendingSourceSrcsets.size === 0) return;
 		const entries = this.pendingSourceSrcsets;
-		const batch: Array<[number, (typeof entries extends Map<number, infer V> ? V : never)]> = [];
-		for (const [nodeId, entry] of entries) {
-			batch.push([nodeId, entry]);
+		const size = entries.size;
+		if (size === 0) return;
+		if (size === 1) {
+			const first = entries.entries().next().value!;
+			entries.clear();
+			const nodeId = first[0];
+			const entry = first[1];
+			if (this.disposed || this.getNode(nodeId) !== entry.node) return;
+			const resolved = this.applySrcsetAttr(
+				nodeId,
+				entry.node,
+				'source',
+				entry.attrLower,
+				entry.outName,
+				entry.rawValue,
+				this.inertNodeIds.has(nodeId),
+			);
+			if (resolved !== null && resolved !== 'about:invalid') {
+				entry.node.setAttribute(entry.outName, resolved);
+				this.maybeQueueMediaAncestorsForAttr(entry.node, entry.attrLower);
+				this.maybeFlushPopupLayout(nodeId, entry.node, entry.attrLower);
+			}
+			return;
 		}
+		const batch = Array.from(entries);
 		entries.clear();
 		for (let i = 0; i < batch.length; i++) {
-			const [nodeId, entry] = batch[i];
+			const item = batch[i];
+			const nodeId = item[0];
+			const entry = item[1];
 			if (this.disposed || this.getNode(nodeId) !== entry.node) continue;
 			const resolved = this.applySrcsetAttr(
 				nodeId,
