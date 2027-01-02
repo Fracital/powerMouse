@@ -191,6 +191,7 @@ function isStandardFuncPseudo(name: string): boolean {
 }
 
 function isVendorPseudo(name: string): boolean {
+	if (name.charCodeAt(0) !== 45) return false;
 	return (
 		name.startsWith('-webkit-') ||
 		name.startsWith('-moz-') ||
