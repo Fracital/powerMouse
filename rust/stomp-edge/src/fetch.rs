@@ -1346,8 +1346,13 @@ fn read_http1_response_inner<R: Read>(
                     17 if k.eq_ignore_ascii_case("transfer-encoding") => {
                         let vb = v.as_bytes();
                         if vb.windows(7).any(|w| {
-                            (w[0] == b'c' || w[0] == b'C')
-                                && w[1..].eq_ignore_ascii_case(b"hunked")
+                            (w[0] | 32) == b'c'
+                                && (w[1] | 32) == b'h'
+                                && (w[2] | 32) == b'u'
+                                && (w[3] | 32) == b'n'
+                                && (w[4] | 32) == b'k'
+                                && (w[5] | 32) == b'e'
+                                && (w[6] | 32) == b'd'
                         }) {
                             is_chunked = true;
                         }

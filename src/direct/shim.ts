@@ -1104,14 +1104,14 @@ export function installDirectShim(
 				return;
 			}
 			const nameLen = rawName.length;
-			const lower = rawName.toLowerCase();
+			const c0 = rawName.charCodeAt(0) | 32;
+			let lower: string | undefined;
 			let existingKey: string | undefined;
 			for (const k in headers) {
 				if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
-				if (
-					k.length === nameLen &&
-					(k === lower || k.toLowerCase() === lower)
-				) {
+				if (k.length !== nameLen || (k.charCodeAt(0) | 32) !== c0) continue;
+				if (lower === undefined) lower = rawName.toLowerCase();
+				if (k === lower || k.toLowerCase() === lower) {
 					existingKey = k;
 					break;
 				}
