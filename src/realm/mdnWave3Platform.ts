@@ -1473,11 +1473,12 @@ export class VirtualDataTransfer {
 	getData(format: string): string {
 		const normalized = normalizeDataTransferFormat(format);
 		const isUrl =
-			format === 'url' ||
-			format === 'URL' ||
-			(typeof format === 'string'
-				? format.length === 3 && format.toLowerCase() === 'url'
-				: String(format).toLowerCase() === 'url');
+			typeof format === 'string'
+				? format.length === 3 &&
+					(format.charCodeAt(0) | 32) === 117 &&
+					(format.charCodeAt(1) | 32) === 114 &&
+					(format.charCodeAt(2) | 32) === 108
+				: String(format).toLowerCase() === 'url';
 		const raw = this._items._rawItems();
 		for (let i = 0; i < raw.length; i++) {
 			if (raw[i].kind === 'string' && raw[i].type === normalized) {

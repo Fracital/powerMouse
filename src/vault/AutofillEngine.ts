@@ -323,7 +323,33 @@ const SIGNUP_HINTS = /sign[\s_-]?up|register|create|new[\s_-]?password|join/i;
 
 function isVisibleInput(input: HTMLInputElement): boolean {
 	if (input.disabled || input.readOnly) return false;
-	const type = (input.type || 'text').toLowerCase();
+	const rawType = input.type || 'text';
+	let type: string;
+	switch (rawType.length) {
+		case 4:
+			if (rawType === 'text' || rawType === 'file') return rawType === 'text';
+			type = rawType.toLowerCase();
+			break;
+		case 5:
+			if (rawType === 'email') return true;
+			if (rawType === 'radio' || rawType === 'image' || rawType === 'reset')
+				return false;
+			type = rawType.toLowerCase();
+			break;
+		case 6:
+			if (rawType === 'search') return true;
+			if (rawType === 'hidden' || rawType === 'submit' || rawType === 'button')
+				return false;
+			type = rawType.toLowerCase();
+			break;
+		case 8:
+			if (rawType === 'password') return true;
+			if (rawType === 'checkbox') return false;
+			type = rawType.toLowerCase();
+			break;
+		default:
+			return true;
+	}
 	if (
 		type === 'hidden' ||
 		type === 'submit' ||
@@ -373,7 +399,15 @@ function detectInContainer(
 		const t = el.type;
 		if (
 			isVisibleInput(el) &&
-			(t === 'password' || (t.length === 8 && t.toLowerCase() === 'password'))
+			t.length === 8 &&
+			(t.charCodeAt(0) | 32) === 112 &&
+			(t.charCodeAt(1) | 32) === 97 &&
+			(t.charCodeAt(2) | 32) === 115 &&
+			(t.charCodeAt(3) | 32) === 115 &&
+			(t.charCodeAt(4) | 32) === 119 &&
+			(t.charCodeAt(5) | 32) === 111 &&
+			(t.charCodeAt(6) | 32) === 114 &&
+			(t.charCodeAt(7) | 32) === 100
 		) {
 			if (passwordCount === 0) {
 				passwordInput = el;

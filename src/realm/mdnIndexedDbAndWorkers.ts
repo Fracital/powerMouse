@@ -2878,7 +2878,7 @@ function varyMatches(
 		}
 		if (s < e) {
 			if (e - s === 1 && vary.charCodeAt(s) === 42) return false;
-			const field = vary.slice(s, e).toLowerCase();
+			const field = vary.slice(s, e);
 			if (cachedReq.headers.get(field) !== incomingReq.headers.get(field)) {
 				return false;
 			}

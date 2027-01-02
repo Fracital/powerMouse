@@ -2461,22 +2461,53 @@ function parseMultipartFormData(
 				)
 					ne--;
 				const nameLen = ne - ns;
-				if (nameLen !== 19 && nameLen !== 12) continue;
-				const rawName = headerBlock.slice(ns, ne);
 				if (nameLen === 19) {
-					const hName =
-						rawName === 'content-disposition' ? rawName : rawName.toLowerCase();
-					if (hName !== 'content-disposition') continue;
+					if (
+						(headerBlock.charCodeAt(ns) | 32) !== 99 ||
+						(headerBlock.charCodeAt(ns + 1) | 32) !== 111 ||
+						(headerBlock.charCodeAt(ns + 2) | 32) !== 110 ||
+						(headerBlock.charCodeAt(ns + 3) | 32) !== 116 ||
+						(headerBlock.charCodeAt(ns + 4) | 32) !== 101 ||
+						(headerBlock.charCodeAt(ns + 5) | 32) !== 110 ||
+						(headerBlock.charCodeAt(ns + 6) | 32) !== 116 ||
+						headerBlock.charCodeAt(ns + 7) !== 45 ||
+						(headerBlock.charCodeAt(ns + 8) | 32) !== 100 ||
+						(headerBlock.charCodeAt(ns + 9) | 32) !== 105 ||
+						(headerBlock.charCodeAt(ns + 10) | 32) !== 115 ||
+						(headerBlock.charCodeAt(ns + 11) | 32) !== 112 ||
+						(headerBlock.charCodeAt(ns + 12) | 32) !== 111 ||
+						(headerBlock.charCodeAt(ns + 13) | 32) !== 115 ||
+						(headerBlock.charCodeAt(ns + 14) | 32) !== 105 ||
+						(headerBlock.charCodeAt(ns + 15) | 32) !== 116 ||
+						(headerBlock.charCodeAt(ns + 16) | 32) !== 105 ||
+						(headerBlock.charCodeAt(ns + 17) | 32) !== 111 ||
+						(headerBlock.charCodeAt(ns + 18) | 32) !== 110
+					)
+						continue;
 					const hVal = headerBlock.slice(colon + 1, lineEnd).trim();
 					const nameMatch = MP_NAME_RE.exec(hVal);
 					if (nameMatch) name = nameMatch[1];
 					const fileMatch = MP_FILE_RE.exec(hVal);
 					if (fileMatch) filename = fileMatch[1];
-				} else {
-					const hName =
-						rawName === 'content-type' ? rawName : rawName.toLowerCase();
-					if (hName !== 'content-type') continue;
+				} else if (nameLen === 12) {
+					if (
+						(headerBlock.charCodeAt(ns) | 32) !== 99 ||
+						(headerBlock.charCodeAt(ns + 1) | 32) !== 111 ||
+						(headerBlock.charCodeAt(ns + 2) | 32) !== 110 ||
+						(headerBlock.charCodeAt(ns + 3) | 32) !== 116 ||
+						(headerBlock.charCodeAt(ns + 4) | 32) !== 101 ||
+						(headerBlock.charCodeAt(ns + 5) | 32) !== 110 ||
+						(headerBlock.charCodeAt(ns + 6) | 32) !== 116 ||
+						headerBlock.charCodeAt(ns + 7) !== 45 ||
+						(headerBlock.charCodeAt(ns + 8) | 32) !== 116 ||
+						(headerBlock.charCodeAt(ns + 9) | 32) !== 121 ||
+						(headerBlock.charCodeAt(ns + 10) | 32) !== 112 ||
+						(headerBlock.charCodeAt(ns + 11) | 32) !== 101
+					)
+						continue;
 					partContentType = headerBlock.slice(colon + 1, lineEnd).trim();
+				} else {
+					continue;
 				}
 			}
 			if (name !== null) {
@@ -3063,7 +3094,8 @@ function isForbiddenXhrRequestHeader(name: string): boolean {
 	) {
 		return false;
 	}
-	switch (name.charCodeAt(0) | 32) {
+	const first = name.charCodeAt(0) | 32;
+	switch (first) {
 		case 97: // a: accept-charset, accept-encoding, access-control-request-*
 		case 99: // c: connection, content-length, cookie, cookie2
 		case 100: // d: date, dnt
@@ -3081,10 +3113,27 @@ function isForbiddenXhrRequestHeader(name: string): boolean {
 		default:
 			return false;
 	}
+	if (
+		first === 112 &&
+		name.length >= 6 &&
+		(name.charCodeAt(1) | 32) === 114 &&
+		(name.charCodeAt(2) | 32) === 111 &&
+		(name.charCodeAt(3) | 32) === 120 &&
+		(name.charCodeAt(4) | 32) === 121 &&
+		name.charCodeAt(5) === 45
+	) {
+		return true;
+	}
+	if (
+		first === 115 &&
+		name.length >= 4 &&
+		(name.charCodeAt(1) | 32) === 101 &&
+		(name.charCodeAt(2) | 32) === 99 &&
+		name.charCodeAt(3) === 45
+	) {
+		return true;
+	}
 	const lower = name.toLowerCase();
-	const c0 = lower.charCodeAt(0);
-	if (c0 === 112 && lower.startsWith('proxy-')) return true;
-	if (c0 === 115 && lower.startsWith('sec-')) return true;
 	switch (lower) {
 		case 'accept-charset':
 		case 'accept-encoding':
@@ -3421,11 +3470,21 @@ export class VirtualXMLHttpRequest extends VirtualEventEmitter {
 		if (this.#readyState < 2) return null;
 		const strName = typeof name === 'string' ? name : String(name);
 		const len = strName.length;
-		if ((len === 10 || len === 11) && (strName.charCodeAt(0) | 32) === 115) {
-			const lower = strName.toLowerCase();
-			if (lower === 'set-cookie' || lower === 'set-cookie2') {
-				return null;
-			}
+		if (
+			(len === 10 || len === 11) &&
+			(strName.charCodeAt(0) | 32) === 115 &&
+			(strName.charCodeAt(1) | 32) === 101 &&
+			(strName.charCodeAt(2) | 32) === 116 &&
+			strName.charCodeAt(3) === 45 &&
+			(strName.charCodeAt(4) | 32) === 99 &&
+			(strName.charCodeAt(5) | 32) === 111 &&
+			(strName.charCodeAt(6) | 32) === 111 &&
+			(strName.charCodeAt(7) | 32) === 107 &&
+			(strName.charCodeAt(8) | 32) === 105 &&
+			(strName.charCodeAt(9) | 32) === 101 &&
+			(len === 10 || strName.charCodeAt(10) === 50)
+		) {
+			return null;
 		}
 		try {
 			return this.#responseHeaders.get(name);
