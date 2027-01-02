@@ -168,18 +168,21 @@ pub fn format(args: &[JsVal]) -> String {
 pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 	match method {
 		"inspect" => {
-			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
+			let v = args.first().unwrap_or(&JsVal::Undefined);
 			let depth = args
 				.get(1)
-				.and_then(|o| o.get("depth").as_f64().is_finite().then(|| o.get("depth").as_i64().max(0) as usize))
+				.and_then(|o| {
+					let d = o.get("depth");
+					d.as_f64().is_finite().then(|| d.as_i64().max(0) as usize)
+				})
 				.unwrap_or(2);
-			Ok(JsVal::Str(inspect(&v, depth)))
+			Ok(JsVal::Str(inspect(v, depth)))
 		}
 		"format" => Ok(JsVal::Str(format(args))),
 		"isDeepStrictEqual" => {
-			let a = args.first().cloned().unwrap_or(JsVal::Undefined);
-			let b = args.get(1).cloned().unwrap_or(JsVal::Undefined);
-			Ok(JsVal::Bool(a.deep_strict_equal(&b)))
+			let a = args.first().unwrap_or(&JsVal::Undefined);
+			let b = args.get(1).unwrap_or(&JsVal::Undefined);
+			Ok(JsVal::Bool(a.deep_strict_equal(b)))
 		}
 		"types.isArray" => Ok(JsVal::Bool(matches!(args.first(), Some(JsVal::Array(_))))),
 		"types.isBuffer" | "types.isUint8Array" | "types.isTypedArray" => {

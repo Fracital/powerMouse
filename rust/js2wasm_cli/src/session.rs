@@ -1070,15 +1070,18 @@ unsafe extern "C" fn cb_global_call(
 			// Special callback-bridge hooks for events.emit, timers, fs async callbacks
 			if target == "events.emit" {
 				let em_id = args.first().map(JsVal::as_i64).unwrap_or(0) as u64;
-				let ev = args.get(1).map(JsVal::as_str_lossy).unwrap_or_default();
-				let ev_arg = args.get(2).cloned();
-				match node::events::emit(em_id, &ev, ev_arg.as_ref()) {
+				let ev = args.get(1).map(JsVal::borrow_str).unwrap_or_default();
+				let ev_arg = args.get(2);
+				match node::events::emit(em_id, &ev, ev_arg) {
 					Ok(fired_slots) => {
 						let fired_any = !fired_slots.is_empty();
 						ACTIVE_HOST.with(|slot| {
 							if let Some(h) = slot.borrow_mut().as_mut() {
 								for lid in fired_slots {
-									let cb_args = ev_arg.clone().into_iter().collect();
+									let cb_args = match ev_arg {
+										Some(v) => vec![v.clone()],
+										None => Vec::new(),
+									};
 									h.pending_invokes.push((lid as u32, cb_args));
 								}
 							}
@@ -1088,7 +1091,7 @@ unsafe extern "C" fn cb_global_call(
 					Err(e) => Err(e),
 				}
 			} else if target == "process.stdout_write" {
-				let chunk = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+				let chunk = args.first().map(JsVal::borrow_str).unwrap_or_default();
 				ACTIVE_HOST.with(|slot| {
 					if let Some(h) = slot.borrow_mut().as_mut() {
 						h.raw_stdout.push_str(&chunk);
@@ -1096,7 +1099,7 @@ unsafe extern "C" fn cb_global_call(
 				});
 				Ok(JsVal::Bool(true))
 			} else if target == "process.stderr_write" {
-				let chunk = args.first().map(JsVal::as_str_lossy).unwrap_or_default();
+				let chunk = args.first().map(JsVal::borrow_str).unwrap_or_default();
 				ACTIVE_HOST.with(|slot| {
 					if let Some(h) = slot.borrow_mut().as_mut() {
 						h.raw_stderr.push_str(&chunk);

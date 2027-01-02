@@ -130,8 +130,8 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 			("external_script_source_size", JsVal::Number(0.0)),
 		])),
 		"serialize" => {
-			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
-			Ok(JsVal::Bytes(serialize(&v)))
+			let v = args.first().unwrap_or(&JsVal::Undefined);
+			Ok(JsVal::Bytes(serialize(v)))
 		}
 		"deserialize" => {
 			let b = args.first().map(JsVal::borrow_bytes).unwrap_or_default();

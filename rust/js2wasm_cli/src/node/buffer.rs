@@ -356,9 +356,12 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 	match method {
 		"poolSize" => Ok(JsVal::Number(POOL_SIZE as f64)),
 		"from" => {
-			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
-			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "utf8".to_owned());
-			Ok(JsVal::Bytes(buffer_from(&v, &enc)))
+			let v = args.first().unwrap_or(&JsVal::Undefined);
+			let enc = args
+				.get(1)
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("utf8"));
+			Ok(JsVal::Bytes(buffer_from(v, &enc)))
 		}
 		"alloc" | "allocUnsafe" => {
 			let size = args.first().map(|v| v.as_i64().max(0) as usize).unwrap_or(0);
@@ -437,7 +440,10 @@ pub fn call(method: &str, args: &[JsVal]) -> Result<JsVal, String> {
 		}
 		"toString" => {
 			let bytes = args.first().map(JsVal::borrow_bytes).unwrap_or_default();
-			let enc = args.get(1).map(JsVal::as_str_lossy).unwrap_or_else(|| "utf8".to_owned());
+			let enc = args
+				.get(1)
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("utf8"));
 			Ok(decode_bytes(&bytes, &enc))
 		}
 		"equals" => {

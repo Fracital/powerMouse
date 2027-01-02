@@ -75,12 +75,12 @@ pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<S
 			Ok(JsVal::Undefined)
 		}
 		"dir" => {
-			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
+			let v = args.first().unwrap_or(&JsVal::Undefined);
 			out.push(with_indent(v.inspect(4, 0)));
 			Ok(JsVal::Undefined)
 		}
 		"table" => {
-			let v = args.first().cloned().unwrap_or(JsVal::Undefined);
+			let v = args.first().unwrap_or(&JsVal::Undefined);
 			out.push(with_indent(v.inspect(3, 0)));
 			Ok(JsVal::Undefined)
 		}
@@ -162,13 +162,15 @@ pub fn call(method: &str, args: &[JsVal], out: &mut Vec<String>, err: &mut Vec<S
 			Ok(JsVal::Undefined)
 		}
 		"countReset" => {
-			let label = args.first().map(JsVal::as_str_lossy).unwrap_or_else(|| "default".to_owned());
-			state().lock().unwrap().counts.remove(&label);
+			let label = args
+				.first()
+				.map(JsVal::borrow_str)
+				.unwrap_or(std::borrow::Cow::Borrowed("default"));
+			state().lock().unwrap().counts.remove(label.as_ref());
 			Ok(JsVal::Undefined)
 		}
 		"assert" => {
-			let cond = args.first().cloned().unwrap_or(JsVal::Undefined);
-			if !cond.is_truthy() {
+			if !args.first().is_some_and(JsVal::is_truthy) {
 				let rest = if args.len() > 1 { &args[1..] } else { &[] };
 				let msg = if rest.is_empty() {
 					"console.assert".to_owned()
