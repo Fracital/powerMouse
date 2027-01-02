@@ -1029,7 +1029,10 @@ fn read_line_lossy_capped<R: BufRead>(
             if buf.is_empty() {
                 return Ok(None);
             }
-            return Ok(Some(String::from_utf8_lossy(buf).into_owned()));
+            return Ok(Some(match std::str::from_utf8(buf) {
+                Ok(s) => s.to_owned(),
+                Err(_) => String::from_utf8_lossy(buf).into_owned(),
+            }));
         }
         let nl_pos = available.iter().position(|&b| b == b'\n');
         let take = match nl_pos {
@@ -1042,7 +1045,10 @@ fn read_line_lossy_capped<R: BufRead>(
         buf.extend_from_slice(&available[..take]);
         reader.consume(take);
         if nl_pos.is_some() {
-            return Ok(Some(String::from_utf8_lossy(buf).into_owned()));
+            return Ok(Some(match std::str::from_utf8(buf) {
+                Ok(s) => s.to_owned(),
+                Err(_) => String::from_utf8_lossy(buf).into_owned(),
+            }));
         }
     }
 }

@@ -32,28 +32,30 @@ pub fn split_top_level_by_comma(input: &str) -> Vec<&str> {
     if !bytes.contains(&b',') {
         return vec![input];
     }
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(4);
     let len = bytes.len();
     let mut depth: u32 = 0;
-    let mut quote: u8 = 0;
     let mut start = 0;
     let mut i = 0;
     while i < len {
         let c = bytes[i];
-        if quote != 0 {
-            if c == b'\\' && i + 1 < len {
-                i += 2;
-                continue;
-            }
-            if c == quote {
-                quote = 0;
-            }
+        if c == b'"' || c == b'\'' {
+            let q = c;
             i += 1;
+            while i < len {
+                let qc = bytes[i];
+                if qc == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if qc == q {
+                    break;
+                }
+            }
             continue;
         }
-        if c == b'"' || c == b'\'' {
-            quote = c;
-        } else if c == b'(' {
+        if c == b'(' {
             depth += 1;
         } else if c == b')' && depth > 0 {
             depth -= 1;

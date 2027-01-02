@@ -838,7 +838,7 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
             while a < attr_slice.len() && attr_slice[a].is_ascii_whitespace() {
                 a += 1;
             }
-            let mut val: Option<String> = None;
+            let mut val_span: Option<(usize, usize)> = None;
             if a < attr_slice.len() && attr_slice[a] == b'=' {
                 a += 1;
                 while a < attr_slice.len() && attr_slice[a].is_ascii_whitespace() {
@@ -851,7 +851,7 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
                     while a < attr_slice.len() && attr_slice[a] != q {
                         a += 1;
                     }
-                    val = Some(String::from_utf8_lossy(&attr_slice[v_start..a]).into_owned());
+                    val_span = Some((v_start, a));
                     if a < attr_slice.len() {
                         a += 1;
                     }
@@ -860,7 +860,7 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
                     while a < attr_slice.len() && !attr_slice[a].is_ascii_whitespace() {
                         a += 1;
                     }
-                    val = Some(String::from_utf8_lossy(&attr_slice[v_start..a]).into_owned());
+                    val_span = Some((v_start, a));
                 }
             }
             if attr_name.len() == 5
@@ -870,10 +870,15 @@ pub fn extract_csp_nonce(html: &str) -> Option<String> {
                 && (attr_name[3] | 32) == b'c'
                 && (attr_name[4] | 32) == b'e'
             {
-                if let Some(raw_nonce) = val {
+                if let Some((vs, ve)) = val_span {
+                    let raw_slice = &attr_slice[vs..ve];
+                    let raw_nonce = match std::str::from_utf8(raw_slice) {
+                        Ok(s) => std::borrow::Cow::Borrowed(s),
+                        Err(_) => String::from_utf8_lossy(raw_slice),
+                    };
                     let bytes = raw_nonce.as_bytes();
                     let unescaped = if !bytes.contains(&b'&') {
-                        raw_nonce.to_owned()
+                        raw_nonce.into_owned()
                     } else {
                         let mut out = String::with_capacity(raw_nonce.len());
                         let mut start = 0usize;

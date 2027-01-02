@@ -2658,7 +2658,10 @@ pub fn capture_tier1_bundled(
                 skipped_any_script = true;
                 continue;
             };
-            let code = String::from_utf8_lossy(body).into_owned();
+            let code = match std::str::from_utf8(body) {
+                Ok(s) => s.to_owned(),
+                Err(_) => String::from_utf8_lossy(body).into_owned(),
+            };
             let key = compute_script_key(&trimmed_src, "", &page);
             exec_queue.push((s, key, code));
         } else {
