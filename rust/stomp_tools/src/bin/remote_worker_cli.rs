@@ -668,13 +668,21 @@ fn parse_ws_url(url: &str) -> Result<(String, u16, String), String> {
 		None => (rest, "/".to_string()),
 	};
 	if authority.is_empty() {
-		return Err(format!("missing host in ws URL: {url}"));
+		let mut msg = String::with_capacity(24 + url.len());
+		msg.push_str("missing host in ws URL: ");
+		msg.push_str(url);
+		return Err(msg);
 	}
 
 	let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
 		let end = stripped
 			.find(']')
-			.ok_or_else(|| format!("unclosed IPv6 host in ws URL: {url}"))?;
+			.ok_or_else(|| {
+				let mut msg = String::with_capacity(30 + url.len());
+				msg.push_str("unclosed IPv6 host in ws URL: ");
+				msg.push_str(url);
+				msg
+			})?;
 		let h = stripped[..end].to_string();
 		let tail = &stripped[end + 1..];
 		if tail.is_empty() {
@@ -682,18 +690,34 @@ fn parse_ws_url(url: &str) -> Result<(String, u16, String), String> {
 		} else if let Some(p) = tail.strip_prefix(':') {
 			let port = p
 				.parse::<u16>()
-				.map_err(|_| format!("invalid port in ws URL: {url}"))?;
+				.map_err(|_| {
+					let mut msg = String::with_capacity(24 + url.len());
+					msg.push_str("invalid port in ws URL: ");
+					msg.push_str(url);
+					msg
+				})?;
 			(h, port)
 		} else {
-			return Err(format!("invalid authority in ws URL: {url}"));
+			let mut msg = String::with_capacity(29 + url.len());
+			msg.push_str("invalid authority in ws URL: ");
+			msg.push_str(url);
+			return Err(msg);
 		}
 	} else if let Some((h, p)) = authority.rsplit_once(':') {
 		if h.is_empty() {
-			return Err(format!("missing host in ws URL: {url}"));
+			let mut msg = String::with_capacity(24 + url.len());
+			msg.push_str("missing host in ws URL: ");
+			msg.push_str(url);
+			return Err(msg);
 		}
 		let port = p
 			.parse::<u16>()
-			.map_err(|_| format!("invalid port in ws URL: {url}"))?;
+			.map_err(|_| {
+				let mut msg = String::with_capacity(24 + url.len());
+				msg.push_str("invalid port in ws URL: ");
+				msg.push_str(url);
+				msg
+			})?;
 		(h.to_string(), port)
 	} else {
 		(authority.to_string(), 80u16)
@@ -838,7 +862,10 @@ fn run_trace(opts: &TraceOpts) -> ExitCode {
 				let hdr = String::from_utf8_lossy(&rx[..idx]).into_owned();
 				let status_line = hdr.lines().next().unwrap_or("");
 				if !status_line.contains(" 101") {
-					error = Some(format!("websocket upgrade failed: {status_line}"));
+					let mut msg = String::with_capacity(26 + status_line.len());
+					msg.push_str("websocket upgrade failed: ");
+					msg.push_str(status_line);
+					error = Some(msg);
 					break;
 				}
 				rx.drain(..idx + 4);

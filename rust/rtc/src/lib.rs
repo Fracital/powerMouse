@@ -1272,7 +1272,22 @@ impl Conn {
 						5 => field(fields, "dir5"),
 						6 => field(fields, "dir6"),
 						7 => field(fields, "dir7"),
-						_ => field(fields, &format!("dir{n}")),
+						_ => {
+							let mut buf = [0u8; 23];
+							buf[..3].copy_from_slice(b"dir");
+							let mut v = n;
+							let mut pos = 23usize;
+							while v > 0 {
+								pos -= 1;
+								buf[pos] = b'0' + (v % 10) as u8;
+								v /= 10;
+							}
+							let len = 23 - pos;
+							buf.copy_within(pos..23, 3);
+							// SAFETY: buf[..3 + len] is ASCII "dir" followed by ASCII digits.
+							let key = unsafe { std::str::from_utf8_unchecked(&buf[..3 + len]) };
+							field(fields, key)
+						}
 					};
 					v.and_then(media::direction)
 				});

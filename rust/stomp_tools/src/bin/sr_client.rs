@@ -102,7 +102,12 @@ fn parse_args() -> Result<ParseOutcome, String> {
 			*idx += 1;
 			args.get(*idx)
 				.cloned()
-				.ok_or_else(|| format!("missing value for {flag}"))
+				.ok_or_else(|| {
+					let mut msg = String::with_capacity(18 + flag.len());
+					msg.push_str("missing value for ");
+					msg.push_str(flag);
+					msg
+				})
 		};
 		match a {
 			"--help" | "-h" => return Ok(ParseOutcome::Help),
@@ -112,7 +117,12 @@ fn parse_args() -> Result<ParseOutcome, String> {
 				let v = next_val(&mut i, "--port")?;
 				opts.port = v
 					.parse::<u16>()
-					.map_err(|_| format!("invalid --port value: {v}"))?;
+					.map_err(|_| {
+						let mut msg = String::with_capacity(22 + v.len());
+						msg.push_str("invalid --port value: ");
+						msg.push_str(&v);
+						msg
+					})?;
 			}
 			"--path" => opts.path = next_val(&mut i, "--path")?,
 			"--out-dir" => opts.out_dir = PathBuf::from(next_val(&mut i, "--out-dir")?),
@@ -121,17 +131,32 @@ fn parse_args() -> Result<ParseOutcome, String> {
 				let v = next_val(&mut i, "--expect")?;
 				opts.expect = v
 					.parse::<usize>()
-					.map_err(|_| format!("invalid --expect value: {v}"))?;
+					.map_err(|_| {
+						let mut msg = String::with_capacity(24 + v.len());
+						msg.push_str("invalid --expect value: ");
+						msg.push_str(&v);
+						msg
+					})?;
 			}
 			"--timeout-ms" => {
 				let v = next_val(&mut i, "--timeout-ms")?;
 				opts.timeout_ms = v
 					.parse::<u64>()
-					.map_err(|_| format!("invalid --timeout-ms value: {v}"))?;
+					.map_err(|_| {
+						let mut msg = String::with_capacity(28 + v.len());
+						msg.push_str("invalid --timeout-ms value: ");
+						msg.push_str(&v);
+						msg
+					})?;
 			}
 			"--scroll" => opts.send_scroll = true,
 			"--mutate" => opts.send_mutate = true,
-			other => return Err(format!("unknown argument: {other}")),
+			other => {
+				let mut msg = String::with_capacity(18 + other.len());
+				msg.push_str("unknown argument: ");
+				msg.push_str(other);
+				return Err(msg);
+			}
 		}
 		i += 1;
 	}
@@ -236,7 +261,10 @@ fn run(opts: &Opts) -> Result<ClientResult, String> {
 				let hdr = String::from_utf8_lossy(&rx[..idx]).into_owned();
 				let status_line = hdr.lines().next().unwrap_or("");
 				if !status_line.contains(" 101") {
-					return Err(format!("Handshake failed: {hdr}"));
+					let mut msg = String::with_capacity(18 + hdr.len());
+					msg.push_str("Handshake failed: ");
+					msg.push_str(&hdr);
+					return Err(msg);
 				}
 				rx.drain(..idx + 4);
 				upgraded = true;
